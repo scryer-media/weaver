@@ -11,6 +11,7 @@ pub const MAX_GRAPH_NESTING_DEPTH: u32 = 16;
 pub mod check;
 pub(crate) mod claims;
 pub mod deobfuscate;
+pub mod fault;
 pub mod output;
 pub use output::claim_complete_destination_path;
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
@@ -23,5 +24,6 @@ mod status;
 pub(crate) use status::ActiveRuntimeValues;
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
 pub(crate) use status::RUNTIME_WRITES;
+pub use status::RuntimeRow;
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
 pub(crate) use status::{MOVING_ROW_REFUSED, MOVING_ROWS_WRITTEN};

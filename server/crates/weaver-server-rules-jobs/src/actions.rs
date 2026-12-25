@@ -510,8 +510,7 @@ pub(crate) fn of_scheduler(error: &SchedulerError) -> ActionResult {
         | SchedulerError::State(_)
         | SchedulerError::Io(_)
         | SchedulerError::ChannelClosed
-        | SchedulerError::Internal(_)
-        | SchedulerError::Other(_) => ActionResult::Failed,
+        | SchedulerError::Internal(_) => ActionResult::Failed,
     }
 }
 
@@ -585,7 +584,18 @@ pub(crate) fn of_state(error: &StateError) -> ActionResult {
         | StateError::I2p(_)
         | StateError::Network(_)
         | StateError::Torrent(_)
+        | StateError::TorrentRow(_)
         | StateError::ApiKey(_)
+        | StateError::Server(_)
+        | StateError::Schedule(_)
+        | StateError::Confirmation(_)
+        | StateError::Routing(_)
+        | StateError::Vpn(_)
+        | StateError::Share(_)
+        | StateError::Setting(_)
+        | StateError::Seal(_)
+        | StateError::FeedVerdict(_)
+        | StateError::Script(_)
         | StateError::TaskEnded(_)
         | StateError::NoRandomBytes(_) => ActionResult::Failed,
     }

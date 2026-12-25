@@ -37,6 +37,44 @@ enum ClockConfig {
     File(PathBuf),
 }
 
+/// Why an override's file gives no reading.
+#[derive(Debug, thiserror::Error)]
+pub enum ClockFault {
+    #[error("read Weaver e2e clock {}: {error}", .path.display())]
+    ClockUnread {
+        path: PathBuf,
+        #[source]
+        error: std::io::Error,
+    },
+    #[error("parse Weaver e2e clock {}: {error}", .path.display())]
+    ClockMalformed {
+        path: PathBuf,
+        #[source]
+        error: chrono::ParseError,
+    },
+    #[error("read Weaver e2e torrent clock offset {}: {error}", .path.display())]
+    OffsetUnread {
+        path: PathBuf,
+        #[source]
+        error: std::io::Error,
+    },
+    #[error("parse Weaver e2e torrent clock offset {}: {error}", .path.display())]
+    OffsetMalformed {
+        path: PathBuf,
+        #[source]
+        error: OffsetFault,
+    },
+}
+
+/// Why an offset's text is no offset.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OffsetFault {
+    #[error("expected whole seconds, found {0:?}")]
+    NotWholeSeconds(String),
+    #[error("offset {0} is out of range")]
+    OutOfRange(String),
+}
+
 static CLOCK_CONFIG: OnceLock<ClockConfig> = OnceLock::new();
 static TORRENT_CLOCK_OFFSET_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
@@ -65,7 +103,7 @@ pub fn unix_seconds() -> i64 {
     }
 }
 
-pub fn validate() -> Result<(), String> {
+pub fn validate() -> Result<(), ClockFault> {
     match clock_config() {
         ClockConfig::System => Ok(()),
         ClockConfig::File(path) => read_clock(path).map(|_| ()),
@@ -133,40 +171,38 @@ fn torrent_offset_path_for(e2e_mode: bool, configured: Option<OsString>) -> Opti
         .map(PathBuf::from)
 }
 
-fn read_offset_seconds(path: &Path) -> Result<u64, String> {
+fn read_offset_seconds(path: &Path) -> Result<u64, ClockFault> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(error) => {
-            return Err(format!(
-                "read Weaver e2e torrent clock offset {}: {error}",
-                path.display()
-            ));
+            return Err(ClockFault::OffsetUnread {
+                path: path.to_path_buf(),
+                error,
+            });
         }
     };
-    parse_offset_seconds(&raw).map_err(|error| {
-        format!(
-            "parse Weaver e2e torrent clock offset {}: {error}",
-            path.display()
-        )
+    parse_offset_seconds(&raw).map_err(|error| ClockFault::OffsetMalformed {
+        path: path.to_path_buf(),
+        error,
     })
 }
 
 // Whole seconds as ASCII digits, optionally followed by whitespace; nothing
 // at all is zero.
-fn parse_offset_seconds(raw: &str) -> Result<u64, String> {
+fn parse_offset_seconds(raw: &str) -> Result<u64, OffsetFault> {
     let digits = raw.trim_end();
     if digits.is_empty() {
         return Ok(0);
     }
     if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(format!("expected whole seconds, found {digits:?}"));
+        return Err(OffsetFault::NotWholeSeconds(digits.to_owned()));
     }
     digits
         .parse::<u64>()
         .ok()
         .filter(|seconds| i64::try_from(*seconds).is_ok_and(|s| s.checked_mul(1000).is_some()))
-        .ok_or_else(|| format!("offset {digits} is out of range"))
+        .ok_or_else(|| OffsetFault::OutOfRange(digits.to_owned()))
 }
 
 pub fn override_enabled() -> bool {
@@ -214,11 +250,15 @@ fn configured_clock_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn read_clock(path: &Path) -> Result<DateTime<chrono::FixedOffset>, String> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|error| format!("read Weaver e2e clock {}: {error}", path.display()))?;
-    parse_rfc3339(raw.trim())
-        .map_err(|error| format!("parse Weaver e2e clock {}: {error}", path.display()))
+fn read_clock(path: &Path) -> Result<DateTime<chrono::FixedOffset>, ClockFault> {
+    let raw = std::fs::read_to_string(path).map_err(|error| ClockFault::ClockUnread {
+        path: path.to_path_buf(),
+        error,
+    })?;
+    parse_rfc3339(raw.trim()).map_err(|error| ClockFault::ClockMalformed {
+        path: path.to_path_buf(),
+        error,
+    })
 }
 
 fn parse_rfc3339(value: &str) -> Result<DateTime<chrono::FixedOffset>, chrono::ParseError> {
@@ -278,6 +318,49 @@ mod tests {
         ] {
             assert!(parse_offset_seconds(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_clock_fault_reads_as_its_cause_says() {
+        use super::{read_clock, read_offset_seconds};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clock");
+        let shown = path.display().to_string();
+        let missing = std::fs::read_to_string(&path).unwrap_err();
+        assert_eq!(
+            read_clock(&path).unwrap_err().to_string(),
+            format!("read Weaver e2e clock {shown}: {missing}")
+        );
+        std::fs::write(&path, "soon").unwrap();
+        let malformed = parse_rfc3339("soon").unwrap_err();
+        assert_eq!(
+            read_clock(&path).unwrap_err().to_string(),
+            format!("parse Weaver e2e clock {shown}: {malformed}")
+        );
+        assert_eq!(
+            read_offset_seconds(&path).unwrap_err().to_string(),
+            format!(
+                "parse Weaver e2e torrent clock offset {shown}: \
+                 expected whole seconds, found \"soon\""
+            )
+        );
+        std::fs::write(&path, "99999999999999999999").unwrap();
+        assert_eq!(
+            read_offset_seconds(&path).unwrap_err().to_string(),
+            format!(
+                "parse Weaver e2e torrent clock offset {shown}: \
+                 offset 99999999999999999999 is out of range"
+            )
+        );
+        let unread = std::fs::read_to_string(dir.path()).unwrap_err();
+        assert_eq!(
+            read_offset_seconds(dir.path()).unwrap_err().to_string(),
+            format!(
+                "read Weaver e2e torrent clock offset {}: {unread}",
+                dir.path().display()
+            )
+        );
     }
 
     // The clock adds the file's seconds to the system's wall clock, reading

@@ -18,6 +18,7 @@ mod types;
 use async_graphql::{Context, Object, Result};
 
 use crate::auth::AdminGuard;
+pub use errors::ClientConfigCode;
 pub use home::HomeFolder;
 use types::{ClientConfigApplied, ClientConfigInput, ClientConfigPreview, ImportSection};
 

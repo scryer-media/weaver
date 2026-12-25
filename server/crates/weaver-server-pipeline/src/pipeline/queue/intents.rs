@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::{BTreeMap, BTreeSet};
+use weaver_server_jobs::jobs::error::ConflictCause;
 
 use super::{Change, Queue};
 use crate::jobs::handle::{
@@ -64,17 +65,15 @@ impl Queue {
                         let row = &mut *row;
                         let job = &row.report.job;
                         if row.report.retiring {
-                            Err(SchedulerError::Conflict("job is being archived".into()))
+                            Err(SchedulerError::Conflict(ConflictCause::Archiving))
                         } else if row.report.moving
                             || (job.status == JobStatus::Moving
                                 // A final move held for a full disk is not
                                 // running: the job can be cancelled.
-                                && job.download_wait_reason.as_deref()
-                                    != Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON))
+                                && job.download_wait_reason
+                                    != Some(crate::jobs::wait_reason::WaitCode::DiskSpace.into()))
                         {
-                            Err(SchedulerError::Conflict(
-                                "cancel is not supported while the final move is running".into(),
-                            ))
+                            Err(SchedulerError::Conflict(ConflictCause::CancelWhileMoving))
                         } else if !origin.is_user()
                             && (!matches!(
                                 job.download_state,
@@ -83,8 +82,7 @@ impl Queue {
                                 || job.status == JobStatus::AwaitingQueueScripts)
                         {
                             Err(SchedulerError::Conflict(
-                                "semantic cancellation is only allowed while queued or downloading"
-                                    .into(),
+                                ConflictCause::SemanticCancelPastDownload,
                             ))
                         } else {
                             if delete_history && !row.intents.delete_history_after_cancel {
@@ -184,12 +182,10 @@ fn set_row_paused(
         return Err(SchedulerError::JobNotFound(job_id));
     }
     if row.report.retiring {
-        return Err(SchedulerError::Conflict("job is being archived".into()));
+        return Err(SchedulerError::Conflict(ConflictCause::Archiving));
     }
     if paused && row.report.moving {
-        return Err(SchedulerError::Conflict(
-            "pause is not supported while the final move is running".into(),
-        ));
+        return Err(SchedulerError::Conflict(ConflictCause::PauseWhileMoving));
     }
     let job = row.info(globals);
     let extracting_with_download_work =
@@ -203,9 +199,8 @@ fn set_row_paused(
             && job.status != JobStatus::Sending)
             || job.status == JobStatus::AwaitingQueueScripts)
     {
-        return Err(SchedulerError::Conflict(format!(
-            "pause is only supported in queued or downloading states (current: {:?})",
-            job.status
+        return Err(SchedulerError::Conflict(ConflictCause::PausePastDownload(
+            job.status.clone(),
         )));
     }
     row.intents.paused = Some(paused);
@@ -228,7 +223,7 @@ fn update_row(
     };
     let row = &mut *row;
     if row.report.retiring {
-        return Err(SchedulerError::Conflict("job is being archived".into()));
+        return Err(SchedulerError::Conflict(ConflictCause::Archiving));
     }
     if update.is_empty() {
         return Ok(false);

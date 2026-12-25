@@ -497,7 +497,7 @@ impl ApplicationUpgradeService {
             },
         )
         .await
-        .map_err(|failure| ApplicationUpgradeError::Repository(failure.message))?
+        .map_err(|failure| ApplicationUpgradeError::Repository(failure.to_string()))?
     }
 
     async fn run_pipeline_with_dependencies(

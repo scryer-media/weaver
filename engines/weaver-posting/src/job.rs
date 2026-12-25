@@ -35,7 +35,7 @@ use crate::clock::Clock;
 use crate::driver::{
     CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
     DEFAULT_LINE_LENGTH, Feed, Gate, Halt, PipelineWorker, PostCheckpoint, PostFile, PostJob,
-    PostJobError, PostLimits, PostProgress, PostResume, PostedJob, Run, mark_incomplete,
+    PostJobError, PostLimits, PostProgress, PostResume, PostedJob, Run, SaveFault, mark_incomplete,
     pipeline_worker,
 };
 use crate::files::{EntryKind, SourceFiles, StagingFiles};
@@ -626,7 +626,7 @@ fn recovery_shapes(
 // Called with the job's checkpoint as it moves on, at a bounded rate and
 // only when it changed. Returns why it could not be saved; see
 // `PostResume::sink` for what a failed save means to the run.
-pub type ResumeSink = Arc<dyn Fn(&PostCheckpoint) -> Result<(), String> + Send + Sync>;
+pub type ResumeSink = Arc<dyn Fn(&PostCheckpoint) -> Result<(), SaveFault> + Send + Sync>;
 
 // Called with an input's index once the archive has read all of it.
 pub type ArchiveProgress = Arc<dyn Fn(usize) + Send + Sync>;

@@ -26,7 +26,7 @@ use crate::persistence::sql_runtime::{SqlConn, StoreDatastore};
 use crate::schema_migrations::{
     egress_quotas_v53, history_retention_v89, history_search_key_v88, networking_bandwidth_v94,
     proxy_dns_v125, proxy_resolver_v64, script_concurrency_v58, script_instances_v55,
-    server_limit_v92, unwanted_extensions_v56,
+    server_limit_v92, stored_forms_v200, unwanted_extensions_v56,
 };
 use weaver_server_base::security::RuntimeSecurityConfig;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
@@ -973,7 +973,8 @@ async fn import_sqlite(
         store_dns_as_saved(&mut SqlConn::Sqlite(&mut conn)).await?;
         move_older_bandwidth_limits(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
         name_older_history_releases(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
-        trim_older_server_list(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await
+        trim_older_server_list(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
+        store_older_values_in_one_form(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await
     }
     .await;
     match result {
@@ -1082,6 +1083,7 @@ async fn import_postgres(
     move_older_bandwidth_limits(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     name_older_history_releases(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     trim_older_server_list(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
+    store_older_values_in_one_form(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     tx.commit().await.map_err(db_err)
 }
 
@@ -1280,6 +1282,13 @@ fn upgrade_older_row(
     {
         networking_bandwidth_v94::upgrade_egress_row(row);
     }
+    if table == "job_history"
+        && source_schema_version < stored_forms_v200::SCHEMA_VERSION
+        && let Some(class) = row.remove("failure_kind")
+    {
+        // The column's older name. The step below stores the cause of it.
+        row.insert("failure_cause".to_string(), class);
+    }
 }
 
 fn upgrade_older_columns(
@@ -1305,6 +1314,19 @@ async fn trim_older_server_list(
 ) -> Result<(), StateError> {
     if source_schema_version < server_limit_v92::SCHEMA_VERSION {
         server_limit_v92::trim_servers_to_limit(conn).await?;
+    }
+    Ok(())
+}
+
+// A bundle written before schema 200 can carry the older forms of the values
+// that migration rewrites. No migration runs over a restore, so the
+// step that rewrites them on an upgrade is run here instead.
+async fn store_older_values_in_one_form(
+    conn: &mut SqlConn<'_>,
+    source_schema_version: i64,
+) -> Result<(), StateError> {
+    if source_schema_version < stored_forms_v200::SCHEMA_VERSION {
+        stored_forms_v200::store_one_form(conn, chrono::Utc::now().timestamp()).await?;
     }
     Ok(())
 }
@@ -2302,11 +2324,11 @@ pub async fn validate_legacy_encryption_key(
             })?;
             for value in values {
                 crate::persistence::encryption::decrypt_value(key, &value)
-                    .map_err(StateError::Database)?;
+                    .map_err(StateError::from)?;
             }
             if let Some(sealed) = sealed {
                 crate::persistence::encryption::decrypt_bytes(key, &sealed)
-                    .map_err(StateError::Database)?;
+                    .map_err(StateError::from)?;
             }
         }
     }
@@ -2675,8 +2697,12 @@ mod logical_reader_tests {
             .import_logical_backup(&tables, &archive.tables, archive.schema_version)
             .unwrap_err();
         assert_eq!(
-            error.refusal().map(|refusal| refusal.code),
-            Some(crate::proxies::NetworkRefusal::ProxyDnsServerInvalid.code())
+            error.refusal().map(|refusal| refusal.code.as_str()),
+            Some(
+                crate::proxies::NetworkRefusal::ProxyDnsServerInvalid
+                    .code()
+                    .as_str()
+            )
         );
         assert!(target.list_proxy_profiles().unwrap().is_empty());
     }
@@ -2705,8 +2731,12 @@ mod logical_reader_tests {
             .import_logical_backup(&tables, &archive.tables, archive.schema_version)
             .unwrap_err();
         assert_eq!(
-            error.refusal().map(|refusal| refusal.code),
-            Some(crate::proxies::NetworkRefusal::ProxyDnsServerDuplicate.code())
+            error.refusal().map(|refusal| refusal.code.as_str()),
+            Some(
+                crate::proxies::NetworkRefusal::ProxyDnsServerDuplicate
+                    .code()
+                    .as_str()
+            )
         );
         assert!(target.list_proxy_profiles().unwrap().is_empty());
     }
@@ -3036,11 +3066,9 @@ mod logical_reader_tests {
         }
         // The wiring as the build before instances saved it.
         let source = Database::open_in_memory().unwrap();
-        let sealed = crate::persistence::encryption::encrypt_value(
-            source.encryption_key().unwrap(),
-            "carried",
-        )
-        .unwrap();
+        let sealed =
+            crate::persistence::encryption::seal_value(source.encryption_key().unwrap(), "carried")
+                .unwrap();
         for (key, value) in [
             (
                 "post_processing.script_directory.v1",
@@ -3476,7 +3504,8 @@ mod logical_reader_tests {
                 job_id: 77,
                 job_hash: None,
                 name: "lantern".into(),
-                status: "complete".into(),
+                status: crate::jobs::model::HistoryStatus::Complete,
+                failure_cause: None,
                 error_message: None,
                 total_bytes: 30,
                 downloaded_bytes: 30,
@@ -3504,17 +3533,21 @@ mod logical_reader_tests {
         let datastore = source.datastore();
         source
             .run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "test_history_summary", |tx| {
-                    let json = json.clone();
-                    Box::pin(async move {
-                        tx.execute(
-                            "UPDATE job_history SET download_summary = {} WHERE job_id = 77",
-                            &[SqlArg::Text(json)],
-                        )
-                        .await?;
-                        Ok(())
-                    })
-                })
+                SqlRuntime::run_in_transaction(
+                    &datastore,
+                    weaver_server_db::persistence::WriteLabel::Test,
+                    |tx| {
+                        let json = json.clone();
+                        Box::pin(async move {
+                            tx.execute(
+                                "UPDATE job_history SET download_summary = {} WHERE job_id = 77",
+                                &[SqlArg::Text(json)],
+                            )
+                            .await?;
+                            Ok(())
+                        })
+                    },
+                )
                 .await
             })
             .unwrap();

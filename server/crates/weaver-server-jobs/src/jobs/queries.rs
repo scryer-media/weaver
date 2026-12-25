@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::assembly::{DetectedArchiveIdentity, DetectedArchiveKind, FileCoverage};
+use super::job_failure::StoredFailureCause;
+use super::model::{DownloadState, PostState, RunState, StoredState, StoredStatus};
 use super::record::{ActiveFileIdentity, FileIdentitySource, RecoveredJob};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -576,7 +578,7 @@ impl JobsLocalQueries for SqlDatabase {
                 datastore.read_exec(),
                 &format!(
                     "SELECT job_id, nzb_path, output_dir, status, download_state, post_state, run_state, error,
-                        nzb_hash,
+                        failure_cause, nzb_hash,
                         created_at, queued_repair_at_epoch_ms,
                         queued_extract_at_epoch_ms, paused_resume_status,
                         paused_resume_download_state, paused_resume_post_state,
@@ -596,17 +598,37 @@ impl JobsLocalQueries for SqlDatabase {
                     detected_archives: HashMap::new(),
                     file_identities: HashMap::new(),
                     complete_files: HashSet::new(),
-                    status: row.text("status")?,
-                    download_state: row.opt_text("download_state")?,
-                    post_state: row.opt_text("post_state")?,
-                    run_state: row.opt_text("run_state")?,
+                    status: StoredStatus::read(row.text("status")?),
+                    download_state: StoredState::read(
+                        row.opt_text("download_state")?.as_deref(),
+                        DownloadState::parse,
+                    ),
+                    post_state: StoredState::read(
+                        row.opt_text("post_state")?.as_deref(),
+                        PostState::parse,
+                    ),
+                    run_state: StoredState::read(
+                        row.opt_text("run_state")?.as_deref(),
+                        RunState::parse,
+                    ),
                     error: row.opt_text("error")?,
+                    failure_cause: row
+                        .opt_text("failure_cause")?
+                        .map(StoredFailureCause::of_stored),
                     created_at: row.i64("created_at")? as u64,
                     queued_repair_at_epoch_ms: row.opt_f64("queued_repair_at_epoch_ms")?,
                     queued_extract_at_epoch_ms: row.opt_f64("queued_extract_at_epoch_ms")?,
-                    paused_resume_status: row.opt_text("paused_resume_status")?,
-                    paused_resume_download_state: row.opt_text("paused_resume_download_state")?,
-                    paused_resume_post_state: row.opt_text("paused_resume_post_state")?,
+                    paused_resume_status: row
+                        .opt_text("paused_resume_status")?
+                        .map(StoredStatus::read),
+                    paused_resume_download_state: StoredState::read(
+                        row.opt_text("paused_resume_download_state")?.as_deref(),
+                        DownloadState::parse,
+                    ),
+                    paused_resume_post_state: StoredState::read(
+                        row.opt_text("paused_resume_post_state")?.as_deref(),
+                        PostState::parse,
+                    ),
                     category: row.opt_text("category")?,
                     metadata: Vec::new(),
                     queue_position: row.opt_i64("queue_position")?,

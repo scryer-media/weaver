@@ -756,7 +756,7 @@ mod tests {
         let failed = |path: &Path| {
             let error = path.attempt_error(AttemptError::Sent {
                 destination: String::new(),
-                cause: String::new(),
+                cause: crate::proxies::RequestFault::unsaid(),
             });
             let Error::Connect(fault) = error else {
                 panic!("a failed request is a connect fault");

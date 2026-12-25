@@ -693,7 +693,7 @@ fn job_status_labels_cover_every_variant() {
         JobStatus::PostProcessing,
         JobStatus::Complete,
         JobStatus::Failed {
-            error: "boom".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("boom"),
         },
         JobStatus::Paused,
     ];
@@ -721,7 +721,7 @@ fn per_job_series_knob_controls_job_cardinality() {
             3,
             "Cobalt Drift",
             JobStatus::Failed {
-                error: "boom".into(),
+                error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("boom"),
             },
         ),
     ];

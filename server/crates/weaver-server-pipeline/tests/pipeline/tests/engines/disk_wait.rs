@@ -69,7 +69,7 @@ fn history_facts(row: &JobHistoryRow) -> String {
 // longer.
 #[tokio::test]
 async fn an_archive_the_database_has_no_room_for_waits_and_is_written_when_room_shows() {
-    let disk_space = Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON);
+    let disk_space = Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str());
     // What a first write gives, on a pipeline of its own.
     let first_time = {
         let room = Arc::new(AtomicU64::new(PLENTY));
@@ -87,7 +87,14 @@ async fn an_archive_the_database_has_no_room_for_waits_and_is_written_when_room_
     // until its archive is written, so no reader is told it ended.
     let shown = shown(&pipeline).expect("the row stays");
     assert_eq!(shown.status, JobStatus::PostProcessing);
-    assert_eq!(shown.download_wait_reason.as_deref(), disk_space);
+    assert_eq!(
+        shown
+            .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        disk_space
+    );
     assert!(retiring(&pipeline));
     assert!(waiting(&pipeline));
     assert_eq!(waited_paths(&pipeline), 1);
@@ -420,7 +427,7 @@ async fn a_job_that_never_started_waits_for_room_to_start_and_starts_at_a_readin
     assert!(admitted(&pipeline, JOB));
     assert_eq!(
         row_reason(&pipeline, OTHER).as_deref(),
-        Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON),
+        Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str()),
         "its row says it waits for disk space"
     );
     assert!(waiting(&pipeline));
@@ -442,7 +449,7 @@ async fn a_job_that_never_started_waits_for_room_to_start_and_starts_at_a_readin
     assert!(admitted(&pipeline, OTHER), "it started");
     assert_ne!(
         row_reason(&pipeline, OTHER).as_deref(),
-        Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON)
+        Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 }
 
@@ -520,7 +527,7 @@ async fn a_paused_job_waiting_for_room_completes_once_there_is_room_and_it_resum
     assert!(!waiting(&pipeline));
     assert_ne!(
         dispatch_reason(&pipeline).as_deref(),
-        Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON)
+        Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
     finish_disk_job(&mut pipeline, &scenario).await;
     assert_eq!(status(&pipeline), Some(JobStatus::Complete));
@@ -554,7 +561,7 @@ async fn a_started_job_paused_and_resumed_under_the_reserve_waits_for_room_and_c
     assert!(!admitted(&pipeline, JOB), "no room: it does not start");
     assert_eq!(
         row_reason(&pipeline, JOB).as_deref(),
-        Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON)
+        Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
     assert!(waiting(&pipeline));
 
@@ -565,7 +572,7 @@ async fn a_started_job_paused_and_resumed_under_the_reserve_waits_for_room_and_c
     assert!(!waiting(&pipeline));
     assert_ne!(
         row_reason(&pipeline, JOB).as_deref(),
-        Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON)
+        Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
     assert_eq!(eligible(&pipeline), vec![JOB]);
     // A paused job let its articles go: it reads them back as it is reached.

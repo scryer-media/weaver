@@ -8,6 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::weighted::AllocationError;
 use super::{NetworkRefusal, ProxyKind, ProxyProfile, RoutingPolicy};
 
 pub const SYSTEM_EGRESS_ID: u32 = 0;
@@ -445,7 +446,7 @@ pub enum Failover {
     Hold,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Rung {
     Proxy { id: u32 },
@@ -453,7 +454,7 @@ pub enum Rung {
     Chain { ids: Vec<u32> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LegPath {
     Direct,
@@ -674,10 +675,10 @@ impl Route {
 
     // Integer largest-remainder allocation; position breaks all ties.
     // HOLD parks a down leg's original allocation, including its rounding share.
-    pub fn targets(&self, cap: u16, healthy: &[bool]) -> Result<Vec<u16>, String> {
+    pub fn targets(&self, cap: u16, healthy: &[bool]) -> Result<Vec<u16>, AllocationError> {
         self.validate_allocation()?;
         if healthy.len() != self.legs.len() {
-            return Err("health must describe every route leg".into());
+            return Err(AllocationError::HealthCount);
         }
         let eligible = |i: usize| self.failover == Failover::Hold || healthy[i];
         let denominator: u32 = self

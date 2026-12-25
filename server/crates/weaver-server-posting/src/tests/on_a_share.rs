@@ -7,6 +7,7 @@ use weaver_posting::{EntryKind, SourceFiles, StagingFiles};
 use weaver_server_disk::scratch::SPARE_DIR;
 use weaver_server_disk::store::test_shares::TestShare;
 use weaver_server_disk::store::{Disk, NamePolicy, OpenMode, SharePath};
+use weaver_server_posting_store::UploadErrorCode;
 
 use super::*;
 use crate::sources::{JobFolder, StagingFolder};
@@ -228,7 +229,10 @@ async fn a_paused_job_resumes_from_the_share() {
 
 // The end of a job in `base` whose file `change` touches after the job was
 // planned and before it runs.
-async fn changed(base: &Location, change: fn(&Location)) -> (Option<String>, Option<String>) {
+async fn changed(
+    base: &Location,
+    change: fn(&Location),
+) -> (Option<UploadErrorCode>, Option<String>) {
     let server = Arc::new(Server::start());
     server.hold_at(1);
     let instance = Instance::new(memory_db(), Some(server.client()));
@@ -258,7 +262,7 @@ async fn changed(base: &Location, change: fn(&Location)) -> (Option<String>, Opt
     let row = wait_status(&service, second.id, UploadStatus::Failed).await;
     assert_eq!(server.posted().len(), sent);
     service.shutdown().await;
-    (row.error_code.map(|code| code.to_string()), row.error_text)
+    (row.error_code, row.error_text)
 }
 
 // A file grown, or gone with a folder in its place, between the plan and

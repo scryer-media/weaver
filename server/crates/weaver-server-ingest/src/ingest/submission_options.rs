@@ -37,6 +37,27 @@ impl Default for SubmissionOptions {
     }
 }
 
+/// Why an NZB was not fetched from its link.
+#[derive(Debug, thiserror::Error)]
+pub enum NzbFetchFault {
+    /// The link is no URL.
+    #[error("{0}")]
+    Url(#[from] url::ParseError),
+    /// There is nothing to route it with.
+    #[error("NZB request has no route")]
+    NoRoute,
+    /// The request got no answer: the routed fetch's own failure.
+    #[error("{0}")]
+    Transport(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("HTTP {0}")]
+    Status(http::StatusCode),
+    /// The answer's body was not read: the body's own failure.
+    #[error("{0}")]
+    Body(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("empty response body")]
+    Empty,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SubmitNzbError {
     #[error("NZB parse error: {0}")]
@@ -52,7 +73,7 @@ pub enum SubmitNzbError {
     #[error("state error: {0}")]
     State(#[from] weaver_server_db::persistence::StateError),
     #[error("NZB fetch failed: {0}")]
-    Fetch(String),
+    Fetch(#[from] NzbFetchFault),
     #[error("NZB response was not valid XML")]
     NotXml,
     /// A submission refused for what it is, worded as it is refused.
@@ -78,4 +99,41 @@ pub fn next_submission_job_id() -> weaver_server_base::jobs::ids::JobId {
     weaver_server_base::jobs::ids::JobId(
         NEXT_API_JOB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // What the facades and the API say of a link whose NZB was not fetched.
+    #[test]
+    fn a_failed_nzb_fetch_reads_as_its_cause_says() {
+        let failed = || Box::new(std::io::Error::other("it failed"));
+        let bad = "http://[".parse::<url::Url>().unwrap_err();
+        for (fault, words) in [
+            (bad.into(), format!("NZB fetch failed: {bad}")),
+            (
+                NzbFetchFault::NoRoute,
+                "NZB fetch failed: NZB request has no route".into(),
+            ),
+            (
+                NzbFetchFault::Transport(failed()),
+                "NZB fetch failed: it failed".into(),
+            ),
+            (
+                NzbFetchFault::Status(http::StatusCode::NOT_FOUND),
+                "NZB fetch failed: HTTP 404 Not Found".into(),
+            ),
+            (
+                NzbFetchFault::Body(failed()),
+                "NZB fetch failed: it failed".into(),
+            ),
+            (
+                NzbFetchFault::Empty,
+                "NZB fetch failed: empty response body".into(),
+            ),
+        ] {
+            assert_eq!(SubmitNzbError::from(fault).to_string(), words);
+        }
+    }
 }

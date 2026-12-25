@@ -17,18 +17,18 @@ pub struct DraftNetworkRoute {
     isolated: Arc<NetworkRuntime>,
 }
 impl DraftNetworkRoute {
-    pub fn bridge(&self) -> Result<Arc<Bridge>, String> {
+    pub fn bridge(&self) -> Result<Arc<Bridge>, RouteError> {
         self.bridge_for_leg(0)
     }
     pub fn leg_count(&self) -> usize {
         self.legs.len()
     }
     // The dialing stage of one leg, as drafted.
-    pub fn leg_stage(&self, position: usize) -> Result<Arc<dyn Dialer>, String> {
+    pub fn leg_stage(&self, position: usize) -> Result<Arc<dyn Dialer>, RouteError> {
         Ok(self
             .legs
             .get(position)
-            .ok_or("draft leg does not exist")?
+            .ok_or(MissingPart::DraftLeg)?
             .stage
             .clone())
     }
@@ -44,13 +44,13 @@ impl DraftNetworkRoute {
             Option<crate::torrents::sessions::RouteFailure>,
             Option<ResolvedBy>,
         ),
-        String,
+        RouteError,
     > {
         use crate::torrents::sessions::{leg_kind, leg_unavailable, names_on};
         let leg = &self
             .legs
             .get(position)
-            .ok_or("draft leg does not exist")?
+            .ok_or(MissingPart::DraftLeg)?
             .definition;
         Ok((
             leg_kind(&self.isolated, leg.egress_id, &leg.path),
@@ -68,8 +68,8 @@ impl DraftNetworkRoute {
         &self,
         position: usize,
         server: u32,
-    ) -> Result<Arc<weaver_nntp::route_dialer::RouteDialer>, String> {
-        let leg = self.legs.get(position).ok_or("draft leg does not exist")?;
+    ) -> Result<Arc<weaver_nntp::route_dialer::RouteDialer>, RouteError> {
+        let leg = self.legs.get(position).ok_or(MissingPart::DraftLeg)?;
         Ok(Arc::new(weaver_nntp::route_dialer::RouteDialer {
             inner: Arc::new(ServerProbe {
                 inner: leg.stage.clone(),
@@ -88,7 +88,7 @@ impl DraftNetworkRoute {
             },
         }))
     }
-    pub fn bridge_for_leg(&self, position: usize) -> Result<Arc<Bridge>, String> {
+    pub fn bridge_for_leg(&self, position: usize) -> Result<Arc<Bridge>, RouteError> {
         let mut bridges = self.bridges.lock().expect("draft bridges");
         if let Some(bridge) = bridges.get(&position) {
             return Ok(bridge.clone());
@@ -96,18 +96,14 @@ impl DraftNetworkRoute {
         let stage = self
             .legs
             .get(position)
-            .ok_or("draft leg does not exist")?
+            .ok_or(MissingPart::DraftLeg)?
             .stage
             .clone();
-        let mut secret = [0u8; 32];
-        getrandom::fill(&mut secret).map_err(|_| "could not generate bridge credentials")?;
-        let created = Bridge::start(
+        let created = super::routed_http::bridge_with(
             &self.handle,
             Arc::new(ProbeProvider(stage.clone())),
             stage.budget(),
-            ("weaver".into(), hex::encode(secret)),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         bridges.insert(position, created.clone());
         Ok(created)
     }

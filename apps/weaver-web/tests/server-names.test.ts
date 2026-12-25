@@ -21,7 +21,7 @@ import {
   templateLabel,
 } from "../src/next/features/rules/rule-names.ts";
 import { eventLabel } from "../src/next/features/webhooks/words.ts";
-import type { WebhookEvent } from "../src/next/features/webhooks/types.ts";
+import { readQueueEvent } from "../src/next/data/script-instances.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 
 const read = (path: string) =>
@@ -97,7 +97,8 @@ test("every event the server sends has a label", () => {
   const events = /enum ScriptQueueEvent \{([^}]*)\}/
     .exec(read("api/graphql/schema.graphql"))![1]!
     .trim()
-    .split(/\s+/) as WebhookEvent[];
+    .split(/\s+/)
+    .map((named) => readQueueEvent(named)!);
   assert.ok(events.length > 20);
   for (const event of events) {
     assert.notEqual(eventLabel(t, event), `Unknown: ${event}`);
@@ -122,5 +123,5 @@ test("a name without a label is told as unknown", () => {
   );
   assert.equal(headLabel(t, readOutputName("GONE")), "Unknown: GONE");
   assert.equal(templateLabel(t, readTemplateId("GONE")), "Unknown: GONE");
-  assert.equal(eventLabel(t, "GONE" as WebhookEvent), "Unknown: GONE");
+  assert.equal(eventLabel(t, readQueueEvent("GONE")!), "Unknown: GONE");
 });

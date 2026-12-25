@@ -26,8 +26,8 @@ use unrar_rs::{
     MemberKeying, RarVolumeFacts, RarVolumeHeaderEncryption, RarVolumeMemberEncryptionFacts,
 };
 use weaver_graph::{
-    ByteRange, Coverage, Durable, Facts, Give, Kind, Object, RestoreError, Sealed, Take,
-    VolumeIndex,
+    ByteRange, Coverage, Durable, Facts, Give, Kind, Object, PartsFault, RestoreError, Sealed,
+    Take, VolumeIndex,
 };
 
 use super::walk::Block;
@@ -205,13 +205,13 @@ impl Durable for StoreFacts {
     // 5: each member's CRC runs and its parts'.
     const VERSION: u16 = 5;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.volumes
             .iter()
             .try_for_each(|volume| take.sealed(volume))
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.volumes
             .iter_mut()
             .try_for_each(|volume| give.sealed(volume))
@@ -231,11 +231,11 @@ struct Four(StoreFacts);
 impl Durable for Four {
     const VERSION: u16 = 4;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.0.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.0.restore_parts(give)
     }
 

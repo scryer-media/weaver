@@ -34,15 +34,16 @@
 //   or claimed candidate has no entry to prune and keeps its source.
 
 use std::collections::{BTreeMap, BTreeSet};
+use weaver_server_db::persistence::WriteLabel;
 
+use super::job_failure::JobFailureCode;
 use super::job_id_reservation::reserve_next_job_id_tx;
 use super::model::HistoryStatus;
 use crate::jobs::duplicate::{
     CallerScopedIdempotency, DuplicateAction, DuplicateDecision, DuplicateJobLifecycle,
     DuplicateJobSnapshot, DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence,
     FingerprintKind, JobFingerprint, SemanticDuplicate, SemanticDuplicateLifecycleEvent,
-    SemanticTerminalCause, SubmissionOrigin, classify_semantic_terminal_cause,
-    record_semantic_duplicate_lifecycle_metric,
+    SemanticTerminalCause, SubmissionOrigin, record_semantic_duplicate_lifecycle_metric,
 };
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
@@ -345,7 +346,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         }
         let now = epoch_seconds();
         let outcome = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "admit_duplicate_submission", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::AdmitDuplicateSubmission, |tx| {
                 let request = request.clone();
                 Box::pin(async move { admit_duplicate_submission_tx(tx, &request, now).await })
             })
@@ -394,9 +395,11 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
     fn release_duplicate_admission(&self, job_id: JobId) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "release_duplicate_admission", |tx| {
-                Box::pin(async move { forget_duplicate_identity_tx(tx, job_id).await })
-            })
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::ReleaseDuplicateAdmission,
+                |tx| Box::pin(async move { forget_duplicate_identity_tx(tx, job_id).await }),
+            )
             .await
         })
     }
@@ -407,7 +410,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         let datastore = self.datastore();
         let now = epoch_seconds();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "forget_duplicate_identity", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ForgetDuplicateIdentity, |tx| {
                 Box::pin(async move {
                     let exists = tx
                         .fetch_optional(
@@ -450,9 +453,11 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         let datastore = self.datastore();
         let now = epoch_seconds();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "cleanup_stale_duplicate_admissions", |tx| {
-                Box::pin(async move { cleanup_stale_admissions_tx(tx, now).await })
-            })
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::CleanupStaleDuplicateAdmissions,
+                |tx| Box::pin(async move { cleanup_stale_admissions_tx(tx, now).await }),
+            )
             .await
         })
     }
@@ -646,7 +651,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         let datastore = self.datastore();
         let now = epoch_seconds();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "mark_semantic_candidate_good", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::MarkSemanticCandidateGood, |tx| {
                 Box::pin(async move {
                     let Some(row) = tx
                         .fetch_optional(
@@ -768,7 +773,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         let key = self.encryption_key().cloned();
         let now = epoch_seconds();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "claim_semantic_promotion", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ClaimSemanticPromotion, |tx| {
                 let key = key.clone();
                 Box::pin(async move {
                     claim_semantic_promotion_tx(tx, trigger_job_id, now, key.as_ref()).await
@@ -878,7 +883,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         let datastore = self.datastore();
         let now = epoch_seconds();
         let completed = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "complete_semantic_promotion_claim", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CompleteSemanticPromotionClaim, |tx| {
                 Box::pin(async move {
                     let group_id = tx
                         .fetch_optional(
@@ -946,47 +951,53 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         let datastore = self.datastore();
         let now = epoch_seconds();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "rollback_semantic_supersession", |tx| {
-                Box::pin(async move {
-                    tx.execute(
-                        "UPDATE semantic_duplicate_candidates
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::RollbackSemanticSupersession,
+                |tx| {
+                    Box::pin(async move {
+                        tx.execute(
+                            "UPDATE semantic_duplicate_candidates
                          SET candidate_state = {}, updated_at = {}
                          WHERE job_id = {} AND candidate_state = {}",
-                        &[
-                            SqlArg::Text(SemanticCandidateState::Parked.as_str().to_string()),
-                            SqlArg::I64(now),
-                            SqlArg::I64(replacement_job_id.0 as i64),
-                            SqlArg::Text(SemanticCandidateState::Active.as_str().to_string()),
-                        ],
-                    )
-                    .await?;
-                    tx.execute(
-                        "UPDATE duplicate_job_snapshots
+                            &[
+                                SqlArg::Text(SemanticCandidateState::Parked.as_str().to_string()),
+                                SqlArg::I64(now),
+                                SqlArg::I64(replacement_job_id.0 as i64),
+                                SqlArg::Text(SemanticCandidateState::Active.as_str().to_string()),
+                            ],
+                        )
+                        .await?;
+                        tx.execute(
+                            "UPDATE duplicate_job_snapshots
                          SET lifecycle = {}, reservation_expires_at = NULL, updated_at = {}
                          WHERE job_id = {}",
-                        &[
-                            SqlArg::Text(DuplicateJobLifecycle::Parked.as_str().to_string()),
-                            SqlArg::I64(now),
-                            SqlArg::I64(replacement_job_id.0 as i64),
-                        ],
-                    )
-                    .await?;
-                    tx.execute(
-                        "UPDATE semantic_duplicate_candidates
+                            &[
+                                SqlArg::Text(DuplicateJobLifecycle::Parked.as_str().to_string()),
+                                SqlArg::I64(now),
+                                SqlArg::I64(replacement_job_id.0 as i64),
+                            ],
+                        )
+                        .await?;
+                        tx.execute(
+                            "UPDATE semantic_duplicate_candidates
                          SET candidate_state = {}, updated_at = {}
                          WHERE job_id = {} AND candidate_state IN ({}, {})",
-                        &[
-                            SqlArg::Text(SemanticCandidateState::Active.as_str().to_string()),
-                            SqlArg::I64(now),
-                            SqlArg::I64(incumbent_job_id.0 as i64),
-                            SqlArg::Text(SemanticCandidateState::Parked.as_str().to_string()),
-                            SqlArg::Text(SemanticCandidateState::Suppressed.as_str().to_string()),
-                        ],
-                    )
-                    .await?;
-                    Ok(())
-                })
-            })
+                            &[
+                                SqlArg::Text(SemanticCandidateState::Active.as_str().to_string()),
+                                SqlArg::I64(now),
+                                SqlArg::I64(incumbent_job_id.0 as i64),
+                                SqlArg::Text(SemanticCandidateState::Parked.as_str().to_string()),
+                                SqlArg::Text(
+                                    SemanticCandidateState::Suppressed.as_str().to_string(),
+                                ),
+                            ],
+                        )
+                        .await?;
+                        Ok(())
+                    })
+                },
+            )
             .await
         })
     }
@@ -999,7 +1010,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         let datastore = self.datastore();
         let now = epoch_seconds();
         let released = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "release_semantic_promotion_claim", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReleaseSemanticPromotionClaim, |tx| {
                 Box::pin(async move {
                     let changed = tx.execute(
                         "UPDATE semantic_duplicate_candidates
@@ -1199,23 +1210,27 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         let entries = entries.to_vec();
         let now = epoch_seconds();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "commit_duplicate_backfill_batch", |tx| {
-                let entries = entries.clone();
-                Box::pin(async move {
-                    for entry in &entries {
-                        backfill_duplicate_evidence_tx(tx, entry, now).await?;
-                    }
-                    save_duplicate_backfill_state_tx(
-                        tx,
-                        DuplicateBackfillState {
-                            cursor_job_id,
-                            completed_at: completed.then_some(now),
-                        },
-                        now,
-                    )
-                    .await
-                })
-            })
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::CommitDuplicateBackfillBatch,
+                |tx| {
+                    let entries = entries.clone();
+                    Box::pin(async move {
+                        for entry in &entries {
+                            backfill_duplicate_evidence_tx(tx, entry, now).await?;
+                        }
+                        save_duplicate_backfill_state_tx(
+                            tx,
+                            DuplicateBackfillState {
+                                cursor_job_id,
+                                completed_at: completed.then_some(now),
+                            },
+                            now,
+                        )
+                        .await
+                    })
+                },
+            )
             .await
         })
     }
@@ -1241,7 +1256,7 @@ impl JobsDuplicatePersistenceReclaimSemanticPromotionClaimLocalQueries for SqlDa
         let key = self.encryption_key().cloned();
         let now = epoch_seconds();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "reclaim_semantic_promotion_claim", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReclaimSemanticPromotionClaim, |tx| {
                 let key = key.clone();
                 Box::pin(async move {
                     let lock = match tx {
@@ -1360,7 +1375,7 @@ async fn backfill_duplicate_evidence_tx(
         match HistoryStatus::parse(&row.text("status")?) {
             Some(status) => history_lifecycle(status),
             // A word no writer uses reads as failed, as every reader of a
-            // history row takes it (`job_status_from_persisted_str`).
+            // history row takes it (`StoredStatus::job_status`).
             None => DuplicateJobLifecycle::Failed,
         }
     } else if tx
@@ -1475,38 +1490,44 @@ impl JobsDuplicatePersistenceApplySemanticTerminalCauseQueries for SqlDatabase {
         let datastore = self.datastore();
         let now = epoch_seconds();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "apply_semantic_terminal_cause", |tx| {
-                Box::pin(async move {
-                    let promotion_state = if cause.is_promotable() {
-                        SemanticPromotionState::Pending
-                    } else {
-                        SemanticPromotionState::None
-                    };
-                    let candidate_state = if matches!(cause, SemanticTerminalCause::Success) {
-                        SemanticCandidateState::Active
-                    } else {
-                        SemanticCandidateState::Nonblocking
-                    };
-                    tx.execute(
-                        "UPDATE semantic_duplicate_candidates
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::ApplySemanticTerminalCause,
+                |tx| {
+                    Box::pin(async move {
+                        let promotion_state = if cause.is_promotable() {
+                            SemanticPromotionState::Pending
+                        } else {
+                            SemanticPromotionState::None
+                        };
+                        let candidate_state = if matches!(cause, SemanticTerminalCause::Success) {
+                            SemanticCandidateState::Active
+                        } else {
+                            SemanticCandidateState::Nonblocking
+                        };
+                        tx.execute(
+                            "UPDATE semantic_duplicate_candidates
                          SET candidate_state = {}, terminal_cause = {}, promotion_state = {},
                              promotion_claimed_at = NULL, promotion_lease_expires_at = NULL,
                              updated_at = {}
                          WHERE job_id = {} AND candidate_state IN ({}, {})",
-                        &[
-                            SqlArg::Text(candidate_state.as_str().to_string()),
-                            SqlArg::Text(cause.as_str().to_string()),
-                            SqlArg::Text(promotion_state.as_str().to_string()),
-                            SqlArg::I64(now),
-                            SqlArg::I64(job_id.0 as i64),
-                            SqlArg::Text(SemanticCandidateState::Active.as_str().to_string()),
-                            SqlArg::Text(SemanticCandidateState::Nonblocking.as_str().to_string()),
-                        ],
-                    )
-                    .await?;
-                    Ok(())
-                })
-            })
+                            &[
+                                SqlArg::Text(candidate_state.as_str().to_string()),
+                                SqlArg::Text(cause.as_str().to_string()),
+                                SqlArg::Text(promotion_state.as_str().to_string()),
+                                SqlArg::I64(now),
+                                SqlArg::I64(job_id.0 as i64),
+                                SqlArg::Text(SemanticCandidateState::Active.as_str().to_string()),
+                                SqlArg::Text(
+                                    SemanticCandidateState::Nonblocking.as_str().to_string(),
+                                ),
+                            ],
+                        )
+                        .await?;
+                        Ok(())
+                    })
+                },
+            )
             .await
         })
     }
@@ -1529,10 +1550,8 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
     tx: &mut SqlTx<'_>,
     job_id: JobId,
     history_status: HistoryStatus,
-    raw_error: Option<&str>,
-    typed_terminal_cause: Option<SemanticTerminalCause>,
-    health: u32,
-    failed_bytes: u64,
+    failure: Option<JobFailureCode>,
+    articles: Option<SemanticTerminalCause>,
     now: i64,
 ) -> Result<(), StateError> {
     let lifecycle = history_lifecycle(history_status);
@@ -1563,9 +1582,7 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
         )
         .await?;
     } else {
-        let cause = typed_terminal_cause.unwrap_or_else(|| {
-            classify_semantic_terminal_cause(history_status, raw_error, health, failed_bytes)
-        });
+        let cause = SemanticTerminalCause::of_ended(history_status, failure, articles);
         let promotion_state = if cause.is_promotable() {
             SemanticPromotionState::Pending
         } else {
@@ -1593,13 +1610,11 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
 /// One job's move to history, as `transition_duplicate_snapshot_for_history_tx`
 /// takes it, for a batch of them.
 #[derive(Clone, Copy, Debug)]
-pub struct HistoryTransition<'a> {
+pub struct HistoryTransition {
     pub job_id: JobId,
     pub history_status: HistoryStatus,
-    pub raw_error: Option<&'a str>,
-    pub typed_terminal_cause: Option<SemanticTerminalCause>,
-    pub health: u32,
-    pub failed_bytes: u64,
+    pub failure: Option<JobFailureCode>,
+    pub articles: Option<SemanticTerminalCause>,
     pub now: i64,
 }
 
@@ -1608,7 +1623,7 @@ pub struct HistoryTransition<'a> {
 /// bind-sized chunks, each its own `updated_at`. A job appears once.
 pub async fn transition_duplicate_snapshots_for_history_tx(
     tx: &mut SqlTx<'_>,
-    moves: &[HistoryTransition<'_>],
+    moves: &[HistoryTransition],
 ) -> Result<(), StateError> {
     // (job id, now) of each job by lifecycle, and of the failed or
     // cancelled ones by their cause and promotion.
@@ -1622,14 +1637,8 @@ pub async fn transition_duplicate_snapshots_for_history_tx(
         if matches!(lifecycle, DuplicateJobLifecycle::Succeeded) {
             succeeded.push(row);
         } else {
-            let cause = one.typed_terminal_cause.unwrap_or_else(|| {
-                classify_semantic_terminal_cause(
-                    one.history_status,
-                    one.raw_error,
-                    one.health,
-                    one.failed_bytes,
-                )
-            });
+            let cause =
+                SemanticTerminalCause::of_ended(one.history_status, one.failure, one.articles);
             let promotion_state = if cause.is_promotable() {
                 SemanticPromotionState::Pending
             } else {

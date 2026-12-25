@@ -114,7 +114,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
             weaver_server_core::DownloadState::Failed,
             weaver_server_core::PostState::Failed,
             weaver_server_core::RunState::Active,
-            Some(error.clone()),
+            Some(error.to_string()),
         ),
         JobStatus::Paused => (
             weaver_server_core::DownloadState::Downloading,
@@ -166,6 +166,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         ]
         .into(),
         output_dir: Some("/tmp/out".to_string()),
+        failure_cause: None,
         error,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -181,15 +182,43 @@ fn propagation_hold_projects_into_the_queue_item_with_a_deadline() {
     let mut info = base_job(JobStatus::Downloading);
     info.download_state = weaver_server_core::DownloadState::Queued;
     info.download_wait_reason =
-        Some(weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON.to_string());
+        Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into());
     info.download_retry_at_epoch_ms = Some(1_800_000_000_000.0);
     let item = queue_item_from_job(&info);
     assert_eq!(item.state, QueueItemState::Queued);
-    assert_eq!(item.download_wait_reason, info.download_wait_reason);
+    assert_eq!(
+        item.download_wait_reason,
+        info.download_wait_reason.as_ref().map(ToString::to_string)
+    );
     assert_eq!(
         item.download_retry_at_epoch_ms,
         info.download_retry_at_epoch_ms
     );
+}
+
+// A job waiting for a download slot is queued, whatever its download lane
+// says and for the download counters too.
+#[test]
+fn a_job_waiting_for_a_download_slot_is_queued() {
+    for lane in [
+        weaver_server_core::DownloadState::Queued,
+        weaver_server_core::DownloadState::Downloading,
+    ] {
+        let mut info = base_job(JobStatus::Downloading);
+        info.download_state = lane;
+        info.download_wait_reason = None;
+        assert_eq!(
+            queue_item_state_from_job_info_for_download_accounting(&info),
+            QueueItemState::Downloading
+        );
+        info.download_wait_reason =
+            Some(weaver_server_core::jobs::wait_reason::WaitCode::NzbSlot.into());
+        assert_eq!(queue_item_from_job(&info).state, QueueItemState::Queued);
+        assert_eq!(
+            queue_item_state_from_job_info_for_download_accounting(&info),
+            QueueItemState::Queued
+        );
+    }
 }
 
 #[test]
@@ -213,10 +242,13 @@ fn a_job_waiting_for_disk_space_says_so_in_any_phase() {
     for status in [JobStatus::Downloading, JobStatus::QueuedExtract] {
         let mut info = base_job(status);
         info.download_wait_reason =
-            Some(weaver_server_core::jobs::handle::DISK_SPACE_WAIT_REASON.to_string());
+            Some(weaver_server_core::jobs::wait_reason::WaitCode::DiskSpace.into());
         let item = queue_item_from_job(&info);
         assert_eq!(item.wait_reason, Some(QueueWaitReason::DiskSpace));
-        assert_eq!(item.download_wait_reason, info.download_wait_reason);
+        assert_eq!(
+            item.download_wait_reason,
+            info.download_wait_reason.as_ref().map(ToString::to_string)
+        );
     }
 }
 
@@ -461,7 +493,7 @@ fn synthetic_download_flags_never_override_terminal_or_post_processing_states() 
         (JobStatus::Paused, QueueItemState::Paused),
         (
             JobStatus::Failed {
-                error: "failed".to_string(),
+                error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("failed"),
             },
             QueueItemState::Failed,
         ),
@@ -841,7 +873,8 @@ fn queue_item_held_by_the_global_pause_is_paused_and_counted() {
 fn queue_item_waiting_for_lanes_is_queued_with_the_dispatcher_wait_reason() {
     let mut waiting = base_job(JobStatus::Downloading);
     waiting.download_state = weaver_server_core::DownloadState::Queued;
-    waiting.download_wait_reason = Some("checkpoint".to_owned());
+    waiting.download_wait_reason =
+        Some(weaver_server_core::jobs::wait_reason::WaitCode::Checkpoint.into());
 
     let item = queue_item_from_job(&waiting);
     assert_eq!(item.state, QueueItemState::Queued);
@@ -851,7 +884,8 @@ fn queue_item_waiting_for_lanes_is_queued_with_the_dispatcher_wait_reason() {
         queue_item_state_from_job_info_for_download_accounting(&waiting),
         QueueItemState::Downloading
     );
-    waiting.download_wait_reason = Some("propagation_delay".to_owned());
+    waiting.download_wait_reason =
+        Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into());
     assert_eq!(
         queue_item_state_from_job_info_for_download_accounting(&waiting),
         QueueItemState::Queued
@@ -893,7 +927,9 @@ fn a_queue_item_says_why_its_send_failed() {
     use weaver_server_core::jobs::share_send::{ShareSendFailure, ShareSendFailureCode};
 
     let mut job = base_job(JobStatus::Failed {
-        error: "could not send".to_string(),
+        error: weaver_server_core::jobs::job_failure::JobFailure::share_send_failed(
+            "could not send",
+        ),
     });
     assert_eq!(queue_item_from_job(&job).failure, None);
     let mut codes = std::collections::HashSet::new();

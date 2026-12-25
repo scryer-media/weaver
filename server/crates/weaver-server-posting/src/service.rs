@@ -29,15 +29,14 @@ use weaver_server_composition::Database;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_disk::scratch::SPARE_DIR;
-use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    JobFailure, JobPassword, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore,
-    RecoverySetting, ResolvedSettings, RunTotals, ServerChoiceError, Settle, StoreError,
-    UploadCounters, UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags,
-    resolve,
+    JobFailure, JobFailureReason, JobPassword, LastTry, NewUploadJob, PostingCode, PostingProfile,
+    PostingSettings, PostingStore, RecoverySetting, ResolvedSettings, RunTotals, ServerChoiceError,
+    Settle, StoreError, UploadCounters, UploadErrorCode, UploadJobRow, UploadKind, UploadStatus,
+    check_layer, check_servers, check_tags, resolve,
 };
 
-use crate::activity::{UPLOADS_UNAVAILABLE, UploadActivity};
+use crate::activity::UploadActivity;
 use crate::clock::PostingClock;
 use crate::files;
 use crate::retention;
@@ -154,7 +153,7 @@ pub struct PostingEnv {
     // kept.
     pub activity: UploadActivity,
     // A fresh job seed from the system's randomness, or why there is none.
-    pub seeds: Arc<dyn Fn() -> Result<[u8; 32], String> + Send + Sync>,
+    pub seeds: Arc<dyn Fn() -> Result<[u8; 32], getrandom::Error> + Send + Sync>,
     pub clock: Arc<PostingClock>,
 }
 
@@ -196,9 +195,9 @@ impl PostingEnv {
 
 // A job's seed comes from the system's randomness only: every Message-ID,
 // derived name and archive IV follows from it, so no other source is used.
-fn fresh_seed() -> Result<[u8; 32], String> {
+fn fresh_seed() -> Result<[u8; 32], getrandom::Error> {
     let mut seed = [0; 32];
-    getrandom::fill(&mut seed).map_err(|error| error.to_string())?;
+    getrandom::fill(&mut seed)?;
     Ok(seed)
 }
 
@@ -249,15 +248,14 @@ pub fn check_password(text: &str) -> Result<(), PasswordRefusal> {
 // A fresh archive password: `GENERATED_PASSWORD_CHARS` letters and digits
 // from the system's randomness, each equally likely.
 pub fn new_archive_password() -> Result<String, PostingError> {
-    password_from(|bytes| getrandom::fill(bytes).map_err(|error| error.to_string()))
-        .map_err(PostingError::PasswordRandomness)
+    password_from(getrandom::fill).map_err(PostingError::PasswordRandomness)
 }
 
 // A password drawn from `fill`: a byte past the last whole multiple of the
 // alphabet is dropped, so no character is likelier than another.
-pub(crate) fn password_from(
-    mut fill: impl FnMut(&mut [u8]) -> Result<(), String>,
-) -> Result<String, String> {
+pub(crate) fn password_from<E>(
+    mut fill: impl FnMut(&mut [u8]) -> Result<(), E>,
+) -> Result<String, E> {
     let limit = (256 / PASSWORD_ALPHABET.len() * PASSWORD_ALPHABET.len()) as u8;
     let mut out = String::with_capacity(GENERATED_PASSWORD_CHARS);
     let mut bytes = [0u8; 64];
@@ -302,33 +300,41 @@ pub enum PostingError {
     #[error(transparent)]
     State(#[from] StateError),
     #[error("a posting task ended early: {0}")]
-    Task(String),
+    Task(tokio::task::JoinError),
     #[error("no system randomness for the job's seed: {0}")]
-    Seed(String),
+    Seed(getrandom::Error),
     #[error("the archive password cannot be used: {}", .0.reason())]
     Password(PasswordRefusal),
     #[error("no system randomness for a password: {0}")]
-    PasswordRandomness(String),
+    PasswordRandomness(getrandom::Error),
 }
+
+pub use weaver_server_db::persistence::refusal_code::PostingRefusalCode;
 
 impl PostingError {
     // The stable code a caller decides on, where the error has one.
-    pub fn code(&self) -> Option<&'static str> {
+    pub fn code(&self) -> Option<PostingRefusalCode> {
         Some(match self {
-            Self::Disabled => codes::POSTING_DISABLED,
-            Self::Unavailable => UPLOADS_UNAVAILABLE,
-            Self::SettingsInvalid(_) => codes::POSTING_SETTINGS_INVALID,
-            Self::PlanInvalid(_) => codes::POSTING_PLAN_INVALID,
-            Self::ProfileNotFound(_) => codes::POSTING_PROFILE_NOT_FOUND,
-            Self::JobNotFound(_) => codes::POSTING_JOB_NOT_FOUND,
-            Self::JobState { .. } => codes::POSTING_JOB_STATE,
-            Self::Password(_) => codes::POSTING_PASSWORD_INVALID,
-            Self::Store(StoreError::PasswordNeedsKey) => codes::POSTING_PASSWORD_NEEDS_KEY,
-            Self::Store(StoreError::TooManyProfiles) => codes::POSTING_TOO_MANY_PROFILES,
-            Self::Store(StoreError::ProfileName(_)) => codes::POSTING_SETTINGS_INVALID,
-            Self::Store(StoreError::Tags(_)) => codes::POSTING_PLAN_INVALID,
+            Self::Disabled => PostingRefusalCode::Job(PostingCode::Disabled),
+            Self::Unavailable => PostingRefusalCode::UploadsUnavailable,
+            Self::SettingsInvalid(_) => PostingRefusalCode::Job(PostingCode::SettingsInvalid),
+            Self::PlanInvalid(_) => PostingRefusalCode::Job(PostingCode::PlanInvalid),
+            Self::ProfileNotFound(_) => PostingRefusalCode::Job(PostingCode::ProfileNotFound),
+            Self::JobNotFound(_) => PostingRefusalCode::Job(PostingCode::JobNotFound),
+            Self::JobState { .. } => PostingRefusalCode::Job(PostingCode::JobState),
+            Self::Password(_) => PostingRefusalCode::Job(PostingCode::PasswordInvalid),
+            Self::Store(StoreError::PasswordNeedsKey) => {
+                PostingRefusalCode::Job(PostingCode::PasswordNeedsKey)
+            }
+            Self::Store(StoreError::TooManyProfiles) => {
+                PostingRefusalCode::Job(PostingCode::TooManyProfiles)
+            }
+            Self::Store(StoreError::ProfileName(_)) => {
+                PostingRefusalCode::Job(PostingCode::SettingsInvalid)
+            }
+            Self::Store(StoreError::Tags(_)) => PostingRefusalCode::Job(PostingCode::PlanInvalid),
             Self::Servers(_) | Self::Store(StoreError::Servers(_)) => {
-                codes::POSTING_SERVERS_INVALID
+                PostingRefusalCode::Job(PostingCode::ServersInvalid)
             }
             Self::Store(_)
             | Self::State(_)
@@ -683,7 +689,7 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|error| PostingError::Task(error.to_string()))?
+        .map_err(PostingError::Task)?
 }
 
 impl PostingService {
@@ -1363,35 +1369,35 @@ fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> 
 }
 
 // The code and text a failed run settles with.
-pub(crate) fn failure(error: &JobError) -> (String, String) {
+pub(crate) fn failure(error: &JobError) -> (UploadErrorCode, String) {
     let code = match error {
         JobError::Name(_)
         | JobError::Settings(_)
         | JobError::Walk(_)
         | JobError::NoFiles
         | JobError::Sizing(_)
-        | JobError::Par3Sizing(_) => codes::POSTING_PLAN_INVALID,
-        JobError::InputChanged { .. } => codes::POSTING_INPUT_CHANGED,
-        JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
-        JobError::Staging(_) => codes::POSTING_STAGING_FAILED,
-        JobError::Recovery(_) | JobError::RecoveryChanged { .. } => codes::POSTING_RECOVERY_FAILED,
-        JobError::Archive(ArchiveError::InputChanged { .. }) => codes::POSTING_INPUT_CHANGED,
-        JobError::Archive(ArchiveError::Read { .. }) => codes::POSTING_INPUT_UNREADABLE,
-        JobError::Archive(_) => codes::POSTING_ARCHIVE_FAILED,
-        JobError::ArchiveChanged { .. } => codes::POSTING_ARCHIVE_CHANGED,
-        JobError::PasswordMissing => codes::POSTING_PASSWORD_MISSING,
-        JobError::Post(PostJobError::StateSaveFailed(_)) => codes::POSTING_SAVE_FAILED,
+        | JobError::Par3Sizing(_) => PostingCode::PlanInvalid,
+        JobError::InputChanged { .. } => PostingCode::InputChanged,
+        JobError::InputUnreadable { .. } => PostingCode::InputUnreadable,
+        JobError::Staging(_) => PostingCode::StagingFailed,
+        JobError::Recovery(_) | JobError::RecoveryChanged { .. } => PostingCode::RecoveryFailed,
+        JobError::Archive(ArchiveError::InputChanged { .. }) => PostingCode::InputChanged,
+        JobError::Archive(ArchiveError::Read { .. }) => PostingCode::InputUnreadable,
+        JobError::Archive(_) => PostingCode::ArchiveFailed,
+        JobError::ArchiveChanged { .. } => PostingCode::ArchiveChanged,
+        JobError::PasswordMissing => PostingCode::PasswordMissing,
+        JobError::Post(PostJobError::StateSaveFailed(_)) => PostingCode::SaveFailed,
         JobError::Post(PostJobError::ServersRefused {
             refusal: ServerRefusal::Account,
             ..
-        }) => codes::POSTING_SERVER_REFUSED,
+        }) => PostingCode::ServerRefused,
         JobError::Post(PostJobError::ServersRefused {
             refusal: ServerRefusal::NotPermitted,
             ..
-        }) => codes::POSTING_NOT_PERMITTED,
-        JobError::Post(_) | JobError::Cancelled => codes::POSTING_POST_FAILED,
+        }) => PostingCode::NotPermitted,
+        JobError::Post(_) | JobError::Cancelled => PostingCode::PostFailed,
     };
-    (code.to_owned(), error.to_string())
+    (code.into(), error.to_string())
 }
 
 // Why a run that ended in the post settles failed, beside its code: the
@@ -1403,14 +1409,14 @@ pub(crate) fn failure_detail(error: &JobError) -> Option<JobFailure> {
     let last_try = error.failed_try().map(|at| LastTry {
         server: at.server.clone(),
         message_id: at.message_id.clone(),
-        stage: at.stage.code().to_owned(),
+        stage: at.stage,
         reply_code: at.reply.as_ref().map(|(code, _)| *code),
         reply_text: at.reply.as_ref().map(|(_, text)| text.clone()),
         sends: at.sends,
         message_ids: at.ids,
     });
     Some(JobFailure {
-        reason: error.reason().to_owned(),
+        reason: JobFailureReason::Post(error.reason()),
         last_try,
     })
 }

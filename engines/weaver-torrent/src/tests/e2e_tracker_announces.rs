@@ -411,7 +411,8 @@ impl crate::network::SocketFactory for Forwarding {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_set_announce_port_is_told_over_a_port_the_transport_forwards() -> anyhow::Result<()>
 {
-    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport, Unmapped};
+    use weaver_tunnel::pipe::PortMapFault;
     setup_test_logging();
     const FORWARDED: u16 = 50002;
     const CONFIGURED: u16 = 6881;
@@ -474,7 +475,7 @@ async fn test_a_set_announce_port_is_told_over_a_port_the_transport_forwards() -
         local_port: 0,
         external_port: None,
         external_ip: None,
-        error: Some("the gateway did not answer NAT-PMP".into()),
+        error: Some(Unmapped::Tunnel(PortMapFault::NoAnswer)),
     })?;
     let report = forwarded.recv().await.context("no failure report")?;
     assert_eq!(report.external_port, None);
@@ -491,17 +492,18 @@ async fn test_a_set_announce_port_is_told_over_a_port_the_transport_forwards() -
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_failed_renewal_that_keeps_its_port_brings_no_early_announce() -> anyhow::Result<()>
 {
-    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport, Unmapped};
+    use weaver_tunnel::pipe::PortMapFault;
     setup_test_logging();
     const FORWARDED: u16 = 50002;
     const MOVED: u16 = 50003;
-    let report = |port: u16, error: Option<&str>| PortMapped {
+    let report = |port: u16, error: Option<Unmapped>| PortMapped {
         transport: PortmapTransport::NatPmp,
         protocol: PortmapProtocol::Tcp,
         local_port: port,
         external_port: Some(port),
         external_ip: Some(Ipv4Addr::new(198, 51, 100, 7).into()),
-        error: error.map(str::to_owned),
+        error,
     };
     let (reports, received) = tokio::sync::mpsc::unbounded_channel();
     let (forward, mut forwarded) = tokio::sync::mpsc::unbounded_channel();
@@ -550,7 +552,7 @@ async fn test_a_failed_renewal_that_keeps_its_port_brings_no_early_announce() ->
     told.borrow_and_update();
     reports.send(report(
         FORWARDED,
-        Some("the gateway did not answer NAT-PMP"),
+        Some(Unmapped::Tunnel(PortMapFault::NoAnswer)),
     ))?;
     let heard = forwarded.recv().await.context("no failure report")?;
     assert_eq!(heard.external_port, Some(FORWARDED));

@@ -32,7 +32,8 @@ pub struct ExpectedSegmentLayout {
     pub total: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("invalid authoritative NZB segment layout: {self:?}")]
 pub enum AuthoritativeLayoutError {
     FileMissing,
     SegmentOutOfRange,
@@ -210,12 +211,6 @@ pub(super) fn declared_part_end(
         return Some(end);
     }
     (end <= expected.max_file_size).then_some(end)
-}
-
-#[cold]
-#[inline(never)]
-pub(super) fn format_authoritative_layout_error(error: AuthoritativeLayoutError) -> String {
-    format!("invalid authoritative NZB segment layout: {error:?}")
 }
 
 #[cold]

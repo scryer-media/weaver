@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { isTorrentQueueEvent } from "../../data/script-instances.ts";
+import {
+  isQueueEvent,
+  isTorrentQueueEvent,
+  type QueueEvent,
+} from "../../data/script-instances.ts";
 import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
 import type {
+  Named,
   WebhookContentType,
   WebhookDetail,
   WebhookEvent,
@@ -31,11 +36,11 @@ export interface WebhookForm {
   name: string;
   enabled: boolean;
   events: readonly WebhookEvent[];
-  method: WebhookMethod;
+  method: Named<WebhookMethod>;
   address: string;
   route: WebhookRoute;
   body: "DEFAULT" | "TEMPLATE";
-  contentType: WebhookContentType;
+  contentType: Named<WebhookContentType>;
   template: string;
   headers: readonly HeaderRow[];
   username: string;
@@ -186,15 +191,8 @@ export function webhookInput(form: WebhookForm): WebhookInput {
 }
 
 /** A route's own key among the choices. */
-export function routeKey(route: WebhookRoute): string {
-  switch (route.kind) {
-    case "OUTBOUND":
-    case "CROSS_SEED_SEARCH":
-      return route.kind;
-    case "RSS_FEED":
-      return `${route.kind}:${route.feedId}`;
-  }
-}
+export const routeKey = ({ kind, feedId }: WebhookRoute): string =>
+  feedId === null ? kind : `${kind}:${feedId}`;
 
 /**
  * The events a screen lists: without the torrents' own on a server that has
@@ -265,7 +263,7 @@ export type EventGroup = (typeof EVENT_GROUPS)[number];
 // Each event's heading and its place under it: the order a download goes
 // through them. "jobs" holds what a download of either kind raises. A new event
 // does not compile until it is given both.
-const EVENT_PLACE: Record<WebhookEvent, readonly [EventGroup, number]> = {
+const EVENT_PLACE: Record<QueueEvent, readonly [EventGroup, number]> = {
   JOB_ADDED: ["jobs", 0],
   // Said once what the address held was accepted or refused.
   URL_COMPLETED: ["jobs", 1],
@@ -291,14 +289,29 @@ const EVENT_PLACE: Record<WebhookEvent, readonly [EventGroup, number]> = {
   ROUTE_DOWN: ["routes", 1],
 };
 
-/** The events offered, in order under their headings; a heading with none is left out. */
+/**
+ * The events offered, in order under their headings; a heading with none is
+ * left out. Those this page does not know come last, as the server lists them.
+ */
 export function groupedEvents(
   offered: readonly WebhookEventFacts[],
-): { group: EventGroup; events: WebhookEventFacts[] }[] {
-  return EVENT_GROUPS.map((group) => ({
-    group,
-    events: offered
-      .filter(({ event }) => EVENT_PLACE[event][0] === group)
-      .sort((a, b) => EVENT_PLACE[a.event][1] - EVENT_PLACE[b.event][1]),
-  })).filter(({ events }) => events.length > 0);
+): { group: EventGroup | "unknown"; events: WebhookEventFacts[] }[] {
+  const placed = offered.flatMap((entry) =>
+    isQueueEvent(entry.event)
+      ? [{ entry, place: EVENT_PLACE[entry.event] }]
+      : [],
+  );
+  return [
+    ...EVENT_GROUPS.map((group) => ({
+      group,
+      events: placed
+        .filter(({ place }) => place[0] === group)
+        .sort((a, b) => a.place[1] - b.place[1])
+        .map(({ entry }) => entry),
+    })),
+    {
+      group: "unknown" as const,
+      events: offered.filter(({ event }) => !isQueueEvent(event)),
+    },
+  ].filter(({ events }) => events.length > 0);
 }

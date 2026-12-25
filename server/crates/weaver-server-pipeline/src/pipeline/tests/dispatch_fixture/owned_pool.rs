@@ -48,7 +48,9 @@ impl FailureKind {
     }
 
     pub fn infrastructure_wait_reason(self) -> Option<&'static str> {
-        self.0.infrastructure_wait_reason()
+        self.0
+            .infrastructure_wait_reason()
+            .map(|code| code.as_str())
     }
 }
 
@@ -69,7 +71,7 @@ impl FailureClassification {
         Self(DownloadFailure::from_nntp(error))
     }
 
-    pub fn from_lane_acquire_failure(error: Option<&weaver_nntp::NntpError>) -> Self {
+    pub fn from_lane_acquire_failure(error: Option<weaver_nntp::NntpError>) -> Self {
         Self(DownloadFailure::from_lane_acquire_failure(error))
     }
 
@@ -200,7 +202,7 @@ impl DispatchFixture {
                 path_failure: false,
             }],
             result: Err(weaver_nntp::client::DecodedBodyError::Nntp(
-                weaver_nntp::NntpError::Io(std::io::Error::new(
+                weaver_nntp::NntpError::from(std::io::Error::new(
                     std::io::ErrorKind::ConnectionAborted,
                     "the tunnel stopped before this connection finished",
                 )),
@@ -251,7 +253,7 @@ impl DispatchFixture {
         self.0.download_wait_by_job.insert(
             job,
             DownloadWaitStatus {
-                reason: "no eligible NNTP server",
+                reason: crate::jobs::wait_reason::WaitCode::NoEligibleServer,
                 retry_at_epoch_ms: None,
                 pending_count: count,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,

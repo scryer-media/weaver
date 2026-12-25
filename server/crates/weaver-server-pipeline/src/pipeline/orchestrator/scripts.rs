@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::job_failure::JobFailure;
 use crate::pipeline::graph::root::phase::RootPhase;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
@@ -400,7 +401,7 @@ impl Pipeline {
             self.transition_postprocessing_status(
                 job_id,
                 JobStatus::AwaitingQueueScripts,
-                Some("waiting for queue scripts"),
+                crate::pipeline::RuntimeRow::Written,
             );
             self.persist_active_runtime(job_id);
             self.report_job(job_id);
@@ -438,7 +439,11 @@ impl Pipeline {
             .get(&job_id)
             .is_some_and(|job| job.status == JobStatus::AwaitingQueueScripts)
         {
-            self.transition_postprocessing_status(job_id, JobStatus::Downloading, None);
+            self.transition_postprocessing_status(
+                job_id,
+                JobStatus::Downloading,
+                crate::pipeline::RuntimeRow::Kept,
+            );
         }
         self.check_job_completion(job_id).await;
     }
@@ -469,14 +474,16 @@ impl Pipeline {
                 {
                     // No NZB_DELETED event: a job a script marked bad runs no
                     // further queue scripts except NZB_MARKED.
-                    self.fail_job(job_id, "FAILURE/BAD: marked bad by script".into());
+                    self.fail_job(job_id, JobFailure::ScriptMarkedBad);
                     return true;
                 }
             }
             Err(error) => {
                 self.fail_job(
                     job_id,
-                    format!("queue script directives could not be restored: {error}"),
+                    JobFailure::store_unavailable(format_args!(
+                        "queue script directives could not be restored: {error}"
+                    )),
                 );
                 return true;
             }

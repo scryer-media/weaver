@@ -4,6 +4,7 @@
 //! The torrent client: torrents become graph jobs fed by a session on their
 //! route, are read back as one state with its reason, and leave as history.
 
+use crate::jobs::wait_reason::{TorrentSays, WaitReason};
 #[cfg(any(test, feature = "test-support"))]
 use crate::persistence::sql_runtime::Commit;
 #[cfg(any(test, feature = "test-support"))]
@@ -64,6 +65,7 @@ mod scripts;
 pub mod snapshot;
 pub use scripts::ScriptDirs;
 pub mod batch;
+pub mod cause;
 mod checkpoints;
 mod completion;
 pub mod cross_seed;
@@ -97,8 +99,9 @@ mod usage;
 pub mod views;
 pub use crate::torrents::admission::Refusal as AddRefused;
 pub use batch::TorrentSetting;
+use cause::{ConflictCause, ForbiddenCause, InvalidCause};
 use checkpoints::Landing;
-pub use disk_room::disk_warning;
+pub use disk_room::StandingWarning;
 use disk_room::{DiskWait, NoRoom, Relook, RunMark};
 pub use fault::{FailCause, StateFault};
 use intake::client_of;
@@ -447,20 +450,20 @@ pub enum ActionError {
     #[error("no torrent {}", .0.0)]
     NotFound(JobId),
     #[error("a private torrent's seeding goal is not met: {0}")]
-    UnmetGoal(String),
+    UnmetGoal(status::GoalLeft),
     #[error("{0}")]
-    Invalid(String),
+    Invalid(InvalidCause),
     #[error("{0}")]
     State(StateFault),
     // The caller may not use that location (`may_place`).
     #[error("{0}")]
-    Forbidden(String),
+    Forbidden(ForbiddenCause),
     // A rename refused: a name that is not one, taken, or not on disk.
     #[error("{0}")]
     Rename(crate::torrents::rename::RenameRefusal),
     // The change names something the torrent does not hold.
     #[error("{0}")]
-    Conflict(String),
+    Conflict(ConflictCause),
     // A move, a rename or a placing of its files is under way.
     #[error("the torrent is already moving")]
     Moving,
@@ -1305,13 +1308,13 @@ impl TorrentService {
     }
 
     // Why the torrent is kept paused, while its work crashed the daemon.
-    fn crashed(&self, job_id: JobId) -> Option<String> {
+    fn crashed(&self, job_id: JobId) -> Option<weaver_server_base::runtime::panic_trap::Crash> {
         self.inner
             .crash_marks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(job_id)
-            .map(|mark| mark.reason())
+            .map(|mark| mark.crash())
     }
 
     // A resume is the go-ahead to restore a torrent that crashed the daemon:
@@ -2311,7 +2314,8 @@ pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
         // by its key, a code the downloads list puts in words.
         wait_reason: view
             .detail
-            .or_else(|| view.stated.map(|stated| stated.key().to_owned())),
+            .map(|detail| WaitReason::TorrentDetail(TorrentSays::new(detail)))
+            .or_else(|| view.stated.map(|stated| stated.wait().into())),
         created_at_ms: view.added_at_ms,
         metadata: metadata.unwrap_or(view.metadata),
         shortfall: None,

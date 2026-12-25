@@ -60,7 +60,12 @@ impl reqwest::dns::Resolve for Names {
 fn leg(
     route: &Arc<Counted>,
     names: &Arc<AtomicUsize>,
-) -> LegClients<impl Fn() -> Result<reqwest::ClientBuilder, String> + Send + Sync + 'static> {
+) -> LegClients<
+    impl Fn() -> Result<reqwest::ClientBuilder, crate::torrents::leg_fault::LegFault>
+    + Send
+    + Sync
+    + 'static,
+> {
     let names = Arc::clone(names);
     LegClients::new(
         move || {
@@ -213,7 +218,7 @@ async fn an_i2p_torrent_on_a_leg_with_no_i2p_asks_no_resolver_and_dials_nothing(
         .clone();
     let error = rows[0].last.clone().unwrap().result.unwrap_err();
     assert_eq!(
-        (error.kind, error.message.as_str()),
+        (error.kind, error.message().as_str()),
         (AnnounceErrorKind::NoI2p, "the route has no I2P")
     );
     while session.stats_snapshot().web_seeds.failed == 0 {

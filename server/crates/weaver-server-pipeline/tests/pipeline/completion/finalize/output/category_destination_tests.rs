@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::working_dir::DirectoryOwnerFault;
+use crate::post_processing::effects::ScriptDirectoryFault;
 use weaver_server_disk::store::Location;
 
 fn category(
@@ -75,7 +77,7 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
             .await
             .unwrap_err();
     assert!(
-        matches!(error, MoveToCompleteFailure::Operational(message) if message.contains("does not exist"))
+        matches!(error, MoveToCompleteFailure::Operational(MoveFault::ScriptDirectoryMissing(path)) if path == missing)
     );
     crate::jobs::working_dir::mark_weaver_owned_working_dir(
         &Location::local(&complete),
@@ -91,9 +93,12 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
     )
     .await
     .unwrap_err();
-    assert!(
-        matches!(error, MoveToCompleteFailure::Security(message) if message.contains("foreign ownership marker"))
-    );
+    assert!(matches!(
+        error,
+        MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(
+            ScriptDirectoryFault::OwnerUnread(DirectoryOwnerFault::Foreign)
+        ))
+    ));
     assert_eq!(
         std::fs::read(source.join("payload.bin")).unwrap(),
         b"payload"
@@ -113,9 +118,10 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
         let error = validate_script_move_destination(db, context, &Location::local(&alias))
             .await
             .unwrap_err();
-        assert!(
-            matches!(error, MoveToCompleteFailure::Security(message) if message.contains("changed after reservation"))
-        );
+        assert!(matches!(
+            error,
+            MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectoryChanged)
+        ));
         assert!(actual.exists());
         assert!(
             std::fs::symlink_metadata(alias)
@@ -168,21 +174,29 @@ async fn a_destination_on_a_share_is_held_to_the_same_roots_and_owners() {
         async move { validate_script_move_destination(db, context, &at).await }
     };
     judged(&destination).await.unwrap();
-    for (at, said) in [
-        (&elsewhere, "outside the complete and category roots"),
-        (&complete, "configured complete or category root"),
-    ] {
-        let error = judged(at).await.unwrap_err();
-        assert!(
-            matches!(&error, MoveToCompleteFailure::Security(message) if message.contains(said)),
-            "{error:?}"
-        );
-    }
+    assert!(matches!(
+        judged(&elsewhere).await.unwrap_err(),
+        MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(
+            ScriptDirectoryFault::OutsideRoots
+        ))
+    ));
+    assert!(matches!(
+        judged(&complete).await.unwrap_err(),
+        MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(
+            ScriptDirectoryFault::HoldsRoot
+        ))
+    ));
     crate::jobs::working_dir::mark_weaver_owned_working_dir(&complete, &destination, JobId(2))
         .unwrap();
     let error = judged(&destination).await.unwrap_err();
     assert!(
-        matches!(error, MoveToCompleteFailure::Security(message) if message.contains("foreign ownership marker"))
+        matches!(
+            error,
+            MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(
+                ScriptDirectoryFault::OwnerUnread(DirectoryOwnerFault::Foreign)
+            ))
+        ),
+        "{error:?}"
     );
 }
 

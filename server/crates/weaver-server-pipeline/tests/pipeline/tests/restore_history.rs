@@ -13,9 +13,9 @@ use weaver_server_disk::store::Location;
 use weaver_server_history::history::retention::HistoryInternalQueries;
 use weaver_server_pipeline::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_pipeline::history::queries::HistoryQueries;
-use weaver_server_pipeline::history::{
-    nzbget_state::HistoryNzbgetStateQueries, timeline::HistoryTimelineQueries,
-};
+use weaver_server_pipeline::history::timeline::HistoryTimelineQueries;
+use weaver_server_pipeline::jobs::model::DownloadState;
+use weaver_server_pipeline::jobs::model::HistoryStatus;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
 use weaver_server_pipeline::jobs::repository::JobsRepositoryQueries;
 use weaver_server_pipeline::pipeline::Pipeline;
@@ -72,7 +72,7 @@ async fn delete_history_removes_intermediate_output_dir() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "History Cleanup",
-            "failed",
+            HistoryStatus::Failed,
             output_dir.clone(),
         ))
         .unwrap();
@@ -114,7 +114,7 @@ async fn delete_history_with_a_stale_marker_removes_the_row_and_keeps_the_dir() 
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "History Stale Marker",
-            "failed",
+            HistoryStatus::Failed,
             output_dir.clone(),
         ))
         .unwrap();
@@ -150,7 +150,8 @@ async fn delete_history_removes_db_only_history_row() {
     .await
     .unwrap();
 
-    let row = history_row_with_output_dir(job_id, "History DB NZB", "failed", output_dir);
+    let row =
+        history_row_with_output_dir(job_id, "History DB NZB", HistoryStatus::Failed, output_dir);
     database(&pipeline).insert_job_history(&row).unwrap();
 
     let outcome = delete_history_batch(&mut pipeline, &[job_id], false).await;
@@ -196,7 +197,7 @@ async fn delete_history_batch_keeps_complete_output_dir() {
         .insert_job_history(&history_row_with_output_dir(
             failed_job_id,
             "Failed History Cleanup",
-            "failed",
+            HistoryStatus::Failed,
             failed_output_dir.clone(),
         ))
         .unwrap();
@@ -204,7 +205,7 @@ async fn delete_history_batch_keeps_complete_output_dir() {
         .insert_job_history(&history_row_with_output_dir(
             complete_job_id,
             "Complete History Cleanup",
-            "complete",
+            HistoryStatus::Complete,
             complete_output_dir.clone(),
         ))
         .unwrap();
@@ -261,7 +262,7 @@ async fn delete_history_with_files_removes_a_failed_job_s_whole_working_dir() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "History Failed Volumes",
-            "failed",
+            HistoryStatus::Failed,
             output_dir.clone(),
         ))
         .unwrap();
@@ -302,7 +303,7 @@ async fn housekeeping_removes_an_old_failed_job_s_files_and_keeps_its_record() {
     database(&pipeline)
         .insert_job_history(&history_row_finished_at(
             job_id,
-            "failed",
+            HistoryStatus::Failed,
             output_dir.clone(),
             100,
         ))
@@ -339,7 +340,7 @@ async fn housekeeping_leaves_an_unmarked_recorded_folder_and_lists_its_job_once(
     database(&pipeline)
         .insert_job_history(&history_row_finished_at(
             job_id,
-            "failed",
+            HistoryStatus::Failed,
             working_dir.clone(),
             100,
         ))
@@ -384,9 +385,14 @@ async fn housekeeping_stamps_nothing_while_the_intermediate_root_is_away() {
     let delivery = complete_dir.join("Harbor");
     tokio::fs::create_dir_all(&delivery).await.unwrap();
     database(&pipeline)
-        .insert_job_history(&history_row_finished_at(delivered, "failed", delivery, 2))
+        .insert_job_history(&history_row_finished_at(
+            delivered,
+            HistoryStatus::Failed,
+            delivery,
+            2,
+        ))
         .unwrap();
-    let mut bare = history_row_finished_at(unrecorded, "failed", PathBuf::new(), 2);
+    let mut bare = history_row_finished_at(unrecorded, HistoryStatus::Failed, PathBuf::new(), 2);
     bare.output_dir = None;
     database(&pipeline).insert_job_history(&bare).unwrap();
     report_all(&pipeline);
@@ -428,9 +434,9 @@ async fn housekeeping_pages_remove_what_the_unpaged_listing_named() {
             (n % 3) as i64
         };
         let status = if n.is_multiple_of(11) {
-            "partial"
+            HistoryStatus::Partial
         } else {
-            "failed"
+            HistoryStatus::Failed
         };
         database(&pipeline)
             .insert_job_history(&history_row_finished_at(
@@ -500,7 +506,7 @@ async fn housekeeping_stamps_a_failed_job_once_it_has_no_more_to_do_for_it() {
     let working = marked_working_dir(&intermediate_dir, "swept-whole", swept).await;
     for (id, dir) in [(delivered, delivery.clone()), (swept, working.clone())] {
         database(&pipeline)
-            .insert_job_history(&history_row_finished_at(id, "failed", dir, 2))
+            .insert_job_history(&history_row_finished_at(id, HistoryStatus::Failed, dir, 2))
             .unwrap();
     }
     report_all(&pipeline);
@@ -530,7 +536,7 @@ async fn housekeeping_stamps_a_failed_job_once_it_has_no_more_to_do_for_it() {
     database(&pipeline)
         .archive_job(
             swept,
-            &history_row_finished_at(swept, "failed", again.clone(), 3),
+            &history_row_finished_at(swept, HistoryStatus::Failed, again.clone(), 3),
         )
         .unwrap();
     assert_eq!(swept_at(&pipeline, swept).await, None);
@@ -600,7 +606,7 @@ async fn housekeeping_with_the_setting_off_leaves_a_failed_job_s_files() {
     database(&pipeline)
         .insert_job_history(&history_row_finished_at(
             job_id,
-            "failed",
+            HistoryStatus::Failed,
             output_dir.clone(),
             2,
         ))
@@ -665,7 +671,7 @@ async fn a_page_step_with_no_reading_of_the_root_stops_the_sweep() {
     let temp_dir = tempfile::tempdir().unwrap();
     let (pipeline, _, _) = new_direct_pipeline(&temp_dir).await;
     let id = JobId(30092);
-    let mut row = history_row_finished_at(id, "failed", PathBuf::new(), 2);
+    let mut row = history_row_finished_at(id, HistoryStatus::Failed, PathBuf::new(), 2);
     row.output_dir = None;
     database(&pipeline).insert_job_history(&row).unwrap();
     report_all(&pipeline);
@@ -696,7 +702,12 @@ async fn jobs_under_one_missing_folder_cost_one_check_and_are_not_stamped() {
     for id in &ids {
         let dir = gone.join(format!("job-{}", id.0));
         database(&pipeline)
-            .insert_job_history(&history_row_finished_at(*id, "failed", dir.clone(), 2))
+            .insert_job_history(&history_row_finished_at(
+                *id,
+                HistoryStatus::Failed,
+                dir.clone(),
+                2,
+            ))
             .unwrap();
         page.push((*id, Some(dir)));
     }
@@ -704,7 +715,7 @@ async fn jobs_under_one_missing_folder_cost_one_check_and_are_not_stamped() {
     database(&pipeline)
         .insert_job_history(&history_row_finished_at(
             settled,
-            "failed",
+            HistoryStatus::Failed,
             settled_dir.clone(),
             2,
         ))
@@ -752,7 +763,12 @@ async fn a_job_under_a_missing_folder_gives_up_what_the_reading_found_and_is_the
     let gone = temp_dir.path().join("tv");
     let recorded = gone.join("Harbor");
     database(&pipeline)
-        .insert_job_history(&history_row_finished_at(id, "failed", recorded.clone(), 2))
+        .insert_job_history(&history_row_finished_at(
+            id,
+            HistoryStatus::Failed,
+            recorded.clone(),
+            2,
+        ))
         .unwrap();
     report_all(&pipeline);
     let mut places = SweepPage::read(vec![(id, working_dir.clone())], 0);
@@ -805,7 +821,7 @@ async fn a_script_a_later_job_gains_mid_page_keeps_its_folder() {
     let first_dir = marked_working_dir(&intermediate_dir, "first", first).await;
     let marked_dir = marked_working_dir(&intermediate_dir, "marked", marked).await;
     for id in [first, marked] {
-        let mut row = history_row_finished_at(id, "failed", PathBuf::new(), 2);
+        let mut row = history_row_finished_at(id, HistoryStatus::Failed, PathBuf::new(), 2);
         row.output_dir = None;
         database(&pipeline).insert_job_history(&row).unwrap();
     }
@@ -852,7 +868,7 @@ async fn a_reading_that_missed_an_entry_sweeps_what_it_found_and_stamps_no_job()
     let (found, missed) = (JobId(30095), JobId(30096));
     let found_dir = marked_working_dir(&intermediate_dir, "found", found).await;
     for id in [found, missed] {
-        let mut row = history_row_finished_at(id, "failed", PathBuf::new(), 2);
+        let mut row = history_row_finished_at(id, HistoryStatus::Failed, PathBuf::new(), 2);
         row.output_dir = None;
         database(&pipeline).insert_job_history(&row).unwrap();
     }
@@ -884,7 +900,7 @@ async fn a_sweep_page_works_from_the_one_reading_of_the_root_it_is_given() {
     let unread_dir = marked_working_dir(&intermediate_dir, "sweep-unread", unread).await;
     for (id, dir) in [(read, read_dir.clone()), (unread, unread_dir.clone())] {
         database(&pipeline)
-            .insert_job_history(&history_row_finished_at(id, "failed", dir, 2))
+            .insert_job_history(&history_row_finished_at(id, HistoryStatus::Failed, dir, 2))
             .unwrap();
     }
     report_all(&pipeline);
@@ -926,10 +942,20 @@ async fn a_swept_job_holds_no_other_job_of_its_page_and_the_stamp_takes_only_lis
     let first_dir = marked_working_dir(&intermediate_dir, "step-first", first).await;
     let second_dir = marked_working_dir(&intermediate_dir, "step-second", second).await;
     for (id, status, dir, finished) in [
-        (first, "failed", first_dir.clone(), 2),
-        (second, "failed", second_dir.clone(), 2),
-        (again, "failed", intermediate_dir.join("step-again"), 500),
-        (done, "complete", intermediate_dir.join("step-done"), 2),
+        (first, HistoryStatus::Failed, first_dir.clone(), 2),
+        (second, HistoryStatus::Failed, second_dir.clone(), 2),
+        (
+            again,
+            HistoryStatus::Failed,
+            intermediate_dir.join("step-again"),
+            500,
+        ),
+        (
+            done,
+            HistoryStatus::Complete,
+            intermediate_dir.join("step-done"),
+            2,
+        ),
     ] {
         database(&pipeline)
             .insert_job_history(&history_row_finished_at(id, status, dir, finished))
@@ -1147,12 +1173,12 @@ async fn housekeeping_takes_only_what_an_old_failure_or_a_rowless_marker_account
         .unwrap();
 
     for row in [
-        history_row_finished_at(fresh, "failed", fresh_dir.clone(), 1_000),
-        history_row_finished_at(partial, "partial", partial_dir.clone(), 2),
-        history_row_finished_at(complete, "complete", complete_dir.clone(), 2),
-        history_row_finished_at(foreign, "failed", foreign_dir.clone(), 2),
-        history_row_finished_at(moved, "failed", moved_dir.clone(), 2),
-        history_row_finished_at(live, "failed", live_dir.clone(), 2),
+        history_row_finished_at(fresh, HistoryStatus::Failed, fresh_dir.clone(), 1_000),
+        history_row_finished_at(partial, HistoryStatus::Partial, partial_dir.clone(), 2),
+        history_row_finished_at(complete, HistoryStatus::Complete, complete_dir.clone(), 2),
+        history_row_finished_at(foreign, HistoryStatus::Failed, foreign_dir.clone(), 2),
+        history_row_finished_at(moved, HistoryStatus::Failed, moved_dir.clone(), 2),
+        history_row_finished_at(live, HistoryStatus::Failed, live_dir.clone(), 2),
     ] {
         database(&pipeline).insert_job_history(&row).unwrap();
     }
@@ -1262,7 +1288,7 @@ async fn delete_history_reports_a_failed_cleanup_as_deleted_with_its_error() {
             .insert_job_history(&history_row_with_output_dir(
                 job_id,
                 name,
-                "failed",
+                HistoryStatus::Failed,
                 output_dir.clone(),
             ))
             .unwrap();
@@ -1355,7 +1381,7 @@ async fn history_deletion_waits_for_scripts_without_blocking_commands() {
             .insert_job_history(&history_row_with_output_dir(
                 job_id,
                 "Script Delete",
-                "failed",
+                HistoryStatus::Failed,
                 output_dir.clone(),
             ))
             .unwrap();
@@ -1372,7 +1398,7 @@ async fn history_deletion_waits_for_scripts_without_blocking_commands() {
                 .insert_job_history(&history_row_with_output_dir(
                     other_job,
                     "Script-free Delete",
-                    "failed",
+                    HistoryStatus::Failed,
                     intermediate_dir.join("script-free-delete-job"),
                 ))
                 .unwrap();
@@ -1482,7 +1508,7 @@ async fn record_job_history_retains_failed_job_nzb() {
         &mut pipeline,
         job_id,
         JobStatus::Failed {
-            error: "boom".to_string(),
+            error: weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("boom"),
         },
     );
     record_history(&mut pipeline, job_id);
@@ -1492,7 +1518,7 @@ async fn record_job_history_retains_failed_job_nzb() {
         .get_job_history(job_id.0)
         .unwrap()
         .unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, HistoryStatus::Failed);
     assert_eq!(
         history.nzb_path.as_deref(),
         Some(expected_nzb_path.to_str().unwrap())
@@ -1529,7 +1555,7 @@ async fn record_job_history_retains_complete_job_nzb() {
         .get_job_history(job_id.0)
         .unwrap()
         .unwrap();
-    assert_eq!(history.status, "complete");
+    assert_eq!(history.status, HistoryStatus::Complete);
     assert_eq!(
         history.nzb_path.as_deref(),
         Some(expected_nzb_path.to_str().unwrap())
@@ -1554,7 +1580,11 @@ async fn job_failed_event_publishes_after_history_archive_commits() {
     insert_active_job(&mut pipeline, job_id, spec).await;
 
     let release = hold_database_writer(&pipeline);
-    fail_job(&mut pipeline, job_id, "durable failure".to_string());
+    fail_job(
+        &mut pipeline,
+        job_id,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("durable failure"),
+    );
     settle_failed_releases(&mut pipeline).await;
 
     assert!(
@@ -1580,7 +1610,7 @@ async fn job_failed_event_publishes_after_history_archive_commits() {
     let archived = database(&pipeline).get_job_history(job_id.0).unwrap();
     assert_eq!(
         archived.map(|row| row.status),
-        Some("failed".to_string()),
+        Some(HistoryStatus::Failed),
         "history row must be readable as soon as the failure event is observed"
     );
     let listed = database(&pipeline)
@@ -1615,7 +1645,11 @@ async fn a_failed_job_leaves_only_what_it_delivered_in_its_working_dir() {
         if let Some(delivered) = delivered {
             std::fs::write(working_dir.join(delivered), b"delivered").unwrap();
         }
-        fail_job(&mut pipeline, job_id, "refused".to_string());
+        fail_job(
+            &mut pipeline,
+            job_id,
+            weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("refused"),
+        );
         // The history row waits on the release, which comes back as an
         // event the actor hears.
         settle_failed_releases(&mut pipeline).await;
@@ -1650,45 +1684,41 @@ async fn failed_history_row_keeps_why_the_job_failed() {
     let temp_dir = tempfile::tempdir().unwrap();
     let (mut pipeline, _, _) = new_direct_pipeline(&temp_dir).await;
     let mut events = handle(&pipeline).subscribe_events();
+    use weaver_server_pipeline::jobs::job_failure::JobFailure;
+
     let cases = [
         (
             30051,
             JobStatus::Repairing,
-            "not enough recovery blocks",
-            weaver_server_pipeline::history::HistoryFailureKind::Repair,
+            JobFailure::repair_failed("not enough recovery blocks"),
         ),
         (
             30052,
             JobStatus::Extracting,
-            "invalid password for encrypted archive",
-            weaver_server_pipeline::history::HistoryFailureKind::Password,
+            JobFailure::password_required("invalid password for encrypted archive"),
         ),
         (
             30053,
             JobStatus::Extracting,
-            "write failed: No space left on device (os error 28)",
-            weaver_server_pipeline::history::HistoryFailureKind::DiskFull,
+            JobFailure::disk_full("write failed: No space left on device (os error 28)"),
         ),
         (
             30054,
             JobStatus::Extracting,
-            "unexpected end of archive",
-            weaver_server_pipeline::history::HistoryFailureKind::Unpack,
+            JobFailure::archive_unreadable("unexpected end of archive"),
         ),
         (
             30055,
             JobStatus::Moving,
-            "could not move the output",
-            weaver_server_pipeline::history::HistoryFailureKind::Move,
+            JobFailure::move_failed("could not move the output"),
         ),
         (
             30056,
             JobStatus::Downloading,
-            "too many articles are missing",
-            weaver_server_pipeline::history::HistoryFailureKind::Health,
+            JobFailure::missing_articles("too many articles are missing"),
         ),
     ];
-    for (id, status, error, expected) in cases {
+    for (id, status, failure) in cases {
         let job_id = JobId(id);
         let spec = standalone_job_spec(
             &format!("Failure Kind {id}"),
@@ -1696,15 +1726,16 @@ async fn failed_history_row_keeps_why_the_job_failed() {
         );
         insert_active_job(&mut pipeline, job_id, spec).await;
         set_installed_status(&mut pipeline, job_id, status);
-        fail_job(&mut pipeline, job_id, error.to_string());
+        fail_job(&mut pipeline, job_id, failure.clone());
         settle_failed_releases(&mut pipeline).await;
         wait_for_job_event(
             &mut events,
             |event| matches!(event, PipelineEvent::JobFailed { job_id: failed, .. } if *failed == job_id),
         )
         .await;
-        let states = database(&pipeline).nzbget_history_states(&[id]).unwrap();
-        assert_eq!(states[&id].failure_kind, Some(expected), "{error}");
+        let row = database(&pipeline).get_job_history(id).unwrap().unwrap();
+        assert_eq!(row.failure_code(), Some(failure.code()), "{failure}");
+        assert_eq!(row.error_message, Some(failure.to_string()));
     }
 }
 
@@ -1807,7 +1838,7 @@ async fn restore_job_normalizes_persisted_checking_to_queued_when_work_remains()
             detected_archives: HashMap::new(),
             file_identities: HashMap::new(),
             status: JobStatus::Checking,
-            download_state: Some(weaver_server_pipeline::jobs::model::DownloadState::Checking),
+            download_state: Some(DownloadState::Checking),
             post_state: Some(weaver_server_pipeline::jobs::model::PostState::Idle),
             run_state: Some(weaver_server_pipeline::jobs::model::RunState::Active),
             queued_repair_at_epoch_ms: None,
@@ -1822,10 +1853,7 @@ async fn restore_job_normalizes_persisted_checking_to_queued_when_work_remains()
         .unwrap();
 
     let download_state = installed_download_state(&pipeline, job_id);
-    assert!(matches!(
-        download_state,
-        weaver_server_pipeline::jobs::model::DownloadState::Queued
-    ));
+    assert!(matches!(download_state, DownloadState::Queued));
 }
 
 #[tokio::test]
@@ -1856,7 +1884,7 @@ async fn restore_job_normalizes_persisted_checking_to_complete_when_no_work_rema
             detected_archives: HashMap::new(),
             file_identities: HashMap::new(),
             status: JobStatus::Checking,
-            download_state: Some(weaver_server_pipeline::jobs::model::DownloadState::Checking),
+            download_state: Some(DownloadState::Checking),
             post_state: Some(weaver_server_pipeline::jobs::model::PostState::Idle),
             run_state: Some(weaver_server_pipeline::jobs::model::RunState::Active),
             queued_repair_at_epoch_ms: None,
@@ -1871,10 +1899,7 @@ async fn restore_job_normalizes_persisted_checking_to_complete_when_no_work_rema
         .unwrap();
 
     let download_state = installed_download_state(&pipeline, job_id);
-    assert!(matches!(
-        download_state,
-        weaver_server_pipeline::jobs::model::DownloadState::Complete
-    ));
+    assert!(matches!(download_state, DownloadState::Complete));
 }
 
 #[tokio::test]
@@ -1938,14 +1963,14 @@ async fn restore_job_reemits_open_download_finalization_and_drains_it() {
             weaver_server_composition::JobEvent {
                 job_id: job_id.0,
                 timestamp: 1,
-                kind: "JobCreated".to_string(),
+                kind: weaver_server_history::history::event_kind::EventKind::JobCreated.into(),
                 message: "created".to_string(),
                 file_id: None,
             },
             weaver_server_composition::JobEvent {
                 job_id: job_id.0,
                 timestamp: 2,
-                kind: "DownloadFinished".to_string(),
+                kind: weaver_server_history::history::event_kind::EventKind::DownloadFinished.into(),
                 message: "download finished".to_string(),
                 file_id: Some(
                     weaver_server_history::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER.to_string(),
@@ -1962,7 +1987,7 @@ async fn restore_job_reemits_open_download_finalization_and_drains_it() {
             detected_archives: HashMap::new(),
             file_identities: HashMap::new(),
             status: JobStatus::Downloading,
-            download_state: Some(weaver_server_pipeline::jobs::model::DownloadState::Complete),
+            download_state: Some(DownloadState::Complete),
             post_state: Some(weaver_server_pipeline::jobs::model::PostState::Idle),
             run_state: Some(weaver_server_pipeline::jobs::model::RunState::Active),
             queued_repair_at_epoch_ms: None,
@@ -2071,7 +2096,7 @@ async fn record_job_history_purges_terminal_job_runtime_and_queue_metrics() {
     assert!(database(&pipeline).load_active_jobs().unwrap().is_empty());
     let history = database(&pipeline).get_job_history(job_id.0).unwrap();
     assert!(history.is_some());
-    assert_eq!(history.unwrap().status, "complete");
+    assert_eq!(history.unwrap().status, HistoryStatus::Complete);
     assert!(installed_status(&pipeline, job_id).is_none());
     assert_eq!(
         metrics(&pipeline)
@@ -2164,7 +2189,7 @@ async fn parking_a_job_keeps_its_working_dir() {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        HistoryStatus::Cancelled
     );
     // Nothing was scheduled to remove the directory.
     assert!(working_dir.join("parked.part").exists());
@@ -2181,7 +2206,9 @@ async fn updating_history_edits_the_row_and_the_finished_job() {
     fail_job(
         &mut pipeline,
         job_id,
-        "too many articles are missing".to_string(),
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "too many articles are missing",
+        ),
     );
     settle_failed_releases(&mut pipeline).await;
     wait_for_job_event(
@@ -2323,7 +2350,7 @@ async fn job_completed_event_publishes_after_history_archive_commits() {
     let archived = database(&pipeline).get_job_history(job_id.0).unwrap();
     assert_eq!(
         archived.map(|row| row.status),
-        Some("complete".to_string()),
+        Some(HistoryStatus::Complete),
         "history row must be readable as soon as the completion event is observed"
     );
     let listed = database(&pipeline)
@@ -2487,7 +2514,9 @@ async fn a_failed_job_whose_folder_release_outlasts_the_shutdown_bound_is_still_
     fail_job(
         &mut pipeline,
         job_id,
-        "too many articles are missing".to_string(),
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "too many articles are missing",
+        ),
     );
     // The release ran; its report is handed back to the actor only long
     // after the bound on a step that writes nothing.
@@ -2509,7 +2538,7 @@ async fn a_failed_job_whose_folder_release_outlasts_the_shutdown_bound_is_still_
             .get_job_history(job_id.0)
             .unwrap()
             .map(|row| row.status),
-        Some("failed".to_string()),
+        Some(HistoryStatus::Failed),
         "the failure is recorded before the pipeline is down"
     );
 }

@@ -19,12 +19,13 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_tx,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_torrent::torrent_from_bytes;
 
 use super::persistence::{stored, update_column_tx};
@@ -307,8 +308,8 @@ async fn files_page(
 fn indexed_file(row: &SqlRow) -> Result<IndexedFile, StateError> {
     let file = row.i64("file_index")?;
     Ok(IndexedFile {
-        job_id: JobId(count(row, "job_id")?),
-        file: u32::try_from(file).map_err(|_| corrupt("file index", file))?,
+        job_id: JobId(count(row, TorrentColumn::JobId)?),
+        file: u32::try_from(file).map_err(|_| corrupt(TorrentColumn::FileIndex, file))?,
     })
 }
 
@@ -477,7 +478,7 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
             let mut ids = Vec::with_capacity(page.len());
             let mut bytes = 0u64;
             for row in &page {
-                bytes = bytes.saturating_add(count(row, "bytes")?);
+                bytes = bytes.saturating_add(count(row, TorrentColumn::Bytes)?);
                 if !ids.is_empty() && bytes > BACKFILL_BYTES {
                     break;
                 }
@@ -531,28 +532,32 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
             let datastore = self.borrow().datastore();
             let now = epoch_seconds();
             let indexed = self.borrow().run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "index_stored_torrent_files", |tx| {
-                    let files = Arc::clone(&files);
-                    Box::pin(async move {
-                        let ids: Vec<i64> = files.iter().map(|(id, _)| *id).collect();
-                        let there = still_stored_tx(tx, &ids).await?;
-                        let rows: Vec<_> = files
-                            .iter()
-                            .filter(|(id, _)| there.contains_key(id))
-                            .map(|(id, rows)| (*id, rows))
-                            .collect();
-                        insert_tx(tx, &rows).await?;
-                        let titles: Vec<_> = rows
-                            .iter()
-                            .map(|(id, rows)| (*id, there[id].as_str(), rows.only()))
-                            .collect();
-                        super::title_key::write_tx(tx, &titles).await?;
-                        if let Some(place) = place {
-                            save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
-                        }
-                        Ok(rows.len() as u64)
-                    })
-                })
+                SqlRuntime::run_in_transaction(
+                    &datastore,
+                    WriteLabel::IndexStoredTorrentFiles,
+                    |tx| {
+                        let files = Arc::clone(&files);
+                        Box::pin(async move {
+                            let ids: Vec<i64> = files.iter().map(|(id, _)| *id).collect();
+                            let there = still_stored_tx(tx, &ids).await?;
+                            let rows: Vec<_> = files
+                                .iter()
+                                .filter(|(id, _)| there.contains_key(id))
+                                .map(|(id, rows)| (*id, rows))
+                                .collect();
+                            insert_tx(tx, &rows).await?;
+                            let titles: Vec<_> = rows
+                                .iter()
+                                .map(|(id, rows)| (*id, there[id].as_str(), rows.only()))
+                                .collect();
+                            super::title_key::write_tx(tx, &titles).await?;
+                            if let Some(place) = place {
+                                save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
+                            }
+                            Ok(rows.len() as u64)
+                        })
+                    },
+                )
                 .await
             })?;
             pass.indexed += indexed;

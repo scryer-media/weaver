@@ -31,8 +31,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sevenz_turbo::Password;
 use weaver_graph::{
     Budget, ByteRange, Claim, Coverage, Delivery, Durable, Emit, Engine, Extent, Extraction, Facts,
-    Give, Handed, Kind, Located, MemberId, Object, Placement, Posting, Pull, Seek, Standing, Take,
-    VolumeIndex, Weight, Why,
+    Give, Handed, Kind, Located, MemberId, Object, PartsFault, Placement, Posting, Pull, Seek,
+    Standing, Take, VolumeIndex, Weight, Why,
 };
 use zeroize::Zeroizing;
 
@@ -310,11 +310,11 @@ impl Durable for SevenZipStore {
     // 11: a kept cipher block says whether an arrival started inside it.
     const VERSION: u16 = 11;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.grid.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.grid.restore_parts(give)
     }
 

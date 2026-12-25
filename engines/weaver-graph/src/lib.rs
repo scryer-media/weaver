@@ -53,8 +53,8 @@ pub use evidence::{Algorithm, Digest, Evidence, Evidenced};
 #[cfg(any(test, feature = "test-support"))]
 pub use facts::sealed_encodes;
 pub use facts::{
-    Change, Durable, Facts, Give, Part, Restore, RestoreError, Sealed, Shelf, Take, Taken,
-    decode_parts, encode_parts, encode_since,
+    Change, Durable, Facts, Give, Part, PartsFault, Restore, RestoreError, Sealed, Shelf, Take,
+    Taken, decode_parts, encode_parts, encode_since,
 };
 pub use known::known_type;
 pub use marks::{Marked, Marks};

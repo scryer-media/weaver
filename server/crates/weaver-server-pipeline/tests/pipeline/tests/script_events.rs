@@ -102,7 +102,7 @@ async fn cancellation_cleanup_waits_for_the_jobs_deletion_event() {
         .enqueue_script_event(&context, 1)
         .unwrap()
         .unwrap();
-    claim_started_run(database(&pipeline), &run_id, "test_claim_deleted_script");
+    claim_started_run(database(&pipeline), &run_id);
     let working_dir = working_dir(&pipeline, job_id).clone();
     let staging_dir = temp.path().join("cancel-staging");
     std::fs::create_dir_all(&working_dir).unwrap();
@@ -168,7 +168,7 @@ async fn a_late_queue_event_leaves_a_job_that_moved_on_alone() {
     insert_active_job(&mut pipeline, job_id, standalone_job_spec("moved-on", &[])).await;
     // Failed while it waited, as a job marked bad is.
     let failed = JobStatus::Failed {
-        error: "FAILURE/BAD: marked bad by script".into(),
+        error: weaver_server_pipeline::jobs::job_failure::JobFailure::ScriptMarkedBad,
     };
     set_job_status_for_test(&mut pipeline, job_id, failed.clone());
     mark_queue_script_waiting(&mut pipeline, job_id);
@@ -297,7 +297,7 @@ async fn a_job_marked_bad_on_arrival_fails_when_its_hold_ends() {
         .map(|job| job.status.clone())
         .or_else(|| installed_status(&pipeline, job_id).cloned());
     assert!(
-        matches!(&status, Some(JobStatus::Failed { error }) if error.contains("FAILURE/BAD")),
+        matches!(&status, Some(JobStatus::Failed { error }) if error.to_string().contains("FAILURE/BAD")),
         "{status:?}"
     );
 }
@@ -390,7 +390,7 @@ async fn file_only_scripts_hold_the_pre_move_barrier_without_downloaded_subscrib
         .unwrap();
     // A claimed run cannot be superseded or executed by the worker. The test
     // releases it explicitly, independent of thread scheduling or script speed.
-    claim_started_run(database(&pipeline), &run_id, "test_claim_file_script");
+    claim_started_run(database(&pipeline), &run_id);
     let downloaded = queue_context(&pipeline, job_id, QueueEvent::NzbDownloaded).unwrap();
     let admission = admit_queue_event(database(&pipeline), downloaded, true).await;
     assert!(admission.is_none(), "no NZB_DOWNLOADED subscriber");
@@ -419,11 +419,19 @@ async fn a_health_failure_raises_the_jobs_deletion_for_health() {
     let after_health = queue_context(&pipeline, health, QueueEvent::NzbMarked).unwrap();
     let after_other = queue_context(&pipeline, other, QueueEvent::NzbMarked).unwrap();
 
-    fail_on_health(&mut pipeline, health, "first articles are missing".into());
+    fail_on_health(
+        &mut pipeline,
+        health,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "first articles are missing",
+        ),
+    );
     fail_job(
         &mut pipeline,
         other,
-        "lantern.rar withheld for want of its password".into(),
+        weaver_server_pipeline::jobs::job_failure::JobFailure::password_required(
+            "lantern.rar withheld for want of its password",
+        ),
     );
     settle_failed_releases(&mut pipeline).await;
 
@@ -576,7 +584,13 @@ async fn a_job_written_to_history_is_told_finished_as_its_row_says() {
 
     let short = JobId(182);
     insert_active_job(&mut pipeline, short, standalone_job_spec("short", &[])).await;
-    fail_job(&mut pipeline, short, "the archive is damaged".into());
+    fail_job(
+        &mut pipeline,
+        short,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::archive_unreadable(
+            "the archive is damaged",
+        ),
+    );
     settle_failed_releases(&mut pipeline).await;
     let finished = told.next_of(QueueEvent::JobFinished).await;
     assert_eq!(finished.job_id, Some(short.0));
@@ -587,7 +601,10 @@ async fn a_job_written_to_history_is_told_finished_as_its_row_says() {
         .get_job_history(short.0)
         .unwrap()
         .unwrap();
-    assert_eq!(row.status, "failed");
+    assert_eq!(
+        row.status,
+        weaver_server_pipeline::jobs::model::HistoryStatus::Failed
+    );
 }
 
 // A delivered job is told finished with the files it left whole.

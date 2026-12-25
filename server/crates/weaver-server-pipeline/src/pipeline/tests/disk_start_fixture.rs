@@ -228,7 +228,7 @@ pub fn shown(pipeline: &Pipeline, id: u64) -> (Option<String>, Option<u64>, Opti
     pipeline.shared_state.queue.read(|inner| {
         let info = inner.job(JobId(id)).unwrap().info(&inner.globals);
         (
-            info.download_wait_reason,
+            info.download_wait_reason.map(|reason| reason.to_string()),
             info.disk_need_bytes,
             info.disk_free_bytes,
         )

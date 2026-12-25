@@ -45,12 +45,12 @@ pub use cancel::{PostCancel, StopSignal, Stopped};
 pub use clock::{Clock, SystemClock, Woken};
 pub use delivered::{DeliveredDecodeError, DeliveredParts};
 pub use driver::{
-    CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
-    DEFAULT_LINE_LENGTH, DeliveredFile, FailedTry, FileCheckpoint, MAX_REPLY_TEXT_CHARS,
-    MAX_SAVE_FAILURES, PartException, PartFailure, PostCheckpoint, PostFile, PostInput, PostJob,
-    PostJobError, PostLimits, PostProgress, PostResume, PostStage, PostedJob, READ_CHUNK_BYTES,
-    ServerRefusal, WholeFileHashes, article_reservation_bytes, post_files, post_files_resumable,
-    reply_text,
+    CheckpointMisfit, CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL,
+    DEFAULT_CHECKPOINT_WINDOW, DEFAULT_LINE_LENGTH, DeliveredFile, FailedTry, FileCheckpoint,
+    MAX_REPLY_TEXT_CHARS, MAX_SAVE_FAILURES, PartException, PartFailure, PostCheckpoint,
+    PostFailureReason, PostFile, PostJob, PostJobError, PostLimits, PostProgress, PostResume,
+    PostStage, PostedJob, READ_CHUNK_BYTES, SaveFault, ServerRefusal, WholeFileHashes,
+    article_reservation_bytes, post_files, post_files_resumable, reply_text,
 };
 pub use files::{
     Entry, EntryKind, FileId, ListedEntry, Listing, Looks, MoveError, SourceFile, SourceFiles,

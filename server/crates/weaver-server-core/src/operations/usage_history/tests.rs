@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::servers::persistence::ServersPersistenceQueries;
 use chrono::NaiveDate;
 
@@ -17,14 +17,14 @@ fn date(y: i32, m: u32, d: u32) -> NaiveDate {
 
 fn healthy() -> Option<ServerStateReading> {
     Some(ServerStateReading {
-        state: "healthy",
+        state: RecordedServerState::Healthy,
         down: false,
     })
 }
 
 fn disabled() -> Option<ServerStateReading> {
     Some(ServerStateReading {
-        state: "disabled",
+        state: RecordedServerState::Disabled,
         down: true,
     })
 }
@@ -376,9 +376,15 @@ fn time_down_counts_between_two_down_readings_and_state_keeps_its_start() {
     recorder.observe(&reading(vec![down], &[]), today, 105);
     recorder.observe(&reading(vec![down], &[]), today, 110);
     recorder.observe(&reading(vec![down], &[]), today, 117);
-    assert_eq!(recorder.server_state_since(1), Some(("disabled", 105)));
+    assert_eq!(
+        recorder.server_state_since(1),
+        Some((RecordedServerState::Disabled, 105))
+    );
     recorder.observe(&reading(vec![server(1, 0, 0, 0)], &[]), today, 120);
-    assert_eq!(recorder.server_state_since(1), Some(("healthy", 120)));
+    assert_eq!(
+        recorder.server_state_since(1),
+        Some((RecordedServerState::Healthy, 120))
+    );
     let rows = recorder.take(today).rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].counts.down_seconds, 12);
@@ -747,24 +753,23 @@ fn retention_folds_old_days_into_one_row_per_consumer() {
 
 fn assert_finished_counts(db: &Database) {
     for (id, status, at) in [
-        (1, "complete", 1_000),
-        (2, "complete", 1_500),
-        (3, "partial", 1_600),
-        (4, "failed", 1_700),
-        (5, "cancelled", 1_800),
-        (8, "paused", 1_900),
-        (6, "complete", 500),
-        (7, "failed", 3_000),
+        (1, HistoryStatus::Complete, 1_000),
+        (2, HistoryStatus::Complete, 1_500),
+        (3, HistoryStatus::Partial, 1_600),
+        (4, HistoryStatus::Failed, 1_700),
+        (5, HistoryStatus::Cancelled, 1_800),
+        (6, HistoryStatus::Complete, 500),
+        (7, HistoryStatus::Failed, 3_000),
     ] {
-        // As stored: no writer uses `paused`.
-        db.insert_stored_job_history(&crate::JobHistoryRow {
+        db.insert_job_history(&crate::JobHistoryRow {
             output_share: None,
             failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: id,
             job_hash: None,
             name: format!("job-{id}"),
-            status: status.to_string(),
+            status,
+            failure_cause: None,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,
@@ -1077,13 +1082,13 @@ fn new_columns_survive_a_flush_and_a_fold() {
 }
 
 fn assert_recovery_and_failure_causes(db: &Database) {
-    use crate::history::HistoryFailureKind;
+    use crate::jobs::job_failure::JobFailureCode;
     // Apart from the other history tests' times, which share a Postgres
     // schema with this one.
     for (id, status, protocol, at, available, fetched, cause) in [
         (
             11,
-            "complete",
+            HistoryStatus::Complete,
             crate::jobs::Protocol::Nzb,
             101_000,
             100,
@@ -1092,7 +1097,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             12,
-            "partial",
+            HistoryStatus::Partial,
             crate::jobs::Protocol::Nzb,
             101_100,
             50,
@@ -1101,25 +1106,25 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             13,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_200,
             10,
             10,
-            Some(HistoryFailureKind::Repair),
+            Some(JobFailureCode::RepairFailed),
         ),
         (
             14,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_300,
             0,
             0,
-            Some(HistoryFailureKind::Repair),
+            Some(JobFailureCode::RepairFailed),
         ),
         (
             15,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_400,
             0,
@@ -1128,7 +1133,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             16,
-            "cancelled",
+            HistoryStatus::Cancelled,
             crate::jobs::Protocol::Nzb,
             101_500,
             70,
@@ -1137,7 +1142,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             17,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Torrent,
             101_600,
             0,
@@ -1146,7 +1151,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             18,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             105_000,
             1,
@@ -1161,7 +1166,8 @@ fn assert_recovery_and_failure_causes(db: &Database) {
             job_id: id,
             job_hash: None,
             name: format!("job-{id}"),
-            status: status.to_string(),
+            status,
+            failure_cause: cause.map(Into::into),
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,
@@ -1179,9 +1185,6 @@ fn assert_recovery_and_failure_causes(db: &Database) {
             archived_at: None,
         })
         .unwrap();
-        if cause.is_some() {
-            assert!(db.set_history_failure_kind(id, cause).unwrap());
-        }
     }
     assert_eq!(
         db.sum_recovery_bytes(Some(101_000), 102_000).unwrap(),
@@ -1192,12 +1195,66 @@ fn assert_recovery_and_failure_causes(db: &Database) {
     );
     assert_eq!(
         db.count_failures_by_cause(Some(101_000), 102_000).unwrap(),
-        vec![(String::new(), 1), ("repair".to_string(), 2)]
+        vec![(None, 1), (Some(FailureGroup::Repair), 2)]
     );
     assert_eq!(
         db.count_failures_by_cause(Some(100_000), 110_000).unwrap(),
-        vec![(String::new(), 2), ("repair".to_string(), 2)]
+        vec![(None, 2), (Some(FailureGroup::Repair), 2)]
     );
+}
+
+// The figures an operator reads group the causes a job can end with; one
+// that is no failure of an NZB has no group.
+#[test]
+fn every_failure_cause_has_its_group() {
+    use crate::jobs::job_failure::JobFailureCode;
+    let expected = |cause| match cause {
+        JobFailureCode::OperatorCancelled
+        | JobFailureCode::Cancelled
+        | JobFailureCode::TorrentFailed
+        | JobFailureCode::TorrentMetadataMissing
+        | JobFailureCode::TorrentInvalid
+        | JobFailureCode::TorrentConflict
+        | JobFailureCode::TorrentFolderUnusable
+        | JobFailureCode::TorrentTrackerFailed
+        | JobFailureCode::TorrentNoRoute
+        | JobFailureCode::TorrentSessionFailed
+        | JobFailureCode::SecretUnreadable => None,
+        JobFailureCode::RemovedAsDuplicate => Some("duplicate"),
+        JobFailureCode::RepairFailed => Some("repair"),
+        JobFailureCode::PasswordRequired => Some("password"),
+        JobFailureCode::DiskFull => Some("disk_full"),
+        JobFailureCode::ArchiveUnreadable
+        | JobFailureCode::FilesDamaged
+        | JobFailureCode::ExtractionLimit
+        | JobFailureCode::ExtractionDeadline
+        | JobFailureCode::MemoryLimit
+        | JobFailureCode::UnwantedContent
+        | JobFailureCode::DiskError
+        | JobFailureCode::Internal => Some("unpack"),
+        JobFailureCode::MoveFailed
+        | JobFailureCode::NameRefused
+        | JobFailureCode::UnsafeDelivery
+        | JobFailureCode::ShareSendFailed => Some("move"),
+        JobFailureCode::MissingArticles
+        | JobFailureCode::CorruptArticles
+        | JobFailureCode::ServersUnavailable
+        | JobFailureCode::OutOfMemory
+        | JobFailureCode::Shutdown
+        | JobFailureCode::NzbUnreadable
+        | JobFailureCode::ScriptsFailed
+        | JobFailureCode::ScriptMarkedBad
+        | JobFailureCode::StoreUnavailable
+        | JobFailureCode::Unrecorded
+        | JobFailureCode::Unclassified => Some("health"),
+    };
+    for code in JobFailureCode::ALL {
+        assert_eq!(
+            FailureGroup::of(*code).map(FailureGroup::as_str),
+            expected(*code),
+            "{code:?}"
+        );
+    }
 }
 
 #[test]

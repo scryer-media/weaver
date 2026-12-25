@@ -104,7 +104,11 @@ impl Refusal {
                     | PasskeyRefusal::TooMany
                     | PasskeyRefusal::NotFound => StatusCode::BAD_REQUEST,
                 };
-                (status, RefusalCode::Passkey(refusal), refusal.message())
+                (
+                    status,
+                    RefusalCode::Passkey(refusal.code()),
+                    refusal.message(),
+                )
             }
             Self::Failed => {
                 return super::status_error_response(

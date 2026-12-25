@@ -3,6 +3,7 @@
 
 use crate::database::NetDatabase;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, max_rows_for_tx};
 use weaver_server_rss::rss::queries::RssInternalQueries;
@@ -45,9 +46,7 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
     // it has yet to do, a page at a time, each page in one write
     // transaction, so a pass cut short goes on at the next start.
     fn seal_rss_links(&self, key: &EncryptionKey) -> Result<(), StateError> {
-        use weaver_server_db::persistence::encryption::{
-            decrypt_value, encrypt_value, is_encrypted,
-        };
+        use weaver_server_db::persistence::encryption::{decrypt_value, is_encrypted, seal_value};
 
         let key = key.clone();
         let datastore = self.borrow().datastore();
@@ -68,7 +67,7 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
                 for row in &rows {
                     page.push((
                         row.i64("id")?,
-                        encrypt_value(&key, &row.text("url")?).map_err(StateError::Database)?,
+                        seal_value(&key, &row.text("url")?)?,
                     ));
                 }
                 let sql = format!(
@@ -129,7 +128,7 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
                             Some(url)
                         }
                         Some(url) => {
-                            Some(encrypt_value(&key, &url).map_err(StateError::Database)?)
+                            Some(seal_value(&key, &url)?)
                         }
                         None => None,
                     };
@@ -137,7 +136,7 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
                         legacy_seen_key(&item.item_id, &item.item_title, item.published_at);
                     page.push(seen_row_args(&item, stored, link));
                 }
-                SqlRuntime::run_in_transaction(&datastore, "seal_rss_links", |tx| {
+                SqlRuntime::run_in_transaction(&datastore, WriteLabel::SealRssLinks, |tx| {
                     let (gone, page) = (gone.clone(), page.clone());
                     Box::pin(async move {
                         for chunk in gone.chunks(max_rows_for_tx(tx, 2)) {
@@ -193,7 +192,7 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
                     gone.extend([SqlArg::Text(scope), SqlArg::Text(id)]);
                 }
                 let count = rows.len();
-                SqlRuntime::run_in_transaction(&datastore, "key_rss_idempotency", |tx| {
+                SqlRuntime::run_in_transaction(&datastore, WriteLabel::KeyRssIdempotency, |tx| {
                     let (gone, page) = (gone.clone(), page.clone());
                     Box::pin(async move {
                         tx.execute(
@@ -286,8 +285,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
 
         let datastore = self.borrow().datastore();
         let encrypted_password =
-            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)
-                .map_err(StateError::Database)?;
+            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)?;
         let encrypted_url = sealed_feed_url(self.borrow(), feed)?;
         let args = rss_feed_args(feed, encrypted_password, encrypted_url);
         let routing = routing.cloned();
@@ -295,7 +293,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         let (feed_id, scripts) = (feed.id, feed.scripts.clone());
         let attributes = feed.default_metadata.clone();
         let result = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveConsumerRouting, |tx| {
                 let args = args.clone(); let routing = routing.clone();
                 let scripts = scripts.clone();
                 let attributes = attributes.clone();
@@ -339,8 +337,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
 
         let datastore = self.borrow().datastore();
         let encrypted_password =
-            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)
-                .map_err(StateError::Database)?;
+            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)?;
         let encrypted_url = sealed_feed_url(self.borrow(), feed)?;
         let mut args = rss_feed_args(feed, encrypted_password, encrypted_url);
         let id = args.remove(0);
@@ -350,7 +347,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         let (feed_id, scripts) = (feed.id, feed.scripts.clone());
         let attributes = feed.default_metadata.clone();
         let result = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveConsumerRouting, |tx| {
                 let args = args.clone();
                 let routing = routing.clone();
                 let scripts = scripts.clone();
@@ -407,7 +404,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
                 id,
             )
             .await?;
-            SqlRuntime::run_in_transaction(&datastore, "delete_routed_consumer", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteRoutedConsumer, |tx| {
                 Box::pin(async move {
                     tx.execute(
                         "UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1",
@@ -462,7 +459,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         let args = rss_rule_args(rule)?;
         let (rule_id, attributes) = (i64::from(rule.id), rule.metadata.clone());
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_rss_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertRssRule, |tx| {
                 let args = args.clone();
                 let attributes = attributes.clone();
                 Box::pin(async move {
@@ -488,7 +485,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         args.push(id);
         let (rule_id, attributes) = (i64::from(rule.id), rule.metadata.clone());
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_rss_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateRssRule, |tx| {
                 let args = args.clone();
                 let attributes = attributes.clone();
                 Box::pin(async move {
@@ -615,7 +612,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         }
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "release_rss_waiting_items", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReleaseRssWaitingItems, |tx| {
                 Box::pin(async move {
                     tx.execute(
                         "UPDATE rss_feeds SET etag = NULL, last_modified = NULL
@@ -652,7 +649,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         let etag = etag.map(str::to_string);
         let last_modified = last_modified.map(str::to_string);
         let result = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "record_rss_feed_sync", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RecordRssFeedSync, |tx| {
                 let rows = rows.clone();
                 let etag = etag.clone();
                 let last_modified = last_modified.clone();
@@ -686,7 +683,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
             .map(|item| rss_seen_item_args(item, self.borrow().encryption_key()))
             .collect::<Result<Vec<_>, _>>()?;
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_rss_seen_items", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertRssSeenItems, |tx| {
                 let rows = rows.clone();
                 Box::pin(async move { insert_rss_seen_rows(tx, &rows).await })
             })

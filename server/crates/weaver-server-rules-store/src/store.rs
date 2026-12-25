@@ -16,6 +16,7 @@ use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
@@ -561,7 +562,7 @@ where
 
     // Run `op` in one write transaction, rolled back when `op` refuses.
     #[track_caller]
-    fn write<T, F>(&self, op_name: &'static str, op: F) -> Settled<T>
+    fn write<T, F>(&self, label: WriteLabel, op: F) -> Settled<T>
     where
         T: Send + 'static,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> Work<'tx, T> + Send + Sync + 'static,
@@ -573,7 +574,7 @@ where
         let refusal = Arc::new(Mutex::new(None));
         let kept = Arc::clone(&refusal);
         let done = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, op_name, |tx| {
+            SqlRuntime::run_in_transaction(&datastore, label, |tx| {
                 let work = op(tx);
                 let kept = Arc::clone(&kept);
                 Box::pin(async move {
@@ -663,7 +664,7 @@ where
             created_at_ms: now_ms,
         };
         let new = Arc::new((rule, source));
-        self.write("rules.create", move |tx| {
+        self.write(WriteLabel::RulesCreate, move |tx| {
             let new = Arc::clone(&new);
             Box::pin(async move {
                 let (mut rule, mut source) = (new.0.clone(), new.1.clone());
@@ -739,7 +740,7 @@ where
             builder_model,
             created_at_ms: now_ms,
         });
-        self.write("rules.save_revision", move |tx| {
+        self.write(WriteLabel::RulesSaveRevision, move |tx| {
             let source = Arc::clone(&source);
             Box::pin(async move {
                 lock_rules_tx(tx).await?;
@@ -776,7 +777,7 @@ where
 
     pub fn rename_rule(&self, id: RuleId, name: &str, now_ms: i64) -> Settled<RuleRow> {
         let name = checked_name(name)?;
-        self.write("rules.rename", move |tx| {
+        self.write(WriteLabel::RulesRename, move |tx| {
             let name = name.clone();
             Box::pin(async move {
                 lock_rules_tx(tx).await?;
@@ -801,7 +802,7 @@ where
         grace_seconds: u32,
         now_ms: i64,
     ) -> Settled<RuleRow> {
-        self.write("rules.set_limits", move |tx| {
+        self.write(WriteLabel::RulesSetLimits, move |tx| {
             Box::pin(async move {
                 lock_rules_tx(tx).await?;
                 let mut rule = rule_tx(tx, id).await?;
@@ -836,7 +837,7 @@ where
         now_ms: i64,
     ) -> Settled<RuleRow> {
         check_mode(mode, reason, confirmed)?;
-        self.write("rules.set_mode", move |tx| {
+        self.write(WriteLabel::RulesSetMode, move |tx| {
             Box::pin(async move {
                 lock_rules_tx(tx).await?;
                 let mut rule = rule_tx(tx, id).await?;
@@ -877,7 +878,7 @@ where
     // position is unique at every row changed, so those that move first go
     // below 0, each to `-position - 1`, then to where they belong.
     pub fn move_rule(&self, id: RuleId, to_position: u32) -> Settled<()> {
-        self.write("rules.move", move |tx| {
+        self.write(WriteLabel::RulesMove, move |tx| {
             Box::pin(async move {
                 lock_rules_tx(tx).await?;
                 let from = rule_tx(tx, id).await?.position;
@@ -918,7 +919,7 @@ where
     // `move_rule`. Stopped between, the rule stays, with less of its record.
     pub fn delete_rule(&self, id: RuleId) -> Settled<()> {
         loop {
-            let gone = self.write("rules.delete_actions", move |tx| {
+            let gone = self.write(WriteLabel::RulesDeleteActions, move |tx| {
                 Box::pin(async move {
                     Ok(tx
                         .execute(DELETE_RULE_ACTIONS_SQL, &[int(id.0), int(PRUNE_BATCH)])
@@ -929,7 +930,7 @@ where
                 break;
             }
         }
-        self.write("rules.delete", move |tx| {
+        self.write(WriteLabel::RulesDelete, move |tx| {
             Box::pin(async move {
                 lock_rules_tx(tx).await?;
                 let position = rule_tx(tx, id).await?.position;
@@ -1028,7 +1029,7 @@ where
             return Err(RulesStoreError::NotFound);
         }
         let given = Arc::new((rules, rows));
-        self.write("rules.put_candidates", move |tx| {
+        self.write(WriteLabel::RulesPutCandidates, move |tx| {
             let given = Arc::clone(&given);
             Box::pin(async move {
                 let (rules, rows) = &*given;
@@ -1070,17 +1071,17 @@ where
 
     // Drop the matches of one rule for `jobs`.
     pub fn remove_candidates(&self, rule_id: RuleId, jobs: &[JobId]) -> Settled<()> {
-        self.remove_matches("rules.remove_candidates", Some(rule_id), jobs)
+        self.remove_matches(WriteLabel::RulesRemoveCandidates, Some(rule_id), jobs)
     }
 
     // Drop every rule's matches for `jobs`, which were removed.
     pub fn remove_job_candidates(&self, jobs: &[JobId]) -> Settled<()> {
-        self.remove_matches("rules.remove_job_candidates", None, jobs)
+        self.remove_matches(WriteLabel::RulesRemoveJobCandidates, None, jobs)
     }
 
     fn remove_matches(
         &self,
-        op_name: &'static str,
+        label: WriteLabel,
         rule_id: Option<RuleId>,
         jobs: &[JobId],
     ) -> Settled<()> {
@@ -1088,7 +1089,7 @@ where
         if jobs.is_empty() {
             return Ok(());
         }
-        self.write(op_name, move |tx| {
+        self.write(label, move |tx| {
             let jobs = Arc::clone(&jobs);
             Box::pin(async move {
                 // The rule's id shares the binds of a statement with the jobs'.
@@ -1193,7 +1194,7 @@ where
             })
             .collect::<Settled<Vec<_>>>()?;
         let rows = Arc::new(rows);
-        self.write("rules.record_actions", move |tx| {
+        self.write(WriteLabel::RulesRecordActions, move |tx| {
             let rows = Arc::clone(&rows);
             Box::pin(async move {
                 let mut added = 0;
@@ -1256,7 +1257,7 @@ where
     // Delete the oldest actions from before `before_ms`, at most `limit`. How
     // many went: the caller asks again until fewer than `limit` do.
     pub fn prune_actions(&self, before_ms: i64, limit: u32) -> Settled<u32> {
-        self.write("rules.prune_actions", move |tx| {
+        self.write(WriteLabel::RulesPruneActions, move |tx| {
             Box::pin(async move {
                 let gone = tx
                     .execute(PRUNE_ACTIONS_SQL, &[SqlArg::I64(before_ms), int(limit)])

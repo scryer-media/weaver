@@ -9,6 +9,7 @@
 use super::record::JobHistoryRow;
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::control::JobInfo;
+use weaver_server_jobs::jobs::job_failure::JobFailure;
 use weaver_server_jobs::jobs::model::{JobStatus, Protocol, runtime_lanes_from_status_snapshot};
 use weaver_server_jobs::jobs::phase_progress::JobPhaseProgress;
 
@@ -32,11 +33,11 @@ pub struct JobReport {
     pub category: Option<String>,
     pub output_dir: Option<String>,
     // Why the job waits, while it does.
-    pub wait_reason: Option<String>,
+    pub wait_reason: Option<weaver_server_jobs::jobs::wait_reason::WaitReason>,
     pub created_at_ms: i64,
     pub metadata: std::sync::Arc<[(String, String)]>,
     // Why a partial job is short of whole.
-    pub shortfall: Option<String>,
+    pub shortfall: Option<JobFailure>,
     // While its start waits for room: what it needs on its disk, and what
     // the disk leaves, or the most it ever holds.
     pub disk_need_bytes: Option<u64>,
@@ -44,10 +45,10 @@ pub struct JobReport {
 }
 
 impl JobReport {
-    fn error(&self) -> Option<String> {
+    fn failure(&self) -> Option<&JobFailure> {
         match &self.status {
-            JobStatus::Failed { error } => Some(error.clone()),
-            JobStatus::Partial => self.shortfall.clone(),
+            JobStatus::Failed { error } => Some(error),
+            JobStatus::Partial => self.shortfall.as_ref(),
             _ => None,
         }
     }
@@ -63,7 +64,8 @@ impl JobReport {
             job_id: self.job_id,
             protocol: self.protocol,
             job_hash: None,
-            error: self.error(),
+            error: self.failure().map(ToString::to_string),
+            failure_cause: self.failure().map(JobFailure::code),
             name: self.name,
             status: self.status,
             download_state,
@@ -102,10 +104,10 @@ impl JobReport {
         }
     }
 
-    // The job as history keeps it, under its stored status name.
+    // The job as history keeps it, as it ended.
     pub fn history_row(
         &self,
-        status: &str,
+        status: weaver_server_jobs::jobs::model::HistoryStatus,
         job_hash: Option<Vec<u8>>,
         completed_at_ms: i64,
     ) -> JobHistoryRow {
@@ -115,8 +117,9 @@ impl JobReport {
             job_id: self.job_id.0,
             job_hash,
             name: self.name.clone(),
-            status: status.to_owned(),
-            error_message: self.error(),
+            status,
+            error_message: self.failure().map(ToString::to_string),
+            failure_cause: self.failure().map(|failure| failure.code().into()),
             total_bytes: self.total_bytes,
             downloaded_bytes: self.downloaded_bytes,
             optional_recovery_bytes: 0,

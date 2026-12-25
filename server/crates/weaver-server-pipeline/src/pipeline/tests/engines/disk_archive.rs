@@ -122,11 +122,13 @@ pub fn kept_count(pipeline: &Pipeline) -> Option<usize> {
 
 pub fn wait_shown(pipeline: &Pipeline) -> Option<String> {
     pipeline.shared_state.queue.read(|inner| {
-        inner
-            .jobs
-            .iter()
-            .find(|row| row.id == JOB)
-            .and_then(|row| row.report.job.download_wait_reason.clone())
+        inner.jobs.iter().find(|row| row.id == JOB).and_then(|row| {
+            row.report
+                .job
+                .download_wait_reason
+                .as_ref()
+                .map(ToString::to_string)
+        })
     })
 }
 

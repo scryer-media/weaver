@@ -23,12 +23,14 @@ fn with(extra: &str) -> String {
 
 // Reads `bytes` with a decode limit of its own, so no other test's archive
 // takes its place.
-fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, String> {
+fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, TrackerFileFault> {
     read_limited(bytes, password, &DecodeLimit::new(MAX_DECODING))
 }
 
 fn refused(bytes: &[u8], password: Option<&str>) -> String {
-    read(bytes, password).expect_err("the file is refused")
+    read(bytes, password)
+        .expect_err("the file is refused")
+        .to_string()
 }
 
 // A certificate for `subject` and its key.
@@ -573,9 +575,9 @@ fn a_wrong_password_is_named_and_never_repeated() {
         ("rar", rar(&entries, Some(PASSWORD), false)),
     ] {
         let error = refused(&bytes, Some(tried));
-        assert_eq!(error, WRONG_PASSWORD, "{kind}");
+        assert_eq!(error, TrackerFileFault::WrongPassword.to_string(), "{kind}");
         let error = refused(&bytes, None);
-        assert_eq!(error, NEEDS_PASSWORD, "{kind}");
+        assert_eq!(error, TrackerFileFault::NeedsPassword.to_string(), "{kind}");
     }
 }
 
@@ -678,11 +680,20 @@ fn a_tracker_archive_is_one_volume() {
     let entries: [(&str, &[u8]); 1] = [("tracker.toml", MINIMAL.as_bytes())];
     let whole = sevenz(&entries, None, false);
     let first = &whole[..whole.len() - 8];
-    assert_eq!(refused(first, None), MULTI_VOLUME);
+    assert_eq!(
+        refused(first, None),
+        TrackerFileFault::MultiVolume.to_string()
+    );
     let mut spanned = b"PK\x07\x08".to_vec();
     spanned.extend(zip(&entries, None));
-    assert_eq!(refused(&spanned, None), MULTI_VOLUME);
-    assert_eq!(refused(&rar(&entries, None, true), None), MULTI_VOLUME);
+    assert_eq!(
+        refused(&spanned, None),
+        TrackerFileFault::MultiVolume.to_string()
+    );
+    assert_eq!(
+        refused(&rar(&entries, None, true), None),
+        TrackerFileFault::MultiVolume.to_string()
+    );
 }
 
 // A RAR member continued in a volume the archive lacks is refused as one
@@ -693,8 +704,12 @@ fn a_rar_member_split_into_a_missing_volume_is_refused_whatever_its_name() {
     let toml = MINIMAL.as_bytes();
     for name in ["tracker.toml", "sub\\tracker.toml"] {
         let bytes = rar_with(&[(name, toml)], None, false, true);
-        let refusal = read(&bytes, None).err();
-        assert_eq!(refusal.as_deref(), Some(MULTI_VOLUME), "{name}");
+        let refusal = read(&bytes, None).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            TrackerFileFault::MultiVolume.to_string(),
+            "{name}"
+        );
     }
 }
 
@@ -704,7 +719,9 @@ fn no_more_than_two_tracker_archives_decode_at_once() {
     let archive = zip(&[("tracker.toml", MINIMAL.as_bytes())], None);
     let limit = DecodeLimit::new(MAX_DECODING);
     let held: Vec<_> = (0..MAX_DECODING).map(|_| limit.take().unwrap()).collect();
-    let error = read_limited(&archive, None, &limit).expect_err("no place is free");
+    let error = read_limited(&archive, None, &limit)
+        .expect_err("no place is free")
+        .to_string();
     assert_eq!(
         error,
         "2 tracker files are being read already; try again in a moment."
@@ -746,7 +763,7 @@ fn a_tracker_file_binds_its_hosts_and_leaves_the_name() {
         Some(4)
     );
     assert!(file.rule_in(&[]).unwrap().is_none());
-    let error = file.rule_in(&[own.clone(), other]).unwrap_err();
+    let error = file.rule_in(&[own.clone(), other]).unwrap_err().to_string();
     assert!(error.contains("ET and Other"), "{error}");
 
     let bound = file.apply(Some(&own), 2);
@@ -772,9 +789,252 @@ fn a_tracker_file_binds_its_hosts_and_leaves_the_name() {
     dropped_file
         .host_patterns
         .retain(|pattern| pattern != "announce.tracker.net");
-    let error = check_locks(&bound, &dropped_file).unwrap_err();
+    let error = check_locks(&bound, &dropped_file).unwrap_err().to_string();
     assert!(
         error.starts_with("announce.tracker.net is locked"),
         "{error}"
     );
+}
+
+// Every sentence a tracker file is refused with. None shows an announce URL
+// or its Debug the TOML that was read.
+#[test]
+fn each_tracker_file_fault_reads_as_its_cause_says() {
+    use TrackerFileFault as Fault;
+    let member = || "a/b.pem".to_owned();
+    let key = || "recommended.pex".to_owned();
+    let rar = || Box::new(ArchiveFault::from(unrar_rs::RarError::InvalidPassword));
+    let said = unrar_rs::RarError::InvalidPassword;
+    let host = TrackerRule::pattern("*.com").unwrap_err();
+    for (fault, words) in [
+        (
+            Fault::UploadTooLarge,
+            "The tracker file is larger than 1024 KiB.",
+        ),
+        (
+            Fault::UnknownForm,
+            "The tracker file is neither TOML nor a 7z, ZIP or RAR archive.",
+        ),
+        (
+            Fault::Busy { most: 2 },
+            "2 tracker files are being read already; try again in a moment.",
+        ),
+        (Fault::NeedsPassword, "The archive needs a password."),
+        (
+            Fault::WrongPassword,
+            "The password does not open the archive.",
+        ),
+        (
+            Fault::MultiVolume,
+            "The archive is one volume of several; a tracker file is one volume.",
+        ),
+        (
+            Fault::HeadersTooLarge,
+            "The archive's headers are too large.",
+        ),
+        (
+            Fault::AsksTooMuch(rar()),
+            &format!("The archive asks for more than a tracker file may: {said}."),
+        ),
+        (
+            Fault::Unreadable(rar()),
+            &format!("The archive cannot be read: {said}."),
+        ),
+        (
+            Fault::MemberUnreadable {
+                member: member(),
+                error: std::io::ErrorKind::UnexpectedEof.into(),
+            },
+            "The archive's a/b.pem cannot be read: unexpected end of file.",
+        ),
+        (
+            Fault::TooManyEntries,
+            "The archive holds more than 16 entries.",
+        ),
+        (
+            Fault::DecodesTooLarge,
+            "The archive decodes to more than 1024 KiB.",
+        ),
+        (
+            Fault::OutsidePath {
+                member: "../x".into(),
+            },
+            "The archive's ../x is a path outside it.",
+        ),
+        (
+            Fault::NestedArchive { member: member() },
+            "The archive's a/b.pem is an archive inside it.",
+        ),
+        (
+            Fault::MemberTwice { member: member() },
+            "The archive holds a/b.pem twice.",
+        ),
+        (
+            Fault::NotUtf8 { member: member() },
+            "a/b.pem is not UTF-8 text.",
+        ),
+        (
+            Fault::UnnamedMember { member: member() },
+            "The archive holds a/b.pem, which the tracker file does not name.",
+        ),
+        (
+            not_allowed("client"),
+            "client is not something a tracker file may set.",
+        ),
+        (Fault::OtherVersion, "The tracker file's version must be 1."),
+        (Fault::NoVersion, "The tracker file has no version."),
+        (
+            Fault::TextMissing(TextField::Name),
+            "The tracker file has no name.",
+        ),
+        (
+            Fault::TextEmpty(TextField::Revision),
+            "The tracker file's revision is empty.",
+        ),
+        (
+            Fault::TextTooLong(TextField::Name),
+            "The tracker file's name is longer than 128 bytes.",
+        ),
+        (
+            Fault::TextTooLong(TextField::Revision),
+            "The tracker file's revision is longer than 64 bytes.",
+        ),
+        (
+            Fault::NotText { key: key() },
+            "recommended.pex must be text.",
+        ),
+        (
+            Fault::NotSection(Section::ArchivePasswords),
+            "archive_passwords must be a [archive_passwords] section.",
+        ),
+        (
+            Fault::TransportsOff,
+            "peer_tcp and peer_utp cannot both be false.",
+        ),
+        (
+            Fault::NotSwitch { key: key() },
+            "recommended.pex must be true or false.",
+        ),
+        (
+            Fault::NotNamed {
+                key: key(),
+                choices: Choices::Transport,
+            },
+            "recommended.pex must be \"tcp\" or \"utp\".",
+        ),
+        (
+            unknown_choice(key(), Choices::Encryption, "none"),
+            "recommended.pex must be \"allowed\", \"preferred\", \"require\" or \"disabled\", not \"none\".",
+        ),
+        (
+            unknown_choice(key(), Choices::GoalMode, "none"),
+            "recommended.pex must be \"any\" or \"all\", not \"none\".",
+        ),
+        (
+            unknown_choice(key(), Choices::GoalAction, "none"),
+            "recommended.pex must be \"stop\", \"remove\", \"remove_with_data\" or \"super_seed\", not \"none\".",
+        ),
+        (
+            unknown_choice(
+                key(),
+                Choices::SeedTimeCounting,
+                "https://t.example/secret/announce",
+            ),
+            "recommended.pex must be \"cumulative\" or \"consecutive\", not \"https://t.example/…\".",
+        ),
+        (
+            Fault::HostsMissing,
+            "The tracker file has no host_patterns.",
+        ),
+        (
+            Fault::HostsNotList,
+            "host_patterns must be a list of hosts.",
+        ),
+        (Fault::TooManyHosts, "host_patterns names 64 hosts at most."),
+        (
+            Fault::Host(host),
+            "host_patterns is refused: *.com covers every site under com; name the tracker's own domain.",
+        ),
+        (Fault::NoHost, "host_patterns names no host."),
+        (
+            Fault::SeedingRequired {
+                key: "required.seeding".into(),
+            },
+            "required.seeding is refused: a seeding goal may be recommended, never required.",
+        ),
+        (
+            Fault::NotTable { key: key() },
+            "recommended.pex must be a table.",
+        ),
+        (
+            Fault::NotMinutes { key: key() },
+            "recommended.pex must be a whole number of minutes.",
+        ),
+        (
+            Fault::NotRatio { key: key() },
+            "recommended.pex must be a number, zero or more.",
+        ),
+        (
+            Fault::PasswordsMissing,
+            "[archive_passwords] has no values.",
+        ),
+        (
+            Fault::PasswordsNotList,
+            "archive_passwords.values must be a list of text.",
+        ),
+        (
+            ArchivePasswords::new((0..11).map(|n| n.to_string()))
+                .unwrap_err()
+                .into(),
+            "archive_passwords.values holds more than 10 passwords.",
+        ),
+        (Fault::SslEmpty, "[ssl] is empty."),
+        (
+            Fault::SslHalf,
+            "[ssl] needs both the certificate and the private key.",
+        ),
+        (
+            Fault::SslTwice,
+            "[ssl] gives the identity inline and as archive files; it may do only one.",
+        ),
+        (
+            Fault::SslNoArchive,
+            "[ssl] names archive files, and the tracker file is not in an archive.",
+        ),
+        (
+            Fault::SslOutsidePath(SslMember::Certificate),
+            "ssl.certificate_file must name a file in the archive, not a path outside it.",
+        ),
+        (
+            Fault::SslMissing {
+                key: SslMember::PrivateKey,
+                member: member(),
+            },
+            "ssl.private_key_file names a/b.pem, which the archive does not hold.",
+        ),
+        (
+            Fault::SslNotPem(SslMember::PrivateKey),
+            "ssl.private_key_file names a file that is not PEM text.",
+        ),
+        (
+            weaver_torrent::SslIdentityFault::NoCertificate.into(),
+            "The [ssl] certificate is refused: no certificate is given",
+        ),
+        (
+            Fault::TwoRules {
+                one: "A".into(),
+                other: "B".into(),
+            },
+            "The tracker file's hosts are covered by two rules, A and B; remove the hosts from one of them first.",
+        ),
+        (
+            Fault::RuleFull,
+            "The combined tracker rule exceeds 64 hosts.",
+        ),
+    ] {
+        assert_eq!(fault.to_string(), words);
+    }
+    let broken = read(b"name = \"https://t.example/secret\"\nversion = ", None).unwrap_err();
+    assert!(matches!(broken, Fault::NotToml(_)), "{broken}");
+    assert!(!format!("{broken} {broken:?}").contains("secret"));
 }

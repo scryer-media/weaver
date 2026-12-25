@@ -6,9 +6,68 @@
 
 use super::*;
 use crate::MessageId;
+use crate::jobs::job_failure::JobFailure;
 use std::io::Write;
 use std::sync::Weak;
-use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
+use weaver_server_disk::pipeline::extraction::safety::MemoryLimitReached;
+use weaver_server_disk::store::{Cause, Disk, DiskError, Location, OpenMode};
+
+// Why the cache could not keep an article or hand it back. It fails the job:
+// the reference it answers cannot be served.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ArticleCacheFault {
+    #[error("{0}")]
+    NoMemory(MemoryLimitReached),
+    #[error("article cache creation failed: {0}")]
+    NotCreated(Arc<std::io::Error>),
+    #[error("article cache write failed: {0}")]
+    NotWritten(Arc<std::io::Error>),
+    #[error("article cache keep failed: {0}")]
+    NotKept(Arc<tempfile::PathPersistError>),
+    #[error("article cache allocation failed: {0}")]
+    NoAllocation(std::collections::TryReserveError),
+    #[error("article cache open failed: {0}")]
+    NotOpened(Arc<std::io::Error>),
+    #[error("article cache read failed: {0}")]
+    NotRead(Arc<std::io::Error>),
+    #[error("article cache contents changed")]
+    ContentsChanged,
+}
+
+impl ArticleCacheFault {
+    fn not_opened(error: DiskError) -> Self {
+        Self::NotOpened(std::io::Error::from(error).into())
+    }
+
+    fn not_read(error: DiskError) -> Self {
+        Self::NotRead(std::io::Error::from(error).into())
+    }
+
+    pub(in crate::pipeline) fn failure(&self) -> JobFailure {
+        match self {
+            Self::NoMemory(_) | Self::NoAllocation(_) => JobFailure::out_of_memory(self),
+            Self::NotCreated(error)
+            | Self::NotWritten(error)
+            | Self::NotOpened(error)
+            | Self::NotRead(error) => JobFailure::of_io(error, self),
+            Self::NotKept(error) => JobFailure::of_io(&error.error, self),
+            Self::ContentsChanged => JobFailure::disk_error(self),
+        }
+    }
+}
+
+// Why a job's article cache was not set up.
+#[derive(Debug, thiserror::Error)]
+pub enum ArticleCacheUnbuilt {
+    #[error("{0}")]
+    ScratchUnread(std::io::Error),
+    #[error("article cache scratch path is not a directory")]
+    ScratchNotDirectory,
+    #[error("article cache scratch creation failed: {0}")]
+    ScratchNotCreated(std::io::Error),
+    #[error("article cache directory creation failed: {0}")]
+    DirectoryNotCreated(std::io::Error),
+}
 
 pub struct SharedArticle {
     pub(in crate::pipeline) data: DecodedChunk,
@@ -90,16 +149,20 @@ impl CachedBody {
         root: &Arc<CacheRoot>,
         memory: &Arc<ProcessMemoryBudget>,
         generation: u64,
-    ) -> Result<(Self, DecodeResult), String> {
+    ) -> Result<(Self, DecodeResult), ArticleCacheFault> {
         let bytes = decoded.data.len_bytes();
         let metadata_bytes = std::mem::size_of::<Self>()
             + decoded.yenc_name.len() * 2
             + decoded.segments.len() * std::mem::size_of::<weaver_yenc::Segment>() * 2
             + 1024;
-        let metadata = memory.try_reserve_retained(metadata_bytes as u64)?;
-        let payload_memory = memory.try_reserve_retained(bytes as u64)?;
+        let metadata = memory
+            .try_reserve_retained(metadata_bytes as u64)
+            .map_err(ArticleCacheFault::NoMemory)?;
+        let payload_memory = memory
+            .try_reserve_retained(bytes as u64)
+            .map_err(ArticleCacheFault::NoMemory)?;
         let mut file = tempfile::NamedTempFile::new_in(root.path())
-            .map_err(|error| format!("article cache creation failed: {error}"))?;
+            .map_err(|error| ArticleCacheFault::NotCreated(error.into()))?;
         let mut hash = blake3_scryer_media::Hasher::new();
         let mut written = Ok(());
         decoded.data.for_each_slice(|bytes| {
@@ -108,11 +171,11 @@ impl CachedBody {
             }
             hash.update(bytes);
         });
-        written.map_err(|error| format!("article cache write failed: {error}"))?;
+        written.map_err(|error| ArticleCacheFault::NotWritten(error.into()))?;
         let path = file
             .into_temp_path()
             .keep()
-            .map_err(|error| format!("article cache keep failed: {error}"))?;
+            .map_err(|error| ArticleCacheFault::NotKept(error.into()))?;
         let name = path
             .file_name()
             .expect("a cache file always has a name")
@@ -151,23 +214,25 @@ impl CachedBody {
         &mut self,
         id: SegmentId,
         memory: &Arc<ProcessMemoryBudget>,
-    ) -> Result<DecodeResult, String> {
+    ) -> Result<DecodeResult, ArticleCacheFault> {
         let data = if let Some(body) = self.resident.upgrade() {
             body
         } else {
-            let permit = memory.try_reserve_retained(self.bytes as u64)?;
+            let permit = memory
+                .try_reserve_retained(self.bytes as u64)
+                .map_err(ArticleCacheFault::NoMemory)?;
             let mut bytes = Vec::new();
             bytes
                 .try_reserve_exact(self.bytes)
-                .map_err(|error| format!("article cache allocation failed: {error}"))?;
+                .map_err(ArticleCacheFault::NoAllocation)?;
             bytes.resize(self.bytes, 0);
             let file = Disk::local()
                 .open_blocking(&Location::local(self.path()), OpenMode::Read)
-                .map_err(|error| format!("article cache open failed: {error}"))?;
+                .map_err(ArticleCacheFault::not_opened)?;
             file.read_exact_at(0, &mut bytes)
-                .map_err(|error| format!("article cache read failed: {error}"))?;
+                .map_err(ArticleCacheFault::not_read)?;
             if blake3_scryer_media::hash(&bytes) != self.hash {
-                return Err("article cache contents changed".to_string());
+                return Err(ArticleCacheFault::ContentsChanged);
             }
             let body = Arc::new(SharedArticle {
                 data: DecodedChunk::from(bytes),
@@ -207,7 +272,7 @@ struct CachedFailure {
 enum Entry {
     Body(CachedBody),
     Failure(CachedFailure),
-    Fatal(String),
+    Fatal(ArticleCacheFault),
 }
 
 pub struct RepeatedArticles {
@@ -272,7 +337,7 @@ impl RepeatedArticles {
         spec: &crate::jobs::JobSpec,
         scratch_root: &Path,
         memory: Arc<ProcessMemoryBudget>,
-    ) -> Result<Option<Arc<Self>>, String> {
+    ) -> Result<Option<Arc<Self>>, ArticleCacheUnbuilt> {
         let count: usize = spec.files.iter().map(|file| file.segments.len()).sum();
         let scratch = memory.charge_retained((count as u64).saturating_mul(48));
         let mut counts = HashMap::<&str, bool>::new();
@@ -310,18 +375,18 @@ impl RepeatedArticles {
             Err(error) if error.cause() == Cause::Exists => {
                 if !Disk::local()
                     .stat_entry_blocking(&scratch_at)
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| ArticleCacheUnbuilt::ScratchUnread(error.into()))?
                     .is_folder()
                 {
-                    return Err("article cache scratch path is not a directory".to_string());
+                    return Err(ArticleCacheUnbuilt::ScratchNotDirectory);
                 }
             }
-            Err(error) => return Err(format!("article cache scratch creation failed: {error}")),
+            Err(error) => return Err(ArticleCacheUnbuilt::ScratchNotCreated(error.into())),
         }
         let root = tempfile::Builder::new()
             .prefix(weaver_server_disk::scratch::ARTICLE_CACHE_PREFIX)
             .tempdir_in(scratch_root)
-            .map_err(|error| format!("article cache directory creation failed: {error}"))?
+            .map_err(ArticleCacheUnbuilt::DirectoryNotCreated)?
             .keep();
         let root = CacheRoot::new(root);
         Ok(Some(Arc::new(Self {
@@ -493,7 +558,9 @@ impl SharedClaim {
         attempts: usize,
     ) {
         let cache = &self.cache;
-        match std::mem::replace(data, Err(DownloadError::local(String::new()))) {
+        // A stand-in: every arm below puts the answer back.
+        let stand_in = Err(DownloadError::local(ArticleCacheFault::ContentsChanged));
+        match std::mem::replace(data, stand_in) {
             Ok(DownloadPayload::Decoded(decoded)) => {
                 let raw_size = decoded.raw_size;
                 *data = match CachedBody::store(
@@ -516,18 +583,21 @@ impl SharedClaim {
             Err(error) if !is_the_servers_answer(&error) => *data = Err(error),
             Err(error) => {
                 let (message_bytes, raw_size) = match &error {
-                    DownloadError::Fetch(failure) => (failure.message.len(), 0),
+                    DownloadError::Fetch(failure) => (failure.fault.to_string().len(), 0),
                     DownloadError::Decode {
                         error, raw_size, ..
+                    } => (error.to_string().len(), *raw_size),
+                    DownloadError::Local { error, raw_size } => {
+                        (error.to_string().len(), *raw_size)
                     }
-                    | DownloadError::Local { error, raw_size } => (error.len(), *raw_size),
                 };
                 let cost = std::mem::size_of::<CachedFailure>()
                     + message_bytes * 2
                     + (self.requested_excludes.len() + attempts + 1) * 32;
                 let reservation = match cache.memory.try_reserve_retained(cost as u64) {
                     Ok(reservation) => reservation,
-                    Err(reserve) => {
+                    Err(reached) => {
+                        let reserve = ArticleCacheFault::NoMemory(reached);
                         *self.state = Some(Entry::Fatal(reserve.clone()));
                         *data = Err(DownloadError::Local {
                             raw_size,
@@ -690,13 +760,10 @@ mod tests {
         drop(first);
         let metadata = memory.reserved_bytes();
         std::fs::write(cache.path(), b"modified").unwrap();
-        assert!(
-            cache
-                .read(id, &memory)
-                .err()
-                .unwrap()
-                .contains("contents changed")
-        );
+        assert!(matches!(
+            cache.read(id, &memory).err().unwrap(),
+            ArticleCacheFault::ContentsChanged
+        ));
         assert_eq!(memory.reserved_bytes(), metadata);
         drop(cache);
         assert_eq!(memory.reserved_bytes(), 0);
@@ -966,7 +1033,10 @@ mod tests {
             DownloadError::from_nntp(weaver_nntp::NntpError::Timeout),
             DownloadError::from_nntp(weaver_nntp::NntpError::SessionExpired),
             DownloadError::from_nntp(weaver_nntp::NntpError::NoGroupSelected),
-            DownloadError::local("decode buffer refused".to_string()),
+            DownloadError::local(ArticleCacheFault::NoMemory(MemoryLimitReached {
+                requested: 2,
+                limit: 1,
+            })),
         ];
         for fault in faults {
             let work = work();

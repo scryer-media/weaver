@@ -600,7 +600,7 @@ async fn a_forced_reannounce_goes_out_now_and_the_status_follows_each_answer() {
     let table = table_once(&status, &mut peers, |a| a[0].fails == 1 && !a[0].in_flight).await;
     let error = table[0].last.clone().unwrap().result.unwrap_err();
     assert_eq!(error.kind, AnnounceErrorKind::Refused);
-    assert!(error.message.contains("nope"), "{error}");
+    assert!(error.message().contains("nope"), "{error}");
     assert!(table[0].next_announce.is_some());
 
     // Forced alone, answered again: working, failures cleared.
@@ -944,10 +944,10 @@ fn rows_replaced_keep_the_first_row_of_each_kept_tracker() {
         in_flight,
         last: Some(super::LastAnnounce {
             at,
-            result: Err(super::AnnounceError {
-                kind: AnnounceErrorKind::Failed,
-                message: format!("{name} {fails}"),
-            }),
+            result: Err(super::AnnounceError::new(
+                AnnounceErrorKind::Failed,
+                anyhow::anyhow!("{name} {fails}"),
+            )),
         }),
         fails,
         next_announce: Some(at + Duration::from_secs(u64::from(fails))),

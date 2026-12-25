@@ -3,6 +3,7 @@
 
 use super::super::{encryption::ENCRYPTED_BYTES_PREFIX, sqlite_writer::new_writer_gate};
 use super::*;
+use crate::persistence::WriteLabel;
 use std::time::Duration;
 use weaver_i2p_router::{Family, RouteKey, SourceId, relay};
 use zeroize::Zeroizing;
@@ -510,7 +511,7 @@ async fn automatic_memory_retains_a_dormant_limit_from_a_wider_host() {
     let mut saved = Settings::default();
     saved.router.memory_mib = 4096;
     store.save_settings(&saved).await.unwrap();
-    Sql::run_in_transaction(&store.db, "i2p_settings_restore", |tx| {
+    Sql::run_in_transaction(&store.db, WriteLabel::Test, |tx| {
         Box::pin(async move { Settings::validate_restored(&mut tx.conn()).await })
     })
     .await

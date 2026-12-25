@@ -5,8 +5,10 @@ use super::*;
 use crate::history::delete_queue::HistoryDeleteQueueQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::{Database, JobHistoryRow};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_disk::store::Location;
 
 fn history(job_id: u64, completed_at: i64) -> JobHistoryRow {
@@ -17,7 +19,8 @@ fn history(job_id: u64, completed_at: i64) -> JobHistoryRow {
         job_id,
         job_hash: None,
         name: format!("job-{job_id}"),
-        status: "complete".into(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -57,7 +60,7 @@ fn a_history_delete_stored_without_the_identity_flag_forgets() {
         .unwrap();
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "test.legacy_history_delete_payload", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(
                     "UPDATE async_operations SET payload_json = {} WHERE id = {}",
@@ -169,13 +172,13 @@ fn authorized_file_delete_marker_survives_restart_recovery() {
 async fn scheduled_prune_skips_locked_rows_and_accepts_both_file_policies() {
     let db = Database::open_in_memory().unwrap();
     for (id, status) in [
-        (10, "complete"),
-        (11, "complete"),
-        (12, "failed"),
-        (13, "cancelled"),
+        (10, HistoryStatus::Complete),
+        (11, HistoryStatus::Complete),
+        (12, HistoryStatus::Failed),
+        (13, HistoryStatus::Cancelled),
     ] {
         let mut row = history(id, 100);
-        row.status = status.into();
+        row.status = status;
         db.insert_job_history(&row).unwrap();
     }
     let existing = db
@@ -468,10 +471,10 @@ fn active(job_id: u64) -> crate::ActiveJob {
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,

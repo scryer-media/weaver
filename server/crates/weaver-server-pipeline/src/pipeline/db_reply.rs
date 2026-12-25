@@ -24,7 +24,7 @@ pub(crate) enum DbReply {
     NextUp {
         job_id: JobId,
         read: u64,
-        lists: Result<crate::pipeline::next_up::HeldLists, String>,
+        lists: Result<crate::pipeline::next_up::HeldLists, crate::pipeline::next_up::ListsUnread>,
     },
     // What the writer says of a history archive it keeps for want of room.
     Archive(crate::persistence::ArchiveNews),

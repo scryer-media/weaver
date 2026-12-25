@@ -10,12 +10,13 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
+use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
 
 use weaver_server_core::Database;
 use weaver_server_core::auth::repository::{
     BrowserSession, InitialAuthenticatedSetup, InitialSetupOutcome, SETUP_COMPLETED_SETTING_KEY,
-    SETUP_PENDING_SETTING_KEY, SetupPending,
+    SETUP_PENDING_SETTING_KEY, SetupCompletion, SetupPending,
 };
 
 fn session(label: &str) -> BrowserSession {
@@ -110,6 +111,28 @@ fn assert_contract(db: &Database) {
         db.complete_initial_authenticated_setup(&setup("loser"))
             .unwrap(),
         InitialSetupOutcome::AlreadyCompleted
+    );
+}
+
+// The mark holds when setup was completed. A later start leaves it as it
+// stands, and a damaged one is no completion and no fresh install either.
+#[test]
+fn a_completed_setup_keeps_the_time_it_was_first_marked_with() {
+    let db = Database::open_in_memory().unwrap();
+    assert_eq!(
+        db.initial_setup_completion().unwrap(),
+        SetupCompletion::NotCompleted
+    );
+    db.mark_initial_setup_completed(100).unwrap();
+    db.mark_initial_setup_completed(200).unwrap();
+    assert_eq!(
+        db.initial_setup_completion().unwrap(),
+        SetupCompletion::Completed { at: 100 }
+    );
+    db.set_setting(SETUP_COMPLETED_SETTING_KEY, "yes").unwrap();
+    assert_eq!(
+        db.initial_setup_completion().unwrap(),
+        SetupCompletion::Damaged
     );
 }
 

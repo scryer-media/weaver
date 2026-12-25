@@ -11,7 +11,7 @@ use crate::post_processing::database::PostprocDatabase;
 
 use crate::post_processing::admission_persistence::JobsPersistenceInternalQueries;
 use crate::post_processing::callbacks::PostProcessingCallbacksQueries;
-use crate::post_processing::effects::PostProcessingEffectsQueries;
+use crate::post_processing::effects::{DirectiveRefused, PostProcessingEffectsQueries};
 use crate::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+use weaver_server_history::history::event_kind::EventKind;
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use tokio::sync::{oneshot, watch};
@@ -39,9 +40,6 @@ use super::runner::{
     ScriptExecutionRequest, execute_script_observed,
 };
 use weaver_server_db::persistence::StateError;
-
-pub const SCRIPT_EVENT_KIND: &str = "PostProcessingScript";
-pub const SCRIPT_OUTPUT_EVENT_KIND: &str = "PostProcessingScriptOutput";
 
 type CancellationRegistry = Arc<Mutex<HashMap<u64, watch::Sender<bool>>>>;
 
@@ -465,7 +463,11 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             match refusal {
                 // A setting stopped it, which the job's timeline says.
                 ExecutionRefusal::StrictSecurity | ExecutionRefusal::Disabled => {
-                    self.record_job_event(job_id, SCRIPT_EVENT_KIND, &refusal.to_string());
+                    self.record_job_event(
+                        job_id,
+                        EventKind::PostProcessingScript,
+                        &refusal.to_string(),
+                    );
                 }
                 ExecutionRefusal::NotOfferedOnPlatform => {}
             }
@@ -920,7 +922,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         if let Some(error) = result.error_message.as_deref() {
             message.push_str(&format!(": {error}"));
         }
-        self.record_job_event(job_id, SCRIPT_EVENT_KIND, &message);
+        self.record_job_event(job_id, EventKind::PostProcessingScript, &message);
     }
 
     // Take what the script prints and what it asks for through the API until
@@ -931,7 +933,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         mut receiver: tokio::sync::mpsc::Receiver<super::directives::ScriptOutputEvent>,
         requests: &mut super::callbacks::RunRequests,
     ) {
-        use super::callbacks::{RunAction, RunRequest};
+        use super::callbacks::{RequestRefused, RunAction, RunRequest};
         use super::directives::{ScriptLogLevel, ScriptOutputEvent};
         let mut buffer = String::new();
         let mut severity = ScriptLogLevel::Debug;
@@ -956,7 +958,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                 request = requests.next() => {
                     let RunRequest { action, reply } = request;
                     let outcome = match action {
-                        RunAction::Command(directive) => self.apply_to_job(context, directive).await,
+                        RunAction::Command(directive) => self.apply_to_job(context, directive).await.map_err(RequestRefused::from),
                         RunAction::Log { level, text } => requests.log(&text).map(|text| {
                             severity = severity.max(level);
                             super::events::append_log(&mut buffer, &format!("{level:?}: {text}"));
@@ -984,20 +986,18 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         &self,
         context: &mut JobExecutionContext,
         directive: super::directives::Directive,
-    ) -> Result<(), String> {
+    ) -> Result<(), DirectiveRefused> {
         let db = self.db.clone();
         let mut next_context = context.clone();
         *context = tokio::task::spawn_blocking(move || {
             super::effects::apply_job_directive(&db, &mut next_context, directive)?;
-            Ok::<_, String>(next_context)
+            Ok::<_, DirectiveRefused>(next_context)
         })
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(std::convert::identity)?;
+        .await??;
         Ok(())
     }
 
-    fn record_job_event(&self, job_id: u64, kind: &str, message: &str) {
+    fn record_job_event(&self, job_id: u64, kind: EventKind, message: &str) {
         if let Err(error) = self
             .db
             .insert_job_event(job_id, now_epoch_ms(), kind, message, None)

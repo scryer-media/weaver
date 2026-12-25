@@ -5,6 +5,7 @@
 //! Each test runs the router migrations in its own schema through the server's pool.
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::persistence::sql_services::{MigrationRunner, PostgresServices};
 
 struct RouterMigration(String);
@@ -25,7 +26,7 @@ impl MigrationRunner for RouterMigration {
     async fn migrate_postgres(&self, pool: &sqlx::PgPool) -> SqlResult<()> {
         let db = StoreDatastore::Postgres { pool: pool.clone() };
         let schema = self.0.clone();
-        Sql::run_in_transaction(&db, "i2p_fixture", move |tx| {
+        Sql::run_in_transaction(&db, WriteLabel::Test, move |tx| {
             let schema = schema.clone();
             Box::pin(async move {
                 tx.execute(&format!("CREATE SCHEMA {schema}"), &[]).await?;

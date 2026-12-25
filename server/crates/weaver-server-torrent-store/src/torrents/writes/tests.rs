@@ -27,6 +27,28 @@ fn held(room: VolumeRoom) -> Paid {
     }
 }
 
+// A failure told to many pieces reads and classifies as the one the writer
+// met, and still holds it.
+#[test]
+fn a_failure_told_again_is_the_one_the_writer_met() {
+    use std::io;
+
+    use super::Gone;
+    let made = io::Error::new(io::ErrorKind::InvalidInput, "refused");
+    let gone = Gone(Arc::new(made));
+    for _ in 0..2 {
+        let told = gone.error();
+        assert_eq!(told.to_string(), "refused");
+        let told = told.downcast_ref::<io::Error>().unwrap();
+        assert_eq!(told.kind(), io::ErrorKind::InvalidInput);
+        let held = told.get_ref().unwrap().downcast_ref::<Arc<io::Error>>();
+        assert!(Arc::ptr_eq(held.unwrap(), &gone.0));
+    }
+    let said = Gone(Arc::new(io::Error::from_raw_os_error(28))).error();
+    let said = said.downcast_ref::<io::Error>().unwrap();
+    assert_eq!(said.raw_os_error(), Some(28));
+}
+
 // What a piece's writes came to, heard here; disconnected when it was
 // dropped untold.
 fn told() -> (Done, mpsc::Receiver<anyhow::Result<()>>) {

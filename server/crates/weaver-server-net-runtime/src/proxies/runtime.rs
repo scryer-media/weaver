@@ -222,7 +222,7 @@ impl ProxyRuntime {
     pub fn nntp_sockets(
         &self,
         id: u32,
-    ) -> Result<Arc<weaver_nntp::revocation::SocketRegistry>, String> {
+    ) -> Result<Arc<weaver_nntp::revocation::SocketRegistry>, RouteError> {
         Ok(self
             .route(
                 Consumer::Server(id),

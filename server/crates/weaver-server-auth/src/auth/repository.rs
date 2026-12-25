@@ -2,8 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlExec, SqlRuntime};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlExec, SqlRuntime, SqlTx};
 
 pub const SETUP_COMPLETED_SETTING_KEY: &str = "auth.setup_completed_v1";
 pub const SETUP_PENDING_SETTING_KEY: &str = "auth.setup_pending_v1";
@@ -28,6 +29,29 @@ impl SetupPending {
         match self {
             Self::Pending => "pending",
         }
+    }
+}
+
+// What `SETUP_COMPLETED_SETTING_KEY` says of first-run setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupCompletion {
+    // No row: setup is not over.
+    NotCompleted,
+    // Completed at this time, in epoch seconds.
+    Completed { at: i64 },
+    // A value no writer stores. Not a finished setup's time, and it never
+    // reopens first-run setup.
+    Damaged,
+}
+
+impl SetupCompletion {
+    pub fn from_stored(stored: Option<&str>) -> Self {
+        let Some(stored) = stored else {
+            return Self::NotCompleted;
+        };
+        stored
+            .parse()
+            .map_or(Self::Damaged, |at| Self::Completed { at })
     }
 }
 
@@ -99,7 +123,6 @@ impl SignInMethod {
             PASSWORD_SIGN_IN => Some(Self::Password),
             OIDC_SIGN_IN => subject.map(|subject| Self::Oidc { subject }),
             PASSKEY_SIGN_IN => Some(Self::Passkey),
-            DEVICE_SIGN_IN | PAIRED_SIGN_IN => None,
             _ => None,
         }
     }
@@ -132,6 +155,8 @@ pub trait AuthRepositoryQueries {
         &self,
         setup: &InitialAuthenticatedSetup,
     ) -> Result<InitialSetupOutcome, StateError>;
+    fn mark_initial_setup_completed(&self, completed_at: i64) -> Result<(), StateError>;
+    fn initial_setup_completion(&self) -> Result<SetupCompletion, StateError>;
     fn get_auth_credentials(&self) -> Result<Option<AuthCredentials>, StateError>;
     fn set_auth_credentials(&self, username: &str, password_hash: &str) -> Result<(), StateError>;
     fn change_auth_credentials_and_revoke_sessions(
@@ -167,6 +192,21 @@ pub trait AuthRepositoryQueries {
     ) -> Result<Option<i64>, StateError>;
 }
 
+// The one writer of the completion mark, in epoch seconds. False when the
+// install is marked already.
+async fn claim_setup_completed(tx: &mut SqlTx<'_>, completed_at: i64) -> Result<bool, StateError> {
+    let claimed = tx
+        .execute(
+            "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
+            &[
+                SqlArg::Text(SETUP_COMPLETED_SETTING_KEY.to_string()),
+                SqlArg::Text(completed_at.to_string()),
+            ],
+        )
+        .await?;
+    Ok(claimed != 0)
+}
+
 impl AuthRepositoryQueries for Database {
     // Persist the explicit pending state before exposing first-run setup.
     // Callers must independently establish a new datastore, an explicitly
@@ -174,7 +214,7 @@ impl AuthRepositoryQueries for Database {
     fn mark_initial_setup_pending(&self) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "mark_initial_setup_pending", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::MarkInitialSetupPending, |tx| {
                 Box::pin(async move {
                     for (key, value) in [
                         (SETUP_PENDING_SETTING_KEY, SetupPending::Pending.as_str()),
@@ -204,7 +244,7 @@ impl AuthRepositoryQueries for Database {
         let datastore = self.datastore();
         let setup = setup.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "complete_initial_authenticated_setup", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CompleteInitialAuthenticatedSetup, |tx| {
                 let setup = setup.clone();
                 Box::pin(async move {
                     if SqlRuntime::fetch_optional(
@@ -220,11 +260,7 @@ impl AuthRepositoryQueries for Database {
                     if SqlRuntime::fetch_optional(SqlExec::Tx(tx), "SELECT id FROM auth_credentials WHERE id = 1", &[]).await?.is_some() {
                         return Ok(InitialSetupOutcome::AlreadyCompleted);
                     }
-                    let claimed = tx.execute(
-                        "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
-                        &[SqlArg::Text(SETUP_COMPLETED_SETTING_KEY.to_string()), SqlArg::Text(setup.completed_at.to_string())],
-                    ).await?;
-                    if claimed == 0 {
+                    if !claim_setup_completed(tx, setup.completed_at).await? {
                         return Ok(InitialSetupOutcome::AlreadyCompleted);
                     }
                     tx.execute(
@@ -269,6 +305,42 @@ impl AuthRepositoryQueries for Database {
             }).await
         })
     }
+
+    // Marks an install that already has credentials as set up. An install
+    // marked before keeps the mark it has.
+    fn mark_initial_setup_completed(&self, completed_at: i64) -> Result<(), StateError> {
+        let datastore = self.datastore();
+        self.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::MarkInitialSetupCompleted,
+                |tx| {
+                    Box::pin(async move {
+                        claim_setup_completed(tx, completed_at).await?;
+                        Ok(())
+                    })
+                },
+            )
+            .await
+        })
+    }
+
+    // Whether first-run setup is over, and since when.
+    fn initial_setup_completion(&self) -> Result<SetupCompletion, StateError> {
+        let datastore = self.datastore();
+        self.run_sql_blocking_read(async move {
+            let stored = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT value FROM settings WHERE key = {}",
+                &[SqlArg::Text(SETUP_COMPLETED_SETTING_KEY.to_string())],
+            )
+            .await?
+            .map(|row| row.text("value"))
+            .transpose()?;
+            Ok(SetupCompletion::from_stored(stored.as_deref()))
+        })
+    }
+
     // Get the stored login credentials, if any.
     fn get_auth_credentials(&self) -> Result<Option<AuthCredentials>, StateError> {
         let datastore = self.datastore();
@@ -330,7 +402,7 @@ impl AuthRepositoryQueries for Database {
         let username = username.to_string();
         let password_hash = password_hash.to_string();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "change_auth_credentials", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ChangeAuthCredentials, |tx| {
                 let username = username.clone();
                 let password_hash = password_hash.clone();
                 Box::pin(async move {
@@ -357,7 +429,7 @@ impl AuthRepositoryQueries for Database {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            SqlRuntime::run_in_transaction(&datastore, "clear_auth_credentials", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ClearAuthCredentials, |tx| {
                 Box::pin(async move {
                     tx.execute("DELETE FROM auth_credentials WHERE id = 1", &[])
                         .await?;
@@ -384,7 +456,7 @@ impl AuthRepositoryQueries for Database {
         let datastore = self.datastore();
         let session = session.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "create_browser_session", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateBrowserSession, |tx| {
                 let session = session.clone();
                 Box::pin(async move {
                     let token_hash = session.token_hash.clone();

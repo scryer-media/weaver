@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use weaver_server_core::categories::queries::CategoriesQueries;
+use weaver_server_core::persistence::WriteLabel;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::rss::RssPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
@@ -29,6 +30,7 @@ use weaver_server_core::clock::SystemClock;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::operations::metrics::PipelineMetrics;
 use weaver_server_core::post_processing::model::PostProcessingSettings;
+use weaver_server_core::proxies::BodyError;
 use weaver_server_core::proxies::{
     EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
@@ -37,6 +39,7 @@ use weaver_server_core::settings::{
     BlocklistSource, Leaf, Seeding, SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentLimit,
 };
 use weaver_server_core::torrents::identity::IDENTITY;
+use weaver_server_core::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_core::torrents::net::LegKind;
 use weaver_server_core::torrents::service::{JobEnv, TorrentService, TorrentSettings, TorrentView};
 use weaver_server_core::torrents::sessions::{
@@ -77,7 +80,9 @@ impl Routes for Offline {
                 key: RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct),
                 names: Some(ResolvedBy::Host),
                 down: (!self.up).then(|| {
-                    weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
+                    weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                        weaver_server_core::proxies::LegDown::said("offline"),
+                    )
                 }),
                 members: Vec::new(),
             }],
@@ -89,7 +94,9 @@ impl Routes for Offline {
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
         (!self.up).then(|| {
-            weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            )
         })
     }
 
@@ -97,25 +104,29 @@ impl Routes for Offline {
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 
@@ -790,7 +801,7 @@ fn every_weaver_state_maps_to_one_client_state() {
         ),
         (
             TorrentView {
-                detail: Some("disk failed".into()),
+                detail: Some(status::TorrentDetail::said("disk failed")),
                 stop_cause: Some(status::StopCause::Error),
                 ..view(TorrentState::Stopped)
             },
@@ -7408,7 +7419,7 @@ async fn preferences_and_bans_rollback_combined_preferences_on_failure() {
     let before = rig.db.load_config().unwrap();
     let config = rig.config.read().await.clone();
     let store = rig.db.datastore();
-    SqlRuntime::run_in_transaction(&store, "test.reject_share_limit", |tx| {
+    SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
         Box::pin(async move {
             tx.execute(
                 "CREATE TRIGGER reject_share_limit BEFORE INSERT ON settings
@@ -7471,6 +7482,23 @@ async fn preferences_and_bans_keep_config_readable_while_persisting() {
     assert!(disk.banned_ips.contains(&ips[0].to_string()));
     assert!(disk.stun_server.is_empty());
     assert_eq!(rig.config.read().await.torrent.banned_ips, disk.banned_ips);
+}
+
+// A refused seeding policy answers in the settings' own words.
+#[test]
+fn a_refused_seeding_policy_keeps_its_released_words() {
+    for (fault, words) in [
+        (
+            SeedingPolicyFault::NeverOff,
+            "a seeding mode, action and seed-time counting are set or inherited, never off",
+        ),
+        (
+            SeedingPolicyFault::Ratio,
+            "a ratio goal must be zero or more",
+        ),
+    ] {
+        assert_eq!(PreferenceRefused::Seeding(fault).to_string(), words);
+    }
 }
 
 // The global share limits are written as qBittorrent's `setPreferences`

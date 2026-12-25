@@ -3,6 +3,7 @@
 
 use std::fmt::Display;
 use std::io::Cursor;
+use weaver_server_db::persistence::WriteLabel;
 
 #[cfg(test)]
 use crate::JobStatus;
@@ -91,28 +92,32 @@ impl OperationsMetricsStoreQueries for Database {
 
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "record_metrics_history_sample", |tx| {
-                let raw_point = raw_point.clone();
-                Box::pin(async move {
-                    upsert_raw_point_tx(tx, raw_point).await?;
-                    if let Some(bucket) = plan.rollup_5m_bucket {
-                        refresh_rollup_5m_bucket_tx(tx, bucket).await?;
-                    }
-                    if let Some(bucket) = plan.rollup_1h_bucket {
-                        refresh_rollup_1h_bucket_tx(tx, bucket).await?;
-                    }
-                    for (due, tier) in [
-                        (plan.prune_raw, MetricsHistoryTier::Raw10s),
-                        (plan.prune_5m, MetricsHistoryTier::Rollup5m),
-                        (plan.prune_1h, MetricsHistoryTier::Rollup1h),
-                    ] {
-                        if due {
-                            prune_metrics_history_tx(tx, tier, recorded_at_epoch_sec).await?;
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::RecordMetricsHistorySample,
+                |tx| {
+                    let raw_point = raw_point.clone();
+                    Box::pin(async move {
+                        upsert_raw_point_tx(tx, raw_point).await?;
+                        if let Some(bucket) = plan.rollup_5m_bucket {
+                            refresh_rollup_5m_bucket_tx(tx, bucket).await?;
                         }
-                    }
-                    Ok(())
-                })
-            })
+                        if let Some(bucket) = plan.rollup_1h_bucket {
+                            refresh_rollup_1h_bucket_tx(tx, bucket).await?;
+                        }
+                        for (due, tier) in [
+                            (plan.prune_raw, MetricsHistoryTier::Raw10s),
+                            (plan.prune_5m, MetricsHistoryTier::Rollup5m),
+                            (plan.prune_1h, MetricsHistoryTier::Rollup1h),
+                        ] {
+                            if due {
+                                prune_metrics_history_tx(tx, tier, recorded_at_epoch_sec).await?;
+                            }
+                        }
+                        Ok(())
+                    })
+                },
+            )
             .await
         })
     }

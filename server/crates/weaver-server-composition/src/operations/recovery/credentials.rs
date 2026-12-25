@@ -260,7 +260,7 @@ impl StoredCredentialQueries for Database {
     // plaintext. This reads each one and re-writes it, which triggers the
     // encrypt-on-write path. Idempotent — already-encrypted values pass through.
     fn migrate_plaintext_credentials(&self) -> Result<(), StateError> {
-        use crate::persistence::encryption::{is_encrypted, maybe_encrypt};
+        use crate::persistence::encryption::{encrypt_secret_for_write, is_encrypted};
         use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
         let Some(key) = self.encryption_key() else {
@@ -286,7 +286,7 @@ impl StoredCredentialQueries for Database {
             for (id, plaintext) in &server_rows {
                 let val = Some(plaintext.clone());
                 if let Some(encrypted) =
-                    maybe_encrypt(Some(&key), &val).map_err(StateError::Database)?
+                    encrypt_secret_for_write(Some(&key), &val).map_err(StateError::from)?
                 {
                     SqlRuntime::execute(
                         datastore.write_exec(),
@@ -319,7 +319,7 @@ impl StoredCredentialQueries for Database {
             for (id, plaintext) in &share_rows {
                 let val = Some(plaintext.clone());
                 if let Some(encrypted) =
-                    maybe_encrypt(Some(&key), &val).map_err(StateError::Database)?
+                    encrypt_secret_for_write(Some(&key), &val).map_err(StateError::from)?
                 {
                     SqlRuntime::execute(
                         datastore.write_exec(),
@@ -352,7 +352,7 @@ impl StoredCredentialQueries for Database {
             for (id, plaintext) in &feed_rows {
                 let val = Some(plaintext.clone());
                 if let Some(encrypted) =
-                    maybe_encrypt(Some(&key), &val).map_err(StateError::Database)?
+                    encrypt_secret_for_write(Some(&key), &val).map_err(StateError::from)?
                 {
                     SqlRuntime::execute(
                         datastore.write_exec(),
@@ -385,8 +385,7 @@ impl StoredCredentialQueries for Database {
                     if password.is_empty() || is_encrypted(&password) {
                         continue;
                     }
-                    let encrypted = crate::persistence::encryption::encrypt_value(&key, &password)
-                        .map_err(StateError::Database)?;
+                    let encrypted = crate::persistence::encryption::seal_value(&key, &password).map_err(StateError::from)?;
                     SqlRuntime::execute(
                         datastore.write_exec(),
                         update,
@@ -472,11 +471,17 @@ impl SealedCredentialQueries for Database {
                 let opened = if kind == "torrent metainfo" {
                     let stored = row.bytes("sample")?;
                     crate::torrents::sealed::is_sealed(&stored).then(|| {
-                        crate::torrents::sealed::open_metainfo(Some(&key), stored).map(drop)
+                        crate::torrents::sealed::open_metainfo(Some(&key), stored)
+                            .map(drop)
+                            .map_err(|error| error.to_string())
                     })
                 } else {
                     let stored = row.text("sample")?;
-                    is_encrypted(&stored).then(|| decrypt_value(&key, &stored).map(drop))
+                    is_encrypted(&stored).then(|| {
+                        decrypt_value(&key, &stored)
+                            .map(drop)
+                            .map_err(|error| error.to_string())
+                    })
                 };
                 if let Some(Err(error)) = opened {
                     return Err(StateError::Conflict(format!(

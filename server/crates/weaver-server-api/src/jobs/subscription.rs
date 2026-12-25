@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use crate::jobs::types::{
     DuplicateSummaryInfo, PreparedQueueFilter, load_duplicate_summaries_chunked,
     matches_queue_event_filter_prepared,
 };
+use crate::schema::jobs_query::{QueueItemField, items_ask};
 use weaver_server_core::jobs::handle::{HoldOwner, HoldSet};
 
 #[derive(Default)]
@@ -74,8 +76,8 @@ impl JobsSubscription {
             .data::<weaver_server_core::SharedPipelineState>()?
             .clone();
         let prepared_filter = PreparedQueueFilter::new(filter.as_ref());
-        let wants_disk_write = ctx.look_ahead().field("items").field("diskWrite").exists();
-        let wants_torrent = ctx.look_ahead().field("items").field("torrent").exists();
+        let wants_disk_write = items_ask(ctx, QueueItemField::DiskWrite);
+        let wants_torrent = items_ask(ctx, QueueItemField::Torrent);
         let throttled = Box::pin(snapshot_triggers(&handle, &db, FULL_SNAPSHOT_PERIOD));
 
         let memo = Arc::new(std::sync::Mutex::new(QueueSnapshotMemo::default()));
@@ -182,7 +184,7 @@ impl JobsSubscription {
         let replay = ctx.data::<crate::jobs::replay::QueueEventReplay>()?.clone();
         let db = ctx.data::<Database>()?.clone();
         let wants = crate::jobs::query::page_wants(ctx);
-        let wants_torrent = ctx.look_ahead().field("items").field("torrent").exists();
+        let wants_torrent = items_ask(ctx, QueueItemField::Torrent);
         let mut triggers = Box::pin(snapshot_triggers(&handle, &db, PAGE_UPDATE_PERIOD));
         Ok(async_stream::stream! {
             // What a page shows beyond its rows' revision: the live speed in
@@ -227,14 +229,14 @@ impl JobsSubscription {
         filter: Option<QueueFilterInput>,
     ) -> Result<impl Stream<Item = Result<QueueEvent>>> {
         let after = decode_event_cursor(after.as_deref())
-            .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
+            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
         let replay = ctx.data::<crate::jobs::replay::QueueEventReplay>()?.clone();
         let db = ctx.data::<Database>()?.clone();
         let rx = replay.subscribe();
         let initial = replay
             .replay_after(after)
             .await
-            .map_err(|error| graphql_error("CURSOR_EXPIRED", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::CursorExpired, error.to_string()))?;
         Ok(queue_event_stream(replay, rx, db, after, filter, initial))
     }
 }
@@ -290,7 +292,7 @@ fn queue_event_stream(
                                 error = %error,
                                 "queue event subscription cursor expired while recovering from lag; the subscriber is told and the stream goes on"
                             );
-                            yield Err(graphql_error("CURSOR_EXPIRED", error.to_string()));
+                            yield Err(graphql_error(RefusalCode::CursorExpired, error.to_string()));
                             replay.replay_after(None).await.unwrap_or_default()
                         }
                     };

@@ -5,6 +5,7 @@ use super::*;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
+use crate::pipeline::graph::status::{Delivery, Failure, Shortfall};
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::SettingsArchivePasswordsQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -387,8 +388,16 @@ async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
         placing_end(true, None, None, Ok(Vec::new())),
         UnpackEnd::whole()
     );
+    let (failure, delivery) = (
+        Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::FirstArticles {
+            missing: 9,
+            total: 10,
+        }),
+        Delivery::default(),
+    );
+    let part = Shortfall::Failed(&failure, &delivery);
     assert_eq!(
-        placing_end(true, None, Some("in part".into()), Ok(vec!["a.txt".into()])).cause,
+        placing_end(true, None, Some(part), Ok(vec!["a.txt".into()])).cause,
         Some(UnpackCause::DeliveredInPart)
     );
     assert_eq!(
@@ -505,7 +514,7 @@ async fn unpacked_files_that_cannot_be_placed_are_kept_and_said_on_the_unpacking
     assert!(!work.exists());
     assert!(!dir.join("sample.mkv").exists());
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "complete");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Complete);
     again.stop().await;
 }
 
@@ -1783,7 +1792,7 @@ async fn ignored_volume_fails(ignored: usize) {
     rig.service.pause(job_id).await.unwrap();
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.detail.clone()),
+        (view.state, view.detail_words()),
         (TorrentState::Paused, None)
     );
     assert_eq!(job_status(&view), JobStatus::Paused);

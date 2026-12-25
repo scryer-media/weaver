@@ -15,10 +15,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRuntime, StoreDatastore, max_rows_for_engine,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_server_disk::store::Location;
 
 use super::file_index::IndexedFile;
@@ -154,7 +154,7 @@ async fn standings(
             let link = row
                 .opt_text("link_kind")?
                 .and_then(|code| LinkKind::of_code(&code));
-            let source = opt_u64(&row, "source_job_id")?.map(JobId);
+            let source = opt_u64(&row, TorrentColumn::SourceJobId)?.map(JobId);
             let standing = if link == Some(LinkKind::InPlace) && source == Some(asking) {
                 Standing::Partner
             } else if row.opt_text("retiring")?.is_some() {
@@ -162,7 +162,7 @@ async fn standings(
             } else {
                 Standing::Lists
             };
-            found.insert(JobId(count(&row, "job_id")?), standing);
+            found.insert(JobId(count(&row, TorrentColumn::JobId)?), standing);
         }
     }
     Ok(found)

@@ -216,6 +216,7 @@ impl ScriptAdapter {
 }
 
 pub use weaver_server_jobs::jobs::failure_stage::PipelineFailureStage;
+use weaver_server_jobs::jobs::job_failure::JobFailure;
 
 // Pipeline result, which stays independent of the post-processing result.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -224,8 +225,8 @@ pub enum PipelineOutcome {
     Succeeded,
     Failed {
         stage: PipelineFailureStage,
-        code: String,
-        message: String,
+        #[serde(flatten)]
+        failure: JobFailure,
     },
 }
 
@@ -1357,7 +1358,7 @@ fn recovery_named_path<'de, D: Deserializer<'de>>(
 pub struct DeliveredVerdict {
     pub partial: bool,
     pub shortfall_stage: PipelineFailureStage,
-    pub shortfall_message: Option<String>,
+    pub shortfall: Option<JobFailure>,
     pub recovery_verified: bool,
     pub unpacked: bool,
 }
@@ -1365,9 +1366,9 @@ pub struct DeliveredVerdict {
 impl PostProcessingFacts {
     // The failure the job is finished with after its scripts, when its
     // download failed.
-    pub fn primary_failure(&self) -> Option<String> {
+    pub fn primary_failure(&self) -> Option<JobFailure> {
         match &self.outcome {
-            PipelineOutcome::Failed { message, .. } => Some(message.clone()),
+            PipelineOutcome::Failed { failure, .. } => Some(failure.clone()),
             PipelineOutcome::Succeeded => None,
         }
     }

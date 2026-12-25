@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
+use crate::persistence::WriteLabel;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::queries::TorrentsQueries;
 
@@ -248,7 +249,7 @@ async fn a_save_on_its_way_at_stop_lands_before_stops_own() {
     let (running, run) = tokio::sync::oneshot::channel();
     let (release, held) = std::sync::mpsc::channel::<()>();
     rig.db
-        .try_queue_job_write(job_id, "older_peers", move |db| {
+        .try_queue_job_write(job_id, WriteLabel::Test, move |db| {
             let _ = running.send(());
             let _ = held.recv();
             db.save_torrent_peers(job_id, &older).map(drop)

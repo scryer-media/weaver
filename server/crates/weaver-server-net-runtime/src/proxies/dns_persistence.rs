@@ -9,6 +9,7 @@
 // else grows them. A route names its profile in `proxy_routes.dns_profile_id`,
 // indexed, and a profile its list in `dns_profiles.server_list_id`, indexed.
 use std::collections::{HashMap, HashSet};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::network_persistence::{lock_network, stored_route};
 use super::{
@@ -19,11 +20,11 @@ use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
 };
-use weaver_server_db::persistence::{NetworkStoreFault, StateError};
-use weaver_tunnel::pipe::DnsChoice;
+use weaver_server_db::persistence::{NetworkStoreFault, RoutingStoreFault, StateError};
+use weaver_tunnel::pipe::{DnsChoice, NamesRefused, StoredFault};
 
-fn error(value: impl std::fmt::Display) -> StateError {
-    StateError::Database(value.to_string())
+fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
+    fault.into().into()
 }
 
 /// A stored server list whose servers cannot be read: its id, and why.
@@ -56,9 +57,10 @@ impl StoredDns {
             && let Some(list) = profile.server_list_id
             && let Some(fault) = self.unreadable.get(&list)
         {
-            return Some(DnsChoice::Refused(format!(
-                "the stored servers of DNS server list {list} cannot be read ({fault})"
-            )));
+            return Some(DnsChoice::Refused(NamesRefused::ListUnreadable {
+                list,
+                fault: StoredFault::new(fault.clone()),
+            }));
         }
         Some(profile.choice(&self.lists))
     }
@@ -133,15 +135,16 @@ fn list_row(row: &SqlRow) -> Result<(DnsServerList, Option<StoredServersFault>),
 fn profile_row(row: &SqlRow) -> Result<DnsProfile, StateError> {
     let id = u32::try_from(row.i64("id")?).map_err(error)?;
     let text = |column: &str| row.text(column);
-    let kind =
-        super::kind_of(&text("kind")?).ok_or_else(|| error("unknown stored DNS profile kind"))?;
-    let who = super::who_of(&text("who")?).ok_or_else(|| error("unknown stored DNS answerer"))?;
-    let trust =
-        super::trust_of(&text("trust")?).ok_or_else(|| error("unknown stored DNS trust"))?;
+    let kind = super::kind_of(&text("kind")?)
+        .ok_or_else(|| error(RoutingStoreFault::UnknownDnsProfileKind))?;
+    let who =
+        super::who_of(&text("who")?).ok_or_else(|| error(RoutingStoreFault::UnknownDnsAnswerer))?;
+    let trust = super::trust_of(&text("trust")?)
+        .ok_or_else(|| error(RoutingStoreFault::UnknownDnsTrust))?;
     let transit = row
         .opt_text("transit")?
         .map(|transit| {
-            super::transit_of(&transit).ok_or_else(|| error("unknown stored DNS transit"))
+            super::transit_of(&transit).ok_or_else(|| error(RoutingStoreFault::UnknownDnsTransit))
         })
         .transpose()?;
     let server_list_id = row
@@ -500,7 +503,7 @@ async fn next_id(tx: &mut SqlTx<'_>, table: &str) -> Result<u32, StateError> {
             &[],
         )
         .await?
-        .ok_or_else(|| error("cannot allocate an id"))?;
+        .ok_or_else(|| error(RoutingStoreFault::NoDnsId))?;
     u32::try_from(row.i64("next_id")?).map_err(error)
 }
 
@@ -508,7 +511,7 @@ async fn count(tx: &mut SqlTx<'_>, table: &str) -> Result<usize, StateError> {
     let row = tx
         .fetch_optional(&format!("SELECT COUNT(*) AS n FROM {table}"), &[])
         .await?
-        .ok_or_else(|| error("cannot count rows"))?;
+        .ok_or_else(|| error(RoutingStoreFault::NoDnsCount))?;
     usize::try_from(row.i64("n")?).map_err(error)
 }
 
@@ -743,11 +746,11 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         list.validate()?;
         let stored = super::stored_servers(&list.servers).map_err(error)?;
         if stored.len() > super::MAX_STORED_SERVERS_BYTES {
-            return Err(error("DNS server list is too large to store"));
+            return Err(error(RoutingStoreFault::DnsServersTooLarge));
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_dns_server_list", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveDnsServerList, |tx| {
                 let mut list = list.clone();
                 let stored = stored.clone();
                 Box::pin(async move {
@@ -787,7 +790,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
     fn delete_dns_server_list(&self, id: u32) -> Result<(), StateError> {
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_dns_server_list", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteDnsServerList, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if !exists(tx, "dns_server_lists", id).await? {
@@ -823,7 +826,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         profile.validate()?;
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_dns_profile", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveDnsProfile, |tx| {
                 let mut profile = profile.clone();
                 Box::pin(async move {
                     super::lock_network(tx).await?;
@@ -885,7 +888,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_dns_profile", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteDnsProfile, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if !exists(tx, "dns_profiles", id).await? {

@@ -23,9 +23,9 @@ use super::harness::{
     run_holding,
 };
 use super::rar_fixtures::{delivered, rar5_revs};
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use weaver_objects::rar_store::writer::{Item, Options, Version, lifted, literal, write};
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::restart_row;
 
 type Files = Vec<(&'static str, Vec<u8>)>;
@@ -582,8 +582,8 @@ async fn no_end_record_with_no_right_password_delivers_the_stored_members() {
                 graph.files.keys()
             );
             assert_eq!(
-                graph.failure_kind,
-                Some(HistoryFailureKind::Password),
+                graph.failure_cause,
+                Some(JobFailureCode::PasswordRequired),
                 "{label}: {:?}",
                 graph.failure
             );
@@ -626,8 +626,8 @@ async fn a_compressed_member_no_password_opens_fails_for_the_password() {
                 graph.files.keys()
             );
             assert_eq!(
-                graph.failure_kind,
-                Some(HistoryFailureKind::Password),
+                graph.failure_cause,
+                Some(JobFailureCode::PasswordRequired),
                 "{label}: {:?}",
                 graph.failure
             );
@@ -946,7 +946,8 @@ async fn a_compressed_member_no_decode_pool_holds_with_no_usable_stored_member_f
             panic!("{label}: {:?}", graph.status);
         };
         assert!(
-            error.starts_with("silver.horizon.rar needs ") && error.contains(" of decode memory, "),
+            error.to_string().starts_with("silver.horizon.rar needs ")
+                && error.to_string().contains(" of decode memory, "),
             "{label}: {error}"
         );
         assert_shelf_gone(&label, &graph);
@@ -999,8 +1000,10 @@ async fn no_end_record_no_decode_pool_holds_with_no_usable_stored_member_fails_f
                 panic!("{label}: {:?}", graph.status);
             };
             assert!(
-                error.starts_with(&format!("{} needs ", names_of(&set)))
-                    && error.contains(" of decode memory, "),
+                error
+                    .to_string()
+                    .starts_with(&format!("{} needs ", names_of(&set)))
+                    && error.to_string().contains(" of decode memory, "),
                 "{label}: {error}"
             );
             assert_fetched_once(&graph);
@@ -1136,7 +1139,7 @@ async fn a_compressed_rar4_unix_symlink_is_no_member_of_the_run() {
         let delivery = &graph.graph().delivery;
         format!(
             "{:?} {:?} {:?} {:?} {:?}",
-            graph.status, graph.failure_kind, graph.files, delivery.withheld, delivery.unmade
+            graph.status, graph.failure_cause, graph.files, delivery.withheld, delivery.unmade
         )
     };
     let set = linked(false);
@@ -1552,7 +1555,7 @@ mod sealed {
                 graph.completed(),
                 "{label}: {:?} {:?} {:?}",
                 graph.events,
-                graph.failure_kind,
+                graph.failure_cause,
                 spoken.lock().unwrap()
             );
             assert_members(&label, &graph, &set.files);
@@ -1575,8 +1578,8 @@ mod sealed {
                 graph.files.keys()
             );
             assert_eq!(
-                graph.failure_kind,
-                Some(HistoryFailureKind::Password),
+                graph.failure_cause,
+                Some(JobFailureCode::PasswordRequired),
                 "{label}"
             );
             assert!(graph.files.get(&delivered(MKV[0])) == Some(&set.files[0].1));
@@ -1644,8 +1647,8 @@ mod sealed {
                 graph.failure
             );
             assert_eq!(
-                graph.failure_kind,
-                Some(HistoryFailureKind::Password),
+                graph.failure_cause,
+                Some(JobFailureCode::PasswordRequired),
                 "{label}"
             );
             assert!(graph.files.get(&delivered(MKV[0])) == Some(&set.files[0].1));
@@ -1719,8 +1722,8 @@ mod sealed {
                 graph.failure
             );
             assert_ne!(
-                graph.failure_kind,
-                Some(HistoryFailureKind::Password),
+                graph.failure_cause,
+                Some(JobFailureCode::PasswordRequired),
                 "{label}"
             );
             assert_demoted(&label, &graph, "silver.horizon.rar", "unrepairable");
@@ -1746,7 +1749,7 @@ mod sealed {
             "{:?}",
             graph.failure
         );
-        assert_ne!(graph.failure_kind, Some(HistoryFailureKind::Password));
+        assert_ne!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
         assert!(!graph.files.contains_key(&delivered(MKV[1])));
         assert_demoted("RAR5", &graph, "silver.horizon.rar", "unrepairable");
     }
@@ -2953,8 +2956,8 @@ mod unchecked {
                     graph.failure
                 );
                 assert_eq!(
-                    graph.failure_kind,
-                    Some(HistoryFailureKind::Password),
+                    graph.failure_cause,
+                    Some(JobFailureCode::PasswordRequired),
                     "{label}: {:?}",
                     graph.history_error
                 );
@@ -2999,8 +3002,8 @@ mod unchecked {
                 graph.failure
             );
             assert_ne!(
-                graph.failure_kind,
-                Some(HistoryFailureKind::Password),
+                graph.failure_cause,
+                Some(JobFailureCode::PasswordRequired),
                 "{label}: {:?}",
                 graph.history_error
             );
@@ -3047,8 +3050,8 @@ mod unchecked {
             graph.failure
         );
         assert_eq!(
-            graph.failure_kind,
-            Some(HistoryFailureKind::Password),
+            graph.failure_cause,
+            Some(JobFailureCode::PasswordRequired),
             "{:?}",
             graph.history_error
         );

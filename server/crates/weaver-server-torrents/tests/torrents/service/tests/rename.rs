@@ -251,7 +251,7 @@ async fn a_folder_renamed_takes_every_file_under_it() {
 
     let missing = refusal(rig.service.rename_folder(job_id, "sub", "x").await);
     assert_eq!(
-        (missing.code, missing.message.as_str()),
+        (missing.code, missing.to_string().as_str()),
         (RenameCode::NoSuchPath, "No such folder: 'sub'.")
     );
     rig.service
@@ -260,7 +260,7 @@ async fn a_folder_renamed_takes_every_file_under_it() {
         .unwrap();
     let taken = refusal(rig.service.rename_folder(job_id, "deeper", "other").await);
     assert_eq!(
-        (taken.code, taken.message.as_str()),
+        (taken.code, taken.to_string().as_str()),
         (RenameCode::NameTaken, "The folder already exists: 'other'.")
     );
     assert_eq!(

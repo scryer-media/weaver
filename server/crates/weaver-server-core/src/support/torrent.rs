@@ -19,10 +19,11 @@ use weaver_torrent::core::Id20;
 use weaver_torrent::{FetchPhase, Magnet};
 
 use super::{
-    FailureVerdict, JobSource, OutputShape, ReportEnvironment, SupportReport, SupportReportError,
-    clip, human_age, human_bytes, known_status, write_environment, yes_no,
+    FailureVerdict, JobSource, OTHER_STATUS, OutputShape, ReportEnvironment, SupportReport,
+    SupportReportError, clip, human_age, human_bytes, write_environment, yes_no,
 };
 use crate::history::JobEvent;
+use crate::history::event_kind::EventKind;
 use crate::jobs::JobId;
 use crate::jobs::handle::HoldOrigin;
 use crate::persistence::Database;
@@ -34,8 +35,8 @@ use crate::torrents::metrics::{
 };
 use crate::torrents::service::{PeerKinds, TorrentLeg, TorrentSupport};
 use crate::torrents::sessions::TorrentRouteReason;
-use crate::torrents::status::{self, StopCause};
-use crate::torrents::{NamedBy, TorrentTracker, TrackerStatus};
+use crate::torrents::status::{self, StopCause, TorrentDetail};
+use crate::torrents::{NamedBy, TorrentState, TorrentTracker, TrackerStatus};
 use crate::{JobHistoryRow, JobInfo};
 
 // Trackers listed in the text before the rest are left to the JSON.
@@ -269,6 +270,25 @@ impl TrackerOutcome {
     }
 }
 
+// The job status a held torrent's state answers to. The states no job has
+// are said by `state` alone.
+const fn torrent_status(state: TorrentState) -> &'static str {
+    match state {
+        TorrentState::Queued
+        | TorrentState::FetchingMetadata
+        | TorrentState::CheckingFiles
+        | TorrentState::Downloading
+        | TorrentState::Stalled
+        | TorrentState::Seeding
+        | TorrentState::Paused
+        | TorrentState::Moving => state.as_str(),
+        TorrentState::CheckingResumeData
+        | TorrentState::Stopped
+        | TorrentState::NeedsCertificate
+        | TorrentState::FilesMissing => OTHER_STATUS,
+    }
+}
+
 fn tracker_status(status: TrackerStatus) -> &'static str {
     match status {
         TrackerStatus::NotContacted => "not_contacted",
@@ -415,7 +435,7 @@ fn milli(value: f64) -> u64 {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EventCount {
-    pub kind: String,
+    pub kind: EventKind,
     pub count: u32,
 }
 
@@ -494,7 +514,7 @@ impl TorrentJobSection {
 
     pub fn from_held(held: &TorrentSupport, now_ms: i64) -> Self {
         let view = &held.view;
-        let mut section = Self::empty(JobSource::Queue, known_status(view.state.as_str()));
+        let mut section = Self::empty(JobSource::Queue, torrent_status(view.state));
         section.state = Some(view.state.as_str());
         section.why = why(view.stated, view.detail.as_deref());
         section.route_reason = view.route_reason.map(route_reason);
@@ -502,7 +522,7 @@ impl TorrentJobSection {
         // A stop for a fault is the torrent's failure.
         section.failure = match view.stop_cause {
             Some(StopCause::RestoreHeld | StopCause::Error | StopCause::Linked) => {
-                view.detail.as_deref().map(FailureVerdict::classify)
+                view.detail.as_deref().map(verdict_of)
             }
             Some(StopCause::CopyFailed) => Some(FailureVerdict::Disk),
             Some(
@@ -564,24 +584,17 @@ impl TorrentJobSection {
     }
 
     // The queue's word on the job, where it has one. A failure its stop
-    // names already stands: the queue has only the words of it.
+    // names already stands: the queue says only that the torrent failed.
     fn apply_live(&mut self, info: &JobInfo) {
-        self.status = known_status(info.status.persisted_status());
-        if let (None, Some(error)) = (self.failure, info.error.as_deref()) {
-            self.failure = Some(FailureVerdict::classify(error));
-        }
+        self.status = info.status.persisted_status();
+        self.failure = self
+            .failure
+            .or_else(|| info.failure_cause.map(FailureVerdict::of));
     }
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
-        let mut section = Self::empty(JobSource::History, known_status(&row.status));
-        section.failure = match (row.status.as_str(), row.error_message.as_deref()) {
-            ("cancelled", _) => Some(FailureVerdict::Cancelled),
-            ("failed", message) => Some(FailureVerdict::classify(message.unwrap_or(""))),
-            (_, Some(message)) if !message.trim().is_empty() => {
-                Some(FailureVerdict::classify(message))
-            }
-            _ => None,
-        };
+        let mut section = Self::empty(JobSource::History, row.status.as_str());
+        section.failure = FailureVerdict::of_history(row);
         section.total_bytes = row.total_bytes;
         section.counts = Some(TorrentCounts {
             downloaded_bytes: row.downloaded_bytes,
@@ -605,23 +618,16 @@ impl TorrentJobSection {
     // messages can name files.
     pub fn apply_events(&mut self, events: &[JobEvent]) {
         for event in events {
-            let kind = event.kind.as_str();
-            if kind == "ExtractionMemberFailed" {
-                self.extraction_member_failures += 1;
-            }
-            // Kinds are the code's own names; anything else is not one.
-            if kind.is_empty()
-                || kind.len() > 48
-                || !kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            {
+            // A word that is none of the kinds is not repeated.
+            let Some(kind) = event.kind.known() else {
                 continue;
+            };
+            if kind == EventKind::ExtractionMemberFailed {
+                self.extraction_member_failures += 1;
             }
             match self.events.iter_mut().find(|count| count.kind == kind) {
                 Some(count) => count.count += 1,
-                None => self.events.push(EventCount {
-                    kind: kind.to_owned(),
-                    count: 1,
-                }),
+                None => self.events.push(EventCount { kind, count: 1 }),
             }
         }
     }
@@ -836,7 +842,7 @@ impl TorrentJobSection {
         if !self.events.is_empty() {
             let mut line = String::from("  events");
             for event in self.events.iter().take(MAX_EVENT_KINDS) {
-                let _ = write!(line, " {} x{}", event.kind, event.count);
+                let _ = write!(line, " {} x{}", event.kind.as_str(), event.count);
             }
             if self.events.len() > MAX_EVENT_KINDS {
                 let _ = write!(line, " +{}", self.events.len() - MAX_EVENT_KINDS);
@@ -856,12 +862,17 @@ impl TorrentJobSection {
     }
 }
 
+// The class of what a torrent says went wrong with it.
+pub(super) fn verdict_of(detail: &TorrentDetail) -> FailureVerdict {
+    FailureVerdict::of(detail.code())
+}
+
 // The state's reason, as a constant: the key of a reason the service
-// states, else the failure the free words name.
-fn why(stated: Option<status::Stated>, detail: Option<&str>) -> Option<&'static str> {
+// states, else the class of the fault it holds.
+fn why(stated: Option<status::Stated>, detail: Option<&TorrentDetail>) -> Option<&'static str> {
     match (stated, detail) {
         (Some(stated), _) => Some(stated.key()),
-        (None, Some(detail)) => Some(FailureVerdict::classify(detail).as_str()),
+        (None, Some(detail)) => Some(verdict_of(detail).as_str()),
         (None, None) => None,
     }
 }

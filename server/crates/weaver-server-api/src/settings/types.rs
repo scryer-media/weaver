@@ -457,7 +457,7 @@ impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitCh
             upload_bytes_per_sec: limit.upload,
         };
         match change.fault() {
-            Some(fault) => Err(fault.into()),
+            Some(fault) => Err(fault.to_string()),
             None => Ok(change),
         }
     }
@@ -764,7 +764,8 @@ impl ScheduleInput {
         if self.action_type == "bandwidth_split"
             && let Some(usenet_pct) = self.split_usenet_pct
         {
-            weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)?;
+            weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)
+                .map_err(|refused| refused.to_string())?;
         }
         if self.action_type == "set_server_active"
             && (self.server_id.is_none() || self.server_active.is_none())
@@ -1446,7 +1447,9 @@ impl SeedingPolicyInput {
             action: leaf_of(self.action)?,
             seed_time_counting: leaf_of(self.seed_time_counting)?,
         };
-        policy.validate().map_err(crate::auth::invalid_input)?;
+        policy
+            .validate()
+            .map_err(|fault| crate::auth::invalid_input(fault.to_string()))?;
         Ok(policy)
     }
 }
@@ -1721,7 +1724,7 @@ impl TrackerRuleInput {
             }),
         }
         .checked()
-        .map_err(crate::auth::invalid_input)
+        .map_err(|fault| crate::auth::invalid_input(fault.to_string()))
     }
 }
 

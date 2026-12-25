@@ -16,13 +16,15 @@ use tokio::{
 };
 use weaver_nntp::{
     ADDRESS_ATTEMPT_LIMIT, SUSPECT_AFTER_FAILURES,
-    candidate_plan::{Attempt, CandidatePlan, PlanSnapshot},
+    candidate_plan::{Attempt, CandidatePlan, PlanSnapshot, RaceFault},
 };
 use weaver_tunnel::{
     i2p::{I2pLeg, Peer, SessionState},
     pipe::{DialError, Dialed, Dialer, InboundListener, Names, Resolution, SetupHandle, Target},
-    resolution::record::Recording,
+    resolution::{Replicate as _, record::Recording},
 };
+
+use super::LegDown;
 
 // How far back a member's rate looks, as far as a leg's does.
 const MEMBER_RATE_WINDOW: Duration = Duration::from_secs(4);
@@ -514,14 +516,13 @@ impl PoolState {
                 .next_attempt(Instant::now().into_std());
             match action {
                 Attempt::Wait(_) => notified.await,
-                Attempt::Fail(kind, _) => {
-                    let _ =
-                        reply
-                            .take()
-                            .unwrap()
-                            .send(Err(self.pool_error(DialError::Skipped(
-                                weaver_tunnel::Skip::NoCandidate(kind),
-                            ))));
+                Attempt::Fail(fault) => {
+                    let _ = reply
+                        .take()
+                        .unwrap()
+                        .send(Err(self.pool_error(DialError::Skipped(
+                            weaver_tunnel::Skip::NoCandidate(fault.kind()),
+                        ))));
                     return;
                 }
                 Attempt::Dial {
@@ -646,7 +647,10 @@ impl PoolState {
                                 if matches!(
                                     &error,
                                     DialError::Timeout {
-                                        stage: weaver_tunnel::pipe::TimedOut::Stage(_)
+                                        stage: weaver_tunnel::pipe::TimedOut::NetworkRoute
+                                            | weaver_tunnel::pipe::TimedOut::RouteLeg
+                                            | weaver_tunnel::pipe::TimedOut::Fetch { .. }
+                                            | weaver_tunnel::pipe::TimedOut::Stage(_)
                                             | weaver_tunnel::pipe::TimedOut::Member { .. }
                                     }
                                 ) {
@@ -671,7 +675,10 @@ impl PoolState {
                         }
                         plan.race_finished(
                             winner.ok_or_else(|| {
-                                (std::io::ErrorKind::NotConnected, last.to_string())
+                                RaceFault::lost(std::io::Error::new(
+                                    std::io::ErrorKind::NotConnected,
+                                    last.replicate(),
+                                ))
                             }),
                             reason,
                             Instant::now().into_std(),
@@ -980,13 +987,13 @@ impl PoolStage {
     }
     // Why member `id` carries nothing now, when it does not: it is no
     // member, or it is down as `members_down` says.
-    pub fn member_down(&self, id: u32) -> Option<String> {
+    pub fn member_down(&self, id: u32) -> Option<LegDown> {
         let members = self.state.members.read().expect("pool members");
         if !members.contains_key(&id) {
-            return Some(format!(
-                "proxy {id} is no longer a member of pool {}",
-                self.state.id
-            ));
+            return Some(LegDown::MemberLost(weaver_tunnel::Skip::NotAMember {
+                proxy: id,
+                pool: self.state.id,
+            }));
         }
         down_of(&members).remove(&id)
     }
@@ -996,7 +1003,7 @@ impl PoolStage {
     /// member is neither. A member is passed over for failed opens only
     /// while there is another to go to: with none, each stays up and its
     /// holders keep opening on it.
-    pub fn members_down(&self) -> HashMap<u32, String> {
+    pub fn members_down(&self) -> HashMap<u32, LegDown> {
         down_of(&self.state.members.read().expect("pool members"))
     }
     pub fn lease_member(&self) -> Result<(u32, Arc<dyn Dialer>), DialError> {
@@ -1011,14 +1018,21 @@ impl PoolStage {
 }
 // Why each of `members` that carries nothing does not, as
 // `PoolStage::members_down` says, in one pass.
-fn down_of(members: &HashMap<u32, Arc<Member>>) -> HashMap<u32, String> {
+fn down_of(members: &HashMap<u32, Arc<Member>>) -> HashMap<u32, LegDown> {
     let now = Instant::now();
     let mut down = HashMap::new();
     let mut failing = Vec::new();
     let mut usable = false;
     for member in members.values() {
-        if let Some(reason) = member.status.lock().expect("pool member").blocked.clone() {
-            down.insert(member.id, reason.to_string());
+        if let Some(reason) = member
+            .status
+            .lock()
+            .expect("pool member")
+            .blocked
+            .as_ref()
+            .map(LegDown::blocked)
+        {
+            down.insert(member.id, reason);
         } else if let Some(failed) = member.failing(now) {
             failing.push((member, failed));
         } else {
@@ -1027,15 +1041,10 @@ fn down_of(members: &HashMap<u32, Arc<Member>>) -> HashMap<u32, String> {
     }
     if usable {
         down.extend(failing.into_iter().map(|(member, failed)| {
-            let reason = match member.dialer.failing_hop() {
-                Some(hop) => format!(
-                    "proxy {} opened no session {failed} times in a row: proxy {}: {}",
-                    member.id, hop.proxy, hop.fault
-                ),
-                None => format!(
-                    "proxy {} opened no session {failed} times in a row",
-                    member.id
-                ),
+            let reason = LegDown::MemberFailing {
+                proxy: member.id,
+                failed,
+                hop: member.dialer.failing_hop(),
             };
             (member.id, reason)
         }));
@@ -1110,14 +1119,14 @@ impl MemberPin {
         }
     }
     /// Why the member held carries nothing, when it is blocked.
-    pub fn blocked(&self) -> Option<String> {
+    pub fn blocked(&self) -> Option<LegDown> {
         self.member
             .status
             .lock()
             .expect("pool member")
             .blocked
             .as_ref()
-            .map(ToString::to_string)
+            .map(LegDown::blocked)
     }
     /// A session the holder opened on the member came up, or could not for
     /// a hop of the member's path: setup evidence for the pool's plan, as a

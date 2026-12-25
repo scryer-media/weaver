@@ -30,6 +30,7 @@ use weaver_server_torrent_store::torrents::metainfo::names_under;
 use weaver_server_torrent_store::torrents::snatches::{CrossSeedSnatches, SnatchMade};
 use weaver_torrent::core::hash_id::InfoHashes;
 
+use super::cause::AddInvalid;
 use super::intake::{
     AddError, AddRequest, AddSource, AddedIn, Begins, Origin, Parsed, current_names, parse_off,
 };
@@ -667,7 +668,7 @@ impl TorrentService {
         let candidate = tokio::task::spawn_blocking(move || Torrent::parse(&bytes))
             .await
             .map_err(CrossSeedFailure::stopped)?
-            .map_err(|error| AddError::Invalid(error.to_string()))?;
+            .map_err(|error| AddError::Invalid(AddInvalid::Unread(error.into())))?;
         let candidate = Arc::new(candidate);
         // Asked before the lookup: one indexed between the two is found.
         looked.waits_on_index = !self.files_are_indexed().await?;
@@ -956,7 +957,9 @@ impl TorrentService {
             tokio::task::spawn_blocking(move || names_under(&bytes, &layout, name_rules(&at)))
                 .await
                 .map_err(CrossSeedFailure::stopped)?
-                .map_err(|error| CrossSeedRefusal::Add(AddError::Invalid(error)))?;
+                .map_err(|error| {
+                    CrossSeedRefusal::Add(AddError::Invalid(AddInvalid::Metainfo(error)))
+                })?;
         let to_place = Arc::new(ToPlace {
             job_id,
             parent,

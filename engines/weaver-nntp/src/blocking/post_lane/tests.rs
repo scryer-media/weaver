@@ -1027,7 +1027,7 @@ fn every_error() -> Vec<NntpError> {
         NntpError::Route(Arc::new(weaver_tunnel::pipe::DialError::Skipped(
             weaver_tunnel::Skip::RouteChanged,
         ))),
-        NntpError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Tls(tokio_rustls::rustls::Error::HandshakeNotComplete),
         NntpError::Timeout,
         NntpError::ConnectionClosed,
@@ -1035,7 +1035,7 @@ fn every_error() -> Vec<NntpError> {
             code: crate::types::StatusCode::new(299),
             message: "odd".into(),
         },
-        NntpError::MalformedResponse("bad".into()),
+        NntpError::MalformedResponse(crate::ResponseFault::NoBodyLine),
         NntpError::ServerDisconnectedMidBody,
         NntpError::TruncatedMultilineBody,
         NntpError::MalformedMultilineTerminator,

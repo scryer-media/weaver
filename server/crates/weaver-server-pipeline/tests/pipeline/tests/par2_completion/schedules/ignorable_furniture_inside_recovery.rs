@@ -5,7 +5,7 @@
 // sets that arrive without their index, and jobs of more than one set.
 
 use super::{Expect, covered, lose_all, row};
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::engines::harness::{
     ARTICLE, Post, Scenario, one_block_article, par2_volumes, payload,
 };
@@ -80,7 +80,7 @@ async fn a_hole_too_wide_to_salvage_past_still_fails() {
             .damaged(0, 1)
             .damaged(0, 3)
             .lost(2, lost),
-        Expect::Failed(HistoryFailureKind::Repair),
+        Expect::Failed(JobFailureCode::RepairFailed),
         "one block of two lost against two damaged",
     )
     .await;
@@ -101,7 +101,7 @@ async fn a_repair_waiting_on_recovery_that_cannot_arrive_is_failed() {
     );
     row(
         &scenario,
-        Expect::Failed(HistoryFailureKind::Repair),
+        Expect::Failed(JobFailureCode::RepairFailed),
         "no volume arrives",
     )
     .await;

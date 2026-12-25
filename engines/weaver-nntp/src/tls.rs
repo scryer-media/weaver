@@ -28,6 +28,11 @@ use tokio_rustls::rustls::{
 };
 
 use crate::error::NntpError;
+#[cfg(rustls_tls)]
+use crate::response_fault::S2nLess;
+#[cfg(not(rustls_tls))]
+use crate::response_fault::S2nStep;
+use crate::response_fault::{ResponseFault, TlsFault};
 
 // Keeps normal WebPKI verification intact while allowing one explicitly
 // adopted leaf certificate to bypass only a hostname mismatch.
@@ -181,7 +186,7 @@ pub(crate) const TLS_READ_TURN_LIMIT: usize = 1024 * 1024;
 // The most plaintext one TLS record carries.
 pub(crate) const TLS_RECORD_PLAINTEXT: usize = 16 * 1024;
 const TLS_PLAINTEXT_DRAIN_CHUNK: usize = TLS_RECORD_PLAINTEXT;
-const TLS_BACKEND_ENV: &str = "WEAVER_NNTP_TLS_BACKEND";
+pub(crate) const TLS_BACKEND_ENV: &str = "WEAVER_NNTP_TLS_BACKEND";
 
 #[inline]
 fn read_turn_exhausted_without_plaintext(ciphertext: usize, plaintext: usize) -> bool {
@@ -505,7 +510,7 @@ impl ManualTlsStream {
             // to the connection's profile.
             read_buffer: vec![0u8; TLS_RECORD_PLAINTEXT],
         };
-        stream.complete_handshake().await.map_err(NntpError::Io)?;
+        stream.complete_handshake().await.map_err(NntpError::from)?;
         Ok(stream)
     }
 
@@ -1090,21 +1095,22 @@ fn build_tls_config_with_name_mismatch_policy(
     // Load additional CA certificate if provided
     if let Some(path) = ca_cert_path {
         let pem_data = std::fs::read(path).map_err(|e| {
-            NntpError::MalformedResponse(format!("failed to read CA cert {}: {e}", path.display()))
+            NntpError::from(TlsFault::CaUnreadable {
+                path: path.to_owned(),
+                error: Arc::new(e),
+            })
         })?;
         let certs: Vec<_> = CertificateDer::pem_slice_iter(&pem_data)
             .filter_map(|r| r.ok())
             .collect();
         if certs.is_empty() {
-            return Err(NntpError::MalformedResponse(format!(
-                "no valid certificates found in {}",
-                path.display()
-            )));
+            return Err(TlsFault::CaEmpty {
+                path: path.to_owned(),
+            }
+            .into());
         }
         for cert in certs {
-            root_store
-                .add(cert)
-                .map_err(|e| NntpError::MalformedResponse(format!("invalid CA cert: {e}")))?;
+            root_store.add(cert).map_err(TlsFault::CaRefused)?;
         }
     }
 
@@ -1119,11 +1125,7 @@ fn build_tls_config_with_name_mismatch_policy(
             let verifier =
                 WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), provider)
                     .build()
-                    .map_err(|error| {
-                        NntpError::MalformedResponse(format!(
-                            "failed to build TLS certificate verifier: {error}"
-                        ))
-                    })?;
+                    .map_err(TlsFault::Verifier)?;
             builder
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(
@@ -1183,13 +1185,9 @@ fn parse_tls_backend(value: &str) -> Result<NntpTlsBackend, NntpError> {
         #[cfg(not(rustls_tls))]
         return Ok(NntpTlsBackend::S2n);
         #[cfg(windows)]
-        return Err(NntpError::MalformedResponse(format!(
-            "{TLS_BACKEND_ENV}=s2n is unavailable on Windows; rustls/aws-lc is the Windows backend"
-        )));
+        return Err(TlsFault::NoS2n(S2nLess::Windows).into());
         #[cfg(all(rustls_tls, not(windows)))]
-        return Err(NntpError::MalformedResponse(format!(
-            "{TLS_BACKEND_ENV}=s2n is unavailable on 32-bit Android; rustls/aws-lc is its backend"
-        )));
+        return Err(TlsFault::NoS2n(S2nLess::Android32).into());
     }
     if value.eq_ignore_ascii_case("rustls")
         || value.eq_ignore_ascii_case("manual-rustls")
@@ -1197,18 +1195,17 @@ fn parse_tls_backend(value: &str) -> Result<NntpTlsBackend, NntpError> {
     {
         return Ok(NntpTlsBackend::ManualRustls);
     }
-    Err(NntpError::MalformedResponse(format!(
-        "unsupported {TLS_BACKEND_ENV} value {value:?}; expected s2n or manual-rustls"
-    )))
+    Err(TlsFault::UnknownBackend {
+        value: value.to_owned(),
+    }
+    .into())
 }
 
 fn env_tls_backend() -> Result<Option<NntpTlsBackend>, NntpError> {
     match std::env::var(TLS_BACKEND_ENV) {
         Ok(value) => parse_tls_backend(&value).map(Some),
         Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(error) => Err(NntpError::MalformedResponse(format!(
-            "failed to read {TLS_BACKEND_ENV}: {error}"
-        ))),
+        Err(error) => Err(TlsFault::BackendUnreadable(error).into()),
     }
 }
 
@@ -1235,31 +1232,25 @@ pub(crate) fn selected_blocking_tls_backend() -> Result<NntpTlsBackend, NntpErro
 
 #[cfg(not(rustls_tls))]
 pub(crate) fn build_s2n_tls_config(ca_cert_path: Option<&Path>) -> Result<S2nConfig, NntpError> {
-    let ca_cert_path = ca_cert_path.ok_or_else(|| {
-        NntpError::MalformedResponse(format!(
-            "{TLS_BACKEND_ENV}=s2n currently requires a CA PEM path for deterministic NNTP trust"
-        ))
-    })?;
-    let pem_data = std::fs::read(ca_cert_path).map_err(|error| {
-        NntpError::MalformedResponse(format!(
-            "failed to read s2n CA PEM {}: {error}",
-            ca_cert_path.display()
-        ))
+    let ca_cert_path = ca_cert_path.ok_or(TlsFault::S2nNeedsCa)?;
+    let pem_data = std::fs::read(ca_cert_path).map_err(|error| TlsFault::S2nCaUnreadable {
+        path: ca_cert_path.to_owned(),
+        error: Arc::new(error),
     })?;
 
     let mut builder = S2nConfig::builder();
     builder
         .with_system_certs(false)
-        .map_err(|error| s2n_config_error("disable system certs", error))?;
+        .map_err(|error| s2n_config_error(S2nStep::DisableSystemCerts, error))?;
     builder
         .set_security_policy(&security::DEFAULT_TLS13)
-        .map_err(|error| s2n_config_error("set TLS 1.3 security policy", error))?;
+        .map_err(|error| s2n_config_error(S2nStep::SetPolicy, error))?;
     builder
         .trust_pem(&pem_data)
-        .map_err(|error| s2n_config_error("load CA PEM", error))?;
+        .map_err(|error| s2n_config_error(S2nStep::LoadCa, error))?;
     let mut config = builder
         .build()
-        .map_err(|error| s2n_config_error("build config", error))?;
+        .map_err(|error| s2n_config_error(S2nStep::BuildConfig, error))?;
     enable_s2n_recv_multi_record(&mut config)?;
     Ok(config)
 }
@@ -1271,21 +1262,23 @@ fn enable_s2n_recv_multi_record(config: &mut S2nConfig) -> Result<(), NntpError>
     let result =
         unsafe { s2n_tls_sys::s2n_config_set_recv_multi_record(config_ptr.as_ptr(), true) };
     if result < 0 {
-        return Err(NntpError::MalformedResponse(
-            "s2n TLS config failed to enable multi-record receive".into(),
-        ));
+        return Err(TlsFault::S2nMultiRecord.into());
     }
     Ok(())
 }
 
 #[cfg(not(rustls_tls))]
-fn s2n_config_error(context: &str, error: s2n_tls::error::Error) -> NntpError {
-    NntpError::MalformedResponse(format!("s2n TLS config failed to {context}: {error}"))
+fn s2n_config_error(step: S2nStep, error: s2n_tls::error::Error) -> NntpError {
+    TlsFault::S2nConfig {
+        step,
+        error: Arc::new(error),
+    }
+    .into()
 }
 
 #[cfg(not(rustls_tls))]
 fn s2n_handshake_error(error: s2n_tls::error::Error) -> NntpError {
-    NntpError::MalformedResponse(format!("s2n TLS handshake failed: {error}"))
+    TlsFault::S2nHandshake(Arc::new(error)).into()
 }
 
 #[cfg(not(rustls_tls))]
@@ -1309,8 +1302,12 @@ async fn connect_s2n_tls(
 
 // Create a `ServerName` from a hostname string.
 pub(crate) fn make_server_name(host: &str) -> Result<ServerName<'static>, NntpError> {
-    ServerName::try_from(host.to_string())
-        .map_err(|_| NntpError::MalformedResponse(format!("invalid hostname for TLS: {host}")))
+    ServerName::try_from(host.to_string()).map_err(|_| {
+        TlsFault::HostName {
+            host: host.to_owned(),
+        }
+        .into()
+    })
 }
 
 // The hostnames a certificate is issued for, for showing to a person.
@@ -1445,6 +1442,15 @@ pub fn is_tls_error(error: &(dyn std::error::Error + 'static)) -> bool {
     rustls_error(error).is_some()
 }
 
+// What a connection's TLS session failed of, when that is what its setup
+// failed of.
+pub fn handshake_error(error: &NntpError) -> Option<&tokio_rustls::rustls::Error> {
+    match error {
+        NntpError::MalformedResponse(ResponseFault::Tls(TlsFault::Session(error))) => Some(error),
+        _ => rustls_error(error),
+    }
+}
+
 // Whether the TLS peer's certificate or name was refused: the same whichever
 // path reached the peer. Any other TLS failure, such as a record that does
 // not decrypt or an alert, can be a path's doing.
@@ -1473,6 +1479,12 @@ fn rustls_error<'a>(
         // `source` is the wrapped error's source, skipping the error itself.
         source = match error
             .downcast_ref::<std::io::Error>()
+            // An `NntpError` shares its transport's error.
+            .or_else(|| {
+                error
+                    .downcast_ref::<std::sync::Arc<std::io::Error>>()
+                    .map(AsRef::as_ref)
+            })
             .and_then(std::io::Error::get_ref)
         {
             Some(inner) => Some(inner as &(dyn std::error::Error + 'static)),
@@ -1498,9 +1510,7 @@ pub async fn upgrade_starttls(
         NntpTransport::Tls { .. }
         | NntpTransport::ManualTls { .. }
         | NntpTransport::S2nTls { .. } => {
-            return Err(NntpError::MalformedResponse(
-                "cannot STARTTLS on an already-TLS connection".into(),
-            ));
+            return Err(TlsFault::AlreadyTls.into());
         }
     };
 
@@ -2140,5 +2150,14 @@ mod tests {
             aggregate.backend_recv_calls < TLS_DRAIN_RECORDS as u64,
             "multi-record s2n recv should consume more than one TLS record per s2n_recv"
         );
+    }
+
+    // A transport error shared by an `NntpError` and its copies still shows
+    // the rustls error it holds.
+    #[test]
+    fn a_shared_transport_error_still_shows_its_rustls_error() {
+        let refused = tokio_rustls::rustls::Error::HandshakeNotComplete;
+        let error = NntpError::from(std::io::Error::other(refused.clone()));
+        assert_eq!(rustls_error(&error), Some(&refused));
     }
 }

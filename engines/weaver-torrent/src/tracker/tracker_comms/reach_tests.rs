@@ -124,7 +124,7 @@ async fn a_tracker_url_that_could_forge_a_request_is_never_asked() {
 
     for url in &forged {
         let e = refusal_of(&status, &mut peers, url).await;
-        assert!(e.message.contains("SSRF"), "{url}: {e}");
+        assert!(e.message().contains("SSRF"), "{url}: {e}");
     }
     let q = answer_with_a_peer(
         &ok,
@@ -180,7 +180,7 @@ async fn a_redirect_to_a_loopback_path_no_tracker_answers_is_never_fetched() {
         _ = serve => unreachable!(),
         e = refusal_of(&status, &mut peers, &url) => e,
     };
-    assert!(e.message.contains("SSRF"), "{e}");
+    assert!(e.message().contains("SSRF"), "{e}");
     // The moved host heard nothing.
     assert!(moved.accept().now_or_never().is_none());
     drop(peers);
@@ -1180,7 +1180,7 @@ async fn a_tracker_with_no_address_the_session_may_reach_is_never_asked() {
 
     for (url, why) in &refused {
         let e = refusal_of(&status, &mut peers, url).await;
-        assert!(e.message.contains(why), "{url}: {e}");
+        assert!(e.message().contains(why), "{url}: {e}");
     }
     // No client was built, and neither tracker heard anything.
     assert!(clients.built.lock().is_empty());
@@ -1247,7 +1247,7 @@ async fn every_hop_of_a_tracker_get_goes_only_to_addresses_the_session_may_reach
         _ = serve => unreachable!(),
         e = refusal_of(&status, &mut peers, &url) => e,
     };
-    assert!(e.message.contains("banned by the IP filter"), "{e}");
+    assert!(e.message().contains("banned by the IP filter"), "{e}");
     // The tracker was reached at the one address left; the moved host
     // never had a client built for it.
     assert_eq!(

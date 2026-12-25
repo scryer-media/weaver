@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cause::{EngineFault, RestoreHeld, Sealed};
 use super::checkpoints::{Ledger, OwedRow, Resume};
 use super::completion::HeldLanding;
 use super::disk_room::DiskHeld;
+use super::fault::Shared;
 use super::intake::{About, Resolving};
 use super::moves::Moving;
 use super::restore::Attached;
@@ -184,14 +186,14 @@ pub struct Live {
     pub(super) engine: Engine,
     // Why the session last refused to pause or resume the torrent, until it
     // takes the next change.
-    pub(super) run_error: Option<String>,
+    pub(super) run_error: Option<Shared<anyhow::Error>>,
     // Why its restore is held, while it is: a checkpoint the database did
     // not give, tried again at each restore until it does.
-    pub restore_held: Option<String>,
+    pub restore_held: Option<RestoreHeld>,
     // Why its stored metainfo or tracker list cannot be trusted until a
     // reload (failed decryption or an unconfirmed I2P tracker change).
     // Neither a fetch nor a session may use it while that stands.
-    pub(super) sealed: Option<String>,
+    pub(super) sealed: Option<Sealed>,
     // Not one of the files its pieces are in was there when its store was
     // made: it is in no session, its pieces kept, until a start, a recheck
     // or a move looks again. Found again at each load, never kept.
@@ -254,7 +256,7 @@ pub struct Live {
     pub leveling: Option<Leveling>,
     // Why its files' bytes did not copy out of its side store, until it is
     // started again: the words beside its stop, which its kept intent holds.
-    pub(super) copy_error: Option<Arc<std::io::Error>>,
+    pub(super) copy_error: Option<super::fault::Shared<std::io::Error>>,
     // Why the move to its save folder, owed since it completed, failed: it
     // seeds from where it is, and the next start moves it.
     pub move_failed: Option<super::ActionError>,
@@ -800,7 +802,7 @@ impl Live {
         if let Err(error) = &result {
             tracing::warn!(job_id = self.record.job_id.0, error = %error, "a torrent's run did not change");
         }
-        self.run_error = result.err().map(|error| format!("{error:#}"));
+        self.run_error = result.err().map(Shared::from);
     }
 
     // A write found no room: the session fetches nothing for the torrent
@@ -1121,7 +1123,8 @@ impl Live {
             None => self
                 .run_error
                 .clone()
-                .or_else(|| self.restore_held.clone())
+                .map(EngineFault::Run)
+                .or_else(|| self.restore_held.clone().map(EngineFault::RestoreHeld))
                 .map_or(engine, Engine::Error),
         };
         Observed {

@@ -17,9 +17,9 @@ use super::harness::{ARTICLE, Outcome, Post, Scenario, assert_fetched_once, run}
 use super::streams::{brotli, bzip2, deflate, gzip, tar, xz, zstd};
 use weaver_graph::Why;
 
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 const FILE: &str = "ember.bin";

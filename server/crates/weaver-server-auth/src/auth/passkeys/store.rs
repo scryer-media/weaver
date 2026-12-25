@@ -6,6 +6,7 @@
 
 use scryer_media_auth::passkey::Passkey;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, is_unique_violation};
 
@@ -160,7 +161,7 @@ pub(super) fn insert(db: &Database, new: NewPasskey) -> Result<StoredPasskey, Pa
     ];
     let datastore = db.datastore();
     let inserted = db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "add_passkey", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::AddPasskey, |tx| {
             let args = args.clone();
             Box::pin(async move {
                 let held = tx
@@ -255,7 +256,7 @@ pub(super) fn rename(
     let datastore = db.datastore();
     let args = [SqlArg::Text(name.to_string()), SqlArg::I64(id)];
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "rename_passkey", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::RenamePasskey, |tx| {
             let args = args.clone();
             Box::pin(async move {
                 tx.fetch_optional(

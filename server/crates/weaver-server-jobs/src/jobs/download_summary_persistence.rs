@@ -3,6 +3,7 @@
 
 use super::download_summary::DownloadSummary;
 use super::ids::JobId;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_db::persistence::{StateError, connection::Database};
 
@@ -21,7 +22,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> JobsDownloadSummaryPersistenceQu
         let db = self.borrow();
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "active_download_summary", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ActiveDownloadSummary, |tx| {
                 let json = json.clone();
                 Box::pin(async move {
                     // UPDATE cannot recreate a cancelled or archived job.

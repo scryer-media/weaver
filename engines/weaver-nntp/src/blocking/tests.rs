@@ -2967,3 +2967,17 @@ fn a_lane_whose_route_went_away_reports_a_lost_route() {
         handle.join().unwrap();
     }
 }
+
+// An error handed to every request it fails keeps its kind, its words and
+// the OS error it holds.
+#[test]
+fn a_cloned_io_error_is_the_one_that_was_met() {
+    let met = NntpError::from(std::io::Error::from_raw_os_error(2));
+    let told = clone_nntp_error(&met);
+    assert_eq!(told.to_string(), met.to_string());
+    let (NntpError::Io(met), NntpError::Io(told)) = (met, told) else {
+        panic!("both are transport errors");
+    };
+    assert!(Arc::ptr_eq(&met, &told));
+    assert_eq!(told.raw_os_error(), Some(2));
+}

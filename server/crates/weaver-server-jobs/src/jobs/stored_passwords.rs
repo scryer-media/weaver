@@ -21,9 +21,9 @@ pub fn encrypt_archive_password(
     let key = key.ok_or_else(|| {
         StateError::Database("encryption key is required to store archive passwords".into())
     })?;
-    weaver_server_db::persistence::encryption::encrypt_value(key, password)
+    weaver_server_db::persistence::encryption::seal_value(key, password)
         .map(Some)
-        .map_err(StateError::Database)
+        .map_err(StateError::from)
 }
 
 // A job's supplied passwords from their stored form. A value that does not
@@ -75,5 +75,5 @@ pub fn decrypt_archive_password(
     })?;
     weaver_server_db::persistence::encryption::decrypt_value(key, &password)
         .map(Some)
-        .map_err(StateError::Database)
+        .map_err(StateError::from)
 }

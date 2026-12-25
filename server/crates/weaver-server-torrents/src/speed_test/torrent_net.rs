@@ -26,11 +26,51 @@ use weaver_torrent::storage::{
     BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage,
 };
 use weaver_torrent::{ManagedTorrentShared, SocketFactory, StreamListener, TorrentMetadata};
+use weaver_tunnel::pipe::DialError;
+use weaver_tunnel::resolution::Replicate as _;
+
+use crate::proxies::Held;
+use crate::torrents::net::NotDialed;
 
 // A peer that sent this much answered the handshake.
 const HANDSHAKE_LEN: u64 = 68;
 // The most peer errors kept for the report.
 const ERRORS_KEPT: usize = 8;
+
+// Why a peer the test dialled never answered the handshake.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum PeerFault {
+    #[error("{peer}: {fault}")]
+    NotReached {
+        peer: SocketAddr,
+        fault: PeerDialFault,
+    },
+    #[error("{peer}: closed before the handshake ({read} bytes)")]
+    Closed { peer: SocketAddr, read: u64 },
+}
+
+// Why a dial to a peer failed. The dial's own error goes back to the session.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum PeerDialFault {
+    // The route did not carry it.
+    #[error("{0}")]
+    Route(Held<DialError>),
+    // The socket failed under it.
+    #[error("{0}")]
+    Socket(Held<io::Error>),
+}
+
+impl PeerDialFault {
+    fn of(error: &io::Error) -> Self {
+        match error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<NotDialed>())
+        {
+            Some(NotDialed(route)) => Self::Route(route.clone()),
+            None => Self::Socket(Held::new(error.replicate())),
+        }
+    }
+}
 
 // What the session's sockets saw, read by the test as it decides.
 pub(super) struct Watched {
@@ -40,7 +80,7 @@ pub(super) struct Watched {
     settled: AtomicUsize,
     answered: AtomicUsize,
     inbound: AtomicUsize,
-    errors: Mutex<Vec<String>>,
+    errors: Mutex<Vec<PeerFault>>,
 }
 
 impl Watched {
@@ -79,14 +119,14 @@ impl Watched {
         self.inbound.load(Ordering::Acquire)
     }
 
-    pub(super) fn errors(&self) -> Vec<String> {
+    pub(super) fn errors(&self) -> Vec<PeerFault> {
         self.errors
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn error(&self, error: String) {
+    fn error(&self, error: PeerFault) {
         let mut errors = self.errors.lock().unwrap_or_else(PoisonError::into_inner);
         if errors.len() < ERRORS_KEPT && !errors.contains(&error) {
             errors.push(error);
@@ -129,7 +169,10 @@ impl SocketFactory for ProbeSockets {
                 })
                 .wrap(read, write)),
                 Err(error) => {
-                    self.watched.error(format!("{addr}: {error}"));
+                    self.watched.error(PeerFault::NotReached {
+                        peer: addr,
+                        fault: PeerDialFault::of(&error),
+                    });
                     self.watched.settled.fetch_add(1, Ordering::AcqRel);
                     self.watched.wake();
                     Err(error)
@@ -286,10 +329,10 @@ impl Drop for Connection {
     fn drop(&mut self) {
         let read = *self.read.get_mut();
         if self.outgoing && read < HANDSHAKE_LEN {
-            self.watched.error(format!(
-                "{}: closed before the handshake ({read} bytes)",
-                self.peer
-            ));
+            self.watched.error(PeerFault::Closed {
+                peer: self.peer,
+                read,
+            });
             self.watched.settled.fetch_add(1, Ordering::AcqRel);
             self.watched.wake();
         }

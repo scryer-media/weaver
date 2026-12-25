@@ -24,7 +24,10 @@ use std::{
 use anyhow::Context as _;
 use arc_swap::ArcSwapOption;
 use base64::Engine as _;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject};
+use rustls_pki_types::{
+    CertificateDer, PrivateKeyDer, ServerName, UnixTime,
+    pem::{self, PemObject},
+};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_rustls::rustls::{
     self, CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, RootCertStore,
@@ -52,18 +55,35 @@ pub struct SslIdentity {
     pub private_key: PrivateKeyDer<'static>,
 }
 
+/// Why an identity is not one: what its PEM or its key is not.
+#[derive(Debug, thiserror::Error)]
+pub enum SslIdentityFault {
+    #[error("the certificate is not PEM: {0}")]
+    CertificateNotPem(pem::Error),
+    #[error("no certificate is given")]
+    NoCertificate,
+    #[error("the private key is not PEM: {0}")]
+    KeyNotPem(pem::Error),
+    /// The key is another certificate's, or none the TLS provider signs with.
+    #[error("the private key does not match the certificate: {0}")]
+    KeyMismatch(rustls::Error),
+}
+
 impl SslIdentity {
     /// The identity in `certificate_chain` (one or more PEM certificates,
     /// our end's first) and `private_key` (one PEM private key).
-    pub fn from_pem(certificate_chain: &[u8], private_key: &[u8]) -> anyhow::Result<Self> {
+    pub fn from_pem(
+        certificate_chain: &[u8],
+        private_key: &[u8],
+    ) -> Result<Self, SslIdentityFault> {
         let certificate_chain = CertificateDer::pem_slice_iter(certificate_chain)
             .collect::<Result<Vec<_>, _>>()
-            .context("the certificate is not PEM")?;
+            .map_err(SslIdentityFault::CertificateNotPem)?;
         if certificate_chain.is_empty() {
-            anyhow::bail!("no certificate is given");
+            return Err(SslIdentityFault::NoCertificate);
         }
         let private_key =
-            PrivateKeyDer::from_pem_slice(private_key).context("the private key is not PEM")?;
+            PrivateKeyDer::from_pem_slice(private_key).map_err(SslIdentityFault::KeyNotPem)?;
         Ok(Self {
             certificate_chain,
             private_key,
@@ -72,13 +92,13 @@ impl SslIdentity {
 
     /// The key is the certificate's: refused otherwise, as is a key the
     /// TLS provider cannot sign with.
-    pub fn check(&self) -> anyhow::Result<()> {
+    pub fn check(&self) -> Result<(), SslIdentityFault> {
         CertifiedKey::from_der(
             self.certificate_chain.clone(),
             self.private_key.clone_key(),
             &provider(),
         )
-        .context("the private key does not match the certificate")?;
+        .map_err(SslIdentityFault::KeyMismatch)?;
         Ok(())
     }
 

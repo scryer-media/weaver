@@ -18,6 +18,7 @@ use weaver_server_core::{Database, SchedulerHandle};
 
 use crate::auth::AdminGuard;
 use crate::observability::{refusal_error, spawn_blocking_db};
+use crate::refusal_code::{RefusalCode, ShareRefusalCode};
 
 /// Why a share, or a category's folder on one, was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,27 +34,27 @@ pub(crate) enum ShareRefusal {
 }
 
 impl ShareRefusal {
-    const fn code(&self) -> &'static str {
-        match self {
+    const fn code(&self) -> RefusalCode {
+        RefusalCode::Share(match self {
             Self::Invalid(why) => match why {
-                ShareInvalid::NameEmpty => "SMB_SHARE_NAME_REQUIRED",
-                ShareInvalid::NameTaken => "NAME_TAKEN",
-                ShareInvalid::HostEmpty => "SMB_SHARE_HOST_REQUIRED",
+                ShareInvalid::NameEmpty => ShareRefusalCode::NameRequired,
+                ShareInvalid::NameTaken => return RefusalCode::NameTaken,
+                ShareInvalid::HostEmpty => ShareRefusalCode::HostRequired,
                 ShareInvalid::HostHasScheme
                 | ShareInvalid::HostHasPath
-                | ShareInvalid::HostHasWhitespace => "SMB_SHARE_HOST_INVALID",
-                ShareInvalid::PortZero => "SMB_SHARE_PORT_INVALID",
-                ShareInvalid::ShareEmpty => "SMB_SHARE_SHARE_REQUIRED",
-                ShareInvalid::ShareHasSeparator => "SMB_SHARE_SHARE_INVALID",
-                ShareInvalid::UsernameEmpty => "SMB_SHARE_USERNAME_REQUIRED",
+                | ShareInvalid::HostHasWhitespace => ShareRefusalCode::HostInvalid,
+                ShareInvalid::PortZero => ShareRefusalCode::PortInvalid,
+                ShareInvalid::ShareEmpty => ShareRefusalCode::ShareRequired,
+                ShareInvalid::ShareHasSeparator => ShareRefusalCode::ShareInvalid,
+                ShareInvalid::UsernameEmpty => ShareRefusalCode::UsernameRequired,
             },
-            Self::NotFound => "SMB_SHARE_NOT_FOUND",
-            Self::InUse { .. } => "SMB_SHARE_IN_USE",
-            Self::PasswordNotSealed => "SMB_SHARE_PASSWORD_NOT_SAVED",
-            Self::PasswordUnreadable => "SMB_SHARE_PASSWORD_UNREADABLE",
-            Self::FolderInvalid(_) => "SMB_SHARE_FOLDER_INVALID",
-            Self::HostAmbiguous => "SMB_SHARE_HOST_AMBIGUOUS",
-        }
+            Self::NotFound => ShareRefusalCode::NotFound,
+            Self::InUse { .. } => ShareRefusalCode::InUse,
+            Self::PasswordNotSealed => ShareRefusalCode::PasswordNotSaved,
+            Self::PasswordUnreadable => ShareRefusalCode::PasswordUnreadable,
+            Self::FolderInvalid(_) => ShareRefusalCode::FolderInvalid,
+            Self::HostAmbiguous => ShareRefusalCode::HostAmbiguous,
+        })
     }
 }
 
@@ -86,6 +87,7 @@ impl From<ShareRefusal> for Refusal {
         }
         Self {
             code: refusal.code(),
+            reason: None,
             message: refusal.to_string(),
             params,
         }
@@ -449,7 +451,7 @@ impl SmbSharesMutation {
             ),
             Err(ShareTestRefused::NoRandomness) => {
                 return Err(crate::auth::graphql_error(
-                    "INTERNAL",
+                    RefusalCode::Internal,
                     "the system gave no random bytes",
                 ));
             }

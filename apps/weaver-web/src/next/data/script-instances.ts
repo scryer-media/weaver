@@ -2,6 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import type { UnknownName } from "../features/rules/builder-model";
+import { unknownLabel } from "../i18n/labels.ts";
+import { isOneOf, readNamed } from "./named.ts";
 import type { SecretRef } from "./secrets";
 
 /**
@@ -15,6 +18,9 @@ import type { SecretRef } from "./secrets";
 
 export type ScriptKind =
   "POST_PROCESSING" | "QUEUE" | "SCAN" | "SCHEDULER" | "FEED" | "RULE";
+
+/** A trigger as the daemon named it, one this page does not know included. */
+export type NamedScriptKind = ScriptKind | UnknownName;
 
 /** The triggers, in the order every list and picker draws them. */
 export const SCRIPT_KINDS: readonly ScriptKind[] = [
@@ -63,9 +69,59 @@ export const QUEUE_EVENTS = [
 
 export type QueueEvent = (typeof QUEUE_EVENTS)[number];
 
+/** A queue event as the daemon named it, one this page does not know included. */
+export type NamedQueueEvent = QueueEvent | UnknownName;
+
+/** Which events only a torrent raises: a server without torrents never raises one. */
+const RAISED_BY_TORRENTS: Readonly<Record<QueueEvent, boolean>> = {
+  FILE_DOWNLOADED: false,
+  URL_COMPLETED: false,
+  NZB_MARKED: false,
+  NZB_ADDED: false,
+  NZB_NAMED: false,
+  NZB_DOWNLOADED: false,
+  NZB_DELETED: false,
+  SEEDING_FINISHED: true,
+  SEEDING_STOPPED: true,
+  QUOTA_NORMAL: false,
+  QUOTA_TRICKLE: false,
+  QUOTA_STOPPED: false,
+  ROUTE_DOWN: false,
+  TORRENT_MARKED: true,
+  TORRENT_ADDED: true,
+  TORRENT_DOWNLOADED: true,
+  TORRENT_DELETED: true,
+  JOB_ADDED: false,
+  JOB_DOWNLOADED: false,
+  JOB_DELETED: false,
+  ROUTE_UP: false,
+  JOB_FINISHED: false,
+};
+
 /** Whether only a torrent raises `event`: one a server without torrents never raises. */
-export function isTorrentQueueEvent(event: string): boolean {
-  return event.startsWith("TORRENT_") || event.startsWith("SEEDING_");
+export function isTorrentQueueEvent(event: NamedQueueEvent): boolean {
+  return isQueueEvent(event) && RAISED_BY_TORRENTS[event];
+}
+
+/** Whether this page knows the queue event. */
+export function isQueueEvent(named: string): named is QueueEvent {
+  return Object.hasOwn(RAISED_BY_TORRENTS, named);
+}
+
+function isUnknownQueueEvent(named: string): named is UnknownName {
+  return named !== "" && !isQueueEvent(named);
+}
+
+/** The trigger of that name, null for one this page does not know. */
+export function readScriptKind(named: string): ScriptKind | null {
+  return SCRIPT_KINDS.find((known) => known === named) ?? null;
+}
+
+/** Reads a queue event the daemon named. One this page does not know is kept as it came. */
+export function readQueueEvent(named: string | null): NamedQueueEvent | null {
+  return named !== null && (isQueueEvent(named) || isUnknownQueueEvent(named))
+    ? named
+    : null;
 }
 
 export type ScriptOptionType =
@@ -104,8 +160,8 @@ export interface ScriptPresetValue {
 }
 
 export interface ScriptPresetTrigger {
-  trigger: ScriptKind;
-  queueEvent: QueueEvent | null;
+  trigger: NamedScriptKind;
+  queueEvent: NamedQueueEvent | null;
 }
 
 /** What a script's header offers as a starting point. */
@@ -115,12 +171,16 @@ export interface ScriptPreset {
   inputs: ScriptPresetValue[];
 }
 
+/** What a script can be written for. */
+export const SCRIPT_ADAPTERS = ["SABNZBD", "NZBGET"] as const;
+export type ScriptAdapterName = (typeof SCRIPT_ADAPTERS)[number];
+
 export interface DiscoveredScript {
   name: string;
   displayName: string;
-  adapter: "SABNZBD" | "NZBGET";
-  kinds: ScriptKind[];
-  queueEvents: string[];
+  adapter: ScriptAdapterName | UnknownName;
+  kinds: NamedScriptKind[];
+  queueEvents: NamedQueueEvent[];
   taskTimes: string[];
   version?: string | null;
   options: ScriptOption[];
@@ -131,8 +191,8 @@ export interface ScriptInstance {
   id: string;
   name: string;
   script: string;
-  trigger: ScriptKind;
-  queueEvent: QueueEvent | null;
+  trigger: NamedScriptKind;
+  queueEvent: NamedQueueEvent | null;
   inputs: ScriptInstanceValue[];
   /** Empty runs for every category. */
   categories: string[];
@@ -149,14 +209,66 @@ export interface ScriptInstance {
   headerDrift: boolean;
 }
 
+/** An instance as the API answers it, its trigger and queue event not read yet. */
+export type AnsweredInstance = Omit<
+  ScriptInstance,
+  "trigger" | "queueEvent"
+> & {
+  trigger: string;
+  queueEvent: string | null;
+};
+
+export function readInstance(answered: AnsweredInstance): ScriptInstance {
+  return {
+    ...answered,
+    trigger: readNamed(SCRIPT_KINDS, answered.trigger),
+    queueEvent: readQueueEvent(answered.queueEvent),
+  };
+}
+
+/** A script as the API answers it, its enum values not read yet. */
+export type AnsweredScript = Omit<
+  DiscoveredScript,
+  "adapter" | "kinds" | "queueEvents" | "preset"
+> & {
+  adapter: string;
+  kinds: string[];
+  queueEvents: string[];
+  preset: Omit<ScriptPreset, "triggers"> & {
+    triggers: { trigger: string; queueEvent: string | null }[];
+  };
+};
+
+export function readScript(answered: AnsweredScript): DiscoveredScript {
+  return {
+    ...answered,
+    adapter: readNamed(SCRIPT_ADAPTERS, answered.adapter),
+    kinds: answered.kinds.map((kind) => readNamed(SCRIPT_KINDS, kind)),
+    queueEvents: answered.queueEvents
+      .map(readQueueEvent)
+      .filter((event) => event !== null),
+    preset: {
+      ...answered.preset,
+      triggers: answered.preset.triggers.map(({ trigger, queueEvent }) => ({
+        trigger: readNamed(SCRIPT_KINDS, trigger),
+        queueEvent: readQueueEvent(queueEvent),
+      })),
+    },
+  };
+}
+
 /** The longest an instance may be given: seven days. */
 export const MAX_TIMEOUT_SECONDS = 7 * 24 * 60 * 60;
 
 /**
  * Whether a job on this trigger can be narrowed to some categories. Only a
- * download has one, and a rule names the job it runs whatever the category.
+ * download has one, and a rule names the job it runs whatever the category. On
+ * a trigger this page does not know, what is saved is shown and kept.
  */
-export function categoryScoped(trigger: ScriptKind): boolean {
+export function categoryScoped(trigger: NamedScriptKind): boolean {
+  if (!isOneOf(SCRIPT_KINDS, trigger)) {
+    return true;
+  }
   switch (trigger) {
     case "POST_PROCESSING":
     case "QUEUE":
@@ -176,10 +288,12 @@ export function categoryScoped(trigger: ScriptKind): boolean {
 /** A trigger in words; a queue trigger keeps the event it runs on. */
 export function triggerTitle(
   t: Translate,
-  trigger: ScriptKind,
-  queueEvent: string | null,
+  trigger: NamedScriptKind,
+  queueEvent: NamedQueueEvent | null,
 ): string {
-  const kind = t(SCRIPT_KIND_LABELS[trigger]);
+  const kind = isOneOf(SCRIPT_KINDS, trigger)
+    ? t(SCRIPT_KIND_LABELS[trigger])
+    : unknownLabel(t, trigger);
   return trigger === "QUEUE" && queueEvent ? `${kind} · ${queueEvent}` : kind;
 }
 
@@ -188,12 +302,15 @@ export function triggerTitle(
 export interface InstanceGroup {
   /** Stable across renders: the trigger, and the event for a queue group. */
   id: string;
-  trigger: ScriptKind;
-  queueEvent: QueueEvent | null;
+  trigger: NamedScriptKind;
+  queueEvent: NamedQueueEvent | null;
   instances: ScriptInstance[];
 }
 
-function groupId(trigger: ScriptKind, queueEvent: string | null): string {
+function groupId(
+  trigger: NamedScriptKind,
+  queueEvent: NamedQueueEvent | null,
+): string {
   return trigger === "QUEUE" ? `QUEUE:${queueEvent ?? ""}` : trigger;
 }
 
@@ -210,7 +327,10 @@ export function groupInstances(
   instances: readonly ScriptInstance[],
 ): InstanceGroup[] {
   const groups: InstanceGroup[] = [];
-  const add = (trigger: ScriptKind, queueEvent: QueueEvent | null) => {
+  const add = (
+    trigger: NamedScriptKind,
+    queueEvent: NamedQueueEvent | null,
+  ) => {
     const id = groupId(trigger, queueEvent);
     const members = instances
       .filter(
@@ -246,6 +366,13 @@ export function groupInstances(
       add(trigger, null);
     }
   }
+  // Nor is an instance whose trigger this screen does not know left out.
+  const unknown = instances
+    .map((instance) => instance.trigger)
+    .filter((trigger) => !isOneOf(SCRIPT_KINDS, trigger));
+  for (const trigger of new Set(unknown)) {
+    add(trigger, null);
+  }
   return groups;
 }
 
@@ -261,7 +388,7 @@ export function reorderedIds(
   instances: readonly ScriptInstance[],
   id: string,
   direction: -1 | 1,
-): { trigger: ScriptKind; ids: string[] } | null {
+): { trigger: NamedScriptKind; ids: string[] } | null {
   const moving = instances.find((instance) => instance.id === id);
   if (!moving) {
     return null;
@@ -331,9 +458,9 @@ export interface InstanceForm {
   /** Blank takes the script's name. */
   name: string;
   script: string;
-  trigger: ScriptKind;
+  trigger: NamedScriptKind;
   /** Only read while the trigger is the queue. */
-  queueEvent: QueueEvent;
+  queueEvent: NamedQueueEvent;
   inputs: InstanceInputForm[];
   categories: string[];
   enabled: boolean;
@@ -387,7 +514,7 @@ export function newInstanceForm(
 /** The queue event a form starts on: the first the header declares, else the first there is. */
 export function firstQueueEvent(
   script: DiscoveredScript | undefined,
-): QueueEvent {
+): NamedQueueEvent {
   return (
     script?.preset.triggers.find((trigger) => trigger.trigger === "QUEUE")
       ?.queueEvent ?? "NZB_ADDED"
@@ -474,8 +601,8 @@ export type ScriptInstanceValueInput =
 export interface ScriptInstanceInput {
   name: string;
   script: string;
-  trigger: ScriptKind;
-  queueEvent: QueueEvent | null;
+  trigger: NamedScriptKind;
+  queueEvent: NamedQueueEvent | null;
   inputs: ScriptInstanceValueInput[];
   categories: string[];
   enabled: boolean;

@@ -2420,7 +2420,7 @@ pub fn run_owned_lane(
                     unresolved_count,
                     meta.answered_pipelined,
                     work_context.retention_excludes,
-                    "lane pipeline faulted before this article's response",
+                    FetchFault::LaneFaulted,
                 );
                 if stream_owned_result(&event_tx, lane, &mut stats_mark, result).is_err() {
                     stop = Some(LaneStop::Error);
@@ -2797,7 +2797,7 @@ pub fn unresolved_result(
     unresolved_count: u64,
     answered_pipelined: bool,
     retention_excludes: weaver_nntp::ServerSet,
-    message: &'static str,
+    fault: FetchFault,
 ) -> DownloadResult {
     let is_recovery = work.is_recovery;
     let completion_critical = work.completion_critical;
@@ -2809,7 +2809,7 @@ pub fn unresolved_result(
         runtime_generation,
         data: Err(DownloadError::Fetch(DownloadFailure::new(
             DownloadFailureKind::Unanswered,
-            message,
+            fault,
         ))),
         attempts: Vec::new(),
         lane_observation: Some(DownloadLaneObservation {

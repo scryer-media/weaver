@@ -827,8 +827,10 @@ impl TryFrom<RuleModelGql> for Model<Job> {
                     (Some(field), None) => Entry::Field(field.into()),
                     (None, Some(fact)) => Entry::Fact(fact.into()),
                     (None, None) | (Some(_), Some(_)) => {
-                        return Err(RuleErrorCode::FieldUnknown
-                            .error("a condition reads one field or one fact"));
+                        return Err(super::refused(
+                            RuleErrorCode::FieldUnknown,
+                            "a condition reads one field or one fact",
+                        ));
                     }
                 };
                 Ok(Condition {

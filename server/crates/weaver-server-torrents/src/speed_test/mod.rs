@@ -7,6 +7,7 @@
 
 use weaver_server_speedtest::speed_test::adaptive;
 mod bandwidth;
+mod cause;
 pub use weaver_server_composition::speed_test::failure;
 #[cfg(any(test, feature = "test-support"))]
 pub use weaver_server_composition::speed_test::fixture;
@@ -28,6 +29,7 @@ mod usenet;
 #[cfg(test)]
 mod tests;
 
+pub use cause::{RunInvalid, ServerListFault};
 pub use failure::SpeedTestFailure;
 pub use model::*;
 pub use overrides::{TestedLeg, TestedRoute};
@@ -40,6 +42,6 @@ pub use service::{
     speed_test_metrics_snapshot,
 };
 pub use torrent::{
-    DEBIAN_TORRENTS, P2pOutcome, P2pReport, P2pRung, P2pStep, P2pTest, PeerUpload,
+    DEBIAN_TORRENTS, P2pFinding, P2pOutcome, P2pReport, P2pRung, P2pStep, P2pTest, PeerUpload,
     TestTorrentSource,
 };

@@ -95,12 +95,16 @@ pub async fn move_nzbs_in_committed_batches(pool: &SqlitePool) -> Result<(), Sta
 
 // A move that runs before its migration's transaction, a batch at a time,
 // each batch committed: this migration's NZBs, migration 159's history
-// attributes and migration 160's duplicate candidates' attributes.
+// attributes, migration 160's duplicate candidates' attributes, the causes of
+// older failures (see `failure_causes_v200`) and the older kinds of event
+// (see `event_kinds_v200`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommittedBatches {
     Nzbs(NzbSource),
     HistoryAttributes,
     CandidateAttributes,
+    FailureCauses,
+    EventKinds,
 }
 
 #[expect(
@@ -135,6 +139,18 @@ pub async fn run_committed_batches(
                     None => super::candidate_attributes_v160::prepare(conn).await?,
                 };
                 super::candidate_attributes_v160::move_page(conn, from).await?
+            }
+            // The migration has not renamed the column yet.
+            CommittedBatches::FailureCauses => {
+                super::failure_causes_v200::code_history_page(
+                    conn,
+                    "failure_kind",
+                    after.unwrap_or(i64::MIN),
+                )
+                .await?
+            }
+            CommittedBatches::EventKinds => {
+                super::event_kinds_v200::rename_page(conn, after.unwrap_or(i64::MIN)).await?
             }
         };
         tx.commit()

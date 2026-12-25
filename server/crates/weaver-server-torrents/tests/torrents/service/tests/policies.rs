@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -802,7 +803,7 @@ fn refuse_level_writes(db: &Database, on: bool) {
     };
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "refuse_level_writes_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[]).await?;
                 Ok(())
@@ -1131,7 +1132,14 @@ async fn a_failed_copy_is_a_failure(completed: bool) {
     // The error it failed with goes with it while it is held.
     match status {
         crate::jobs::JobStatus::Failed { error } => {
-            assert!(error.starts_with(&format!("{WORDS}: ")), "{error}");
+            assert_eq!(
+                error.code(),
+                crate::jobs::job_failure::JobFailureCode::DiskError
+            );
+            assert!(
+                error.to_string().starts_with(&format!("{WORDS}: ")),
+                "{error}"
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -1153,7 +1161,7 @@ async fn a_failed_copy_is_a_failure(completed: bool) {
             Some("copy_failed"),
             None,
             crate::jobs::JobStatus::Failed {
-                error: WORDS.into()
+                error: crate::jobs::job_failure::JobFailure::disk_error(WORDS)
             }
         )
     );
@@ -1575,7 +1583,7 @@ fn refuse_complete_level_writes(db: &Database, on: bool) {
     };
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "refuse_complete_level_writes_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[]).await?;
                 Ok(())

@@ -2,6 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::history::timeline::HistoryTimelineInternalQueries;
+use crate::jobs::model::DownloadState;
+use crate::jobs::model::PostState;
+use crate::jobs::model::RunState;
 use crate::jobs::model::SchedulingMemoryEstimate;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
@@ -12,14 +15,20 @@ use crate::settings::queries::SettingsInternalQueries;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_jobs::jobs::error::{ConflictCause, InputFault, InternalFault};
 
 use tracing::{debug, error, info, warn};
 
+use crate::history::event_kind::EventKind;
 use crate::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
 use crate::jobs::JobsShareSendPersistenceQueries as _;
 use crate::jobs::assembly::{DetectedArchiveIdentity, JobAssembly};
+use crate::jobs::hold::JobFault;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::{FileSummaries, FileSummary, JobArticles, JobSpec, JobState, JobStatus};
 use crate::jobs::record::{ActiveFileIdentity, FileIdentitySource};
+use crate::jobs::unread::{NotRestored, RestoreFault, RowsUnread, UnreadOutline};
 use crate::jobs::working_dir::{claim_named_working_dir, claim_working_dir, stamp_working_dir};
 use crate::pipeline::Pipeline;
 use crate::{DownloadQueue, RestoreJobRequest};
@@ -43,22 +52,16 @@ fn delivering(status: &JobStatus, paused_resume_status: Option<&JobStatus>) -> b
     ) || sending(status, paused_resume_status)
 }
 
-// What a job's queue entry says while a restore that could not go through
-// holds it paused.
-fn restore_blocked(error: impl std::fmt::Display) -> String {
-    format!("Checkpoint could not be restored: {error}")
-}
-
 impl Pipeline {
     // The kinds that open or close a job's download finalization. Only the
     // newest of them decides it, so a restore reads that one event.
-    pub const DOWNLOAD_FINALIZATION_KINDS: &'static [&'static str] = &[
-        "JobCreated",
-        "JobCompleted",
-        "JobFailed",
-        "JobCancelled",
-        "DownloadFinished",
-        "DownloadPipelineDrained",
+    pub const DOWNLOAD_FINALIZATION_KINDS: &'static [EventKind] = &[
+        EventKind::JobCreated,
+        EventKind::JobCompleted,
+        EventKind::JobFailed,
+        EventKind::JobCancelled,
+        EventKind::DownloadFinished,
+        EventKind::DownloadPipelineDrained,
     ];
 
     // Whether the job's events leave its download finalization open.
@@ -80,19 +83,72 @@ impl Pipeline {
 
         let mut finalization_open = false;
         for event in events {
-            match event.kind.as_str() {
-                "JobCreated" | "JobCompleted" | "JobFailed" | "JobCancelled" => {
+            match event.kind.known() {
+                Some(
+                    EventKind::JobCreated
+                    | EventKind::JobCompleted
+                    | EventKind::JobFailed
+                    | EventKind::JobCancelled,
+                ) => {
                     finalization_open = false;
                 }
-                "DownloadFinished"
+                Some(EventKind::DownloadFinished)
                     if event.file_id.as_deref() == Some(JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER) =>
                 {
                     finalization_open = true;
                 }
-                "DownloadPipelineDrained" => {
+                Some(EventKind::DownloadPipelineDrained) => {
                     finalization_open = false;
                 }
-                _ => {}
+                None
+                | Some(
+                    EventKind::JobPaused
+                    | EventKind::JobResumed
+                    | EventKind::DownloadStarted
+                    | EventKind::DownloadFinished
+                    | EventKind::ServerAttempt
+                    | EventKind::ArticleDownloaded
+                    | EventKind::ArticleNotFound
+                    | EventKind::SegmentDecoded
+                    | EventKind::SegmentCommitted
+                    | EventKind::FileComplete
+                    | EventKind::FileMissing
+                    | EventKind::VerificationStarted
+                    | EventKind::VerificationComplete
+                    | EventKind::JobVerificationStarted
+                    | EventKind::JobVerificationComplete
+                    | EventKind::RepairStarted
+                    | EventKind::RepairComplete
+                    | EventKind::RepairFailed
+                    | EventKind::ExtractionReady
+                    | EventKind::ExtractionMemberStarted
+                    | EventKind::ExtractionMemberWaitingStarted
+                    | EventKind::ExtractionMemberWaitingFinished
+                    | EventKind::ExtractionMemberAppendStarted
+                    | EventKind::ExtractionMemberAppendFinished
+                    | EventKind::ExtractionMemberFinished
+                    | EventKind::ExtractionMemberFailed
+                    | EventKind::ExtractionProgress
+                    | EventKind::ExtractionComplete
+                    | EventKind::ExtractionFailed
+                    | EventKind::ArchiveDemoted
+                    | EventKind::RecoverySetUnused
+                    | EventKind::SfvMismatch
+                    | EventKind::StagedDeliveryLeft
+                    | EventKind::MoveToCompleteStarted
+                    | EventKind::MoveToCompleteFinished
+                    | EventKind::SegmentRetryScheduled
+                    | EventKind::SegmentFailedPermanent
+                    | EventKind::GlobalPaused
+                    | EventKind::GlobalResumed
+                    | EventKind::PhaseProgressUpdated
+                    | EventKind::PostProcessingScript
+                    | EventKind::ScriptError
+                    | EventKind::ScriptWarning
+                    | EventKind::ScriptOutput
+                    | EventKind::ScriptDetail
+                    | EventKind::ScriptDebug,
+                ) => {}
             }
         }
 
@@ -114,36 +170,36 @@ impl Pipeline {
     }
 
     fn normalize_restored_download_state(
-        download_state: crate::jobs::model::DownloadState,
+        download_state: DownloadState,
         nothing_queued: bool,
-    ) -> crate::jobs::model::DownloadState {
-        if !matches!(download_state, crate::jobs::model::DownloadState::Checking) {
+    ) -> DownloadState {
+        if !matches!(download_state, DownloadState::Checking) {
             return download_state;
         }
 
         if nothing_queued {
-            crate::jobs::model::DownloadState::Complete
+            DownloadState::Complete
         } else {
-            crate::jobs::model::DownloadState::Queued
+            DownloadState::Queued
         }
     }
 
     fn restored_download_state_from_status(
         status: &JobStatus,
         nothing_queued: bool,
-    ) -> crate::jobs::model::DownloadState {
+    ) -> DownloadState {
         let download_state = match status {
-            JobStatus::Queued => crate::jobs::model::DownloadState::Queued,
-            JobStatus::Checking => crate::jobs::model::DownloadState::Checking,
+            JobStatus::Queued => DownloadState::Queued,
+            JobStatus::Checking => DownloadState::Checking,
             JobStatus::Complete | JobStatus::Partial | JobStatus::Moving | JobStatus::Sending => {
-                crate::jobs::model::DownloadState::Complete
+                DownloadState::Complete
             }
-            JobStatus::Failed { .. } => crate::jobs::model::DownloadState::Failed,
+            JobStatus::Failed { .. } => DownloadState::Failed,
             _ => {
                 if nothing_queued {
-                    crate::jobs::model::DownloadState::Complete
+                    DownloadState::Complete
                 } else {
-                    crate::jobs::model::DownloadState::Downloading
+                    DownloadState::Downloading
                 }
             }
         };
@@ -183,11 +239,11 @@ impl Pipeline {
             return;
         }
         let identities = identities.values().cloned().collect::<Vec<_>>();
-        if let Err(error) = self
-            .db
-            .try_queue_job_write(job_id, "save_file_identities", move |db| {
-                db.save_file_identities(job_id, &identities)
-            })
+        if let Err(error) =
+            self.db
+                .try_queue_job_write(job_id, WriteLabel::SaveFileIdentities, move |db| {
+                    db.save_file_identities(job_id, &identities)
+                })
         {
             warn!(
                 job_id = job_id.0,
@@ -351,9 +407,7 @@ impl Pipeline {
             })
             .await
             .map_err(|error| {
-                crate::SchedulerError::Internal(format!(
-                    "semantic materialization check worker panicked: {error}"
-                ))
+                crate::SchedulerError::Internal(InternalFault::MaterializationCheck(error))
             })??;
             if !current {
                 return Err(crate::SchedulerError::SemanticSuperseded);
@@ -366,9 +420,7 @@ impl Pipeline {
             })
             .await
             .map_err(|error| {
-                crate::SchedulerError::Internal(format!(
-                    "semantic promotion check worker panicked: {error}"
-                ))
+                crate::SchedulerError::Internal(InternalFault::PromotionCheck(error))
             })??;
             if !current {
                 return Err(crate::SchedulerError::SemanticSuperseded);
@@ -401,9 +453,7 @@ impl Pipeline {
                     })
                     .await
                     .map_err(|error| {
-                        crate::SchedulerError::Internal(format!(
-                            "working directory claim worker panicked: {error}"
-                        ))
+                        crate::SchedulerError::Internal(InternalFault::DirectoryClaim(error))
                     })?
                     .map_err(crate::SchedulerError::Io)?;
                     (working_dir, directory_existed)
@@ -416,9 +466,7 @@ impl Pipeline {
                     })
                     .await
                     .map_err(|error| {
-                        crate::SchedulerError::Internal(format!(
-                            "working directory claim worker panicked: {error}"
-                        ))
+                        crate::SchedulerError::Internal(InternalFault::DirectoryClaim(error))
                     })?
                     .map_err(crate::SchedulerError::Io)?;
                     (claimed.path, claimed.existed)
@@ -450,23 +498,23 @@ impl Pipeline {
             if reprocess {
                 (
                     JobStatus::Downloading,
-                    crate::jobs::model::DownloadState::Downloading,
-                    crate::jobs::model::PostState::Idle,
-                    crate::jobs::model::RunState::Active,
+                    DownloadState::Downloading,
+                    PostState::Idle,
+                    RunState::Active,
                 )
             } else if options.initially_paused {
                 (
                     JobStatus::Paused,
-                    crate::jobs::model::DownloadState::Queued,
-                    crate::jobs::model::PostState::Idle,
-                    crate::jobs::model::RunState::Paused,
+                    DownloadState::Queued,
+                    PostState::Idle,
+                    RunState::Paused,
                 )
             } else {
                 (
                     JobStatus::Queued,
-                    crate::jobs::model::DownloadState::Queued,
-                    crate::jobs::model::PostState::Idle,
-                    crate::jobs::model::RunState::Active,
+                    DownloadState::Queued,
+                    PostState::Idle,
+                    RunState::Active,
                 )
             };
         weaver_server_base::runtime::perf_probe::record(
@@ -484,19 +532,15 @@ impl Pipeline {
             created_at,
             category: spec.category.clone(),
             metadata: spec.metadata.to_vec(),
-            status: initial_status.persisted_status(),
-            download_state: initial_download_state.as_str(),
-            post_state: initial_post_state.as_str(),
-            run_state: initial_run_state.as_str(),
+            status: initial_status.active(),
+            download_state: initial_download_state,
+            post_state: initial_post_state,
+            run_state: initial_run_state,
             paused_resume_status: options
                 .initially_paused
-                .then_some(JobStatus::Queued.persisted_status()),
-            paused_resume_download_state: options
-                .initially_paused
-                .then_some(crate::jobs::model::DownloadState::Queued.as_str()),
-            paused_resume_post_state: options
-                .initially_paused
-                .then_some(crate::jobs::model::PostState::Idle.as_str()),
+                .then_some(JobStatus::Queued.active()),
+            paused_resume_download_state: options.initially_paused.then_some(DownloadState::Queued),
+            paused_resume_post_state: options.initially_paused.then_some(PostState::Idle),
             password_override: Some(spec.password.clone().unwrap_or_default()),
             supplied_password_candidates: options.supplied_password_candidates.clone(),
         };
@@ -548,9 +592,7 @@ impl Pipeline {
             })
             .await
             .map_err(|error| {
-                crate::SchedulerError::Internal(format!(
-                    "create active job persistence worker panicked: {error}"
-                ))
+                crate::SchedulerError::Internal(InternalFault::JobPersistence(error))
             })?;
         match persisted {
             Err(error) => {
@@ -633,12 +675,12 @@ impl Pipeline {
         } else {
             JobStatus::Queued
         };
-        let initial_download_state = crate::jobs::model::DownloadState::Queued;
-        let initial_post_state = crate::jobs::model::PostState::Idle;
+        let initial_download_state = DownloadState::Queued;
+        let initial_post_state = PostState::Idle;
         let initial_run_state = if options.initially_paused {
-            crate::jobs::model::RunState::Paused
+            RunState::Paused
         } else {
-            crate::jobs::model::RunState::Active
+            RunState::Active
         };
         // Resolve the category's shared decoded-byte counter once, here, so the
         // per-segment accounting site does a single `Relaxed` `fetch_add`
@@ -661,12 +703,8 @@ impl Pipeline {
             queued_repair_at_epoch_ms: None,
             queued_extract_at_epoch_ms: None,
             paused_resume_status: options.initially_paused.then_some(JobStatus::Queued),
-            paused_resume_download_state: options
-                .initially_paused
-                .then_some(crate::jobs::model::DownloadState::Queued),
-            paused_resume_post_state: options
-                .initially_paused
-                .then_some(crate::jobs::model::PostState::Idle),
+            paused_resume_download_state: options.initially_paused.then_some(DownloadState::Queued),
+            paused_resume_post_state: options.initially_paused.then_some(PostState::Idle),
             failure_error: None,
             delivered: None,
             delivery_left_behind: Vec::new(),
@@ -833,9 +871,7 @@ impl Pipeline {
     ) -> Result<(), crate::SchedulerError> {
         if let Some(state) = self.jobs.get(&job_id) {
             if !crate::pipeline::is_terminal_status(&state.status) {
-                return Err(crate::SchedulerError::Conflict(
-                    "job is not complete or failed".into(),
-                ));
+                return Err(crate::SchedulerError::Conflict(ConflictCause::NotEnded));
             }
             let mut changes = self.shared_state.queue.subscribe();
             self.record_job_history(job_id, None);
@@ -913,7 +949,6 @@ impl Pipeline {
             server_attribution,
             support_facts,
             restored,
-            unreadable_nzb,
         } = read;
         if self.jobs.contains_key(&request.job_id) {
             return Err(crate::SchedulerError::JobExists(request.job_id));
@@ -923,39 +958,59 @@ impl Pipeline {
         // paused before any of it is restored, its checkpoint left as it is.
         // Its marker stays until a resume takes it, so every start before
         // then parks it again.
-        if let Some(reason) = self
+        if let Some(crash) = self
             .crash_marks
             .get(request.job_id)
-            .map(|mark| mark.reason())
+            .map(|mark| mark.crash())
         {
-            self.install_blocked_restore(request, reason, server_attribution, support_facts);
-            return Ok(());
-        }
-        // A job whose stored NZB cannot be read holds nothing it could ever
-        // download: it fails, which archives it and lets its slot go.
-        if let Some(error) = unreadable_nzb {
-            let job_id = request.job_id;
-            self.place_held_job(&request, error.clone(), server_attribution, support_facts);
-            self.fail_job(job_id, error);
+            self.install_blocked_restore(
+                request,
+                JobFault::Crashed(crash),
+                server_attribution,
+                support_facts,
+            );
             return Ok(());
         }
         let restored = match restored {
             Ok(restored) => restored,
-            Err(error) => {
-                self.install_blocked_restore(request, error, server_attribution, support_facts);
+            // A job whose stored NZB cannot be read holds nothing it could
+            // ever download: it fails, which archives it and lets its slot
+            // go.
+            Err(NotRestored::Outline(error @ UnreadOutline::Nzb(_))) => {
+                let job_id = request.job_id;
+                let failure = JobFailure::nzb_unreadable(error);
+                self.place_held_job(
+                    &request,
+                    JobFault::Failed(failure.clone()),
+                    server_attribution,
+                    support_facts,
+                );
+                self.fail_job(job_id, failure);
+                return Ok(());
+            }
+            Err(
+                error @ (NotRestored::Outline(UnreadOutline::Read(_) | UnreadOutline::NoRow)
+                | NotRestored::Restore(_)),
+            ) => {
+                self.install_blocked_restore(
+                    request,
+                    JobFault::NotRestored(std::sync::Arc::new(error)),
+                    server_attribution,
+                    support_facts,
+                );
                 return Ok(());
             }
         };
         let (server_attribution, support_facts) = match (server_attribution, support_facts) {
             (Ok(attribution), Ok(facts)) => (attribution, facts),
             (Err(error), facts) => {
-                let error = crate::SchedulerError::from(error).to_string();
-                self.install_blocked_restore(request, error, Ok(Default::default()), facts);
+                let cause = JobFault::RowsUnread(error);
+                self.install_blocked_restore(request, cause, Ok(Default::default()), facts);
                 return Ok(());
             }
             (attribution, Err(error)) => {
-                let error = crate::SchedulerError::from(error).to_string();
-                self.install_blocked_restore(request, error, attribution, Ok(Default::default()));
+                let cause = JobFault::RowsUnread(error);
+                self.install_blocked_restore(request, cause, attribution, Ok(Default::default()));
                 return Ok(());
             }
         };
@@ -986,7 +1041,7 @@ impl Pipeline {
                 let (attribution, facts) = blocked_with;
                 self.install_blocked_restore(
                     original,
-                    restore_blocked(error),
+                    JobFault::NotInstalled(error.into()),
                     Ok(attribution),
                     Ok(facts),
                 );
@@ -1005,48 +1060,43 @@ impl Pipeline {
         self.crash_marks = marks;
     }
 
-    // Installs the job paused, holding nothing, with `reason` shown as its
+    // Installs the job paused, holding nothing, with `cause` shown as its
     // error until a resume restores it.
     fn install_blocked_restore(
         &mut self,
         request: RestoreJobRequest,
-        reason: String,
+        cause: JobFault,
         server_attribution: Result<
             crate::jobs::server_attribution::JobServerAttribution,
-            crate::StateError,
+            RowsUnread,
         >,
-        support_facts: Result<crate::jobs::support_facts::JobSupportFacts, crate::StateError>,
+        support_facts: Result<crate::jobs::support_facts::JobSupportFacts, RowsUnread>,
     ) {
         let job_id = request.job_id;
-        let message = self.place_held_job(&request, reason, server_attribution, support_facts);
+        let failure = self.place_held_job(&request, cause, server_attribution, support_facts);
         let state = &self.jobs[&job_id];
         let queued_repair = state.queued_repair_at_epoch_ms;
         let queued_extract = state.queued_extract_at_epoch_ms;
-        let resume_status = state
-            .paused_resume_status
-            .as_ref()
-            .map(Self::persist_active_status_for);
-        let resume_download = state
-            .paused_resume_download_state
-            .map(|value| value.as_str());
-        let resume_post = state.paused_resume_post_state.map(|value| value.as_str());
+        let resume_status = state.paused_resume_status.as_ref().map(JobStatus::active);
+        let resume_download = state.paused_resume_download_state;
+        let resume_post = state.paused_resume_post_state;
         self.blocked_restores.insert(job_id, request);
         self.remove_pending_completion_check(job_id);
         self.update_queue_metrics();
-        tracing::warn!(job_id = job_id.0, reason = %message, "placement recovery blocked; job retained paused");
+        tracing::warn!(job_id = job_id.0, reason = %failure, "placement recovery blocked; job retained paused");
         // The next startup must retain the pause even if filesystem recovery
         // succeeds by then: the write goes on the job's lane, ahead of any
         // the job makes later.
         if let Err(persist_error) =
             self.db
-                .try_queue_job_write(job_id, "set_active_job_runtime", move |db| {
+                .try_queue_job_write(job_id, WriteLabel::SetActiveJobRuntime, move |db| {
                     db.set_active_job_runtime(
                         job_id,
-                        "paused",
-                        Some("queued"),
-                        Some("idle"),
-                        Some("paused"),
-                        Some(&message),
+                        JobStatus::Paused.active(),
+                        Some(DownloadState::Queued),
+                        Some(PostState::Idle),
+                        Some(RunState::Paused),
+                        Some(&failure),
                         queued_repair,
                         queued_extract,
                         resume_status,
@@ -1059,25 +1109,25 @@ impl Pipeline {
         }
     }
 
-    // Put the job in place paused, holding nothing, with `reason` as its
-    // error. Returns the reason.
+    // Put the job in place paused, holding nothing, with `cause` as its
+    // error. Returns its words.
     fn place_held_job(
         &mut self,
         request: &RestoreJobRequest,
-        reason: String,
+        cause: JobFault,
         server_attribution: Result<
             crate::jobs::server_attribution::JobServerAttribution,
-            crate::StateError,
+            RowsUnread,
         >,
-        support_facts: Result<crate::jobs::support_facts::JobSupportFacts, crate::StateError>,
-    ) -> String {
+        support_facts: Result<crate::jobs::support_facts::JobSupportFacts, RowsUnread>,
+    ) -> JobFailure {
         let job_id = request.job_id;
         let server_attribution = server_attribution.unwrap_or_else(|error| {
-            tracing::warn!(%error, job_id = job_id.0, "could not load blocked job attribution");
+            tracing::warn!(error = %format_args!("database error: {error}"), job_id = job_id.0, "could not load blocked job attribution");
             Default::default()
         });
         let support_facts = support_facts.unwrap_or_else(|error| {
-            tracing::warn!(%error, job_id = job_id.0, "could not load blocked job support facts");
+            tracing::warn!(error = %format_args!("database error: {error}"), job_id = job_id.0, "could not load blocked job support facts");
             Default::default()
         });
         let identities = if request.file_identities.is_empty() {
@@ -1087,14 +1137,15 @@ impl Pipeline {
         };
         let mut spec = request.spec.clone();
         let summaries = spec.drop_article_lists();
+        let failure = cause.failure();
         let state = JobState {
             job_id,
             job_hash: request.job_hash,
             spec,
             status: JobStatus::Paused,
-            download_state: crate::jobs::model::DownloadState::Queued,
-            post_state: crate::jobs::model::PostState::Idle,
-            run_state: crate::jobs::model::RunState::Paused,
+            download_state: DownloadState::Queued,
+            post_state: PostState::Idle,
+            run_state: RunState::Paused,
             articles: JobArticles::Queued(summaries),
             created_at: std::time::Instant::now(),
             created_at_epoch_ms: crate::jobs::model::epoch_ms_now(),
@@ -1103,7 +1154,7 @@ impl Pipeline {
             paused_resume_status: request.paused_resume_status.clone(),
             paused_resume_download_state: request.paused_resume_download_state,
             paused_resume_post_state: request.paused_resume_post_state,
-            failure_error: Some(reason),
+            failure_error: Some(cause),
             delivered: None,
             delivery_left_behind: Vec::new(),
             delivery_source: None,
@@ -1124,12 +1175,11 @@ impl Pipeline {
             category_bytes: None,
             nzb_password_candidates: Default::default(),
         };
-        let message = state.failure_error.clone().unwrap();
         self.jobs.insert(job_id, state);
         if !self.job_order.contains(&job_id) {
             self.job_order.push(job_id);
         }
-        message
+        failure
     }
 
     pub(crate) async fn resume_restored_job(
@@ -1168,7 +1218,12 @@ impl Pipeline {
             if self.blocked_restores.contains_key(&job_id) {
                 self.report_job(job_id);
                 return Err(crate::SchedulerError::Conflict(
-                    self.jobs[&job_id].failure_error.clone().unwrap(),
+                    ConflictCause::RestoreBlocked(
+                        self.jobs
+                            .get(&job_id)
+                            .and_then(|state| state.failure_error.clone())
+                            .map(Into::into),
+                    ),
                 ));
             }
         }
@@ -1364,37 +1419,31 @@ impl Pipeline {
                 nothing_queued,
             ),
             post_state: post_state.unwrap_or(match &status {
-                JobStatus::AwaitingQueueScripts => {
-                    crate::jobs::model::PostState::AwaitingQueueScripts
-                }
-                JobStatus::Queued => crate::jobs::model::PostState::Idle,
-                JobStatus::Verifying => crate::jobs::model::PostState::Verifying,
-                JobStatus::QueuedRepair => crate::jobs::model::PostState::QueuedRepair,
-                JobStatus::Repairing => crate::jobs::model::PostState::Repairing,
-                JobStatus::QueuedExtract => crate::jobs::model::PostState::QueuedExtract,
-                JobStatus::Extracting => crate::jobs::model::PostState::Extracting,
-                JobStatus::Moving => crate::jobs::model::PostState::Finalizing,
-                JobStatus::Sending => crate::jobs::model::PostState::Sending,
-                JobStatus::QueuedPostProcessing => {
-                    crate::jobs::model::PostState::QueuedPostProcessing
-                }
-                JobStatus::PostProcessing => crate::jobs::model::PostState::PostProcessing,
-                JobStatus::Complete | JobStatus::Partial => {
-                    crate::jobs::model::PostState::Completed
-                }
-                JobStatus::Failed { .. } => crate::jobs::model::PostState::Failed,
-                JobStatus::Paused => crate::jobs::model::PostState::Idle,
-                JobStatus::Downloading | JobStatus::Checking => crate::jobs::model::PostState::Idle,
+                JobStatus::AwaitingQueueScripts => PostState::AwaitingQueueScripts,
+                JobStatus::Queued => PostState::Idle,
+                JobStatus::Verifying => PostState::Verifying,
+                JobStatus::QueuedRepair => PostState::QueuedRepair,
+                JobStatus::Repairing => PostState::Repairing,
+                JobStatus::QueuedExtract => PostState::QueuedExtract,
+                JobStatus::Extracting => PostState::Extracting,
+                JobStatus::Moving => PostState::Finalizing,
+                JobStatus::Sending => PostState::Sending,
+                JobStatus::QueuedPostProcessing => PostState::QueuedPostProcessing,
+                JobStatus::PostProcessing => PostState::PostProcessing,
+                JobStatus::Complete | JobStatus::Partial => PostState::Completed,
+                JobStatus::Failed { .. } => PostState::Failed,
+                JobStatus::Paused => PostState::Idle,
+                JobStatus::Downloading | JobStatus::Checking => PostState::Idle,
                 JobStatus::FetchingMetadata | JobStatus::CheckingFiles | JobStatus::Stalled => {
-                    crate::jobs::model::PostState::Idle
+                    PostState::Idle
                 }
-                JobStatus::Seeding => crate::jobs::model::PostState::Completed,
+                JobStatus::Seeding => PostState::Completed,
             }),
             run_state: run_state.unwrap_or({
                 if matches!(status, JobStatus::Paused) {
-                    crate::jobs::model::RunState::Paused
+                    RunState::Paused
                 } else {
-                    crate::jobs::model::RunState::Active
+                    RunState::Active
                 }
             }),
             articles,
@@ -1410,22 +1459,20 @@ impl Pipeline {
             }),
             paused_resume_post_state: paused_resume_post_state.or_else(|| {
                 paused_resume_status.as_ref().map(|status| match status {
-                    JobStatus::Verifying => crate::jobs::model::PostState::Verifying,
-                    JobStatus::QueuedRepair => crate::jobs::model::PostState::QueuedRepair,
-                    JobStatus::Repairing => crate::jobs::model::PostState::Repairing,
-                    JobStatus::QueuedExtract => crate::jobs::model::PostState::QueuedExtract,
-                    JobStatus::Extracting => crate::jobs::model::PostState::Extracting,
-                    JobStatus::Moving => crate::jobs::model::PostState::Finalizing,
-                    JobStatus::Sending => crate::jobs::model::PostState::Sending,
-                    JobStatus::Complete | JobStatus::Partial => {
-                        crate::jobs::model::PostState::Completed
-                    }
-                    JobStatus::Failed { .. } => crate::jobs::model::PostState::Failed,
-                    _ => crate::jobs::model::PostState::Idle,
+                    JobStatus::Verifying => PostState::Verifying,
+                    JobStatus::QueuedRepair => PostState::QueuedRepair,
+                    JobStatus::Repairing => PostState::Repairing,
+                    JobStatus::QueuedExtract => PostState::QueuedExtract,
+                    JobStatus::Extracting => PostState::Extracting,
+                    JobStatus::Moving => PostState::Finalizing,
+                    JobStatus::Sending => PostState::Sending,
+                    JobStatus::Complete | JobStatus::Partial => PostState::Completed,
+                    JobStatus::Failed { .. } => PostState::Failed,
+                    _ => PostState::Idle,
                 })
             }),
             failure_error: match status {
-                JobStatus::Failed { ref error } => Some(error.clone()),
+                JobStatus::Failed { ref error } => Some(JobFault::Failed(error.clone())),
                 _ => None,
             },
             delivered: None,
@@ -1461,7 +1508,9 @@ impl Pipeline {
                 ),
                 std::sync::Arc::clone(&self.process_memory_budget),
             )
-            .map_err(crate::SchedulerError::InvalidInput)?
+            .map_err(|error| {
+                crate::SchedulerError::InvalidInput(InputFault::ArticleCache(error.into()))
+            })?
         };
         self.jobs.insert(job_id, state);
         if !waits_its_turn {
@@ -1481,7 +1530,7 @@ impl Pipeline {
         if self
             .jobs
             .get(&job_id)
-            .is_some_and(|state| state.run_state == crate::jobs::model::RunState::Paused)
+            .is_some_and(|state| state.run_state == RunState::Paused)
         {
             self.park_job_articles(job_id);
         }
@@ -1603,14 +1652,12 @@ pub(crate) struct InstallRead {
     request: RestoreJobRequest,
     // What a restart read of the job's row, taken off the request.
     restart: Option<crate::RestartRead>,
-    server_attribution:
-        Result<crate::jobs::server_attribution::JobServerAttribution, crate::StateError>,
-    support_facts: Result<crate::jobs::support_facts::JobSupportFacts, crate::StateError>,
-    // What the job is put in place from, or why it cannot be restored.
-    restored: Result<RestoredFacts, String>,
-    // Why the job fails as it installs: the stored NZB a job with no
-    // outline read for its files is missing or does not parse.
-    unreadable_nzb: Option<String>,
+    server_attribution: Result<crate::jobs::server_attribution::JobServerAttribution, RowsUnread>,
+    support_facts: Result<crate::jobs::support_facts::JobSupportFacts, RowsUnread>,
+    // What the job is put in place from, or why it cannot be restored: it
+    // fails as it installs when the stored NZB a job with no outline read
+    // for its files is missing or does not parse, and is blocked otherwise.
+    restored: Result<RestoredFacts, NotRestored>,
 }
 
 impl InstallRead {
@@ -1665,7 +1712,7 @@ pub(crate) enum InstallEntry {
     Ticket(InstallRead),
     Entered {
         job_id: JobId,
-        read: Result<Option<InstallRead>, String>,
+        read: Result<Option<InstallRead>, crate::jobs::unread::ParkedUnread>,
     },
     Outlined(RestoreJobRequest),
 }
@@ -1709,7 +1756,7 @@ async fn off_thread<R: Send + 'static>(
 // installs at once by `prefetch_installs`, so a batch's statements do not
 // grow with its jobs. A batch read that fails is carried by each of its
 // jobs, which then blocks as any failed read blocks it.
-pub(crate) type InstallPrefetch = Result<InstallRows, String>;
+pub(crate) type InstallPrefetch = Result<InstallRows, RowsUnread>;
 
 #[derive(Debug)]
 pub struct InstallRows {
@@ -1764,7 +1811,7 @@ pub fn prefetch_installs(
             })
             .collect(),
         Err(error) => {
-            let error = error.to_string();
+            let error = RowsUnread::Read(error.into());
             ids.iter().map(|id| (*id, Err(error.clone()))).collect()
         }
     }
@@ -1785,7 +1832,7 @@ pub(crate) async fn prefetch_one(
     off_thread(db, move |db| prefetch_installs(db, &[job]))
         .await
         .remove(&job.0)
-        .unwrap_or_else(|| Err("its rows were not read".to_string()))
+        .unwrap_or(Err(RowsUnread::Missing))
 }
 
 // As `read_install`, with the job's rows already read as `rows`, for a job
@@ -1813,7 +1860,6 @@ pub(crate) async fn read_install_after(
     // A stored NZB that is missing or does not parse fails the job as it
     // installs; a read that fails blocks it, as any read does.
     let mut unread = None;
-    let mut unreadable_nzb = None;
     if let Some(read) = restart.as_mut().filter(|read| read.outline_pending) {
         let outline = match outline {
             Some(failed) => Err(failed),
@@ -1825,8 +1871,7 @@ pub(crate) async fn read_install_after(
                 read.summaries = summaries;
                 read.outline_pending = false;
             }
-            Err(UnreadOutline::Nzb(error)) => unreadable_nzb = Some(error),
-            Err(UnreadOutline::Read(error)) => unread = Some(error),
+            Err(error) => unread = Some(error),
         }
     }
     // The status the job goes back to when unpaused: the stored one, else
@@ -1843,7 +1888,7 @@ pub(crate) async fn read_install_after(
                     crate::jobs::model::derive_legacy_job_status(
                         download_state,
                         post_state,
-                        crate::jobs::model::RunState::Active,
+                        RunState::Active,
                         None,
                     )
                 })
@@ -1858,13 +1903,10 @@ pub(crate) async fn read_install_after(
                 rows.facts.support_facts.as_deref(),
             )),
         ),
-        Err(error) => (
-            Err(crate::StateError::Database(error.clone())),
-            Err(crate::StateError::Database(error.clone())),
-        ),
+        Err(error) => (Err(error.clone()), Err(error.clone())),
     };
-    let restored = match unread.or_else(|| unreadable_nzb.clone()) {
-        Some(error) => Err(error),
+    let restored = match unread {
+        Some(error) => Err(NotRestored::Outline(error)),
         None => {
             read_restored(
                 &db,
@@ -1884,16 +1926,7 @@ pub(crate) async fn read_install_after(
         server_attribution,
         support_facts,
         restored,
-        unreadable_nzb,
     }
-}
-
-// Why the files of a job with no stored outline were not read.
-pub(crate) enum UnreadOutline {
-    // Its stored NZB is missing or does not parse: the job fails.
-    Nzb(String),
-    // The database read failed: the job is blocked, as any read blocks it.
-    Read(String),
 }
 
 // The files of a job restored before its outline was stored, read from its
@@ -1904,11 +1937,11 @@ fn read_unread_outline(
 ) -> Result<(JobSpec, FileSummaries), UnreadOutline> {
     let recovered = db
         .load_active_job_row(job_id)
-        .map_err(|error| UnreadOutline::Read(error.to_string()))?
-        .ok_or_else(|| UnreadOutline::Read("the job has no stored row".to_string()))?;
+        .map_err(UnreadOutline::Read)?
+        .ok_or(UnreadOutline::NoRow)?;
     let (mut spec, summaries) = crate::operations::read_stored_files(db, job_id, &recovered, None)
-        .map_err(|error| UnreadOutline::Read(error.to_string()))?
-        .map_err(|error| UnreadOutline::Nzb(format!("Cannot recover persisted NZB: {error}")))?;
+        .map_err(UnreadOutline::Read)?
+        .map_err(UnreadOutline::Nzb)?;
     crate::operations::apply_password_override(&mut spec, recovered.password_override.as_deref());
     Ok((spec, summaries))
 }
@@ -1921,18 +1954,16 @@ async fn read_restored(
     request: &mut RestoreJobRequest,
     restart: Option<&crate::RestartRead>,
     rows: InstallPrefetch,
-) -> Result<RestoredFacts, String> {
+) -> Result<RestoredFacts, NotRestored> {
     let job_id = request.job_id;
     // A restart reads only each job's row before it serves; the job's file
     // rows are read with its batch, as it installs, a batch of jobs a turn.
     let rows = match rows {
         Ok(rows) => rows,
         Err(error) if restart.is_some() => {
-            return Err(restore_blocked(format!(
-                "its file state could not be read: {error}"
-            )));
+            return Err(RestoreFault::FileState(error).into());
         }
-        Err(error) => return Err(restore_blocked(error)),
+        Err(error) => return Err(RestoreFault::Rows(error).into()),
     };
     let InstallRows {
         recovered,
@@ -1957,9 +1988,8 @@ async fn read_restored(
             )
         })
         .await
-        .map_err(restore_blocked)?
+        .map_err(RestoreFault::WorkingDir)?
     };
-    let internal = |error: String| restore_blocked(crate::SchedulerError::Internal(error));
     let delivering = delivering(&request.status, request.paused_resume_status.as_ref());
     let fresh =
         crate::pipeline::waits_its_turn(&request.status, request.paused_resume_status.as_ref());
@@ -1994,7 +2024,7 @@ async fn read_restored(
                 .map(|(spec, passwords)| Stored::Read(spec, passwords))
         })
         .await
-        .map_err(internal)?;
+        .map_err(RestoreFault::StoredNzb)?;
         match stored {
             Stored::Waits(summaries) => waiting_summaries = Some(summaries),
             Stored::Read(stored, passwords) => {
@@ -2005,9 +2035,7 @@ async fn read_restored(
                         .zip(&spec.files)
                         .any(|(stored, kept)| stored.filename != kept.filename)
                 {
-                    return Err(internal(
-                        "stored NZB no longer matches the job's files".to_string(),
-                    ));
+                    return Err(RestoreFault::FilesChanged.into());
                 }
                 for (file, stored) in spec.files.iter_mut().zip(stored.files) {
                     file.segments = stored.segments;
@@ -2062,9 +2090,7 @@ async fn read_restored(
             (volumes, seat.restore(job_id, files))
         })
         .await
-        .map_err(|error| {
-            crate::pipeline::graph::restore::GraphRestoreError::Join(error.to_string())
-        });
+        .map_err(crate::pipeline::graph::restore::GraphRestoreError::Join);
         let restored = match read {
             Ok((read, restored)) => {
                 volumes = read;
@@ -2075,7 +2101,7 @@ async fn read_restored(
         match restored {
             Ok(restored) => Some(restored),
             Err(crate::pipeline::graph::restore::GraphRestoreError::NoCheckpoint(_)) => None,
-            Err(error) => return Err(internal(error.to_string())),
+            Err(error) => return Err(RestoreFault::Graph(error).into()),
         }
     } else {
         None
@@ -2130,7 +2156,7 @@ async fn read_restored(
     let share_send = if sending(&request.status, request.paused_resume_status.as_ref()) {
         off_thread(db, move |db| db.load_share_send(job_id))
             .await
-            .map_err(restore_blocked)?
+            .map_err(RestoreFault::ShareSend)?
     } else {
         None
     };

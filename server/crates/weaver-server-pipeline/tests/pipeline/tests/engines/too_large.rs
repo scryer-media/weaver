@@ -20,8 +20,8 @@ use weaver_server_pipeline::pipeline::tests::engines::large_window_fixtures::{
 
 use super::harness::{Outcome, Post, Scenario, run};
 use crate::history::attributes::NO_MEMORY_LIMIT_ATTRIBUTE_KEY;
-use crate::jobs::model::JobStatus;
 use weaver_server_composition::runtime::HardwareProfile;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::{
     TEST_RAR5_SIG, build_test_rar_compressed_file_header, build_test_rar_end_header,
     build_test_rar_main_header, test_rar_compression_info,
@@ -43,7 +43,7 @@ fn granted(outcome: &Outcome) {
         outcome.graph().delivery
     );
     if let Some(JobStatus::Failed { error }) = &outcome.status {
-        assert!(!error.contains("decode memory"), "{error}");
+        assert!(!error.to_string().contains("decode memory"), "{error}");
     }
 }
 
@@ -70,7 +70,7 @@ fn failed(outcome: &Outcome, name: &str, why: Why, error: &str) {
     assert_eq!(
         outcome.status,
         Some(JobStatus::Failed {
-            error: error.to_string()
+            error: crate::jobs::job_failure::JobFailure::memory_limit(error)
         })
     );
 }
@@ -470,7 +470,7 @@ fn offers_retry(outcome: &Outcome) -> bool {
 
 fn outcome_error(outcome: &Outcome) -> String {
     match &outcome.status {
-        Some(JobStatus::Failed { error }) => error.clone(),
+        Some(JobStatus::Failed { error }) => error.to_string(),
         other => panic!("{other:?}"),
     }
 }

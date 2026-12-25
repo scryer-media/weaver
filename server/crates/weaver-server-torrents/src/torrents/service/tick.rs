@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::checkpoints::LaneSave;
+use super::cause::InvalidCause;
 use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::file_work::Working;
 use super::intake::Resolving;
@@ -12,6 +12,7 @@ use super::{
     state_error,
 };
 use crate::jobs::JobId;
+use crate::persistence::WriteLabel;
 use crate::proxies::{ResolvedBy, TorrentScope};
 use crate::settings::SeedingPolicy;
 use crate::torrents::metrics::FetchOutcome;
@@ -389,7 +390,7 @@ impl TorrentService {
                 // A checkpoint the tee let go for it ends, on the torrent's
                 // lane, before this: its failure goes with it.
                 drop(
-                    self.queue_save(job_id, LaneSave::CheckpointLetGo, move |db| {
+                    self.queue_save(job_id, WriteLabel::TorrentCheckpointLetGo, move |db| {
                         db.forget_checkpoint_failure(job_id);
                         Ok(())
                     }),
@@ -398,7 +399,12 @@ impl TorrentService {
                 // one with nothing to unpack: done downloading with every
                 // file it wants, downloading on otherwise.
                 if let Some(step) = self
-                    .unpack_ended(job_id, UnpackEnd::refused(error), over, &steps.landings())
+                    .unpack_ended(
+                        job_id,
+                        UnpackEnd::refused(error.to_string()),
+                        over,
+                        &steps.landings(),
+                    )
                     .await
                 {
                     steps.hold(step);
@@ -469,10 +475,7 @@ impl TorrentService {
             .flatten()
             .find(|limit| i64::try_from(*limit).is_err())
         {
-            return Err(ActionError::Invalid(format!(
-                "a limit of {limit} bytes a second is past the largest, {}",
-                i64::MAX
-            )));
+            return Err(ActionError::Invalid(InvalidCause::RateLimit(limit)));
         }
         {
             self.ensure(&[job_id]).await;
@@ -500,7 +503,9 @@ impl TorrentService {
         policy: Option<SeedingPolicy>,
     ) -> Result<(), ActionError> {
         if let Some(policy) = &policy {
-            policy.validate().map_err(ActionError::Invalid)?;
+            policy
+                .validate()
+                .map_err(|why| ActionError::Invalid(InvalidCause::SeedingPolicy(why)))?;
         }
         let policy = SeedingPolicy::kept(policy);
         {
@@ -530,7 +535,9 @@ impl TorrentService {
             Some(name) => Some(
                 resolve_category_config(&settings.categories, name)
                     .map(|category| category.id)
-                    .ok_or_else(|| ActionError::Invalid(format!("no category {name}")))?,
+                    .ok_or_else(|| {
+                        ActionError::Invalid(InvalidCause::NoCategory(name.to_owned()))
+                    })?,
             ),
             None => None,
         };
@@ -1062,9 +1069,10 @@ impl TorrentService {
         let count = levels.len();
         for (index, priority) in priorities {
             let Some(level) = levels.get_mut(*index as usize) else {
-                return Err(ActionError::Invalid(format!(
-                    "file {index} is out of range: the torrent has {count} files"
-                )));
+                return Err(ActionError::Invalid(InvalidCause::FileOutOfRange {
+                    index: *index,
+                    count,
+                }));
             };
             *level = *priority;
         }
@@ -1294,7 +1302,7 @@ impl TorrentService {
                         landing = self
                             .stop_torrent(torrent, KeptIntent::CopyFailed, now)
                             .await;
-                        torrent.copy_error = Some(Arc::new(error));
+                        torrent.copy_error = Some(error.into());
                     }
                 }
                 if next.is_none() {

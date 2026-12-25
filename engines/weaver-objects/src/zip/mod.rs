@@ -128,7 +128,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
     ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId,
-    Object, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex, Weight, Why,
+    Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex, Weight, Why,
 };
 use zeroize::Zeroizing;
 
@@ -214,11 +214,11 @@ impl Durable for Zip {
     //    again gives, until it takes over.
     const VERSION: u16 = 8;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.grid.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.grid.restore_parts(give)
     }
 

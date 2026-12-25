@@ -5,6 +5,7 @@
 // scripts' in the results table, in one order, and no script reader sees them.
 
 use std::collections::HashMap;
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
@@ -224,7 +225,7 @@ impl<D: PostprocDatabase> DeliveryResultQueries for D {
             .transpose()
             .map_err(error)?;
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "record_delivery", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RecordDelivery, |tx| {
                 let result = result.clone();
                 Box::pin(async move {
                     let kind = HandlerKind::Webhook.as_str();

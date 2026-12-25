@@ -439,7 +439,7 @@ async fn walk_alphas_first_article(
 // The reason a failed job gives.
 fn failed_for(pipeline: &DispatchFixture, job_id: JobId) -> Option<String> {
     match pipeline.job_if_present(job_id).map(|state| &state.status) {
-        Some(JobStatus::Failed { error }) => Some(error.clone()),
+        Some(JobStatus::Failed { error }) => Some(error.to_string()),
         _ => None,
     }
 }
@@ -472,7 +472,12 @@ async fn a_not_found_walk_past_a_refusing_server_is_booked_unservable_and_names_
     assert!(!words.contains("s0.example") && !words.contains("s1.example"));
     // Failing for want of articles, its reason carries those words and its
     // cause stays the missing articles.
-    pipeline.fail_job_on_health(ALPHA, "the post cannot complete".into());
+    pipeline.fail_job_on_health(
+        ALPHA,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "the post cannot complete",
+        ),
+    );
     let reason = failed_for(&pipeline, ALPHA).unwrap();
     assert_eq!(reason, format!("the post cannot complete; {words}"));
     assert_eq!(pipeline.terminal_cause(ALPHA), missing);
@@ -484,7 +489,12 @@ async fn a_failure_of_another_kind_past_a_refusing_server_says_nothing_of_it() {
     let temp_dir = tempfile::tempdir().unwrap();
     let (mut pipeline, _) = walk_alphas_first_article(&temp_dir, Some(2)).await;
     assert!(pipeline.login_refusal_words(ALPHA).is_some());
-    pipeline.fail_job(ALPHA, "the password is wrong".into());
+    pipeline.fail_job(
+        ALPHA,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::password_required(
+            "the password is wrong",
+        ),
+    );
     assert_eq!(
         failed_for(&pipeline, ALPHA).as_deref(),
         Some("the password is wrong")
@@ -552,7 +562,12 @@ async fn the_refusing_servers_named_follow_a_reordered_and_a_shortened_server_li
     // s0 leaves too: no words, and a failure for want of articles adds none.
     pipeline.activate_nntp(ladder_servers(&[1]), 8, generation + 3);
     assert_eq!(pipeline.login_refusal_words(ALPHA), None);
-    pipeline.fail_job_on_health(ALPHA, "the post cannot complete".into());
+    pipeline.fail_job_on_health(
+        ALPHA,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "the post cannot complete",
+        ),
+    );
     assert_eq!(
         failed_for(&pipeline, ALPHA).as_deref(),
         Some("the post cannot complete")
@@ -579,7 +594,12 @@ async fn a_not_found_walk_over_every_server_is_still_booked_missing() {
         Some(weaver_server_composition::SemanticTerminalCause::MissingArticlesOrLowHealth)
     );
     assert_eq!(pipeline.login_refusal_words(ALPHA), None);
-    pipeline.fail_job(ALPHA, "the post cannot complete".into());
+    pipeline.fail_job(
+        ALPHA,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "the post cannot complete",
+        ),
+    );
     assert_eq!(
         failed_for(&pipeline, ALPHA).as_deref(),
         Some("the post cannot complete")

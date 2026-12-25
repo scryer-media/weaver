@@ -641,7 +641,10 @@ fn a_failed_resumed_run_lists_the_saved_hashes_of_a_file_it_did_not_read_again()
                 _ => panic!("a delivered part is skipped"),
             }
         }
-        Err(PostJobError::Checkpoint("the worker stops".to_owned()))
+        Err(PostJobError::Checkpoint(CheckpointMisfit::Files {
+            saved: 0,
+            job: 1,
+        }))
     });
     let mut accepted = None;
     let result = run.post_keeping_accepted(&[0], vec![worker], Some(&mut accepted));

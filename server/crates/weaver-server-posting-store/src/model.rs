@@ -3,6 +3,8 @@
 
 // An upload job's row and the states it moves through.
 
+use weaver_posting::{PostFailureReason, PostStage};
+
 use crate::code::UploadErrorCode;
 
 // What an upload job uploads. The stored value is the code; it never
@@ -187,7 +189,7 @@ pub struct UploadJobRow {
     pub total_bytes: u64,
     pub total_articles: u64,
     pub counters: UploadCounters,
-    pub error_code: Option<String>,
+    pub error_code: Option<UploadErrorCode>,
     pub error_text: Option<String>,
     // Why a failed run ended, beside its code, when it says.
     pub failure: Option<JobFailure>,
@@ -293,7 +295,7 @@ pub struct Settle {
     // The job's files as the run posted them, once it knew every one's real
     // size; none leaves the row's figures as they are.
     pub totals: Option<RunTotals>,
-    pub error: Option<(String, String)>,
+    pub error: Option<(UploadErrorCode, String)>,
     // Why the run ended, beside the error's code, when it says.
     pub failure: Option<JobFailure>,
     // Path, length and BLAKE3 of the NZB written.
@@ -304,11 +306,37 @@ pub struct Settle {
 // reply text keeps; a longer one is cut at write.
 pub const MAX_FAILURE_FIELD_CHARS: usize = 255;
 
+// Why a failed job's run ended. The stored value is the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobFailureReason {
+    Post(PostFailureReason),
+    // The run's own task ended before it could say how the post went.
+    Panicked,
+}
+
+impl JobFailureReason {
+    const PANICKED: &'static str = "PANICKED";
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Post(reason) => reason.code(),
+            Self::Panicked => Self::PANICKED,
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            Self::PANICKED => Some(Self::Panicked),
+            code => PostFailureReason::from_code(code).map(Self::Post),
+        }
+    }
+}
+
 // Why a failed job's run ended, beside its error code: a stable reason, and
 // the last try of the part that was not delivered when it had one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobFailure {
-    pub reason: String,
+    pub reason: JobFailureReason,
     pub last_try: Option<LastTry>,
 }
 
@@ -320,7 +348,7 @@ pub struct JobFailure {
 pub struct LastTry {
     pub server: Option<String>,
     pub message_id: Option<String>,
-    pub stage: String,
+    pub stage: PostStage,
     pub reply_code: Option<u16>,
     pub reply_text: Option<String>,
     pub sends: Option<u32>,

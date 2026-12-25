@@ -3,7 +3,7 @@
 
 //! SABnzbd's priority numbers and names beside Weaver's three levels.
 
-use weaver_server_api::{PRIORITY_ATTRIBUTE_KEY, normalize_priority_value};
+use weaver_server_api::{PRIORITY_ATTRIBUTE_KEY, QueuePriority};
 
 // The level a job has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,24 +16,26 @@ pub(super) enum Priority {
 impl Priority {
     // A job with no level, or one Weaver does not know, is a normal one.
     pub(super) fn of_job(metadata: &[(String, String)]) -> Self {
-        let value = metadata
+        let level = metadata
             .iter()
             .rev()
             .find(|(key, _)| key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY))
-            .and_then(|(_, value)| normalize_priority_value(value).ok());
-        [Self::High, Self::Low]
-            .into_iter()
-            .find(|level| value.as_deref() == Some(level.stored()))
-            .unwrap_or(Self::Normal)
+            .and_then(|(_, value)| QueuePriority::parse(value).ok());
+        match level {
+            Some(QueuePriority::High) => Self::High,
+            Some(QueuePriority::Low) => Self::Low,
+            Some(QueuePriority::Normal) | None => Self::Normal,
+        }
     }
 
     // The value the job keeps.
     pub(super) fn stored(self) -> &'static str {
         match self {
-            Self::High => "HIGH",
-            Self::Normal => "NORMAL",
-            Self::Low => "LOW",
+            Self::High => QueuePriority::High,
+            Self::Normal => QueuePriority::Normal,
+            Self::Low => QueuePriority::Low,
         }
+        .as_str()
     }
 
     // The name a queue slot shows.

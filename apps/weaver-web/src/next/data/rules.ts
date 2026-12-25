@@ -42,7 +42,7 @@ import type {
   TryOutcome,
   UnknownReason,
 } from "../features/rules/rules-model.ts";
-import type { ScriptKind } from "./script-instances.ts";
+import { readScriptKind, type ScriptKind } from "./script-instances.ts";
 
 /** What the rules API answers, read into what the screens show. */
 
@@ -433,7 +433,7 @@ export type ApiRuleForm = {
     id: string;
     name: string;
     enabled: boolean;
-    trigger: ScriptKind;
+    trigger: string;
   }[];
 };
 export type ApiCandidate = {
@@ -693,7 +693,7 @@ export function toFormParts(form: ApiRuleForm): RuleFormParts {
       model: toModel(model),
     })),
     scriptJobs: form.scriptInstances
-      .filter(({ trigger }) => trigger === RULE_TRIGGER)
+      .filter(({ trigger }) => readScriptKind(trigger) === RULE_TRIGGER)
       .map(({ id, name, enabled }) => ({ id, name, enabled })),
     keptRevisions: form.ruleSchema.keptRevisions,
   };

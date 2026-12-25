@@ -17,8 +17,9 @@ mod tests;
 pub use code::code_of;
 pub use files::torrent_path;
 pub use service::{
-    MadeUnreadable, TorrentCreateEnv, TorrentCreateError, TorrentCreateService, TorrentPreview,
-    TorrentRequest, TrackerCopyOutcome,
+    CopyFault, CopyNotAdded, JobAction, MadeRefused, MadeUnreadable, RequestFault,
+    TorrentCreateEnv, TorrentCreateError, TorrentCreateService, TorrentPreview, TorrentRequest,
+    TrackerCopyOutcome, UrlList,
 };
 pub use service::{hash_threads, read_made_torrent};
 pub use weaver_server_posting_store::TorrentCode;

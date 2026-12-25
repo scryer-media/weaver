@@ -11,8 +11,8 @@
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::title::{bare, stem, title_key, whole};
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_server_jobs::jobs::duplicate::short_digest;
 
 use super::file_index::totals_about;
@@ -119,7 +119,7 @@ impl<T: TorrentDatabase> TorrentTitleQueries for T {
             SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
                 .await?
                 .iter()
-                .map(|row| count(row, "job_id").map(JobId))
+                .map(|row| count(row, TorrentColumn::JobId).map(JobId))
                 .collect()
         })
     }

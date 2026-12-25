@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use super::write_label::{ReadLabel, WriteLabel};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -191,7 +192,7 @@ pub struct SqlRuntime;
 impl SqlRuntime {
     pub async fn run_serialized_sqlite<T, Op, Fut>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         mut op: Op,
     ) -> SqlResult<T>
     where
@@ -201,16 +202,16 @@ impl SqlRuntime {
     {
         let StoreDatastore::Sqlite { pool, writer_gate } = datastore else {
             return Err(StateError::Database(format!(
-                "operation `{op_name}` requires sqlite datastore"
+                "operation `{label}` requires sqlite datastore"
             )));
         };
 
         let started = Instant::now();
         let _guard = writer_gate.lock().await;
-        let result = run_with_sqlite_busy_retries(op_name, || op(pool.clone())).await;
+        let result = run_with_sqlite_busy_retries(label.as_str(), || op(pool.clone())).await;
         weaver_server_base::runtime::perf_probe::record_sql_op(
             "sqlite",
-            op_name,
+            label.as_str(),
             started.elapsed(),
         );
         result
@@ -222,7 +223,7 @@ impl SqlRuntime {
     )]
     pub async fn run_serialized_sqlite_connection<T, Op, Fut>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         op: Op,
     ) -> SqlResult<T>
     where
@@ -231,7 +232,7 @@ impl SqlRuntime {
     {
         let StoreDatastore::Sqlite { pool, writer_gate } = datastore else {
             return Err(StateError::Database(format!(
-                "operation `{op_name}` requires sqlite datastore"
+                "operation `{label}` requires sqlite datastore"
             )));
         };
 
@@ -241,7 +242,7 @@ impl SqlRuntime {
         let result = op(conn).await;
         weaver_server_base::runtime::perf_probe::record_sql_op(
             "sqlite",
-            op_name,
+            label.as_str(),
             started.elapsed(),
         );
         result
@@ -527,42 +528,42 @@ impl SqlRuntime {
 
     pub async fn run_in_transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         op: F,
     ) -> SqlResult<T>
     where
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
-        Self::run_observed_transaction(datastore, op_name, op)
+        Self::run_observed_transaction(datastore, label, op)
             .await?
             .confirmed()
     }
 
     pub async fn run_observed_transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         op: F,
     ) -> SqlResult<Commit<T>>
     where
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
-        Self::transaction(datastore, op_name, false, op).await
+        Self::transaction(datastore, label, false, op).await
     }
 
     /// Identity and other restart-critical state must be durable before use.
     /// Preserve the ordinary gate, conflict retries and commit error policy.
     pub(crate) async fn run_durable_transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         op: F,
     ) -> SqlResult<T>
     where
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
-        Self::transaction(datastore, op_name, true, op)
+        Self::transaction(datastore, label, true, op)
             .await?
             .confirmed()
     }
@@ -573,7 +574,7 @@ impl SqlRuntime {
     )]
     async fn transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         durable: bool,
         op: F,
     ) -> SqlResult<Commit<T>>
@@ -586,7 +587,7 @@ impl SqlRuntime {
             StoreDatastore::Sqlite { pool, writer_gate } => {
                 let started = Instant::now();
                 let _guard = writer_gate.lock().await;
-                let result = run_with_sqlite_busy_retries(op_name, || {
+                let result = run_with_sqlite_busy_retries(label.as_str(), || {
                     let pool = pool.clone();
                     let op = &op;
                     async move {
@@ -638,7 +639,7 @@ impl SqlRuntime {
                 .await;
                 weaver_server_base::runtime::perf_probe::record_sql_op(
                     engine,
-                    op_name,
+                    label.as_str(),
                     started.elapsed(),
                 );
                 result.map(Commit::Confirmed)
@@ -652,7 +653,7 @@ impl SqlRuntime {
                 // the server may have committed before the ack was lost — so
                 // re-running would duplicate plain INSERT batches. `op` is `Fn`,
                 // so re-invocation before commit is sound.
-                run_postgres_transaction_with_retries(op_name, || async {
+                run_postgres_transaction_with_retries(label.as_str(), || async {
                     let started = Instant::now();
                     let mut tx =
                         SqlTx::Postgres(pool.begin().await.map_err(|e| {
@@ -670,13 +671,13 @@ impl SqlRuntime {
                             .map_err(|e| PostgresTxError::new(TxPhase::BeforeCommit, e))?
                     };
                     if let Err(error) = tx.commit().await {
-                        return postgres_commit_failure(op_name, result, error);
+                        return postgres_commit_failure(label.as_str(), result, error);
                     }
                     // Record the successful attempt's real duration only (retry
                     // sleeps and failed attempts are excluded).
                     weaver_server_base::runtime::perf_probe::record_sql_op(
                         engine,
-                        op_name,
+                        label.as_str(),
                         started.elapsed(),
                     );
                     Ok(Commit::Confirmed(result))
@@ -698,7 +699,7 @@ impl SqlRuntime {
     )]
     pub async fn run_read_transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: ReadLabel,
         op: F,
     ) -> SqlResult<T>
     where
@@ -709,7 +710,7 @@ impl SqlRuntime {
         let started = Instant::now();
         let result = match datastore {
             StoreDatastore::Sqlite { pool, .. } => {
-                run_with_sqlite_busy_retries(op_name, || {
+                run_with_sqlite_busy_retries(label.as_str(), || {
                     let pool = pool.clone();
                     let op = &op;
                     async move {
@@ -722,7 +723,7 @@ impl SqlRuntime {
                 .await
             }
             StoreDatastore::Postgres { pool } => {
-                run_postgres_transaction_with_retries(op_name, || async {
+                run_postgres_transaction_with_retries(label.as_str(), || async {
                     let before = |e| PostgresTxError::new(TxPhase::BeforeCommit, e);
                     let mut tx =
                         SqlTx::Postgres(pool.begin().await.map_err(|e| before(pg_db_err(e)))?);
@@ -736,7 +737,11 @@ impl SqlRuntime {
                 .await
             }
         };
-        weaver_server_base::runtime::perf_probe::record_sql_op(engine, op_name, started.elapsed());
+        weaver_server_base::runtime::perf_probe::record_sql_op(
+            engine,
+            label.as_str(),
+            started.elapsed(),
+        );
         result
     }
 }

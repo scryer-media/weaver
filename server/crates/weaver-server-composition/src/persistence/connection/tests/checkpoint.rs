@@ -10,6 +10,7 @@ use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_db::persistence::WriteLabel;
 
 fn checkpoint() -> Delta {
     let mut verdict = FeedVerdict::new(FeedStop::FirstArticles {
@@ -100,7 +101,8 @@ async fn paused_checkpoints_release_execution(direct_lanes: bool) {
             })
             .unwrap();
         } else {
-            db.try_send_with_retry(command, "checkpoint_probe").unwrap();
+            db.try_send_with_retry(command, crate::persistence::WriteLabel::Test)
+                .unwrap();
         }
     };
     reject_verdict(&db);
@@ -131,7 +133,7 @@ async fn paused_checkpoints_release_execution(direct_lanes: bool) {
     }
     let (following, mut followed) = oneshot::channel();
     enqueue(DbWriteCommand::Write {
-        label: "following_checkpoint",
+        label: crate::persistence::WriteLabel::Test,
         lane: Some(WriteLane::Job(4260)),
         op: Box::new(move |db| {
             assert!(db.load_graph_checkpoint(JobId(4260))?.is_some());
@@ -153,7 +155,6 @@ async fn paused_checkpoints_release_execution(direct_lanes: bool) {
         job_id: other,
         history: Box::new(postgres_sample_history(other)),
         typed_terminal_cause: None,
-        failure_kind: None,
         committed: Some(committed),
     });
     archived.await.unwrap();
@@ -199,7 +200,7 @@ async fn permanent_checkpoint_failure_reports_flush_preserves_order_and_replays_
     })
     .unwrap();
     let (later, mut observed) = oneshot::channel();
-    db.try_queue_job_write(job, "after_checkpoint", move |db| {
+    db.try_queue_job_write(job, WriteLabel::Test, move |db| {
         let rows = db
             .load_graph_checkpoint(job)?
             .expect("checkpoint precedes later writes");
@@ -266,19 +267,19 @@ async fn a_held_checkpoint_holds_only_its_own_job_behind_it() {
     failures.recv().await.unwrap();
 
     let (own, mut own_ran) = oneshot::channel();
-    db.try_queue_job_write(job, "own_later_write", move |_| {
+    db.try_queue_job_write(job, WriteLabel::Test, move |_| {
         own.send(()).unwrap();
         Ok(())
     })
     .unwrap();
     let (no_lane, no_lane_ran) = oneshot::channel();
-    db.try_queue_write("no_lane_write", move |_| {
+    db.try_queue_write(WriteLabel::Test, move |_| {
         no_lane.send(()).unwrap();
         Ok(())
     })
     .unwrap();
     let (others, others_ran) = oneshot::channel();
-    db.try_queue_job_write(other, "other_job_write", move |_| {
+    db.try_queue_job_write(other, WriteLabel::Test, move |_| {
         others.send(()).unwrap();
         Ok(())
     })
@@ -385,16 +386,16 @@ async fn a_write_of_several_lanes_leaves_out_a_job_behind_a_held_checkpoint() {
 
     let landed = Landed::default();
     let (earlier, _) = land(&landed, "earlier");
-    db.try_queue_job_write(held_job, "earlier", earlier)
+    db.try_queue_job_write(held_job, WriteLabel::Test, earlier)
         .unwrap();
     let (both, both_ran) = land_both(&landed);
-    db.try_queue_jobs_write(&[other, held_job], "both", both)
+    db.try_queue_jobs_write(&[other, held_job], WriteLabel::Test, both)
         .unwrap();
     let (later_other, later_other_ran) = land(&landed, "later_other");
-    db.try_queue_job_write(other, "later_other", later_other)
+    db.try_queue_job_write(other, WriteLabel::Test, later_other)
         .unwrap();
     let (later_held, _) = land(&landed, "later_held");
-    db.try_queue_job_write(held_job, "later_held", later_held)
+    db.try_queue_job_write(held_job, WriteLabel::Test, later_held)
         .unwrap();
 
     assert_eq!(both_ran.await.unwrap(), BTreeSet::from([held_job]));
@@ -402,7 +403,7 @@ async fn a_write_of_several_lanes_leaves_out_a_job_behind_a_held_checkpoint() {
     assert_eq!(*landed.lock().unwrap(), ["both", "later_other"]);
 
     let (no_lane, no_lane_ran) = land(&landed, "no_lane");
-    db.try_queue_write("no_lane", no_lane).unwrap();
+    db.try_queue_write(WriteLabel::Test, no_lane).unwrap();
     no_lane_ran.await.unwrap();
     assert_eq!(*landed.lock().unwrap(), ["both", "later_other", "no_lane"]);
 
@@ -459,7 +460,7 @@ async fn a_write_of_several_lanes_leaves_out_a_job_held_while_it_waits() {
     send(lane_write(Some(WriteLane::Job(held_job.0)), earlier).command);
     let (both, both_ran) = land_both(&landed);
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: crate::persistence::WriteLabel::Test,
         lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(other.0)]),
         op: Box::new(both),
     });
@@ -552,7 +553,7 @@ async fn a_barrier_waiting_on_a_write_of_several_lanes_lands_once_it_has_run() {
         }
     };
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: crate::persistence::WriteLabel::Test,
         lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(other.0)]),
         op: Box::new(both),
     })
@@ -610,10 +611,10 @@ async fn a_job_left_out_time_after_time_keeps_one_tail_and_nothing_in_flight() {
     let batches = super::SQLITE_WRITE_QUEUE_CAPACITY + 8;
     for other in 0..batches as u64 {
         let (both, both_ran) = land_both(&landed);
-        db.try_queue_jobs_write(&[held_job, JobId(5_000 + other)], "both", both)
+        db.try_queue_jobs_write(&[held_job, JobId(5_000 + other)], WriteLabel::Test, both)
             .unwrap();
         let (no_lane, no_lane_ran) = land(&landed, "no_lane");
-        db.try_queue_write("no_lane", no_lane).unwrap();
+        db.try_queue_write(WriteLabel::Test, no_lane).unwrap();
         assert_eq!(both_ran.await.unwrap(), BTreeSet::from([held_job]));
         no_lane_ran.await.unwrap();
         assert_eq!(db.writes_unfinished(), in_flight);
@@ -622,7 +623,7 @@ async fn a_job_left_out_time_after_time_keeps_one_tail_and_nothing_in_flight() {
     assert_eq!(landed.lock().unwrap().len(), 2 * batches);
 
     let (later_held, later_held_ran) = land(&landed, "later_held");
-    db.try_queue_job_write(held_job, "later_held", later_held)
+    db.try_queue_job_write(held_job, WriteLabel::Test, later_held)
         .unwrap();
     execute(&db, "DROP TRIGGER reject_verdict", vec![]);
     control.resume();
@@ -665,7 +666,7 @@ async fn left_out_writes_past_the_cap_do_not_stall_the_writer() {
     for job in 4_330..4_335 {
         let (both, both_ran) = land_both(&landed);
         send(DbWriteCommand::LanesWrite {
-            label: "both",
+            label: crate::persistence::WriteLabel::Test,
             lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(job)]),
             op: Box::new(both),
         });
@@ -729,16 +730,17 @@ async fn a_checkpoint_that_panics_leaves_its_job_unheld() {
 
     let landed = Landed::default();
     let (both, both_ran) = land_both(&landed);
-    db.try_queue_jobs_write(&[job, other], "both", both)
+    db.try_queue_jobs_write(&[job, other], WriteLabel::Test, both)
         .unwrap();
     assert_eq!(both_ran.await.unwrap(), BTreeSet::new());
     let (later, later_ran) = land(&landed, "later");
-    db.try_queue_job_write(job, "later", later).unwrap();
+    db.try_queue_job_write(job, WriteLabel::Test, later)
+        .unwrap();
     later_ran.await.unwrap();
     assert_eq!(*landed.lock().unwrap(), ["both", "later"]);
     // A write of no lane runs once every write taken before it has ended.
     let (no_lane, no_lane_ran) = land(&landed, "no_lane");
-    db.try_queue_write("no_lane", no_lane).unwrap();
+    db.try_queue_write(WriteLabel::Test, no_lane).unwrap();
     no_lane_ran.await.unwrap();
     assert_eq!(db.writes_unfinished(), 0);
 }
@@ -780,12 +782,12 @@ async fn a_write_of_several_lanes_leaves_out_a_job_whose_checkpoint_waits_to_ret
 
     let landed = Landed::default();
     let (both, both_ran) = land_both(&landed);
-    db.try_queue_jobs_write(&[job, other], "both", both)
+    db.try_queue_jobs_write(&[job, other], WriteLabel::Test, both)
         .unwrap();
     assert_eq!(both_ran.await.unwrap(), BTreeSet::from([job]));
 
     let (no_lane, no_lane_ran) = oneshot::channel();
-    db.try_queue_write("no_lane", move |db| {
+    db.try_queue_write(WriteLabel::Test, move |db| {
         let _ = no_lane.send(db.load_graph_checkpoint(job)?.is_some());
         Ok(())
     })
@@ -827,7 +829,7 @@ async fn a_write_of_several_lanes_waits_for_an_unheld_predecessor_and_takes_its_
     send(lane_write(Some(WriteLane::Job(4360)), earlier).command);
     let (both, both_ran) = land_both(&landed);
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: crate::persistence::WriteLabel::Test,
         lanes: Arc::from([WriteLane::Job(4360), WriteLane::Job(4361)]),
         op: Box::new(both),
     });
@@ -870,7 +872,7 @@ async fn a_running_write_of_several_lanes_holds_back_later_writes_on_its_lanes()
         }
     };
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: crate::persistence::WriteLabel::Test,
         lanes: Arc::from([WriteLane::Job(4370), WriteLane::Events]),
         op: Box::new(both),
     });
@@ -911,7 +913,7 @@ async fn a_write_of_several_lanes_that_panics_frees_its_lanes() {
         .unwrap();
     };
     send(DbWriteCommand::LanesWrite {
-        label: "panics",
+        label: crate::persistence::WriteLabel::Test,
         lanes: Arc::from([WriteLane::Job(4380), WriteLane::Job(4381)]),
         op: Box::new(|_, _| panic!("a write of several lanes panics")),
     });
@@ -968,7 +970,7 @@ async fn a_later_write_waits_through_a_write_that_left_its_job_out() {
         }
     };
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: crate::persistence::WriteLabel::Test,
         lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(other.0)]),
         op: Box::new(both),
     });
@@ -1022,7 +1024,7 @@ async fn the_writer_takes_each_lane_of_a_write_once_and_none_as_a_barrier() {
     let landed = Landed::default();
     let (twice, twice_ran) = land_both(&landed);
     send(DbWriteCommand::LanesWrite {
-        label: "twice",
+        label: crate::persistence::WriteLabel::Test,
         lanes: Arc::from([
             WriteLane::Job(4400),
             WriteLane::Job(4400),
@@ -1055,7 +1057,7 @@ async fn the_writer_takes_each_lane_of_a_write_once_and_none_as_a_barrier() {
         }
     };
     send(DbWriteCommand::LanesWrite {
-        label: "none",
+        label: crate::persistence::WriteLabel::Test,
         lanes: Arc::from([]),
         op: Box::new(none_op),
     });
@@ -1125,15 +1127,10 @@ async fn successful_archives_clear_only_their_cancelled_checkpoint_failures() {
         control.cancel();
         assert!(completion.await.unwrap().is_err());
     }
-    db.try_queue_archive_job_with_terminal_cause(
-        jobs[0],
-        postgres_sample_history(jobs[0]),
-        None,
-        None,
-    )
-    .unwrap()
-    .await
-    .unwrap();
+    db.try_queue_archive_job_with_terminal_cause(jobs[0], postgres_sample_history(jobs[0]), None)
+        .unwrap()
+        .await
+        .unwrap();
     assert!(db.flush_write_queue().await.is_err());
     assert!(!db.checkpoint_failures.borrow().contains_key(&jobs[0]));
     execute(
@@ -1147,7 +1144,6 @@ async fn successful_archives_clear_only_their_cancelled_checkpoint_failures() {
                 .iter()
                 .map(|job| (*job, postgres_sample_history(*job)))
                 .collect(),
-            None,
         )
         .unwrap()
         .await
@@ -1159,7 +1155,7 @@ async fn successful_archives_clear_only_their_cancelled_checkpoint_failures() {
     assert_eq!(remaining, vec![jobs[2]]);
     execute(&db, "DROP TRIGGER reject_history", vec![]);
     let failed = db
-        .try_queue_archive_jobs(vec![(jobs[2], postgres_sample_history(jobs[2]))], None)
+        .try_queue_archive_jobs(vec![(jobs[2], postgres_sample_history(jobs[2]))])
         .unwrap()
         .await
         .unwrap();

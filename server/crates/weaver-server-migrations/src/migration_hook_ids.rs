@@ -29,6 +29,7 @@ pub fn is_known_migration_hook_id(hook_id: &str) -> bool {
             | "move_rss_attributes_v158"
             | "move_history_attributes_v159"
             | "move_candidate_attributes_v160"
+            | "one_form_per_stored_value_v200"
     )
 }
 

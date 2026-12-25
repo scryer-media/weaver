@@ -40,7 +40,10 @@ pub fn cover_with_par2(pipeline: &mut Pipeline, id: JobId) {
     let state = pipeline.jobs.get_mut(&id).unwrap();
     state.par2_bytes = state.spec.total_bytes;
 }
-pub fn reconcile_delivery(pipeline: &mut Pipeline, id: JobId) -> Result<(), String> {
+pub fn reconcile_delivery(
+    pipeline: &mut Pipeline,
+    id: JobId,
+) -> Result<(), crate::pipeline::completion::finalize::fault::Undelivered> {
     pipeline.reconcile_terminal_delivery(id)
 }
 pub fn is_reconciled(pipeline: &Pipeline, id: JobId) -> bool {

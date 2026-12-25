@@ -77,34 +77,7 @@ pub enum PairRefusal {
     Stopped,
 }
 
-// The code a refusal of another device goes by, over HTTP and GraphQL alike.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PairingErrorCode {
-    // There is no app around this server to show a code.
-    Unavailable,
-    OtherDevicesOff,
-    WrongCode,
-    Paused,
-    Closed,
-    TooManyDevices,
-    RandomUnavailable,
-    Internal,
-}
-
-impl PairingErrorCode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unavailable => "OTHER_DEVICES_UNAVAILABLE",
-            Self::OtherDevicesOff => "OTHER_DEVICES_OFF",
-            Self::WrongCode => "PAIR_CODE_WRONG",
-            Self::Paused => "PAIRING_PAUSED",
-            Self::Closed => "PAIRING_CLOSED",
-            Self::TooManyDevices => "PAIRED_DEVICES_FULL",
-            Self::RandomUnavailable => "RANDOM_UNAVAILABLE",
-            Self::Internal => "INTERNAL",
-        }
-    }
-}
+pub use weaver_server_db::persistence::refusal_code::PairingErrorCode;
 
 impl PairRefusal {
     pub fn code(&self) -> PairingErrorCode {

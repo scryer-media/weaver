@@ -20,6 +20,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use weaver_server_db::persistence::WriteLabel;
 
 use tokio::sync::watch;
 
@@ -804,7 +805,7 @@ impl<T: TagStore> TagsQueries for T {
         if tags.is_empty() {
             return Ok(());
         }
-        self.change_tags("create_tags", &[], Change::Make(tags))
+        self.change_tags(WriteLabel::CreateTags, &[], Change::Make(tags))
     }
 
     /// Deletes each tag in `tags`, taking it off every job that carries it
@@ -814,7 +815,7 @@ impl<T: TagStore> TagsQueries for T {
         if tags.is_empty() {
             return Ok(());
         }
-        self.change_tags("delete_tags", &[], Change::Delete(tags))
+        self.change_tags(WriteLabel::DeleteTags, &[], Change::Delete(tags))
     }
 
     /// Puts `tags` on each job Weaver has among `job_ids`, making any tag
@@ -828,7 +829,7 @@ impl<T: TagStore> TagsQueries for T {
         if tags.is_empty() || job_ids.is_empty() {
             return Ok(());
         }
-        self.change_tags("add_job_tags", job_ids, Change::Add(tags))
+        self.change_tags(WriteLabel::AddJobTags, job_ids, Change::Add(tags))
     }
 
     /// Takes `tags` off each job among `job_ids`; with no tag given, takes
@@ -847,7 +848,7 @@ impl<T: TagStore> TagsQueries for T {
         } else {
             Change::Remove(tags)
         };
-        self.change_tags("remove_job_tags", job_ids, change)
+        self.change_tags(WriteLabel::RemoveJobTags, job_ids, change)
     }
 
     /// Gives each job Weaver has among `job_ids` exactly `tags`: the tags it
@@ -862,7 +863,7 @@ impl<T: TagStore> TagsQueries for T {
         if job_ids.is_empty() {
             return Ok(());
         }
-        self.change_tags("set_job_tags", job_ids, Change::Set(tags))
+        self.change_tags(WriteLabel::SetJobTags, job_ids, Change::Set(tags))
     }
 
     /// Puts the tags a job is submitted with on it as it is added, before
@@ -876,12 +877,12 @@ impl<T: TagStore> TagsQueries for T {
         if tags.is_empty() {
             return Ok(());
         }
-        self.change_tags("tag_new_job", &[job_id], Change::Put(tags))
+        self.change_tags(WriteLabel::TagNewJob, &[job_id], Change::Put(tags))
     }
 
     /// Takes every tag off a job that was never added after all.
     fn untag_job(&self, job_id: JobId) -> Result<(), StateError> {
-        self.change_tags("untag_job", &[job_id], Change::Clear)
+        self.change_tags(WriteLabel::UntagJob, &[job_id], Change::Clear)
     }
 
     /// Every tag made, with how many jobs carry it, in [`tag_order`]. From
@@ -924,7 +925,7 @@ impl<T: TagStore> TagsQueries for T {
 trait TagsLocalQueries {
     fn change_tags(
         &self,
-        op_name: &'static str,
+        label: WriteLabel,
         job_ids: &[JobId],
         change: Change,
     ) -> Result<(), StateError>;
@@ -936,7 +937,7 @@ impl<T: TagStore> TagsLocalQueries for T {
     // changed. A change that failed drops them.
     fn change_tags(
         &self,
-        op_name: &'static str,
+        label: WriteLabel,
         job_ids: &[JobId],
         change: Change,
     ) -> Result<(), StateError> {
@@ -945,7 +946,7 @@ impl<T: TagStore> TagsLocalQueries for T {
         let patching = self.tag_cache().cached();
         let datastore = self.datastore();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, op_name, |tx| {
+            SqlRuntime::run_in_transaction(&datastore, label, |tx| {
                 let ids = ids.clone();
                 let change = change.clone();
                 Box::pin(async move { change.apply(tx, ids, patching).await })

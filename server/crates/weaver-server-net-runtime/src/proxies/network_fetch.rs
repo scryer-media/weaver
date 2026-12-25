@@ -360,7 +360,7 @@ impl NetworkRuntime {
         &self,
         consumer: Consumer,
         legacy_status: Arc<ConsumerRoute>,
-    ) -> Result<Vec<Arc<FetchAttempt>>, String> {
+    ) -> Result<Vec<Arc<FetchAttempt>>, RouteError> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
             // The search for SMB servers asks each one that answers what it is.
@@ -369,9 +369,9 @@ impl NetworkRuntime {
             | Consumer::CrossSeedSearch
             | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Server(_) | Consumer::Post(_) => {
-                return Err("a server's route does not carry fetches".into());
+                return Err(RouteError::NoFetches(FetchlessRoute::Server));
             }
-            Consumer::Share(_) => return Err("a share's route does not carry fetches".into()),
+            Consumer::Share(_) => return Err(RouteError::NoFetches(FetchlessRoute::Share)),
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self.route(consumer, 1, Duration::from_secs(30))?;
@@ -387,7 +387,7 @@ impl NetworkRuntime {
         consumer: Consumer,
         position: usize,
         legacy_status: Arc<ConsumerRoute>,
-    ) -> Result<Vec<Arc<FetchAttempt>>, String> {
+    ) -> Result<Vec<Arc<FetchAttempt>>, RouteError> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
             Consumer::Outbound
@@ -405,10 +405,10 @@ impl NetworkRuntime {
             .expect("network routes")
             .get(&consumer.key())
             .cloned()
-            .ok_or("the route is not running")?;
+            .ok_or(MissingPart::RunningRoute)?;
         let attempts = self.attempts_on(route, consumer, purpose, legacy_status, Some(position))?;
         if attempts.is_empty() {
-            return Err("the leg has no path it may use now".into());
+            return Err(MissingPart::UsablePath.into());
         }
         Ok(attempts)
     }
@@ -420,7 +420,7 @@ impl NetworkRuntime {
         purpose: Purpose,
         legacy_status: Arc<ConsumerRoute>,
         only: Option<usize>,
-    ) -> Result<Vec<Arc<FetchAttempt>>, String> {
+    ) -> Result<Vec<Arc<FetchAttempt>>, RouteError> {
         let config = self.configuration.read().expect("network configuration");
         let legs = route.legs.read().expect("route legs");
         let health = route.weighted.allocations();
@@ -512,7 +512,7 @@ impl NetworkRuntime {
                         for (i, id) in ids.iter().enumerate() {
                             stage = self.hop(&config, *id, stage, bottom.clone(), &ids[..i])?;
                         }
-                        vec![(stage, *ids.last().ok_or("empty chain")?)]
+                        vec![(stage, *ids.last().ok_or(MissingPart::ChainHop)?)]
                     }
                     Rung::Pool { id } => {
                         if config.pools.get(&id).is_none_or(|pool| !pool.enabled) {

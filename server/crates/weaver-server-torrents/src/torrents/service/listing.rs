@@ -330,7 +330,7 @@ impl Pick<'_> {
         let (db, filter) = (db.clone(), self.filter(settings));
         tokio::task::spawn_blocking(move || page_of(&db, &filter, window))
             .await
-            .map_err(|error| crate::StateError::Database(error.to_string()))
+            .map_err(crate::StateError::TaskEnded)
             .and_then(|result| result)
     }
 

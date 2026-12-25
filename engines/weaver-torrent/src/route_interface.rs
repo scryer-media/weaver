@@ -7,9 +7,8 @@
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
 };
-
-use anyhow::{Context, bail};
 
 use crate::core::net::{Egress, HttpClients};
 
@@ -129,44 +128,96 @@ const PUBLIC_PROBE_V6: SocketAddr = SocketAddr::new(
     9,
 );
 
+/// Why the route's traffic has no interface, or no gateway, to map a port
+/// on. An error of the system is shared, so the fault copies; two are the
+/// same when they say the same.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum RouteFault {
+    #[error("error listing network interfaces: {0}")]
+    Interfaces(Arc<io::Error>),
+    /// The device the session is bound to has no IPv4 address.
+    #[error("{device} has no IPv4 address")]
+    NoIpv4 { device: String },
+    #[error("no interface holds {ip}, the address traffic leaves from")]
+    Unheld { ip: Ipv4Addr },
+    #[error("no interface holds {listen}, the address the session listens on")]
+    NotListening { listen: Ipv6Addr },
+    /// The route toward `to` leaves from an address that is not IPv4.
+    #[error("the route toward {to} leaves from {ip}")]
+    LeavesFrom { to: SocketAddr, ip: IpAddr },
+    #[error("no route toward {to}")]
+    NoRoute { to: SocketAddr },
+    #[error("the route toward {to} leaves through a proxy")]
+    Proxied { to: SocketAddr },
+    #[error("error listing the addresses of {interface}: {error}")]
+    Addresses {
+        interface: String,
+        error: Arc<io::Error>,
+    },
+    #[error("error reading the routing table: {0}")]
+    Routes(Arc<io::Error>),
+    #[error("error reading the IPv6 routing table: {0}")]
+    RoutesV6(Arc<io::Error>),
+    #[error("no gateway on the route's interface {interface}")]
+    NoGateway { interface: String },
+    #[error("no IPv6 gateway on the route's interface {interface}")]
+    NoGatewayV6 { interface: String },
+}
+
+impl RouteFault {
+    fn interfaces(error: io::Error) -> Self {
+        Self::Interfaces(Arc::new(error))
+    }
+}
+
+impl PartialEq for RouteFault {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for RouteFault {}
+
 /// The interface the route's traffic takes: `device` when the session is
 /// bound to one, otherwise the one `clients` say public traffic leaves
 /// through.
 pub fn route_interface(
     device: Option<&str>,
     clients: &dyn HttpClients,
-) -> anyhow::Result<RouteInterface> {
-    let interfaces = ipv4_interfaces().context("error listing network interfaces")?;
+) -> Result<RouteInterface, RouteFault> {
+    let interfaces = ipv4_interfaces().map_err(RouteFault::interfaces)?;
     pick(interfaces, device, || source_toward(clients, PUBLIC_PROBE))
 }
 
 fn pick(
     interfaces: Vec<RouteInterface>,
     device: Option<&str>,
-    source: impl FnOnce() -> anyhow::Result<Ipv4Addr>,
-) -> anyhow::Result<RouteInterface> {
+    source: impl FnOnce() -> Result<Ipv4Addr, RouteFault>,
+) -> Result<RouteInterface, RouteFault> {
     let ip = match device {
         Some(device) => {
             return interfaces
                 .into_iter()
                 .find(|i| i.name == device)
-                .with_context(|| format!("{device} has no IPv4 address"));
+                .ok_or_else(|| RouteFault::NoIpv4 {
+                    device: device.to_owned(),
+                });
         }
         None => source()?,
     };
     interfaces
         .into_iter()
         .find(|i| i.ip == IpAddr::V4(ip))
-        .with_context(|| format!("no interface holds {ip}, the address traffic leaves from"))
+        .ok_or(RouteFault::Unheld { ip })
 }
 
 /// The address a request to `to` leaves from, as `clients` route it.
-fn source_toward(clients: &dyn HttpClients, to: SocketAddr) -> anyhow::Result<Ipv4Addr> {
+fn source_toward(clients: &dyn HttpClients, to: SocketAddr) -> Result<Ipv4Addr, RouteFault> {
     match clients.egress(to) {
         Egress::From(IpAddr::V4(ip)) => Ok(ip),
-        Egress::From(ip) => bail!("the route toward {to} leaves from {ip}"),
-        Egress::NoRoute => bail!("no route toward {to}"),
-        Egress::Proxied => bail!("the route toward {to} leaves through a proxy"),
+        Egress::From(ip) => Err(RouteFault::LeavesFrom { to, ip }),
+        Egress::NoRoute => Err(RouteFault::NoRoute { to }),
+        Egress::Proxied => Err(RouteFault::Proxied { to }),
     }
 }
 
@@ -187,8 +238,8 @@ pub fn ipv6_route_interfaces(
     listen: Ipv6Addr,
     device: Option<&str>,
     clients: &dyn HttpClients,
-) -> anyhow::Result<Vec<RouteInterface>> {
-    let addresses = interface_addresses().context("error listing network interfaces")?;
+) -> Result<Vec<RouteInterface>, RouteFault> {
+    let addresses = interface_addresses().map_err(RouteFault::interfaces)?;
     let egress = || clients.egress(PUBLIC_PROBE_V6);
     if listen.is_unspecified() && device.is_none() {
         return Ok(pick_v6_each(addresses, egress));
@@ -248,7 +299,7 @@ fn pick_v6(
     listen: Ipv6Addr,
     device: Option<&str>,
     egress: impl FnOnce() -> Egress,
-) -> anyhow::Result<Option<RouteInterface>> {
+) -> Result<Option<RouteInterface>, RouteFault> {
     let interface = |a: InterfaceAddress| RouteInterface {
         name: a.name,
         ip: a.ip,
@@ -262,9 +313,7 @@ fn pick_v6(
             .into_iter()
             .find(|a| a.ip == IpAddr::V6(listen))
             .map(|a| Some(interface(a)))
-            .with_context(|| {
-                format!("no interface holds {listen}, the address the session listens on")
-            });
+            .ok_or(RouteFault::NotListening { listen });
     }
     let Some(device) = device else {
         return Ok(None);
@@ -799,8 +848,9 @@ mod tests {
             interface("en0", [192, 168, 1, 20], false),
             interface("utun8", [10, 44, 0, 2], true),
         ];
-        let unused =
-            || -> anyhow::Result<Ipv4Addr> { unreachable!("a bound device is not probed") };
+        let unused = || -> Result<Ipv4Addr, super::RouteFault> {
+            unreachable!("a bound device is not probed")
+        };
         assert_eq!(
             pick(interfaces.clone(), Some("utun8"), unused).unwrap(),
             interface("utun8", [10, 44, 0, 2], true)

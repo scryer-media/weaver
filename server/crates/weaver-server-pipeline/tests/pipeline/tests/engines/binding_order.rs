@@ -17,8 +17,8 @@ use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_set, payload, run};
 use super::rar::posts as rar_posts;
 use super::rar_rev::{body as rev_body, rar5_revs};
 use super::restart::{Down, Restarted, run_restarting_at};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::single_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 fn ember() -> Vec<u8> {
     payload(6 * ARTICLE + 5, 121)

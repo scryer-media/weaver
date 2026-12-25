@@ -104,7 +104,7 @@ impl End {
             endpoint: Some(other.addr),
             transport: None,
             timeout,
-            naming: Naming::Refused("fixture has no DNS".into()),
+            naming: Naming::Refused(weaver_tunnel::pipe::NamesRefused::Unscoped),
             tunnel_dns: Vec::new(),
             forwarding: Default::default(),
             failure: Default::default(),

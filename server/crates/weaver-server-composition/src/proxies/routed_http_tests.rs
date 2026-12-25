@@ -14,6 +14,7 @@ use axum::routing::get;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
+use weaver_tunnel::pipe::RungState;
 use weaver_tunnel::{TunnelError, TunnelStream};
 
 type Requests = Arc<Mutex<Vec<(String, String)>>>;
@@ -237,7 +238,7 @@ async fn a_redirect_to_a_private_address_is_refused_before_it_is_dialed() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, AttemptError::Destination(failure) if failure.message == "TEST destination address is not allowed" && failure.kind == FetchFailureKind::AddressRefused),
+        matches!(&error, AttemptError::Destination(failure) if failure.to_string() == "TEST destination address is not allowed" && failure.kind == FetchFailureKind::AddressRefused),
         "{error:?}"
     );
     assert_eq!(path.dials(), [("first.test".to_owned(), Vec::new())]);
@@ -315,7 +316,10 @@ async fn the_outbound_route_fails_closed_when_its_proxies_fail() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.message, "TEST request failed on all permitted routes");
+    assert_eq!(
+        error.to_string(),
+        "TEST request failed on all permitted routes"
+    );
     assert_eq!(
         proxy.targets.lock().unwrap().clone(),
         [("localhost".to_owned(), addr.port())]
@@ -327,7 +331,7 @@ async fn the_outbound_route_fails_closed_when_its_proxies_fail() {
 
 // What the Default outbound route's one leg shows: its rungs' states and
 // the leg's health.
-fn outbound_health(runtime: &ProxyRuntime) -> (Vec<&'static str>, LegHealthState) {
+fn outbound_health(runtime: &ProxyRuntime) -> (Vec<RungState>, LegHealthState) {
     let route = runtime
         .network
         .route(Consumer::Outbound, 1, Duration::from_secs(30))
@@ -411,7 +415,7 @@ async fn a_destination_that_drops_a_request_does_not_cool_the_route() {
         assert_eq!(error, "TEST request failed after its route connected");
         assert_eq!(
             outbound_health(&runtime),
-            (vec!["STANDBY"], LegHealthState::Up)
+            (vec![RungState::Standby], LegHealthState::Up)
         );
     }
     let response = outbound_fetch(&runtime, "http://origin.test/start", &options(true))
@@ -444,7 +448,7 @@ async fn an_unreachable_proxy_cools_its_rung() {
         .await
         .unwrap_err();
     assert_eq!(error, "TEST request failed on all permitted routes");
-    assert_eq!(outbound_health(&runtime).0, ["COOLDOWN"]);
+    assert_eq!(outbound_health(&runtime).0, [RungState::Cooldown]);
     assert_eq!(only.hosts(), ["origin.test"]);
     runtime.stop_all().await;
 }
@@ -817,7 +821,10 @@ async fn a_request_reset_on_one_rung_is_carried_by_the_next() {
     assert_eq!(second.dials(), [("origin.test".to_owned(), 80)]);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     assert_eq!(requests(&log), [pair("/start", "origin.test")]);
     runtime.stop_all().await;
@@ -845,7 +852,7 @@ async fn a_reset_with_nothing_sent_back_fails_that_request_only() {
         assert_eq!(error, "TEST request failed after its route connected");
         assert_eq!(
             outbound_health(&runtime),
-            (vec!["STANDBY"], LegHealthState::Up)
+            (vec![RungState::Standby], LegHealthState::Up)
         );
     }
     let response = outbound_fetch(&runtime, "http://origin.test/start", &options(true))
@@ -887,7 +894,10 @@ async fn a_redirect_reset_on_one_rung_is_carried_by_the_next() {
     assert_eq!(second.hosts(), ["first.test", "second.test"]);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     assert_eq!(
         requests(&log),
@@ -923,7 +933,12 @@ fn assert_pool_uncharged(runtime: &ProxyRuntime) {
     assert_eq!(plan.races_failed, 0);
     for candidate in &plan.candidates {
         assert_eq!(candidate.failures, 0, "member {}", candidate.candidate);
-        assert_ne!(candidate.state, "SUSPECT", "member {}", candidate.candidate);
+        assert_ne!(
+            candidate.state,
+            weaver_nntp::candidate_plan::CandidateState::Suspect,
+            "member {}",
+            candidate.candidate
+        );
     }
 }
 
@@ -961,7 +976,10 @@ async fn a_destination_dropping_a_request_is_asked_once_per_rung() {
     assert_pool_uncharged(&runtime);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     runtime.stop_all().await;
     task.abort();
@@ -998,7 +1016,10 @@ async fn a_request_dropped_through_a_pool_is_carried_by_the_next_rung() {
     assert_pool_uncharged(&runtime);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     runtime.stop_all().await;
     dropping_task.abort();
@@ -1096,7 +1117,10 @@ async fn a_fetch_dials_no_more_of_a_leg_changed_under_it() {
         let url: reqwest::Url = "http://origin.test/start".parse().unwrap();
         let response =
             routed_fetch(runtime, TV, &url, &options(true), |request, _, _| request).await?;
-        Ok(String::from_utf8(read_body(response, 1024).await?).unwrap())
+        let body = read_body(response, 1024)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(String::from_utf8(body).unwrap())
     })
     .await;
 }
@@ -1138,7 +1162,7 @@ fn running_out_of_time_is_the_paths_until_its_dial_went_through() {
     let verdict = judge(timed_out(), None, true, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Carried(error) if error.message == "TEST request timed out after its route connected" && error.kind == FetchFailureKind::TimedOut),
+        matches!(&verdict.report, Report::Carried(error) if error.to_string() == "TEST request timed out after its route connected" && error.kind == FetchFailureKind::TimedOut),
         "{:?}",
         verdict.report
     );
@@ -1159,7 +1183,7 @@ fn a_request_sent_without_a_dial_through_is_the_paths() {
     let sent = || {
         Err(AttemptError::Sent {
             destination: "http://dropping.test:80".into(),
-            cause: "connection reset".into(),
+            cause: RequestFault::unsaid(),
         })
     };
     let verdict = judge(sent(), None, false, "TEST");
@@ -1172,7 +1196,7 @@ fn a_request_sent_without_a_dial_through_is_the_paths() {
     let verdict = judge(sent(), None, true, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Carried(error) if error.message == "TEST request failed after its route connected" && error.kind == FetchFailureKind::Connection),
+        matches!(&verdict.report, Report::Carried(error) if error.to_string() == "TEST request failed after its route connected" && error.kind == FetchFailureKind::Connection),
         "{:?}",
         verdict.report
     );
@@ -1226,7 +1250,10 @@ async fn a_destination_that_never_answers_on_one_rung_is_carried_by_the_next() {
     assert_eq!(second.hosts(), ["origin.test"]);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     assert_eq!(requests(&log), [pair("/start", "origin.test")]);
     runtime.stop_all().await;
@@ -1255,7 +1282,7 @@ async fn a_destination_that_never_answers_fails_that_request_only() {
     );
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY"], LegHealthState::Up)
+        (vec![RungState::Standby], LegHealthState::Up)
     );
     let response = outbound_fetch(&runtime, "http://origin.test/start", &options)
         .await
@@ -1301,7 +1328,7 @@ async fn a_destination_that_never_answers_is_asked_once_per_rung() {
     assert_pool_uncharged(&runtime);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY"], LegHealthState::Up)
+        (vec![RungState::Standby], LegHealthState::Up)
     );
     runtime.stop_all().await;
     drop(clock);
@@ -1328,7 +1355,7 @@ async fn a_dial_that_never_completes_cools_its_rung() {
         result.unwrap_err(),
         "TEST request failed on all permitted routes"
     );
-    assert_eq!(outbound_health(&runtime).0, ["COOLDOWN"]);
+    assert_eq!(outbound_health(&runtime).0, [RungState::Cooldown]);
     runtime.stop_all().await;
     task.abort();
     drop(clock);
@@ -1452,7 +1479,10 @@ async fn tls_verification_failed_through_a_proxy() {
     assert!(second.dials().is_empty());
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     runtime.stop_all().await;
 }
@@ -1479,7 +1509,10 @@ async fn a_tls_failure_that_is_not_the_certificates_goes_to_the_next_rung() {
     assert_eq!(second.dials(), [("origin.test".to_owned(), 443)]);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     runtime.stop_all().await;
 }
@@ -1497,7 +1530,7 @@ async fn a_rung_whose_routed_lookup_fails_cools() {
         .await
         .unwrap_err();
     assert_eq!(error, "TEST request failed on all permitted routes");
-    assert_eq!(outbound_health(&runtime).0, ["COOLDOWN"]);
+    assert_eq!(outbound_health(&runtime).0, [RungState::Cooldown]);
     assert!(only.hosts().iter().all(|host| host == "192.0.2.53"));
     runtime.stop_all().await;
 }
@@ -1635,7 +1668,10 @@ async fn a_routed_client_fails_closed_when_its_proxies_fail() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.message, "TEST request failed on all permitted routes");
+    assert_eq!(
+        error.to_string(),
+        "TEST request failed on all permitted routes"
+    );
     assert_eq!(
         proxy.targets.lock().unwrap().clone(),
         [("localhost".to_owned(), addr.port())]
@@ -1699,7 +1735,7 @@ fn server_standing_in(
 fn running_legs(
     runtime: &ProxyRuntime,
     consumer: Consumer,
-) -> Vec<(Vec<&'static str>, LegHealthState, u16)> {
+) -> Vec<(Vec<RungState>, LegHealthState, u16)> {
     let route = runtime
         .network
         .live_routes()
@@ -1727,7 +1763,9 @@ async fn lookup(
     position: usize,
 ) -> Result<PublicAddress, String> {
     let url = "http://lookup.test/cdn-cgi/trace".parse().unwrap();
-    leg_public_address(runtime, consumer, position, &url, &options(true)).await
+    leg_public_address(runtime, consumer, position, &url, &options(true))
+        .await
+        .map_err(|fault| fault.to_string())
 }
 
 // A server's running leg carries the lookup, and the address on the
@@ -1892,7 +1930,7 @@ fn a_failed_lookup_and_a_refused_redirect_keep_their_kinds() {
         verdict.report
     );
     let verdict = judge(
-        Err(AttemptError::Answered("too many redirects".into())),
+        Err(AttemptError::Answered(RedirectFault::TooMany)),
         None,
         true,
         "TEST",
@@ -1901,7 +1939,7 @@ fn a_failed_lookup_and_a_refused_redirect_keep_their_kinds() {
         panic!("a refused redirect ends the fetch");
     };
     assert_eq!(failure.kind, FetchFailureKind::Redirect);
-    assert_eq!(failure.message, "too many redirects");
+    assert_eq!(failure.to_string(), "too many redirects");
 }
 
 fn provider_request(
@@ -1941,7 +1979,7 @@ async fn a_provider_host_resolving_to_a_local_address_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_ADDRESS_REFUSED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_ADDRESS_REFUSED");
         assert_eq!(refusal.params()["host"], "localhost");
     }
     runtime.stop_all().await;
@@ -1978,7 +2016,7 @@ async fn a_provider_that_drops_the_connection_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_FAILED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_CONNECTION_FAILED");
     }
     runtime.stop_all().await;
     task.abort();
@@ -2015,7 +2053,7 @@ async fn a_provider_that_refuses_the_connection_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_REFUSED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_CONNECTION_REFUSED");
     }
     runtime.stop_all().await;
     drop(held);

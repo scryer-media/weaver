@@ -330,10 +330,8 @@ pub async fn held_for_room(
         "{status:?}"
     );
     assert_eq!(
-        pipeline
-            .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
-            .as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view()),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.into())
     );
     let needs = pipeline.full_disk_needs(JOB).expect("the window's size");
     Some((needs, spare(&pipeline).is_dir()))

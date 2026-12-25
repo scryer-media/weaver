@@ -53,7 +53,7 @@ pub enum GraphRestoreError {
     #[error("graph job storage could not be inspected: {0}")]
     Storage(#[from] super::leaf::LeafError),
     #[error("graph job restore stopped: {0}")]
-    Join(String),
+    Join(tokio::task::JoinError),
 }
 
 impl From<LoadError> for GraphRestoreError {

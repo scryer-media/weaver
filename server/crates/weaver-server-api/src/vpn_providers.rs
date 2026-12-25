@@ -6,6 +6,7 @@
 // Every field and mutation is ADMIN only. No answer carries an account's
 // session, its tunnel's keys, or anything typed to sign in.
 
+use crate::refusal_code::RefusalCode;
 use crate::{
     auth::AdminGuard,
     observability::{refusal_error, spawn_blocking_db, state_error},
@@ -498,7 +499,9 @@ fn service(ctx: &Context<'_>) -> Result<VpnAccountsService> {
     ctx.data::<Option<VpnAccountsService>>()
         .ok()
         .and_then(Clone::clone)
-        .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "VPN accounts unavailable"))
+        .ok_or_else(|| {
+            crate::auth::graphql_error(RefusalCode::Internal, "VPN accounts unavailable")
+        })
 }
 
 fn descriptor_gql(descriptor: &ProviderDescriptor) -> Option<VpnProvider> {
@@ -527,6 +530,12 @@ async fn account_descriptor(
         .map_err(refusal_error)?
         .descriptor();
     Ok((account, descriptor))
+}
+
+crate::selected_field::selected_fields! {
+    VpnServerPageField of "VpnServerPage" {
+        Items => "items",
+    }
 }
 
 #[derive(Default)]
@@ -572,7 +581,7 @@ impl VpnProvidersQuery {
             .unwrap_or(vpn::VPN_SERVER_PAGE_DEFAULT)
             .clamp(1, vpn::VPN_SERVER_PAGE_MAX);
         // The page is read only when its servers are asked for.
-        let items = if ctx.look_ahead().field("items").exists() {
+        let items = if VpnServerPageField::Items.asked(&ctx.look_ahead()) {
             let db = ctx.data::<Database>()?.clone();
             let read = filter.clone();
             let port = descriptor.wireguard.port;

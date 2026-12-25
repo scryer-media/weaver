@@ -247,7 +247,7 @@ async fn refused_dials_reach_health_past_an_idle_cached_socket() {
             client.record_blocking_connect_failure(
                 0,
                 crate::pool::FreshConnectAdmission::Open,
-                &NntpError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
+                &NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
                 &ticket.0,
             );
         }

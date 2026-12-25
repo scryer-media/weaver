@@ -3,6 +3,7 @@
 
 // Why a provider sign-in did not finish, as the sign-in page is told.
 
+use weaver_server_db::persistence::refusal_code::{OidcCode, RefusalCode, SignInCode};
 use weaver_server_oidc::{OidcError, Reason};
 
 // One reason, with one stable code. `Protocol` carries the provider side's
@@ -57,22 +58,7 @@ impl SignInReason {
     ];
 
     pub fn code(self) -> &'static str {
-        match self {
-            Self::NotAvailable => "SIGN_IN_NOT_AVAILABLE",
-            Self::RequestRefused => "SIGN_IN_REQUEST_REFUSED",
-            Self::Expired => "SIGN_IN_EXPIRED",
-            Self::ProviderChanged => "SIGN_IN_PROVIDER_CHANGED",
-            Self::AccountNotAllowed => "SIGN_IN_ACCOUNT_NOT_ALLOWED",
-            Self::GroupRequired => "SIGN_IN_GROUP_REQUIRED",
-            Self::GroupsMissing => "SIGN_IN_GROUPS_MISSING",
-            Self::GroupsMalformed => "SIGN_IN_GROUPS_MALFORMED",
-            Self::GroupsTooMany => "SIGN_IN_GROUPS_TOO_MANY",
-            Self::ReauthRequired => "SIGN_IN_REAUTH_REQUIRED",
-            Self::SessionEnded => "SIGN_IN_SESSION_ENDED",
-            Self::RateLimited => "SIGN_IN_RATE_LIMITED",
-            Self::Failed => "SIGN_IN_FAILED",
-            Self::Protocol(reason) => reason.code(),
-        }
+        RefusalCode::from(self).as_str()
     }
 
     // The reason a code names; `None` for one this build does not know.
@@ -82,6 +68,91 @@ impl SignInReason {
             .find(|reason| reason.code() == code)
             .or_else(|| Reason::from_code(code).map(Self::Protocol))
     }
+}
+
+impl From<SignInReason> for RefusalCode {
+    fn from(reason: SignInReason) -> Self {
+        match reason {
+            SignInReason::NotAvailable => Self::SignIn(SignInCode::NotAvailable),
+            SignInReason::RequestRefused => Self::SignIn(SignInCode::RequestRefused),
+            SignInReason::Expired => Self::SignIn(SignInCode::Expired),
+            SignInReason::ProviderChanged => Self::SignIn(SignInCode::ProviderChanged),
+            SignInReason::AccountNotAllowed => Self::SignIn(SignInCode::AccountNotAllowed),
+            SignInReason::GroupRequired => Self::SignIn(SignInCode::GroupRequired),
+            SignInReason::GroupsMissing => Self::SignIn(SignInCode::GroupsMissing),
+            SignInReason::GroupsMalformed => Self::SignIn(SignInCode::GroupsMalformed),
+            SignInReason::GroupsTooMany => Self::SignIn(SignInCode::GroupsTooMany),
+            SignInReason::ReauthRequired => Self::SignIn(SignInCode::ReauthRequired),
+            SignInReason::SessionEnded => Self::SignIn(SignInCode::SessionEnded),
+            SignInReason::RateLimited => Self::SignIn(SignInCode::RateLimited),
+            SignInReason::Failed => Self::SignIn(SignInCode::Failed),
+            SignInReason::Protocol(reason) => Self::Oidc(oidc_code(reason)),
+        }
+    }
+}
+
+macro_rules! oidc_codes {
+    ($($name:ident,)+) => {
+        // The code of a reason of the provider's side.
+        pub fn oidc_code(reason: Reason) -> OidcCode {
+            match reason {
+                $(Reason::$name => OidcCode::$name,)+
+            }
+        }
+    };
+}
+
+oidc_codes! {
+    IssuerInvalid,
+    ClientIdInvalid,
+    ClientSecretInvalid,
+    RedirectUriInvalid,
+    ScopeInvalid,
+    GroupsClaimNameInvalid,
+    CaCertificateInvalid,
+    ProviderUnreachable,
+    ProviderTimeout,
+    ProviderTls,
+    ProviderAddressRefused,
+    ProviderUnavailable,
+    ProviderHttpStatus,
+    ResponseTooLarge,
+    ResponseMalformed,
+    DiscoveryInvalid,
+    DiscoveryIssuerMismatch,
+    DiscoveryUnsupported,
+    JwksInvalid,
+    KeyUnknown,
+    CallbackMalformed,
+    StateMismatch,
+    IssuerParameterMissing,
+    IssuerParameterMismatch,
+    AuthorizationRefused,
+    TokenRequestRefused,
+    TokenResponseInvalid,
+    TokenMalformed,
+    TokenHeaderUnsupported,
+    TokenTypeRejected,
+    TokenAlgorithmRejected,
+    TokenSignatureInvalid,
+    TokenIssuerMismatch,
+    TokenAudienceMismatch,
+    TokenAzpMismatch,
+    TokenExpired,
+    TokenNotYetValid,
+    TokenTooOld,
+    TokenClaimMissing,
+    TokenClaimInvalid,
+    NonceMismatch,
+    AtHashMismatch,
+    UserInfoSubjectMismatch,
+    UserInfoFormatUnsupported,
+    LogoutTokenEventMissing,
+    LogoutTokenNoncePresent,
+    LogoutTokenSubjectMissing,
+    LogoutTokenSessionOnly,
+    LogoutTokenRepeated,
+    RandomUnavailable,
 }
 
 impl From<OidcError> for SignInReason {
@@ -95,6 +166,17 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    // The sign-in crate words its reasons itself: each goes by the same word
+    // here, and no code is without a reason.
+    #[test]
+    fn a_providers_reason_and_its_code_are_one_word() {
+        let codes: Vec<_> = Reason::ALL.iter().copied().map(oidc_code).collect();
+        assert_eq!(codes, OidcCode::ALL);
+        for reason in Reason::ALL.iter().copied() {
+            assert_eq!(oidc_code(reason).as_str(), reason.code());
+        }
+    }
 
     #[test]
     fn every_reason_has_its_own_code_and_reads_back() {

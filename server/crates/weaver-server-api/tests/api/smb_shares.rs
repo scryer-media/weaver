@@ -12,6 +12,7 @@ use weaver_server_core::categories::queries::CategoriesQueries;
 use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::jobs::JobsShareSendPersistenceQueries;
+use weaver_server_core::jobs::model::{ActiveStatus, DownloadState, PostState, RunState};
 use weaver_server_core::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_core::jobs::repository::JobsRepositoryQueries;
 use weaver_server_core::jobs::share_send::{
@@ -367,7 +368,8 @@ fn history_row(job_id: u64, output_share: Option<OutputShare>) -> JobHistoryRow 
         job_id,
         job_hash: None,
         name: format!("Sent.{job_id}"),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 100,
         downloaded_bytes: 100,
@@ -391,7 +393,7 @@ async fn a_failed_send_says_why_and_which_file() {
     let h = TestHarness::new().await;
     let text = "could not send the files to the share: a/b.mkv differs on the share";
     let failed = |id, failure| JobHistoryRow {
-        status: "failed".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Failed,
         error_message: Some(text.to_string()),
         failure,
         ..history_row(id, None)
@@ -509,10 +511,10 @@ fn insert_sent(h: &TestHarness, id: u64, share: OutputShare, files: &[(&str, u64
         created_at: 1_767_000_000,
         category: None,
         metadata: vec![],
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: ActiveStatus::Downloading,
+        download_state: DownloadState::Downloading,
+        post_state: PostState::Idle,
+        run_state: RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,

@@ -9,8 +9,10 @@ use crate::history::delete_queue::HistoryDeleteQueueQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryInternalQueries;
 use crate::history::queries::HistoryQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
+use crate::persistence::WriteLabel;
 use crate::torrents::persistence::OwedMove;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
@@ -19,6 +21,7 @@ use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQuerie
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::InvalidCause;
 use weaver_server_disk::store::Location;
 use weaver_server_torrent_store::torrents::relocate::Carried;
 
@@ -71,7 +74,7 @@ async fn a_torrent_history_row_the_disk_has_no_room_for_waits_and_is_written() {
     );
     retired.wait_for(|retired| *retired >= 1).await.unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(history.status, HistoryStatus::Cancelled);
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     assert!(rig.db.kept_archive_jobs().is_empty());
     rig.service.stop().await;
@@ -119,8 +122,11 @@ async fn a_removed_torrent_whose_history_waits_shows_the_disk_space_wait() {
         .find(|job| job.job_id == job_id)
         .expect("the retiring torrent stays in the queue");
     assert_eq!(
-        row.download_wait_reason.as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        row.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 
     rig.db.retry_kept_archives(0);
@@ -182,7 +188,7 @@ async fn a_torrent_whose_history_still_waits_at_a_stop_is_archived_by_the_next_s
     .await
     .unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(history.status, HistoryStatus::Cancelled);
     assert_eq!(history.name, "ember");
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     assert!(
@@ -233,7 +239,8 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
             job_id: job_id.0,
             job_hash: None,
             name: "ember".to_owned(),
-            status: "failed".to_owned(),
+            status: HistoryStatus::Failed,
+            failure_cause: None,
             error_message: Some("unpacking failed".to_owned()),
             total_bytes: 300,
             downloaded_bytes: 300,
@@ -455,7 +462,8 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
         job_id: job_id.0,
         job_hash: None,
         name: "many".to_owned(),
-        status: "complete".to_owned(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -485,7 +493,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
         .queue_torrent_history(
             job_id,
             row.clone(),
-            crate::jobs::model::CopiedHistoryStatus::of_stored(row.status),
+            crate::jobs::model::CopiedHistoryStatus::from(row.status),
             false,
             files,
             None,
@@ -713,7 +721,8 @@ async fn an_archive_of_a_live_torrents_entry_is_not_managed_and_not_stamped() {
             job_id: job_id.0,
             job_hash: None,
             name: "set".to_owned(),
-            status: "complete".to_owned(),
+            status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 3000,
             downloaded_bytes: 3000,
@@ -1187,8 +1196,11 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
         .find(|job| job.job_id == refused)
         .expect("shown while it waits");
     assert_eq!(
-        row.download_wait_reason.as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        row.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 
     rig.db.retry_kept_archives(0);
@@ -1202,7 +1214,7 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
     assert!(rig.db.get_torrent(refused).unwrap().is_none());
     assert_eq!(
         rig.db.get_job_history(refused.0).unwrap().unwrap().status,
-        "cancelled"
+        HistoryStatus::Cancelled
     );
     restarted.stop().await;
 }
@@ -1219,7 +1231,8 @@ pub(super) fn history_row(
         job_id: job_id.0,
         job_hash: None,
         name: "set".to_owned(),
-        status: "complete".to_owned(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 3000,
         downloaded_bytes: 3000,
@@ -1484,7 +1497,7 @@ async fn a_removal_whose_mark_finds_no_room_goes_on() {
     retired.wait_for(|retired| *retired >= 1).await.unwrap();
     assert_eq!(
         rig.db.get_job_history(job_id.0).unwrap().unwrap().status,
-        "complete"
+        HistoryStatus::Complete
     );
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     rig.service.stop().await;
@@ -1529,7 +1542,7 @@ async fn a_stop_after_a_removals_files_went_brings_it_back_retiring() {
     .unwrap();
     assert_eq!(
         rig.db.get_job_history(job_id.0).unwrap().unwrap().status,
-        "complete",
+        HistoryStatus::Complete,
         "the status its row records"
     );
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
@@ -1820,7 +1833,11 @@ async fn a_crash_after_the_mark_is_finished_at_the_next_start(delete_files: bool
         .await
         .unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "complete", "its row says it completed");
+    assert_eq!(
+        history.status,
+        HistoryStatus::Complete,
+        "its row says it completed"
+    );
     assert_eq!(history.protocol, crate::jobs::Protocol::Torrent);
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     let listed: Vec<PathBuf> = rig
@@ -2174,12 +2191,7 @@ async fn a_move_asked_while_a_removal_writes_its_mark_is_refused() {
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    assert_eq!(
-        moved,
-        Err(ActionError::Invalid(
-            "the torrent is being removed".to_owned()
-        ))
-    );
+    assert_eq!(moved, Err(ActionError::Invalid(InvalidCause::BeingRemoved)));
     release.send(()).unwrap();
     removing.await.unwrap().unwrap();
     assert!(files_under(&dir).is_empty(), "its files went");
@@ -2209,7 +2221,10 @@ async fn a_removal_asked_while_the_files_move_is_refused() {
 
         let removed = rig.service.remove(job_id, true).await;
         assert!(
-            matches!(&removed, Err(ActionError::Invalid(why)) if why.contains("moving")),
+            matches!(
+                &removed,
+                Err(ActionError::Invalid(InvalidCause::MovingItsFiles))
+            ),
             "{removed:?}"
         );
         assert_eq!(
@@ -2257,7 +2272,7 @@ async fn a_failure_while_a_removal_writes_its_mark_leaves_it_to_the_removal() {
         "no mark is left"
     );
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_ne!(history.status, "failed");
+    assert_ne!(history.status, HistoryStatus::Failed);
     assert_eq!(history.error_message, None);
     rig.service.stop().await;
 }
@@ -2460,7 +2475,7 @@ async fn a_failure_held_by_a_removal_whose_mark_is_refused_fails_the_torrent() {
     retired.wait_for(|retired| *retired >= 1).await.unwrap();
     assert!(rig.service.torrent(job_id).await.is_none(), "not live");
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, HistoryStatus::Failed);
     assert_eq!(history.error_message.as_deref(), Some("the disk went away"));
     assert_eq!(files_under(&dir), files, "a failure keeps its data");
     rig.service.stop().await;
@@ -3466,7 +3481,7 @@ async fn one_torrents_unpacking_writes_what_it_wrote_when_the_loop_waited() {
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
     let removed = format!(
         "status={:?} torrent={} small={} events={:?}",
-        history.status,
+        history.status.as_str(),
         rig.db.get_torrent(job_id).unwrap().is_some(),
         dir.join("small.txt").exists(),
         events(),
@@ -4272,13 +4287,13 @@ async fn a_steps_write_answers_once_whether_it_runs_is_dropped_or_panics() {
     // Through the queue: its own answer.
     let ran = answering(Answer::new(JobId(7), &to), |_| Ok(()));
     rig.db
-        .try_queue_job_write(JobId(7), "test_step", ran)
+        .try_queue_job_write(JobId(7), WriteLabel::Test, ran)
         .unwrap();
     let failed = answering(Answer::new(JobId(7), &to), |_| {
         Err(crate::StateError::Database("refused".to_owned()))
     });
     rig.db
-        .try_queue_job_write(JobId(7), "test_step", failed)
+        .try_queue_job_write(JobId(7), WriteLabel::Test, failed)
         .unwrap();
     let first = answers.recv().await.unwrap();
     assert!(matches!(

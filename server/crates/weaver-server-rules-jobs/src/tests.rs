@@ -7,7 +7,7 @@ use weaver_rules::job::{JobFact, JobField, Unmeasured};
 use weaver_rules::{Observation, Reads, Scalar};
 use weaver_server_composition::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_composition::proxies::{
-    EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
+    BodyError, EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
 use weaver_server_composition::{Database, JobHistoryRow, PipelineMetrics};
 use weaver_server_jobs::jobs::JobId;
@@ -21,6 +21,7 @@ use weaver_server_posting_store::{
 use weaver_server_rules::{Changed, FactMask, JobFacts};
 use weaver_server_settings::settings::model::TorrentConfig;
 use weaver_server_torrent_create::{TorrentCreateEnv, TorrentCreateService};
+use weaver_server_torrents::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_torrents::torrents::net::LegKind;
 use weaver_server_torrents::torrents::service::intake::{AddRequest, AddSource};
 use weaver_server_torrents::torrents::service::{JobEnv, TorrentService, TorrentSettings};
@@ -51,7 +52,7 @@ fn post_processing_supervisor_child() {
 struct Offline;
 
 fn offline() -> RouteFailure {
-    RouteFailure::leg_down("offline".into())
+    RouteFailure::leg_down(weaver_server_composition::proxies::LegDown::said("offline"))
 }
 
 #[async_trait::async_trait]
@@ -76,12 +77,14 @@ impl Routes for Offline {
         Some(offline())
     }
 
-    async fn open(&self, _: &RoutePlan, _: usize) -> Result<OpenLeg, String> {
-        Err("offline".to_owned())
+    async fn open(&self, _: &RoutePlan, _: usize) -> Result<OpenLeg, LegFault> {
+        Err(LegFault::Route(
+            weaver_server_composition::proxies::LegDown::said("offline").into(),
+        ))
     }
 
-    async fn fetch_blocklist(&self, _: &url::Url) -> Result<IpRanges, String> {
-        Err("offline".to_owned())
+    async fn fetch_blocklist(&self, _: &url::Url) -> Result<IpRanges, BlocklistFetchFault> {
+        Err(BlocklistFetchFault::Body(BodyError::Broken))
     }
 }
 
@@ -249,6 +252,7 @@ fn info(id: u64) -> JobInfo {
         job_id: JobId(id),
         job_hash: None,
         name: format!("job {id}"),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -301,7 +305,8 @@ fn known_to_tags(db: &Database, id: u64) {
         job_id: id,
         job_hash: None,
         name: format!("job {id}"),
-        status: "complete".to_owned(),
+        status: weaver_server_jobs::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,

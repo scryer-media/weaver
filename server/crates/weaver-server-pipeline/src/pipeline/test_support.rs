@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::history::persistence::HistoryPersistenceRecordArchivedHistoryFilesInternalQueries;
+use weaver_server_db::persistence::WriteLabel;
 
 /// An isolated pipeline with no network providers and a fixed machine profile.
 /// The caller owns its task and temporary directories.
@@ -128,7 +129,7 @@ pub async fn seed_job(pipeline: &mut Pipeline, job: crate::JobInfo) {
     let id = job.job_id;
     let mut job = job;
     if job.download_wait_reason.is_none() {
-        job.download_wait_reason = pipeline.job_dispatch_hold_reason(id).map(str::to_owned);
+        job.download_wait_reason = pipeline.job_dispatch_hold_reason(id).map(Into::into);
     }
     pipeline.shared_state.queue.write(|inner| {
         let mut row = inner.job_mut(id).expect("admitted fixture");
@@ -162,7 +163,7 @@ pub fn put_history_download_summary(
     let json = summary.to_storage_json().unwrap();
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "test_history_download_summary", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let json = json.clone();
             Box::pin(async move {
                 tx.execute(
@@ -185,7 +186,7 @@ pub fn put_history_incomplete_files(db: &crate::Database, job_id: crate::JobId, 
     let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "test_history_incomplete_files", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let paths = paths.clone();
             Box::pin(async move {
                 crate::history::persistence::replace_job_history_incomplete_files_tx(

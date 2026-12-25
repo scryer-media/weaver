@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, bail};
 use futures::FutureExt;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -21,8 +20,10 @@ use tracing::{debug, trace};
 use crate::{
     core::net::{DatagramSocket, Egress, HttpClients},
     port_mapper::PortMapper,
-    route_interface::{self, RouteInterface},
-    upnp::{PortMapEvents, PortMapReports, PortMapRequest, PortmapProtocol, PortmapTransport},
+    route_interface::{self, RouteFault, RouteInterface},
+    upnp::{
+        PortMapEvents, PortMapReports, PortMapRequest, PortmapProtocol, PortmapTransport, Unmapped,
+    },
 };
 
 /// The port a NAT-PMP or PCP server listens on.
@@ -43,36 +44,98 @@ const RESEND_STEP: Duration = Duration::from_millis(250);
 /// answered or refused is tried again this much later.
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// PCP result codes (libtorrent `pcp_error_category`).
-const PCP_RESULTS: [&str; 14] = [
-    "success",
-    "unsupported version",
-    "not authorized",
-    "malformed request",
-    "unsupported opcode",
-    "unsupported option",
-    "malformed option",
-    "network failure",
-    "no resources",
-    "unsupported protocol",
-    "user exceeded quota",
-    "cannot provide external",
-    "address mismatch",
-    "excessive remote peers",
-];
+/// What a gateway answered a mapping request with (libtorrent
+/// `pcp_error_category`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PcpResult {
+    #[error("success")]
+    Success,
+    #[error("unsupported version")]
+    UnsupportedVersion,
+    #[error("not authorized")]
+    NotAuthorized,
+    #[error("malformed request")]
+    MalformedRequest,
+    #[error("unsupported opcode")]
+    UnsupportedOpcode,
+    #[error("unsupported option")]
+    UnsupportedOption,
+    #[error("malformed option")]
+    MalformedOption,
+    #[error("network failure")]
+    NetworkFailure,
+    #[error("no resources")]
+    NoResources,
+    #[error("unsupported protocol")]
+    UnsupportedProtocol,
+    #[error("user exceeded quota")]
+    UserExceededQuota,
+    #[error("cannot provide external")]
+    CannotProvideExternal,
+    #[error("address mismatch")]
+    AddressMismatch,
+    #[error("excessive remote peers")]
+    ExcessiveRemotePeers,
+    /// A code neither protocol names.
+    #[error("unknown error {0}")]
+    Unknown(u16),
+}
 
-/// What a result code means; NAT-PMP's codes 3 to 5 are PCP's 7, 8 and 4
-/// (libtorrent `from_result_code`).
-fn result_message(version: u8, result: u16) -> String {
-    let code = match (version, result) {
-        (VERSION_NATPMP, 3) => 7,
-        (VERSION_NATPMP, 4) => 8,
-        (VERSION_NATPMP, 5) => 4,
-        (_, r) => r,
-    };
-    PCP_RESULTS
-        .get(usize::from(code))
-        .map_or_else(|| format!("unknown error {code}"), |m| (*m).to_owned())
+impl PcpResult {
+    /// What result code `result` of a reply in `version` means; NAT-PMP's
+    /// codes 3 to 5 are PCP's 7, 8 and 4 (libtorrent `from_result_code`).
+    fn of(version: u8, result: u16) -> Self {
+        let code = match (version, result) {
+            (VERSION_NATPMP, 3) => 7,
+            (VERSION_NATPMP, 4) => 8,
+            (VERSION_NATPMP, 5) => 4,
+            (_, r) => r,
+        };
+        match code {
+            0 => Self::Success,
+            1 => Self::UnsupportedVersion,
+            2 => Self::NotAuthorized,
+            3 => Self::MalformedRequest,
+            4 => Self::UnsupportedOpcode,
+            5 => Self::UnsupportedOption,
+            6 => Self::MalformedOption,
+            7 => Self::NetworkFailure,
+            8 => Self::NoResources,
+            9 => Self::UnsupportedProtocol,
+            10 => Self::UserExceededQuota,
+            11 => Self::CannotProvideExternal,
+            12 => Self::AddressMismatch,
+            13 => Self::ExcessiveRemotePeers,
+            code => Self::Unknown(code),
+        }
+    }
+}
+
+/// Why a mapper has no gateway to ask over NAT-PMP or PCP.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum GatewayFault {
+    /// The route has none.
+    #[error("{0}")]
+    Route(RouteFault),
+    /// The socket to ask it over did not bind.
+    #[error("error binding the NAT-PMP socket to {local_ip}: {cause:#}")]
+    Bind {
+        local_ip: IpAddr,
+        cause: Arc<anyhow::Error>,
+    },
+    /// Nothing leads to the gateway's address.
+    #[error("error connecting to the gateway at {gateway}: no route")]
+    NoRoute { gateway: SocketAddr },
+    /// The way to the gateway leaves through another interface.
+    #[error(
+        "error connecting to the gateway at {gateway}: the route leaves from {from}, an \
+         address not on the interface of {local_ip}"
+    )]
+    OtherInterface {
+        gateway: SocketAddr,
+        from: IpAddr,
+        local_ip: IpAddr,
+    },
 }
 
 pub struct NatPmpOptions {
@@ -260,7 +323,7 @@ impl State {
             // Counted from when the last resend fell due.
             m.expires = Some(flight.resend_at + RETRY_FAILED_AFTER);
             debug!(protocol = ?m.request.protocol, "the gateway never answered");
-            reports.failed(m.request, "the gateway never answered".to_owned());
+            reports.failed(m.request, Unmapped::NoReply);
             return;
         }
         self.send_map_request(i, socket).await;
@@ -464,7 +527,10 @@ impl State {
 
         if result != 0 {
             m.expires = Some(now + RETRY_FAILED_AFTER);
-            reports.failed(m.request, result_message(version, result));
+            reports.failed(
+                m.request,
+                Unmapped::Answered(PcpResult::of(version, result)),
+            );
         } else if m.action == Action::Add {
             let external_ip = if pcp { m.external_ip } else { self.external_ip };
             reports.send(
@@ -493,16 +559,20 @@ pub struct GatewayRoute {
 impl GatewayRoute {
     /// The default gateway on `interface`, the route's interface, of the
     /// family of its address.
-    pub fn of(interface: &RouteInterface) -> anyhow::Result<Self> {
-        let addresses = route_interface::addresses_of(&interface.name)
-            .with_context(|| format!("error listing the addresses of {}", interface.name))?;
+    pub fn of(interface: &RouteInterface) -> Result<Self, RouteFault> {
+        let addresses = route_interface::addresses_of(&interface.name).map_err(|error| {
+            RouteFault::Addresses {
+                interface: interface.name.clone(),
+                error: Arc::new(error),
+            }
+        })?;
         match interface.ip {
             IpAddr::V4(_) => {
-                let routes = routes().context("error reading the routing table")?;
+                let routes = routes().map_err(|error| RouteFault::Routes(Arc::new(error)))?;
                 gateway_route(&routes, interface, addresses)
             }
             IpAddr::V6(_) => {
-                let routes = routes_v6().context("error reading the IPv6 routing table")?;
+                let routes = routes_v6().map_err(|error| RouteFault::RoutesV6(Arc::new(error)))?;
                 gateway_route_v6(&routes, interface, addresses)
             }
         }
@@ -513,9 +583,11 @@ fn gateway_route(
     routes: &[Route],
     interface: &RouteInterface,
     interface_addresses: Vec<IpAddr>,
-) -> anyhow::Result<GatewayRoute> {
-    let gateway = default_gateway_of(routes, &interface.name)
-        .with_context(|| format!("no gateway on the route's interface {}", interface.name))?;
+) -> Result<GatewayRoute, RouteFault> {
+    let gateway =
+        default_gateway_of(routes, &interface.name).ok_or_else(|| RouteFault::NoGateway {
+            interface: interface.name.clone(),
+        })?;
     Ok(asking_from(
         interface,
         (gateway, NATPMP_PORT).into(),
@@ -530,13 +602,11 @@ fn gateway_route_v6(
     routes: &[Route6],
     interface: &RouteInterface,
     interface_addresses: Vec<IpAddr>,
-) -> anyhow::Result<GatewayRoute> {
-    let gateway = default_gateway_v6_of(routes, &interface.name).with_context(|| {
-        format!(
-            "no IPv6 gateway on the route's interface {}",
-            interface.name
-        )
-    })?;
+) -> Result<GatewayRoute, RouteFault> {
+    let gateway =
+        default_gateway_v6_of(routes, &interface.name).ok_or_else(|| RouteFault::NoGatewayV6 {
+            interface: interface.name.clone(),
+        })?;
     Ok(asking_from(interface, gateway.into(), interface_addresses))
 }
 
@@ -584,7 +654,7 @@ impl GatewaySocket {
 /// only speaks that (libtorrent `natpmp`).
 pub struct NatPmpMapper {
     /// Where to ask, or why there is nowhere to.
-    route: Result<GatewayRoute, String>,
+    route: Result<GatewayRoute, RouteFault>,
     mappings: Vec<PortMapRequest>,
     opts: NatPmpOptions,
     /// The session's clients, whose route reaches the gateway and gives the
@@ -598,7 +668,7 @@ impl NatPmpMapper {
     /// A mapper asking over `route` through `clients`' socket, or failing
     /// every mapping for why there is no route to ask over.
     pub fn new(
-        route: Result<GatewayRoute, String>,
+        route: Result<GatewayRoute, RouteFault>,
         mappings: Vec<PortMapRequest>,
         opts: Option<NatPmpOptions>,
         clients: Arc<dyn HttpClients>,
@@ -622,33 +692,37 @@ impl NatPmpMapper {
     /// The socket the mapper asks the gateway over, from which only the
     /// gateway's answers come through, and the address it asks from.
     async fn open_gateway(
-        route: Result<GatewayRoute, String>,
+        route: Result<GatewayRoute, RouteFault>,
         clients: &dyn HttpClients,
-    ) -> anyhow::Result<(GatewaySocket, IpAddr)> {
-        let route = route.map_err(anyhow::Error::msg)?;
+    ) -> Result<(GatewaySocket, IpAddr), GatewayFault> {
+        let route = route.map_err(GatewayFault::Route)?;
         let socket = clients
             .gateway_socket(SocketAddr::new(route.local_ip, 0))
             .await
-            .with_context(|| format!("error binding the NAT-PMP socket to {}", route.local_ip))?;
+            .map_err(|error| GatewayFault::Bind {
+                local_ip: route.local_ip,
+                cause: Arc::new(error.into()),
+            })?;
         // The gateway is asked from the socket's own address: the route
         // toward it must leave through the interface that holds it, from
         // whichever of the interface's addresses the kernel picks.
         let local_ip = socket.bind_addr().ip();
         match clients.egress(route.gateway) {
-            Egress::NoRoute => bail!(
-                "error connecting to the gateway at {}: no route",
-                route.gateway
-            ),
+            Egress::NoRoute => {
+                return Err(GatewayFault::NoRoute {
+                    gateway: route.gateway,
+                });
+            }
             Egress::From(from)
                 if !local_ip.is_unspecified()
                     && from != local_ip
                     && !route.interface_addresses.contains(&from) =>
             {
-                bail!(
-                    "error connecting to the gateway at {}: the route leaves from {from}, an \
-                     address not on the interface of {local_ip}",
-                    route.gateway
-                )
+                return Err(GatewayFault::OtherInterface {
+                    gateway: route.gateway,
+                    from,
+                    local_ip,
+                });
             }
             Egress::From(_) | Egress::Proxied => {}
         }
@@ -669,9 +743,9 @@ impl NatPmpMapper {
         let (socket, local_ip) = match Self::open_gateway(self.route, self.clients.as_ref()).await {
             Ok(connected) => connected,
             Err(e) => {
-                debug!("NAT-PMP / PCP mapper has no gateway to ask: {e:#}");
+                debug!("NAT-PMP / PCP mapper has no gateway to ask: {e}");
                 for request in &self.mappings {
-                    reports.failed(*request, format!("{e:#}"));
+                    reports.failed(*request, Unmapped::NoGateway(e.clone()));
                 }
                 return Ok(());
             }
@@ -1280,15 +1354,18 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        GatewayRoute, HostGateways, NATPMP_PORT, NatPmpMapper, Route, Route6, default_gateway_of,
-        default_gateway_v6_of, gateway_route, gateway_route_v6, host_routes, host_routes_v6,
-        parse_proc_net_ipv6_route, parse_proc_net_route,
+        GatewayRoute, HostGateways, NATPMP_PORT, NatPmpMapper, PcpResult, Route, Route6,
+        default_gateway_of, default_gateway_v6_of, gateway_route, gateway_route_v6, host_routes,
+        host_routes_v6, parse_proc_net_ipv6_route, parse_proc_net_route,
     };
     use crate::{
         core::net::{DatagramSocket, Egress, HttpClients},
-        route_interface::RouteInterface,
+        route_interface::{RouteFault, RouteInterface},
         test_support::{loopback, loopback_udp, udp},
-        upnp::{PortMapRequest, PortMapped, PortmapProtocol, PortmapTransport, tests::hold_clock},
+        upnp::{
+            PortMapRequest, PortMapped, PortmapProtocol, PortmapTransport, Unmapped,
+            tests::hold_clock,
+        },
     };
 
     /// A gateway the test answers by hand.
@@ -1345,14 +1422,14 @@ mod tests {
     }
 
     fn run_mapper_over(
-        route: Result<GatewayRoute, String>,
+        route: Result<GatewayRoute, RouteFault>,
         protocols: &[PortmapProtocol],
     ) -> Running {
         run_mapper_through(route, protocols, loopback())
     }
 
     fn run_mapper_through(
-        route: Result<GatewayRoute, String>,
+        route: Result<GatewayRoute, RouteFault>,
         protocols: &[PortmapProtocol],
         clients: Arc<dyn HttpClients>,
     ) -> Running {
@@ -1413,7 +1490,10 @@ mod tests {
             local_port: 6881,
             external_port: None,
             external_ip: None,
-            error: Some(error.into()),
+            // A cause that says `error`: a report equals another by its words.
+            error: Some(Unmapped::Gateway(Arc::new(anyhow::Error::msg(
+                error.to_owned(),
+            )))),
         }
     }
 
@@ -1577,7 +1657,7 @@ mod tests {
                     local_port: 6881,
                     external_port: None,
                     external_ip: None,
-                    error: Some("the gateway never answered".into()),
+                    error: Some(Unmapped::NoReply),
                 }
             );
         }
@@ -1648,7 +1728,7 @@ mod tests {
             ip: Ipv4Addr::new(10, 44, 0, 2).into(),
             point_to_point: true,
         };
-        let route = gateway_route(&routes, &tunnel, Vec::new()).map_err(|e| format!("{e:#}"));
+        let route = gateway_route(&routes, &tunnel, Vec::new());
         let mut running = run_mapper_over(route, &[PortmapProtocol::Tcp, PortmapProtocol::Udp]);
         for protocol in [PortmapProtocol::Tcp, PortmapProtocol::Udp] {
             assert_eq!(
@@ -1750,7 +1830,7 @@ mod tests {
         for protocol in [PortmapProtocol::Tcp, PortmapProtocol::Udp] {
             let report = running.events.recv().await.unwrap();
             assert_eq!((report.protocol, report.external_port), (protocol, None));
-            let error = report.error.unwrap();
+            let error = report.error.unwrap().to_string();
             assert!(
                 error.starts_with("error binding the NAT-PMP socket to 192.0.2.1"),
                 "{error}"
@@ -1776,7 +1856,7 @@ mod tests {
                 local_port: 6881,
                 external_port: None,
                 external_ip: None,
-                error: Some("not authorized".into()),
+                error: Some(Unmapped::Answered(PcpResult::NotAuthorized)),
             }
         );
         assert_pcp_map(&gateway.recv().await, 17, 3600, Ipv4Addr::UNSPECIFIED);
@@ -1903,7 +1983,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_ipv6_mapper_without_a_gateway_reports_as_pcp_over_ipv6() {
         let mapper = NatPmpMapper::new(
-            Err("no IPv6 gateway on the route's interface en0".into()),
+            Err(RouteFault::NoGatewayV6 {
+                interface: "en0".into(),
+            }),
             vec![PortMapRequest {
                 protocol: PortmapProtocol::Tcp,
                 local_port: 6881,

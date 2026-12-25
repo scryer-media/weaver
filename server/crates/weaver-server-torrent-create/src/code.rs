@@ -4,27 +4,27 @@
 // The engine's own causes as a torrent job's codes.
 
 use weaver_server_posting_store::TorrentCode;
-use weaver_torrent::create::CreateError;
+use weaver_torrent::create::{CreateError, CreateErrorCode};
 
 // The code a job that failed with the error, or a request refused with it,
 // carries.
 pub fn code_of(error: &CreateError) -> TorrentCode {
-    match error {
-        CreateError::Io { .. } => TorrentCode::SourceUnreadable,
-        CreateError::NotAFile(_) => TorrentCode::SourceNotAFile,
-        CreateError::NotUtf8(_) => TorrentCode::NameNotUtf8,
-        CreateError::LinkOutside(_) => TorrentCode::LinkOutsideSource,
-        CreateError::LinkLoop(_) => TorrentCode::LinkLoop,
-        CreateError::NoFiles => TorrentCode::NoFiles,
-        CreateError::AllFiltered => TorrentCode::AllFilesFiltered,
-        CreateError::ZeroSize => TorrentCode::ZeroSize,
-        CreateError::InvalidPieceLength(_) => TorrentCode::InvalidPieceSize,
-        CreateError::NameClash(_) => TorrentCode::NameClash,
-        CreateError::TooManyPieces { .. } => TorrentCode::TooManyPieces,
-        CreateError::TooLarge { .. } => TorrentCode::TooLarge,
-        CreateError::SourceChanged => TorrentCode::SourceChanged,
-        CreateError::Stopped => TorrentCode::Stopped,
-        CreateError::Hashing(_) => TorrentCode::HashingFailed,
-        CreateError::Unloadable(_) => TorrentCode::Unloadable,
+    match error.code() {
+        CreateErrorCode::SourceUnreadable => TorrentCode::SourceUnreadable,
+        CreateErrorCode::SourceNotAFile => TorrentCode::SourceNotAFile,
+        CreateErrorCode::NameNotUtf8 => TorrentCode::NameNotUtf8,
+        CreateErrorCode::LinkOutsideSource => TorrentCode::LinkOutsideSource,
+        CreateErrorCode::LinkLoop => TorrentCode::LinkLoop,
+        CreateErrorCode::NoFiles => TorrentCode::NoFiles,
+        CreateErrorCode::AllFilesFiltered => TorrentCode::AllFilesFiltered,
+        CreateErrorCode::ZeroSize => TorrentCode::ZeroSize,
+        CreateErrorCode::InvalidPieceSize => TorrentCode::InvalidPieceSize,
+        CreateErrorCode::NameClash => TorrentCode::NameClash,
+        CreateErrorCode::TooManyPieces => TorrentCode::TooManyPieces,
+        CreateErrorCode::TooLarge => TorrentCode::TooLarge,
+        CreateErrorCode::SourceChanged => TorrentCode::SourceChanged,
+        CreateErrorCode::Stopped => TorrentCode::Stopped,
+        CreateErrorCode::HashingFailed => TorrentCode::HashingFailed,
+        CreateErrorCode::Unloadable => TorrentCode::Unloadable,
     }
 }

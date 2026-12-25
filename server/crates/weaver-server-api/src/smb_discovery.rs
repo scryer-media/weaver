@@ -18,6 +18,7 @@ use weaver_server_core::shares::{
 
 use crate::auth::AdminGuard;
 use crate::observability::refusal_error;
+use crate::refusal_code::RefusalCode;
 use crate::smb_shares::{ShareRefusal, SmbShareTestOutcome, stored};
 
 /// Where the search for SMB servers stands.
@@ -242,7 +243,9 @@ impl SmbDiscoveryMutation {
         searches(ctx)?
             .start()
             .map(SmbServerSearch::from)
-            .map_err(|refused| crate::auth::graphql_error("INTERNAL", refused.to_string()))
+            .map_err(|refused| {
+                crate::auth::graphql_error(RefusalCode::Internal, refused.to_string())
+            })
     }
 
     /// Sign in to a server and list its shares. A saved share's server is

@@ -53,7 +53,7 @@ impl Resolver for ExitResolver {
 
 // Nothing may answer: every lookup fails, saying why, before anyone is
 // asked.
-pub(crate) struct Refusing<'a>(pub(crate) &'a str);
+pub(crate) struct Refusing<'a>(pub(crate) &'a crate::pipe::NamesRefused);
 
 impl Resolver for Refusing<'_> {
     fn refuse(&self, host: &str) -> Result<(), DialError> {

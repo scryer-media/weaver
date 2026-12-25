@@ -157,7 +157,7 @@ fn a_result_carries_the_ledger_and_the_retention_exclusions() {
             1,
             false,
             retention,
-            "test",
+            "test".into(),
         )
     };
 
@@ -225,7 +225,7 @@ fn an_abandoned_article_is_unanswered() {
         3,
         false,
         weaver_nntp::ServerSet::EMPTY,
-        "lane pipeline faulted before this article's response",
+        FetchFault::LaneFaulted,
     );
     let Err(DownloadError::Fetch(failure)) = &result.data else {
         panic!("an abandoned article is a fetch failure");
@@ -260,7 +260,7 @@ async fn results_stream_one_article_at_a_time_and_only_the_last_waits() {
                 0,
                 false,
                 weaver_nntp::ServerSet::EMPTY,
-                "streamed",
+                "streamed".into(),
             );
             send_owned_batch(&sender_tx, 0, vec![result], Vec::new(), stats, false)?;
         }
@@ -521,7 +521,7 @@ fn owned_transport_and_decode_failures_still_discard_the_connection() {
         ))),
         Err(DownloadError::Decode {
             raw_size: 128,
-            error: "invalid yEnc header".to_string(),
+            error: std::sync::Arc::new(weaver_yenc::YencError::MissingHeader),
         }),
     ] {
         assert!(
@@ -626,7 +626,7 @@ fn an_article_on_a_lost_route_is_unanswered() {
                     path_failure: false,
                 }],
                 result: Err(weaver_nntp::client::DecodedBodyError::Nntp(
-                    weaver_nntp::NntpError::Io(std::io::Error::new(
+                    weaver_nntp::NntpError::from(std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
                         "the tunnel stopped before this connection finished",
                     )),

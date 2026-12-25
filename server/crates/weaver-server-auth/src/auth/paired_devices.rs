@@ -6,6 +6,7 @@
 // caller's clock.
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 
@@ -137,7 +138,7 @@ impl PairedDeviceQueries for Database {
         let datastore = self.datastore();
         let token_hash = token_hash.to_vec();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_paired_device", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertPairedDevice, |tx| {
                 let token_hash = token_hash.clone();
                 Box::pin(async move {
                     let paired = tx

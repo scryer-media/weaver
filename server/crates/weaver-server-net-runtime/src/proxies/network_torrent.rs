@@ -8,7 +8,7 @@ use std::sync::PoisonError;
 use super::*;
 use weaver_tunnel::{
     TunnelError, TunnelStream,
-    bridge::{Bridge, ConnectionOutcome},
+    bridge::ConnectionOutcome,
     endpoint::DatagramTransport,
     i2p::{I2pLeg, Peer, SessionState},
     pipe::{Dialed, Inbound, InboundListener, PeerIdentity, Purpose, Resolution},
@@ -51,20 +51,20 @@ impl TorrentLeg {
     }
     // The bridge onto the leg's stage its trackers and metainfo ride, started
     // the first time it is asked for. Their dials take the tunnel's reserve.
-    pub fn bridge(&self) -> Result<PathBridge, String> {
+    pub fn bridge(&self) -> Result<PathBridge, RouteError> {
         self.started(&self.bridge, Purpose::TorrentHttp)
     }
     // The bridge onto the leg's stage its web seed transfers ride, started
     // the first time it is asked for. Their dials take the torrent side, so
     // a long web seed transfer never holds what announces are kept.
-    pub fn seed_bridge(&self) -> Result<PathBridge, String> {
+    pub fn seed_bridge(&self) -> Result<PathBridge, RouteError> {
         self.started(&self.seeds, Purpose::TorrentWebSeed)
     }
     fn started(
         &self,
         slot: &Mutex<Option<PathBridge>>,
         purpose: Purpose,
-    ) -> Result<PathBridge, String> {
+    ) -> Result<PathBridge, RouteError> {
         // A panic while starting the bridge left it unstarted: start it.
         let mut bridge = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(bridge) = bridge.as_ref() {
@@ -84,7 +84,7 @@ impl TorrentLeg {
         self: &Arc<Self>,
         dialer: Arc<dyn Dialer>,
         purpose: Purpose,
-    ) -> Result<PathBridge, String> {
+    ) -> Result<PathBridge, RouteError> {
         let started = self.start_bridge(dialer, purpose)?;
         self.scoped
             .lock()
@@ -125,18 +125,14 @@ impl TorrentLeg {
         &self,
         dialer: Arc<dyn Dialer>,
         purpose: Purpose,
-    ) -> Result<PathBridge, String> {
-        let mut secret = [0u8; 32];
-        getrandom::fill(&mut secret).map_err(|_| "could not generate bridge credentials")?;
+    ) -> Result<PathBridge, RouteError> {
         let path = Arc::new(TorrentProvider::new(dialer, purpose));
         Ok(PathBridge {
-            bridge: Bridge::start(
+            bridge: super::routed_http::bridge_with(
                 &self.handle,
                 path.clone(),
                 self.stage.budget(),
-                ("weaver".into(), hex::encode(secret)),
-            )
-            .map_err(|e| e.to_string())?,
+            )?,
             path,
             keep: None,
         })
@@ -144,11 +140,11 @@ impl TorrentLeg {
     /// Why the pool member the leg holds carries nothing now, when it does
     /// not: no pool on its egress holds it as it was, which revokes the leg,
     /// or it is blocked. None on a leg that holds no member.
-    pub fn member_down(&self) -> Option<String> {
+    pub fn member_down(&self) -> Option<LegDown> {
         let member = self.member.as_ref()?;
         match held(&self.stage, member) {
             Ok(pin) => pin.blocked(),
-            Err(gone) => Some(gone.to_string()),
+            Err(gone) => Some(LegDown::MemberLost(gone)),
         }
     }
     /// The first proxy hop on the leg's path whose own last attempt failed,
@@ -167,7 +163,7 @@ impl TorrentLeg {
     }
     /// Resolves once the leg can carry nothing more: its stage revoked, with
     /// why when its member went from under it.
-    pub fn gone(&self) -> impl std::future::Future<Output = Option<String>> + Send + 'static {
+    pub fn gone(&self) -> impl std::future::Future<Output = Option<LegDown>> + Send + 'static {
         let stage = self.stage.clone();
         let member = self.member.clone();
         async move {
@@ -177,11 +173,11 @@ impl TorrentLeg {
             };
             loop {
                 if stage.is_revoked() {
-                    return member.gone.get().map(ToString::to_string);
+                    return member.gone.get().cloned().map(LegDown::MemberLost);
                 }
                 let pin = match held(&stage, &member) {
                     Ok(pin) => pin,
-                    Err(gone) => return Some(gone.to_string()),
+                    Err(gone) => return Some(LegDown::MemberLost(gone)),
                 };
                 tokio::select! {
                     () = stage.cancelled() => {}
@@ -884,7 +880,7 @@ impl NetworkRuntime {
         position: usize,
         peers: u16,
         timeout: Duration,
-    ) -> Result<Arc<TorrentLeg>, String> {
+    ) -> Result<Arc<TorrentLeg>, RouteError> {
         self.torrent_leg_on(scope, position, None, peers, timeout)
     }
 
@@ -900,7 +896,7 @@ impl NetworkRuntime {
         member: u32,
         peers: u16,
         timeout: Duration,
-    ) -> Result<Arc<TorrentLeg>, String> {
+    ) -> Result<Arc<TorrentLeg>, RouteError> {
         self.torrent_leg_on(scope, position, Some(member), peers, timeout)
     }
 
@@ -913,7 +909,7 @@ impl NetworkRuntime {
         scope: TorrentScope,
         peers: u16,
         timeout: Duration,
-    ) -> Result<(), String> {
+    ) -> Result<(), RouteError> {
         let consumer = Consumer::Torrent(scope);
         if self
             .routes
@@ -933,11 +929,11 @@ impl NetworkRuntime {
         member: Option<u32>,
         peers: u16,
         timeout: Duration,
-    ) -> Result<Arc<TorrentLeg>, String> {
+    ) -> Result<Arc<TorrentLeg>, RouteError> {
         let route = self.route(Consumer::Torrent(scope), peers, timeout)?;
         let (stage, definition) = {
             let legs = route.legs.read().expect("network route legs");
-            let leg = legs.get(position).ok_or("the route has no such leg")?;
+            let leg = legs.get(position).ok_or(MissingPart::Leg)?;
             (leg.stage.clone(), leg.definition.clone())
         };
         let counted = Arc::downgrade(&stage);
@@ -945,7 +941,7 @@ impl NetworkRuntime {
         let (stage, member) = match member {
             None => (stage, None),
             Some(member) => {
-                let pool = pool_of(&definition.path).ok_or("the leg has no pool")?;
+                let pool = pool_of(&definition.path).ok_or(MissingPart::LegPool)?;
                 let key = (pool, definition.egress_id);
                 let stage = self
                     .pools
@@ -953,12 +949,17 @@ impl NetworkRuntime {
                     .expect("network pools")
                     .get(&key)
                     .cloned()
-                    .ok_or_else(|| format!("pool {pool} is not running"))?;
-                let pin = stage.pin_member(member).ok_or_else(|| {
+                    .ok_or(MissingPart::RunningPool(pool))?;
+                let pin =
                     stage
-                        .member_down(member)
-                        .unwrap_or_else(|| format!("proxy {member} cannot be used in pool {pool}"))
-                })?;
+                        .pin_member(member)
+                        .ok_or_else(|| match stage.member_down(member) {
+                            Some(down) => RouteError::LegDown(down),
+                            None => RouteError::MemberUnusable {
+                                proxy: member,
+                                pool,
+                            },
+                        })?;
                 let member = Arc::new(PinnedMember {
                     pools: self.pools.clone(),
                     egress_id: definition.egress_id,
@@ -1004,7 +1005,7 @@ impl NetworkRuntime {
     /// hop, or a pool with no member that is enabled, and nothing falls back
     /// to direct. The first rung's reason is given. A direct path, or a
     /// ladder with one rung that may carry, has none.
-    pub fn path_unusable(&self, path: &LegPath) -> Option<String> {
+    pub fn path_unusable(&self, path: &LegPath) -> Option<LegDown> {
         let LegPath::Ladder {
             rungs,
             direct_fallback: false,
@@ -1014,21 +1015,21 @@ impl NetworkRuntime {
         };
         let config = self.configuration.read().expect("network configuration");
         let proxy = |id: u32| match config.profiles.get(&id) {
-            None => Some(format!("proxy {id} does not exist")),
-            Some(profile) if !profile.enabled => Some(format!("proxy {id} is disabled")),
+            None => Some(LegDown::ProxyMissing(id)),
+            Some(profile) if !profile.enabled => Some(LegDown::ProxyDisabled(id)),
             Some(_) => None,
         };
         let rung = |rung: &Rung| match rung {
             Rung::Proxy { id } => proxy(*id),
             Rung::Chain { ids } => ids.iter().find_map(|id| proxy(*id)),
             Rung::Pool { id } => match config.pools.get(id) {
-                None => Some(format!("pool {id} does not exist")),
-                Some(pool) if !pool.enabled => Some(format!("pool {id} is disabled")),
+                None => Some(LegDown::PoolMissing(*id)),
+                Some(pool) if !pool.enabled => Some(LegDown::PoolDisabled(*id)),
                 Some(pool) => (!pool
                     .member_ids
                     .iter()
                     .any(|member| proxy(*member).is_none()))
-                .then(|| format!("pool {id} has no member that is enabled")),
+                .then_some(LegDown::PoolEmpty(*id)),
             },
         };
         let mut reasons = rungs.iter().map(rung);
@@ -1041,10 +1042,10 @@ impl NetworkRuntime {
     /// when any of its hops does, each keyed as the chain builds it. A hop
     /// fails now while its last word is a failure said within the replan
     /// interval. A pool is not asked here: its members answer for it.
-    pub fn rung_failing(&self, egress_id: u32, rung: &Rung) -> Option<String> {
+    pub fn rung_failing(&self, egress_id: u32, rung: &Rung) -> Option<LegDown> {
         let health = self.route_health.as_ref()?;
         let within = weaver_nntp::plan_timing::timing().replan_interval;
-        match rung {
+        let fault = match rung {
             Rung::Proxy { id } => {
                 health.hops_failing(egress_id, &[std::slice::from_ref(id)], within)
             }
@@ -1053,13 +1054,14 @@ impl NetworkRuntime {
                 health.hops_failing(egress_id, &hops, within)
             }
             Rung::Pool { .. } => None,
-        }
+        };
+        fault.map(LegDown::ProxyFailing)
     }
 
     /// Why each member of pool `pool` on egress `egress_id` that carries
     /// nothing now does not, by id, as `PoolStage::members_down` says. A pool
     /// no route has started yet holds every member up.
-    pub fn pool_members_down(&self, pool: u32, egress_id: u32) -> HashMap<u32, String> {
+    pub fn pool_members_down(&self, pool: u32, egress_id: u32) -> HashMap<u32, LegDown> {
         let key = (pool, egress_id);
         let stage = self.pools.lock().expect("network pools").get(&key).cloned();
         stage.map_or_default(|stage| stage.members_down())
@@ -1073,7 +1075,7 @@ pub fn member_names(stage: &Revocable) -> Arc<weaver_tunnel::pipe::NamesSlot> {
         Arc::new(weaver_tunnel::pipe::NamesSlot::new(
             weaver_tunnel::pipe::Names::new(
                 weaver_tunnel::pipe::DnsChoice::Refused(
-                    "the pool's leg names by no DNS profile".into(),
+                    weaver_tunnel::pipe::NamesRefused::PoolLegUnnamed,
                 ),
                 None,
             ),

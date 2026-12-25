@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    Change, Durable, Facts, Give, Part, Sealed, Shelf, Take, VolumeIndex, decode_parts,
+    Change, Durable, Facts, Give, Part, PartsFault, Sealed, Shelf, Take, VolumeIndex, decode_parts,
     encode_since,
 };
 
@@ -91,7 +91,7 @@ pub enum RootFactsError {
     #[error("the root's facts are version {0}, which this build does not read")]
     Version(u16),
     #[error("the root's facts do not decode: {0}")]
-    Decode(String),
+    Decode(PartsFault),
     #[error("the root's facts do not match the post: {0}")]
     Mismatch(&'static str),
 }
@@ -197,7 +197,7 @@ impl EncodedVolume {
 impl Durable for Encoded {
     const VERSION: u16 = RootFacts::VERSION;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         take.sealed(&self.posted)?;
         for volume in &self.volumes {
             take.shelf(&volume.articles)?;
@@ -208,7 +208,7 @@ impl Durable for Encoded {
         Ok(())
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         give.sealed(&mut self.posted)?;
         for volume in &mut self.volumes {
             give.shelf(&mut volume.articles)?;
@@ -318,7 +318,7 @@ impl ArticleRoot {
         })
     }
 
-    fn encode_whole(&self, encoded: &mut Encoded) -> Result<Encoding, String> {
+    fn encode_whole(&self, encoded: &mut Encoded) -> Result<Encoding, PartsFault> {
         encoded.posted.set(self.posted.clone());
         encoded
             .volumes
@@ -357,7 +357,7 @@ impl ArticleRoot {
         })
     }
 
-    fn encode_changed(&self, encoded: &mut Encoded) -> Result<Encoding, String> {
+    fn encode_changed(&self, encoded: &mut Encoded) -> Result<Encoding, PartsFault> {
         for (index, volume) in encoded.volumes.iter_mut().enumerate() {
             let now = self.marked(index);
             volume.ordered_only = self.map.ordered_only(index);

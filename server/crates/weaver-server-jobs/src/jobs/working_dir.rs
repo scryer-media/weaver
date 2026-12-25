@@ -194,23 +194,33 @@ pub fn is_weaver_owned_working_dir(dir: &Location) -> bool {
         .is_some_and(|root| owned_working_directory(&root, dir).is_ok())
 }
 
-pub fn check_script_directory_owner(path: &Location, job_id: JobId) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("directory has no parent"))?;
+// Why a directory does not stand as a job's own by its ownership marker.
+#[derive(Debug, thiserror::Error)]
+pub enum DirectoryOwnerFault {
+    #[error("directory has no parent")]
+    NoParent,
+    #[error("script directory has a foreign ownership marker")]
+    Foreign,
+    #[error("{0}")]
+    Unread(#[from] std::io::Error),
+}
+
+pub fn check_script_directory_owner(
+    path: &Location,
+    job_id: JobId,
+) -> Result<(), DirectoryOwnerFault> {
+    let parent = path.parent().ok_or(DirectoryOwnerFault::NoParent)?;
     let dir = open_working_directory(&parent, path)?;
     match read_working_marker(&dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
         Ok(stored)
             if marker_job_id(&stored) == Some(job_id)
                 && !matches!(match_marker(path, &stored, job_id), MarkerMatch::Mismatch) =>
         {
             Ok(())
         }
-        Ok(_) => Err(std::io::Error::other(
-            "script directory has a foreign ownership marker",
-        )),
+        Ok(_) => Err(DirectoryOwnerFault::Foreign),
     }
 }
 
@@ -1566,7 +1576,8 @@ async fn staging_dir_reachable(
         }
     })
     .await
-    .map_err(|error| crate::jobs::error::SchedulerError::Internal(error.to_string()))
+    .map_err(|error| crate::jobs::error::SchedulerError::Internal(
+crate::jobs::error::InternalFault::TaskEnded(error)))
 }
 
 async fn remove_staging_dir(
@@ -1575,12 +1586,18 @@ async fn remove_staging_dir(
 ) -> Result<(), crate::jobs::error::SchedulerError> {
     let removed = tokio::task::spawn_blocking(move || remove_job_staging_dir(&staging, id))
         .await
-        .map_err(|error| crate::jobs::error::SchedulerError::Internal(error.to_string()))?;
+        .map_err(|error| {
+            crate::jobs::error::SchedulerError::Internal(
+                crate::jobs::error::InternalFault::TaskEnded(error),
+            )
+        })?;
     match removed {
         Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Err(
-            crate::jobs::error::SchedulerError::Conflict(error.to_string()),
-        ),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            Err(crate::jobs::error::SchedulerError::Conflict(
+                crate::jobs::error::ConflictCause::StagingRefused(error),
+            ))
+        }
         Err(error) => Err(error.into()),
     }
 }

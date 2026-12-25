@@ -415,7 +415,7 @@ async fn routed_post_with(
         Ok(Ok((_, Err(_)))) => Err(VpnProviderRefusal::BadResponse),
         // The route carried the request, and the provider failed it.
         Ok(Err(error)) => {
-            let failure = FetchFailure::of_request(label, &error);
+            let failure = FetchFailure::of_request(label, error);
             Err(refused(label, url, &failure))
         }
         Err(failure) => Err(refused(label, url, &failure)),

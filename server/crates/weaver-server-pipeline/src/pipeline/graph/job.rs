@@ -55,6 +55,11 @@ pub enum GraphError {
     Inconsistent(#[from] Inconsistent),
 }
 
+// The job's work still holds its files: completion takes none yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("graph storage is still in use before delivery")]
+pub struct StorageInUse;
+
 impl GraphError {
     // The device a write found no room on, when that is all that failed:
     // the job waits for room there rather than failing.
@@ -78,31 +83,19 @@ impl GraphError {
         )
     }
 
-    // What the failure is to the job: a file's I/O error classed as the
-    // extractors class theirs, and named as a full disk when it is one, a
-    // refusal as the refusal, anything else terminal.
-    pub(crate) fn to_extraction(&self) -> ExtractionError {
-        let write = match self {
-            Self::Write(write) => write,
-            Self::Inconsistent(inconsistent) => {
-                return ExtractionError::terminal(format!("{self}: {inconsistent}"));
-            }
-        };
-        let message = format!("{self}: {write}");
-        match write {
-            WriteError::Leaf(LeafError::Io { source, .. }) => {
-                let message = if crate::operations::is_out_of_space(source) {
-                    format!("{message}: filesystem out of space or over quota")
-                } else {
-                    message
-                };
-                ExtractionError::from_io(message, source)
-            }
-            WriteError::Refused(failure) => ExtractionError::rejected(failure.clone()),
-            WriteError::LeftAtStop
-            | WriteError::UnknownMember { .. }
-            | WriteError::StaleRecovery { .. }
-            | WriteError::ProofUnreadable { .. } => ExtractionError::terminal(message),
+    // What the failure is to the job: a refusal as the refusal, anything
+    // else as the graph's own.
+    pub(crate) fn into_extraction(self) -> ExtractionError {
+        match self {
+            Self::Write(WriteError::Refused(refusal)) => ExtractionError::Refused(refusal),
+            write @ (Self::Write(
+                WriteError::Leaf(_)
+                | WriteError::LeftAtStop
+                | WriteError::UnknownMember { .. }
+                | WriteError::StaleRecovery { .. }
+                | WriteError::ProofUnreadable { .. },
+            )
+            | Self::Inconsistent(_)) => ExtractionError::Graph(write),
         }
     }
 }
@@ -986,7 +979,7 @@ impl GraphJob {
 
     // Read the job's content policy if it is still unread, and judge the
     // names that waited for it.
-    pub(crate) fn learn_policy(&mut self) -> Result<(), String> {
+    pub(crate) fn learn_policy(&mut self) -> Result<(), super::limits::PolicyUnread> {
         self.writer.learn_policy()
     }
 
@@ -1310,10 +1303,10 @@ impl GraphJob {
     // Hand storage to completion. The graph only classifies what was
     // consumed; its adapter releases every handle before returning paths
     // completion may remove. A logical volume close is not an OS close.
-    pub fn release_delivery_files(&mut self) -> Result<Vec<Location>, &'static str> {
+    pub fn release_delivery_files(&mut self) -> Result<Vec<Location>, StorageInUse> {
         self.refresh_coming();
         if self.work_pending() || self.runs.live() || self.moves_waiting() {
-            return Err("graph storage is still in use before delivery");
+            return Err(StorageInUse);
         }
         // The spent rule holds in every namespace, not the root's alone: a
         // recovery set an archive held, or a volume an object below the root

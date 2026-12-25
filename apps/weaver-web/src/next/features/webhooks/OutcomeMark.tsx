@@ -6,10 +6,21 @@ import { settingsIds } from "@/next/testids";
 import { RecordStatus } from "../../components/cards";
 import { Square } from "../../components/chrome";
 import { WV } from "../../data/palette";
-import type { WebhookFailure, WebhookOutcome } from "./types";
-import { failureText, OUTCOME_LABELS } from "./words";
+import { isOneOf } from "../../data/named";
+import {
+  WEBHOOK_OUTCOMES,
+  type Named,
+  type WebhookFailure,
+  type WebhookOutcome,
+} from "./types";
+import { failureText, outcomeLabel } from "./words";
 
-const OUTCOME_TONE: Record<WebhookOutcome, { color: string; text: string }> = {
+interface Tone {
+  color: string;
+  text: string;
+}
+
+const OUTCOME_TONE: Record<WebhookOutcome, Tone> = {
   WAITING: { color: WV.inert, text: "text-wv-muted" },
   WAITING_FOR_ROUTE: { color: WV.warn, text: "text-wv-warn" },
   RETRYING: { color: WV.warn, text: "text-wv-warn" },
@@ -18,19 +29,24 @@ const OUTCOME_TONE: Record<WebhookOutcome, { color: string; text: string }> = {
   DROPPED: { color: WV.error, text: "text-wv-error-text" },
 };
 
+const UNKNOWN_TONE: Tone = { color: WV.inert, text: "text-wv-muted" };
+
+const outcomeTone = (outcome: Named<WebhookOutcome>) =>
+  isOneOf(WEBHOOK_OUTCOMES, outcome) ? OUTCOME_TONE[outcome] : UNKNOWN_TONE;
+
 /** How a delivery stands: a square of its colour and the word beside it, then the cause where it has one. */
 export function OutcomeMark({
   outcome,
   cause = null,
   httpStatus = null,
 }: {
-  outcome: WebhookOutcome;
-  cause?: WebhookFailure | null;
+  outcome: Named<WebhookOutcome>;
+  cause?: Named<WebhookFailure> | null;
   httpStatus?: number | null;
 }) {
   const t = useTranslate();
-  const tone = OUTCOME_TONE[outcome];
-  const word = t(OUTCOME_LABELS[outcome]);
+  const tone = outcomeTone(outcome);
+  const word = outcomeLabel(t, outcome);
   const why = cause === null ? null : failureText(t, cause, httpStatus);
   return (
     <span
@@ -55,15 +71,15 @@ export function OutcomeStatus({
   cause = null,
   httpStatus = null,
 }: {
-  outcome: WebhookOutcome;
-  cause?: WebhookFailure | null;
+  outcome: Named<WebhookOutcome>;
+  cause?: Named<WebhookFailure> | null;
   httpStatus?: number | null;
 }) {
   const t = useTranslate();
   return (
-    <RecordStatus color={OUTCOME_TONE[outcome].color}>
+    <RecordStatus color={outcomeTone(outcome).color}>
       {[
-        t(OUTCOME_LABELS[outcome]),
+        outcomeLabel(t, outcome),
         ...(cause === null ? [] : [failureText(t, cause, httpStatus)]),
       ].join(" · ")}
     </RecordStatus>

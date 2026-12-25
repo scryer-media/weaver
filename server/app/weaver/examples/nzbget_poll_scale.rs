@@ -61,6 +61,7 @@ fn job(id: u64) -> JobInfo {
         protocol: Default::default(),
         job_hash: None,
         name: format!("Silver.Horizon.S05E{id:05}.1080p.BluRay.DD5.1.x264-WVR"),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

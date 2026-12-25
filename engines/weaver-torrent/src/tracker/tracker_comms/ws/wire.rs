@@ -150,25 +150,39 @@ pub(super) enum Incoming {
     Unassigned,
 }
 
-// A refusal may echo an account or a bare passkey. Only fixed labels
-// can reach tracker status, logs and read-only callers.
-fn public_refusal(mut reason: String) -> &'static str {
+// What a tracker's refusal is about. A refusal may echo an account or a bare
+// passkey, so only these fixed labels reach tracker status, logs and
+// read-only callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(in crate::tracker::tracker_comms) enum Refusal {
+    #[error("Tracker authorization failed")]
+    Authorization,
+    #[error("Torrent not registered")]
+    NotRegistered,
+    #[error("Tracker rate limit reached")]
+    RateLimited,
+    #[error("Tracker rejected announce")]
+    Rejected,
+}
+
+// Reads the tracker's words once: a WebSocket tracker gives no code.
+fn refusal_of(mut reason: String) -> Refusal {
     reason.truncate(reason.floor_char_boundary(1024));
     reason.make_ascii_lowercase();
     let mentions = |terms: &[&str]| terms.iter().any(|term| reason.contains(term));
     if mentions(&["passkey", "auth", "login", "credential"]) {
-        "Tracker authorization failed"
+        Refusal::Authorization
     } else if mentions(&[
         "unregistered",
         "not registered",
         "torrent not found",
         "unknown torrent",
     ]) {
-        "Torrent not registered"
+        Refusal::NotRegistered
     } else if mentions(&["too many", "rate limit", "slow down", "interval"]) {
-        "Tracker rate limit reached"
+        Refusal::RateLimited
     } else {
-        "Tracker rejected announce"
+        Refusal::Rejected
     }
 }
 
@@ -203,9 +217,8 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
                 return Some(Incoming::Reply(
                     hash,
                     Err(Refused {
-                        reason: public_refusal(reason).into(),
+                        reason: RefusedReason::Socket(refusal_of(reason)),
                         retry_interval: retry,
-                        failure: true,
                     }),
                 ));
             }
@@ -256,6 +269,33 @@ mod tests {
             panic!("expected an announce acknowledgement");
         };
         assert_eq!(reply.warning, None);
+    }
+
+    // A refusal is read once into what it is about, and says only that.
+    #[test]
+    fn a_refusal_reads_as_what_it_is_about() {
+        for (said, about, words) in [
+            (
+                "Invalid passkey s3cret",
+                Refusal::Authorization,
+                "Tracker authorization failed",
+            ),
+            (
+                "unregistered torrent",
+                Refusal::NotRegistered,
+                "Torrent not registered",
+            ),
+            (
+                "slow down",
+                Refusal::RateLimited,
+                "Tracker rate limit reached",
+            ),
+            ("no", Refusal::Rejected, "Tracker rejected announce"),
+        ] {
+            let refusal = refusal_of(said.to_owned());
+            assert_eq!(refusal, about);
+            assert_eq!(refusal.to_string(), words);
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ pub mod bundles;
 pub mod cache;
 pub mod completed_files;
 pub mod database;
-pub mod failure_kind;
+pub mod event_kind;
 pub mod job_history_queries;
 pub mod job_report;
 pub mod model;

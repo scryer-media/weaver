@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::{RefusalCode, RefusalWord};
 
 use std::collections::{HashMap, HashSet};
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
@@ -27,7 +28,7 @@ use crate::jobs::types::{
     SemanticPromotionResult, StageNzbUploadInput, StagedNzbSubmissionResult, StagedNzbUploadResult,
     SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitMetadataError,
     SubmitNzbInput, SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state,
-    normalize_priority_value, queue_item_from_job, queue_item_from_submission, submit_metadata,
+    queue_item_from_job, queue_item_from_submission, submit_metadata,
 };
 use crate::{ScheduledResumeCoordinator, ScheduledResumeError};
 use weaver_server_core::ingest::{
@@ -156,9 +157,9 @@ impl JobsMutation {
                 (NzbSource::Bytes(bytes), filename, source_url)
             }
             (None, Some(upload)) => {
-                let upload = upload
-                    .value(ctx)
-                    .map_err(|e| graphql_error("INVALID_INPUT", format!("invalid upload: {e}")))?;
+                let upload = upload.value(ctx).map_err(|e| {
+                    graphql_error(RefusalCode::InvalidInput, format!("invalid upload: {e}"))
+                })?;
                 let filename =
                     (!upload.filename.trim().is_empty()).then_some(upload.filename.clone());
                 let (kind, decoded) = classify_upload(&upload, true)
@@ -177,7 +178,7 @@ impl JobsMutation {
             }
             _ => {
                 return Err(graphql_error(
-                    "INVALID_INPUT",
+                    RefusalCode::InvalidInput,
                     "submit requires exactly one of text or upload",
                 ));
             }
@@ -290,7 +291,7 @@ impl JobsMutation {
     ) -> Result<SubmitStagedNzbsResult> {
         if input.staged_upload_ids.is_empty() {
             return Err(graphql_error(
-                "INVALID_INPUT",
+                RefusalCode::InvalidInput,
                 "submitStagedNzbs requires at least one staged upload id",
             ));
         }
@@ -467,7 +468,8 @@ impl JobsMutation {
                             result.message.unwrap_or_else(|| {
                                 result
                                     .error_code
-                                    .unwrap_or_else(|| "submission rejected".to_string())
+                                    .map_or("submission rejected", |word| word.0.as_str())
+                                    .to_string()
                             }),
                         ),
                         Err(error) => (None, None, error.to_string()),
@@ -559,14 +561,7 @@ impl JobsMutation {
                 Err(error) => CancelJobResult {
                     id: job_id.0,
                     cancelled: false,
-                    error_code: Some(
-                        match error {
-                            SchedulerError::JobNotFound(_) => "NOT_FOUND",
-                            SchedulerError::Conflict(_) => "CONFLICT",
-                            _ => "INTERNAL",
-                        }
-                        .to_string(),
-                    ),
+                    error_code: Some(RefusalWord(crate::jobs::batch::queue_code(&error))),
                     message: Some(error.to_string()),
                 },
             })
@@ -709,14 +704,14 @@ impl JobsMutation {
         // database unchanged unless that final, race-free cancellation succeeds.
         match handle.cancel_semantic_bad(JobId(id)).await {
             Ok(()) | Err(SchedulerError::JobNotFound(_)) => {}
-            Err(SchedulerError::Conflict(message)) => {
+            Err(SchedulerError::Conflict(cause)) => {
                 return Ok(SemanticPromotionResult {
                     accepted: false,
                     job_id: None,
-                    message: Some(message),
+                    message: Some(cause.to_string()),
                 });
             }
-            Err(error) => return Err(graphql_error("CONFLICT", error.to_string())),
+            Err(error) => return Err(graphql_error(RefusalCode::Conflict, error.to_string())),
         }
         let marked = spawn_blocking_with(
             {
@@ -780,7 +775,7 @@ impl JobsMutation {
         let ids = distinct_in_order(ids);
         if ids.is_empty() || ids.len() > MAX_ARCHIVE_HISTORY_IDS {
             return Err(graphql_error(
-                "INVALID_INPUT",
+                RefusalCode::InvalidInput,
                 format!("give between 1 and {MAX_ARCHIVE_HISTORY_IDS} history ids"),
             ));
         }
@@ -847,7 +842,12 @@ impl JobsMutation {
         priority: Option<String>,
     ) -> Result<bool> {
         let handle = ctx.data::<SchedulerHandle>()?;
-        let update = job_update(ctx, category.as_deref(), priority.as_deref()).await?;
+        let mut update = job_update(ctx, category.as_deref()).await?;
+        if let Some(priority) = priority {
+            let priority = QueuePriority::parse(&priority)
+                .map_err(|unknown| graphql_error(RefusalCode::InvalidInput, unknown.to_string()))?;
+            update.metadata_edits.push(priority_edit(priority));
+        }
         for &id in &ids {
             handle
                 .update_job(JobId(id), update.clone())
@@ -903,7 +903,7 @@ impl JobsMutation {
         target: QueueBatchTarget,
         category: String,
     ) -> Result<QueueBatchResult> {
-        let update = job_update(ctx, Some(&category), None).await?;
+        let update = job_update(ctx, Some(&category)).await?;
         run_batch(ctx, &target, QueueBatchOp::Update(update)).await
     }
     /// Give every job the target names `priority`.
@@ -914,12 +914,10 @@ impl JobsMutation {
         target: QueueBatchTarget,
         priority: QueuePriority,
     ) -> Result<QueueBatchResult> {
-        let priority = match priority {
-            QueuePriority::High => "HIGH",
-            QueuePriority::Normal => "NORMAL",
-            QueuePriority::Low => "LOW",
+        let update = JobUpdate {
+            metadata_edits: vec![priority_edit(priority)],
+            ..JobUpdate::default()
         };
-        let update = job_update(ctx, None, Some(priority)).await?;
         run_batch(ctx, &target, QueueBatchOp::Update(update)).await
     }
     /// Set or clear a queued job's archive/unpack password. Passing null or
@@ -962,7 +960,10 @@ impl JobsMutation {
             QueueMoveKind::Top => QueueMoveTarget::Top,
             QueueMoveKind::Bottom => QueueMoveTarget::Bottom,
             QueueMoveKind::Offset => QueueMoveTarget::Offset(offset.ok_or_else(|| {
-                graphql_error("INVALID_INPUT", "offset is required when kind is OFFSET")
+                graphql_error(
+                    RefusalCode::InvalidInput,
+                    "offset is required when kind is OFFSET",
+                )
             })?),
         };
         map_scheduler_result(handle.reorder_job(JobId(id), target).await)?;
@@ -1222,23 +1223,27 @@ impl JobsMutation {
 fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
     match error {
         SchedulerError::JobNotFound(job_id) => {
-            graphql_error("NOT_FOUND", format!("job {job_id} not found"))
+            graphql_error(RefusalCode::NotFound, format!("job {job_id} not found"))
         }
-        SchedulerError::JobExists(job_id) => {
-            graphql_error("CONFLICT", format!("job {job_id} already exists"))
+        SchedulerError::JobExists(job_id) => graphql_error(
+            RefusalCode::Conflict,
+            format!("job {job_id} already exists"),
+        ),
+        SchedulerError::Conflict(cause) => graphql_error(RefusalCode::Conflict, cause.to_string()),
+        SchedulerError::FilesUnsettled(why) => {
+            graphql_error(RefusalCode::Conflict, why.to_string())
         }
-        SchedulerError::Conflict(message) => graphql_error("CONFLICT", message),
-        SchedulerError::FilesUnsettled(why) => graphql_error("CONFLICT", why.to_string()),
         SchedulerError::SemanticSuperseded => graphql_error(
-            "PARKED",
+            RefusalCode::Parked,
             "semantic candidate was superseded before materialization",
         ),
-        SchedulerError::InvalidInput(message) => graphql_error("INVALID_INPUT", message),
-        SchedulerError::Internal(message) => graphql_error("INTERNAL", message),
-        SchedulerError::Other(message) => graphql_error("INTERNAL", message),
-        SchedulerError::ChannelClosed => graphql_error("INTERNAL", "channel closed"),
+        SchedulerError::InvalidInput(fault) => {
+            graphql_error(RefusalCode::InvalidInput, fault.to_string())
+        }
+        SchedulerError::Internal(fault) => graphql_error(RefusalCode::Internal, fault.to_string()),
+        SchedulerError::ChannelClosed => graphql_error(RefusalCode::Internal, "channel closed"),
         SchedulerError::Assembly(error) => {
-            graphql_error("INTERNAL", format!("assembly error: {error}"))
+            graphql_error(RefusalCode::Internal, format!("assembly error: {error}"))
         }
         SchedulerError::State(weaver_server_core::StateError::Refused(refusal)) => {
             crate::observability::reasoned_refusal_error(refusal)
@@ -1247,7 +1252,9 @@ fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
             crate::observability::state_code(&error),
             format!("state error: {error}"),
         ),
-        SchedulerError::Io(error) => graphql_error("INTERNAL", format!("i/o error: {error}")),
+        SchedulerError::Io(error) => {
+            graphql_error(RefusalCode::Internal, format!("i/o error: {error}"))
+        }
     }
 }
 
@@ -1314,11 +1321,7 @@ async fn delete_history_ids(
 
 // The edit a category and/or priority change makes to a job. The category
 // resolves as a submission's does; the empty string clears it.
-async fn job_update(
-    ctx: &Context<'_>,
-    category: Option<&str>,
-    priority: Option<&str>,
-) -> Result<JobUpdate> {
+async fn job_update(ctx: &Context<'_>, category: Option<&str>) -> Result<JobUpdate> {
     let mut update = JobUpdate::default();
     if let Some(category) = category {
         let resolved = weaver_server_core::ingest::resolve_submission_category(
@@ -1326,17 +1329,17 @@ async fn job_update(
             Some(category),
         )
         .await
-        .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
+        .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         update.category = resolved.map_or(FieldUpdate::Clear, FieldUpdate::Set);
     }
-    if let Some(priority) = priority {
-        let priority = normalize_priority_value(priority)
-            .map_err(|message| graphql_error("INVALID_INPUT", message))?;
-        update
-            .metadata_edits
-            .push((PRIORITY_ATTRIBUTE_KEY.to_string(), Some(priority)));
-    }
     Ok(update)
+}
+
+fn priority_edit(priority: QueuePriority) -> (String, Option<String>) {
+    (
+        PRIORITY_ATTRIBUTE_KEY.to_string(),
+        Some(priority.as_str().to_string()),
+    )
 }
 
 async fn run_batch(
@@ -1365,7 +1368,7 @@ fn map_scheduler_result<T>(result: std::result::Result<T, SchedulerError>) -> Re
 fn resume_deadline(secs: u64) -> Result<u64> {
     if !(1..=MAX_RESUME_AFTER_SECS).contains(&secs) {
         return Err(graphql_error(
-            "INVALID_INPUT",
+            RefusalCode::InvalidInput,
             "resumeAfterSecs must be between 1 and 2592000",
         ));
     }
@@ -1379,13 +1382,13 @@ fn resume_deadline(secs: u64) -> Result<u64> {
 fn map_scheduled_resume_result<T>(
     result: std::result::Result<T, ScheduledResumeError>,
 ) -> Result<T> {
-    result.map_err(|error| graphql_error("SCHEDULER_ERROR", error.to_string()))
+    result.map_err(|error| graphql_error(RefusalCode::SchedulerError, error.to_string()))
 }
 
 fn caller_identity(ctx: &Context<'_>) -> Result<CallerIdentity> {
     ctx.data::<CallerIdentity>()
         .cloned()
-        .map_err(|_| graphql_error("INTERNAL", "missing caller identity"))
+        .map_err(|_| graphql_error(RefusalCode::Internal, "missing caller identity"))
 }
 
 // Refuse a magnet link past the text bound as invalid input, as every
@@ -1393,7 +1396,7 @@ fn caller_identity(ctx: &Context<'_>) -> Result<CallerIdentity> {
 fn magnet_within_bound(bytes: &[u8]) -> Result<()> {
     if weaver_server_core::ingest::classify::oversized_magnet(bytes) {
         return Err(graphql_error(
-            "INVALID_INPUT",
+            RefusalCode::InvalidInput,
             weaver_server_core::ingest::classify::magnet_too_long(),
         ));
     }
@@ -1670,7 +1673,7 @@ fn submission_result_from_error(
             item: None,
             duplicate_decision: Some(DuplicateDecisionInfo::from(&decision)),
             semantic_duplicate: None,
-            error_code: Some("DUPLICATE_BLOCKED".to_string()),
+            error_code: Some(RefusalWord(RefusalCode::DuplicateBlocked)),
             message: Some("duplicate submission blocked".to_string()),
         }),
         SubmitNzbError::IdempotencyConflict { job_id } => Ok(SubmissionResult {
@@ -1681,7 +1684,7 @@ fn submission_result_from_error(
             item: None,
             duplicate_decision: None,
             semantic_duplicate: None,
-            error_code: Some("IDEMPOTENCY_CONFLICT".to_string()),
+            error_code: Some(RefusalWord(RefusalCode::IdempotencyConflict)),
             message: Some(format!("idempotency key is already bound to job {job_id}")),
         }),
         other => Err(other),
@@ -1724,7 +1727,9 @@ async fn submit_from_facade_input(
                 .map_err(crate::jobs::staging::upload_refusal)?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&b64)
-                .map_err(|e| graphql_error("INVALID_INPUT", format!("invalid base64: {e}")))?;
+                .map_err(|e| {
+                    graphql_error(RefusalCode::InvalidInput, format!("invalid base64: {e}"))
+                })?;
             (Some(bytes), None, input.filename)
         }
         (None, Some(url), None) => {
@@ -1741,16 +1746,16 @@ async fn submit_from_facade_input(
             )
         }
         (None, None, Some(upload)) => {
-            let upload = upload
-                .value(ctx)
-                .map_err(|e| graphql_error("INVALID_INPUT", format!("invalid upload: {e}")))?;
+            let upload = upload.value(ctx).map_err(|e| {
+                graphql_error(RefusalCode::InvalidInput, format!("invalid upload: {e}"))
+            })?;
             let upload_filename =
                 (!upload.filename.trim().is_empty()).then_some(upload.filename.clone());
             (None, Some(upload), input.filename.or(upload_filename))
         }
         _ => {
             return Err(graphql_error(
-                "INVALID_INPUT",
+                RefusalCode::InvalidInput,
                 "submitNzb requires exactly one of url, nzbBase64, or nzbUpload",
             ));
         }
@@ -1811,7 +1816,7 @@ async fn resolve_existing_dir(ctx: &Context<'_>, raw: Option<&str>) -> Result<Op
             .any(|component| matches!(component, std::path::Component::ParentDir))
     {
         return Err(graphql_error(
-            "INVALID_INPUT",
+            RefusalCode::InvalidInput,
             "existingDir must be an absolute path with no '..'",
         ));
     }
@@ -1833,10 +1838,15 @@ async fn resolve_existing_dir(ctx: &Context<'_>, raw: Option<&str>) -> Result<Op
             Some((canonical, resolved_complete, resolved_categories))
         })
         .await
-        .map_err(|error| graphql_error("INTERNAL", format!("existingDir check failed: {error}")))?
+        .map_err(|error| {
+            graphql_error(
+                RefusalCode::Internal,
+                format!("existingDir check failed: {error}"),
+            )
+        })?
         .ok_or_else(|| {
             graphql_error(
-                "INVALID_INPUT",
+                RefusalCode::InvalidInput,
                 "existingDir does not exist or is not a directory",
             )
         })?;
@@ -1847,13 +1857,16 @@ async fn resolve_existing_dir(ctx: &Context<'_>, raw: Option<&str>) -> Result<Op
         &resolved_categories,
     ) {
         return Err(graphql_error(
-            "FORBIDDEN",
+            RefusalCode::Forbidden,
             "existingDir is outside the allowed download folders",
         ));
     }
-    let resolved_str = resolved
-        .to_str()
-        .ok_or_else(|| graphql_error("INVALID_INPUT", "existingDir path must be valid UTF-8"))?;
+    let resolved_str = resolved.to_str().ok_or_else(|| {
+        graphql_error(
+            RefusalCode::InvalidInput,
+            "existingDir path must be valid UTF-8",
+        )
+    })?;
     Ok(Some(resolved_str.to_owned()))
 }
 
@@ -1948,12 +1961,12 @@ async fn submit_nzb_source(ctx: &Context<'_>, nzb: NzbSubmission) -> Result<Subm
 async fn fetch_url(ctx: &Context<'_>, url: &str, category: Option<&str>) -> Result<FetchedNzb> {
     let fetched = match ctx.data::<SchedulerHandle>()?.proxy_runtime() {
         Some(runtime) => fetch_nzb_from_url(&runtime, url).await,
-        None => Err(SubmitNzbError::Fetch("NZB request has no route".into())),
+        None => Err(weaver_server_core::ingest::NzbFetchFault::NoRoute.into()),
     };
     if fetched.is_err() {
         raise_url_completed(ctx.data::<Database>()?, url, category, UrlStatus::Failure).await;
     }
-    fetched.map_err(|e| graphql_error("INVALID_INPUT", e.to_string()))
+    fetched.map_err(|e| graphql_error(RefusalCode::InvalidInput, e.to_string()))
 }
 
 // A submission another class takes goes to it, with its refusal in its own
@@ -1961,7 +1974,7 @@ async fn fetch_url(ctx: &Context<'_>, url: &str, category: Option<&str>) -> Resu
 async fn add_to_class(ctx: &Context<'_>, submission: Submission) -> Result<SubmissionResult> {
     let Some(protocol) = submission.kind.protocol() else {
         return Err(graphql_error(
-            "INVALID_INPUT",
+            RefusalCode::InvalidInput,
             "nothing takes this submission",
         ));
     };
@@ -1970,7 +1983,7 @@ async fn add_to_class(ctx: &Context<'_>, submission: Submission) -> Result<Submi
         Ok(Route::Class(intake)) => intake.add(submission).await,
         Ok(Route::Pipeline) => {
             return Err(graphql_error(
-                "INVALID_INPUT",
+                RefusalCode::InvalidInput,
                 "the pipeline takes this submission, not a class",
             ));
         }
@@ -1996,7 +2009,7 @@ fn held_class(class: ProtocolGql) -> Result<HeldClass> {
     let protocol = Protocol::from(class);
     HeldClass::of(protocol).ok_or_else(|| {
         graphql_error(
-            "INVALID_INPUT",
+            RefusalCode::InvalidInput,
             format!("the {} class has no pause of its own", protocol.as_str()),
         )
     })
@@ -2015,16 +2028,16 @@ fn goes_to_class(ctx: &Context<'_>, kind: &Kind) -> Result<bool> {
 /// refusal to its code.
 pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> async_graphql::Error {
     let code = match refusal.reason {
-        RefusalReason::Invalid => "INVALID_INPUT",
+        RefusalReason::Invalid => RefusalCode::InvalidInput,
         RefusalReason::Refused
         | RefusalReason::Removing
         | RefusalReason::FilesLeaving
-        | RefusalReason::NoIntake => "REFUSED",
-        RefusalReason::Duplicate(_) => "DUPLICATE",
-        RefusalReason::NoNetwork => "NO_NETWORK",
-        RefusalReason::State => "INTERNAL",
+        | RefusalReason::NoIntake => RefusalCode::Refused,
+        RefusalReason::Duplicate(_) => RefusalCode::Duplicate,
+        RefusalReason::NoNetwork => RefusalCode::NoNetwork,
+        RefusalReason::State => RefusalCode::Internal,
         RefusalReason::Off | RefusalReason::Unavailable | RefusalReason::NotRunning => {
-            protocol.names().disabled_code.as_str()
+            RefusalCode::Disabled(protocol.names().disabled_code)
         }
     };
     graphql_error(code, refusal.text)
@@ -2112,7 +2125,8 @@ mod tests {
             job_id,
             job_hash: None,
             name: format!("job-{job_id}"),
-            status: "failed".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Failed,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,

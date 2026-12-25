@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::error::Refusal;
+use weaver_server_db::persistence::refusal_code::RefusalCode;
+pub use weaver_server_db::persistence::refusal_code::VpnProviderRefusalCode;
 
 // Why a VPN provider account request was refused. Each variant is one
 // sentence; `code` names the condition and is part of the API. No variant
@@ -70,39 +72,39 @@ pub enum VpnProviderRefusal {
 }
 
 impl VpnProviderRefusal {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> VpnProviderRefusalCode {
         match self {
-            Self::AccountNotFound => "VPN_ACCOUNT_NOT_FOUND",
-            Self::AccountLimitReached => "VPN_ACCOUNT_LIMIT_REACHED",
-            Self::AccountLabelLength => "VPN_ACCOUNT_LABEL_LENGTH",
-            Self::AccountNeedsSignIn => "VPN_ACCOUNT_NEEDS_SIGN_IN",
-            Self::CredentialsMissing => "VPN_SIGN_IN_CREDENTIALS_MISSING",
-            Self::ProviderUnknown => "VPN_PROVIDER_UNKNOWN",
-            Self::SignInNotSupported => "VPN_SIGN_IN_NOT_SUPPORTED",
-            Self::FilterUnsupported => "VPN_SERVER_FILTER_UNSUPPORTED",
-            Self::FilterLength => "VPN_SERVER_FILTER_LENGTH",
-            Self::SignInRefused => "VPN_SIGN_IN_REFUSED",
-            Self::TotpRefused => "VPN_TOTP_REFUSED",
-            Self::TotpCodeInvalid => "VPN_TOTP_CODE_INVALID",
-            Self::Fido2Unsupported => "VPN_FIDO2_UNSUPPORTED",
-            Self::VpnScopeMissing => "VPN_SCOPE_MISSING",
-            Self::ServerProofMismatch => "VPN_SERVER_PROOF_MISMATCH",
-            Self::PasswordVersionUnsupported => "VPN_PASSWORD_VERSION_UNSUPPORTED",
-            Self::ClientOutdated => "VPN_CLIENT_OUTDATED",
-            Self::SessionRejected => "VPN_SESSION_REJECTED",
-            Self::Unreachable { .. } => "VPN_PROVIDER_UNREACHABLE",
-            Self::DnsFailed { .. } => "VPN_PROVIDER_DNS_FAILED",
-            Self::AddressRefused { .. } => "VPN_PROVIDER_ADDRESS_REFUSED",
-            Self::TlsFailed { .. } => "VPN_PROVIDER_TLS_FAILED",
-            Self::TimedOut { .. } => "VPN_PROVIDER_TIMED_OUT",
-            Self::ConnectionRefused { .. } => "VPN_PROVIDER_CONNECTION_REFUSED",
-            Self::ConnectionFailed { .. } => "VPN_PROVIDER_CONNECTION_FAILED",
-            Self::Redirected { .. } => "VPN_PROVIDER_REDIRECTED",
-            Self::BadResponse => "VPN_PROVIDER_BAD_RESPONSE",
-            Self::ProviderError { .. } => "VPN_PROVIDER_ERROR",
-            Self::VerificationInvalid => "VPN_VERIFICATION_INVALID",
-            Self::ServerNotFound => "VPN_SERVER_NOT_FOUND",
-            Self::ServerSelectionInvalid => "VPN_SERVER_SELECTION_INVALID",
+            Self::AccountNotFound => VpnProviderRefusalCode::AccountNotFound,
+            Self::AccountLimitReached => VpnProviderRefusalCode::AccountLimitReached,
+            Self::AccountLabelLength => VpnProviderRefusalCode::AccountLabelLength,
+            Self::AccountNeedsSignIn => VpnProviderRefusalCode::AccountNeedsSignIn,
+            Self::CredentialsMissing => VpnProviderRefusalCode::SignInCredentialsMissing,
+            Self::ProviderUnknown => VpnProviderRefusalCode::ProviderUnknown,
+            Self::SignInNotSupported => VpnProviderRefusalCode::SignInNotSupported,
+            Self::FilterUnsupported => VpnProviderRefusalCode::ServerFilterUnsupported,
+            Self::FilterLength => VpnProviderRefusalCode::ServerFilterLength,
+            Self::SignInRefused => VpnProviderRefusalCode::SignInRefused,
+            Self::TotpRefused => VpnProviderRefusalCode::TotpRefused,
+            Self::TotpCodeInvalid => VpnProviderRefusalCode::TotpCodeInvalid,
+            Self::Fido2Unsupported => VpnProviderRefusalCode::Fido2Unsupported,
+            Self::VpnScopeMissing => VpnProviderRefusalCode::ScopeMissing,
+            Self::ServerProofMismatch => VpnProviderRefusalCode::ServerProofMismatch,
+            Self::PasswordVersionUnsupported => VpnProviderRefusalCode::PasswordVersionUnsupported,
+            Self::ClientOutdated => VpnProviderRefusalCode::ClientOutdated,
+            Self::SessionRejected => VpnProviderRefusalCode::SessionRejected,
+            Self::Unreachable { .. } => VpnProviderRefusalCode::ProviderUnreachable,
+            Self::DnsFailed { .. } => VpnProviderRefusalCode::ProviderDnsFailed,
+            Self::AddressRefused { .. } => VpnProviderRefusalCode::ProviderAddressRefused,
+            Self::TlsFailed { .. } => VpnProviderRefusalCode::ProviderTlsFailed,
+            Self::TimedOut { .. } => VpnProviderRefusalCode::ProviderTimedOut,
+            Self::ConnectionRefused { .. } => VpnProviderRefusalCode::ProviderConnectionRefused,
+            Self::ConnectionFailed { .. } => VpnProviderRefusalCode::ProviderConnectionFailed,
+            Self::Redirected { .. } => VpnProviderRefusalCode::ProviderRedirected,
+            Self::BadResponse => VpnProviderRefusalCode::ProviderBadResponse,
+            Self::ProviderError { .. } => VpnProviderRefusalCode::ProviderError,
+            Self::VerificationInvalid => VpnProviderRefusalCode::VerificationInvalid,
+            Self::ServerNotFound => VpnProviderRefusalCode::ServerNotFound,
+            Self::ServerSelectionInvalid => VpnProviderRefusalCode::ServerSelectionInvalid,
         }
     }
 
@@ -232,7 +234,8 @@ impl std::fmt::Display for VpnProviderRefusal {
 impl From<&VpnProviderRefusal> for Refusal {
     fn from(refusal: &VpnProviderRefusal) -> Self {
         Self {
-            code: refusal.code(),
+            code: RefusalCode::Vpn(refusal.code()),
+            reason: None,
             message: refusal.to_string(),
             params: refusal.params(),
         }

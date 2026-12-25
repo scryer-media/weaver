@@ -48,7 +48,7 @@ fn a_tracker_off_i2p_on_an_i2p_route_is_skipped() {
         anyhow::Error::new(crate::core::net::OffI2p),
         anyhow::Error::new(weaver_tunnel::i2p::http::HttpFault::OffI2p),
     ] {
-        let failure = super::AnnounceError::from(&error.context("http://tracker.example/a"));
+        let failure = super::AnnounceError::from(error.context("http://tracker.example/a"));
         assert_eq!(failure.kind, AnnounceErrorKind::Skipped);
     }
 }
@@ -524,7 +524,7 @@ async fn an_i2p_tracker_on_a_route_with_no_i2p_says_so_and_sends_nothing() {
     assert!(failed.next_announce.is_some());
     let error = failed.last.unwrap().result.unwrap_err();
     assert_eq!(
-        (error.kind, error.message.as_str()),
+        (error.kind, error.message().as_str()),
         (AnnounceErrorKind::NoI2p, "the route has no I2P")
     );
     assert!(route.asked.lock().is_empty());
@@ -568,7 +568,7 @@ async fn an_i2p_tracker_is_announced_to_once_we_have_a_destination() {
     assert_eq!((waiting.fails, waiting.next_announce), (0, None));
     let error = waiting.last.unwrap().result.unwrap_err();
     assert_eq!(
-        (error.kind, error.message.as_str()),
+        (error.kind, error.message().as_str()),
         (
             AnnounceErrorKind::AwaitsDestination,
             "waiting for an I2P destination to announce"
@@ -1712,7 +1712,7 @@ async fn a_silent_i2p_tracker_is_given_up_at_the_header_timeout() {
         .unwrap()
         .result
         .unwrap_err();
-    assert!(error.message.contains("did not answer"), "{error}");
+    assert!(error.message().contains("did not answer"), "{error}");
     assert_eq!(
         error.kind,
         AnnounceErrorKind::I2pGet(weaver_tunnel::i2p::http::I2pGetEnd {
@@ -1833,7 +1833,7 @@ async fn an_i2p_tracker_whose_router_or_session_fails_carries_the_cause() {
     ] {
         let error = announced_through_a_leg_that_answers(fault).await;
         assert_eq!(error.kind, AnnounceErrorKind::I2p(fault), "{error}");
-        assert!(error.message.contains(&fault.to_string()), "{error}");
+        assert!(error.message().contains(&fault.to_string()), "{error}");
     }
 }
 
@@ -1931,7 +1931,7 @@ async fn an_i2p_trackers_open_is_timed_as_its_connect() {
                 .unwrap()
                 .result
                 .unwrap_err();
-            assert!(error.message.contains("did not answer"), "{error}");
+            assert!(error.message().contains("did not answer"), "{error}");
             assert_eq!(
                 error.kind,
                 AnnounceErrorKind::I2pGet(weaver_tunnel::i2p::http::I2pGetEnd {
@@ -2088,10 +2088,7 @@ async fn an_i2p_get_that_ends_short_is_told_by_the_part_it_ended_in() {
         assert!(heard.is_some(), "{phase:?}");
         let end = I2pGetEnd { phase, cause };
         assert_eq!(end_of(&e), end, "{e:#}");
-        assert_eq!(
-            super::AnnounceError::from(&e).kind,
-            AnnounceErrorKind::I2pGet(end)
-        );
+        assert_eq!(AnnounceErrorKind::of(&e), AnnounceErrorKind::I2pGet(end));
         // A part that ran out ran out at its own bound: the head's from the
         // open, the body's from its last bytes.
         let ran_out = e
@@ -2127,10 +2124,7 @@ async fn an_i2p_get_that_ends_short_is_told_by_the_part_it_ended_in() {
         cause: I2pEndCause::RanOut,
     };
     assert_eq!(end_of(&e), end, "{e:#}");
-    assert_eq!(
-        super::AnnounceError::from(&e).kind,
-        AnnounceErrorKind::I2pGet(end)
-    );
+    assert_eq!(AnnounceErrorKind::of(&e), AnnounceErrorKind::I2pGet(end));
     ours.release_connects();
 }
 
@@ -2174,10 +2168,7 @@ async fn an_i2p_get_whose_request_is_never_read_runs_out_in_its_write() {
         cause: I2pEndCause::RanOut,
     };
     assert_eq!(end_of(&e), end, "{e:#}");
-    assert_eq!(
-        super::AnnounceError::from(&e).kind,
-        AnnounceErrorKind::I2pGet(end)
-    );
+    assert_eq!(AnnounceErrorKind::of(&e), AnnounceErrorKind::I2pGet(end));
     let ran_out = e
         .chain()
         .find_map(|c| c.downcast_ref::<super::Unanswered>());

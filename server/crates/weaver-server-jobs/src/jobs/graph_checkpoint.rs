@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use weaver_server_db::persistence::ReadLabel;
+use weaver_server_db::persistence::WriteLabel;
 
 use super::active_lock::lock_active_job_for_write_tx;
 use super::database::JobsDatabase;
@@ -616,7 +618,7 @@ impl<D: JobsDatabase> JobsGraphCheckpointInternalQueries for D {
         self.graph_checkpoint_write();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_graph_checkpoint", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveGraphCheckpoint, |tx| {
                 let delta = Arc::clone(&delta);
                 Box::pin(async move { write_delta(tx, job_id, &delta).await })
             })
@@ -632,7 +634,7 @@ impl<D: JobsDatabase> JobsGraphCheckpointInternalQueries for D {
         let datastore = self.borrow().datastore();
         self.borrow()
             .run_sql_blocking_read(async move {
-                SqlRuntime::run_read_transaction(&datastore, "has_graph_checkpoint", |tx| {
+                SqlRuntime::run_read_transaction(&datastore, ReadLabel::HasGraphCheckpoint, |tx| {
                     Box::pin(async move {
                         Ok(tx
                             .fetch_optional(
@@ -653,7 +655,7 @@ impl<D: JobsDatabase> JobsGraphCheckpointInternalQueries for D {
     fn jobs_with_graph_checkpoint(&self) -> Result<std::collections::HashSet<JobId>, LoadError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::run_read_transaction(&datastore, "jobs_with_graph_checkpoint", |tx| {
+            SqlRuntime::run_read_transaction(&datastore, ReadLabel::JobsWithGraphCheckpoint, |tx| {
                 Box::pin(async move {
                     let rows = tx
                         .fetch_all(
@@ -682,7 +684,7 @@ impl<D: JobsDatabase> JobsGraphCheckpointInternalQueries for D {
         let fetched = self
             .borrow()
             .run_sql_blocking_read(async move {
-                SqlRuntime::run_read_transaction(&datastore, "load_graph_checkpoint", |tx| {
+                SqlRuntime::run_read_transaction(&datastore, ReadLabel::LoadGraphCheckpoint, |tx| {
                     Box::pin(async move { fetch_checkpoint(tx, job_id).await })
                 })
                 .await

@@ -34,8 +34,8 @@ use serde::{Deserialize, Serialize};
 use weaver_graph::recovery::{MemberAccess, RepairOutcome};
 use weaver_graph::{
     Budget, ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located,
-    MemberId, Namespace, Object, ObjectId, Placement, Pull, Recovery, Seek, Segment, SliceVerdict,
-    Take, VolumeIndex, Weight,
+    MemberId, Namespace, Object, ObjectId, PartsFault, Placement, Pull, Recovery, Seek, Segment,
+    SliceVerdict, Take, VolumeIndex, Weight,
 };
 
 use self::header::{Footer, Header, RAR3_FOOTER, Read};
@@ -417,11 +417,11 @@ impl Durable for RarRecovery {
     //    footer byte that arrived damaged, last and defaulted alike.
     const VERSION: u16 = 5;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.grid.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.grid.restore_parts(give)
     }
 }

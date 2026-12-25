@@ -5,13 +5,17 @@
 //! dials over and the key of the session it opens. The sessions themselves
 //! live in weaver-server-torrents.
 
+use std::sync::Arc;
+
 pub use weaver_torrent::IpRanges;
 use weaver_torrent::SessionLimits;
-pub use weaver_torrent::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+pub use weaver_torrent::upnp::{
+    PortMapped, PortmapProtocol, PortmapTransport, Refused as MappingRefused, Unmapped,
+};
 
 use crate::proxies::{
-    Consumer, EgressBinding, EgressHealth, EgressInterface, LegPath, NetworkRuntime, ResolvedBy,
-    Rung, SYSTEM_EGRESS_ID,
+    Consumer, EgressBinding, EgressHealth, EgressInterface, LegDown, LegPath, NetworkRuntime,
+    ResolvedBy, Rung, SYSTEM_EGRESS_ID,
 };
 use weaver_server_db::persistence::StateError;
 pub use weaver_server_net::proxies::session_key::{RouteKey, refused_key};
@@ -43,11 +47,64 @@ pub enum TorrentRouteReason {
     Opening,
 }
 
+/// A fault another crate words, held by every answer that carries it.
+pub type SharedFault = Arc<dyn std::error::Error + Send + Sync>;
+
+/// The fault behind a route without a session.
+#[derive(Clone, Debug)]
+pub enum RouteDetail {
+    /// The leg, its proxy, its pool or its pool member is down.
+    Down(LegDown),
+    /// The session's state directory.
+    StateDirectory(Arc<std::io::Error>),
+    Leg(SharedFault),
+    /// The session's stored ports.
+    StoredPorts(SharedFault),
+    Blocklist(SharedFault),
+    /// The hop of the leg's path that failed when its session opened.
+    Hop(weaver_tunnel::pipe::FailingHop),
+    /// The engine did not open the session.
+    Session(SharedFault),
+}
+
+impl std::fmt::Display for RouteDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Down(down) => write!(f, "{down}"),
+            Self::StateDirectory(error) => write!(f, "{error}"),
+            Self::Leg(fault) | Self::StoredPorts(fault) | Self::Blocklist(fault) => {
+                write!(f, "{fault}")
+            }
+            Self::Hop(hop) => write!(f, "proxy {}: {}", hop.proxy, hop.fault),
+            Self::Session(fault) => {
+                write!(f, "{fault}")?;
+                let mut source = fault.source();
+                while let Some(cause) = source {
+                    write!(f, ": {cause}")?;
+                    source = cause.source();
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The same fault met twice is two errors, so what each says is compared: a
+/// route that fails again for the same cause says it once.
+impl PartialEq for RouteDetail {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+            && self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for RouteDetail {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteFailure {
     pub reason: TorrentRouteReason,
-    /// The underlying diagnostic for logs and protocol status, never a localized route label.
-    pub detail: Option<String>,
+    /// The fault behind it, for logs and protocol status, never a localized route label.
+    pub detail: Option<RouteDetail>,
 }
 
 impl From<TorrentRouteReason> for RouteFailure {
@@ -60,21 +117,21 @@ impl From<TorrentRouteReason> for RouteFailure {
 }
 
 impl RouteFailure {
-    pub fn with_detail(reason: TorrentRouteReason, detail: impl Into<String>) -> Self {
+    pub fn with_detail(reason: TorrentRouteReason, detail: RouteDetail) -> Self {
         Self {
             reason,
-            detail: Some(detail.into()),
+            detail: Some(detail),
         }
     }
 
-    pub fn leg_down(detail: String) -> Self {
-        Self::with_detail(TorrentRouteReason::LegDown, detail)
+    pub fn leg_down(reason: LegDown) -> Self {
+        Self::with_detail(TorrentRouteReason::LegDown, RouteDetail::Down(reason))
     }
 
     /// Text for protocols that carry a status sentence rather than a reason code.
     pub fn message(&self) -> String {
         if let Some(detail) = &self.detail {
-            return detail.clone();
+            return detail.to_string();
         }
         match self.reason {
             TorrentRouteReason::NotAskedToOpen => "not opened: nothing has asked it to open",

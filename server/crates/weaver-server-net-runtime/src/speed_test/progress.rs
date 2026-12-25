@@ -8,12 +8,39 @@ use std::time::{Duration, Instant};
 
 use weaver_tunnel::bridge::ConnectionOutcome;
 use weaver_tunnel::pipe::{DialError, DialPath, Dialed, Dialer, Purpose, Resolution, Target};
+use weaver_tunnel::resolution::Replicate as _;
 use weaver_tunnel::{TunnelError, TunnelProvider, TunnelStream};
 
 use super::failure::SpeedTestFailure;
 use super::model::{
     ConnectionResult, LegResult, Sample, SpeedTestDialPath, SpeedTestResult, UsenetResult,
 };
+
+// Why a connection of a run ended, where the run's failure has no variant
+// for it.
+#[derive(Debug)]
+pub enum ConnectionFault {
+    // The dialed socket failed.
+    Broken,
+    Dial(DialError),
+}
+
+impl std::fmt::Display for ConnectionFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Broken => f.write_str("connection failed"),
+            Self::Dial(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ConnectionFault {}
+
+impl From<ConnectionFault> for SpeedTestFailure {
+    fn from(fault: ConnectionFault) -> Self {
+        Self::other(fault)
+    }
+}
 
 // One connection a run opened, or failed to open.
 pub struct ConnectionRecord {
@@ -54,7 +81,7 @@ impl ConnectionRecord {
             source_address: self.source.map(|source| source.to_string()),
             bytes: self.bytes.load(Ordering::Relaxed),
             bytes_per_second: self.rate.load(Ordering::Relaxed),
-            error: self.failure().map(|error| error.to_string()),
+            error: self.failure(),
         }
     }
 }
@@ -472,7 +499,7 @@ impl LegRecorder {
         let failed = record.clone();
         dialed
             .outcome
-            .on_failure(move || failed.fail("connection failed"));
+            .on_failure(move || failed.fail(ConnectionFault::Broken));
     }
 
     fn failed(&self, connect: Duration, error: &DialError) -> Arc<ConnectionRecord> {
@@ -484,7 +511,7 @@ impl LegRecorder {
                 ..Default::default()
             },
             None,
-            Some(error.to_string().into()),
+            Some(ConnectionFault::Dial(error.replicate()).into()),
         )
     }
 
@@ -649,7 +676,7 @@ impl TunnelProvider for StreamProvider {
                 if let Some(recorder) = &self.recorder {
                     let mut current = self.current.lock().expect("stream connection");
                     match &*current {
-                        Some(record) => record.fail(error.to_string()),
+                        Some(record) => record.fail(ConnectionFault::Dial(error.replicate())),
                         None => *current = Some(recorder.failed(started.elapsed(), &error)),
                     }
                 }

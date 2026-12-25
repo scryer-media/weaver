@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use weaver_server_composition::operations::StorageRoot;
 use weaver_server_disk::store::Location;
-use weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON;
 use weaver_server_pipeline::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::wait_reason::WaitCode;
 use weaver_server_pipeline::jobs::working_dir::stamp_working_dir;
 use weaver_server_pipeline::pipeline::Pipeline;
 use weaver_server_pipeline::pipeline::tests::disk_start_fixture::{GIB, add_sized, shown, started};
@@ -109,7 +109,7 @@ fn move_held(pipeline: &Pipeline) {
     assert!(!move_inflight(pipeline));
     assert_eq!(
         dispatch_reason(pipeline).as_deref(),
-        Some(DISK_SPACE_WAIT_REASON)
+        Some(WaitCode::DiskSpace.as_str())
     );
 }
 
@@ -274,7 +274,7 @@ async fn a_start_is_refused_the_room_a_booked_move_holds() {
     assert!(!started(&split.pipeline).contains(&OTHER), "refused");
     assert_eq!(
         shown(&split.pipeline, OTHER).0.as_deref(),
-        Some(DISK_SPACE_WAIT_REASON)
+        Some(WaitCode::DiskSpace.as_str())
     );
 
     go.send(()).unwrap();

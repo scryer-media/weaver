@@ -154,6 +154,7 @@ pub fn state_only(job: &JobInfo) -> JobInfo {
         metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -186,11 +187,11 @@ impl JobView<'_> {
         self.state().download_state
     }
 
-    pub fn download_wait_reason(&self) -> Option<&str> {
+    pub fn download_wait_reason(&self) -> Option<&crate::jobs::wait_reason::WaitReason> {
         self.state()
             .download_wait_reason
-            .as_deref()
-            .or(self.job.download_wait_reason.as_deref())
+            .as_ref()
+            .or(self.job.download_wait_reason.as_ref())
     }
 
     pub fn download_retry_at_epoch_ms(&self) -> Option<f64> {
@@ -247,8 +248,9 @@ impl JobView<'_> {
             metadata: job.metadata.clone(),
             output_dir: job.output_dir.clone(),
             server_attribution: Vec::new(),
+            failure_cause: job.failure_cause,
             error: job.error.clone(),
-            download_wait_reason: self.download_wait_reason().map(str::to_owned),
+            download_wait_reason: self.download_wait_reason().cloned(),
             download_retry_at_epoch_ms: self.download_retry_at_epoch_ms(),
             // Kept on the row as the pipeline restates it: no read of its own.
             disk_need_bytes: job.disk_need_bytes,

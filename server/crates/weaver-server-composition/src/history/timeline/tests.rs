@@ -2,27 +2,28 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_history::history::event_kind::{EventKind, StoredEventKind};
 
 #[test]
 fn insert_and_load_events() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_event(1, 1000, "JOB_CREATED", "test: 5 files", None)
+    db.insert_job_event(1, 1000, EventKind::JobCreated, "test: 5 files", None)
         .unwrap();
     db.insert_job_event(
         1,
         1001,
-        "FILE_COMPLETE",
+        EventKind::FileComplete,
         "data.rar: 1000 bytes",
         Some("1:0"),
     )
     .unwrap();
-    db.insert_job_event(2, 1002, "JOB_CREATED", "other job", None)
+    db.insert_job_event(2, 1002, EventKind::JobCreated, "other job", None)
         .unwrap();
 
     let events = db.get_job_events(1).unwrap();
     assert_eq!(events.len(), 2);
-    assert_eq!(events[0].kind, "JOB_CREATED");
-    assert_eq!(events[1].kind, "FILE_COMPLETE");
+    assert_eq!(events[0].kind, EventKind::JobCreated.into());
+    assert_eq!(events[1].kind, EventKind::FileComplete.into());
     assert_eq!(events[1].file_id.as_deref(), Some("1:0"));
 
     // Job 2 has its own events.
@@ -37,14 +38,14 @@ fn batch_insert_events() {
         JobEvent {
             job_id: 1,
             timestamp: 1000,
-            kind: "JOB_CREATED".to_string(),
+            kind: EventKind::JobCreated.into(),
             message: "created".to_string(),
             file_id: None,
         },
         JobEvent {
             job_id: 1,
             timestamp: 1001,
-            kind: "FILE_COMPLETE".to_string(),
+            kind: EventKind::FileComplete.into(),
             message: "done".to_string(),
             file_id: Some("1:0".to_string()),
         },
@@ -60,7 +61,7 @@ fn batch_insert_events_preserves_order_across_chunks() {
         .map(|index| JobEvent {
             job_id: 1,
             timestamp: 1000 + index,
-            kind: format!("EVENT_{index:03}"),
+            kind: StoredEventKind::of_stored(format!("EVENT_{index:03}")),
             message: format!("message {index}"),
             file_id: Some(format!("1:{index}")),
         })
@@ -71,7 +72,7 @@ fn batch_insert_events_preserves_order_across_chunks() {
     let loaded = db.get_job_events(1).unwrap();
     assert_eq!(loaded.len(), events.len());
     for (index, event) in loaded.iter().enumerate() {
-        assert_eq!(event.kind, format!("EVENT_{index:03}"));
+        assert_eq!(event.kind.as_str(), format!("EVENT_{index:03}"));
         assert_eq!(
             event.file_id.as_deref(),
             Some(format!("1:{index}").as_str())
@@ -87,7 +88,7 @@ fn perf_insert_10k_job_events() {
         .map(|index| JobEvent {
             job_id: 1,
             timestamp: 1000 + index,
-            kind: "PROGRESS".to_string(),
+            kind: StoredEventKind::of_stored("PROGRESS"),
             message: format!("message {index}"),
             file_id: Some(format!("1:{index}")),
         })
@@ -108,9 +109,9 @@ fn perf_insert_10k_job_events() {
 #[test]
 fn delete_events() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_event(1, 1000, "JOB_CREATED", "test", None)
+    db.insert_job_event(1, 1000, EventKind::JobCreated, "test", None)
         .unwrap();
-    db.insert_job_event(1, 1001, "FILE_COMPLETE", "done", None)
+    db.insert_job_event(1, 1001, EventKind::FileComplete, "done", None)
         .unwrap();
     db.delete_job_events(1).unwrap();
     assert!(db.get_job_events(1).unwrap().is_empty());
@@ -123,15 +124,21 @@ fn get_job_events_latest_caps_and_keeps_ascending_order() {
         .map(|index| JobEvent {
             job_id: 1,
             timestamp: 1000 + index,
-            kind: format!("EVENT_{index:03}"),
+            kind: StoredEventKind::of_stored(format!("EVENT_{index:03}")),
             message: format!("message {index}"),
             file_id: Some(format!("1:{index}")),
         })
         .collect::<Vec<_>>();
     db.insert_job_events(&events).unwrap();
     // An unrelated job's events must not leak into the capped read.
-    db.insert_job_event(2, 9999, "OTHER", "other job", None)
-        .unwrap();
+    db.insert_job_event(
+        2,
+        9999,
+        StoredEventKind::of_stored("OTHER"),
+        "other job",
+        None,
+    )
+    .unwrap();
 
     let latest = db.get_job_events_latest(1, 100).unwrap();
     // Only the newest `cap` rows are returned.
@@ -140,19 +147,19 @@ fn get_job_events_latest_caps_and_keeps_ascending_order() {
     // of the full log: events 400..=499.
     for (offset, event) in latest.iter().enumerate() {
         let index = 400 + offset;
-        assert_eq!(event.kind, format!("EVENT_{index:03}"));
+        assert_eq!(event.kind.as_str(), format!("EVENT_{index:03}"));
         assert_eq!(event.timestamp, 1000 + index as i64);
     }
-    assert_eq!(latest.first().unwrap().kind, "EVENT_400");
-    assert_eq!(latest.last().unwrap().kind, "EVENT_499");
+    assert_eq!(latest.first().unwrap().kind.as_str(), "EVENT_400");
+    assert_eq!(latest.last().unwrap().kind.as_str(), "EVENT_499");
 }
 
 #[test]
 fn get_job_events_latest_returns_all_when_under_cap() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_event(1, 1000, "JOB_CREATED", "test", None)
+    db.insert_job_event(1, 1000, EventKind::JobCreated, "test", None)
         .unwrap();
-    db.insert_job_event(1, 1001, "FILE_COMPLETE", "done", Some("1:0"))
+    db.insert_job_event(1, 1001, EventKind::FileComplete, "done", Some("1:0"))
         .unwrap();
 
     let latest = db.get_job_events_latest(1, 2000).unwrap();
@@ -170,12 +177,17 @@ fn get_job_events_latest_returns_all_when_under_cap() {
 #[test]
 fn events_of_kinds_are_every_matching_event_oldest_first() {
     let db = Database::open_in_memory().unwrap();
-    let kinds = ["JobCreated", "ScriptOutput", "JobCompleted", "ScriptOutput"];
+    let kinds = [
+        EventKind::JobCreated,
+        EventKind::ScriptOutput,
+        EventKind::JobCompleted,
+        EventKind::ScriptOutput,
+    ];
     let mut events: Vec<JobEvent> = (0..3000)
         .map(|index| JobEvent {
             job_id: 7,
             timestamp: 1000 + index as i64,
-            kind: kinds[index % kinds.len()].to_string(),
+            kind: kinds[index % kinds.len()].into(),
             message: format!("event {index}"),
             file_id: None,
         })
@@ -183,18 +195,18 @@ fn events_of_kinds_are_every_matching_event_oldest_first() {
     events.push(JobEvent {
         job_id: 8,
         timestamp: 9000,
-        kind: "JobCreated".to_string(),
+        kind: EventKind::JobCreated.into(),
         message: "other job".to_string(),
         file_id: None,
     });
     db.insert_job_events(&events).unwrap();
 
     let read = db
-        .get_job_events_of_kinds(7, &["JobCreated", "JobCompleted"])
+        .get_job_events_of_kinds(7, &[EventKind::JobCreated, EventKind::JobCompleted])
         .unwrap();
     let expected: Vec<String> = events
         .iter()
-        .filter(|event| event.job_id == 7 && event.kind != "ScriptOutput")
+        .filter(|event| event.job_id == 7 && event.kind != EventKind::ScriptOutput.into())
         .map(|event| event.message.clone())
         .collect();
     assert_eq!(

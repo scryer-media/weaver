@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
@@ -246,7 +247,7 @@ fn store<D: PostprocDatabase>(
     let job_id = raised.context.job_id.map(|id| id as i64);
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "admit_queue_event", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::AdmitQueueEvent, |tx| {
             let planned = planned.clone();
             Box::pin(async move {
                 let lock = match tx {
@@ -589,7 +590,7 @@ pub(super) fn settle_delivery<D: PostprocDatabase>(
     let datastore = db.datastore();
     let settled = run_id.to_string();
     let result = db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "settle_delivery", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::SettleDelivery, |tx| {
             let run_id = settled.clone();
             Box::pin(async move {
                 match end {

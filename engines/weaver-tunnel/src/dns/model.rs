@@ -7,6 +7,7 @@
 use crate::{
     TunnelError, TunnelStream,
     pipe::{ActivityHold, DialError, Dialer, KeeperRef, Purpose, Reservation, Target},
+    resolution::Replicate,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -180,7 +181,7 @@ impl Carrier for Stage<'_> {
                 })
             }
             Err(error) => {
-                let said = crate::HopFault::StageSaid(error.to_string()).engine();
+                let said = crate::HopFault::StageSaid(Box::new(error.replicate())).engine();
                 *self.failure.lock().expect("dns stage failure") = Some(error);
                 Err(said)
             }

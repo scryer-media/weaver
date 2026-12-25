@@ -1680,7 +1680,7 @@ fn a_part_never_found_fails_with_the_last_checks_reply() {
             at: Some(at),
             ..
         }) => {
-            assert_eq!(why.reason(), "CHECK_NEVER_FOUND");
+            assert_eq!(why.reason().code(), "CHECK_NEVER_FOUND");
             assert_eq!(at.stage, PostStage::Check);
             assert_eq!(at.reply, Some((430, "no such article".to_string())));
             assert_eq!(
@@ -1707,7 +1707,7 @@ fn a_third_441_fails_the_part_with_its_last_try() {
             at: Some(at),
             ..
         }) => {
-            assert_eq!(why.reason(), "REJECTED");
+            assert_eq!(why.reason().code(), "REJECTED");
             at
         }
         other => panic!("the part fails on its refusals: {other:?}"),
@@ -3533,7 +3533,7 @@ fn failed_saves_move_nothing_and_three_in_a_row_stop_the_job() {
     let calls = AtomicUsize::new(0);
     let sink = |_checkpoint: PostCheckpoint| {
         calls.fetch_add(1, Ordering::SeqCst);
-        Err("the disk is full".to_owned())
+        Err(SaveFault::Write)
     };
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     std::thread::scope(|scope| {
@@ -3560,7 +3560,7 @@ fn failed_saves_move_nothing_and_three_in_a_row_stop_the_job() {
             harness.clock.advance_to(next);
         }
         match run.join().unwrap() {
-            Err(PostJobError::StateSaveFailed(error)) => assert_eq!(error, "the disk is full"),
+            Err(PostJobError::StateSaveFailed(error)) => assert_eq!(error, SaveFault::Write),
             other => panic!("the job stops on failed saves: {other:?}"),
         }
     });
@@ -3584,7 +3584,7 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
         let mut saves = saves.lock().unwrap();
         saves.push(offered);
         if saves.len() == 1 {
-            Err("the disk is full".to_owned())
+            Err(SaveFault::Write)
         } else {
             Ok(())
         }
@@ -3688,4 +3688,62 @@ fn a_post_waits_held_while_every_connection_does_work_then_posts() {
     assert_eq!(harness.clock.now(), Duration::ZERO);
     assert_eq!(harness.progress.holds.current(), None);
     assert_eq!(harness.server.lock().articles().len(), 2);
+}
+
+// What a job says of a checkpoint that is not its own.
+#[test]
+fn a_checkpoint_misfit_reads_as_its_cause_says() {
+    let name = || "a.bin".to_owned();
+    for (misfit, words) in [
+        (
+            CheckpointMisfit::Files { saved: 1, job: 2 },
+            "1 files, the job has 2",
+        ),
+        (
+            CheckpointMisfit::Parts {
+                name: name(),
+                count: 3,
+                saved: 4,
+            },
+            "a.bin has 3 parts, the checkpoint 4",
+        ),
+        (
+            CheckpointMisfit::Mark {
+                name: name(),
+                count: 3,
+                mark: 5,
+            },
+            "mark 5 past the 3 parts of a.bin",
+        ),
+        (
+            CheckpointMisfit::ExceptionPart {
+                name: name(),
+                count: 3,
+                part: 3,
+            },
+            "part 4 of a.bin is past its 3",
+        ),
+        (
+            CheckpointMisfit::Attempt {
+                name: name(),
+                part: 0,
+                attempt: 9,
+            },
+            "part 1 of a.bin is on try 9, past the job's reposts",
+        ),
+        (
+            CheckpointMisfit::OwedPart {
+                name: name(),
+                count: 3,
+                part: 3,
+            },
+            "part 4 of a.bin owes a check past its 3",
+        ),
+        (
+            CheckpointMisfit::Hash { name: name() },
+            "a.bin does not hash as it did when it was posted",
+        ),
+    ] {
+        assert_eq!(misfit.to_string(), words);
+    }
 }

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::persistence::encryption::{decrypt_bytes, encrypt_bytes};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use weaver_i2p_router::RouteKey;
@@ -143,7 +144,7 @@ impl SqlRouterStore {
         args: Vec<Arg>,
     ) -> Result<(), StoreFault> {
         let args = Arc::new(args);
-        Sql::run_durable_transaction(&self.db, "i2p_commit_identity", move |tx| {
+        Sql::run_durable_transaction(&self.db, WriteLabel::I2pCommitIdentity, move |tx| {
             let args = args.clone();
             Box::pin(async move {
                 tx.execute(sql, args.as_slice()).await?;

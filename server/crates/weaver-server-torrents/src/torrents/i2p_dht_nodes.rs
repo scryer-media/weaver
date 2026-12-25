@@ -8,6 +8,7 @@
 //! open. A save writes what changed in one transaction; a load reads a
 //! route's rows once, newest first.
 
+use crate::persistence::WriteLabel;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -211,7 +212,7 @@ impl SqlI2pDhtNodes {
             rows,
             before,
         });
-        Sql::run_in_transaction(&self.db, "i2p_dht_save_nodes", move |tx| {
+        Sql::run_in_transaction(&self.db, WriteLabel::I2pDhtSaveNodes, move |tx| {
             let work = Arc::clone(&work);
             Box::pin(async move { work.write(tx).await })
         })
@@ -388,7 +389,7 @@ pub async fn forget_route(db: &StoreDatastore, route: &RouteKey) -> Result<(), S
 // Drops every row of `routes`, in one transaction.
 async fn forget_keys(db: &StoreDatastore, routes: Vec<String>) -> Result<(), StateError> {
     let routes = Arc::new(routes);
-    Sql::run_in_transaction(db, "i2p_dht_forget_routes", move |tx| {
+    Sql::run_in_transaction(db, WriteLabel::I2pDhtForgetRoutes, move |tx| {
         let routes = Arc::clone(&routes);
         Box::pin(async move {
             for batch in routes.chunks(max_rows_for_tx(tx, 1)) {

@@ -206,13 +206,33 @@ pub fn build_submission_metadata(
     Ok(merged.into_iter().collect())
 }
 
-pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
+// Why a feed's or an indexer's XML did not read.
+#[derive(Debug)]
+pub enum FeedFault {
+    Xml(quick_xml::Error),
+    Attribute(quick_xml::events::attributes::AttrError),
+}
+
+impl std::fmt::Display for FeedFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Xml(error) => error.fmt(f),
+            Self::Attribute(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FeedFault {}
+
+pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, FeedFault> {
     parse_entries(xml, feed_item_from_entry)
 }
 
 // The items of an indexer's answer to a search: as a feed's, with the size
 // and the hash it states of each.
-pub(super) fn parse_search_entries(xml: &[u8]) -> Result<Vec<super::torznab::SearchItem>, String> {
+pub(super) fn parse_search_entries(
+    xml: &[u8],
+) -> Result<Vec<super::torznab::SearchItem>, FeedFault> {
     parse_entries(xml, |entry| {
         let v1 = entry.infohash.as_deref().and_then(v1_hash);
         let stated = entry.stated_size.or(entry.size).filter(|size| *size > 0);
@@ -235,7 +255,7 @@ fn v1_hash(text: &str) -> Option<[u8; 20]> {
     Some(hash)
 }
 
-fn parse_entries<T>(xml: &[u8], made: impl Fn(ParsedFeedEntry) -> T) -> Result<Vec<T>, String> {
+fn parse_entries<T>(xml: &[u8], made: impl Fn(ParsedFeedEntry) -> T) -> Result<Vec<T>, FeedFault> {
     let mut reader = Reader::from_reader(Cursor::new(xml));
 
     let mut buf = Vec::new();
@@ -268,7 +288,7 @@ fn parse_entries<T>(xml: &[u8], made: impl Fn(ParsedFeedEntry) -> T) -> Result<V
             }
             // An element's text arrives in pieces, split at each reference.
             Ok(Event::Text(e)) => text_buf.push_str(&e.xml_content(XmlVersion::Implicit1_0)),
-            Ok(Event::GeneralRef(e)) => match e.resolve_char_ref().map_err(|e| e.to_string())? {
+            Ok(Event::GeneralRef(e)) => match e.resolve_char_ref().map_err(FeedFault::Xml)? {
                 Some(ch) => text_buf.push(ch),
                 None => match quick_xml::escape::resolve_predefined_entity(&e) {
                     Some(text) => text_buf.push_str(text),
@@ -291,7 +311,7 @@ fn parse_entries<T>(xml: &[u8], made: impl Fn(ParsedFeedEntry) -> T) -> Result<V
                 }
                 text_buf.clear();
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(FeedFault::Xml(error)),
             _ => {}
         }
         buf.clear();
@@ -375,7 +395,7 @@ fn apply_empty_feed_element<R: std::io::BufRead>(
     raw_name: &str,
     local_name: &str,
     entry: &mut ParsedFeedEntry,
-) -> Result<(), String> {
+) -> Result<(), FeedFault> {
     match local_name {
         "link" => {
             if let Some(link) = feed_link_from_attrs(reader, element)? {
@@ -449,7 +469,7 @@ fn apply_text_feed_element(local_name: &str, text: &str, entry: &mut ParsedFeedE
 fn feed_link_from_attrs<R: std::io::BufRead>(
     reader: &Reader<R>,
     element: &BytesStart<'_>,
-) -> Result<Option<ParsedFeedLink>, String> {
+) -> Result<Option<ParsedFeedLink>, FeedFault> {
     let href = match attr_value_by_name(reader, element, "href")? {
         Some(href) => Some(href),
         None => attr_value_by_name(reader, element, "url")?,
@@ -476,9 +496,9 @@ fn attr_value_by_name<R: std::io::BufRead>(
     _reader: &Reader<R>,
     element: &BytesStart<'_>,
     wanted: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, FeedFault> {
     for attr in element.attributes() {
-        let attr = attr.map_err(|e| e.to_string())?;
+        let attr = attr.map_err(FeedFault::Attribute)?;
         if local_name(attr.key.as_ref()).eq_ignore_ascii_case(wanted) {
             let value = attr
                 .normalized_value(XmlVersion::Implicit1_0)

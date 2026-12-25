@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::encryption::{
     EncryptionKey, decrypt_value, encrypt_secret_for_write,
 };
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::{ShareStoreFault, StateError};
 
 use super::{ShareConfig, ShareInvalid};
 use crate::proxies::Consumer;
@@ -119,9 +120,7 @@ impl StoredShare {
                 id: share_id(row)?,
                 name: row.text("name")?,
                 host: row.text("host")?,
-                port: u16::try_from(row.i64("port")?).map_err(|_| {
-                    StateError::Database("SMB share port is outside the supported range".into())
-                })?,
+                port: u16::try_from(row.i64("port")?).map_err(|_| ShareStoreFault::PortRange)?,
                 share: row.text("share")?,
                 username: row.text("username")?,
                 domain: row.text("domain")?,
@@ -147,8 +146,7 @@ impl StoredShare {
 }
 
 fn share_id(row: &SqlRow) -> Result<u32, StateError> {
-    u32::try_from(row.i64("id")?)
-        .map_err(|_| StateError::Database("SMB share id is outside the supported range".into()))
+    u32::try_from(row.i64("id")?).map_err(|_| ShareStoreFault::IdRange.into())
 }
 
 // The columns a save writes, in the order both statements name them, without
@@ -291,7 +289,7 @@ impl SharesPersistenceQueries for SqlDatabase {
         let name = share.name.clone();
         let settings = setting_args(share);
         let saved: Result<u32, ShareInvalid> = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_smb_share", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertSmbShare, |tx| {
                 let name = name.clone();
                 let mut args = settings.clone();
                 let sealed = sealed.clone();
@@ -310,9 +308,7 @@ impl SharesPersistenceQueries for SqlDatabase {
                     let id = u32::try_from(last)
                         .ok()
                         .and_then(|last| last.checked_add(1))
-                        .ok_or_else(|| {
-                            StateError::Database("no SMB share ids remain".to_string())
-                        })?;
+                        .ok_or(ShareStoreFault::IdsExhausted)?;
                     args.push(SqlArg::OptText(sealed));
                     args.push(SqlArg::I64(i64::from(id)));
                     tx.execute(
@@ -342,7 +338,7 @@ impl SharesPersistenceQueries for SqlDatabase {
         args.push(SqlArg::OptText(sealed));
         args.push(SqlArg::I64(id));
         let saved: Result<bool, ShareInvalid> = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_smb_share", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateSmbShare, |tx| {
                 let name = name.clone();
                 let args = args.clone();
                 Box::pin(async move {
@@ -371,8 +367,8 @@ impl SharesPersistenceQueries for SqlDatabase {
 
     fn delete_share(&self, id: u32) -> Result<bool, ShareStoreError> {
         let datastore = self.datastore();
-        let deleted: Result<bool, String> = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_smb_share", |tx| {
+        let deleted: Result<bool, ShareStoreError> = self.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteSmbShare, |tx| {
                 Box::pin(async move {
                     crate::proxies::lock_network(tx).await?;
                     if let Some(row) = tx
@@ -382,7 +378,9 @@ impl SharesPersistenceQueries for SqlDatabase {
                         )
                         .await?
                     {
-                        return Ok(Err(row.text("name")?));
+                        return Ok(Err(ShareStoreError::InUse {
+                            category: row.text("name")?,
+                        }));
                     }
                     let deleted = tx
                         .execute(
@@ -400,6 +398,6 @@ impl SharesPersistenceQueries for SqlDatabase {
             })
             .await
         })?;
-        deleted.map_err(|category| ShareStoreError::InUse { category })
+        deleted
     }
 }

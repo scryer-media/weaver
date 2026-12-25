@@ -18,6 +18,7 @@ use weaver_server_auth::auth::signing::SigningKeys;
 use tokio::sync::{mpsc, oneshot};
 
 use super::directives::{Directive, ScriptLogLevel};
+use super::effects::DirectiveRefused;
 use super::model::ScriptEventLabel;
 use super::runner::{ExecutionDisposition, OutputInjector, RunIdentity, ScriptExecutionResult};
 use weaver_server_auth::auth::service::{
@@ -97,8 +98,13 @@ pub enum RunActionError {
     Refused(String),
 }
 
-fn ended() -> String {
-    RunActionError::Ended.to_string()
+// Why a run did not take what its script asked for, as the run answers it.
+#[derive(Debug, thiserror::Error)]
+pub enum RequestRefused {
+    #[error("the script run has ended")]
+    Ended,
+    #[error("{0}")]
+    Command(#[from] DirectiveRefused),
 }
 
 // A script run that is going on now.
@@ -119,7 +125,7 @@ pub struct RunRequest {
     pub action: RunAction,
     // Answered once the request has been dealt with. Dropping it tells the
     // script the run has ended.
-    pub reply: oneshot::Sender<Result<(), String>>,
+    pub reply: oneshot::Sender<Result<(), RequestRefused>>,
 }
 
 struct Registered {
@@ -184,17 +190,17 @@ impl RunRequests {
 
     // Take a line the script logged. It joins the run's output, and comes
     // back with the run's secrets taken out for whatever else records it.
-    pub(crate) fn log(&self, text: &str) -> Result<String, String> {
-        let text = self.output.redact(text).ok_or_else(ended)?;
+    pub(crate) fn log(&self, text: &str) -> Result<String, RequestRefused> {
+        let text = self.output.redact(text).ok_or(RequestRefused::Ended)?;
         if !self.output.push(&text) {
-            return Err(ended());
+            return Err(RequestRefused::Ended);
         }
         Ok(text)
     }
 
     // Take the script's word that it failed.
-    pub(crate) fn fail(&mut self, reason: &str) -> Result<(), String> {
-        self.failure = Some(self.output.redact(reason).ok_or_else(ended)?);
+    pub(crate) fn fail(&mut self, reason: &str) -> Result<(), RequestRefused> {
+        self.failure = Some(self.output.redact(reason).ok_or(RequestRefused::Ended)?);
         Ok(())
     }
 
@@ -399,6 +405,6 @@ impl<D: PostprocDatabase> PostProcessingCallbacksQueries for D {
         answer
             .await
             .map_err(|_| RunActionError::Ended)?
-            .map_err(RunActionError::Refused)
+            .map_err(|refusal| RunActionError::Refused(refusal.to_string()))
     }
 }

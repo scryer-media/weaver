@@ -91,7 +91,7 @@ async fn a_repeated_article_cache_failure_fails_the_job_when_its_articles_are_bu
         .find(|job| job.job_id == id)
         .map(|job| job.status);
     assert!(
-        matches!(&status, Some(JobStatus::Failed { error }) if error.contains("article cache scratch path is not a directory")),
+        matches!(&status, Some(JobStatus::Failed { error }) if error.to_string().contains("article cache scratch path is not a directory")),
         "expected the staged cache preparation failure, got {status:?}"
     );
     assert!(blocker.is_file());
@@ -388,7 +388,7 @@ async fn terminal_capture_honors_cancellation_accepted_before_retirement() {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     assert!(handle.get_job(id).is_err());
     assert!(!has_installed(&pipeline, id));
@@ -474,7 +474,7 @@ async fn pause_refused_after_downloads_drain_clears_the_intent_and_releases_the_
                 .unwrap()
                 .unwrap()
                 .status,
-            "complete"
+            weaver_server_pipeline::jobs::model::HistoryStatus::Complete
         );
     }
 }

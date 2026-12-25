@@ -9,8 +9,15 @@ use weaver_server_core::torrents::service::updates::{Follow, FollowError, MAX_FO
 use super::types::{
     DEFAULT_FILE_PAGE, MAX_FILE_PAGE, TorrentChangesGql, TorrentFilePageGql, TorrentGql, page_args,
 };
-use super::{refuse_off_row, service, shown_of};
+use super::{SharedTorrentField, refuse_off_row, service, shown_of};
 use crate::auth::{ReadGuard, invalid_input, not_found};
+
+// What a push of torrents is read for.
+crate::selected_field::selected_fields! {
+    TorrentChangesField of "TorrentChanges" {
+        Torrents => "torrents",
+    }
+}
 
 #[derive(Default)]
 pub struct TorrentsSubscription;
@@ -64,16 +71,13 @@ impl TorrentsSubscription {
         ctx: &Context<'_>,
         ids: Vec<u64>,
     ) -> Result<impl Stream<Item = TorrentChangesGql>> {
-        let torrents = ctx.look_ahead().field("torrents");
+        let torrents = TorrentChangesField::Torrents.within(&ctx.look_ahead());
         refuse_off_row(&torrents, "torrentRowUpdates")?;
-        super::refuse(
-            &[
-                ("magnetLink", torrents.field("magnetLink").exists()),
-                ("webSeeds", torrents.field("webSeeds").exists()),
-                ("crossSeedOf", torrents.field("crossSeedOf").exists()),
-            ],
-            "torrentRowUpdates",
-        )?;
+        for field in SharedTorrentField::ALL {
+            if field.asked(&torrents) {
+                return Err(super::on_detail_only(field.name(), "torrentRowUpdates"));
+            }
+        }
         if ids.len() > MAX_FOLLOWED {
             return Err(invalid_input(format!("at most {MAX_FOLLOWED} ids")));
         }

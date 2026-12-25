@@ -38,6 +38,7 @@ import { useScriptsOffered } from "../../../data/use-scripts-offered";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { formatDate, formatSize } from "../../../data/format";
 import { WV } from "../../../data/palette";
+import { readScriptKind } from "../../../data/script-instances";
 import { aroundSlot, countLabel, knownLabel } from "../../../i18n/labels";
 import {
   PanelControls,
@@ -852,7 +853,7 @@ export function RssPanel() {
 
   // The scripts a feed runs are feed instances, attached in the order they run.
   const feedInstances = (data?.scriptInstances ?? []).filter(
-    (instance) => instance.trigger === "FEED",
+    (instance) => readScriptKind(instance.trigger) === "FEED",
   );
   const feedInstanceName = (id: string) =>
     feedInstances.find((instance) => instance.id === id)?.name ?? id;

@@ -653,7 +653,7 @@ async fn validate_logical_database(
                 .load_config()
                 .map_err(|error| BackupServiceError::Validation(error.to_string()))?
                 .validate()
-                .map_err(|errors| BackupServiceError::Validation(errors.join("; ")))
+                .map_err(BackupServiceError::config_refused)
         })();
         let close_result = validation_db
             .close()

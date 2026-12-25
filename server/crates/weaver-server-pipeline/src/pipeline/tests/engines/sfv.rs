@@ -84,8 +84,8 @@ pub fn assert_twin_but_text(graph: &Outcome, twin: &Outcome) {
         status => format!("{status:?}"),
     };
     assert_eq!(
-        (shape(graph), graph.failure_kind),
-        (shape(twin), twin.failure_kind),
+        (shape(graph), graph.failure_cause),
+        (shape(twin), twin.failure_cause),
         "with: {:?} | without: {:?}",
         graph.failure,
         twin.failure

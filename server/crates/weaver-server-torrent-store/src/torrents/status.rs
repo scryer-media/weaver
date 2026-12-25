@@ -112,37 +112,72 @@ pub fn goals_met(policy: &Seeding, goals: &[GoalProgress]) -> bool {
     }
 }
 
-/// The goal still to meet, named, or `None` once it is met. Terms with no
+/// What a torrent's seeding still owes its policy.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GoalLeft {
+    /// The policy sets no goal, so none is ever met.
+    NoGoal,
+    /// The goals not met.
+    Unmet(Vec<GoalProgress>),
+    #[cfg(any(test, feature = "test-support"))]
+    Test(&'static str),
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl From<&'static str> for GoalLeft {
+    fn from(why: &'static str) -> Self {
+        Self::Test(why)
+    }
+}
+
+impl std::fmt::Display for GoalLeft {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let goals = match self {
+            Self::NoGoal => return formatter.write_str("no seeding goal"),
+            Self::Unmet(goals) => goals,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Test(why) => return formatter.write_str(why),
+        };
+        for (at, goal) in goals.iter().enumerate() {
+            if at > 0 {
+                formatter.write_str(", ")?;
+            }
+            let (current, target) = (goal.current, goal.target);
+            match goal.kind {
+                GoalKind::Ratio => write!(formatter, "ratio {current:.2} of {target:.2}")?,
+                GoalKind::SeedTime => write!(
+                    formatter,
+                    "seeded {} of {} minutes",
+                    current as u64, target as u32
+                )?,
+                GoalKind::InactiveTime => write!(
+                    formatter,
+                    "inactive {} of {} minutes",
+                    current as u64, target as u32
+                )?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The goals still to meet, or `None` once they are met. Terms with no
 /// goal are never met.
 pub fn goal_left(
     policy: &Seeding,
     counters: &TorrentCounters,
     held_bytes: u64,
     now_ms: i64,
-) -> Option<String> {
-    let goals = goals(policy, counters, held_bytes, now_ms);
+) -> Option<GoalLeft> {
+    let mut goals = goals(policy, counters, held_bytes, now_ms);
     if goals.is_empty() {
-        return Some("no seeding goal".to_owned());
+        return Some(GoalLeft::NoGoal);
     }
-    (!goals_met(policy, &goals)).then(|| {
-        goals
-            .iter()
-            .filter(|goal| !goal.met)
-            .map(|goal| {
-                let (current, target) = (goal.current, goal.target);
-                match goal.kind {
-                    GoalKind::Ratio => format!("ratio {current:.2} of {target:.2}"),
-                    GoalKind::SeedTime => {
-                        format!("seeded {} of {} minutes", current as u64, target as u32)
-                    }
-                    GoalKind::InactiveTime => {
-                        format!("inactive {} of {} minutes", current as u64, target as u32)
-                    }
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    })
+    if goals_met(policy, &goals) {
+        return None;
+    }
+    goals.retain(|goal| !goal.met);
+    Some(GoalLeft::Unmet(goals))
 }
 
 /// Seconds left at the download speed, while there is a speed.
@@ -265,7 +300,7 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             Some(Unannounced::UnsupportedProtocol) | None => {
                 last.and_then(|last| match &last.result {
                     Ok(accepted) => accepted.warning.clone(),
-                    Err(error) => Some(error.message.clone()),
+                    Err(error) => Some(error.to_string()),
                 })
             }
         },
@@ -557,6 +592,16 @@ mod tests {
         }
     }
 
+    // The goal left as it is shown.
+    fn left_text(
+        policy: &Seeding,
+        counters: &TorrentCounters,
+        held_bytes: u64,
+        now_ms: i64,
+    ) -> Option<String> {
+        goal_left(policy, counters, held_bytes, now_ms).map(|left| left.to_string())
+    }
+
     #[test]
     fn no_goal_is_never_met_and_a_set_goal_is_met_by_its_mode() {
         let counters = TorrentCounters {
@@ -570,7 +615,7 @@ mod tests {
         assert_eq!(goal_left(&any, &counters, 100, 0), None);
         let all = policy(Some(1.0), Some(60), SeedingGoalMode::All);
         assert_eq!(
-            goal_left(&all, &counters, 100, 0).as_deref(),
+            left_text(&all, &counters, 100, 0).as_deref(),
             Some("seeded 30 of 60 minutes")
         );
         let inactive = Seeding {
@@ -678,7 +723,7 @@ mod tests {
             ),
         ];
         for (index, (terms, counters, text)) in cases.iter().enumerate() {
-            let left = goal_left(terms, counters, 0, now);
+            let left = left_text(terms, counters, 0, now);
             assert_eq!(left.as_deref(), *text, "case {index}");
             let goals = goals(terms, counters, 0, now);
             assert_eq!(goals_met(terms, &goals), text.is_none(), "case {index}");
@@ -814,7 +859,7 @@ mod tests {
                                                 ..TorrentCounters::default()
                                             };
                                             assert_eq!(
-                                                goal_left(&terms, &counters, 100, now),
+                                                left_text(&terms, &counters, 100, now),
                                                 goal_left_before(&terms, &counters, 100, now),
                                             );
                                         }
@@ -844,7 +889,7 @@ mod tests {
             ..cumulative
         };
         assert_eq!(
-            goal_left(&consecutive, &counters, 100, 0).as_deref(),
+            left_text(&consecutive, &counters, 100, 0).as_deref(),
             Some("seeded 30 of 60 minutes")
         );
         let run_on = TorrentCounters {
@@ -916,10 +961,7 @@ mod tests {
     }
 
     fn refused(kind: AnnounceErrorKind) -> AnnounceError {
-        AnnounceError {
-            kind,
-            message: "refused".into(),
-        }
+        AnnounceError::new(kind, anyhow::Error::msg("refused"))
     }
 
     #[test]

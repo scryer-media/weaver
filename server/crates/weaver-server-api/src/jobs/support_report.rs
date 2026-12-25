@@ -20,6 +20,7 @@ use crate::jobs::staging::{
     inline_nzb_base64_fits, is_upload_too_large, normalize_uploaded_nzb_reader,
     read_inline_nzb_bytes, upload_refusal,
 };
+use crate::refusal_code::RefusalCode;
 
 /// A report safe to paste in public: no names, paths, hosts or passwords.
 #[derive(Debug, Clone, SimpleObject)]
@@ -60,16 +61,20 @@ const MAX_TORRENT_BYTES: u64 = 64 * 1024 * 1024;
 
 fn report_error(error: SupportReportError) -> async_graphql::Error {
     match error {
-        SupportReportError::NotFound(_) => graphql_error("NOT_FOUND", error.to_string()),
-        SupportReportError::NzbUnavailable(_) => graphql_error("NOT_FOUND", error.to_string()),
-        SupportReportError::TorrentUnavailable(_) => graphql_error("NOT_FOUND", error.to_string()),
+        SupportReportError::NotFound(_) => graphql_error(RefusalCode::NotFound, error.to_string()),
+        SupportReportError::NzbUnavailable(_) => {
+            graphql_error(RefusalCode::NotFound, error.to_string())
+        }
+        SupportReportError::TorrentUnavailable(_) => {
+            graphql_error(RefusalCode::NotFound, error.to_string())
+        }
         SupportReportError::Parse(_) | SupportReportError::TorrentParse(_) => {
-            graphql_error("INVALID_INPUT", error.to_string())
+            graphql_error(RefusalCode::InvalidInput, error.to_string())
         }
         SupportReportError::State(ref state) => {
             graphql_error(crate::observability::state_code(state), error.to_string())
         }
-        SupportReportError::Task(_) => graphql_error("INTERNAL", error.to_string()),
+        SupportReportError::Task(_) => graphql_error(RefusalCode::Internal, error.to_string()),
     }
 }
 
@@ -93,9 +98,9 @@ pub(crate) async fn resolve_analyze_nzb(
         ReportEnvironment::current(ctx.data::<Database>()?, ctx.data::<SchedulerHandle>()?);
     let source = match (input.nzb_upload, input.nzb_base64) {
         (Some(upload), None) => {
-            let upload = upload
-                .value(ctx)
-                .map_err(|e| graphql_error("INVALID_INPUT", format!("invalid upload: {e}")))?;
+            let upload = upload.value(ctx).map_err(|e| {
+                graphql_error(RefusalCode::InvalidInput, format!("invalid upload: {e}"))
+            })?;
             Source::Upload(upload)
         }
         (None, Some(encoded)) => {
@@ -104,12 +109,14 @@ pub(crate) async fn resolve_analyze_nzb(
             Source::Inline(
                 base64::engine::general_purpose::STANDARD
                     .decode(encoded)
-                    .map_err(|e| graphql_error("INVALID_INPUT", format!("invalid base64: {e}")))?,
+                    .map_err(|e| {
+                        graphql_error(RefusalCode::InvalidInput, format!("invalid base64: {e}"))
+                    })?,
             )
         }
         _ => {
             return Err(graphql_error(
-                "INVALID_INPUT",
+                RefusalCode::InvalidInput,
                 "analyzeNzb requires exactly one of nzbUpload or nzbBase64",
             ));
         }
@@ -122,9 +129,9 @@ pub(crate) async fn resolve_analyze_nzb(
                 let mut xml = Vec::new();
                 reader.read_to_end(&mut xml).map_err(|e| {
                     let code = if is_upload_too_large(&e) {
-                        "UPLOAD_TOO_LARGE"
+                        RefusalCode::UploadTooLarge
                     } else {
-                        "INVALID_INPUT"
+                        RefusalCode::InvalidInput
                     };
                     graphql_error(code, format!("invalid upload: {e}"))
                 })?;
@@ -137,7 +144,7 @@ pub(crate) async fn resolve_analyze_nzb(
             .map_err(report_error)
     })
     .await
-    .map_err(|e| graphql_error("INTERNAL", e.to_string()))?
+    .map_err(|e| graphql_error(RefusalCode::Internal, e.to_string()))?
 }
 
 pub(crate) async fn resolve_analyze_torrent(
@@ -149,20 +156,25 @@ pub(crate) async fn resolve_analyze_torrent(
     use crate::torrents::types::TorrentSourceInput;
     let source = match input.source {
         TorrentSourceInput::MetainfoUpload(upload) => {
-            let upload = upload
-                .value(ctx)
-                .map_err(|e| graphql_error("INVALID_INPUT", format!("invalid upload: {e}")))?;
+            let upload = upload.value(ctx).map_err(|e| {
+                graphql_error(RefusalCode::InvalidInput, format!("invalid upload: {e}"))
+            })?;
             TorrentSource::Upload(upload)
         }
         TorrentSourceInput::MetainfoBase64(encoded) => {
             let encoded = encoded.trim();
             if encoded.len() as u64 > MAX_TORRENT_BYTES.div_ceil(3) * 4 {
-                return Err(graphql_error("INVALID_INPUT", "the torrent is too large"));
+                return Err(graphql_error(
+                    RefusalCode::InvalidInput,
+                    "the torrent is too large",
+                ));
             }
             TorrentSource::Bytes(
                 base64::engine::general_purpose::STANDARD
                     .decode(encoded)
-                    .map_err(|e| graphql_error("INVALID_INPUT", format!("invalid base64: {e}")))?,
+                    .map_err(|e| {
+                        graphql_error(RefusalCode::InvalidInput, format!("invalid base64: {e}"))
+                    })?,
             )
         }
         TorrentSourceInput::Magnet(link) => TorrentSource::Magnet(link),
@@ -184,9 +196,14 @@ pub(crate) async fn resolve_analyze_torrent(
                     .content
                     .take(MAX_TORRENT_BYTES + 1)
                     .read_to_end(&mut bytes)
-                    .map_err(|e| graphql_error("INVALID_INPUT", format!("invalid upload: {e}")))?;
+                    .map_err(|e| {
+                        graphql_error(RefusalCode::InvalidInput, format!("invalid upload: {e}"))
+                    })?;
                 if bytes.len() as u64 > MAX_TORRENT_BYTES {
-                    return Err(graphql_error("INVALID_INPUT", "the torrent is too large"));
+                    return Err(graphql_error(
+                        RefusalCode::InvalidInput,
+                        "the torrent is too large",
+                    ));
                 }
                 analyze_torrent_bytes_with_service(&bytes, &environment, now_epoch_secs(), torrents)
             }
@@ -194,7 +211,7 @@ pub(crate) async fn resolve_analyze_torrent(
         report.map(SupportReport::from).map_err(report_error)
     })
     .await
-    .map_err(|e| graphql_error("INTERNAL", e.to_string()))?
+    .map_err(|e| graphql_error(RefusalCode::Internal, e.to_string()))?
 }
 
 enum TorrentSource {

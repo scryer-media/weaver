@@ -16,14 +16,14 @@ use super::harness::{
 };
 use super::rar::{delivered, posts};
 use super::recovery_fixtures::par3::{assert_delivers, assert_repaired_and_announced};
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::single_member_store_set;
 use par3_rs::creation::{CreationCodec, CreationOptions};
 use sevenz_turbo::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::disk_reserve::disk_with_room;
 
 // Plain files followed by one PAR3 set over them, the index then the
@@ -143,7 +143,7 @@ async fn recovery_short_of_blocks_under_par3_fails_as_repair() {
     assert!(graph.refetched().is_empty());
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
 
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert_eq!(
         graph.failure.as_deref(),
         Some(
@@ -191,7 +191,7 @@ fn assert_fails_short_of_blocks(reachable: u64, graph: Outcome) {
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
 
     let view = graph.graph();
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert_eq!(
         view.outcomes,
         vec![Some(RepairOutcome::Impossible { damaged, reachable })]
@@ -687,7 +687,7 @@ async fn a_member_par3_cannot_repair_beside_a_whole_one_ends_partial() {
         graph.failure
     );
     // The repair that could not rebuild the member is what left it short.
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert!(
         graph.files[&delivered("lantern.mkv")] == lantern,
         "{:?}",

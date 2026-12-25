@@ -14,7 +14,8 @@ use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsQueries;
 
 use crate::servers::{
-    ServerConfig, ServerConnectivityResult, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
+    ConnectionFault, ServerConfig, ServerConnectivityResult, ServerDownloadQuotaConfig,
+    ServerDownloadQuotaPeriod,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_net::bandwidth::QuotaWeekday;
@@ -73,7 +74,7 @@ pub struct SeededServerProbeOutcome {
     pub server_id: u32,
     pub supports_pipelining: bool,
     pub first_byte_latency_ms: Option<u64>,
-    pub failure: Option<String>,
+    pub failure: Option<ConnectionFault>,
 }
 
 impl EnvSeedConfig {
@@ -313,21 +314,10 @@ where
     let mut outcomes = Vec::new();
     for (index, _, answer) in probes {
         let server = &mut seed.servers[index];
-        let result =
-            answer
-                .expect("every probe finished")
-                .unwrap_or_else(|_| ServerConnectivityResult {
-                    success: false,
-                    message: format!("no answer within {} seconds", SEED_PROBE_DEADLINE.as_secs()),
-                    latency_ms: None,
-                    first_byte_latency_ms: None,
-                    first_byte_latency_band: None,
-                    supports_pipelining: false,
-                    adoptable_tls_name_mismatch_certificate_der: None,
-                    tls_cipher_suite: None,
-                    tls_honors_client_cipher_order: None,
-                });
-        if result.success {
+        let result = answer.expect("every probe finished").unwrap_or_else(|_| {
+            ServerConnectivityResult::failed(ConnectionFault::NoAnswer(SEED_PROBE_DEADLINE))
+        });
+        if result.success() {
             server.config.supports_pipelining = result.supports_pipelining;
             outcomes.push(SeededServerProbeOutcome {
                 server_id: server.config.id,
@@ -340,7 +330,7 @@ where
                 server_id: server.config.id,
                 supports_pipelining: false,
                 first_byte_latency_ms: None,
-                failure: Some(result.message),
+                failure: result.fault,
             });
         }
     }

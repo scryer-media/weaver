@@ -99,11 +99,11 @@ pub enum HopFault {
     // A socket beneath this one failed; its own failure, whole.
     #[error("{0}")]
     Io(#[source] std::io::Error),
-    // A DNS stage's failure to dial its server, in the dial's own words.
-    // The stage keeps the failure itself, which is what its callers get;
-    // these words are shown in the lookup's account and never read.
+    // A DNS stage's failure to dial its server. The stage keeps the failure
+    // itself, which is what its callers get; this copy is shown in the
+    // lookup's account and no cause is read from it.
     #[error("{0}")]
-    StageSaid(String),
+    StageSaid(Box<DialError>),
     // A name an endpoint's resolver hands on and so cannot resolve.
     #[error("{host}: {hop} hands names on and resolves none")]
     EndpointHandedOn { host: String, hop: String },

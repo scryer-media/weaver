@@ -15,7 +15,7 @@
 // on a track does not undo its last applied state, except one egress's quota
 // metering, which goes back to the setting for every egress.
 
-use crate::history::delete_queue::HistoryDeleteQueueQueries;
+use crate::history::delete_queue::{HistoryDeleteQueueQueries, PruneFault};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -33,7 +33,8 @@ use crate::bandwidth::{
 };
 
 use crate::jobs::handle::SchedulerHandle;
-use crate::watch_folder::WatchFolderService;
+use crate::servers::service::ServerChangeFault;
+use crate::watch_folder::{WatchFolderService, WatchFolderServiceError};
 use weaver_server_base::security::StoredSwitch;
 
 // State shared between the evaluator and the API layer for reloading schedules.
@@ -360,7 +361,11 @@ pub fn spawn_evaluator_with_services(
                         let _ = ready.send(if failures.is_empty() {
                             Ok(())
                         } else {
-                            Err(failures.join("; "))
+                            Err(failures
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join("; "))
                         });
                     }
                 }
@@ -493,7 +498,7 @@ impl HoldEvaluator {
     async fn apply<F, Fut>(&mut self, entries: &[ScheduleEntry], now: NaiveDateTime, mut apply: F)
     where
         F: FnMut(ScheduleAction) -> Fut,
-        Fut: std::future::Future<Output = Result<(), String>>,
+        Fut: std::future::Future<Output = Result<(), ScheduleFault>>,
     {
         self.apply_effects(entries, now, |action, _track| {
             let pending = apply(action);
@@ -521,7 +526,7 @@ impl HoldEvaluator {
         now: NaiveDateTime,
         utc: NaiveDateTime,
         mut apply: F,
-    ) -> Vec<String>
+    ) -> Vec<ScheduleFault>
     where
         F: FnMut(ScheduleAction, ScheduleTrack) -> Fut,
         Fut: std::future::Future<Output = Result<(), ScheduleApplyError>>,
@@ -663,23 +668,50 @@ impl HoldEvaluator {
 #[derive(Debug)]
 enum ScheduleApplyError {
     Pending,
-    Failed(String),
+    Failed(ScheduleFault),
 }
-impl From<String> for ScheduleApplyError {
-    fn from(value: String) -> Self {
-        Self::Failed(value)
+
+// Why a rule's action was not put in force.
+#[derive(Debug, thiserror::Error)]
+enum ScheduleFault {
+    #[error("servers service is not available")]
+    NoServers,
+    #[error("database is not available")]
+    NoDatabase,
+    #[error("RSS service is not available")]
+    NoRss,
+    #[error("watch folder service is not available")]
+    NoWatchFolder,
+    #[error("{0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error("{0}")]
+    Store(#[from] crate::StateError),
+    #[error("{0}")]
+    WatchFolder(#[from] WatchFolderServiceError),
+    #[error("{0}")]
+    Server(Box<ServerChangeFault>),
+    #[error("{0}")]
+    Prune(#[from] PruneFault),
+    #[error("{0}")]
+    Scheduler(#[from] crate::jobs::SchedulerError),
+}
+
+impl From<ServerChangeFault> for ScheduleFault {
+    fn from(fault: ServerChangeFault) -> Self {
+        Self::Server(Box::new(fault))
     }
 }
-impl From<&str> for ScheduleApplyError {
-    fn from(value: &str) -> Self {
-        Self::Failed(value.into())
+
+impl From<ScheduleFault> for ScheduleApplyError {
+    fn from(fault: ScheduleFault) -> Self {
+        Self::Failed(fault)
     }
 }
 impl std::fmt::Display for ScheduleApplyError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Pending => formatter.write_str("schedule action pending"),
-            Self::Failed(error) => formatter.write_str(error),
+            Self::Failed(fault) => fault.fmt(formatter),
         }
     }
 }
@@ -695,8 +727,8 @@ async fn apply_schedule_action(
         && let Some(db) = services.db.clone()
         && tokio::task::spawn_blocking(move || db.get_setting("nzbget.scheduled_resume_at"))
             .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
+            .map_err(ScheduleFault::from)?
+            .map_err(ScheduleFault::from)?
             .and_then(|value| value.parse::<u64>().ok())
             .is_some_and(|at| at > 0)
     {
@@ -705,7 +737,7 @@ async fn apply_schedule_action(
     if track == Some(ScheduleTrack::Rss) {
         services
             .rss
-            .ok_or("RSS service is not available")?
+            .ok_or(ScheduleFault::NoRss)?
             .set_scheduled_paused(matches!(
                 action,
                 ScheduleAction::PauseAll | ScheduleAction::PauseRss
@@ -713,9 +745,7 @@ async fn apply_schedule_action(
         return Ok(());
     }
     if track == Some(ScheduleTrack::WatchFolder) {
-        let watch_folder = services
-            .watch_folder
-            .ok_or("watch folder service is not available")?;
+        let watch_folder = services.watch_folder.ok_or(ScheduleFault::NoWatchFolder)?;
         let pausing = matches!(
             action,
             ScheduleAction::PauseAll | ScheduleAction::PauseWatchFolderScanning
@@ -727,16 +757,15 @@ async fn apply_schedule_action(
         if result.is_err() && pausing {
             watch_folder.pause_scanning_runtime().await;
         }
-        return result.map_err(|error| ScheduleApplyError::Failed(error.to_string()));
+        return result.map_err(|error| ScheduleFault::from(error).into());
     }
     let result = match action {
-        ScheduleAction::SetServerActive { server_id, active } => {
-            services
-                .servers
-                .ok_or("servers service is not available")?
-                .set_active(server_id, active)
-                .await
-        }
+        ScheduleAction::SetServerActive { server_id, active } => services
+            .servers
+            .ok_or(ScheduleFault::NoServers)?
+            .set_active(server_id, active)
+            .await
+            .map_err(ScheduleFault::from),
         ScheduleAction::SpeedLimit { limits } => {
             apply_speed_limits(&handle, services.servers.as_ref(), limits).await
         }
@@ -744,21 +773,20 @@ async fn apply_schedule_action(
             failed,
             completed,
             cancelled,
-        } => {
-            services
-                .db
-                .ok_or("database is not available")?
-                .prune_history(failed, completed, cancelled)
-                .await
-        }
+        } => services
+            .db
+            .ok_or(ScheduleFault::NoDatabase)?
+            .prune_history(failed, completed, cancelled)
+            .await
+            .map_err(ScheduleFault::from),
         ScheduleAction::HardwareProfile { profile } => handle
             .set_scheduled_hardware_profile(Some(profile))
             .await
-            .map_err(|error| error.to_string()),
+            .map_err(ScheduleFault::from),
         other => handle
             .apply_schedule_action(other)
             .await
-            .map_err(|error| error.to_string()),
+            .map_err(ScheduleFault::from),
     };
     result.map_err(ScheduleApplyError::Failed)
 }
@@ -770,24 +798,25 @@ async fn apply_speed_limits(
     handle: &SchedulerHandle,
     servers: Option<&crate::servers::service::ServersService>,
     limits: Vec<crate::bandwidth::SpeedLimitChange>,
-) -> Result<(), String> {
+) -> Result<(), ScheduleFault> {
     for limit in limits {
         match limit.target {
-            SpeedTarget::Global => handle
-                .apply_schedule_action(ScheduleAction::SpeedLimit {
-                    limits: vec![limit],
-                })
-                .await
-                .map_err(|error| error.to_string())?,
+            SpeedTarget::Global => {
+                handle
+                    .apply_schedule_action(ScheduleAction::SpeedLimit {
+                        limits: vec![limit],
+                    })
+                    .await?
+            }
             SpeedTarget::Egress(egress_id) => {
                 servers
-                    .ok_or("servers service is not available")?
+                    .ok_or(ScheduleFault::NoServers)?
                     .set_egress_speed_limit(egress_id, limit.bytes_per_sec)
                     .await?
             }
             SpeedTarget::Server(server_id) => {
                 servers
-                    .ok_or("servers service is not available")?
+                    .ok_or(ScheduleFault::NoServers)?
                     // A provider's limit of 0 is no limit; a rule that would
                     // close one is refused when it is saved.
                     .set_server_speed_limit(server_id, limit.bytes_per_sec.unwrap_or(0))

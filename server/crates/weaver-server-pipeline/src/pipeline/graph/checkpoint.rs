@@ -44,7 +44,7 @@ use weaver_graph::{
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::engine::{Heard, Said};
+use super::engine::{CheckpointFault, Heard, Said};
 use super::envelope::durable::KeptRecord;
 use super::job::GraphJob;
 use super::root::facts::{self, Parts, RootFacts, RootFactsError};
@@ -1222,7 +1222,7 @@ impl Pipeline {
         job_id: JobId,
         control: &CheckpointControl,
         revision: u64,
-        error: &str,
+        fault: &CheckpointFault,
     ) {
         // A reply belongs to this checkpoint owner, never to a later graph
         // rebuilt under the same job id after a pause or retry.
@@ -1239,9 +1239,7 @@ impl Pipeline {
         }
         self.hold_graph_job_on_host_error(
             job_id,
-            format!(
-                "Checkpoint could not be persisted: {error}. Resolve the storage error and resume to retry; files are retained."
-            ),
+            crate::jobs::hold::JobFault::CheckpointUnwritten(fault.clone()),
         );
     }
 
@@ -1251,7 +1249,7 @@ impl Pipeline {
     pub(in crate::pipeline) fn hold_graph_job_on_host_error(
         &mut self,
         job_id: JobId,
-        reason: String,
+        cause: crate::jobs::hold::JobFault,
     ) {
         let Some(state) = self.jobs.get_mut(&job_id) else {
             return;
@@ -1264,11 +1262,11 @@ impl Pipeline {
             self.transition_postprocessing_status(
                 job_id,
                 crate::jobs::model::JobStatus::Paused,
-                Some("paused"),
+                crate::pipeline::RuntimeRow::Written,
             );
         }
         if let Some(state) = self.jobs.get_mut(&job_id) {
-            state.failure_error = Some(reason);
+            state.failure_error = Some(cause);
         }
         self.report_job(job_id);
     }
@@ -1532,7 +1530,7 @@ impl Pending {
                         heard: Heard::CheckpointBlocked {
                             control: failed_control.clone(),
                             revision,
-                            error: error.to_owned(),
+                            fault: CheckpointFault::Write(error.to_owned()),
                         },
                     });
                 }),
@@ -1568,6 +1566,8 @@ impl Pending {
             // No writer owns this command. Forget its delta, but keep the
             // failure actionable rather than masking it as cancellation.
             pending.control().resume();
+            let fault = CheckpointFault::Queue(error.into());
+            warn!(job_id = job_id.0, error = %fault, "could not queue the graph checkpoint");
             let _ = mail.send(Said {
                 scope: job_id.0,
                 node: NodeId::ROOT,
@@ -1575,10 +1575,9 @@ impl Pending {
                 heard: Heard::CheckpointBlocked {
                     control: pending.control(),
                     revision: pending.control().revision(),
-                    error: error.to_string(),
+                    fault,
                 },
             });
-            warn!(job_id = job_id.0, error = %error, "could not queue the graph checkpoint");
         }
     }
 }

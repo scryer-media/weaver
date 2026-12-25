@@ -17,9 +17,9 @@ use weaver_graph::Why;
 use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{Outcome, Post, Scenario, par2_volumes_sliced, run};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 const OBFUSCATED: &str = "KIdiFABqmVMSlXYyMl3bpV04bduBST4d.rar";

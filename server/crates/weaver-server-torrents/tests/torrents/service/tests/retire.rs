@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::history::queries::HistoryQueries;
+use crate::persistence::WriteLabel;
 use crate::torrents::queries::TorrentsQueries;
 
 // A torrent that cannot go on reaches the finished jobs as failed, once.
@@ -27,7 +28,7 @@ async fn a_failed_torrent_reaches_the_finished_jobs() {
             job.job_id == job_id
                 && job.status
                     == JobStatus::Failed {
-                        error: "no room".into(),
+                        error: crate::jobs::job_failure::JobFailure::torrent_failed("no room"),
                     }
         }) {
             assert_eq!(jobs.len(), 1);
@@ -36,6 +37,97 @@ async fn a_failed_torrent_reaches_the_finished_jobs() {
         changes.changed().await.unwrap();
     }
     assert!(rig.service.torrent(job_id).await.is_none());
+}
+
+// The failure a torrent's job ends with has the code of its cause, and the
+// cause's own words.
+#[test]
+fn a_torrents_job_fails_with_the_code_of_its_cause() {
+    use crate::jobs::job_failure::JobFailureCode as Code;
+    use crate::persistence::StateError;
+    use crate::persistence::error::TorrentRowStoreFault;
+    use crate::torrents::service::cause::AddInvalid;
+    use crate::torrents::service::fault::FailCause;
+    use crate::torrents::service::restore::{GiveError, RestoreFault, UnmadeFault};
+    use std::io::{Error, ErrorKind};
+
+    let full = || Error::from(ErrorKind::StorageFull);
+    let denied = || Error::from(ErrorKind::PermissionDenied);
+    for (cause, code) in [
+        (FailCause::NeedsDht, Code::TorrentMetadataMissing),
+        (FailCause::NoMetainfo, Code::TorrentMetadataMissing),
+        (FailCause::AddedTwice, Code::TorrentConflict),
+        (FailCause::NotTaken, Code::TorrentSessionFailed),
+        (
+            FailCause::Session(anyhow::anyhow!("lantern").into()),
+            Code::TorrentSessionFailed,
+        ),
+        // A disk's error inside the session's is the disk's.
+        (
+            FailCause::Session(anyhow::Error::from(full()).context("lantern").into()),
+            Code::DiskFull,
+        ),
+        (
+            FailCause::Unmade(UnmadeFault::Files(denied())),
+            Code::DiskError,
+        ),
+        (
+            FailCause::Unmade(UnmadeFault::SideStore(full())),
+            Code::DiskFull,
+        ),
+        (FailCause::Unmade(UnmadeFault::Panicked), Code::Internal),
+        (
+            FailCause::Unmade(UnmadeFault::Held(RestoreFault::Rows(
+                StateError::TorrentRow(TorrentRowStoreFault::NoInfohash),
+            ))),
+            Code::StoreUnavailable,
+        ),
+        (
+            FailCause::Metainfo(GiveError::Store(UnmadeFault::Files(full()))),
+            Code::DiskFull,
+        ),
+        (
+            FailCause::Refused(AddError::Invalid(AddInvalid::NotATorrent)),
+            Code::TorrentInvalid,
+        ),
+        (
+            FailCause::Refused(AddError::Invalid(AddInvalid::NoCategory("lantern".into()))),
+            Code::TorrentFolderUnusable,
+        ),
+        (
+            FailCause::Refused(AddError::Duplicate(JobId(7))),
+            Code::TorrentConflict,
+        ),
+    ] {
+        let failure = cause.job_failure();
+        assert_eq!(failure.code(), code, "{cause:?}");
+        assert_eq!(failure.to_string(), cause.to_string());
+    }
+}
+
+// The history row of a failed torrent keeps that code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_torrents_history_row_keeps_the_code_of_its_cause() {
+    use crate::jobs::job_failure::JobFailureCode;
+    use crate::torrents::service::fault::FailCause;
+
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.service.fail(job_id, FailCause::NoMetainfo).await;
+    let row = rig.db.get_job_history(job_id.0).unwrap().unwrap();
+    assert_eq!(
+        row.failure_cause.unwrap().as_str(),
+        JobFailureCode::TorrentMetadataMissing.as_str()
+    );
+    assert_eq!(
+        row.error_message.as_deref(),
+        Some("the session did not return the metainfo")
+    );
 }
 
 // A torrent of `set.rar` whose tee's checkpoint is held: the database
@@ -114,7 +206,7 @@ async fn held_tee_checkpoint(attached: bool) -> (Rig, JobId, Arc<crate::torrents
 async fn nothing_of_it_left(rig: &Rig, job_id: JobId) {
     let (landed, landing) = tokio::sync::oneshot::channel();
     rig.db
-        .try_queue_job_write(job_id, "after", move |_| {
+        .try_queue_job_write(job_id, WriteLabel::Test, move |_| {
             let _ = landed.send(());
             Ok(())
         })
@@ -223,13 +315,19 @@ async fn a_private_torrent_short_of_its_goal_is_removed_when_asked_and_kept_from
         .await
         .unwrap();
     use crate::jobs::handle::{CancellationOrigin, QueueAction};
+    use crate::torrents::status::{GoalKind, GoalLeft, GoalProgress};
     // A cancel Weaver decides on keeps it while its goal is unmet, alone
     // and in a batch.
     for origin in [
         CancellationOrigin::SemanticBad,
         CancellationOrigin::SemanticSuperseded,
     ] {
-        let unmet = ActionError::UnmetGoal("ratio 0.00 of 1.00".into());
+        let unmet = ActionError::UnmetGoal(GoalLeft::Unmet(vec![GoalProgress {
+            kind: GoalKind::Ratio,
+            met: false,
+            current: 0.0,
+            target: 1.0,
+        }]));
         assert_eq!(
             rig.service.act(job_id, QueueAction::Cancel(origin)).await,
             Err(unmet.clone())
@@ -252,7 +350,7 @@ async fn a_private_torrent_short_of_its_goal_is_removed_when_asked_and_kept_from
     assert_eq!(cancelled.get(&job_id), Some(&Ok(())));
     assert_eq!(rig.db.get_torrent(job_id).unwrap(), None);
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Cancelled);
     assert_eq!(history.protocol, Protocol::Torrent);
 
     // A public torrent with no goal leaves when asked.

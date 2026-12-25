@@ -32,12 +32,15 @@ import {
 } from "../src/next/features/webhooks/template-text.ts";
 import {
   WEBHOOK_CONTENT_TYPES,
+  WEBHOOK_FACT_KINDS,
   WEBHOOK_FAILURES,
   WEBHOOK_HEADER_PROBLEMS,
   WEBHOOK_METHODS,
   WEBHOOK_OUTCOMES,
+  WEBHOOK_ROUTE_KINDS,
   WEBHOOK_TEMPLATE_FIELDS,
   WEBHOOK_TEMPLATE_PROBLEMS,
+  WEBHOOK_TEST_OUTCOMES,
   type WebhookDetail,
   type WebhookEvent,
   type WebhookEventFacts,
@@ -49,10 +52,12 @@ import {
   failureText,
   headerProblemText,
   OUTCOME_LABELS,
+  outcomeLabel,
   templateProblemText,
 } from "../src/next/features/webhooks/words.ts";
 import {
   isTorrentQueueEvent,
+  readQueueEvent,
   QUEUE_EVENTS,
 } from "../src/next/data/script-instances.ts";
 import { englishTranslate } from "./english-translate.ts";
@@ -289,6 +294,11 @@ test("events are listed under their headings, in the order a download goes throu
   ];
   assert.deepEqual(listed(QUEUE_EVENTS), ordered);
   assert.deepEqual(listed([...QUEUE_EVENTS].reverse()), ordered);
+  // One this page does not know is still listed, last.
+  assert.deepEqual(listed([readQueueEvent("GONE")!, "NZB_ADDED"]), [
+    ["usenet", ["NZB_ADDED"]],
+    ["unknown", ["GONE"]],
+  ]);
   // Every event there is, once.
   assert.deepEqual(
     listed(QUEUE_EVENTS)
@@ -397,9 +407,9 @@ test("every list of values here is the served schema's own, in its order", () =>
     ["WebhookFailure", WEBHOOK_FAILURES],
     ["WebhookTemplateField", WEBHOOK_TEMPLATE_FIELDS],
     ["WebhookTemplateProblemCode", WEBHOOK_TEMPLATE_PROBLEMS],
-    ["WebhookRouteKind", ["OUTBOUND", "CROSS_SEED_SEARCH", "RSS_FEED"]],
-    ["WebhookFactKind", ["TEXT", "LIST"]],
-    ["WebhookTestOutcome", ["DELIVERED", "FAILED"]],
+    ["WebhookRouteKind", WEBHOOK_ROUTE_KINDS],
+    ["WebhookFactKind", WEBHOOK_FACT_KINDS],
+    ["WebhookTestOutcome", WEBHOOK_TEST_OUTCOMES],
   ] as const)
     assert.deepEqual(served(name), [...values], name);
 });
@@ -692,4 +702,46 @@ test("every outcome, cause and content type has words, and the server says each"
     reads(englishTranslate(OUTCOME_LABELS[outcome]));
   for (const type of WEBHOOK_CONTENT_TYPES)
     reads(englishTranslate(CONTENT_TYPE_LABELS[type]));
+});
+
+test("a value this page does not know is kept, sent back and told as unknown", async () => {
+  const answers: Record<string, unknown> = {
+    webhook: {
+      ...(await saved(1)),
+      method: "PATCH",
+      contentType: "XML",
+      route: { kind: "OWN", feedId: null },
+      bodyTemplate: "x",
+    },
+    testWebhook: {
+      outcome: "HELD",
+      cause: "ASLEEP",
+      httpStatus: null,
+      durationMs: 1,
+    },
+  };
+  const api = webhookApi(
+    new Client({
+      url: "http://weaver.invalid/graphql",
+      exchanges: [fetchExchange],
+      preferGetMethod: false,
+      fetch: async () =>
+        new Response(JSON.stringify({ data: answers }), {
+          headers: { "content-type": "application/json" },
+        }),
+    }),
+  );
+  const webhook = answered(await api.webhook(1));
+  assert.ok(webhook);
+  const input = webhookInput(webhookForm(webhook));
+  assert.equal(input.method, "PATCH");
+  assert.equal(input.contentType, "XML");
+  assert.deepEqual(input.route, { kind: "OWN", feedId: null });
+  const tested = answered(await api.testWebhook(1, "JOB_ADDED"));
+  assert.ok(tested.cause);
+  assert.equal(outcomeLabel(englishTranslate, tested.outcome), "Unknown: HELD");
+  assert.equal(
+    failureText(englishTranslate, tested.cause, null),
+    "Unknown: ASLEEP",
+  );
 });

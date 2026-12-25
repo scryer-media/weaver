@@ -13,6 +13,7 @@ use std::sync::{LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
+use super::job_failure::JobFailureCode;
 use super::{JobId, JobSpec};
 
 pub const FINGERPRINT_VERSION: u16 = 1;
@@ -385,6 +386,8 @@ impl DuplicateMode {
         }
     }
 
+    // The mode a client or a script names, in any letters. No stored value is
+    // read here: a job keeps the client's own text as an attribute.
     pub fn from_persisted(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "enforce" | "normal" => Some(Self::Enforce),
@@ -490,75 +493,85 @@ impl SemanticTerminalCause {
                 | Self::PasswordFailure
         )
     }
-}
 
-// Classifies the terminal pipeline result once at the history boundary. This
-// intentionally does not become a caller-controlled string protocol.
-pub fn classify_semantic_terminal_cause(
-    status: super::model::HistoryStatus,
-    raw_error: Option<&str>,
-    health: u32,
-    failed_bytes: u64,
-) -> SemanticTerminalCause {
-    use super::model::HistoryStatus;
-    match status {
-        HistoryStatus::Complete => return SemanticTerminalCause::Success,
-        HistoryStatus::Cancelled => return SemanticTerminalCause::UserCancelled,
-        // Classified by what went wrong, below.
-        HistoryStatus::Partial | HistoryStatus::Failed => {}
+    // How a job ended, for what follows from it: whether a duplicate held in
+    // reserve takes its place. `failure` is the job's own cause, `articles`
+    // what the download counted against the articles it lost.
+    pub fn of_ended(
+        status: super::model::HistoryStatus,
+        failure: Option<JobFailureCode>,
+        articles: Option<Self>,
+    ) -> Self {
+        use super::model::HistoryStatus;
+        match status {
+            HistoryStatus::Complete => Self::Success,
+            HistoryStatus::Cancelled => Self::UserCancelled,
+            HistoryStatus::Partial | HistoryStatus::Failed => {
+                Self::of_failure(failure.unwrap_or(JobFailureCode::Unrecorded), articles)
+            }
+        }
     }
 
-    let error = raw_error.unwrap_or_default().to_ascii_lowercase();
-    let contains = |needles: &[&str]| needles.iter().any(|needle| error.contains(needle));
-    if contains(&["shutdown", "shutting down", "interrupted by signal"]) {
-        SemanticTerminalCause::Shutdown
-    } else if contains(&[
-        "permission denied",
-        "read-only",
-        "no space",
-        "disk full",
-        "write error",
-        "move error",
-        "rename error",
-        "i/o error",
-    ]) {
-        SemanticTerminalCause::DiskOrPermissionFailure
-    } else if contains(&[
-        "authentication",
-        "authorization",
-        "unauthorized",
-        "access denied",
-        "quota",
-        "outage",
-        "server unavailable",
-        "connection refused",
-        "connection reset",
-        "connection timed out",
-        "connection timeout",
-        "timed out",
-        "timeout",
-    ]) {
-        SemanticTerminalCause::ServerAuthQuotaOrOutage
-    } else if contains(&["password", "passphrase", "encrypted archive"]) {
-        SemanticTerminalCause::PasswordFailure
-    } else if contains(&["par2", "repair failed", "repair error"]) {
-        SemanticTerminalCause::RepairFailure
-    } else if contains(&["unpack", "extract", "archive", "unrar", "7z", "zip"]) {
-        SemanticTerminalCause::ArchiveOrUnpackFailure
-    } else if contains(&["decode", "yenc", "corrupt", "crc mismatch", "checksum"]) {
-        SemanticTerminalCause::DecodeOrCorruptData
-    } else if failed_bytes > 0
-        || health < 1_000
-        || contains(&[
-            "missing article",
-            "article not found",
-            "incomplete",
-            "low health",
-        ])
-    {
-        SemanticTerminalCause::MissingArticlesOrLowHealth
-    } else {
-        SemanticTerminalCause::UnknownFailure
+    // `articles` says why the articles were lost, so it decides only of a
+    // failure that lost articles are behind. A disk, a password or a script
+    // that failed the job is what failed it, whatever else was missing.
+    fn of_failure(failure: JobFailureCode, articles: Option<Self>) -> Self {
+        match failure {
+            JobFailureCode::MissingArticles => articles.unwrap_or(Self::MissingArticlesOrLowHealth),
+            JobFailureCode::CorruptArticles | JobFailureCode::FilesDamaged => {
+                articles.unwrap_or(Self::DecodeOrCorruptData)
+            }
+            JobFailureCode::RepairFailed => match articles {
+                Some(outage @ Self::ServerAuthQuotaOrOutage) => outage,
+                None
+                | Some(
+                    Self::Success
+                    | Self::MissingArticlesOrLowHealth
+                    | Self::DecodeOrCorruptData
+                    | Self::RepairFailure
+                    | Self::ArchiveOrUnpackFailure
+                    | Self::PasswordFailure
+                    | Self::DiskOrPermissionFailure
+                    | Self::Shutdown
+                    | Self::UserCancelled
+                    | Self::UnknownFailure,
+                ) => Self::RepairFailure,
+            },
+            JobFailureCode::ServersUnavailable => Self::ServerAuthQuotaOrOutage,
+            JobFailureCode::PasswordRequired => Self::PasswordFailure,
+            JobFailureCode::ArchiveUnreadable
+            | JobFailureCode::ExtractionLimit
+            | JobFailureCode::ExtractionDeadline
+            | JobFailureCode::MemoryLimit
+            | JobFailureCode::UnwantedContent => Self::ArchiveOrUnpackFailure,
+            JobFailureCode::DiskFull
+            | JobFailureCode::DiskError
+            | JobFailureCode::MoveFailed
+            | JobFailureCode::NameRefused
+            | JobFailureCode::ShareSendFailed => Self::DiskOrPermissionFailure,
+            JobFailureCode::Shutdown => Self::Shutdown,
+            JobFailureCode::OperatorCancelled
+            | JobFailureCode::Cancelled
+            | JobFailureCode::RemovedAsDuplicate => Self::UserCancelled,
+            JobFailureCode::OutOfMemory
+            | JobFailureCode::UnsafeDelivery
+            | JobFailureCode::NzbUnreadable
+            | JobFailureCode::ScriptMarkedBad
+            | JobFailureCode::ScriptsFailed
+            | JobFailureCode::StoreUnavailable
+            | JobFailureCode::Internal
+            | JobFailureCode::TorrentFailed
+            | JobFailureCode::TorrentMetadataMissing
+            | JobFailureCode::TorrentInvalid
+            | JobFailureCode::TorrentConflict
+            | JobFailureCode::TorrentFolderUnusable
+            | JobFailureCode::TorrentTrackerFailed
+            | JobFailureCode::TorrentNoRoute
+            | JobFailureCode::TorrentSessionFailed
+            | JobFailureCode::SecretUnreadable
+            | JobFailureCode::Unrecorded
+            | JobFailureCode::Unclassified => Self::UnknownFailure,
+        }
     }
 }
 

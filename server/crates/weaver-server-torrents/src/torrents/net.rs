@@ -18,30 +18,42 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use tokio::io::{AsyncRead, ReadBuf};
+use tokio::task::JoinError;
 use weaver_torrent::network::{
     AsyncReadVectored, AsyncReadVectoredIntoCompat, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture,
     DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, Resolved, Resolver,
     TcpRoom, TcpWant,
 };
-use weaver_torrent::upnp::{PortMapReceiver, PortMapped, PortmapProtocol, PortmapTransport};
+use weaver_torrent::upnp::{
+    PortMapReceiver, PortMapped, PortmapProtocol, PortmapTransport, Unmapped,
+};
 use weaver_torrent::{
     ClientShape, ClientUse, Egress, HttpClients, HttpTarget, SocketFactory, StreamListener,
 };
 use weaver_tunnel::bridge::ConnectionOutcome;
 use weaver_tunnel::endpoint::{DatagramSocket as TunnelSocket, DatagramTransport};
 use weaver_tunnel::pipe::{
-    DialedStream, Dialer, InboundListener as Listening, PortForwarding, Purpose, Resolution,
-    Revocable, Target,
+    DialError, DialedStream, Dialer, InboundListener as Listening, PortForwarding, Purpose,
+    Resolution, Revocable, Target,
 };
 use weaver_tunnel::send_buffer::{self, PeerSends, SendBuffer};
 
-use crate::proxies::PathBridge;
 #[cfg(test)]
 use crate::proxies::{EgressBinding, LegPath};
+use crate::proxies::{Held, PathBridge};
+use crate::torrents::leg_fault::LegFault;
+use crate::torrents::service::fault::Shared;
 use weaver_server_pipeline::torrents::net::carrier;
 #[cfg(test)]
 use weaver_server_pipeline::torrents::net::reachable;
 pub use weaver_server_pipeline::torrents::net::{Exposure, LegKind, Shape};
+
+// The route's own error from a dial to a peer, as the session's socket error
+// carries it. It names no source, so the socket error reads as its words
+// alone.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct NotDialed(pub(crate) Held<DialError>);
 
 #[cfg(test)]
 #[path = "net/i2p_tests.rs"]
@@ -526,7 +538,7 @@ impl SocketFactory for LegSockets {
             let dialed = (&mut dial.0)
                 .await
                 .map_err(io::Error::other)?
-                .map_err(|error| io::Error::other(error.to_string()))?;
+                .map_err(|error| io::Error::other(NotDialed(Held::new(error))))?;
             let rides = self.tunnels.hold(addr, &dialed.path);
             self.sends.opened(dialed.outcome.send_buffer());
             let (read, write) = halves(dialed.stream, dialed.read_mark, &self.sends);
@@ -698,9 +710,12 @@ fn same_socket(held: &Arc<dyn TunnelSocket>, other: &Arc<dyn TunnelSocket>) -> b
     std::ptr::addr_eq(Arc::as_ptr(held), Arc::as_ptr(other))
 }
 
+// How the worker ended, once it has.
+type WorkerEnd = Option<Result<(), Shared<JoinError>>>;
+
 struct CarriedWorker {
     task: Option<tokio::task::JoinHandle<()>>,
-    completion: Option<tokio::sync::watch::Receiver<Option<Result<(), String>>>>,
+    completion: Option<tokio::sync::watch::Receiver<WorkerEnd>>,
 }
 
 const CARRIED_SEND_PACKETS: usize = 256;
@@ -712,6 +727,21 @@ struct CarriedPacket {
     // A uTP data packet's departure: the worker records when it handed the
     // packet to the tunnel, so the stream times it from then.
     departure: Option<Departure>,
+}
+
+// Why nothing more is sent on a socket the tunnel carries.
+#[derive(Debug, Clone, thiserror::Error)]
+enum CarriedFault {
+    #[error("the tunnel datagram socket stopped")]
+    Stopped,
+    #[error("the tunnel datagram send failed: {0}")]
+    SendFailed(Shared<io::Error>),
+}
+
+impl From<CarriedFault> for io::Error {
+    fn from(fault: CarriedFault) -> Self {
+        Self::new(io::ErrorKind::BrokenPipe, fault)
+    }
 }
 
 struct CarriedWaiter {
@@ -729,7 +759,7 @@ struct CarriedPending {
     // Oldest first.
     waiters: VecDeque<CarriedWaiter>,
     stopped: bool,
-    fault: Option<String>,
+    fault: Option<CarriedFault>,
 }
 
 impl CarriedPending {
@@ -779,16 +809,14 @@ struct CarriedSends {
 
 impl CarriedSends {
     fn error(pending: &CarriedPending) -> io::Error {
-        io::Error::new(
-            io::ErrorKind::BrokenPipe,
-            pending
-                .fault
-                .clone()
-                .unwrap_or_else(|| "the tunnel datagram socket stopped".into()),
-        )
+        pending
+            .fault
+            .clone()
+            .unwrap_or(CarriedFault::Stopped)
+            .into()
     }
 
-    fn stop(&self, fault: Option<String>) {
+    fn stop(&self, fault: Option<CarriedFault>) {
         let (waiters, dropped) = {
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             pending.stopped = true;
@@ -876,7 +904,7 @@ impl CarriedSends {
                         // replacement.
                         replaced = true;
                     } else {
-                        self.stop(Some(format!("the tunnel datagram send failed: {error}")));
+                        self.stop(Some(CarriedFault::SendFailed(error.into())));
                         return;
                     }
                 }
@@ -1180,10 +1208,7 @@ impl Drop for Carried {
 }
 
 fn stopped_socket() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::BrokenPipe,
-        "the tunnel datagram socket stopped",
-    )
+    CarriedFault::Stopped.into()
 }
 
 // Until the socket's sends stop; never, for one with no send queue.
@@ -1354,7 +1379,7 @@ impl Carried {
                         let result = match task.await {
                             Ok(()) => Ok(()),
                             Err(error) if error.is_cancelled() => Ok(()),
-                            Err(error) => Err(error.to_string()),
+                            Err(error) => Err(error.into()),
                         };
                         completed.send_replace(Some(result));
                     });
@@ -1373,7 +1398,7 @@ impl Carried {
             loop {
                 let result = completion.borrow_and_update().clone();
                 if let Some(result) = result {
-                    return result.map_err(io::Error::other);
+                    return result.map_err(|error| io::Error::other(error.to_string()));
                 }
                 completion.changed().await.map_err(|_| {
                     io::Error::other("the tunnel datagram shutdown coordinator stopped")
@@ -1617,6 +1642,7 @@ impl StreamListener for Arriving {
         tokio::spawn(async move {
             while mapping.changed().await.is_ok() {
                 let now = mapping.borrow_and_update().clone();
+                let error = now.error.clone().map(Unmapped::Tunnel);
                 let report = |protocol, error| PortMapped {
                     transport: PortmapTransport::NatPmp,
                     protocol,
@@ -1626,8 +1652,8 @@ impl StreamListener for Arriving {
                     error,
                 };
                 for report in [
-                    report(PortmapProtocol::Tcp, now.error.clone()),
-                    report(PortmapProtocol::Udp, now.error.clone()),
+                    report(PortmapProtocol::Tcp, error.clone()),
+                    report(PortmapProtocol::Udp, error),
                 ] {
                     if reports.send(report).is_err() {
                         return;
@@ -1714,13 +1740,13 @@ pub fn tracker_client(
     dialer: Arc<dyn Dialer>,
     bridge: Option<PathBridge>,
     seeds: Option<SeedBridge>,
-) -> Result<Arc<dyn HttpClients>, String> {
+) -> Result<Arc<dyn HttpClients>, LegFault> {
     // A leg that reaches I2P has no bridge and builds no client: its
     // requests ride its I2P.
     let on_i2p = Arc::clone(&dialer).i2p().is_some();
     let bridge = match (kind, bridge) {
         (LegKind::Ladder, None) if !on_i2p => {
-            return Err("a ladder leg needs its bridge".into());
+            return Err(LegFault::NoBridge);
         }
         (LegKind::Ladder, bridge) => bridge,
         _ => None,
@@ -1738,7 +1764,7 @@ pub fn tracker_client(
     if !on_i2p {
         let _ = clients
             .client(None, &ClientShape::FETCH)
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(|error| LegFault::Client(error.into()))?;
     }
     Ok(Arc::new(clients))
 }
@@ -1746,7 +1772,7 @@ pub fn tracker_client(
 /// Starts, the first time, the bridge a ladder leg's web seed transfers
 /// ride, apart from its trackers' bridge: what they hold of the tunnel is
 /// the torrent side's, not the reserve its announces are kept.
-pub type SeedBridge = Arc<dyn Fn() -> Result<PathBridge, String> + Send + Sync>;
+pub type SeedBridge = Arc<dyn Fn() -> Result<PathBridge, LegFault> + Send + Sync>;
 
 // A builder leaving from the leg's source address when it pins one, and
 // held to no device.
@@ -1868,7 +1894,7 @@ impl Recent {
 
 impl<F> LegClients<F>
 where
-    F: Fn() -> Result<reqwest::ClientBuilder, String> + Send + Sync + 'static,
+    F: Fn() -> Result<reqwest::ClientBuilder, LegFault> + Send + Sync + 'static,
 {
     pub(crate) fn new(
         base: F,
@@ -1943,13 +1969,13 @@ where
         let (host, port, addrs) = target.map_or(("", 0, &[][..]), |target| {
             (target.host, target.port, target.addrs)
         });
-        let builder = (self.base)().map_err(anyhow::Error::msg)?;
+        let builder = (self.base)()?;
         // A web seed's client rides the leg's seed bridge, any other the
         // bridge its trackers and metainfo ride.
         let seed;
         let bridge = match &self.seeds {
             Some(seeds) if shape.torrent.is_some() => {
-                seed = seeds().map_err(anyhow::Error::msg)?;
+                seed = seeds()?;
                 Some(&seed)
             }
             _ => self.bridge.as_ref(),
@@ -1959,8 +1985,7 @@ where
                 if !addrs.is_empty() && host.parse::<IpAddr>().is_err() {
                     bridge.path.pin(host, addrs.to_vec());
                 }
-                crate::proxies::through_bridge(builder, &bridge.bridge)
-                    .map_err(anyhow::Error::msg)?
+                crate::proxies::through_bridge(builder, &bridge.bridge)?
             }
             None => crate::proxies::pinned(builder, host, port, addrs),
         };
@@ -2005,7 +2030,7 @@ impl reqwest::dns::Resolve for NoLookups {
 
 impl<F> HttpClients for LegClients<F>
 where
-    F: Fn() -> Result<reqwest::ClientBuilder, String> + Send + Sync + 'static,
+    F: Fn() -> Result<reqwest::ClientBuilder, LegFault> + Send + Sync + 'static,
 {
     // The leg's I2P exit, when it has one: its `.i2p` requests open their
     // streams on it.
@@ -2127,7 +2152,10 @@ fn gateway_socket<'a>(
     target_os = "visionos",
     target_os = "watchos",
 ))]
-fn bound_to(builder: reqwest::ClientBuilder, name: &str) -> Result<reqwest::ClientBuilder, String> {
+fn bound_to(
+    builder: reqwest::ClientBuilder,
+    name: &str,
+) -> Result<reqwest::ClientBuilder, LegFault> {
     Ok(builder.interface(name))
 }
 
@@ -2143,8 +2171,8 @@ fn bound_to(builder: reqwest::ClientBuilder, name: &str) -> Result<reqwest::Clie
     target_os = "visionos",
     target_os = "watchos",
 )))]
-fn bound_to(_: reqwest::ClientBuilder, _: &str) -> Result<reqwest::ClientBuilder, String> {
-    Err("binding to an interface is not supported on this platform".into())
+fn bound_to(_: reqwest::ClientBuilder, _: &str) -> Result<reqwest::ClientBuilder, LegFault> {
+    Err(LegFault::NoDeviceBinding)
 }
 
 #[cfg(test)]
@@ -2360,7 +2388,11 @@ mod tests {
     // own leg still builds one plain.
     #[test]
     fn a_device_leg_builds_no_gateway_client_off_its_device() {
-        let failing = || -> Result<reqwest::ClientBuilder, String> { Err("no such device".into()) };
+        let failing = || -> Result<reqwest::ClientBuilder, LegFault> {
+            Err(LegFault::Route(
+                crate::proxies::LegDown::said("no such device").into(),
+            ))
+        };
         let device = LegClients::new(
             failing,
             None,

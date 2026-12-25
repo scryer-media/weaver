@@ -269,7 +269,7 @@ fn tracker_privacy_classifies_refusals_without_copying_text() {
             panic!("missing correlated refusal")
         };
         assert_eq!(error.to_string(), public);
-        assert!(error.failure);
+        assert!(error.reason.is_failure());
         assert_eq!(error.retry_interval, Duration::from_secs(360));
     }
 }
@@ -465,7 +465,7 @@ async fn move_tracker(case: Move) {
             .unwrap();
         table_once(&old.status, &mut old.peers, |r| {
             let Some(last) = &r[0].last else { return false };
-            let reason = &last.result.as_ref().unwrap_err().message;
+            let reason = last.result.as_ref().unwrap_err().message();
             assert_eq!(reason, "Tracker authorization failed");
             true
         })

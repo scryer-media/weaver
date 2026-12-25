@@ -8,8 +8,8 @@
 // front. It is no volume: it is delivered as a plain file, whole, and the
 // set beside it extracts.
 
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use super::harness::{ARTICLE, Post, Scenario, kinds, payload, try_run};
 

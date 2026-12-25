@@ -6,6 +6,7 @@
 // seconds from the caller's clock.
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
 
@@ -463,7 +464,7 @@ impl OauthQueries for Database {
         let datastore = self.datastore();
         let client = client.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "register_oauth_client", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RegisterOauthClient, |tx| {
                 let client = client.clone();
                 Box::pin(async move { register_client(tx, &client).await })
             })
@@ -503,7 +504,7 @@ impl OauthQueries for Database {
         let datastore = self.datastore();
         let code = code.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_oauth_code", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertOauthCode, |tx| {
                 let code = code.clone();
                 Box::pin(async move {
                     tx.execute(
@@ -565,7 +566,7 @@ impl OauthQueries for Database {
             {
                 return Ok(Err(CodeRefusal::UnknownCode));
             }
-            SqlRuntime::run_in_transaction(&datastore, "exchange_oauth_code", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ExchangeOauthCode, |tx| {
                 let code = code.clone();
                 let tokens = tokens.clone();
                 Box::pin(async move { exchange_code(tx, &code, &tokens, now).await })
@@ -607,7 +608,7 @@ impl OauthQueries for Database {
             {
                 return Ok(Err(RefreshRefusal::UnknownToken));
             }
-            SqlRuntime::run_in_transaction(&datastore, "rotate_oauth_tokens", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RotateOauthTokens, |tx| {
                 let client_id = client_id.clone();
                 let tokens = tokens.clone();
                 Box::pin(

@@ -6,6 +6,7 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_tunnel::{TunnelProvider, pipe::Purpose};
 
 fn proxy() -> ProxyProfile {
@@ -875,8 +876,7 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
             ..Default::default()
         },
     );
-    let warning =
-        "Restored egress 99 is missing; this leg is Down until its egress is repaired.".to_string();
+    let warning = LegWarnings::from(LegWarning::RestoredEgressMissing(99));
     config.warnings.insert((consumer.key(), 1), warning.clone());
     runtime.apply_configuration(config).unwrap();
 
@@ -891,7 +891,13 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
     assert_eq!((legs[0].position, legs[0].definition.egress_id), (0, 0));
     assert_eq!(legs[0].health, LegHealthState::Up);
     assert_eq!((legs[1].position, legs[1].definition.egress_id), (1, 99));
-    assert_eq!(legs[1].health, LegHealthState::Down(warning.clone()));
+    assert_eq!(
+        legs[1].health,
+        LegHealthState::Down(LegDown::EgressMissing {
+            egress_id: 99,
+            warning: Some(warning.clone()),
+        })
+    );
 
     // Once it dials, the live route takes over with the same reason.
     let route = runtime.route(consumer, 3, Duration::from_secs(1)).unwrap();
@@ -903,7 +909,10 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
     );
     assert_eq!(
         route.weighted.allocations()[1].health,
-        LegHealthState::Down(warning)
+        LegHealthState::Down(LegDown::EgressMissing {
+            egress_id: 99,
+            warning: Some(warning),
+        })
     );
     runtime.shutdown().await;
 }
@@ -978,7 +987,7 @@ async fn a_used_up_egress_quota_takes_its_leg_down_and_its_share_moves_to_the_ot
     let route = runtime.route(consumer, 4, Duration::from_secs(1)).unwrap();
     assert_ne!(
         route.weighted.allocations()[1].health,
-        LegHealthState::Down(QUOTA_REACHED.into())
+        LegHealthState::Down(LegDown::QuotaReached)
     );
 
     // The allowance is spent and the next body is turned away.
@@ -1004,7 +1013,7 @@ async fn a_used_up_egress_quota_takes_its_leg_down_and_its_share_moves_to_the_ot
     let allocations = route.weighted.allocations();
     assert_eq!(
         allocations[1].health,
-        LegHealthState::Down(QUOTA_REACHED.into())
+        LegHealthState::Down(LegDown::QuotaReached)
     );
     assert_eq!(allocations[1].target, 0);
     assert_eq!(allocations[0].health, LegHealthState::Up);
@@ -1019,7 +1028,7 @@ async fn a_used_up_egress_quota_takes_its_leg_down_and_its_share_moves_to_the_ot
     assert!(runtime.quota_blocked_egresses().is_empty());
     assert_ne!(
         route.weighted.allocations()[1].health,
-        LegHealthState::Down(QUOTA_REACHED.into())
+        LegHealthState::Down(LegDown::QuotaReached)
     );
     runtime.shutdown().await;
 }
@@ -2463,7 +2472,8 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
             .read()
             .unwrap()[0]
             .warning
-            .clone()
+            .as_ref()
+            .map(ToString::to_string)
     };
     assert_eq!(warning(&runtime, torrent), None);
 
@@ -2981,7 +2991,7 @@ async fn a_list_whose_stored_servers_cannot_be_read_resolves_nothing_and_says_wh
     let store = db.datastore();
     let id = list.id;
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "unreadable_dns_list", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(
                     "UPDATE dns_server_lists SET servers = {} WHERE id = {}",
@@ -3001,7 +3011,7 @@ async fn a_list_whose_stored_servers_cannot_be_read_resolves_nothing_and_says_wh
         let config = runtime.configuration.read().unwrap();
         let warning = config.warnings.get(&(consumer.key(), 0)).unwrap();
         assert!(
-            warning.contains(&format!(
+            warning.to_string().contains(&format!(
                 "the stored servers of DNS server list {id} cannot be read ("
             )),
             "{warning}"

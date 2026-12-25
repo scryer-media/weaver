@@ -80,7 +80,8 @@ pub(crate) async fn run(
         || (db
             .get_setting(weaver_server_core::security::SETTING_INSTALL_GENERATION)?
             .as_deref()
-            == Some(weaver_server_core::security::AUTHENTICATED_INSTALL_GENERATION)
+            .and_then(weaver_server_core::security::InstallGeneration::from_stored)
+            == Some(weaver_server_core::security::InstallGeneration::Authenticated)
             && stored_revision.is_none()
             && stored_mode.is_none());
     security.apply_stored_access_policy_revision(
@@ -126,10 +127,7 @@ pub(crate) async fn run(
             // eligibility before serving so later credential damage cannot
             // accidentally reopen first-run setup.
             db.delete_setting(weaver_server_core::auth::repository::SETUP_PENDING_SETTING_KEY)?;
-            db.set_setting(
-                weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY,
-                "configured",
-            )?;
+            db.mark_initial_setup_completed(chrono::Utc::now().timestamp())?;
             db.set_setting(
                 weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
                 weaver_server_core::security::PolicyRevision::Authenticated.as_str(),
@@ -1188,11 +1186,10 @@ mod restore_ticket_tests {
             first_view.iter().map(|job| job.job_id).collect::<Vec<_>>(),
             vec![JobId(42), JobId(7)]
         );
-        assert!(
-            first_view
-                .iter()
-                .all(|job| { job.download_wait_reason.as_deref() == Some("Restoring saved job") })
-        );
+        assert!(first_view.iter().all(|job| {
+            job.download_wait_reason
+                == Some(weaver_server_core::jobs::wait_reason::WaitCode::Restoring.into())
+        }));
         handle.pause_job(JobId(42)).await.unwrap();
         handle.cancel_job(JobId(7)).await.unwrap();
         // Still listed: a cancelled job leaves the queue only once its
@@ -1253,7 +1250,6 @@ fn prepare_credentialless_legacy_migration(
     db: &Database,
     explicit_migration: bool,
 ) -> Result<(), weaver_server_core::StateError> {
-    use weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY;
     use weaver_server_core::security::{PolicyRevision, SETTING_SECURITY_POLICY_REVISION};
 
     if explicit_migration
@@ -1263,7 +1259,8 @@ fn prepare_credentialless_legacy_migration(
                 .map(PolicyRevision::from_stored),
             None | Some(Some(PolicyRevision::Legacy))
         )
-        && db.get_setting(SETUP_COMPLETED_SETTING_KEY)?.is_none()
+        && db.initial_setup_completion()?
+            == weaver_server_core::auth::repository::SetupCompletion::NotCompleted
         && db.get_auth_credentials()?.is_none()
     {
         // This persists the authenticated revision and pending claim together,
@@ -1330,7 +1327,7 @@ mod migration_tests {
                             .unwrap();
                     }
                     if completed {
-                        db.set_setting(SETUP_COMPLETED_SETTING_KEY, "configured")
+                        db.set_setting(SETUP_COMPLETED_SETTING_KEY, "1700000000")
                             .unwrap();
                     }
                     prepare_credentialless_legacy_migration(&db, explicit).unwrap();

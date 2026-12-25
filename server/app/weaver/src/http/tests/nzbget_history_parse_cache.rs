@@ -4,7 +4,12 @@ use super::super::nzbget::HistoryParseCache;
 use super::nzbget_history_row;
 
 fn parsed(name: &str) -> weaver_server_api::HistoryItem {
-    let mut row = nzbget_history_row(7, "complete", 1_700_000_100, None);
+    let mut row = nzbget_history_row(
+        7,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+        1_700_000_100,
+        None,
+    );
     row.name = name.to_string();
     weaver_server_api::history_item_from_row(&row, None)
 }

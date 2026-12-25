@@ -134,20 +134,6 @@ fn a_scope_is_stored_under_its_own_text_and_reads_back() {
     assert_eq!(db.list_api_keys().unwrap().len(), 3);
 }
 
-#[test]
-fn an_integration_key_is_a_control_key() {
-    let db = Database::open_in_memory().unwrap();
-    let hash = test_hash(24);
-    let id = db.insert_api_key("old", &hash, CallerScope::Admin).unwrap();
-    store(&db, id, "integration");
-    let row = db.lookup_api_key(&hash).unwrap().unwrap();
-    assert_eq!(row.scope, CallerScope::Control);
-    assert_eq!(
-        db.list_api_key_auth_rows().unwrap()[0].scope,
-        CallerScope::Control
-    );
-}
-
 // The key with the unknown scope is refused, and the others still load.
 #[test]
 fn a_key_with_an_unknown_stored_scope_is_refused() {

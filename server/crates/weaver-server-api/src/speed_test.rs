@@ -10,6 +10,7 @@ use weaver_server_core::speed_test as core;
 use crate::auth::{AdminGuard, graphql_error};
 use crate::networking::{LegPathGql, NetworkConsumerKind, RouteFailover, RouteInput, RouteLegGql};
 use crate::observability::refusal_error;
+use crate::refusal_code::RefusalCode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 pub enum SpeedTestKind {
@@ -176,7 +177,7 @@ pub struct SpeedTestInput {
 const MIB: u64 = 1024 * 1024;
 
 fn invalid(message: impl Into<String>) -> async_graphql::Error {
-    graphql_error("INVALID_INPUT", message)
+    graphql_error(RefusalCode::InvalidInput, message)
 }
 
 impl SpeedTestInput {
@@ -228,7 +229,7 @@ impl SpeedTestInput {
                         // The upload arrives in memory and stays there; it is
                         // never written anywhere.
                         let nzb = core::UploadedNzb::read(upload.filename, &upload.content[..])
-                            .map_err(invalid)?;
+                            .map_err(|fault| invalid(fault.to_string()))?;
                         core::TestNzbSource::Upload { nzb, run: None }
                     }
                     (None, None, None, Some(run)) => core::TestNzbSource::Upload {
@@ -489,7 +490,7 @@ impl From<core::UploadResult> for UploadResult {
                 bytes: 0.0,
                 elapsed_ms: 0,
                 bps: 0.0,
-                error: Some(error),
+                error: Some(error.to_string()),
             },
         });
         Self { http, peers }
@@ -717,7 +718,7 @@ impl From<core::SpeedTestResult> for SpeedTestResult {
                     source_address: c.source_address,
                     bytes: c.bytes as f64,
                     bytes_per_second: c.bytes_per_second as f64,
-                    error: c.error,
+                    error: c.error.map(|error| error.to_string()),
                 })
                 .collect(),
             usenet: r.usenet.map(|u| UsenetResult {
@@ -776,7 +777,7 @@ impl From<core::SpeedTestRun> for SpeedTestRun {
                         egress_id: leg.egress_id,
                         weight: u32::from(leg.weight),
                         down: leg.down,
-                        down_reason: leg.down_reason,
+                        down_reason: leg.down_reason.map(|reason| reason.to_string()),
                         path: RouteLegGql::from(core_proxies::RouteLeg {
                             egress_id: leg.egress_id,
                             weight: leg.weight,
@@ -823,7 +824,7 @@ fn service(ctx: &Context<'_>) -> Result<core::SpeedTestService> {
 fn speed_test_error(error: core::SpeedTestError) -> async_graphql::Error {
     match error {
         core::SpeedTestError::Refused(refusal) => refusal_error(refusal),
-        core::SpeedTestError::Invalid(message) => invalid(message),
+        core::SpeedTestError::Invalid(fault) => invalid(fault.to_string()),
     }
 }
 

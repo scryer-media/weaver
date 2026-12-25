@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use weaver_server_core::bandwidth::QuotaWeekday;
 use weaver_server_core::servers::{
-    ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
+    DownloadLimitsFault, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
     transfer_policy::ServerDownloadQuotaSnapshot,
 };
 
@@ -189,12 +189,14 @@ pub struct ServerDownloadQuotaInput {
 }
 
 impl TryFrom<ServerDownloadQuotaInput> for ServerDownloadQuotaConfig {
-    type Error = String;
+    type Error = DownloadLimitsFault;
 
     fn try_from(value: ServerDownloadQuotaInput) -> Result<Self, Self::Error> {
         let config = value.config();
-        config.validate()?;
-        Ok(config)
+        match config.fault() {
+            Some(fault) => Err(DownloadLimitsFault::Quota(fault)),
+            None => Ok(config),
+        }
     }
 }
 
@@ -445,11 +447,13 @@ impl From<weaver_server_core::servers::ServerConnectivityResult> for TestConnect
     fn from(result: weaver_server_core::servers::ServerConnectivityResult) -> Self {
         Self {
             legs: Vec::new(),
-            success: result.success,
-            message: result.message,
+            success: result.success(),
+            message: result.message(),
             latency_ms: result.latency_ms,
             first_byte_latency_ms: result.first_byte_latency_ms,
-            first_byte_latency_band: result.first_byte_latency_band,
+            first_byte_latency_band: result
+                .first_byte_latency_band
+                .map(|band| band.label().to_owned()),
             supports_pipelining: result.supports_pipelining,
             adoptable_tls_name_mismatch_certificate: result
                 .adoptable_tls_name_mismatch_certificate_der

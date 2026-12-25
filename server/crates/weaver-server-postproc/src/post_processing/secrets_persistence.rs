@@ -9,10 +9,11 @@
 // values.
 
 use std::collections::BTreeMap;
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::encryption::encrypt_value;
+use weaver_server_db::persistence::encryption::seal_value;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRuntime, SqlTx, is_foreign_key_violation, is_unique_violation,
 };
@@ -107,7 +108,7 @@ impl PostProcessingSecretsLocalQueries for SqlDatabase {
         let key = self.encryption_key().ok_or(SecretError::Invalid(
             "an encryption key is required to store a secret",
         ))?;
-        encrypt_value(key, value).map_err(|error| SecretError::Storage(StateError::Database(error)))
+        seal_value(key, value).map_err(|error| SecretError::Storage(error.into()))
     }
 
     fn finish(&self, outcome: Outcome, id: &str) -> Result<Secret, SecretError> {
@@ -211,7 +212,7 @@ impl PostProcessingSecretsQueries for SqlDatabase {
         let now = chrono::Utc::now().timestamp_millis();
         let created = id.clone();
         let outcome = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "create_secret", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateSecret, |tx| {
                 let (id, name, sealed) = (id.clone(), name.clone(), sealed.clone());
                 Box::pin(async move {
                     if name_taken_tx(tx, &name, None).await? {
@@ -253,7 +254,7 @@ impl PostProcessingSecretsQueries for SqlDatabase {
         let now = chrono::Utc::now().timestamp_millis();
         let target = id.to_string();
         let outcome = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_secret", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateSecret, |tx| {
                 let (id, name, sealed) = (target.clone(), name.clone(), sealed.clone());
                 Box::pin(async move {
                     if tx
@@ -302,7 +303,7 @@ impl PostProcessingSecretsQueries for SqlDatabase {
         let datastore = self.datastore();
         let target = id.to_string();
         let outcome = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_secret", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteSecret, |tx| {
                 let id = target.clone();
                 Box::pin(async move {
                     let mut usages = tx

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 
-use async_graphql::{ComplexObject, Enum, InputObject, SimpleObject, Upload};
+use async_graphql::{Enum, InputObject, SimpleObject, Upload};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,9 @@ use weaver_server_core::operations::metrics::MetricsSnapshot;
 use weaver_server_core::{is_public_history_attribute_key, split_history_metadata};
 
 use super::release_display::release_display_info;
+use crate::refusal_code::{RefusalCode, RefusalWord};
 use crate::system::types::{DownloadBlock, Metrics};
+use weaver_server_core::jobs::wait_reason::{WaitCode, WaitReason};
 
 pub use weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY;
 
@@ -173,14 +175,14 @@ impl JobOutcome {
         }
     }
 
-    // The outcome of a history row with persisted `status`, read as its
-    // `state` is (`history_state_from_status`) but for a partial delivery.
-    pub(crate) fn of_history(status: &str) -> Option<Self> {
-        match status.to_ascii_lowercase().as_str() {
-            "complete" => Some(Self::Complete),
-            "partial" => Some(Self::Partial),
-            "paused" => None,
-            _ => Some(Self::Failed),
+    // The outcome of a history row that records `status`, read as its `state`
+    // is but for a partial delivery.
+    pub(crate) fn of_history(status: weaver_server_core::jobs::model::HistoryStatus) -> Self {
+        use weaver_server_core::jobs::model::HistoryStatus;
+        match status {
+            HistoryStatus::Complete => Self::Complete,
+            HistoryStatus::Partial => Self::Partial,
+            HistoryStatus::Failed | HistoryStatus::Cancelled => Self::Failed,
         }
     }
 }
@@ -326,29 +328,15 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
     }
 }
 
-/// What an attention object says of its item. `as_str` is its one conversion
-/// to the released `code`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum AttentionCode {
-    JobFailed,
-    Attention,
-    Cancelled,
-    WaitingForVolumes,
-    AwaitingRepair,
-    UnhealthyArticles,
-}
-
-impl AttentionCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::JobFailed => "JOB_FAILED",
-            Self::Attention => "ATTENTION",
-            Self::Cancelled => "CANCELLED",
-            Self::WaitingForVolumes => "WAITING_FOR_VOLUMES",
-            Self::AwaitingRepair => "AWAITING_REPAIR",
-            Self::UnhealthyArticles => "UNHEALTHY_ARTICLES",
-        }
+// Why an item asks for attention.
+crate::wire_word::wire_words! {
+    AttentionCode {
+        JobFailed => "JOB_FAILED",
+        Attention => "ATTENTION",
+        WaitingForVolumes => "WAITING_FOR_VOLUMES",
+        AwaitingRepair => "AWAITING_REPAIR",
+        UnhealthyArticles => "UNHEALTHY_ARTICLES",
+        Cancelled => "CANCELLED",
     }
 }
 
@@ -474,21 +462,12 @@ impl From<&weaver_server_core::jobs::share_send::ShareSendFailure> for ShareSend
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
-#[graphql(complex)]
 pub struct QueueAttention {
-    #[graphql(skip)]
     pub code: AttentionCode,
     pub message: String,
     /// The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
     #[serde(default)]
     pub lost_bytes: Option<u64>,
-}
-
-#[ComplexObject]
-impl QueueAttention {
-    async fn code(&self) -> &'static str {
-        self.code.as_str()
-    }
 }
 
 /// Kind of manual queue move. Offset carries its distance in the mutation's
@@ -881,6 +860,11 @@ pub struct QueueSnapshot {
     pub generated_at: DateTime<Utc>,
 }
 
+/// A priority that names no level.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid priority '{0}'; expected HIGH, NORMAL, or LOW")]
+pub struct UnknownPriority(pub String);
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
 pub enum QueuePriority {
     Low,
@@ -893,13 +877,26 @@ impl QueuePriority {
         metadata
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY))
-            .and_then(|(_, value)| normalize_priority_value(value).ok())
-            .as_deref()
-            .map_or(Self::Normal, |value| match value {
-                "HIGH" => Self::High,
-                "LOW" => Self::Low,
-                _ => Self::Normal,
-            })
+            .and_then(|(_, value)| Self::parse(value).ok())
+            .unwrap_or(Self::Normal)
+    }
+
+    /// The word a job's priority attribute holds.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "HIGH",
+            Self::Normal => "NORMAL",
+            Self::Low => "LOW",
+        }
+    }
+
+    /// The level a caller names, in any case.
+    pub fn parse(value: &str) -> std::result::Result<Self, UnknownPriority> {
+        let value = value.trim();
+        [Self::High, Self::Normal, Self::Low]
+            .into_iter()
+            .find(|level| value.eq_ignore_ascii_case(level.as_str()))
+            .ok_or_else(|| UnknownPriority(value.to_owned()))
     }
 
     pub(crate) const fn rank(self) -> u8 {
@@ -1393,7 +1390,7 @@ impl From<&DuplicateDecision> for DuplicateDecisionInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
+#[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct SubmissionResult {
     pub accepted: bool,
     pub status: SubmissionStatus,
@@ -1402,7 +1399,7 @@ pub struct SubmissionResult {
     pub item: Option<QueueItem>,
     pub duplicate_decision: Option<DuplicateDecisionInfo>,
     pub semantic_duplicate: Option<SemanticDuplicateAdmissionInfo>,
-    pub error_code: Option<String>,
+    pub error_code: Option<RefusalWord>,
     pub message: Option<String>,
 }
 
@@ -1419,7 +1416,7 @@ pub struct CancelJobResult {
     pub id: u64,
     pub cancelled: bool,
     /// `NOT_FOUND`, `CONFLICT` or `INTERNAL` when the job was not cancelled.
-    pub error_code: Option<String>,
+    pub error_code: Option<RefusalWord>,
     pub message: Option<String>,
 }
 
@@ -1989,35 +1986,20 @@ pub fn encode_output_files_cursor(cursor: &OutputFilesCursor) -> String {
 
 pub use weaver_server_core::jobs::model::PRIORITY_ATTRIBUTE_KEY;
 
-pub fn normalize_priority_value(value: &str) -> std::result::Result<String, String> {
-    let trimmed = value.trim();
-    if trimmed.eq_ignore_ascii_case("high") {
-        return Ok("HIGH".to_string());
-    }
-    if trimmed.eq_ignore_ascii_case("normal") {
-        return Ok("NORMAL".to_string());
-    }
-    if trimmed.eq_ignore_ascii_case("low") {
-        return Ok("LOW".to_string());
-    }
-
-    Err(format!(
-        "invalid priority '{trimmed}'; expected HIGH, NORMAL, or LOW"
-    ))
-}
-
-// Why a submission's attributes were refused: a key or value refused as it
-// stands, or the list past one of the attribute bounds.
+// Why a submission's attributes were refused: a key a caller may not set, a
+// priority that names no level, or the list past one of the attribute bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmitMetadataError {
-    Refused(String),
+    ReservedKey,
+    Priority(UnknownPriority),
     Limit(weaver_server_core::history::attributes::AttributeLimit),
 }
 
 impl std::fmt::Display for SubmitMetadataError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(message) => f.write_str(message),
+            Self::ReservedKey => f.write_str("reserved attribute key"),
+            Self::Priority(unknown) => write!(f, "{unknown}"),
             Self::Limit(limit) => write!(f, "{limit}"),
         }
     }
@@ -2027,7 +2009,9 @@ impl SubmitMetadataError {
     // `INVALID_INPUT`; a bound also says which in `reason`.
     pub fn into_graphql(self) -> async_graphql::Error {
         match self {
-            Self::Refused(message) => crate::auth::graphql_error("INVALID_INPUT", message),
+            Self::ReservedKey | Self::Priority(_) => {
+                crate::auth::graphql_error(RefusalCode::InvalidInput, self.to_string())
+            }
             Self::Limit(limit) => attribute_limit_error(limit),
         }
     }
@@ -2039,8 +2023,8 @@ pub fn attribute_limit_error(
     limit: weaver_server_core::history::attributes::AttributeLimit,
 ) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
-    crate::auth::graphql_error("INVALID_INPUT", limit.to_string())
-        .extend_with(|_, extensions| extensions.set("reason", limit.reason()))
+    crate::auth::graphql_error(RefusalCode::InvalidInput, limit.to_string())
+        .extend_with(|_, extensions| extensions.set("reason", limit.reason().as_str()))
 }
 
 pub fn submit_metadata(
@@ -2050,15 +2034,16 @@ pub fn submit_metadata(
     let mut metadata: Vec<(String, String)> = Vec::new();
     for entry in attributes.unwrap_or_default() {
         if !is_public_history_attribute_key(&entry.key) {
-            return Err(SubmitMetadataError::Refused(
-                "reserved attribute key".to_string(),
-            ));
+            return Err(SubmitMetadataError::ReservedKey);
         }
         if entry.key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY) {
             metadata.retain(|(key, _)| !key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY));
             metadata.push((
                 PRIORITY_ATTRIBUTE_KEY.to_string(),
-                normalize_priority_value(&entry.value).map_err(SubmitMetadataError::Refused)?,
+                QueuePriority::parse(&entry.value)
+                    .map_err(SubmitMetadataError::Priority)?
+                    .as_str()
+                    .to_string(),
             ));
         } else {
             metadata.push((entry.key, entry.value));
@@ -2114,7 +2099,7 @@ fn queue_item_from_display(
         post_state: QueuePostState::from(info.post_state),
         delivery_stage: QueueDeliveryStage::of(info, state),
         wait_reason: wait_reason_for(info),
-        download_wait_reason: info.download_wait_reason.clone(),
+        download_wait_reason: info.download_wait_reason.as_ref().map(ToString::to_string),
         download_retry_at_epoch_ms: info.download_retry_at_epoch_ms,
         disk_need_bytes: info.disk_need_bytes,
         disk_free_bytes: info.disk_free_bytes,
@@ -2524,15 +2509,41 @@ fn wait_reason_for(info: &weaver_server_core::JobInfo) -> Option<QueueWaitReason
     if let Some(wait) = info.send_wait {
         return Some(wait.into());
     }
-    if info.download_wait_reason.as_deref()
-        == Some(weaver_server_core::jobs::handle::DISK_SPACE_WAIT_REASON)
+    match info
+        .download_wait_reason
+        .as_ref()
+        .and_then(WaitReason::code)
     {
-        return Some(QueueWaitReason::DiskSpace);
-    }
-    if info.download_wait_reason.as_deref()
-        == Some(weaver_server_core::jobs::handle::DISK_TOO_SMALL_WAIT_REASON)
-    {
-        return Some(QueueWaitReason::DiskTooSmall);
+        Some(WaitCode::DiskSpace) => return Some(QueueWaitReason::DiskSpace),
+        Some(WaitCode::DiskTooSmall) => return Some(QueueWaitReason::DiskTooSmall),
+        None
+        | Some(
+            WaitCode::Restoring
+            | WaitCode::Propagation
+            | WaitCode::NzbSlot
+            | WaitCode::BytePressure
+            | WaitCode::NoServer
+            | WaitCode::Checkpoint
+            | WaitCode::ConnectionsPosting
+            | WaitCode::ConnectionCapacity
+            | WaitCode::ServerQuota
+            | WaitCode::NoEligibleServer
+            | WaitCode::RouteFull
+            | WaitCode::LaneReplaced
+            | WaitCode::Connecting
+            | WaitCode::Transport
+            | WaitCode::LoginBlocked
+            | WaitCode::DiskFull
+            | WaitCode::GoalMet
+            | WaitCode::Held(_)
+            | WaitCode::FetchTrackers
+            | WaitCode::FetchDiscovery
+            | WaitCode::FetchWaiting
+            | WaitCode::ListersUnknown
+            | WaitCode::CopyFailed
+            | WaitCode::LinkedFiles
+            | WaitCode::ListedFiles,
+        ) => {}
     }
     match info.post_state {
         weaver_server_core::PostState::QueuedRepair => Some(QueueWaitReason::RepairCapacity),
@@ -2552,7 +2563,8 @@ pub struct QueueStateFacts<'a> {
     pub run_state: weaver_server_core::RunState,
     pub download_state: weaver_server_core::DownloadState,
     pub post_state: weaver_server_core::PostState,
-    pub download_wait_reason: Option<&'a str>,
+    // The wait when it is a fixed cause.
+    pub download_wait: Option<WaitCode>,
     pub fetching_repair_data: bool,
     pub finalizing_download: bool,
 }
@@ -2564,7 +2576,10 @@ impl<'a> QueueStateFacts<'a> {
             run_state: info.run_state,
             download_state: info.download_state,
             post_state: info.post_state,
-            download_wait_reason: info.download_wait_reason.as_deref(),
+            download_wait: info
+                .download_wait_reason
+                .as_ref()
+                .and_then(WaitReason::code),
             fetching_repair_data: info.fetching_repair_data,
             finalizing_download: info.finalizing_download,
         }
@@ -2577,7 +2592,7 @@ impl<'a> QueueStateFacts<'a> {
             run_state: view.run_state(),
             download_state: view.download_state(),
             post_state: job.post_state,
-            download_wait_reason: view.download_wait_reason(),
+            download_wait: view.download_wait_reason().and_then(WaitReason::code),
             fetching_repair_data: job.fetching_repair_data,
             finalizing_download: job.finalizing_download,
         }
@@ -2641,7 +2656,7 @@ fn resolve_queue_item_state(
         return state;
     }
 
-    if info.download_wait_reason == Some("nzb_slot")
+    if info.download_wait == Some(WaitCode::NzbSlot)
         && info.run_state != weaver_server_core::RunState::Paused
     {
         return QueueItemState::Queued;
@@ -2740,7 +2755,7 @@ pub fn queue_item_state_for_download_accounting(info: QueueStateFacts<'_>) -> Qu
     if let Some(state) = terminal_queue_item_state(info) {
         return state;
     }
-    if info.download_wait_reason == Some("nzb_slot")
+    if info.download_wait == Some(WaitCode::NzbSlot)
         && info.run_state != weaver_server_core::RunState::Paused
     {
         return QueueItemState::Queued;
@@ -2749,8 +2764,7 @@ pub fn queue_item_state_for_download_accounting(info: QueueStateFacts<'_>) -> Qu
     // the counters, unless propagation holds it.
     if *info.status == weaver_server_core::JobStatus::Downloading
         && info.download_state == weaver_server_core::DownloadState::Queued
-        && info.download_wait_reason
-            != Some(weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON)
+        && info.download_wait != Some(WaitCode::Propagation)
     {
         return QueueItemState::Downloading;
     }

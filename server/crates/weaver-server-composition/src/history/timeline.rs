@@ -7,6 +7,8 @@ use crate::persistence::{
     sql_runtime::{SqlRuntime, max_rows_for_engine},
 };
 use crate::{StateError, persistence::DatabaseWriterExecutor};
+#[cfg(test)]
+use weaver_server_history::history::event_kind::{EventKind, StoredEventKind};
 pub use weaver_server_history::history::timeline::HistoryTimelineInternalQueries;
 use weaver_server_history::history::timeline::insert_job_events_sql;
 #[cfg(test)]
@@ -38,16 +40,26 @@ mod event_window_tests {
     use super::*;
 
     fn kinds(events: &[JobEvent]) -> Vec<String> {
-        events.iter().map(|event| event.kind.clone()).collect()
+        events
+            .iter()
+            .map(|event| event.kind.as_str().to_string())
+            .collect()
     }
 
     #[test]
     fn a_window_counts_back_from_the_newest_event() {
         let db = Database::open_in_memory().unwrap();
         for at in 0..10 {
-            db.insert_job_event(1, at, &format!("K{at}"), "", None)
+            db.insert_job_event(
+                1,
+                at,
+                StoredEventKind::of_stored(format!("K{at}")),
+                "",
+                None,
+            )
+            .unwrap();
+            db.insert_job_event(2, at, StoredEventKind::of_stored("OTHER"), "", None)
                 .unwrap();
-            db.insert_job_event(2, at, "OTHER", "", None).unwrap();
         }
         let window = db.get_job_events_window(1, 3, 0).unwrap();
         assert_eq!(kinds(&window), ["K7", "K8", "K9"]);
@@ -68,9 +80,16 @@ mod event_window_tests {
     fn paging_before_a_row_id_holds_while_events_are_added() {
         let db = Database::open_in_memory().unwrap();
         for at in 0..10 {
-            db.insert_job_event(1, at, &format!("K{at}"), "", None)
+            db.insert_job_event(
+                1,
+                at,
+                StoredEventKind::of_stored(format!("K{at}")),
+                "",
+                None,
+            )
+            .unwrap();
+            db.insert_job_event(2, at, StoredEventKind::of_stored("OTHER"), "", None)
                 .unwrap();
-            db.insert_job_event(2, at, "OTHER", "", None).unwrap();
         }
         let newest = db.get_job_event_records_window(1, 4, 0, None).unwrap();
         assert_eq!(
@@ -82,8 +101,14 @@ mod event_window_tests {
         let mut added = 10;
         while let Some(oldest) = before {
             // A live job keeps writing between the requests.
-            db.insert_job_event(1, added, &format!("K{added}"), "", None)
-                .unwrap();
+            db.insert_job_event(
+                1,
+                added,
+                StoredEventKind::of_stored(format!("K{added}")),
+                "",
+                None,
+            )
+            .unwrap();
             added += 1;
             let page = db
                 .get_job_event_records_window(1, 4, 0, Some(oldest))
@@ -140,10 +165,22 @@ mod event_window_tests {
         let db = Database::open_in_memory().unwrap();
         let far = 39_999u64;
         for at in 0..6 {
-            db.insert_job_event(3, 100 + at, "JobCreated", &format!("near {at}"), None)
-                .unwrap();
-            db.insert_job_event(far, 200 + at, "JobCompleted", &format!("far {at}"), None)
-                .unwrap();
+            db.insert_job_event(
+                3,
+                100 + at,
+                EventKind::JobCreated,
+                &format!("near {at}"),
+                None,
+            )
+            .unwrap();
+            db.insert_job_event(
+                far,
+                200 + at,
+                EventKind::JobCompleted,
+                &format!("far {at}"),
+                None,
+            )
+            .unwrap();
         }
         let short = [3, far];
         let long: Vec<u64> = (1..=40_000).collect();
@@ -163,11 +200,13 @@ mod event_window_tests {
             );
         }
 
-        let kinds = ["JobCreated", "JobCompleted"];
+        let kinds = [EventKind::JobCreated, EventKind::JobCompleted];
         let sorted = |mut bounds: JobEventStageBounds| {
-            bounds.values_mut().for_each(|entries| entries.sort());
+            bounds
+                .values_mut()
+                .for_each(|entries| entries.sort_by_key(|(kind, _, _)| kind.as_str()));
             let mut bounds: Vec<_> = bounds.into_iter().collect();
-            bounds.sort();
+            bounds.sort_by_key(|(job_id, _)| *job_id);
             bounds
         };
         let long_bounds = sorted(db.get_job_event_stage_bounds(&long, &kinds).unwrap());
@@ -178,8 +217,8 @@ mod event_window_tests {
         assert_eq!(
             long_bounds,
             vec![
-                (3, vec![("JobCreated".to_string(), 100, 105)]),
-                (far, vec![("JobCompleted".to_string(), 200, 205)]),
+                (3, vec![(EventKind::JobCreated, 100, 105)]),
+                (far, vec![(EventKind::JobCompleted, 200, 205)]),
             ]
         );
     }
@@ -193,14 +232,25 @@ mod get_recent_job_events_multi_tests {
     fn returns_newest_first_across_jobs_respecting_min_id_and_limit() {
         let db = Database::open_in_memory().unwrap();
         // Row id 1 is below the requested IDFrom floor.
-        db.insert_job_event(1, 500, "OLD", "too old", None).unwrap();
-        db.insert_job_event(1, 1000, "A", "job1-a", None).unwrap();
-        db.insert_job_event(2, 1001, "B", "job2-a", None).unwrap();
-        db.insert_job_event(1, 1002, "C", "job1-b", None).unwrap();
-        db.insert_job_event(2, 1003, "D", "job2-b", None).unwrap();
-        // Unrelated job must not leak into the batch.
-        db.insert_job_event(3, 2000, "OTHER", "other job", None)
+        db.insert_job_event(1, 500, StoredEventKind::of_stored("OLD"), "too old", None)
             .unwrap();
+        db.insert_job_event(1, 1000, StoredEventKind::of_stored("A"), "job1-a", None)
+            .unwrap();
+        db.insert_job_event(2, 1001, StoredEventKind::of_stored("B"), "job2-a", None)
+            .unwrap();
+        db.insert_job_event(1, 1002, StoredEventKind::of_stored("C"), "job1-b", None)
+            .unwrap();
+        db.insert_job_event(2, 1003, StoredEventKind::of_stored("D"), "job2-b", None)
+            .unwrap();
+        // Unrelated job must not leak into the batch.
+        db.insert_job_event(
+            3,
+            2000,
+            StoredEventKind::of_stored("OTHER"),
+            "other job",
+            None,
+        )
+        .unwrap();
 
         let events = db.get_recent_job_events_multi(&[1, 2], 2, 10).unwrap();
         // Newest first (ORDER BY id DESC): D, C, B, A.
@@ -227,7 +277,8 @@ mod get_recent_job_events_multi_tests {
     #[test]
     fn empty_job_ids_returns_empty_without_querying() {
         let db = Database::open_in_memory().unwrap();
-        db.insert_job_event(1, 1000, "A", "job1-a", None).unwrap();
+        db.insert_job_event(1, 1000, StoredEventKind::of_stored("A"), "job1-a", None)
+            .unwrap();
         assert!(
             db.get_recent_job_events_multi(&[], 0, 10)
                 .unwrap()

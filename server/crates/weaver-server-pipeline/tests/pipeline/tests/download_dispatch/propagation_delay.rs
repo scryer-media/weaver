@@ -469,8 +469,12 @@ async fn redownload_job_rebuilds_failed_history_as_queued_download() {
     tokio::fs::write(staging_dir.join("partial.srt"), b"partial")
         .await
         .unwrap();
-    let mut row =
-        history_row_with_output_dir(job_id, "Failed History Job", "failed", working_dir.clone());
+    let mut row = history_row_with_output_dir(
+        job_id,
+        "Failed History Job",
+        weaver_server_pipeline::jobs::model::HistoryStatus::Failed,
+        working_dir.clone(),
+    );
     stamp_working_dir(
         &Location::local(&intermediate_dir),
         &Location::local(&working_dir),
@@ -527,7 +531,7 @@ async fn redownload_job_rebuilds_complete_history_as_queued_download() {
     let mut row = history_row_with_output_dir(
         job_id,
         "Complete History Job",
-        "complete",
+        weaver_server_pipeline::jobs::model::HistoryStatus::Complete,
         working_dir.clone(),
     );
     mark_weaver_owned_output_dir(&Location::local(&working_dir), job_id).unwrap();
@@ -564,8 +568,12 @@ async fn redownload_job_uses_history_blob_when_history_path_is_stale() {
 
     tokio::fs::create_dir_all(&working_dir).await.unwrap();
 
-    let mut row =
-        history_row_with_output_dir(job_id, "Stale History Job", "failed", working_dir.clone());
+    let mut row = history_row_with_output_dir(
+        job_id,
+        "Stale History Job",
+        weaver_server_pipeline::jobs::model::HistoryStatus::Failed,
+        working_dir.clone(),
+    );
     stamp_working_dir(
         &Location::local(&intermediate_dir),
         &Location::local(&working_dir),
@@ -896,7 +904,11 @@ async fn a_freshly_posted_job_defers_until_its_articles_have_propagated() {
         .find(|job| job.job_id == job_id)
         .unwrap();
     assert_eq!(
-        snapshot.download_wait_reason.as_deref(),
+        snapshot
+            .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
         Some(PROPAGATION_WAIT_REASON)
     );
     assert!(snapshot.download_retry_at_epoch_ms.is_some());
@@ -928,7 +940,10 @@ async fn changing_propagation_delay_updates_the_hold_and_zero_dispatches_immedia
     let held = pipeline.shared_state().get_job(job_id).unwrap();
     assert_eq!(held.download_state, DownloadState::Queued);
     assert_eq!(
-        held.download_wait_reason.as_deref(),
+        held.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
         Some(PROPAGATION_WAIT_REASON)
     );
     let initial_deadline = held.download_retry_at_epoch_ms.unwrap();

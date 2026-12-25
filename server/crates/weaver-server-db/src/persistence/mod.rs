@@ -9,11 +9,19 @@ pub mod error;
 pub mod executor;
 pub mod i2p;
 pub mod maintenance;
+pub mod refusal_code;
 pub mod sql_runtime;
 pub mod sql_services;
 pub mod sqlite_writer;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_postgres;
 pub mod wal_checkpoint;
-pub use error::{ApiKeyStoreFault, NetworkStoreFault, StateError, TorrentStoreFault};
+pub mod write_label;
+pub use error::{
+    ApiKeyStoreFault, ConfirmationStoreFault, NetworkStoreFault, PolicyOwner, RefusalReason,
+    RoutingStoreFault, ScheduleStoreFault, SecretUnopened, ServerStoreFault, SettingStoreFault,
+    ShareStoreFault, StateError, TorrentColumn, TorrentRowStoreFault, TorrentStoreFault,
+    UsageField, VpnStoreFault,
+};
 pub use wal_checkpoint::WalCheckpointMetricsSnapshot;
+pub use write_label::{ReadLabel, WriteLabel};

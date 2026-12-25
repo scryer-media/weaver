@@ -601,7 +601,7 @@ async fn article_copies(
                             ),
                         },
                     },
-                    Err(DownloadError::Decode { error, .. }) => failed(error),
+                    Err(DownloadError::Decode { error, .. }) => failed(error.to_string()),
                     _ => panic!("fused BODY yields decoded output or failure"),
                 }
             }

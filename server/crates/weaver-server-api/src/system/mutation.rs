@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::refusal_code::RefusalCode;
 use weaver_server_core::operations::CreateDirectoryError;
 use weaver_server_disk::store::Location;
 
@@ -19,7 +20,10 @@ impl SystemMutation {
     ) -> Result<DirectoryBrowseResult> {
         let requested_path = path.trim().to_string();
         if requested_path.is_empty() {
-            return Err(graphql_error("INVALID_INPUT", "path must not be empty"));
+            return Err(graphql_error(
+                RefusalCode::InvalidInput,
+                "path must not be empty",
+            ));
         }
 
         let listing = tokio::task::spawn_blocking(move || {
@@ -29,7 +33,7 @@ impl SystemMutation {
             )
         })
         .await
-        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
         .map_err(map_create_directory_error)?;
 
         Ok(listing.into())
@@ -60,8 +64,12 @@ impl SystemMutation {
         set_directives(&directives)
             .map(Into::into)
             .map_err(|error| match error {
-                LogFilterError::Invalid(_) => graphql_error("INVALID_INPUT", error.to_string()),
-                LogFilterError::NotInstalled => graphql_error("INTERNAL", error.to_string()),
+                LogFilterError::Invalid(_) => {
+                    graphql_error(RefusalCode::InvalidInput, error.to_string())
+                }
+                LogFilterError::NotInstalled => {
+                    graphql_error(RefusalCode::Internal, error.to_string())
+                }
             })
     }
 
@@ -94,16 +102,18 @@ fn map_application_upgrade_error(
     use weaver_server_core::application_upgrade::ApplicationUpgradeError;
     let message = error.to_string();
     match error {
-        ApplicationUpgradeError::Validation(_) => graphql_error("INVALID_INPUT", message),
-        ApplicationUpgradeError::NotFound(_) => graphql_error("NOT_FOUND", message),
-        ApplicationUpgradeError::Repository(_) => graphql_error("INTERNAL", message),
+        ApplicationUpgradeError::Validation(_) => graphql_error(RefusalCode::InvalidInput, message),
+        ApplicationUpgradeError::NotFound(_) => graphql_error(RefusalCode::NotFound, message),
+        ApplicationUpgradeError::Repository(_) => graphql_error(RefusalCode::Internal, message),
     }
 }
 
 fn map_create_directory_error(error: CreateDirectoryError) -> async_graphql::Error {
     match error {
-        CreateDirectoryError::InvalidInput(message) => graphql_error("INVALID_INPUT", message),
-        CreateDirectoryError::Conflict(message) => graphql_error("CONFLICT", message),
-        CreateDirectoryError::Internal(message) => graphql_error("INTERNAL", message),
+        CreateDirectoryError::InvalidInput(message) => {
+            graphql_error(RefusalCode::InvalidInput, message)
+        }
+        CreateDirectoryError::Conflict(message) => graphql_error(RefusalCode::Conflict, message),
+        CreateDirectoryError::Internal(message) => graphql_error(RefusalCode::Internal, message),
     }
 }

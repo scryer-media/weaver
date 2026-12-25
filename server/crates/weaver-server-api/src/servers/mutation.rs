@@ -16,6 +16,7 @@ use crate::observability::{
     join_error, persist_then_update_config, spawn_blocking_db, with_timed_config_read,
     with_timed_config_write,
 };
+use crate::refusal_code::RefusalCode;
 use crate::servers::query::load_tls_diagnostics_by_server;
 use crate::servers::types::{Server, ServerInput, TestConnectionResult};
 use crate::system::runtime::rebuild_nntp_from_config;
@@ -109,7 +110,9 @@ impl ServersMutation {
                     .iter()
                     .find(|s| s.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             })
             .await?;
         let normalized =
@@ -209,7 +212,10 @@ impl ServersMutation {
             .await?
         };
         if !found {
-            return Err(graphql_error("NOT_FOUND", format!("server {id} not found")));
+            return Err(graphql_error(
+                RefusalCode::NotFound,
+                format!("server {id} not found"),
+            ));
         }
         let updated = with_timed_config_write(
             config,
@@ -225,7 +231,7 @@ impl ServersMutation {
             },
         )
         .await
-        .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))?;
+        .ok_or_else(|| graphql_error(RefusalCode::NotFound, format!("server {id} not found")))?;
         info!(id, allowed, "server posting allow changed");
         activate_nntp_runtime("set_server_posting_allowed", id, config, handle).await?;
         let tls_diagnostics = persist_tls_diagnostics(db, id, None).await?;
@@ -276,7 +282,9 @@ impl ServersMutation {
                     .iter()
                     .find(|server| server.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             },
         )
         .await?;
@@ -314,7 +322,9 @@ impl ServersMutation {
                     .iter()
                     .find(|server| server.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             },
         )
         .await?;
@@ -584,7 +594,7 @@ async fn activate_nntp_runtime(
 ) -> Result<()> {
     let activation = rebuild_nntp_from_config(config, handle).await.map_err(|error| {
         graphql_error(
-            "INTERNAL",
+            RefusalCode::Internal,
             format!(
                 "server setting was saved, but the runtime remains on the prior NNTP generation; retry the change or restart Weaver ({error})"
             ),
@@ -647,7 +657,8 @@ impl NormalizedServerInput {
         let download_quota = input
             .download_quota
             .map(weaver_server_core::servers::ServerDownloadQuotaConfig::try_from)
-            .transpose()?
+            .transpose()
+            .map_err(|fault| fault.to_string())?
             .or_else(|| fallback.map(|server| server.download_quota.clone()))
             .unwrap_or_default();
         let tls_name_mismatch_certificate_der =
@@ -757,7 +768,10 @@ impl ServerRemoval {
             if cfg.servers.iter().any(|server| server.id == id) {
                 Ok(())
             } else {
-                Err(graphql_error("NOT_FOUND", format!("server {id} not found")))
+                Err(graphql_error(
+                    RefusalCode::NotFound,
+                    format!("server {id} not found"),
+                ))
             }
         })
         .await?;
@@ -794,7 +808,10 @@ impl ServerRemoval {
             })
             .await?;
             if !removal.removed {
-                return Err(graphql_error("NOT_FOUND", format!("server {id} not found")));
+                return Err(graphql_error(
+                    RefusalCode::NotFound,
+                    format!("server {id} not found"),
+                ));
             }
         }
 
@@ -879,26 +896,26 @@ fn probe_through_route<'a>(
     Box::pin(async move {
         let mut results = weaver_server_core::servers::probe_server_route(server, route)
             .await
-            .map_err(|message| graphql_error("SERVER_TEST_FAILED", message))?;
+            .map_err(|error| graphql_error(RefusalCode::ServerTestFailed, error.to_string()))?;
         let legs = results
             .iter()
             .enumerate()
             .map(
                 |(position, result)| crate::servers::types::LegConnectionTest {
                     position,
-                    success: result.success,
-                    message: result.message.clone(),
+                    success: result.success(),
+                    message: result.message(),
                     latency_ms: result.latency_ms,
                 },
             )
             .collect();
         let selected = results
             .iter()
-            .position(|result| result.success)
+            .position(ServerConnectivityResult::success)
             .unwrap_or(0);
         if results.is_empty() {
             return Err(graphql_error(
-                "SERVER_TEST_FAILED",
+                RefusalCode::ServerTestFailed,
                 "route has no legs to test",
             ));
         }
@@ -924,7 +941,7 @@ async fn validate_server_before_save(
     }
 
     let result = probe_through_route(&input.as_runtime_server_config(0), route).await?;
-    if result.success {
+    if result.success() {
         Ok(Some(result.summary))
     } else {
         Err(probe_failed_error(&result))
@@ -936,13 +953,13 @@ async fn validate_server_before_save(
 // without reading the sentence.
 fn probe_failed_error(result: &ServerConnectivityResult) -> async_graphql::Error {
     let code = if result.certificate_names_another_host() {
-        "TLS_NAME_MISMATCH"
+        RefusalCode::TlsNameMismatch
     } else {
-        "SERVER_TEST_FAILED"
+        RefusalCode::ServerTestFailed
     };
     graphql_error(
         code,
-        format!("server connection test failed: {}", result.message),
+        format!("server connection test failed: {}", result.message()),
     )
 }
 
@@ -1041,6 +1058,7 @@ mod tests {
     use crate::observability::{persist_then_update_config, with_timed_config_read};
 
     use super::*;
+    use weaver_server_core::servers::ConnectionFault;
 
     fn test_config() -> SharedConfig {
         Arc::new(RwLock::new(weaver_server_core::settings::Config {
@@ -1241,24 +1259,22 @@ mod tests {
             )
         };
 
-        let refused = ServerConnectivityResult::failed("authentication failed".into());
+        let refused = ServerConnectivityResult::failed(ConnectionFault::NoLegs);
         assert_eq!(
             code_and_message(&refused),
             (
                 "SERVER_TEST_FAILED".to_string(),
-                "server connection test failed: authentication failed".to_string()
+                "server connection test failed: route has no legs to test".to_string()
             )
         );
 
-        let mut mismatch = ServerConnectivityResult::failed(
-            "its certificate belongs to a different hostname".into(),
-        );
+        let mut mismatch = ServerConnectivityResult::failed(ConnectionFault::NamesAnotherHost);
         mismatch.adoptable_tls_name_mismatch_certificate_der = Some(vec![1, 2, 3]);
         assert_eq!(
             code_and_message(&mismatch),
             (
                 "TLS_NAME_MISMATCH".to_string(),
-                "server connection test failed: its certificate belongs to a different hostname"
+                "server connection test failed: We reached the server securely, but its certificate belongs to a different hostname. Review the certificate below only if you recognise this provider."
                     .to_string()
             )
         );

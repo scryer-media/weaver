@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::model::ScriptEventLabel;
+use weaver_server_db::persistence::error::ScriptStoreFault;
+use weaver_server_history::history::event_kind::EventKind;
 
 pub const MAX_PARAMETER_NAME_BYTES: usize = 256;
 
@@ -135,13 +137,13 @@ pub enum ScriptLogLevel {
 }
 
 impl ScriptLogLevel {
-    pub fn event_kind(self) -> &'static str {
+    pub fn event_kind(self) -> EventKind {
         match self {
-            Self::Error => "ScriptError",
-            Self::Warning => "ScriptWarning",
-            Self::Info => "ScriptOutput",
-            Self::Detail => "ScriptDetail",
-            Self::Debug => "ScriptDebug",
+            Self::Error => EventKind::ScriptError,
+            Self::Warning => EventKind::ScriptWarning,
+            Self::Info => EventKind::ScriptOutput,
+            Self::Detail => EventKind::ScriptDetail,
+            Self::Debug => EventKind::ScriptDebug,
         }
     }
 }
@@ -161,12 +163,12 @@ pub fn valid_parameter_name(name: &str) -> bool {
 
 pub fn validate_parameter_size<'a>(
     parameters: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Result<(), String> {
+) -> Result<(), ScriptStoreFault> {
     let mut bytes = 0usize;
     for (count, (name, value)) in parameters.into_iter().enumerate() {
         bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
         if count >= 4096 || bytes > 1024 * 1024 {
-            return Err("script parameters exceed the 4096-entry or 1 MiB limit".into());
+            return Err(ScriptStoreFault::ParametersTooLarge);
         }
     }
     Ok(())

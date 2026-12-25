@@ -19,6 +19,7 @@ use crate::jobs::types::{
 use crate::observability::{
     request_read, spawn_blocking_with, state_error, unanswered_error, with_timed_config_read,
 };
+use crate::refusal_code::RefusalCode;
 use weaver_server_disk::store::{Cause, Disk, Location};
 
 // The most rows `queueItems` and `jobs` return when the caller names a size.
@@ -50,7 +51,7 @@ impl JobsQuery {
         after: Option<String>,
     ) -> Result<Vec<QueueItem>> {
         let offset = decode_offset_cursor(after.as_deref())
-            .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
+            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
         // A caller that names no size gets every matching row, as it always
         // has; one that does is held to the largest page.
         let limit = first.map_or(usize::MAX, |first| {
@@ -67,16 +68,16 @@ impl JobsQuery {
         .iter()
         .map(queue_item_from_job)
         .collect();
-        if ctx.look_ahead().field("diskWrite").exists() {
+        if QueueItemField::DiskWrite.asked(&ctx.look_ahead()) {
             crate::jobs::types::attach_disk_writes(
                 ctx.data::<weaver_server_core::SharedPipelineState>()?,
                 &mut items,
             );
         }
-        if ctx.look_ahead().field("duplicateSummary").exists() {
+        if QueueItemField::DuplicateSummary.asked(&ctx.look_ahead()) {
             attach_duplicate_summaries(ctx.data::<Database>()?.clone(), &mut items).await?;
         }
-        if ctx.look_ahead().field("torrent").exists() {
+        if QueueItemField::Torrent.asked(&ctx.look_ahead()) {
             crate::torrents::QueueTorrentRows::share(&mut items);
         }
         Ok(items)
@@ -94,7 +95,7 @@ impl JobsQuery {
             &mut DuplicateSummaryCache::default(),
         )
         .await?;
-        if ctx.look_ahead().field("items").field("torrent").exists() {
+        if items_ask(ctx, QueueItemField::Torrent) {
             crate::torrents::QueueTorrentRows::share(&mut page.items);
         }
         Ok(page)
@@ -142,21 +143,16 @@ impl JobsQuery {
         .iter()
         .map(queue_item_from_job)
         .collect();
-        if ctx.look_ahead().field("items").field("diskWrite").exists() {
+        if items_ask(ctx, QueueItemField::DiskWrite) {
             crate::jobs::types::attach_disk_writes(
                 ctx.data::<weaver_server_core::SharedPipelineState>()?,
                 &mut items,
             );
         }
-        if ctx
-            .look_ahead()
-            .field("items")
-            .field("duplicateSummary")
-            .exists()
-        {
+        if items_ask(ctx, QueueItemField::DuplicateSummary) {
             attach_duplicate_summaries(ctx.data::<Database>()?.clone(), &mut items).await?;
         }
-        if ctx.look_ahead().field("items").field("torrent").exists() {
+        if items_ask(ctx, QueueItemField::Torrent) {
             crate::torrents::QueueTorrentRows::share(&mut items);
         }
         let metrics = handle.get_metrics();
@@ -340,7 +336,7 @@ impl JobsQuery {
         #[graphql(desc = "The `nextCursor` of the page before.")] after: Option<String>,
     ) -> Result<Option<JobOutputResult>> {
         let cursor = decode_output_files_cursor(after.as_deref())
-            .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
+            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
         let offset = cursor.offset;
         let limit = first
             .unwrap_or(JOB_OUTPUT_FILES_DEFAULT_FIRST)
@@ -482,9 +478,7 @@ impl JobsQuery {
         else {
             return Ok(None);
         };
-        let Some(outcome) = JobOutcome::of_history(&entry.status) else {
-            return Ok(None);
-        };
+        let outcome = JobOutcome::of_history(entry.status);
         let Some(output_dir) = entry.output_dir else {
             return Ok(None);
         };
@@ -557,7 +551,12 @@ impl JobsQuery {
             )
         })
         .await?
-        .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
+        .map_err(|e| {
+            graphql_error(
+                RefusalCode::Internal,
+                format!("failed to read directory: {e}"),
+            )
+        })?;
         let next_cursor = page
             .more
             .then(|| page.files.last().map(|file| file.rel_path.clone()))
@@ -587,7 +586,10 @@ fn completed_from(after: Option<&str>) -> Result<u64> {
             .parse::<u64>()
             .map(|at| at.saturating_add(1))
             .map_err(|_| {
-                graphql_error("INVALID_INPUT", "after is not a cursor of this job's files")
+                graphql_error(
+                    RefusalCode::InvalidInput,
+                    "after is not a cursor of this job's files",
+                )
             }),
     }
 }
@@ -635,7 +637,7 @@ async fn sent_output_files(
     };
     if cursor.after.is_some() {
         return Err(graphql_error(
-            "CURSOR_INVALID",
+            RefusalCode::CursorInvalid,
             "cursor is not a place in this job's list; list it again from the start",
         ));
     }
@@ -720,7 +722,7 @@ async fn live_torrent_completed_files(
         Err(weaver_server_core::torrents::service::ActionError::Unanswered(unanswered)) => {
             return Err(unanswered_error(unanswered));
         }
-        Err(error) => return Err(graphql_error("INTERNAL", error.to_string())),
+        Err(error) => return Err(graphql_error(RefusalCode::Internal, error.to_string())),
     };
     let root = Location::from_text(&page.root.to_string_lossy());
     let files = page
@@ -787,7 +789,7 @@ async fn history_torrent_completed_files(
 fn torrent_output_from(cursor: &OutputFilesCursor) -> Result<u64> {
     if cursor.after.is_some() {
         return Err(graphql_error(
-            "CURSOR_INVALID",
+            RefusalCode::CursorInvalid,
             "cursor is not a place in this torrent's list; list it again from the start",
         ));
     }
@@ -829,9 +831,16 @@ fn torrent_output_page(
     }
 }
 
+// What a job's output is totalled for.
+crate::selected_field::selected_fields! {
+    JobOutputTotalsField of "JobOutputResult" {
+        TotalCount => "totalCount",
+        TotalBytes => "totalBytes",
+    }
+}
+
 fn wants_output_totals(ctx: &Context<'_>) -> bool {
-    let ahead = ctx.look_ahead();
-    ahead.field("totalCount").exists() || ahead.field("totalBytes").exists()
+    JobOutputTotalsField::any_asked(&ctx.look_ahead())
 }
 
 // A torrent in the queue's output files, from its own file list: those it
@@ -862,7 +871,7 @@ async fn live_torrent_output_files(
         Ok(read) => read,
         Err(ActionError::NotFound(_)) => return Ok(None),
         Err(ActionError::Unanswered(why)) => return Err(unanswered_error(why)),
-        Err(error) => return Err(graphql_error("INTERNAL", error.to_string())),
+        Err(error) => return Err(graphql_error(RefusalCode::Internal, error.to_string())),
     };
     if page.root.as_os_str().is_empty() {
         return Ok(None);
@@ -1036,14 +1045,17 @@ fn list_output_files(
     let offset = cursor.offset;
     if cursor.after.is_none() && offset > 0 {
         return Err(graphql_error(
-            "CURSOR_INVALID",
+            RefusalCode::CursorInvalid,
             "cursor does not name a file of this folder; list it again from the start",
         ));
     }
     let output_dir = dir.to_string();
 
     let unread = |error: &dyn std::fmt::Display| {
-        graphql_error("INTERNAL", format!("failed to read directory: {error}"))
+        graphql_error(
+            RefusalCode::Internal,
+            format!("failed to read directory: {error}"),
+        )
     };
     let there = match Disk::local().stat_blocking(dir) {
         Ok(found) => found.is_folder(),
@@ -1102,13 +1114,42 @@ fn list_output_files(
     })
 }
 
+// What a queue item is read for beside its own row.
+crate::selected_field::selected_fields! {
+    QueueItemField of "QueueItem" {
+        DiskWrite => "diskWrite",
+        DuplicateSummary => "duplicateSummary",
+        Torrent => "torrent",
+    }
+}
+
+// What a queue page plans its rows for.
+crate::selected_field::selected_fields! {
+    QueuePageField of "QueuePage" {
+        Items => "items",
+        EtaThrough => "etaThrough",
+    }
+}
+
+// What a queue snapshot is read for.
+crate::selected_field::selected_fields! {
+    QueueSnapshotField of "QueueSnapshot" {
+        Items => "items",
+    }
+}
+
+// Whether a queue snapshot's items are asked for `field`.
+pub(crate) fn items_ask(ctx: &Context<'_>, field: QueueItemField) -> bool {
+    field.asked(&QueueSnapshotField::Items.within(&ctx.look_ahead()))
+}
+
 /// What a page request selects beyond the counts: a selection that names no
 /// row field (the screen-wide totals) is planned without any row.
 pub(crate) fn page_wants(ctx: &Context<'_>) -> PageWants {
     let fields = ctx.look_ahead();
     PageWants {
-        rows: fields.field("items").exists() || fields.field("etaThrough").exists(),
-        disk_write: fields.field("items").field("diskWrite").exists(),
+        rows: QueuePageField::any_asked(&fields),
+        disk_write: QueueItemField::DiskWrite.asked(&QueuePageField::Items.within(&fields)),
     }
 }
 

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use weaver_server_db::persistence::{StateError, encryption::EncryptionKey};
+use weaver_server_db::persistence::{
+    StateError,
+    encryption::{EncryptionKey, SealFault, seal_value},
+};
 // What a seen item's stored id starts with: `b3:`, then its digest in hex.
 pub const SEEN_KEY_PREFIX: &str = "b3:";
 pub const SEEN_KEY_LEN: usize = SEEN_KEY_PREFIX.len() + 64;
@@ -136,11 +139,8 @@ pub fn sealed_link(key: Option<&EncryptionKey>, link: &str) -> Result<String, St
         return Ok(String::new());
     }
     match key {
-        None => Err(StateError::Database(
-            "encryption key is required to store secrets".to_string(),
-        )),
+        None => Err(SealFault::NoKey.into()),
         Some(key) if key.is_ephemeral() => Ok(link.to_owned()),
-        Some(key) => weaver_server_db::persistence::encryption::encrypt_value(key, link)
-            .map_err(StateError::Database),
+        Some(key) => Ok(seal_value(key, link)?),
     }
 }

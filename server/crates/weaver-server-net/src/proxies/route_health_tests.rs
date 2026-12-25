@@ -4,7 +4,7 @@
 use super::*;
 use std::time::Duration;
 
-use crate::proxies::{ProxySecrets, RouteLeg};
+use crate::proxies::{LegDown, ProxySecrets, RouteLeg};
 use weaver_server_base::clock::{ManualClock, RuntimeClock};
 
 fn interface(id: u32) -> EgressInterface {
@@ -122,8 +122,8 @@ fn changes(events: &[RouteEvent]) -> Vec<(RouteChange, RouteKind, &str)> {
         .collect()
 }
 
-fn down(reason: &str) -> EgressHealth {
-    EgressHealth::Down(reason.into())
+fn down(reason: LegDown) -> EgressHealth {
+    EgressHealth::Down(reason)
 }
 
 // Everything told so far. Each turn is told as it is seen, so what was
@@ -144,7 +144,7 @@ fn told(downs: &mut mpsc::UnboundedReceiver<RouteEvent>) -> Vec<RouteEvent> {
 fn an_interface_up_then_down_is_told_once_per_turn() {
     let (health, mut downs) = configured(&[interface(3)], &[]);
     health.egress(3, &EgressHealth::Up);
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     assert_eq!(
         told(&mut downs),
         vec![RouteEvent {
@@ -152,11 +152,11 @@ fn an_interface_up_then_down_is_told_once_per_turn() {
             egress_id: 3,
             kind: RouteKind::Interface,
             name: "eth-3".into(),
-            reason: "Interface is down".into(),
+            reason: Some(LegDown::InterfaceDown),
         }]
     );
-    health.egress(3, &down("Interface is down"));
-    health.egress(3, &down("Interface is missing"));
+    health.egress(3, &down(LegDown::InterfaceDown));
+    health.egress(3, &down(LegDown::InterfaceMissing));
     health.egress(3, &EgressHealth::Unknown);
     assert_eq!(told(&mut downs), vec![]);
     health.egress(3, &EgressHealth::Up);
@@ -168,7 +168,7 @@ fn an_interface_up_then_down_is_told_once_per_turn() {
             egress_id: 3,
             kind: RouteKind::Interface,
             name: "eth-3".into(),
-            reason: String::new(),
+            reason: None,
         }]
     );
 }
@@ -179,11 +179,11 @@ fn an_interface_up_then_down_is_told_once_per_turn() {
 fn a_route_down_at_the_start_is_not_told() {
     let (health, mut downs) = configured(&[interface(3)], &[wireguard(5, 1)]);
     let hop = health.watcher(3, &[], 5, 1);
-    health.egress(3, &down("Interface is missing"));
+    health.egress(3, &down(LegDown::InterfaceMissing));
     hop.failing(&ProxyFault::ConnectionClosed);
     assert_eq!(told(&mut downs), vec![]);
     health.egress(3, &EgressHealth::Up);
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     assert_eq!(told(&mut downs).len(), 1);
 }
 
@@ -202,20 +202,20 @@ fn a_disabled_deleted_or_edited_egress_is_not_told() {
         name: "wlan0".into(),
     };
     configure(&health, &[edited.clone()], &[]);
-    health.egress(3, &down("Interface is missing"));
+    health.egress(3, &down(LegDown::InterfaceMissing));
     assert_eq!(told(&mut downs), vec![]);
 
     health.egress(3, &EgressHealth::Up);
     edited.enabled = false;
     configure(&health, &[edited.clone()], &[]);
-    health.egress(3, &down("Disabled"));
+    health.egress(3, &down(LegDown::EgressDisabled));
     assert_eq!(told(&mut downs), vec![]);
 
     edited.enabled = true;
     configure(&health, &[edited], &[]);
     health.egress(3, &EgressHealth::Up);
     configure(&health, &[], &[]);
-    health.egress(3, &down("Interface is missing"));
+    health.egress(3, &down(LegDown::InterfaceMissing));
     assert_eq!(told(&mut downs), vec![]);
 }
 
@@ -231,7 +231,7 @@ fn an_egress_renamed_keeps_what_was_seen() {
         ..interface(3)
     };
     configure(&health, &[renamed], &[]);
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     assert_eq!(told(&mut downs)[0].name, "uplink");
 }
 
@@ -250,7 +250,7 @@ fn a_proxy_up_then_down_is_told_once() {
             egress_id: 3,
             kind: RouteKind::WireGuard,
             name: "wg-5".into(),
-            reason: ProxyFault::ConnectionClosed.to_string(),
+            reason: Some(LegDown::ProxyFailing(ProxyFault::ConnectionClosed)),
         }]
     );
     // Another hop of the same proxy on the same egress is the same route.
@@ -313,7 +313,10 @@ fn a_pool_is_down_only_once_every_member_is() {
             egress_id: 3,
             kind: RouteKind::Pool,
             name: "pool-10".into(),
-            reason: format!("wg-6: {}", ProxyFault::ConnectionClosed),
+            reason: Some(LegDown::PoolFailing {
+                member: "wg-6".into(),
+                fault: ProxyFault::ConnectionClosed,
+            }),
         }]
     );
     first.working();
@@ -357,9 +360,9 @@ fn a_proxy_used_alone_or_in_a_chain_tells_as_itself() {
 fn the_quiet_period_holds_a_second_down() {
     let (health, mut events, clock) = clocked(&[interface(3)], &[], &[], vec![]);
     health.egress(3, &EgressHealth::Up);
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     health.egress(3, &EgressHealth::Up);
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     assert_eq!(
         changes(&told(&mut events)),
         vec![
@@ -389,7 +392,7 @@ fn a_flapping_route_is_told_one_down_and_one_up() {
     let (health, mut events, clock) = clocked(&[interface(3)], &[], &[], vec![]);
     health.egress(3, &EgressHealth::Up);
     for _ in 0..2 {
-        health.egress(3, &down("Interface is down"));
+        health.egress(3, &down(LegDown::InterfaceDown));
         health.egress(3, &EgressHealth::Up);
     }
     let flap = vec![
@@ -402,10 +405,10 @@ fn a_flapping_route_is_told_one_down_and_one_up() {
     assert_eq!(told(&mut events), vec![]);
 
     for _ in 0..2 {
-        health.egress(3, &down("Interface is down"));
+        health.egress(3, &down(LegDown::InterfaceDown));
         health.egress(3, &EgressHealth::Up);
     }
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     assert_eq!(changes(&told(&mut events)), flap);
     clock.advance(QUIET_PERIOD);
     health.settle();
@@ -431,7 +434,7 @@ fn a_proxy_is_silent_while_its_egress_is_down() {
     assert_eq!(told(&mut events), vec![]);
 
     hop.failing(&ProxyFault::ConnectionClosed);
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     hop.working();
     hop.failing(&ProxyFault::ConnectionClosed);
     assert_eq!(
@@ -594,7 +597,7 @@ async fn a_proxy_failing_after_its_egress_came_back_is_told() {
     for hop in &hops {
         assert!(hop.dial(Beneath::Answers).await);
     }
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     health.egress(3, &EgressHealth::Up);
     assert_eq!(
         changes(&told(&mut events)),
@@ -686,7 +689,7 @@ async fn the_follower_raises_a_held_down_when_the_quiet_period_ends() {
     };
     let started = tokio::time::Instant::now();
     health.egress(3, &EgressHealth::Up);
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     assert_eq!(
         next().await,
         (RouteChange::Down, RouteKind::Interface, "eth-3".into())
@@ -697,7 +700,7 @@ async fn the_follower_raises_a_held_down_when_the_quiet_period_ends() {
         (RouteChange::Up, RouteKind::Interface, "eth-3".into())
     );
 
-    health.egress(3, &down("Interface is down"));
+    health.egress(3, &down(LegDown::InterfaceDown));
     assert_eq!(health.due(), Some((started + QUIET_PERIOD).into_std()));
     assert_eq!(
         next().await,
@@ -732,7 +735,7 @@ fn a_hop_fails_now_only_while_its_last_failure_is_recent() {
     hop.failing(&ProxyFault::ConnectionClosed);
     assert_eq!(
         health.hops_failing(3, &[&[5]], interval),
-        Some(ProxyFault::ConnectionClosed.to_string())
+        Some(ProxyFault::ConnectionClosed)
     );
     clock.advance(interval - Duration::from_secs(1));
     assert!(health.hops_failing(3, &[&[5]], interval).is_some());
@@ -776,6 +779,6 @@ fn a_chain_fails_now_when_any_of_its_hops_does() {
         .failing(&ProxyFault::ConnectionClosed);
     assert_eq!(
         health.hops_failing(3, &chain, interval),
-        Some(ProxyFault::ConnectionClosed.to_string())
+        Some(ProxyFault::ConnectionClosed)
     );
 }

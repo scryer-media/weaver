@@ -14,8 +14,8 @@
 // fetched, an article still out.
 
 use super::harness::*;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use weaver_server_pipeline::pipeline::tests::engines::stall_fixtures::{
     STALL_ENDED, STALLED, blocked_for_good_and_handed_on, in_progress, stall_lines,
@@ -73,7 +73,7 @@ async fn a_set_waiting_inside_an_archive_short_of_its_volumes_ends() {
     // The quiet ends it under the status rules: the file in the archive
     // lost an article its set cannot rebuild, so nothing was delivered.
     assert!(
-        matches!(&outcome.status, Some(JobStatus::Failed { error }) if error.starts_with("no file was delivered whole")),
+        matches!(&outcome.status, Some(JobStatus::Failed { error }) if error.to_string().starts_with("no file was delivered whole")),
         "{:?}",
         outcome.status
     );

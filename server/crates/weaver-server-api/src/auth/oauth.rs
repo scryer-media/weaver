@@ -11,6 +11,7 @@ use weaver_server_core::auth::{ConnectedApp, OauthQueries, OauthScope};
 use crate::auth::types::ApiKeyScope;
 use crate::auth::{graphql_error, internal_error};
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 const CONNECTED_APPS_PAGE_DEFAULT: u32 = 50;
 const CONNECTED_APPS_PAGE_MAX: u32 = 200;
@@ -103,9 +104,11 @@ pub(crate) async fn revoke(ctx: &Context<'_>, grant_id: i64) -> Result<bool> {
 
 fn refusal(refusal: ClientRefusal) -> Error {
     match refusal {
-        ClientRefusal::UnknownClient => graphql_error("OAUTH_CLIENT_UNKNOWN", refusal.to_string()),
+        ClientRefusal::UnknownClient => {
+            graphql_error(RefusalCode::OauthClientUnknown, refusal.to_string())
+        }
         ClientRefusal::RedirectMismatch => {
-            graphql_error("OAUTH_REDIRECT_MISMATCH", refusal.to_string())
+            graphql_error(RefusalCode::OauthRedirectMismatch, refusal.to_string())
         }
         ClientRefusal::Failed(_) => internal_error(refusal.to_string()),
     }

@@ -65,7 +65,7 @@
 // added or withdrew. A server that never gathers the evidence — an idle one,
 // or one whose connections never turned over — only ever races.
 
-use crate::candidate_plan::{CandidatePlan, Next};
+use crate::candidate_plan::{CandidatePlan, Next, RaceFault};
 type PlanState = CandidatePlan<SocketAddr>;
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream};
@@ -74,6 +74,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info};
+use weaver_tunnel::resolution::Replicate as _;
 
 // How old a pin may get before the next connect races the server's
 // addresses again. Every race, won or failed, restarts the pin's age, so this
@@ -417,7 +418,7 @@ impl AddressPlan {
                     return self.dial_in_order(dialer.as_ref(), &order);
                 }
                 Next::Race(reason) => return self.race(dialer, reason),
-                Next::Fail(kind, message) => return Err(io::Error::new(kind, message)),
+                Next::Fail(fault) => return Err(fault.into()),
                 Next::Wait(generation) => {
                     let mut state = self.state();
                     while state.racing && state.generation == generation {
@@ -427,11 +428,11 @@ impl AddressPlan {
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                     }
                     if state.pinned.is_none() {
-                        let (kind, message) = state.last_race_error.clone().unwrap_or((
-                            io::ErrorKind::AddrNotAvailable,
-                            "no address answered".to_string(),
-                        ));
-                        return Err(io::Error::new(kind, message));
+                        return Err(state
+                            .last_race_error
+                            .clone()
+                            .unwrap_or(RaceFault::NoAddress)
+                            .into());
                     }
                 }
             }
@@ -803,7 +804,7 @@ impl RaceTicket<'_> {
             }
             Err(error) => {
                 state.races_failed += 1;
-                state.last_race_error = Some((error.kind(), error.to_string()));
+                state.last_race_error = Some(RaceFault::lost(error.replicate()));
                 state.last_race_failed_at = Some(now);
                 if previous.is_some() {
                     // Keep the old pin, and do not race again on age alone

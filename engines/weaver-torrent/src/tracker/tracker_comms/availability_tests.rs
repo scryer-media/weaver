@@ -207,7 +207,7 @@ async fn restricted(i2p: bool) {
         assert!(row.unannounced.is_none());
         let reason = row.last.as_ref().unwrap().result.as_ref().unwrap_err();
         assert_eq!(reason.kind, AnnounceErrorKind::Skipped);
-        assert!(reason.message.contains("UDP"));
+        assert!(reason.message().contains("UDP"));
         assert_eq!(row.fails, 0);
         assert!(row.next_announce.is_none());
         assert!(

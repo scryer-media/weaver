@@ -193,7 +193,7 @@ impl KeptIntent {
 /// How a torrent's job ends, as its history row stores the status: complete,
 /// failed when its store could not write, or cancelled by a removal before
 /// it completed. Its unpacking never sets it. History reads each back as the
-/// jobs model's stored status (`job_status_from_persisted_str`).
+/// jobs model's stored status (`StoredStatus::read`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryEnd {
     Complete,

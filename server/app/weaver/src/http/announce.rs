@@ -72,9 +72,10 @@ pub(super) async fn announce_handler(
         Ok(Announced::Here) => StatusCode::OK.into_response(),
         Ok(Announced::Taken) => StatusCode::ACCEPTED.into_response(),
         Ok(Announced::Nothing) => StatusCode::NO_CONTENT.into_response(),
-        Err(refusal @ AnnounceRefusal::Off) => {
-            not_now(RefusalCode::Disabled(Protocol::Torrent), &refusal)
-        }
+        Err(refusal @ AnnounceRefusal::Off) => not_now(
+            RefusalCode::Disabled(Protocol::Torrent.names().disabled_code),
+            &refusal,
+        ),
         Err(refusal @ AnnounceRefusal::Full) => not_now(RefusalCode::AnnouncesFull, &refusal),
         Err(AnnounceRefusal::State(error)) => {
             tracing::error!(%error, "an announced release could not be looked up");

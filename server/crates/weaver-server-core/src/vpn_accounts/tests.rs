@@ -314,7 +314,7 @@ async fn a_selection_is_bounded_and_must_be_listed() {
         .await
         .unwrap_err();
     assert_eq!(
-        unlisted.refusal().map(|r| r.code),
+        unlisted.refusal().map(|r| r.code.as_str()),
         Some("VPN_SERVER_NOT_FOUND")
     );
     assert!(
@@ -338,7 +338,7 @@ async fn linking_checks_the_tunnel_and_the_providers_sign_in() {
         .await
         .unwrap_err();
     assert_eq!(
-        unknown.refusal().map(|r| r.code),
+        unknown.refusal().map(|r| r.code.as_str()),
         Some("VPN_PROVIDER_UNKNOWN")
     );
     let unasked = f
@@ -347,7 +347,7 @@ async fn linking_checks_the_tunnel_and_the_providers_sign_in() {
         .await
         .unwrap_err();
     assert_eq!(
-        unasked.refusal().map(|r| r.code),
+        unasked.refusal().map(|r| r.code.as_str()),
         Some("VPN_SIGN_IN_NOT_SUPPORTED")
     );
     let missing = f
@@ -356,7 +356,7 @@ async fn linking_checks_the_tunnel_and_the_providers_sign_in() {
         .await
         .unwrap_err();
     assert_eq!(
-        missing.refusal().map(|r| r.code),
+        missing.refusal().map(|r| r.code.as_str()),
         Some("VPN_SIGN_IN_CREDENTIALS_MISSING")
     );
     let long = "x".repeat(MAX_VPN_ACCOUNT_LABEL + 1);
@@ -497,7 +497,7 @@ async fn a_rejected_session_needs_signing_in_again() {
     f.signed.set(Err(VpnProviderRefusal::SessionRejected));
     let rejected = f.service.refresh(account.id).await.unwrap_err();
     assert_eq!(
-        rejected.refusal().map(|r| r.code),
+        rejected.refusal().map(|r| r.code.as_str()),
         Some("VPN_SESSION_REJECTED")
     );
     let state = read(&f.service, move |db| {
@@ -508,7 +508,7 @@ async fn a_rejected_session_needs_signing_in_again() {
     let fetches = f.signed.fetches();
     let blocked = f.service.refresh(account.id).await.unwrap_err();
     assert_eq!(
-        blocked.refusal().map(|r| r.code),
+        blocked.refusal().map(|r| r.code.as_str()),
         Some("VPN_ACCOUNT_NEEDS_SIGN_IN")
     );
     assert_eq!(f.signed.fetches(), fetches);
@@ -554,7 +554,7 @@ async fn a_refresh_on_the_old_session_does_not_undo_a_new_sign_in() {
 
     let rejected = refresh.await.unwrap().unwrap_err();
     assert_eq!(
-        rejected.refusal().map(|r| r.code),
+        rejected.refusal().map(|r| r.code.as_str()),
         Some("VPN_SESSION_REJECTED")
     );
     let again = linked(again.await.unwrap().unwrap());
@@ -618,7 +618,7 @@ async fn unlinking_keeps_the_proxies() {
     );
     let gone = f.service.refresh(account.id).await.unwrap_err();
     assert_eq!(
-        gone.refusal().map(|r| r.code),
+        gone.refusal().map(|r| r.code.as_str()),
         Some("VPN_ACCOUNT_NOT_FOUND")
     );
 }
@@ -634,7 +634,7 @@ async fn an_unlinked_accounts_id_is_not_given_again() {
     assert!(second.id > first.id, "{} then {}", first.id, second.id);
     let gone = f.service.refresh(first.id).await.unwrap_err();
     assert_eq!(
-        gone.refusal().map(|r| r.code),
+        gone.refusal().map(|r| r.code.as_str()),
         Some("VPN_ACCOUNT_NOT_FOUND")
     );
 }

@@ -812,7 +812,7 @@ fn validate_restored_database(
         .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
     config
         .validate()
-        .map_err(|errors| BackupServiceError::Validation(errors.join("; ")))?;
+        .map_err(BackupServiceError::config_refused)?;
     if let Some(manifest) = manifest {
         db.validate_logical_backup_import(&manifest.tables)
             .map_err(|error| BackupServiceError::Validation(error.to_string()))?;

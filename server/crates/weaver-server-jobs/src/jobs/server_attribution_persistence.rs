@@ -5,6 +5,7 @@ use super::ids::JobId;
 #[cfg(any(test, feature = "test-support"))]
 use super::server_attribution::JobServerAttribution;
 use crate::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
@@ -27,7 +28,7 @@ impl JobsServerAttributionPersistenceInternalQueries for SqlDatabase {
     ) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "active_server_attribution", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ActiveServerAttribution, |tx| {
                 let snapshots = snapshots.clone();
                 Box::pin(async move {
                     for (job_id, json) in snapshots {

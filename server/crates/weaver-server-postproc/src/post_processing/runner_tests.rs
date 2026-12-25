@@ -83,8 +83,7 @@ fn sab_pipeline_status_follows_the_failing_stage() {
     ] {
         request.context.pipeline_outcome = PipelineOutcome::Failed {
             stage,
-            code: "x".into(),
-            message: "y".into(),
+            failure: weaver_server_jobs::jobs::job_failure::JobFailure::unclassified("y"),
         };
         let (_, env) = contract(&request);
         assert_eq!(env.get("SAB_PP_STATUS").map(String::as_str), Some(expected));
@@ -160,8 +159,7 @@ fn nzbget_pipeline_status_follows_the_failing_stage_and_success_detail() {
     ] {
         request.context.pipeline_outcome = PipelineOutcome::Failed {
             stage,
-            code: "x".into(),
-            message: "y".into(),
+            failure: weaver_server_jobs::jobs::job_failure::JobFailure::unclassified("y"),
         };
         let (_, env) = contract(&request);
         assert_eq!(env.get("NZBPP_STATUS").map(String::as_str), Some(expected));

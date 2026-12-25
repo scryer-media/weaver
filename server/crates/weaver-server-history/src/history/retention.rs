@@ -9,6 +9,7 @@ use weaver_server_db::persistence::{
     connection::Database,
     sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine},
 };
+use weaver_server_jobs::jobs::model::HistoryStatus;
 
 // The failed-job sweep's page, first and following. The predicate is spelled
 // out literally so the partial unswept-failed index serves the filter and
@@ -28,7 +29,7 @@ pub const FAILED_SWEEP_NEXT_PAGE_SQL: &str = "SELECT job_id, completed_at, outpu
 pub trait HistoryInternalQueries {
     fn job_history_ids_by_status_page(
         &self,
-        status: &str,
+        status: HistoryStatus,
         after: Option<(i64, u64)>,
         limit: usize,
     ) -> Result<Vec<(i64, u64)>, StateError>;
@@ -58,13 +59,13 @@ impl<T: Borrow<Database>> HistoryInternalQueries for T {
     // repeats a row. A range of the status index, read in its order.
     fn job_history_ids_by_status_page(
         &self,
-        status: &str,
+        status: HistoryStatus,
         after: Option<(i64, u64)>,
         limit: usize,
     ) -> Result<Vec<(i64, u64)>, StateError> {
         let database = self.borrow();
         let datastore = database.datastore();
-        let (sql, args) = history_status_ids_sql(status, after, limit);
+        let (sql, args) = history_status_ids_sql(status.as_str(), after, limit);
         database.run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
             rows.into_iter()

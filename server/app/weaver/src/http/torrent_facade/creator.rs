@@ -6,6 +6,7 @@
 //! its `taskID` the job's id.
 
 use std::path::PathBuf;
+use weaver_server_core::posting::store::UploadErrorCode;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -24,6 +25,7 @@ use weaver_server_core::torrents::{
     redacted_tracker_url, web_seed_without_secrets, without_web_seed_secrets,
 };
 
+use super::answer::{Answer, Feature};
 use super::{
     Params, TorrentCreatorAction, TorrentFacadeContext, internal, ok, percent_decoded, require,
     text,
@@ -40,7 +42,7 @@ pub(super) async fn torrent_creator(
     scope: CallerScope,
 ) -> Response {
     let Some(creator) = ctx.inner.torrent_create.as_ref() else {
-        return super::unavailable("Torrent creation");
+        return super::unavailable(Feature::TorrentCreation);
     };
     match action {
         TorrentCreatorAction::AddTask => add_task(ctx, creator, params, scope).await,
@@ -86,7 +88,7 @@ async fn add_task(
         .get("torrentFilePath")
         .is_some_and(|path| !path.trim().is_empty())
     {
-        return text(StatusCode::BAD_REQUEST, "torrentFilePath is not supported");
+        return Answer::CreatorFilePath.response();
     }
     let raw = params.get("sourcePath").unwrap_or_default();
     let (source, missing) = match weaver_server_api::posting::placed_torrent_source(
@@ -176,8 +178,7 @@ fn found_by_the_run(error: &CreateError) -> bool {
 // failed task. Weaver keeps such a job created.
 fn seeding_failed(row: &UploadJobRow) -> bool {
     row.status == UploadStatus::Created
-        && row.error_code.as_deref().and_then(TorrentCode::from_stored)
-            == Some(TorrentCode::SeedFailed)
+        && row.error_code == Some(UploadErrorCode::Torrent(TorrentCode::SeedFailed))
 }
 
 fn refused(error: TorrentCreateError) -> Response {
@@ -369,13 +370,10 @@ async fn torrent_file(
     match row.status {
         UploadStatus::Created if !seeding_failed(&row) => {}
         UploadStatus::Created | UploadStatus::Failed | UploadStatus::Cancelled => {
-            return text(StatusCode::CONFLICT, "Torrent creation failed.");
+            return Answer::CreationFailed.response();
         }
         _ => {
-            return text(
-                StatusCode::CONFLICT,
-                "Torrent creation is still unfinished.",
-            );
+            return Answer::CreationUnfinished.response();
         }
     }
     let (name, bytes) = match creator.torrent_file(id).await {
@@ -388,7 +386,7 @@ async fn torrent_file(
         let read = tokio::task::spawn_blocking(move || without_web_seed_secrets(&bytes));
         match read.await.ok().flatten() {
             Some(bytes) => bytes::Bytes::from(bytes),
-            None => return text(StatusCode::CONFLICT, "the .torrent could not be read"),
+            None => return Answer::CreationUnread.response(),
         }
     };
     let name: String = name

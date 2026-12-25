@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::jobs::ids::{JobId, NzbFileId, SegmentId, ServerId};
+use crate::jobs::job_failure::JobFailure;
 use weaver_model::files::FileRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +59,7 @@ pub enum PipelineEvent {
     // Job failed permanently.
     JobFailed {
         job_id: JobId,
-        error: String,
+        failure: JobFailure,
     },
 
     // ---- Download stage ----

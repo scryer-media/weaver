@@ -25,7 +25,6 @@ impl DatabaseWriterExecutor {
             job_id,
             history.clone(),
             None,
-            None,
             Default::default(),
         ))
     }
@@ -35,7 +34,6 @@ impl DatabaseWriterExecutor {
         job_id: JobId,
         history: &history::JobHistoryRow,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        failure_kind: Option<history::HistoryFailureKind>,
         incomplete_files: Option<std::sync::Arc<[String]>>,
     ) -> Result<Option<history::JobHistoryRow>, StateError> {
         let datastore = self.datastore();
@@ -44,7 +42,6 @@ impl DatabaseWriterExecutor {
             job_id,
             history.clone(),
             typed_terminal_cause,
-            failure_kind,
             incomplete_files,
         ))
     }

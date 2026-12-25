@@ -102,7 +102,7 @@ fn state(client: &NntpClient) -> String {
 // walks the server's health down to its quarantine.
 fn every_failure() -> Vec<NntpError> {
     vec![
-        NntpError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Timeout,
         NntpError::ConnectionClosed,
         NntpError::SoftTimeout(15),
@@ -110,7 +110,7 @@ fn every_failure() -> Vec<NntpError> {
             std::io::Error::other("leg down"),
         ))),
         NntpError::ServiceUnavailable,
-        NntpError::MalformedResponse("odd".into()),
+        NntpError::MalformedResponse(crate::ResponseFault::NoBodyLine),
         NntpError::TooManyConnections,
         NntpError::ServerDisconnectedMidBody,
         NntpError::TruncatedMultilineBody,
@@ -235,7 +235,7 @@ fn a_posting_route_keeps_its_path_failures_to_itself() {
         .build()
         .unwrap();
     for error in [
-        NntpError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Timeout,
         NntpError::ConnectionClosed,
         NntpError::SoftTimeout(15),

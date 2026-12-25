@@ -23,7 +23,7 @@ fn a_stage_with_no_proxy_fails_its_lookups_when_the_profile_does_not_fall_back()
     let Naming::Refused(reason) = proxy(false).at_egress(false) else {
         panic!("a proxy-less stage was answered");
     };
-    assert!(reason.contains("has no proxy"), "{reason}");
+    assert_eq!(reason, NamesRefused::NoProxy);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn a_wireguard_hop_that_lists_no_dns_servers_fails_the_lookup_when_the_proxy_ans
         let Naming::Refused(reason) = proxy(system_fallback).at_hop("hop", Some(&[])) else {
             panic!("a WireGuard hop with no DNS servers was answered");
         };
-        assert_eq!(reason, "the WireGuard proxy lists no DNS servers");
+        assert_eq!(reason, NamesRefused::TunnelListsNone);
     }
 }
 
@@ -114,7 +114,7 @@ fn an_inner_proxys_address_is_asked_below_its_hop_or_of_the_host() {
 enum Named {
     Host,
     Proxy,
-    Refused(String),
+    Refused(NamesRefused),
     ProxyOnly(&'static str),
     AtEgress {
         servers: Vec<DnsServer>,
@@ -129,12 +129,62 @@ enum Named {
 }
 
 const PATH: &str = "hop-path";
-const NO_PROXY: &str = "the route's DNS is answered by its proxy, and this stage has no proxy";
-const NO_EGRESS: &str = "the route's DNS servers have no egress to be asked from";
-const CARRIER_LISTS_NONE: &str = "the WireGuard proxy carrying this proxy lists no DNS servers";
-const TUNNEL_LISTS_NONE: &str = "the WireGuard proxy lists no DNS servers";
-const ONLY_WIREGUARD_VALIDATES: &str = "only a WireGuard proxy's answers can be validated here";
-const REFUSED: &str = "the profile cannot be read";
+const REFUSED: NamesRefused = NamesRefused::ProfileMissing(5);
+
+// What a lookup that nothing may answer says for each cause.
+#[test]
+fn each_refusal_says_its_cause() {
+    let said = [
+        (
+            NamesRefused::Unscoped,
+            "no route's DNS profile is in scope for this lookup",
+        ),
+        (REFUSED, "DNS profile 5 does not exist"),
+        (
+            NamesRefused::ListMissing("home".into()),
+            "DNS profile home names a server list that does not exist",
+        ),
+        (
+            NamesRefused::ListUnreadable {
+                list: 3,
+                fault: StoredFault::new(std::io::Error::other("not the stored form")),
+            },
+            "the stored servers of DNS server list 3 cannot be read (not the stored form)",
+        ),
+        (NamesRefused::EgressMissing(9), "egress 9 does not exist"),
+        (
+            NamesRefused::ProxyProfileUnset,
+            "the proxy's DNS profile is not set",
+        ),
+        (
+            NamesRefused::PoolLegUnnamed,
+            "the pool's leg names by no DNS profile",
+        ),
+        (
+            NamesRefused::NoEgress,
+            "the route's DNS servers have no egress to be asked from",
+        ),
+        (
+            NamesRefused::NoProxy,
+            "the route's DNS is answered by its proxy, and this stage has no proxy",
+        ),
+        (
+            NamesRefused::CarrierListsNone,
+            "the WireGuard proxy carrying this proxy lists no DNS servers",
+        ),
+        (
+            NamesRefused::TunnelListsNone,
+            "the WireGuard proxy lists no DNS servers",
+        ),
+        (
+            NamesRefused::OnlyWireGuardValidates,
+            "only a WireGuard proxy's answers can be validated here",
+        ),
+    ];
+    for (refused, words) in said {
+        assert_eq!(refused.to_string(), words);
+    }
+}
 
 // The one held slot whose answers and sessions the naming holds.
 fn slot_of(
@@ -227,7 +277,7 @@ fn tunnel_servers() -> Vec<DnsServer> {
 // `own` the names' own endpoint flag and `has_egress` whether the names
 // have an egress to ask listed servers from.
 fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Named {
-    let refused = |reason: &str| Named::Refused(reason.to_owned());
+    let refused = Named::Refused;
     let at_egress = |servers: Vec<DnsServer>, trust: Trust| {
         if has_egress {
             Named::AtEgress {
@@ -236,7 +286,7 @@ fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Name
                 slot: "egress".to_owned(),
             }
         } else {
-            refused(NO_EGRESS)
+            refused(NamesRefused::NoEgress)
         }
     };
     let through_hop = |servers: Vec<DnsServer>, trust: Trust| Named::ThroughHop {
@@ -245,7 +295,7 @@ fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Name
         slot: PATH.to_owned(),
     };
     match (choice, cell) {
-        (DnsChoice::Refused(reason), _) => refused(reason),
+        (DnsChoice::Refused(reason), _) => refused(reason.clone()),
         // At the egress.
         (DnsChoice::System, Cell::Egress { .. }) => Named::Host,
         (DnsChoice::Proxy { .. }, Cell::Egress { caller }) if caller || own => Named::Host,
@@ -258,7 +308,7 @@ fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Name
             if *system_fallback {
                 Named::Host
             } else {
-                refused(NO_PROXY)
+                refused(NamesRefused::NoProxy)
             }
         }
         (DnsChoice::Weaver { trust, .. }, Cell::Egress { .. }) => at_egress(listed(), *trust),
@@ -266,14 +316,14 @@ fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Name
         (DnsChoice::System, Cell::Hop { .. }) if !own => Named::Host,
         (DnsChoice::System, Cell::Hop { tunnel }) => match tunnel {
             HopKind::Lists => through_hop(tunnel_servers(), Trust::AsSent),
-            HopKind::ListsNone => refused(CARRIER_LISTS_NONE),
+            HopKind::ListsNone => refused(NamesRefused::CarrierListsNone),
             HopKind::NotATunnel => Named::Proxy,
         },
         (DnsChoice::Proxy { trust, .. }, Cell::Hop { tunnel }) => match (tunnel, trust) {
             (HopKind::Lists, trust) => through_hop(tunnel_servers(), *trust),
-            (HopKind::ListsNone, _) => refused(TUNNEL_LISTS_NONE),
+            (HopKind::ListsNone, _) => refused(NamesRefused::TunnelListsNone),
             (HopKind::NotATunnel, Trust::AsSent) => Named::Proxy,
-            (HopKind::NotATunnel, Trust::Validate) => refused(ONLY_WIREGUARD_VALIDATES),
+            (HopKind::NotATunnel, Trust::Validate) => refused(NamesRefused::OnlyWireGuardValidates),
         },
         (DnsChoice::Weaver { trust, .. }, Cell::Hop { .. }) if own => through_hop(listed(), *trust),
         (
@@ -304,7 +354,7 @@ fn the_naming_policy_gives_each_cell_of_its_table() {
         4,
         std::time::Duration::from_secs(30),
     ));
-    let mut choices = vec![DnsChoice::Refused(REFUSED.into()), DnsChoice::System];
+    let mut choices = vec![DnsChoice::Refused(REFUSED), DnsChoice::System];
     for trust in [Trust::AsSent, Trust::Validate] {
         for system_fallback in [false, true] {
             choices.push(DnsChoice::Proxy {

@@ -40,6 +40,9 @@ use crate::fused_yenc::{
 };
 use crate::pool::{BlockingConnectionPermit, ServerId};
 use crate::response::parse_response;
+#[cfg(not(rustls_tls))]
+use crate::response_fault::S2nStep;
+use crate::response_fault::{ResponseFault, TlsFault};
 use crate::tls::{
     NntpTlsBackend, RustlsSession, TLS_RECORD_PLAINTEXT, TlsCipherPreference, TransportReadStats,
     build_tls_config_with_name_mismatch_certificate, make_server_name,
@@ -347,9 +350,7 @@ impl BlockingBodyLane {
             .as_ref()
             .is_some_and(|control| control.stable_server_id() != stable_server_id)
         {
-            return Err(NntpError::MalformedResponse(
-                "stable server id does not match transfer control".to_string(),
-            ));
+            return Err(ResponseFault::OtherServersControl.into());
         }
         // On a pipelining server the first candidate group rides in the
         // session-setup write; `select_group` then short-circuits on it.
@@ -2074,9 +2075,7 @@ impl BlockingNntpConnection {
                 self.observe_group_requirement(&response);
                 Ok(response)
             }
-            NntpFrame::MultiLineData(_) => Err(NntpError::MalformedResponse(
-                "expected single-line response, got multi-line data".into(),
-            )),
+            NntpFrame::MultiLineData(_) => Err(ResponseFault::BlockForLine.into()),
         }
     }
 
@@ -2090,9 +2089,7 @@ impl BlockingNntpConnection {
                 self.observe_group_requirement(&response);
                 Ok(response)
             }
-            NntpFrame::MultiLineData(_) => Err(NntpError::MalformedResponse(
-                "expected single-line response, got multi-line data".into(),
-            )),
+            NntpFrame::MultiLineData(_) => Err(ResponseFault::BlockForLine.into()),
         }
     }
 
@@ -2168,9 +2165,7 @@ impl BlockingNntpConnection {
         self.codec.set_raw_multiline(false);
         match frame {
             Ok(NntpFrame::MultiLineData(data)) => Ok(data.freeze()),
-            Ok(NntpFrame::Line(line)) => Err(NntpError::MalformedResponse(format!(
-                "expected multi-line data, got line: {line:?}"
-            ))),
+            Ok(NntpFrame::Line(line)) => Err(ResponseFault::LineForBlock { line }.into()),
             Err(err) => Err(err),
         }
     }
@@ -2857,7 +2852,7 @@ impl BlockingNntpConnection {
                 }
                 self.poisoned = true;
                 self.current_group = None;
-                NntpError::Io(error)
+                NntpError::from(error)
             })?;
         #[cfg(test)]
         read_probe::transport_read(n, self.read_buf.len(), self.read_buf.capacity());
@@ -3010,8 +3005,8 @@ impl BlockingTransport {
         match self {
             BlockingTransport::Plain(tcp) => {
                 tcp.set_write_timeout(Some(timeout))
-                    .map_err(NntpError::Io)?;
-                tcp.write_all(bytes).map_err(NntpError::Io)
+                    .map_err(NntpError::from)?;
+                tcp.write_all(bytes).map_err(NntpError::from)
             }
             BlockingTransport::Rustls(inner) => inner.write_all(bytes, timeout),
             #[cfg(not(rustls_tls))]
@@ -3023,8 +3018,8 @@ impl BlockingTransport {
         match self {
             BlockingTransport::Plain(tcp) => {
                 tcp.set_write_timeout(Some(timeout))
-                    .map_err(NntpError::Io)?;
-                tcp.flush().map_err(NntpError::Io)
+                    .map_err(NntpError::from)?;
+                tcp.flush().map_err(NntpError::from)
             }
             BlockingTransport::Rustls(inner) => inner.flush(timeout),
             #[cfg(not(rustls_tls))]
@@ -3078,10 +3073,10 @@ fn socket_write_all_before(
         let left = time_left(deadline, Instant::now()).ok_or(NntpError::Timeout)?;
         socket
             .set_write_timeout(Some(left))
-            .map_err(NntpError::Io)?;
+            .map_err(NntpError::from)?;
         match socket.write(bytes) {
             Ok(0) => {
-                return Err(NntpError::Io(io::Error::new(
+                return Err(NntpError::from(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "socket took no bytes",
                 )));
@@ -3094,7 +3089,7 @@ fn socket_write_all_before(
                         | io::ErrorKind::WouldBlock
                         | io::ErrorKind::TimedOut
                 ) => {}
-            Err(error) => return Err(NntpError::Io(error)),
+            Err(error) => return Err(NntpError::from(error)),
         }
     }
     Ok(())
@@ -3104,10 +3099,10 @@ fn socket_flush_before(socket: &mut BlockingSocket, deadline: Instant) -> Result
     let left = time_left(deadline, Instant::now()).ok_or(NntpError::Timeout)?;
     socket
         .set_write_timeout(Some(left))
-        .map_err(NntpError::Io)?;
+        .map_err(NntpError::from)?;
     socket.flush().map_err(|error| match error.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => NntpError::Timeout,
-        _ => NntpError::Io(error),
+        _ => NntpError::from(error),
     })
 }
 
@@ -3121,10 +3116,11 @@ impl BlockingManualTlsStream {
         timeout: Duration,
     ) -> Result<Self> {
         let tcp = tcp.into();
-        tcp.set_read_timeout(Some(timeout)).map_err(NntpError::Io)?;
+        tcp.set_read_timeout(Some(timeout))
+            .map_err(NntpError::from)?;
         tcp.set_write_timeout(Some(timeout))
-            .map_err(NntpError::Io)?;
-        tcp.set_nonblocking(false).map_err(NntpError::Io)?;
+            .map_err(NntpError::from)?;
+        tcp.set_nonblocking(false).map_err(NntpError::from)?;
 
         let config = build_tls_config_with_name_mismatch_certificate(
             ca_cert_path,
@@ -3141,7 +3137,7 @@ impl BlockingManualTlsStream {
             read_buffer: vec![0u8; TLS_RECORD_PLAINTEXT],
             stats: BlockingLaneStats::default(),
         };
-        stream.complete_handshake().map_err(NntpError::Io)?;
+        stream.complete_handshake().map_err(NntpError::from)?;
         Ok(stream)
     }
 
@@ -3241,23 +3237,23 @@ impl BlockingManualTlsStream {
     fn write_all(&mut self, mut bytes: &[u8], timeout: Duration) -> Result<()> {
         self.tcp
             .set_write_timeout(Some(timeout))
-            .map_err(NntpError::Io)?;
+            .map_err(NntpError::from)?;
         loop {
             let taken = self
                 .session
                 .buffer_plaintext_partial(bytes)
-                .map_err(NntpError::Io)?;
+                .map_err(NntpError::from)?;
             self.stats.tls_send_calls += 1;
             let queued = self.session.has_outbound();
             bytes = &bytes[taken..];
-            self.flush_outbound().map_err(NntpError::Io)?;
+            self.flush_outbound().map_err(NntpError::from)?;
             if bytes.is_empty() {
                 return Ok(());
             }
             if taken == 0 && !queued {
                 // Nothing was waiting to make room for, so another try
                 // would take nothing either.
-                return Err(NntpError::Io(io::Error::new(
+                return Err(NntpError::from(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "TLS session took no plaintext",
                 )));
@@ -3268,8 +3264,8 @@ impl BlockingManualTlsStream {
     fn flush(&mut self, timeout: Duration) -> Result<()> {
         self.tcp
             .set_write_timeout(Some(timeout))
-            .map_err(NntpError::Io)?;
-        self.flush_outbound().map_err(NntpError::Io)
+            .map_err(NntpError::from)?;
+        self.flush_outbound().map_err(NntpError::from)
     }
 
     // `write_all` with one deadline for the whole write: every socket call
@@ -3279,7 +3275,7 @@ impl BlockingManualTlsStream {
             let taken = self
                 .session
                 .buffer_plaintext_partial(bytes)
-                .map_err(NntpError::Io)?;
+                .map_err(NntpError::from)?;
             self.stats.tls_send_calls += 1;
             let queued = self.session.has_outbound();
             bytes = &bytes[taken..];
@@ -3288,7 +3284,7 @@ impl BlockingManualTlsStream {
                 return Ok(());
             }
             if taken == 0 && !queued {
-                return Err(NntpError::Io(io::Error::new(
+                return Err(NntpError::from(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "TLS session took no plaintext",
                 )));
@@ -3297,7 +3293,7 @@ impl BlockingManualTlsStream {
     }
 
     fn flush_before(&mut self, deadline: Instant) -> Result<()> {
-        while let Some(outbound) = self.session.next_outbound().map_err(NntpError::Io)? {
+        while let Some(outbound) = self.session.next_outbound().map_err(NntpError::from)? {
             socket_write_all_before(&mut self.tcp, &outbound, deadline)?;
             self.stats.socket_writes += 1;
         }
@@ -3356,10 +3352,10 @@ impl BlockingS2nStream {
         // be checked without reconfiguring socket options on every I/O call.
         let io_slice = timeout.min(S2N_BLOCKING_IO_SLICE);
         tcp.set_read_timeout(Some(io_slice))
-            .map_err(NntpError::Io)?;
+            .map_err(NntpError::from)?;
         tcp.set_write_timeout(Some(io_slice))
-            .map_err(NntpError::Io)?;
-        tcp.set_nonblocking(false).map_err(NntpError::Io)?;
+            .map_err(NntpError::from)?;
+        tcp.set_nonblocking(false).map_err(NntpError::from)?;
 
         let config = RawS2nConfig::new(ca_cert_path)?;
         let conn = RawS2nConnection::new_client()?;
@@ -3377,45 +3373,45 @@ impl BlockingS2nStream {
     }
 
     fn configure(&mut self, host: &str) -> Result<()> {
-        let server_name = CString::new(host).map_err(|_| {
-            NntpError::MalformedResponse(format!("invalid s2n server name contains NUL: {host:?}"))
+        let server_name = CString::new(host).map_err(|_| TlsFault::S2nHostNul {
+            host: host.to_owned(),
         })?;
-        check_s2n_status("set config", unsafe {
+        check_s2n_status(S2nStep::SetConfig, unsafe {
             s2n::s2n_connection_set_config(self.conn.as_ptr(), self._config.as_ptr())
         })?;
-        check_s2n_status("set server name", unsafe {
+        check_s2n_status(S2nStep::SetServerName, unsafe {
             s2n::s2n_set_server_name(self.conn.as_ptr(), server_name.as_ptr())
         })?;
-        check_s2n_status("prefer throughput", unsafe {
+        check_s2n_status(S2nStep::PreferThroughput, unsafe {
             s2n::s2n_connection_prefer_throughput(self.conn.as_ptr())
         })?;
-        check_s2n_status("configure receive buffering", unsafe {
+        check_s2n_status(S2nStep::ConfigureBuffering, unsafe {
             s2n::s2n_connection_set_recv_buffering(self.conn.as_ptr(), true)
         })?;
-        check_s2n_status("set blinding", unsafe {
+        check_s2n_status(S2nStep::SetBlinding, unsafe {
             s2n::s2n_connection_set_blinding(
                 self.conn.as_ptr(),
                 s2n::s2n_blinding::SELF_SERVICE_BLINDING,
             )
         })?;
         if let Some(tcp) = self.tcp.tcp() {
-            check_s2n_status("set fd", unsafe {
+            check_s2n_status(S2nStep::SetFd, unsafe {
                 s2n::s2n_connection_set_fd(self.conn.as_ptr(), tcp.as_raw_fd())
             })?;
         } else {
             let context = (&mut *self.tcp as *mut BlockingSocket).cast();
             // The boxed context outlives conn, and s2n calls it synchronously
             // on this lane's sole owning thread.
-            check_s2n_status("set receive context", unsafe {
+            check_s2n_status(S2nStep::SetReceiveContext, unsafe {
                 s2n::s2n_connection_set_recv_ctx(self.conn.as_ptr(), context)
             })?;
-            check_s2n_status("set send context", unsafe {
+            check_s2n_status(S2nStep::SetSendContext, unsafe {
                 s2n::s2n_connection_set_send_ctx(self.conn.as_ptr(), context)
             })?;
-            check_s2n_status("set receive callback", unsafe {
+            check_s2n_status(S2nStep::SetReceiveCallback, unsafe {
                 s2n::s2n_connection_set_recv_cb(self.conn.as_ptr(), Some(s2n_io::recv))
             })?;
-            check_s2n_status("set send callback", unsafe {
+            check_s2n_status(S2nStep::SetSendCallback, unsafe {
                 s2n::s2n_connection_set_send_cb(self.conn.as_ptr(), Some(s2n_io::send))
             })?;
         }
@@ -3434,7 +3430,7 @@ impl BlockingS2nStream {
             if s2n_retryable_blocked() && started.elapsed() < timeout {
                 continue;
             }
-            return Err(s2n_last_error("handshake", blocked));
+            return Err(s2n_last_error(S2nStep::Handshake, blocked));
         }
     }
 
@@ -3521,7 +3517,7 @@ impl BlockingS2nStream {
                     continue;
                 }
             }
-            return Err(nntp_error_to_io(s2n_last_error("recv", blocked)));
+            return Err(nntp_error_to_io(s2n_last_error(S2nStep::Receive, blocked)));
         }
 
         Ok((total, stats))
@@ -3557,7 +3553,7 @@ impl BlockingS2nStream {
         let restored = self
             .tcp
             .set_write_timeout(Some(self.io_slice))
-            .map_err(NntpError::Io);
+            .map_err(NntpError::from);
         result.and(restored)
     }
 
@@ -3566,7 +3562,7 @@ impl BlockingS2nStream {
         let restored = self
             .tcp
             .set_write_timeout(Some(self.io_slice))
-            .map_err(NntpError::Io);
+            .map_err(NntpError::from);
         result.and(restored)
     }
 
@@ -3577,7 +3573,7 @@ impl BlockingS2nStream {
         if left < self.io_slice {
             self.tcp
                 .set_write_timeout(Some(left))
-                .map_err(NntpError::Io)?;
+                .map_err(NntpError::from)?;
         }
         Ok(())
     }
@@ -3600,7 +3596,7 @@ impl BlockingS2nStream {
                 continue;
             }
             if n == 0 {
-                return Err(NntpError::Io(io::Error::new(
+                return Err(NntpError::from(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "s2n write returned zero",
                 )));
@@ -3608,7 +3604,7 @@ impl BlockingS2nStream {
             if s2n_retryable_blocked() {
                 continue;
             }
-            return Err(s2n_last_error("send", blocked));
+            return Err(s2n_last_error(S2nStep::Send, blocked));
         }
         Ok(())
     }
@@ -3624,7 +3620,7 @@ impl BlockingS2nStream {
             if s2n_retryable_blocked() {
                 continue;
             }
-            return Err(s2n_last_error("flush", blocked));
+            return Err(s2n_last_error(S2nStep::Flush, blocked));
         }
     }
 
@@ -3646,7 +3642,7 @@ impl BlockingS2nStream {
                 continue;
             }
             if n == 0 {
-                return Err(NntpError::Io(io::Error::new(
+                return Err(NntpError::from(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "s2n write returned zero",
                 )));
@@ -3654,7 +3650,7 @@ impl BlockingS2nStream {
             if s2n_retryable_blocked() && started.elapsed() < timeout {
                 continue;
             }
-            return Err(s2n_last_error("send", blocked));
+            return Err(s2n_last_error(S2nStep::Send, blocked));
         }
         self.flush(timeout)
     }
@@ -3670,7 +3666,7 @@ impl BlockingS2nStream {
             if s2n_retryable_blocked() && started.elapsed() < timeout {
                 continue;
             }
-            return Err(s2n_last_error("flush", blocked));
+            return Err(s2n_last_error(S2nStep::Flush, blocked));
         }
     }
 }
@@ -3679,33 +3675,23 @@ impl BlockingS2nStream {
 impl RawS2nConfig {
     fn new(ca_cert_path: Option<&std::path::Path>) -> Result<Self> {
         s2n_tls::init::init();
-        let ca_cert_path = ca_cert_path.ok_or_else(|| {
-            NntpError::MalformedResponse(
-                "blocking s2n currently requires a CA PEM path for deterministic NNTP trust"
-                    .to_string(),
-            )
-        })?;
-        let pem_data = std::fs::read(ca_cert_path).map_err(|error| {
-            NntpError::MalformedResponse(format!(
-                "failed to read blocking s2n CA PEM {}: {error}",
-                ca_cert_path.display()
-            ))
-        })?;
-        let pem = CString::new(pem_data).map_err(|_| {
-            NntpError::MalformedResponse(format!(
-                "blocking s2n CA PEM {} contains NUL",
-                ca_cert_path.display()
-            ))
+        let ca_cert_path = ca_cert_path.ok_or(TlsFault::BlockingS2nNeedsCa)?;
+        let pem_data =
+            std::fs::read(ca_cert_path).map_err(|error| TlsFault::BlockingS2nCaUnreadable {
+                path: ca_cert_path.to_owned(),
+                error: Arc::new(error),
+            })?;
+        let pem = CString::new(pem_data).map_err(|_| TlsFault::BlockingS2nCaNul {
+            path: ca_cert_path.to_owned(),
         })?;
         let policy = CString::new("default_tls13").expect("static s2n policy has no NUL");
-        let ptr = NonNull::new(unsafe { s2n::s2n_config_new_minimal() }).ok_or_else(|| {
-            NntpError::MalformedResponse("blocking s2n failed to allocate config".to_string())
-        })?;
+        let ptr = NonNull::new(unsafe { s2n::s2n_config_new_minimal() })
+            .ok_or(TlsFault::S2nConfigAlloc)?;
         let config = Self { ptr };
-        check_s2n_status("set TLS 1.3 security policy", unsafe {
+        check_s2n_status(S2nStep::SetPolicy, unsafe {
             s2n::s2n_config_set_cipher_preferences(config.as_ptr(), policy.as_ptr())
         })?;
-        check_s2n_status("load CA PEM", unsafe {
+        check_s2n_status(S2nStep::LoadCa, unsafe {
             s2n::s2n_config_add_pem_to_trust_store(config.as_ptr(), pem.as_ptr())
         })?;
         // Pinned OFF, deliberately and permanently: the read loop
@@ -3719,7 +3705,7 @@ impl RawS2nConfig {
         // cost nothing here. It measured worse for exactly that reason.
         // Pinned rather than left to the library default so an upstream
         // default change cannot silently reintroduce the copies.
-        check_s2n_status("configure multi-record receive", unsafe {
+        check_s2n_status(S2nStep::ConfigureMultiRecord, unsafe {
             s2n::s2n_config_set_recv_multi_record(config.as_ptr(), false)
         })?;
         Ok(config)
@@ -3742,11 +3728,7 @@ impl RawS2nConnection {
     fn new_client() -> Result<Self> {
         s2n_tls::init::init();
         let ptr = NonNull::new(unsafe { s2n::s2n_connection_new(s2n::s2n_mode::CLIENT) })
-            .ok_or_else(|| {
-                NntpError::MalformedResponse(
-                    "blocking s2n failed to allocate connection".to_string(),
-                )
-            })?;
+            .ok_or(TlsFault::S2nConnectionAlloc)?;
         Ok(Self { ptr })
     }
 
@@ -3768,38 +3750,38 @@ unsafe impl Send for RawS2nConfig {}
 unsafe impl Send for RawS2nConnection {}
 
 #[cfg(not(rustls_tls))]
-fn check_s2n_status(context: &str, rc: libc::c_int) -> Result<()> {
+fn check_s2n_status(step: S2nStep, rc: libc::c_int) -> Result<()> {
     if rc < 0 {
-        return Err(s2n_last_error(
-            context,
-            s2n::s2n_blocked_status::NOT_BLOCKED,
-        ));
+        return Err(s2n_last_error(step, s2n::s2n_blocked_status::NOT_BLOCKED));
     }
     Ok(())
 }
 
 #[cfg(not(rustls_tls))]
-fn s2n_last_error(context: &str, blocked: s2n::s2n_blocked_status::Type) -> NntpError {
+fn s2n_last_error(step: S2nStep, blocked: s2n::s2n_blocked_status::Type) -> NntpError {
     let errno = unsafe { *s2n::s2n_errno_location() };
     let kind = unsafe { s2n::s2n_error_get_type(errno) as s2n::s2n_error_type::Type };
     if kind == s2n::s2n_error_type::CLOSED {
         return NntpError::ConnectionClosed;
     }
     if kind == s2n::s2n_error_type::IO {
-        return NntpError::Io(io::Error::last_os_error());
+        return NntpError::from(io::Error::last_os_error());
     }
     if kind == s2n::s2n_error_type::BLOCKED {
-        return NntpError::Io(io::Error::new(
+        return NntpError::from(io::Error::new(
             io::ErrorKind::TimedOut,
-            format!("blocking s2n timed out during {context}: blocked={blocked}"),
+            format!("blocking s2n timed out during {step}: blocked={blocked}"),
         ));
     }
 
-    NntpError::MalformedResponse(format!(
-        "blocking s2n failed to {context}: {}: {} (type={kind}, errno={errno})",
-        s2n_error_name(errno),
-        s2n_error_message(errno)
-    ))
+    TlsFault::BlockingS2n {
+        step,
+        name: s2n_error_name(errno),
+        message: s2n_error_message(errno),
+        kind: i64::from(kind),
+        errno,
+    }
+    .into()
 }
 
 #[cfg(not(rustls_tls))]
@@ -3834,7 +3816,11 @@ fn unsafe_cstr_to_string(ptr: *const libc::c_char) -> String {
 #[cfg(not(rustls_tls))]
 fn nntp_error_to_io(error: NntpError) -> io::Error {
     match error {
-        NntpError::Io(error) => error,
+        // The caller holds the only handle, unless the fault was shared: the
+        // shared one goes on inside an error of its own kind.
+        NntpError::Io(error) => {
+            Arc::try_unwrap(error).unwrap_or_else(|shared| io::Error::new(shared.kind(), shared))
+        }
         other => io::Error::other(other),
     }
 }
@@ -4027,9 +4013,9 @@ fn clone_nntp_error(error: &NntpError) -> NntpError {
             code: *code,
             message: message.clone(),
         },
-        NntpError::MalformedResponse(message) => NntpError::MalformedResponse(message.clone()),
-        NntpError::Io(error) => NntpError::Io(io::Error::new(error.kind(), error.to_string())),
-        NntpError::Tls(error) => NntpError::MalformedResponse(format!("TLS error: {error}")),
+        NntpError::MalformedResponse(fault) => NntpError::MalformedResponse(fault.clone()),
+        NntpError::Io(error) => NntpError::Io(error.clone()),
+        NntpError::Tls(error) => TlsFault::Session(error.clone()).into(),
     }
 }
 

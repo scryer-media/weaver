@@ -55,8 +55,12 @@ import {
   formatTimeout,
   groupInstances,
   inputFromInstance,
+  readInstance,
+  readScript,
   reorderedIds,
   triggerTitle,
+  type AnsweredInstance,
+  type AnsweredScript,
   type DiscoveredScript,
   type InstanceGroup,
   type ScriptInstance,
@@ -498,13 +502,13 @@ interface InstancesData {
     scriptDirectory: string;
     globalScriptsRun: GlobalScriptsRun;
   };
-  scriptInstances: ScriptInstance[];
+  scriptInstances: AnsweredInstance[];
   categories: { id: number; name: string }[];
 }
 
 interface DiscoveredData {
   discoveredScripts: {
-    scripts: DiscoveredScript[];
+    scripts: AnsweredScript[];
     problems: { name: string; message: string }[];
   };
 }
@@ -564,10 +568,10 @@ export function ScriptListPanel() {
   const [, updateInstance] = useMutation(UPDATE_SCRIPT_INSTANCE_MUTATION);
   const [, deleteInstance] = useMutation(DELETE_SCRIPT_INSTANCE_MUTATION);
   const [, reorderInstances] = useMutation<{
-    reorderScriptInstances: ScriptInstance[];
+    reorderScriptInstances: AnsweredInstance[];
   }>(REORDER_SCRIPT_INSTANCES_MUTATION);
   const [, setUpFromHeader] = useMutation<{
-    setUpScriptFromHeader: ScriptInstance[];
+    setUpScriptFromHeader: AnsweredInstance[];
   }>(SET_UP_SCRIPT_FROM_HEADER_MUTATION);
   const [, reapplyHeader] = useMutation(REAPPLY_SCRIPT_HEADER_MUTATION);
 
@@ -590,7 +594,10 @@ export function ScriptListPanel() {
     value: ScriptInstance[];
   } | null>(null);
 
-  const fetched = data?.scriptInstances;
+  const fetched = useMemo(
+    () => data?.scriptInstances.map(readInstance),
+    [data?.scriptInstances],
+  );
   // The list as last read, for an answer that lands after a newer read than the one it was asked under.
   const fetchedRef = useRef(fetched);
   useLayoutEffect(() => {
@@ -600,7 +607,10 @@ export function ScriptListPanel() {
     reordered && reordered.base === fetched
       ? reordered.value
       : (fetched ?? NO_INSTANCES);
-  const scripts = discovered?.discoveredScripts.scripts ?? NO_SCRIPTS;
+  const scripts = useMemo(
+    () => discovered?.discoveredScripts.scripts.map(readScript) ?? NO_SCRIPTS,
+    [discovered?.discoveredScripts.scripts],
+  );
   const problems = discovered?.discoveredScripts.problems ?? [];
   const categories = useMemo(
     () =>
@@ -650,7 +660,7 @@ export function ScriptListPanel() {
       if (result.data) {
         setReordered({
           base: fetchedRef.current,
-          value: result.data.reorderScriptInstances,
+          value: result.data.reorderScriptInstances.map(readInstance),
         });
       }
     }

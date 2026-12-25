@@ -163,12 +163,11 @@ impl AuthApiKeysQueries for Database {
     }
 }
 
-// `api_keys.scope` as a scope. `integration` is the column's first value and
-// still its default; it is a control key.
+// `api_keys.scope` as a scope.
 fn scope_from_stored(stored: &str) -> Result<CallerScope, ApiKeyStoreFault> {
     match stored {
         "read" => Ok(CallerScope::Read),
-        "control" | "integration" => Ok(CallerScope::Control),
+        "control" => Ok(CallerScope::Control),
         "admin" => Ok(CallerScope::Admin),
         _ => Err(ApiKeyStoreFault::UnknownScope),
     }

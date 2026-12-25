@@ -2,17 +2,21 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { FailedRequest } from "@/lib/refusal";
-import type { QueueEvent } from "../../data/script-instances.ts";
+import type { NamedQueueEvent } from "../../data/script-instances.ts";
+import type { UnknownName } from "../rules/builder-model";
 
 /**
  * What the server says of webhooks, as the screens read it.
  *
  * Every kind, outcome and refusal here is closed: a new one is added to its
  * list, and the compiler then names each place that has to say something of it.
+ * `Named` is one as the server named it: a value this page does not know is
+ * kept as it came.
  */
+export type Named<T extends string> = T | UnknownName;
 
-/** The events scripts and webhooks share. */
-export type WebhookEvent = QueueEvent;
+/** The events scripts and webhooks share, one this page does not know included. */
+export type WebhookEvent = NamedQueueEvent;
 
 export const WEBHOOK_METHODS = ["POST", "PUT", "GET"] as const;
 export type WebhookMethod = (typeof WEBHOOK_METHODS)[number];
@@ -20,15 +24,23 @@ export type WebhookMethod = (typeof WEBHOOK_METHODS)[number];
 export const WEBHOOK_CONTENT_TYPES = ["JSON", "FORM", "TEXT"] as const;
 export type WebhookContentType = (typeof WEBHOOK_CONTENT_TYPES)[number];
 
+export const WEBHOOK_ROUTE_KINDS = [
+  "OUTBOUND",
+  "CROSS_SEED_SEARCH",
+  "RSS_FEED",
+] as const;
+export type WebhookRouteKind = (typeof WEBHOOK_ROUTE_KINDS)[number];
+
 /** The saved route a webhook's requests leave on; only a feed's names a feed. */
-export type WebhookRoute =
-  | { kind: "OUTBOUND" | "CROSS_SEED_SEARCH"; feedId: null }
-  | { kind: "RSS_FEED"; feedId: number };
+export interface WebhookRoute {
+  kind: Named<WebhookRouteKind>;
+  feedId: number | null;
+}
 
 /** A route a webhook may use; a feed's carries the feed's name. */
-export type WebhookRouteChoice =
-  | { kind: "OUTBOUND" | "CROSS_SEED_SEARCH"; feedId: null; feedName: null }
-  | { kind: "RSS_FEED"; feedId: number; feedName: string };
+export interface WebhookRouteChoice extends WebhookRoute {
+  feedName: string | null;
+}
 
 export const WEBHOOK_OUTCOMES = [
   "WAITING",
@@ -66,7 +78,7 @@ export interface WebhookRow {
   destination: string;
   events: readonly WebhookEvent[];
   lastDelivery: {
-    outcome: WebhookOutcome;
+    outcome: Named<WebhookOutcome>;
     httpStatus: number | null;
     at: number;
   } | null;
@@ -83,11 +95,11 @@ export interface WebhookDetail {
   name: string;
   enabled: boolean;
   events: readonly WebhookEvent[];
-  method: WebhookMethod;
+  method: Named<WebhookMethod>;
   /** Null when what is stored does not open with this instance's key. */
   address: string | null;
   route: WebhookRoute;
-  contentType: WebhookContentType;
+  contentType: Named<WebhookContentType>;
   /** Null sends the default body. */
   bodyTemplate: string | null;
   headers: readonly { name: string; hasValue: boolean }[];
@@ -105,8 +117,8 @@ export interface WebhookDelivery {
   id: number;
   at: number;
   event: WebhookEvent;
-  outcome: WebhookOutcome;
-  cause: WebhookFailure | null;
+  outcome: Named<WebhookOutcome>;
+  cause: Named<WebhookFailure> | null;
   httpStatus: number | null;
   attempts: number;
   durationMs: number | null;
@@ -117,9 +129,12 @@ export interface WebhookDeliveryPage {
   nextBefore: number | null;
 }
 
+export const WEBHOOK_FACT_KINDS = ["TEXT", "LIST"] as const;
+export type WebhookFactKind = (typeof WEBHOOK_FACT_KINDS)[number];
+
 export interface WebhookFact {
   name: string;
-  kind: "TEXT" | "LIST";
+  kind: Named<WebhookFactKind>;
 }
 
 /** An event a webhook may be sent for, and the facts it carries. */
@@ -128,19 +143,16 @@ export interface WebhookEventFacts {
   facts: readonly WebhookFact[];
 }
 
-export type WebhookTestResult =
-  | {
-      outcome: "DELIVERED";
-      cause: null;
-      httpStatus: number | null;
-      durationMs: number;
-    }
-  | {
-      outcome: "FAILED";
-      cause: WebhookFailure;
-      httpStatus: number | null;
-      durationMs: number;
-    };
+export const WEBHOOK_TEST_OUTCOMES = ["DELIVERED", "FAILED"] as const;
+export type WebhookTestOutcome = (typeof WEBHOOK_TEST_OUTCOMES)[number];
+
+export interface WebhookTestResult {
+  outcome: Named<WebhookTestOutcome>;
+  /** Null for one that was delivered. */
+  cause: Named<WebhookFailure> | null;
+  httpStatus: number | null;
+  durationMs: number;
+}
 
 /** The two parts of a webhook that may be a template. */
 export const WEBHOOK_TEMPLATE_FIELDS = ["ADDRESS", "BODY"] as const;
@@ -171,7 +183,7 @@ export type WebhookTemplateProblemCode =
   (typeof WEBHOOK_TEMPLATE_PROBLEMS)[number];
 
 export interface WebhookTemplateProblem {
-  code: WebhookTemplateProblemCode;
+  code: Named<WebhookTemplateProblemCode>;
   /** Where in the template, in bytes of its UTF-8; null for the template as a whole. */
   offset: number | null;
   limit: number | null;
@@ -210,10 +222,10 @@ export interface WebhookInput {
   name: string;
   enabled: boolean;
   events: readonly WebhookEvent[];
-  method: WebhookMethod;
+  method: Named<WebhookMethod>;
   address: string;
   route: WebhookRoute;
-  contentType: WebhookContentType;
+  contentType: Named<WebhookContentType>;
   bodyTemplate: string | null;
   /** The whole list; a stored header sent without a value keeps the one it has. */
   headers: readonly { name: string; value?: string }[];
@@ -245,7 +257,7 @@ export interface WebhookApi {
   previewWebhookTemplate(preview: {
     field: WebhookTemplateField;
     template: string;
-    contentType: WebhookContentType;
+    contentType: Named<WebhookContentType>;
     /** The events the webhook is for: a fact none of them has is unknown. */
     events: readonly WebhookEvent[];
     /** The event whose sample facts fill the template. */

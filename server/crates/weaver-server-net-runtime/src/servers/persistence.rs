@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use chrono::{DateTime, Local, Utc};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_settings::settings::schedules::SettingsSchedulesInternalQueries;
 
@@ -9,8 +10,8 @@ use crate::servers::{
     ServerConfig, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod, record::ServerRecord,
 };
 use weaver_server_base::operations::usage_history::REMOVED_SERVER_ID_PREFIX;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlResult, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::{ServerStoreFault, StateError};
 
 // What a server save does to the server's posting route.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -73,8 +74,7 @@ impl ServersPersistenceQueries for SqlDatabase {
 
         let datastore = self.datastore();
         let record = ServerRecord::from_config(server);
-        let encrypted_password = encrypt_secret_for_write(self.encryption_key(), &record.password)
-            .map_err(StateError::Database)?;
+        let encrypted_password = encrypt_secret_for_write(self.encryption_key(), &record.password)?;
         let mut args = server_args(record, encrypted_password)?;
         let id = args.remove(0);
         args.push(id);
@@ -83,7 +83,7 @@ impl ServersPersistenceQueries for SqlDatabase {
         let id = server.id;
         let consumer = crate::proxies::Consumer::Server(id);
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveConsumerRouting, |tx| {
                 let args = args.clone();
                 let routing = routing.clone();
                 let posting = posting.clone();
@@ -165,7 +165,7 @@ impl ServersPersistenceQueries for SqlDatabase {
     fn delete_server_at(&self, id: u32, now: DateTime<Local>) -> Result<ServerRemoval, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_routed_consumer", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteRoutedConsumer, |tx| {
                 Box::pin(async move {
                     let kept_usage = keep_removed_usage(tx, id, now).await?;
                     SqlDatabase::remove_server_schedules(&mut tx.conn(), id).await?;
@@ -238,15 +238,14 @@ impl ServersPersistenceLocalQueries for SqlDatabase {
 
         let datastore = self.datastore();
         let record = ServerRecord::from_config(server);
-        let encrypted_password = encrypt_secret_for_write(self.encryption_key(), &record.password)
-            .map_err(StateError::Database)?;
+        let encrypted_password = encrypt_secret_for_write(self.encryption_key(), &record.password)?;
         let args = server_args(record, encrypted_password)?;
         let routing = routing.cloned();
         let posting = posting.clone();
         let id = server.id;
         let consumer = crate::proxies::Consumer::Server(id);
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveConsumerRouting, |tx| {
                 let args = args.clone(); let routing = routing.clone();
                 let posting = posting.clone();
                 Box::pin(async move {
@@ -452,7 +451,8 @@ async fn refuse_past_server_limit(
         params.insert("max".to_string(), serde_json::Value::from(max));
         return Err(StateError::Refused(
             weaver_server_db::persistence::error::Refusal {
-                code: "SERVER_LIMIT",
+                code: weaver_server_db::persistence::refusal_code::RefusalCode::ServerLimit,
+                reason: None,
                 message: format!("Weaver takes at most {max} servers"),
                 params,
             },
@@ -465,12 +465,10 @@ pub(crate) fn server_args(
     record: ServerRecord,
     password: Option<String>,
 ) -> Result<Vec<SqlArg>, StateError> {
-    let max_download_speed = i64::try_from(record.max_download_speed).map_err(|_| {
-        StateError::Database("server max download speed exceeds database range".to_string())
-    })?;
-    let quota_limit_bytes = i64::try_from(record.download_quota_limit_bytes).map_err(|_| {
-        StateError::Database("server download quota limit exceeds database range".to_string())
-    })?;
+    let max_download_speed =
+        i64::try_from(record.max_download_speed).map_err(|_| ServerStoreFault::SpeedRange)?;
+    let quota_limit_bytes = i64::try_from(record.download_quota_limit_bytes)
+        .map_err(|_| ServerStoreFault::QuotaRange)?;
 
     Ok(vec![
         SqlArg::I64(i64::from(record.id)),

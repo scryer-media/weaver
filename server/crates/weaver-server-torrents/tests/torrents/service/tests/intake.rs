@@ -8,6 +8,7 @@ use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::tags::TagsQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::{AddInvalid, NoNetworkCause};
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
@@ -344,7 +345,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_on_a_route_with_no_dht() {
         .unwrap();
     retired.wait_for(|retired| *retired > before).await.unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
     assert_eq!(history.error_message.as_deref(), Some(NEEDS_DHT));
 
     // The route's session runs: the add is refused.
@@ -357,7 +358,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_on_a_route_with_no_dht() {
         rig.service
             .add(request(AddSource::Magnet(other.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
     rig.service.stop().await;
 }
@@ -394,7 +395,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_with_the_dht_switched_off() {
         rig.service
             .add(request(AddSource::Magnet(bare.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
 
     // Reopened without one, the add is still refused.
@@ -405,7 +406,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_with_the_dht_switched_off() {
         rig.service
             .add(request(AddSource::Magnet(other.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
     rig.service.stop().await;
 }
@@ -744,7 +745,7 @@ async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(v2_first: bool, two_r
     rig.service.fetches_ended(2).await;
 
     let history = rig.db.get_job_history(by_v1.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
     assert_eq!(
         history.error_message,
         Some(weaver_torrent::AddEnded::Duplicate.to_string())
@@ -884,7 +885,7 @@ async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
     waiting.await.unwrap();
 
     let history = rig.db.get_job_history(ended.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
     assert_eq!(
         history.error_message,
         Some(weaver_torrent::AddEnded::Duplicate.to_string())
@@ -1978,7 +1979,9 @@ async fn a_service_with_nowhere_to_make_a_category_refuses_a_new_one() {
         rig.service
             .add_opened(in_category(AddSource::Metainfo(plain("one", 1)), "films"))
             .await,
-        Err(AddError::Invalid("no category films".to_owned()))
+        Err(AddError::Invalid(AddInvalid::NoCategory(
+            "films".to_owned()
+        )))
     );
     assert!(rig.db.list_categories().unwrap().is_empty());
     rig.service.stop().await;

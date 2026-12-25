@@ -45,7 +45,10 @@ fn route_facts(route: &RouteEvent) -> EventFacts {
             egress_id: route.egress_id,
             route_kind: route.kind,
             route_name: route.name,
-            reason: route.reason,
+            reason: route
+                .reason
+                .map(|reason| reason.to_string())
+                .unwrap_or_default(),
         }),
         RouteChange::Up => facts.route_up(RouteUpFacts {
             egress_id: route.egress_id,
@@ -61,8 +64,10 @@ pub fn route_event(route: &RouteEvent, dirs: &QuotaEventDirs) -> EventContext {
         RouteChange::Down => QueueEvent::RouteDown,
         RouteChange::Up => QueueEvent::RouteUp,
     };
-    let reason =
-        (route.change == RouteChange::Down).then(|| (vars::ROUTE_REASON, route.reason.clone()));
+    let reason = (route.change == RouteChange::Down).then(|| {
+        let reason = route.reason.as_ref().map(ToString::to_string);
+        (vars::ROUTE_REASON, reason.unwrap_or_default())
+    });
     EventContext {
         about: About::Other,
         job_id: None,
