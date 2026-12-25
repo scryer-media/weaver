@@ -820,7 +820,14 @@ impl weaver_server_core::vpn_accounts::ProxiesChanged for NoReload {
     fn proxies_changed(
         &self,
         _ids: Vec<u32>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<(), weaver_server_core::vpn_accounts::RoutesNotReloaded>,
+                > + Send
+                + '_,
+        >,
+    > {
         Box::pin(async { Ok(()) })
     }
 }

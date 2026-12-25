@@ -1388,7 +1388,9 @@ fn a_put_back_never_replaces_and_names_what_stayed() {
             assert_eq!(moved.outputs, ["o.mkv", "p.mkv"]);
             std::fs::write(taken.join("o.mkv"), b"theirs").unwrap();
             std::fs::write(taken.join("b.bin"), b"theirs too").unwrap();
-            Err(crate::StateError::Database("refused".to_owned()))
+            Err(crate::StateError::Database(
+                crate::persistence::StoreFault::injected("refused"),
+            ))
         },
     )
     .unwrap_err();
@@ -1541,7 +1543,9 @@ fn folders_at_the_new_place_before_a_move_outlive_one_that_ends_unrecorded() {
     std::fs::create_dir_all(to.join("in")).unwrap();
     std::fs::create_dir_all(to.join("subs")).unwrap();
     let not_moved = move_with(&shim_back.store, &to, &outputs, Existing::Keep, |_| {
-        Err(crate::StateError::Database("refused".to_owned()))
+        Err(crate::StateError::Database(
+            crate::persistence::StoreFault::injected("refused"),
+        ))
     })
     .unwrap_err();
     assert!(not_moved.stranded.is_empty());

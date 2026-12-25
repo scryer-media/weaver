@@ -11,6 +11,9 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::store_fault::{
+    DuplicateStoreFault, HistoryStoreFault, JobStoreFault,
+};
 use weaver_server_history::history::cache::HistoryCacheQueries;
 use weaver_server_jobs::jobs::persistence::*;
 use weaver_server_jobs::jobs::record::{ActiveFileIdentity, ActiveJob};
@@ -286,7 +289,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
                         if restart {
                             let deleted = weaver_server_history::history::bundles::delete_job_history_bundles_tx(tx, &[job_id]).await?;
                             if deleted.is_empty() {
-                                return Err(StateError::Database("restart history row disappeared".into()));
+                                return Err(StateError::from(HistoryStoreFault::RestartRowGone));
                             }
                             weaver_server_jobs::jobs::child_rows::delete_active_job_child_rows_tx(tx, job_id).await?;
                         }
@@ -312,10 +315,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
                             )
                             .await?
                             .ok_or_else(|| {
-                                StateError::Database(
-                                    "semantic duplicate group disappeared during materialization"
-                                        .to_string(),
-                                )
+                                StateError::from(DuplicateStoreFault::GroupGoneMaterializing)
                             })?;
                             let claimed = tx
                                 .execute(
@@ -357,10 +357,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
                             )
                             .await?
                             .ok_or_else(|| {
-                                StateError::Database(
-                                    "semantic duplicate group disappeared during promotion"
-                                        .to_string(),
-                                )
+                                StateError::from(DuplicateStoreFault::GroupGonePromoting)
                             })?;
                             let claimed = tx
                                 .execute(
@@ -506,10 +503,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
                 Box::pin(async move {
                     lock_active_job_for_write_tx(tx, job_id).await?;
                     if admitted && !active_job_exists_tx(tx, job_id).await? {
-                        return Err(StateError::Database(format!(
-                            "cannot admit missing active NZB {}",
-                            job_id.0
-                        )));
+                        return Err(StateError::from(JobStoreFault::NzbMissing(job_id.0)));
                     }
                     tx.execute(
                         "UPDATE active_jobs SET nzb_admitted = {} WHERE job_id = {}",

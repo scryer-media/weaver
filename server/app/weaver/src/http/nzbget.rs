@@ -614,6 +614,52 @@ struct XmlRpcCall {
     params: Vec<Value>,
 }
 
+// Why a request body is not an XML-RPC call.
+#[derive(Debug)]
+enum XmlRpcFault {
+    Xml(quick_xml::Error),
+    Entity(quick_xml::escape::EscapeError),
+    TooManyParameters,
+    TooDeep,
+    NoMethodCall,
+    NoMethodName,
+    EndedInElement(String),
+    MarkupInElement(String),
+    EndedInValue,
+    EndedInArray,
+    EndedInStruct,
+    NotAnInteger(String),
+    NotADouble(String),
+    UnknownType(String),
+    StrangerInArray(String),
+    StrangerInStruct(String),
+    UnnamedMember,
+}
+
+impl std::fmt::Display for XmlRpcFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Xml(error) => write!(f, "{error}"),
+            Self::Entity(error) => write!(f, "{error}"),
+            Self::TooManyParameters => write!(f, "more than {XMLRPC_MAX_PARAMS} parameters"),
+            Self::TooDeep => f.write_str("value nesting too deep"),
+            Self::NoMethodCall => f.write_str("missing methodCall element"),
+            Self::NoMethodName => f.write_str("missing methodName"),
+            Self::EndedInElement(end) => write!(f, "unexpected EOF inside <{end}>"),
+            Self::MarkupInElement(end) => write!(f, "unexpected markup inside <{end}>"),
+            Self::EndedInValue => f.write_str("unexpected EOF inside value"),
+            Self::EndedInArray => f.write_str("unexpected EOF inside array"),
+            Self::EndedInStruct => f.write_str("unexpected EOF inside struct"),
+            Self::NotAnInteger(text) => write!(f, "invalid integer '{text}'"),
+            Self::NotADouble(text) => write!(f, "invalid double '{text}'"),
+            Self::UnknownType(name) => write!(f, "unsupported XML-RPC value type '{name}'"),
+            Self::StrangerInArray(name) => write!(f, "unexpected element '{name}' in array"),
+            Self::StrangerInStruct(name) => write!(f, "unexpected element '{name}' in struct"),
+            Self::UnnamedMember => f.write_str("struct value without name"),
+        }
+    }
+}
+
 pub(super) async fn xmlrpc_handler(
     Extension(ctx): Extension<NzbgetFacadeContext>,
     Extension(NzbgetCallerScope(scope)): Extension<NzbgetCallerScope>,
@@ -672,14 +718,14 @@ fn xml_local_name(name: &str) -> &str {
     }
 }
 
-fn xml_decode_text(event: &quick_xml::events::BytesText<'_>) -> Result<String, String> {
+fn xml_decode_text(event: &quick_xml::events::BytesText<'_>) -> Result<String, XmlRpcFault> {
     let decoded = event.xml_content(quick_xml::XmlVersion::Implicit1_0);
     Ok(quick_xml::escape::unescape(&decoded)
         .map(|text| text.into_owned())
         .unwrap_or_else(|_| decoded.into_owned()))
 }
 
-fn parse_xmlrpc_call(body: &[u8]) -> Result<XmlRpcCall, String> {
+fn parse_xmlrpc_call(body: &[u8]) -> Result<XmlRpcCall, XmlRpcFault> {
     let mut reader = quick_xml::Reader::from_reader(body);
     // Do NOT trim text globally: it strips significant whitespace from string
     // params (e.g. an unpack password "* secret" or a whitespace-only password),
@@ -692,10 +738,7 @@ fn parse_xmlrpc_call(body: &[u8]) -> Result<XmlRpcCall, String> {
     let mut saw_method_call = false;
 
     loop {
-        match reader
-            .read_event_into(&mut buf)
-            .map_err(|error| error.to_string())?
-        {
+        match reader.read_event_into(&mut buf).map_err(XmlRpcFault::Xml)? {
             quick_xml::events::Event::Eof => break,
             quick_xml::events::Event::Start(event) => {
                 let name = xml_local_name(event.name().as_ref()).to_owned();
@@ -706,7 +749,7 @@ fn parse_xmlrpc_call(body: &[u8]) -> Result<XmlRpcCall, String> {
                     }
                     "value" => {
                         if params.len() >= XMLRPC_MAX_PARAMS {
-                            return Err(format!("more than {XMLRPC_MAX_PARAMS} parameters"));
+                            return Err(XmlRpcFault::TooManyParameters);
                         }
                         params.push(parse_xmlrpc_value(&mut reader, 0)?);
                     }
@@ -721,7 +764,7 @@ fn parse_xmlrpc_call(body: &[u8]) -> Result<XmlRpcCall, String> {
                 if xml_local_name(event.name().as_ref()) == "value" =>
             {
                 if params.len() >= XMLRPC_MAX_PARAMS {
-                    return Err(format!("more than {XMLRPC_MAX_PARAMS} parameters"));
+                    return Err(XmlRpcFault::TooManyParameters);
                 }
                 params.push(Value::String(String::new()));
             }
@@ -731,26 +774,23 @@ fn parse_xmlrpc_call(body: &[u8]) -> Result<XmlRpcCall, String> {
     }
 
     if !saw_method_call {
-        return Err("missing methodCall element".to_string());
+        return Err(XmlRpcFault::NoMethodCall);
     }
     let method = method
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
-        .ok_or_else(|| "missing methodName".to_string())?;
+        .ok_or(XmlRpcFault::NoMethodName)?;
     Ok(XmlRpcCall { method, params })
 }
 
 fn read_xml_text_until_end(
     reader: &mut quick_xml::Reader<&[u8]>,
     end: &str,
-) -> Result<String, String> {
+) -> Result<String, XmlRpcFault> {
     let mut buf = Vec::new();
     let mut text = String::new();
     loop {
-        match reader
-            .read_event_into(&mut buf)
-            .map_err(|error| error.to_string())?
-        {
+        match reader.read_event_into(&mut buf).map_err(XmlRpcFault::Xml)? {
             quick_xml::events::Event::Text(event) => text.push_str(&xml_decode_text(&event)?),
             quick_xml::events::Event::CData(event) => {
                 text.push_str(event.as_ref());
@@ -761,9 +801,7 @@ fn read_xml_text_until_end(
             // URLs (`&`), filenames, and passwords with & < > ".
             quick_xml::events::Event::GeneralRef(event) => {
                 let raw = format!("&{};", event.as_ref());
-                text.push_str(
-                    &quick_xml::escape::unescape(&raw).map_err(|error| error.to_string())?,
-                );
+                text.push_str(&quick_xml::escape::unescape(&raw).map_err(XmlRpcFault::Entity)?);
             }
             quick_xml::events::Event::End(event)
                 if xml_local_name(event.name().as_ref()) == end =>
@@ -771,10 +809,10 @@ fn read_xml_text_until_end(
                 return Ok(text);
             }
             quick_xml::events::Event::Eof => {
-                return Err(format!("unexpected EOF inside <{end}>",));
+                return Err(XmlRpcFault::EndedInElement(end.to_owned()));
             }
             _ => {
-                return Err(format!("unexpected markup inside <{end}>",));
+                return Err(XmlRpcFault::MarkupInElement(end.to_owned()));
             }
         }
         buf.clear();
@@ -785,19 +823,16 @@ fn read_xml_text_until_end(
 fn parse_xmlrpc_value(
     reader: &mut quick_xml::Reader<&[u8]>,
     depth: usize,
-) -> Result<Value, String> {
+) -> Result<Value, XmlRpcFault> {
     if depth > XMLRPC_MAX_DEPTH {
-        return Err("value nesting too deep".to_string());
+        return Err(XmlRpcFault::TooDeep);
     }
     let mut buf = Vec::new();
     let mut text = String::new();
     let mut typed: Option<Value> = None;
 
     loop {
-        match reader
-            .read_event_into(&mut buf)
-            .map_err(|error| error.to_string())?
-        {
+        match reader.read_event_into(&mut buf).map_err(XmlRpcFault::Xml)? {
             quick_xml::events::Event::Text(event) => text.push_str(&xml_decode_text(&event)?),
             quick_xml::events::Event::CData(event) => {
                 text.push_str(event.as_ref());
@@ -807,9 +842,7 @@ fn parse_xmlrpc_value(
             // instead of silently dropping the entity.
             quick_xml::events::Event::GeneralRef(event) => {
                 let raw = format!("&{};", event.as_ref());
-                text.push_str(
-                    &quick_xml::escape::unescape(&raw).map_err(|error| error.to_string())?,
-                );
+                text.push_str(&quick_xml::escape::unescape(&raw).map_err(XmlRpcFault::Entity)?);
             }
             quick_xml::events::Event::Start(event) => {
                 let name = xml_local_name(event.name().as_ref()).to_owned();
@@ -824,7 +857,7 @@ fn parse_xmlrpc_value(
                         let parsed = text
                             .trim()
                             .parse::<i64>()
-                            .map_err(|_| format!("invalid integer '{}'", text.trim()))?;
+                            .map_err(|_| XmlRpcFault::NotAnInteger(text.trim().to_owned()))?;
                         Value::from(parsed)
                     }
                     "boolean" => {
@@ -836,7 +869,7 @@ fn parse_xmlrpc_value(
                         let parsed = text
                             .trim()
                             .parse::<f64>()
-                            .map_err(|_| format!("invalid double '{}'", text.trim()))?;
+                            .map_err(|_| XmlRpcFault::NotADouble(text.trim().to_owned()))?;
                         json!(parsed)
                     }
                     "nil" => {
@@ -846,7 +879,7 @@ fn parse_xmlrpc_value(
                     "array" => parse_xmlrpc_array(reader, depth + 1)?,
                     "struct" => parse_xmlrpc_struct(reader, depth + 1)?,
                     other => {
-                        return Err(format!("unsupported XML-RPC value type '{other}'"));
+                        return Err(XmlRpcFault::UnknownType(other.to_owned()));
                     }
                 };
                 typed = Some(value);
@@ -870,7 +903,7 @@ fn parse_xmlrpc_value(
                     Value::String(std::mem::take(&mut text).trim().to_string())
                 }));
             }
-            quick_xml::events::Event::Eof => return Err("unexpected EOF inside value".to_string()),
+            quick_xml::events::Event::Eof => return Err(XmlRpcFault::EndedInValue),
             _ => {}
         }
         buf.clear();
@@ -880,21 +913,18 @@ fn parse_xmlrpc_value(
 fn parse_xmlrpc_array(
     reader: &mut quick_xml::Reader<&[u8]>,
     depth: usize,
-) -> Result<Value, String> {
+) -> Result<Value, XmlRpcFault> {
     let mut buf = Vec::new();
     let mut items = Vec::new();
     loop {
-        match reader
-            .read_event_into(&mut buf)
-            .map_err(|error| error.to_string())?
-        {
+        match reader.read_event_into(&mut buf).map_err(XmlRpcFault::Xml)? {
             quick_xml::events::Event::Start(event) => {
                 let name = xml_local_name(event.name().as_ref()).to_owned();
                 match name.as_str() {
                     "data" => {}
                     "value" => items.push(parse_xmlrpc_value(reader, depth + 1)?),
                     other => {
-                        return Err(format!("unexpected element '{other}' in array"));
+                        return Err(XmlRpcFault::StrangerInArray(other.to_owned()));
                     }
                 }
             }
@@ -908,7 +938,7 @@ fn parse_xmlrpc_array(
             {
                 return Ok(Value::Array(items));
             }
-            quick_xml::events::Event::Eof => return Err("unexpected EOF inside array".to_string()),
+            quick_xml::events::Event::Eof => return Err(XmlRpcFault::EndedInArray),
             _ => {}
         }
         buf.clear();
@@ -918,15 +948,12 @@ fn parse_xmlrpc_array(
 fn parse_xmlrpc_struct(
     reader: &mut quick_xml::Reader<&[u8]>,
     depth: usize,
-) -> Result<Value, String> {
+) -> Result<Value, XmlRpcFault> {
     let mut buf = Vec::new();
     let mut map = serde_json::Map::new();
     let mut member_name: Option<String> = None;
     loop {
-        match reader
-            .read_event_into(&mut buf)
-            .map_err(|error| error.to_string())?
-        {
+        match reader.read_event_into(&mut buf).map_err(XmlRpcFault::Xml)? {
             quick_xml::events::Event::Start(event) => {
                 let name = xml_local_name(event.name().as_ref()).to_owned();
                 match name.as_str() {
@@ -938,13 +965,11 @@ fn parse_xmlrpc_struct(
                     }
                     "value" => {
                         let value = parse_xmlrpc_value(reader, depth + 1)?;
-                        let key = member_name
-                            .take()
-                            .ok_or_else(|| "struct value without name".to_string())?;
+                        let key = member_name.take().ok_or(XmlRpcFault::UnnamedMember)?;
                         map.insert(key, value);
                     }
                     other => {
-                        return Err(format!("unexpected element '{other}' in struct"));
+                        return Err(XmlRpcFault::StrangerInStruct(other.to_owned()));
                     }
                 }
             }
@@ -954,9 +979,7 @@ fn parse_xmlrpc_struct(
             quick_xml::events::Event::Empty(event)
                 if xml_local_name(event.name().as_ref()) == "value" =>
             {
-                let key = member_name
-                    .take()
-                    .ok_or_else(|| "struct value without name".to_string())?;
+                let key = member_name.take().ok_or(XmlRpcFault::UnnamedMember)?;
                 map.insert(key, Value::String(String::new()));
             }
             quick_xml::events::Event::End(event)
@@ -964,7 +987,7 @@ fn parse_xmlrpc_struct(
             {
                 return Ok(Value::Object(map));
             }
-            quick_xml::events::Event::Eof => return Err("unexpected EOF inside struct".to_string()),
+            quick_xml::events::Event::Eof => return Err(XmlRpcFault::EndedInStruct),
             _ => {}
         }
         buf.clear();

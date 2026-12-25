@@ -1038,3 +1038,28 @@ fn each_tracker_file_fault_reads_as_its_cause_says() {
     assert!(matches!(broken, Fault::NotToml(_)), "{broken}");
     assert!(!format!("{broken} {broken:?}").contains("secret"));
 }
+
+// Every release stores a binding's locked fields by these names, and the
+// API gives them.
+#[test]
+fn a_locked_field_is_stored_by_its_name() {
+    let names = [
+        "dht",
+        "webrtc",
+        "pex",
+        "lsd",
+        "encryption",
+        "peer_tcp",
+        "peer_utp",
+        "prefer_downloading",
+        "prefer_seeding",
+        "ssl",
+    ];
+    assert_eq!(RuleField::ALL.map(RuleField::as_str), names);
+    let stored = serde_json::to_string(&names).unwrap();
+    assert_eq!(serde_json::to_string(&RuleField::ALL).unwrap(), stored);
+    assert_eq!(
+        serde_json::from_str::<Vec<RuleField>>(&stored).unwrap(),
+        RuleField::ALL
+    );
+}

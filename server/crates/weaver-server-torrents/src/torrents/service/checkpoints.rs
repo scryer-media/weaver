@@ -834,7 +834,9 @@ mod tests {
             Some(&next),
             |delta| {
                 sent.push(delta.cloned());
-                Err::<(), _>(StateError::Database("failed".into()))
+                Err::<(), _>(StateError::Database(
+                    crate::persistence::StoreFault::injected("failed"),
+                ))
             },
             |_| true,
         );
@@ -1218,7 +1220,7 @@ mod tests {
         job_id: JobId,
     ) -> (
         crate::persistence::checkpoint_write::CheckpointControl,
-        oneshot::Receiver<Result<(), StateError>>,
+        oneshot::Receiver<Result<(), Arc<StateError>>>,
     ) {
         use crate::jobs::graph_checkpoint::{Delta, NodeRow};
         use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};

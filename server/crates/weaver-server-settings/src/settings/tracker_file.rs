@@ -121,32 +121,98 @@ pub struct SeedingTerms {
     pub seed_time_counting: Leaf<SeedTimeCounting>,
 }
 
-// The fields of a rule a tracker file can lock or recommend, by the names a
-// binding records and a refusal gives.
-pub const FIELD_DHT: &str = "dht";
-pub const FIELD_WEBRTC: &str = "webrtc";
-pub const FIELD_PEX: &str = "pex";
-pub const FIELD_LSD: &str = "lsd";
-pub const FIELD_ENCRYPTION: &str = "encryption";
-pub const FIELD_PEER_TCP: &str = "peer_tcp";
-pub const FIELD_PEER_UTP: &str = "peer_utp";
-pub const FIELD_PREFER_DOWNLOADING: &str = "prefer_downloading";
-pub const FIELD_PREFER_SEEDING: &str = "prefer_seeding";
-pub const FIELD_SSL: &str = "ssl";
+// A field of a rule a tracker file can lock or recommend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleField {
+    Dht,
+    Webrtc,
+    Pex,
+    Lsd,
+    Encryption,
+    PeerTcp,
+    PeerUtp,
+    PreferDownloading,
+    PreferSeeding,
+    Ssl,
+}
+
+impl RuleField {
+    pub const ALL: [Self; 10] = [
+        Self::Dht,
+        Self::Webrtc,
+        Self::Pex,
+        Self::Lsd,
+        Self::Encryption,
+        Self::PeerTcp,
+        Self::PeerUtp,
+        Self::PreferDownloading,
+        Self::PreferSeeding,
+        Self::Ssl,
+    ];
+
+    // Its name: the file's key, what a binding is stored with, and what a
+    // refusal and the API give.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dht => "dht",
+            Self::Webrtc => "webrtc",
+            Self::Pex => "pex",
+            Self::Lsd => "lsd",
+            Self::Encryption => "encryption",
+            Self::PeerTcp => "peer_tcp",
+            Self::PeerUtp => "peer_utp",
+            Self::PreferDownloading => "prefer_downloading",
+            Self::PreferSeeding => "prefer_seeding",
+            Self::Ssl => "ssl",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.as_str() == name)
+    }
+
+    // Whether `one` and `other` hold it apart.
+    fn differs(self, one: &TrackerRule, other: &TrackerRule) -> bool {
+        match self {
+            Self::Dht => one.dht != other.dht,
+            Self::Webrtc => one.webrtc != other.webrtc,
+            Self::Pex => one.pex != other.pex,
+            Self::Lsd => one.lsd != other.lsd,
+            Self::Encryption => one.encryption != other.encryption,
+            Self::PeerTcp => one.transports.tcp != other.transports.tcp,
+            Self::PeerUtp => one.transports.utp != other.transports.utp,
+            Self::PreferDownloading => {
+                one.transports.prefer_downloading != other.transports.prefer_downloading
+            }
+            Self::PreferSeeding => one.transports.prefer_seeding != other.transports.prefer_seeding,
+            Self::Ssl => one.ssl != other.ssl,
+        }
+    }
+}
+
+impl std::fmt::Display for RuleField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 impl Terms {
-    // The names of the fields it sets, seeding aside.
-    pub fn fields(&self) -> Vec<&'static str> {
+    // The fields it sets, seeding aside.
+    pub fn fields(&self) -> Vec<RuleField> {
         [
-            (FIELD_DHT, self.dht.is_some()),
-            (FIELD_WEBRTC, self.webrtc.is_some()),
-            (FIELD_PEX, self.pex.is_some()),
-            (FIELD_LSD, self.lsd.is_some()),
-            (FIELD_ENCRYPTION, self.encryption.is_some()),
-            (FIELD_PEER_TCP, self.peer_tcp.is_some()),
-            (FIELD_PEER_UTP, self.peer_utp.is_some()),
-            (FIELD_PREFER_DOWNLOADING, self.prefer_downloading.is_some()),
-            (FIELD_PREFER_SEEDING, self.prefer_seeding.is_some()),
+            (RuleField::Dht, self.dht.is_some()),
+            (RuleField::Webrtc, self.webrtc.is_some()),
+            (RuleField::Pex, self.pex.is_some()),
+            (RuleField::Lsd, self.lsd.is_some()),
+            (RuleField::Encryption, self.encryption.is_some()),
+            (RuleField::PeerTcp, self.peer_tcp.is_some()),
+            (RuleField::PeerUtp, self.peer_utp.is_some()),
+            (
+                RuleField::PreferDownloading,
+                self.prefer_downloading.is_some(),
+            ),
+            (RuleField::PreferSeeding, self.prefer_seeding.is_some()),
         ]
         .into_iter()
         .filter_map(|(field, set)| set.then_some(field))
@@ -163,7 +229,7 @@ pub struct Binding {
     pub name: String,
     pub revision: String,
     pub imported_at_ms: i64,
-    pub locked: Vec<String>,
+    pub locked: Vec<RuleField>,
     #[serde(default)]
     pub recommended: Terms,
     // The hosts the file covers: the rule keeps them while bound, and may
@@ -173,8 +239,8 @@ pub struct Binding {
 }
 
 impl Binding {
-    pub fn locks(&self, field: &str) -> bool {
-        self.locked.iter().any(|locked| locked == field)
+    pub fn locks(&self, field: RuleField) -> bool {
+        self.locked.contains(&field)
     }
 }
 
@@ -291,9 +357,9 @@ impl TrackerFile {
         if let Some(passwords) = &self.archive_passwords {
             applied.archive_passwords = passwords.clone();
         }
-        let mut locked: Vec<String> = required.fields().into_iter().map(str::to_owned).collect();
+        let mut locked = required.fields();
         if self.ssl.is_some() {
-            locked.push(FIELD_SSL.to_owned());
+            locked.push(RuleField::Ssl);
         }
         applied.bound = Some(Binding {
             name: self.name.clone(),
@@ -399,24 +465,13 @@ pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), Lock
             tracker: bound.name.clone(),
         });
     }
-    let differs = |field: &str| match field {
-        FIELD_DHT => rule.dht != changed.dht,
-        FIELD_WEBRTC => rule.webrtc != changed.webrtc,
-        FIELD_PEX => rule.pex != changed.pex,
-        FIELD_LSD => rule.lsd != changed.lsd,
-        FIELD_ENCRYPTION => rule.encryption != changed.encryption,
-        FIELD_PEER_TCP => rule.transports.tcp != changed.transports.tcp,
-        FIELD_PEER_UTP => rule.transports.utp != changed.transports.utp,
-        FIELD_PREFER_DOWNLOADING => {
-            rule.transports.prefer_downloading != changed.transports.prefer_downloading
-        }
-        FIELD_PREFER_SEEDING => rule.transports.prefer_seeding != changed.transports.prefer_seeding,
-        FIELD_SSL => rule.ssl != changed.ssl,
-        _ => false,
-    };
-    match bound.locked.iter().find(|field| differs(field)) {
+    match bound
+        .locked
+        .iter()
+        .find(|field| field.differs(rule, changed))
+    {
         Some(field) => Err(LockFault::Field {
-            field: field.clone(),
+            field: *field,
             tracker: bound.name.clone(),
         }),
         None => Ok(()),
@@ -472,42 +527,42 @@ impl TrackerFile {
         let flag = |value: Option<bool>| value.map(|value| value.to_string());
         for (field, required, recommended, old, new) in [
             (
-                FIELD_DHT,
+                RuleField::Dht.as_str(),
                 required.dht,
                 recommended.dht,
                 old.dht,
                 applied.dht,
             ),
             (
-                FIELD_WEBRTC,
+                RuleField::Webrtc.as_str(),
                 required.webrtc,
                 recommended.webrtc,
                 old.webrtc,
                 applied.webrtc,
             ),
             (
-                FIELD_PEX,
+                RuleField::Pex.as_str(),
                 required.pex,
                 recommended.pex,
                 old.pex,
                 applied.pex,
             ),
             (
-                FIELD_LSD,
+                RuleField::Lsd.as_str(),
                 required.lsd,
                 recommended.lsd,
                 old.lsd,
                 applied.lsd,
             ),
             (
-                FIELD_PEER_TCP,
+                RuleField::PeerTcp.as_str(),
                 required.peer_tcp,
                 recommended.peer_tcp,
                 old.transports.tcp,
                 applied.transports.tcp,
             ),
             (
-                FIELD_PEER_UTP,
+                RuleField::PeerUtp.as_str(),
                 required.peer_utp,
                 recommended.peer_utp,
                 old.transports.utp,
@@ -519,7 +574,7 @@ impl TrackerFile {
         }
         let encryption = |value: Option<TorrentEncryption>| value.map(|e| e.as_str().to_owned());
         push(
-            FIELD_ENCRYPTION,
+            RuleField::Encryption.as_str(),
             required.encryption.is_some(),
             required.encryption.is_some() || recommended.encryption.is_some(),
             encryption(old.encryption),
@@ -528,14 +583,14 @@ impl TrackerFile {
         let transport = |value: Option<PeerTransport>| value.map(|t| t.as_str().to_owned());
         for (field, required, recommended, old, new) in [
             (
-                FIELD_PREFER_DOWNLOADING,
+                RuleField::PreferDownloading.as_str(),
                 required.prefer_downloading,
                 recommended.prefer_downloading,
                 old.transports.prefer_downloading,
                 applied.transports.prefer_downloading,
             ),
             (
-                FIELD_PREFER_SEEDING,
+                RuleField::PreferSeeding.as_str(),
                 required.prefer_seeding,
                 recommended.prefer_seeding,
                 old.transports.prefer_seeding,
@@ -1248,12 +1303,22 @@ fn terms(table: &toml::Table, of: Section) -> Result<Terms, TrackerFileFault> {
             toml::Value::Boolean(on) => Ok(Some(*on)),
             _ => Err(TrackerFileFault::NotSwitch { key: path.clone() }),
         };
-        match key.as_str() {
-            FIELD_DHT => terms.dht = switch()?,
-            FIELD_WEBRTC => terms.webrtc = switch()?,
-            FIELD_PEX => terms.pex = switch()?,
-            FIELD_LSD => terms.lsd = switch()?,
-            FIELD_ENCRYPTION => {
+        if key == "seeding" {
+            if required {
+                return Err(TrackerFileFault::SeedingRequired { key: path });
+            }
+            terms.seeding = Some(seeding(value, &path)?);
+            continue;
+        }
+        let Some(field) = RuleField::parse(key) else {
+            return Err(not_allowed(&path));
+        };
+        match field {
+            RuleField::Dht => terms.dht = switch()?,
+            RuleField::Webrtc => terms.webrtc = switch()?,
+            RuleField::Pex => terms.pex = switch()?,
+            RuleField::Lsd => terms.lsd = switch()?,
+            RuleField::Encryption => {
                 terms.encryption = Some(named(
                     value,
                     &path,
@@ -1261,9 +1326,9 @@ fn terms(table: &toml::Table, of: Section) -> Result<Terms, TrackerFileFault> {
                     Choices::Encryption,
                 )?);
             }
-            FIELD_PEER_TCP => terms.peer_tcp = switch()?,
-            FIELD_PEER_UTP => terms.peer_utp = switch()?,
-            FIELD_PREFER_DOWNLOADING => {
+            RuleField::PeerTcp => terms.peer_tcp = switch()?,
+            RuleField::PeerUtp => terms.peer_utp = switch()?,
+            RuleField::PreferDownloading => {
                 terms.prefer_downloading = Some(named(
                     value,
                     &path,
@@ -1271,7 +1336,7 @@ fn terms(table: &toml::Table, of: Section) -> Result<Terms, TrackerFileFault> {
                     Choices::Transport,
                 )?);
             }
-            FIELD_PREFER_SEEDING => {
+            RuleField::PreferSeeding => {
                 terms.prefer_seeding = Some(named(
                     value,
                     &path,
@@ -1279,11 +1344,8 @@ fn terms(table: &toml::Table, of: Section) -> Result<Terms, TrackerFileFault> {
                     Choices::Transport,
                 )?);
             }
-            "seeding" if required => {
-                return Err(TrackerFileFault::SeedingRequired { key: path });
-            }
-            "seeding" => terms.seeding = Some(seeding(value, &path)?),
-            _ => return Err(not_allowed(&path)),
+            // A section of its own names the identity.
+            RuleField::Ssl => return Err(not_allowed(&path)),
         }
     }
     Ok(terms)

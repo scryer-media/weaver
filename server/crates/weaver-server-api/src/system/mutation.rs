@@ -109,11 +109,14 @@ fn map_application_upgrade_error(
 }
 
 fn map_create_directory_error(error: CreateDirectoryError) -> async_graphql::Error {
-    match error {
-        CreateDirectoryError::InvalidInput(message) => {
-            graphql_error(RefusalCode::InvalidInput, message)
-        }
-        CreateDirectoryError::Conflict(message) => graphql_error(RefusalCode::Conflict, message),
-        CreateDirectoryError::Internal(message) => graphql_error(RefusalCode::Internal, message),
-    }
+    let code = match &error {
+        CreateDirectoryError::NameEmpty
+        | CreateDirectoryError::NameDots
+        | CreateDirectoryError::NameHasSeparator => RefusalCode::InvalidInput,
+        CreateDirectoryError::Exists(_) => RefusalCode::Conflict,
+        CreateDirectoryError::Parent(_)
+        | CreateDirectoryError::NotMade(_)
+        | CreateDirectoryError::Listing(_) => RefusalCode::Internal,
+    };
+    graphql_error(code, error.to_string())
 }

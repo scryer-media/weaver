@@ -355,8 +355,6 @@ struct CapacitySampler {
     last_good: Option<CapacityReading>,
     last_attempt: Option<Instant>,
     failing_since: Option<Instant>,
-    // Why the most recent probe failed, while it is failing.
-    last_error: Option<String>,
 }
 
 impl fmt::Debug for CapacitySampler {
@@ -390,7 +388,6 @@ impl CapacitySampler {
             last_good: None,
             last_attempt: None,
             failing_since: None,
-            last_error: None,
         }
     }
 
@@ -410,14 +407,8 @@ impl CapacitySampler {
     }
 
     // True when the most recent probe failed.
-    #[cfg(test)]
     pub fn is_failing(&self) -> bool {
         self.failing_since.is_some()
-    }
-
-    // Why the most recent probe failed; `None` while it succeeds.
-    pub(crate) fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
     }
 
     // Return the current reading, probing first when the last attempt is
@@ -452,7 +443,6 @@ impl CapacitySampler {
         self.last_attempt = Some(now);
         match result {
             Ok(space) => {
-                self.last_error = None;
                 if let Some(since) = self.failing_since.take() {
                     info!(
                         path = %self.path,
@@ -469,7 +459,6 @@ impl CapacitySampler {
                 });
             }
             Err(error) => {
-                self.last_error = Some(error.to_string());
                 if self.failing_since.is_none() {
                     self.failing_since = Some(now);
                     warn!(
@@ -1398,10 +1387,10 @@ pub struct RootState {
     prior_read: Option<u64>,
     // How many times the root was pointed at another directory.
     retargets: u64,
-    // A probe of `path` finished, and why the latest failed while it fails.
-    // A retarget clears both.
+    // A probe of `path` finished, and whether the latest failed; the
+    // sampler logs why. A retarget clears both.
     probed: bool,
-    error: Option<String>,
+    failing: bool,
     // Where `path` lay at its latest look: `None` until a look since the
     // last retarget, `Some(None)` when its device could not be read.
     device: Option<Option<Place>>,
@@ -2215,7 +2204,7 @@ impl StorageCapacity {
                         prior_read: None,
                         retargets: 0,
                         probed: false,
-                        error: None,
+                        failing: false,
                         device: None,
                         kind: None,
                     }),
@@ -2422,7 +2411,7 @@ impl StorageCapacity {
             if state.path != *path {
                 continue;
             }
-            if !state.probed || state.error.is_some() {
+            if !state.probed || state.failing {
                 return None;
             }
             return match slot.capacity.read() {
@@ -3000,7 +2989,7 @@ impl StorageCapacity {
             state.prior = None;
             state.prior_read = None;
             state.probed = false;
-            state.error = None;
+            state.failing = false;
             state.device = None;
             state.kind = None;
             slot.capacity.publish(Capacity::Unknown);
@@ -3323,9 +3312,7 @@ fn run_root_sampler(
             if kind.is_some() {
                 state.kind = kind;
             }
-            if state.error.as_deref() != sampler.last_error() {
-                state.error = sampler.last_error().map(str::to_owned);
-            }
+            state.failing = sampler.is_failing();
         }
         state.completed_probes += 1;
         slot.wake.notify_all();

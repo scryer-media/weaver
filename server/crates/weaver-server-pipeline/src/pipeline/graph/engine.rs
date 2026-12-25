@@ -140,9 +140,9 @@ pub enum Heard {
 // Why the database did not take a checkpoint.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum CheckpointFault {
-    // Its writer could not write it, in its own words.
+    // Its writer could not write it.
     #[error("{0}")]
-    Write(String),
+    Write(std::sync::Arc<crate::StateError>),
     // Its writer did not take it.
     #[error("{0}")]
     Queue(Shared<crate::StateError>),

@@ -1139,7 +1139,9 @@ impl TorrentService {
                     {
                         Commit::Unknown(
                             outcome.confirmed()?,
-                            crate::StateError::Database("lost acknowledgement".into()),
+                            crate::StateError::Database(crate::persistence::StoreFault::injected(
+                                "lost acknowledgement",
+                            )),
                         )
                     } else {
                         outcome

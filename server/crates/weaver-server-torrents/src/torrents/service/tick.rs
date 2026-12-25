@@ -363,18 +363,13 @@ impl TorrentService {
             self.files_downloaded(job_id, made_whole).await;
             let wanted = |file: usize| levels.get(file).copied().unwrap_or_default().wanted();
             let whole = store.has_files(wanted);
-            // Its download is over once its session counts what its store
-            // has: until then its row would show it short.
-            let over = whole && self.session_counted(job_id).await;
-            // A store lets go of its tee once its unpacking is over
-            // (`let_go_of_tee`), so one that downloads again takes no tee
-            // branch and its unpacking does not run again (`Live::unpacking`).
             let Some(tee) = store.tee().filter(|_| unpacking) else {
-                if over {
+                if whole && self.as_it_stands(job_id, Live::completion_due).await {
                     self.completed(job_id).await;
                 }
                 continue;
             };
+            let over = whole && self.as_it_stands(job_id, Live::download_over).await;
             let stepped = tee.lend_handed().and_then(|()| {
                 // Shares of a file the torrent does not want never come.
                 if whole {
@@ -427,12 +422,38 @@ impl TorrentService {
         self.settle_over(&dirty).await;
     }
 
-    // `Live::session_counted` of `job_id` as it stands now: false for one
-    // gone, which completes no more.
-    async fn session_counted(&self, job_id: JobId) -> bool {
-        let live = self.inner.live.lock().await;
-        live.get(&job_id)
-            .is_some_and(super::live::Live::session_counted)
+    // `asked` of `job_id` as it stands now: false for one gone, which
+    // completes no more.
+    async fn as_it_stands(&self, job_id: JobId, asked: impl Fn(&Live) -> bool) -> bool {
+        self.inner.live.lock().await.get(&job_id).is_some_and(asked)
+    }
+
+    // The completions due as the service stops, each run to its end one
+    // after another, as the next settle would have run them: begun before the
+    // stop refuses work on files, so a start with torrents off finds them
+    // done. None while torrents are off, and none for a torrent with a write
+    // the store could not make, which fails.
+    pub(super) async fn complete_due(&self) {
+        if !self.inner.sessions.on() {
+            return;
+        }
+        let due: Vec<JobId> = {
+            let live = self.inner.live.lock().await;
+            live.iter()
+                .filter(|(job_id, torrent)| {
+                    torrent.completion_due()
+                        && !torrent.removing
+                        && !self.inner.signal.holds_refused(**job_id)
+                })
+                .map(|(&job_id, _)| job_id)
+                .collect()
+        };
+        for job_id in due {
+            // Asked again: the completions before it took their time.
+            if self.as_it_stands(job_id, Live::completion_due).await {
+                self.completed(job_id).await;
+            }
+        }
     }
 
     // The end of a settle of `dirty`, and of a step of a torrent's

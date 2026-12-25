@@ -15,6 +15,7 @@ use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SQLITE_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx,
     max_rows_for_tx,
 };
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 use weaver_server_disk::store::Location;
 
 pub use crate::jobs::stored_passwords::encrypt_archive_password;
@@ -34,7 +35,7 @@ pub fn encrypt_supplied_passwords(
         .map(|candidate| (candidate.source().as_str(), candidate.value()))
         .collect();
     let json = serde_json::to_string(&pairs)
-        .map_err(|error| StateError::Database(format!("invalid archive passwords: {error}")))?;
+        .map_err(|error| StateError::from(JobStoreFault::ArchivePasswords(error)))?;
     encrypt_archive_password(key, Some(&json))
 }
 
@@ -53,8 +54,8 @@ pub async fn active_job_exists_tx(tx: &mut SqlTx<'_>, job_id: JobId) -> Result<b
 
 pub use crate::jobs::active_lock::{lock_active_job_for_delete_tx, lock_active_job_for_write_tx};
 
-pub fn db_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+pub fn db_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 #[expect(
@@ -503,7 +504,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                         {
                             let mut effects: D::ScriptEffects =
                                 serde_json::from_str(&row.text("state")?)
-                                    .map_err(|error| StateError::Database(error.to_string()))?;
+                                    .map_err(|error| StateError::Database(error.into()))?;
                             if !matches!(update.metadata, FieldUpdate::Unchanged) {
                                 for value in effects.parameters_mut().values_mut() {
                                     value.clear();
@@ -533,7 +534,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                                 "UPDATE script_job_state SET state = {} WHERE job_id = {}",
                                 &[
                                     SqlArg::Text(serde_json::to_string(&effects).map_err(
-                                        |error| StateError::Database(error.to_string()),
+                                        |error| StateError::Database(error.into()),
                                     )?),
                                     SqlArg::I64(job_id.0 as i64),
                                 ],

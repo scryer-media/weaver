@@ -598,7 +598,7 @@ async fn held_graph_checkpoint(
     job_id: JobId,
 ) -> (
     crate::persistence::checkpoint_write::CheckpointControl,
-    tokio::sync::oneshot::Receiver<Result<(), crate::StateError>>,
+    tokio::sync::oneshot::Receiver<Result<(), Arc<crate::StateError>>>,
 ) {
     use crate::jobs::graph_checkpoint::{Delta, NodeRow};
     use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};

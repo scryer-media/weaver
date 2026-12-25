@@ -286,7 +286,9 @@ impl TorrentService {
                 .keep_fails
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
             {
-                return Err(StateError::Database("refused".to_owned()));
+                return Err(StateError::Database(
+                    crate::persistence::StoreFault::injected("refused"),
+                ));
             }
             db.finish_torrent_unpack(job_id, &names, &gone, &held, &ending)
         });
@@ -612,8 +614,10 @@ impl TorrentService {
     }
 
     // The job is done: its completion and what follows it on disk, to their
-    // end whatever becomes of the caller. Once the service stops none
-    // begins, and the next start completes the torrent.
+    // end whatever becomes of the caller. A stop runs the ones due before
+    // it refuses work on files (`complete_due`). One that falls due after
+    // that does not begin, and the next start with torrents on completes the
+    // torrent.
     pub async fn completed(&self, job_id: JobId) {
         let Ok(work) = self.inner.file_work.begin() else {
             return;
@@ -685,7 +689,7 @@ impl TorrentService {
                 .seams
                 .completion_fails
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
-                .then(|| StateError::Database("refused".to_owned()));
+                .then(|| StateError::Database(crate::persistence::StoreFault::injected("refused")));
             #[cfg(not(any(test, feature = "test-support")))]
             let refused = None;
             let written = match refused {
@@ -936,7 +940,9 @@ impl TorrentService {
                     .unpack_over_fails
                     .swap(false, std::sync::atomic::Ordering::AcqRel)
                 {
-                    return Err(StateError::Database("refused".to_owned()));
+                    return Err(StateError::Database(
+                        crate::persistence::StoreFault::injected("refused"),
+                    ));
                 }
                 db.set_torrent_unpack_end(job_id, &end).map(|_| ())
             });

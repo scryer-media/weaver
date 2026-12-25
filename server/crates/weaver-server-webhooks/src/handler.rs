@@ -90,7 +90,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
 ) -> Result<T, StateError> {
     tokio::task::spawn_blocking(task)
         .await
-        .map_err(|error| StateError::Database(error.to_string()))?
+        .map_err(StateError::TaskEnded)?
 }
 
 impl<D: PostprocDatabase> EventHandler for WebhookHandler<D> {
@@ -117,7 +117,7 @@ impl<D: PostprocDatabase> EventHandler for WebhookHandler<D> {
             .facts
             .stored()
             .map(CallPayload::Facts)
-            .map_err(|error| StateError::Database(error.to_string()))
+            .map_err(|error| StateError::Database(error.into()))
     }
 
     fn owed_limit(&self) -> Option<u32> {

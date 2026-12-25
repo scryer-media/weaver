@@ -3,6 +3,7 @@
 
 use crate::post_processing::database::PostprocDatabase;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::error::ScriptStoreFault;
 // Script instances: a script wired to one trigger, with the inputs,
 // categories and run policy the operator saved for it.
 //
@@ -1089,14 +1090,9 @@ impl<D: PostprocDatabase> PostProcessingInstancesInternalQueries for D {
                 None => OptionValue::String(value),
                 Some(sealed) => {
                     let sealed = sealed.ok_or_else(|| {
-                        StateError::Database(format!(
-                            "the secret linked to input {} is gone",
-                            name.as_str()
-                        ))
+                        StateError::from(ScriptStoreFault::SecretGone(name.as_str().to_owned()))
                     })?;
-                    let key = key.ok_or_else(|| {
-                        StateError::Database("encryption key is required to load secrets".into())
-                    })?;
+                    let key = key.ok_or_else(|| StateError::from(ScriptStoreFault::NoKey))?;
                     OptionValue::Secret(SecretOptionValue::for_execution(
                         decrypt_value(key, &sealed).map_err(StateError::from)?,
                     ))
@@ -1217,6 +1213,6 @@ async fn insert_instance_details_tx(
     Ok(())
 }
 
-fn storage(error: impl fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn storage(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }

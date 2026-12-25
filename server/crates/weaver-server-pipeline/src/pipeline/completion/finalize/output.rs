@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::StoreTask;
 
 use super::deobfuscate::{self, DeliveryNamingPlan, SrrdbInputs};
 use super::fault::{
@@ -389,6 +390,12 @@ pub fn move_path_by_copy(
     move_looked_at_by_copy(src, &look, dst, on_copied)
 }
 
+// The folder a copy was going into was no longer the one it began with. The
+// source is kept.
+#[derive(Debug, thiserror::Error)]
+#[error("destination parent changed during copy: {0}")]
+struct ParentChanged(Location);
+
 // [`move_path_by_copy`] of an entry already looked at.
 fn move_looked_at_by_copy(
     src: &Location,
@@ -430,9 +437,7 @@ fn move_looked_at_by_copy(
     let parent_fingerprint = runtime_fs::prepare_destination_parent(dst)?;
     file_cache::copy_large_file_with_progress(src, dst, on_copied)?;
     if !runtime_fs::destination_parent_matches(dst, &parent_fingerprint)? {
-        return Err(std::io::Error::other(format!(
-            "destination parent changed during copy: {dst}"
-        )));
+        return Err(std::io::Error::other(ParentChanged(dst.clone())));
     }
     Disk::local().remove_file_blocking(src)?;
     Ok(1)
@@ -3148,9 +3153,10 @@ impl Pipeline {
             .await;
             let (admission, queue_events_may_hold) = read.unwrap_or_else(|error| {
                 (
-                    Err(crate::StateError::Database(format!(
-                        "the script settings read did not finish: {error}"
-                    ))),
+                    Err(crate::StateError::task_ended(
+                        StoreTask::ScriptSettingsRead,
+                        error,
+                    )),
                     false,
                 )
             });

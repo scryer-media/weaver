@@ -3,6 +3,7 @@
 
 use super::*;
 use tokio::sync::oneshot;
+use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_disk::store::Location;
 
 // A recorded folder is the job's working directory only as a plain child
@@ -60,9 +61,9 @@ async fn history_cleanup_surfaces_persistent_failure_after_bounded_backoff() {
     let mut attempts = Vec::new();
     let error = retry_script_stop_wait(JobId(42), || {
         attempts.push(tokio::time::Instant::now());
-        std::future::ready(Err(crate::StateError::Database(
-            "fixture unavailable".into(),
-        )))
+        std::future::ready(Err(crate::StateError::Database(StoreFault::injected(
+            "fixture unavailable",
+        ))))
     })
     .await
     .unwrap_err();
@@ -97,9 +98,9 @@ async fn history_cleanup_retries_uncertain_wait_and_still_waits_for_active_scrip
             async move {
                 if let Some(failed) = failed {
                     let _ = failed.send(());
-                    return Err(crate::StateError::Database(
-                        "injected transient read failure".into(),
-                    ));
+                    return Err(crate::StateError::Database(StoreFault::injected(
+                        "injected transient read failure",
+                    )));
                 }
                 let _ = retried.unwrap().send(());
                 crate::post_processing::events::wait_for_job_events_stopped(&db, job_id.0).await

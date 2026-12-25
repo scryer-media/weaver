@@ -462,7 +462,9 @@ mod tests {
         let cases = [
             (RssServiceError::FeedNotFound(4), "NOT_FOUND"),
             (
-                RssServiceError::Parse(crate::rss::FeedUnread::Script("no channel".into())),
+                RssServiceError::Parse(crate::rss::FeedUnread::Script(Box::new(
+                    weaver_server_core::post_processing::feed::FeedScriptFault::RewrittenTooLarge,
+                ))),
                 "FEED_UNREADABLE",
             ),
             (

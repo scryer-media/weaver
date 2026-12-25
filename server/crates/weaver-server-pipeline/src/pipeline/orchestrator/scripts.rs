@@ -13,6 +13,7 @@ use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
 use crate::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent, ScriptEventLabel};
 use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
+use weaver_server_db::persistence::store_fault::WorkerFault;
 use weaver_server_disk::store::Location;
 
 // Each arrival script event raised, counted for the tests.
@@ -261,11 +262,11 @@ impl Pipeline {
                         })
                     })
                     .await
-                    .map_err(|error| crate::StateError::Database(error.to_string()))??
+                    .map_err(crate::StateError::TaskEnded)??
                 };
                 for admission in std::iter::once(own).chain(generic) {
                     if let Some(run_id) = admission.await.map_err(|error| {
-                        crate::StateError::Database(format!("queue script admission lost: {error}"))
+                        crate::StateError::from(WorkerFault::ScriptAdmissionLost(error))
                     })?? && blocks
                     {
                         wait_for_event(&db, &run_id).await?;
@@ -346,7 +347,7 @@ impl Pipeline {
         tokio::spawn(async move {
             let result = async {
                 let lost = |error: tokio::sync::oneshot::error::RecvError| {
-                    crate::StateError::Database(format!("queue script admission lost: {error}"))
+                    crate::StateError::from(WorkerFault::ScriptAdmissionLost(error))
                 };
                 let run_id = own.await.map_err(lost)??;
                 let generic_run = match generic {
@@ -357,7 +358,7 @@ impl Pipeline {
                     sender
                         .send(TerminalPostProcessingEvent::QueueAdmitted(job_id))
                         .await
-                        .map_err(|error| crate::StateError::Database(error.to_string()))?;
+                        .map_err(|_| crate::StateError::from(WorkerFault::PipelineGone))?;
                 }
                 Self::wait_for_download_queue_scripts(&db, job_id, run_id.as_deref()).await
             }

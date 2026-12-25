@@ -753,6 +753,7 @@ fn source_file(source: &Place, file: u32, length: u64) -> Result<DiskFile, Refus
     let opened = beneath::open_file(within, &name, Access::Read).map_err(|error| match error {
         BeneathError::Outside { .. } => Refusal::SourceOutside { file },
         BeneathError::Io(error) => source_failed(file, &error),
+        error @ BeneathError::NotUnder { .. } => source_failed(file, &error.into()),
     })?;
     let found = opened
         .stat()
@@ -885,7 +886,7 @@ mod tests {
             match &self.stored {
                 // With no owner, whether any torrent has it.
                 Some(jobs) => Ok(owner.map_or(!jobs.is_empty(), |job| jobs.contains(&job.0))),
-                None => Err(StateError::Database("closed".to_owned())),
+                None => Err(weaver_server_db::persistence::StoreFault::injected("closed").into()),
             }
         }
 

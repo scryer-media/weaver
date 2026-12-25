@@ -600,7 +600,7 @@ impl Files {
             // Something is there, but through a link that leads out of the
             // folder: it holds none of the torrent's bytes.
             Err(BeneathError::Outside { .. }) => Some((0, None)),
-            Err(BeneathError::Io(_)) => None,
+            Err(BeneathError::Io(_) | BeneathError::NotUnder { .. }) => None,
         }
     }
 

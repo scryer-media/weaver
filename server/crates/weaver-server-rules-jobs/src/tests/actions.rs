@@ -5,13 +5,16 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use weaver_rules::job::RateLimit;
+use weaver_server_composition::persistence::{ConflictFault, NoRoom, StoreFault};
 use weaver_server_composition::{Database, StateError};
 use weaver_server_jobs::jobs::error::{
     ConflictCause, FilesUnsettled, InputFault, InternalFault, SchedulerError,
 };
 use weaver_server_jobs::jobs::{JobId, assembly::AssemblyError};
 use weaver_server_pipeline::{SchedulerHandle, SharedPipelineState};
-use weaver_server_posting::{PostingError, RandomnessError};
+use weaver_server_posting::{
+    PlanFault, PostingAction, PostingError, PostingSettingsFault, RandomnessError,
+};
 use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
 use weaver_server_rules::{Action, JobActions, Planned};
 use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
@@ -441,7 +444,7 @@ async fn every_refusal_has_a_result() {
         (ActionError::Conflict("said".into()), NotApplicable),
         (ActionError::Moving, NotApplicable),
         (
-            ActionError::State(StateError::Database(said()).into()),
+            ActionError::State(StateError::Database(StoreFault::injected("said")).into()),
             Failed,
         ),
         (ActionError::Forbidden("said".into()), Failed),
@@ -461,18 +464,24 @@ async fn every_refusal_has_a_result() {
         (
             PostingError::JobState {
                 id: 1,
-                status: "posted",
-                action: "paused",
+                status: UploadStatus::Posted,
+                action: PostingAction::Pause,
             },
             NotApplicable,
         ),
         (PostingError::Disabled, NotApplicable),
         (PostingError::Unavailable, NotApplicable),
-        (PostingError::SettingsInvalid(said()), Failed),
-        (PostingError::PlanInvalid(said()), Failed),
+        (
+            PostingError::SettingsInvalid(PostingSettingsFault::Par3Alone),
+            Failed,
+        ),
+        (
+            PostingError::PlanInvalid(Box::new(PlanFault::Par3Memory { need: 2, limit: 1 })),
+            Failed,
+        ),
         (PostingError::ProfileNotFound(said()), Failed),
-        (PostingError::Store(store()), Failed),
-        (PostingError::State(state()), Failed),
+        (PostingError::from(store()), Failed),
+        (PostingError::from(state()), Failed),
         (PostingError::Task(ended_early), Failed),
         (PostingError::Seed(no_randomness), Failed),
         (PostingError::PasswordRandomness(no_randomness), Failed),
@@ -513,9 +522,9 @@ async fn every_refusal_has_a_result() {
     }
     assert_eq!(of_state(&state()), Failed);
     for error in [
-        StateError::Database(said()),
-        StateError::OutOfSpace(said()),
-        StateError::Conflict(said()),
+        StateError::Database(StoreFault::injected("said")),
+        StateError::OutOfSpace(NoRoom::Full),
+        StateError::Conflict(ConflictFault::JobId),
     ] {
         assert_eq!(of_state(&error), Failed);
     }

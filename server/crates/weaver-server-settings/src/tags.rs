@@ -30,6 +30,7 @@ use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRuntime, SqlTx, max_rows_for_engine, max_rows_for_tx,
 };
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 
 /// A tag as given, trimmed; `None` when it is not a tag: empty, or with a
 /// comma in it (qBittorrent `Tag::isValid`).
@@ -325,9 +326,7 @@ fn id_args(ids: &[i64]) -> (String, Vec<SqlArg>) {
 fn stored_ids(job_ids: &[JobId]) -> Result<Vec<i64>, StateError> {
     let mut ids = job_ids
         .iter()
-        .map(|job_id| {
-            i64::try_from(job_id.0).map_err(|_| StateError::Database("job id is too large".into()))
-        })
+        .map(|job_id| i64::try_from(job_id.0).map_err(|_| JobStoreFault::IdTooLarge))
         .collect::<Result<Vec<_>, _>>()?;
     ids.sort_unstable();
     ids.dedup();

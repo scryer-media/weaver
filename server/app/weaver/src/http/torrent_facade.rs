@@ -4555,11 +4555,7 @@ fn torrent_preferences(
     let number = |name: &'static str| -> Result<Option<i64>, PreferenceRefused> {
         changes
             .get(name)
-            .map(|value| {
-                value
-                    .as_i64()
-                    .ok_or(PreferenceRefused::OutOfRange(name))
-            })
+            .map(|value| value.as_i64().ok_or(PreferenceRefused::OutOfRange(name)))
             .transpose()
     };
     let positive = |name: &'static str, value: i64| {
@@ -4834,9 +4830,7 @@ fn share_preferences(
         let Some(value) = changes.get(name) else {
             return Ok(current);
         };
-        let value = value
-            .as_i64()
-            .ok_or(PreferenceRefused::OutOfRange(name))?;
+        let value = value.as_i64().ok_or(PreferenceRefused::OutOfRange(name))?;
         Ok(match u32::try_from(value) {
             Ok(minutes) => Leaf::Set(minutes),
             Err(_) if value < 0 => Leaf::Off,

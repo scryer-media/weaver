@@ -39,6 +39,11 @@ impl std::ops::Deref for JobEventRecord {
 
 pub const JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER: &str = "__timeline:finalizing-download";
 
+// Whether an event's stored `file_id` is the finalization mark, not a file.
+pub fn marks_download_finalization(file_id: Option<&str>) -> bool {
+    file_id == Some(JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER)
+}
+
 // Per-job (kind, first_ts, last_ts) event bounds keyed by job id.
 pub type JobEventStageBounds = std::collections::HashMap<u64, Vec<(EventKind, i64, i64)>>;
 
@@ -72,7 +77,7 @@ async fn bulk_insert_job_events_tx(
                     .build()
                     .execute(&mut **tx)
                     .await
-                    .map_err(|error| StateError::Database(error.to_string()))?;
+                    .map_err(|error| StateError::Database(error.into()))?;
             }
         }
         SqlTx::Postgres(tx) => {
@@ -91,7 +96,7 @@ async fn bulk_insert_job_events_tx(
                     .build()
                     .execute(&mut **tx)
                     .await
-                    .map_err(|error| StateError::Database(error.to_string()))?;
+                    .map_err(|error| StateError::Database(error.into()))?;
             }
         }
     }

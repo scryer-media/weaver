@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use weaver_server_db::persistence::StoreFault;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -50,6 +51,12 @@ impl fmt::Display for PostProcessingValidationError {
 }
 
 impl std::error::Error for PostProcessingValidationError {}
+
+impl From<PostProcessingValidationError> for StoreFault {
+    fn from(error: PostProcessingValidationError) -> Self {
+        Self::Scripts(Box::new(error))
+    }
+}
 
 fn validate_member_name(
     value: &str,

@@ -20,10 +20,8 @@ pub fn is_segment_event(event: &PipelineEvent) -> bool {
             | PipelineEvent::ArticleNotFound { .. }
             | PipelineEvent::SegmentQueued { .. }
             | PipelineEvent::SegmentDecoded { .. }
-            | PipelineEvent::SegmentDecodeFailed { .. }
             | PipelineEvent::SegmentCommitted { .. }
             | PipelineEvent::SegmentRetryScheduled { .. }
-            | PipelineEvent::SegmentFailedPermanent { .. }
     )
 }
 
@@ -35,10 +33,8 @@ pub fn should_record_job_event(event: &PipelineEvent) -> bool {
             | PipelineEvent::ArticleNotFound { .. }
             | PipelineEvent::SegmentQueued { .. }
             | PipelineEvent::SegmentDecoded { .. }
-            | PipelineEvent::SegmentDecodeFailed { .. }
             | PipelineEvent::SegmentCommitted { .. }
             | PipelineEvent::SegmentRetryScheduled { .. }
-            | PipelineEvent::SegmentFailedPermanent { .. }
             | PipelineEvent::FileComplete { .. }
             | PipelineEvent::FileClassified { .. }
             | PipelineEvent::VerificationStarted { .. }
@@ -77,9 +73,7 @@ pub fn pipeline_job_id(event: &PipelineEvent) -> Option<u64> {
         | PipelineEvent::ExtractionMemberAppendFinished { job_id, .. }
         | PipelineEvent::ExtractionProgress { job_id, .. }
         | PipelineEvent::ExtractionMemberFinished { job_id, .. }
-        | PipelineEvent::ExtractionMemberFailed { job_id, .. }
         | PipelineEvent::ExtractionComplete { job_id }
-        | PipelineEvent::ExtractionFailed { job_id, .. }
         | PipelineEvent::ArchiveDemoted { job_id, .. }
         | PipelineEvent::RecoverySetUnused { job_id, .. }
         | PipelineEvent::SfvMismatch { job_id, .. }
@@ -97,9 +91,7 @@ pub fn pipeline_job_id(event: &PipelineEvent) -> Option<u64> {
         | PipelineEvent::ServerAttempt { segment_id, .. }
         | PipelineEvent::ArticleNotFound { segment_id }
         | PipelineEvent::SegmentRetryScheduled { segment_id, .. }
-        | PipelineEvent::SegmentFailedPermanent { segment_id, .. }
         | PipelineEvent::SegmentDecoded { segment_id, .. }
-        | PipelineEvent::SegmentDecodeFailed { segment_id, .. }
         | PipelineEvent::SegmentCommitted { segment_id } => Some(segment_id.file_id.job_id.0),
         PipelineEvent::GlobalPaused | PipelineEvent::GlobalResumed => None,
     }

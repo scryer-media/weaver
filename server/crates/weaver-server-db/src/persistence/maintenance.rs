@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::persistence::store_fault::{OpenFault, RowFault};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -90,7 +91,7 @@ impl FullVacuumDecision {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct DbMaintenanceReport {
     pub before: DbMaintenanceSnapshot,
     pub after: DbMaintenanceSnapshot,
@@ -98,7 +99,7 @@ pub struct DbMaintenanceReport {
     pub full_vacuum_ran: bool,
     pub full_vacuum_decision: FullVacuumDecision,
     pub full_vacuum_last_success_epoch_secs: Option<i64>,
-    pub full_vacuum_error: Option<String>,
+    pub full_vacuum_error: Option<StateError>,
     pub incremental_vacuum_ran: bool,
     pub vacuum_iterations: u64,
     pub reclaimed_pages_estimate: u64,
@@ -118,13 +119,13 @@ pub struct DbMaintenanceSnapshot {
     pub wal_size_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct PostgresMaintenanceReport {
     // Tables that were successfully `ANALYZE`d.
     pub analyzed_tables: Vec<&'static str>,
-    // Tables whose `ANALYZE` failed, with the error text. A single table
+    // Tables whose `ANALYZE` failed, and why. A single table
     // failing does not abort the pass; the rest are still analyzed.
-    pub failed_tables: Vec<(&'static str, String)>,
+    pub failed_tables: Vec<(&'static str, StateError)>,
     pub elapsed_ms: u64,
 }
 
@@ -185,9 +186,7 @@ impl Database {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             if datastore.engine() != SqlEngine::Sqlite {
-                return Err(StateError::Database(
-                    "sqlite maintenance requires a sqlite datastore".to_string(),
-                ));
+                return Err(StateError::from(OpenFault::MaintenanceNeedsSqlite));
             }
             run_sqlite_maintenance_pass(&datastore, options).await
         })
@@ -201,9 +200,7 @@ impl Database {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             if datastore.engine() != SqlEngine::Postgres {
-                return Err(StateError::Database(
-                    "postgres maintenance requires a postgres datastore".to_string(),
-                ));
+                return Err(StateError::from(OpenFault::MaintenanceNeedsPostgres));
             }
             run_postgres_maintenance_pass(&datastore).await
         })
@@ -264,12 +261,12 @@ async fn run_sqlite_maintenance_pass(
                     }
                     Err(error) => {
                         full_vacuum_decision = FullVacuumDecision::Failed;
-                        full_vacuum_error = Some(error.to_string());
                         tracing::warn!(
                             error = %error,
                             elapsed_ms = full_vacuum_started.elapsed().as_millis() as u64,
                             "failed to run sqlite full vacuum during idle maintenance"
                         );
+                        full_vacuum_error = Some(error);
                     }
                 }
             } else {
@@ -375,7 +372,7 @@ async fn run_postgres_maintenance_pass(
             Ok(_) => report.analyzed_tables.push(table),
             Err(error) => {
                 tracing::warn!(table, error = %error, "failed to ANALYZE postgres table during maintenance");
-                report.failed_tables.push((table, error.to_string()));
+                report.failed_tables.push((table, error));
             }
         }
     }
@@ -429,7 +426,10 @@ fn log_report(report: &DbMaintenanceReport) {
                 full_vacuum_ran = report.full_vacuum_ran,
                 full_vacuum_decision = report.full_vacuum_decision.as_str(),
                 full_vacuum_last_success_epoch_secs = report.full_vacuum_last_success_epoch_secs,
-                full_vacuum_error = report.full_vacuum_error.as_deref(),
+                full_vacuum_error = report
+                    .full_vacuum_error
+                    .as_ref()
+                    .map(tracing::field::display),
                 incremental_vacuum_ran = report.incremental_vacuum_ran,
                 vacuum_iterations = report.vacuum_iterations,
                 budget_limited = report.budget_limited,
@@ -464,7 +464,7 @@ async fn read_page_stats(datastore: &StoreDatastore) -> Result<PageStats, StateE
 async fn pragma_u64(datastore: &StoreDatastore, name: &'static str) -> Result<u64, StateError> {
     let row = SqlRuntime::fetch_optional(datastore.read_exec(), &format!("PRAGMA {name}"), &[])
         .await?
-        .ok_or_else(|| StateError::Database(format!("PRAGMA {name} returned no rows")))?;
+        .ok_or_else(|| StateError::from(RowFault::PragmaEmpty(name)))?;
     Ok(row.i64_at(0)?.max(0) as u64)
 }
 
@@ -478,7 +478,7 @@ async fn wal_checkpoint(
         &[],
     )
     .await?
-    .ok_or_else(|| StateError::Database(format!("wal_checkpoint({mode}) returned no rows")))?;
+    .ok_or_else(|| StateError::from(RowFault::CheckpointEmpty(mode)))?;
     Ok(WalCheckpointResult {
         busy: row.i64_at(0)?,
         log_frames: row.i64_at(1)?,

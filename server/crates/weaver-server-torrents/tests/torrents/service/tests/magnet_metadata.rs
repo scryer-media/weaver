@@ -209,7 +209,7 @@ async fn a_restarted_i2p_magnet_with_only_an_ip_tracker_waits_without_announcing
 struct HeldStep {
     resolving: tokio::task::JoinHandle<Result<(), AddError>>,
     control: CheckpointControl,
-    ended: tokio::sync::oneshot::Receiver<Result<(), crate::StateError>>,
+    ended: tokio::sync::oneshot::Receiver<Result<(), Arc<crate::StateError>>>,
 }
 
 impl HeldStep {

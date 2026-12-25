@@ -10,6 +10,8 @@ use crate::persistence::ArchiveNews;
 use crate::pipeline::{Pipeline, PipelineEvent};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use weaver_server_db::persistence::store_fault::NoRoom;
+use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_disk::store::Location;
 pub const RESERVE: u64 = 1 << 30;
 
@@ -81,9 +83,7 @@ fn refuse_archives(count: usize) {
     use crate::persistence::connection::ARCHIVE_REFUSED;
     let mut refused = ARCHIVE_REFUSED.lock().unwrap();
     for _ in 0..count {
-        refused.push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
-        ));
+        refused.push_back(crate::StateError::OutOfSpace(NoRoom::Full));
     }
 }
 
@@ -217,7 +217,9 @@ pub fn refuse_malformed() {
     crate::persistence::connection::ARCHIVE_REFUSED
         .lock()
         .unwrap()
-        .push_back(crate::StateError::Database("the row is malformed".into()));
+        .push_back(crate::StateError::Database(StoreFault::injected(
+            "the row is malformed",
+        )));
 }
 pub fn panic_next_pass() {
     crate::persistence::connection::ARCHIVE_PASS_PANICS.store(true, Ordering::Relaxed);

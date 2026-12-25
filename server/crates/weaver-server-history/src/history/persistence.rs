@@ -15,6 +15,7 @@ use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_tx,
 };
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 use weaver_server_jobs::jobs::job_failure::StoredFailureCause;
 use weaver_server_jobs::jobs::model::{CopiedHistoryStatus, KeptHistoryWord};
 use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure};
@@ -65,7 +66,7 @@ async fn bulk_insert_integration_events_tx(
                     .build()
                     .execute(&mut **tx)
                     .await
-                    .map_err(|error| StateError::Database(error.to_string()))?;
+                    .map_err(|error| StateError::Database(error.into()))?;
             }
         }
         SqlTx::Postgres(tx) => {
@@ -83,7 +84,7 @@ async fn bulk_insert_integration_events_tx(
                     .build()
                     .execute(&mut **tx)
                     .await
-                    .map_err(|error| StateError::Database(error.to_string()))?;
+                    .map_err(|error| StateError::Database(error.into()))?;
             }
         }
     }
@@ -676,7 +677,7 @@ impl<D: HistoryDatabase> HistoryPersistenceRecordArchivedHistoryFilesInternalQue
             .map(|(job_id, listing)| {
                 i64::try_from(job_id.0)
                     .map(|id| (id, listing.clone()))
-                    .map_err(|_| StateError::Database("job id is too large".into()))
+                    .map_err(|_| StateError::from(JobStoreFault::IdTooLarge))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let job_ids = records.iter().map(|(id, _)| *id as u64).collect::<Vec<_>>();
@@ -710,8 +711,7 @@ impl<D: HistoryDatabase> HistoryPersistenceRecordArchivedHistoryFilesInternalQue
         let ids = job_ids
             .iter()
             .map(|job_id| {
-                i64::try_from(job_id.0)
-                    .map_err(|_| StateError::Database("job id is too large".into()))
+                i64::try_from(job_id.0).map_err(|_| StateError::from(JobStoreFault::IdTooLarge))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let datastore = self.borrow().datastore();
@@ -761,8 +761,7 @@ impl<D: HistoryDatabase> HistoryPersistenceRecordArchivedHistoryFilesInternalQue
         let ids = job_ids
             .iter()
             .map(|job_id| {
-                i64::try_from(job_id.0)
-                    .map_err(|_| StateError::Database("job id is too large".into()))
+                i64::try_from(job_id.0).map_err(|_| StateError::from(JobStoreFault::IdTooLarge))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let datastore = self.borrow().datastore();

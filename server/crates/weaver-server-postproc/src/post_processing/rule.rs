@@ -57,7 +57,7 @@ pub async fn run_rule_instance<D: PostprocDatabase>(
     let reader = db.clone();
     let found = tokio::task::spawn_blocking(move || reader.script_instance(&instance_id))
         .await
-        .map_err(|error| StateError::Database(error.to_string()))??;
+        .map_err(StateError::TaskEnded)??;
     let Some(mut instance) = found else {
         return Ok(Err(RuleRunRefusal::NoSuchInstance));
     };
@@ -83,7 +83,7 @@ pub async fn run_rule_instance<D: PostprocDatabase>(
     job.instances = Some(vec![instance.clone()]);
 
     let mut id = [0_u8; 16];
-    getrandom::fill(&mut id).map_err(|error| StateError::Database(error.to_string()))?;
+    getrandom::fill(&mut id).map_err(|error| StateError::Database(error.into()))?;
     let run_id = format!("rule-{}", hex::encode(id));
     let ran = run_event(db, &mut job, &run_id, cancellation, supervisor_executable)
         .await?

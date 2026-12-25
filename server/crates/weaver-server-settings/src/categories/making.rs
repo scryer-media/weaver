@@ -12,8 +12,8 @@ use std::sync::LazyLock;
 
 use crate::categories::CategoryConfig;
 use crate::settings::model::SharedConfig;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
+use weaver_server_db::persistence::{StateError, StoreTask};
 
 // Held across every change to the categories, so two makers of one name
 // make one category.
@@ -77,7 +77,7 @@ pub async fn make_category(
         db.insert_category(&category).map(|()| category)
     })
     .await
-    .map_err(|error| StateError::Database(format!("making a category ended early: {error}")))??;
+    .map_err(|error| StateError::task_ended(StoreTask::CategoryMade, error))??;
     config.write().await.categories.push(made.clone());
     Ok(Made::New(made))
 }
@@ -113,9 +113,7 @@ pub async fn remove_categories(
     let gone = there.clone();
     tokio::task::spawn_blocking(move || db.delete_categories(&gone))
         .await
-        .map_err(|error| {
-            StateError::Database(format!("removing categories ended early: {error}"))
-        })??;
+        .map_err(|error| StateError::task_ended(StoreTask::CategoriesRemoved, error))??;
     let removed: std::collections::HashSet<u32> = there.iter().copied().collect();
     config
         .write()

@@ -70,8 +70,8 @@ pub(super) fn render(
     SupportReport { text, json }
 }
 
-pub(super) fn analysis_error(error: impl std::fmt::Display) -> SupportReportError {
-    SupportReportError::TorrentParse(error.to_string())
+pub(super) fn analysis_error(error: impl Into<super::ReadFault>) -> SupportReportError {
+    SupportReportError::TorrentParse(error.into())
 }
 
 // The report of a torrent job: from what the service holds of it while it

@@ -143,12 +143,65 @@ pub struct FileState {
     pub refused: Option<Why>,
 }
 
+// What is wrong with a row of a checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RowRefused {
+    #[error("an unknown kind")]
+    Kind,
+    #[error("its volumes do not decode")]
+    Volumes,
+    #[error("an unknown state")]
+    State,
+    #[error("an unknown reason")]
+    Reason,
+    #[error("a password index")]
+    PasswordIndex,
+    #[error("a member id")]
+    MemberId,
+    #[error("a volume")]
+    Volume,
+    #[error("an unknown refusal")]
+    Refusal,
+    #[error("a checksum")]
+    Checksum,
+    #[error("a length")]
+    Length,
+    #[error("an object id")]
+    ObjectId,
+    #[error("an unknown refuted kind")]
+    RefutedKind,
+    #[error("a lifted member's position")]
+    LiftPosition,
+    #[error("members of a node not in the checkpoint")]
+    MembersOrphaned,
+    #[error("a provenance")]
+    Provenance,
+    #[error("coverage of a node not in the checkpoint")]
+    CoverageOrphaned,
+    #[error("a seed that is not 16 bytes")]
+    Seed,
+    #[error("a seed of a node not in the checkpoint")]
+    SeedOrphaned,
+    #[error("an envelope")]
+    Envelope,
+    #[error("a scratch offset")]
+    ScratchOffset,
+    #[error("facts parts of a node not in the checkpoint")]
+    FactsPartsOrphaned,
+    #[error("a node id")]
+    NodeId,
+    #[error("a facts version")]
+    FactsVersion,
+    #[error("a range that is inverted or negative")]
+    Range,
+}
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CheckpointError {
     #[error("the checkpoint has no root row")]
     NoRoot,
     #[error("node {node}: {reason}")]
-    Row { node: i64, reason: &'static str },
+    Row { node: i64, reason: RowRefused },
     #[error(transparent)]
     Root(#[from] RootFactsError),
 }
@@ -1530,7 +1583,7 @@ impl Pending {
                         heard: Heard::CheckpointBlocked {
                             control: failed_control.clone(),
                             revision,
-                            fault: CheckpointFault::Write(error.to_owned()),
+                            fault: CheckpointFault::Write(Arc::clone(error)),
                         },
                     });
                 }),
@@ -2003,7 +2056,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
     {
         return Err(CheckpointError::Row {
             node: *node,
-            reason: "facts parts of a node not in the checkpoint",
+            reason: RowRefused::FactsPartsOrphaned,
         });
     }
     let root = facts::decode(
@@ -2034,12 +2087,12 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             crypt: Vec::new(),
         };
         if row.kind != ROOT_KIND {
-            let kind = kind_named(&row.kind).ok_or(refuse("an unknown kind"))?;
+            let kind = kind_named(&row.kind).ok_or(refuse(RowRefused::Kind))?;
             let volumes: Vec<(u32, u32)> = row
                 .volumes
                 .as_deref()
                 .and_then(|bytes| rmp_serde::from_slice(bytes).ok())
-                .ok_or(refuse("its volumes do not decode"))?;
+                .ok_or(refuse(RowRefused::Volumes))?;
             record.parent = row
                 .parent
                 .map(|parent| node_id(row.node, parent))
@@ -2053,11 +2106,11 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
                 .map(|(start, end)| range(row.node, start, end))
                 .transpose()?;
             record.kind = Some(kind);
-            record.state = state_named(&row.state).ok_or(refuse("an unknown state"))?;
+            record.state = state_named(&row.state).ok_or(refuse(RowRefused::State))?;
             record.reason = row
                 .reason
                 .as_deref()
-                .map(|why| why_named(why).ok_or(refuse("an unknown reason")))
+                .map(|why| why_named(why).ok_or(refuse(RowRefused::Reason)))
                 .transpose()?;
             record.facts = Some(Facts {
                 kind,
@@ -2069,7 +2122,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
         if let Some(index) = row.winning_password {
             passwords.insert(
                 node,
-                usize::try_from(index).map_err(|_| refuse("a password index"))?,
+                usize::try_from(index).map_err(|_| refuse(RowRefused::PasswordIndex))?,
             );
         }
         nodes.insert(node, record);
@@ -2081,17 +2134,17 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             node: row.node,
             reason,
         };
-        let member = MemberId(u32::try_from(row.member).map_err(|_| refuse("a member id"))?);
+        let member = MemberId(u32::try_from(row.member).map_err(|_| refuse(RowRefused::MemberId))?);
         let id_pair = |pair: (i64, i64)| -> Result<(NodeId, VolumeIndex), CheckpointError> {
             Ok((
                 node_id(row.node, pair.0)?,
-                VolumeIndex(u32::try_from(pair.1).map_err(|_| refuse("a volume"))?),
+                VolumeIndex(u32::try_from(pair.1).map_err(|_| refuse(RowRefused::Volume))?),
             ))
         };
         let refused = row
             .refused
             .as_deref()
-            .map(|why| why_named(why).ok_or(refuse("an unknown refusal")))
+            .map(|why| why_named(why).ok_or(refuse(RowRefused::Refusal)))
             .transpose()?;
         let record = MemberRecord {
             member,
@@ -2099,11 +2152,11 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             output_name: row.output_name.clone(),
             crc32: row
                 .crc32
-                .map(|crc32| u32::try_from(crc32).map_err(|_| refuse("a checksum")))
+                .map(|crc32| u32::try_from(crc32).map_err(|_| refuse(RowRefused::Checksum)))
                 .transpose()?,
             length: row
                 .length
-                .map(|length| u64::try_from(length).map_err(|_| refuse("a length")))
+                .map(|length| u64::try_from(length).map_err(|_| refuse(RowRefused::Length)))
                 .transpose()?,
             closed: row.closed,
             bound_to: row
@@ -2111,7 +2164,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
                 .map(|object| {
                     u32::try_from(object)
                         .map(ObjectId)
-                        .map_err(|_| refuse("an object id"))
+                        .map_err(|_| refuse(RowRefused::ObjectId))
                 })
                 .transpose()?,
             owner: row.owner.map(id_pair).transpose()?,
@@ -2123,7 +2176,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
                 .map(|into| {
                     u32::try_from(into)
                         .map(MemberId)
-                        .map_err(|_| refuse("a member id"))
+                        .map_err(|_| refuse(RowRefused::MemberId))
                 })
                 .transpose()?,
             // No row keeps it: the tree reads it from the clean coverage at
@@ -2132,7 +2185,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             refuted: row
                 .refuted_kind
                 .as_deref()
-                .map(|kind| kind_named(kind).ok_or(refuse("an unknown refuted kind")))
+                .map(|kind| kind_named(kind).ok_or(refuse(RowRefused::RefutedKind)))
                 .transpose()?,
             lifted: row
                 .lifted
@@ -2141,17 +2194,17 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
                     Ok::<_, CheckpointError>(LiftRecord {
                         node: node_id(row.node, lift.node)?,
                         member: MemberId(
-                            u32::try_from(lift.member).map_err(|_| refuse("a member id"))?,
+                            u32::try_from(lift.member).map_err(|_| refuse(RowRefused::MemberId))?,
                         ),
                         position: position_named(&lift.position)
-                            .ok_or(refuse("a lifted member's position"))?,
+                            .ok_or(refuse(RowRefused::LiftPosition))?,
                     })
                 })
                 .transpose()?,
         };
         nodes
             .get_mut(&node)
-            .ok_or(refuse("members of a node not in the checkpoint"))?
+            .ok_or(refuse(RowRefused::MembersOrphaned))?
             .members
             .push(record);
         let state = FileState {
@@ -2171,14 +2224,14 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
         };
         let run = range(row.node, row.start, row.end)?;
         let record = CoverageRecord {
-            member: MemberId(u32::try_from(row.member).map_err(|_| refuse("a member id"))?),
+            member: MemberId(u32::try_from(row.member).map_err(|_| refuse(RowRefused::MemberId))?),
             start: run.start,
             end: run.end,
-            provenance: provenance_named(&row.provenance).ok_or(refuse("a provenance"))?,
+            provenance: provenance_named(&row.provenance).ok_or(refuse(RowRefused::Provenance))?,
         };
         nodes
             .get_mut(&node)
-            .ok_or(refuse("coverage of a node not in the checkpoint"))?
+            .ok_or(refuse(RowRefused::CoverageOrphaned))?
             .coverage
             .push(record);
     }
@@ -2189,17 +2242,17 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             reason,
         };
         let record = CryptRecord {
-            member: MemberId(u32::try_from(row.member).map_err(|_| refuse("a member id"))?),
+            member: MemberId(u32::try_from(row.member).map_err(|_| refuse(RowRefused::MemberId))?),
             run_start: row.run_start,
             seed: row
                 .seed
                 .as_slice()
                 .try_into()
-                .map_err(|_| refuse("a seed that is not 16 bytes"))?,
+                .map_err(|_| refuse(RowRefused::Seed))?,
         };
         nodes
             .get_mut(&node)
-            .ok_or(refuse("a seed of a node not in the checkpoint"))?
+            .ok_or(refuse(RowRefused::SeedOrphaned))?
             .crypt
             .push(record);
     }
@@ -2210,7 +2263,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             node: row.node,
             reason,
         };
-        let envelope = u32::try_from(row.volume).map_err(|_| refuse("an envelope"))?;
+        let envelope = u32::try_from(row.volume).map_err(|_| refuse(RowRefused::Envelope))?;
         let entry = kept.entry((node, envelope)).or_insert_with(|| KeptRecord {
             node,
             envelope,
@@ -2222,14 +2275,15 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
         entry.file.clone_from(&row.file);
         entry.closed = row
             .closed
-            .map(|length| u64::try_from(length).map_err(|_| refuse("a length")))
+            .map(|length| u64::try_from(length).map_err(|_| refuse(RowRefused::Length)))
             .transpose()?;
         entry.settled = row.settled;
         let run = range(row.node, row.start, row.end)?;
         if !run.is_empty() {
             entry.runs.push(Run {
                 range: run,
-                provenance: provenance_named(&row.provenance).ok_or(refuse("a provenance"))?,
+                provenance: provenance_named(&row.provenance)
+                    .ok_or(refuse(RowRefused::Provenance))?,
             });
         }
     }
@@ -2241,11 +2295,13 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             reason,
         };
         let scratch_offset =
-            u64::try_from(row.scratch_offset).map_err(|_| refuse("a scratch offset"))?;
+            u64::try_from(row.scratch_offset).map_err(|_| refuse(RowRefused::ScratchOffset))?;
         holds.push(HoldRecord {
             node,
             held: ScratchHold {
-                volume: VolumeIndex(u32::try_from(row.volume).map_err(|_| refuse("a volume"))?),
+                volume: VolumeIndex(
+                    u32::try_from(row.volume).map_err(|_| refuse(RowRefused::Volume))?,
+                ),
                 range: range(row.node, row.start, row.end)?,
                 scratch_offset,
             },
@@ -2274,14 +2330,14 @@ fn node_id(row: i64, id: i64) -> Result<NodeId, CheckpointError> {
         .map(NodeId)
         .map_err(|_| CheckpointError::Row {
             node: row,
-            reason: "a node id",
+            reason: RowRefused::NodeId,
         })
 }
 
 fn version(row: &NodeRow) -> Result<u16, CheckpointError> {
     u16::try_from(row.facts_version).map_err(|_| CheckpointError::Row {
         node: row.node,
-        reason: "a facts version",
+        reason: RowRefused::FactsVersion,
     })
 }
 
@@ -2290,7 +2346,7 @@ fn range(row: i64, start: i64, end: i64) -> Result<ByteRange, CheckpointError> {
         (Ok(start), Ok(end)) if start <= end => Ok(ByteRange::new(start, end)),
         _ => Err(CheckpointError::Row {
             node: row,
-            reason: "a range that is inverted or negative",
+            reason: RowRefused::Range,
         }),
     }
 }

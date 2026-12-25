@@ -230,7 +230,7 @@ impl<S: RuleScripts> Actions<S> {
         let posting = uploads.posting.clone();
         let asked: Vec<u64> = rest.iter().map(|id| id.0).collect();
         let read = tokio::task::spawn_blocking(move || posting.store().kinds_of(&asked)).await;
-        let read = read.unwrap_or_else(|error| Err(StateError::Database(error.to_string())));
+        let read = read.unwrap_or_else(|error| Err(StateError::TaskEnded(error)));
         match read {
             Ok(kinds) => Ok(kinds
                 .into_iter()

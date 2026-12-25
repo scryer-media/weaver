@@ -4,7 +4,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use weaver_server_disk::store::{Cause, Disk, EntryKind, Location};
+use weaver_server_disk::store::{Cause, Disk, DiskError, EntryKind, Location};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryBrowseEntry {
@@ -22,24 +22,71 @@ pub struct DirectoryBrowseListing {
     pub files: Vec<DirectoryBrowseEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Why a folder was not made.
+#[derive(Debug)]
 pub enum CreateDirectoryError {
-    InvalidInput(&'static str),
-    Conflict(String),
-    Internal(String),
+    NameEmpty,
+    NameDots,
+    NameHasSeparator,
+    // The folder already there.
+    Exists(String),
+    // The folder to make it in.
+    Parent(FolderFault),
+    NotMade(DiskError),
+    // The folder was made, and what is in it could not be read.
+    Listing(BrowseDirectoryError),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Display for CreateDirectoryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NameEmpty => f.write_str("folder name must not be empty"),
+            Self::NameDots => f.write_str("folder name must not be '.' or '..'"),
+            Self::NameHasSeparator => f.write_str("folder name must not contain path separators"),
+            Self::Exists(name) => write!(f, "folder '{name}' already exists"),
+            Self::Parent(fault) => fault.fmt(f),
+            Self::NotMade(error) => write!(f, "failed to create directory: {error}"),
+            Self::Listing(error) => error.fmt(f),
+        }
+    }
+}
+
+// Why a folder could not be listed. The first four are the asked path's own.
+#[derive(Debug)]
 pub enum BrowseDirectoryError {
-    InvalidInput(String),
-    Internal(String),
+    NotAbsolute,
+    NotADirectory,
+    Missing,
+    NotReadable,
+    Folder(FolderFault),
+    Unlisted(DiskError),
 }
 
 impl fmt::Display for BrowseDirectoryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BrowseDirectoryError::InvalidInput(message)
-            | BrowseDirectoryError::Internal(message) => f.write_str(message),
+            Self::NotAbsolute => f.write_str("path must be absolute"),
+            Self::NotADirectory => f.write_str("Path is not a directory"),
+            Self::Missing => f.write_str("Directory does not exist"),
+            Self::NotReadable => f.write_str("Directory is not readable"),
+            Self::Folder(fault) => fault.fmt(f),
+            Self::Unlisted(error) => write!(f, "failed to read directory: {error}"),
+        }
+    }
+}
+
+// What is at a path that is to be a folder.
+#[derive(Debug)]
+pub enum FolderFault {
+    Metadata(DiskError),
+    NotADirectory,
+}
+
+impl fmt::Display for FolderFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Metadata(error) => write!(f, "failed to read directory metadata: {error}"),
+            Self::NotADirectory => f.write_str("path is not a directory"),
         }
     }
 }
@@ -134,74 +181,53 @@ pub fn create_directory(
     path: &Location,
     name: &str,
 ) -> Result<DirectoryBrowseListing, CreateDirectoryError> {
-    existing_directory(path).map_err(CreateDirectoryError::Internal)?;
+    existing_directory(path).map_err(CreateDirectoryError::Parent)?;
     let folder_name = name.trim();
 
     if folder_name.is_empty() {
-        return Err(CreateDirectoryError::InvalidInput(
-            "folder name must not be empty",
-        ));
+        return Err(CreateDirectoryError::NameEmpty);
     }
     if folder_name == "." || folder_name == ".." {
-        return Err(CreateDirectoryError::InvalidInput(
-            "folder name must not be '.' or '..'",
-        ));
+        return Err(CreateDirectoryError::NameDots);
     }
     if folder_name.contains('/') || folder_name.contains('\\') {
-        return Err(CreateDirectoryError::InvalidInput(
-            "folder name must not contain path separators",
-        ));
+        return Err(CreateDirectoryError::NameHasSeparator);
     }
 
     let target = path.join(folder_name);
     match Disk::local().create_dir_blocking(&target) {
         Ok(()) => {}
         Err(error) if error.cause() == Cause::Exists => {
-            return Err(CreateDirectoryError::Conflict(format!(
-                "folder '{folder_name}' already exists"
-            )));
+            return Err(CreateDirectoryError::Exists(folder_name.to_owned()));
         }
         Err(error) => {
-            return Err(CreateDirectoryError::Internal(format!(
-                "failed to create directory: {error}"
-            )));
+            return Err(CreateDirectoryError::NotMade(error));
         }
     }
 
-    directory_listing_for_path(&target, false)
-        .map_err(|error| CreateDirectoryError::Internal(error.to_string()))
+    directory_listing_for_path(&target, false).map_err(CreateDirectoryError::Listing)
 }
 
 fn requested_directory(path: &Location) -> Result<(), BrowseDirectoryError> {
     if path.local_path().is_some_and(|here| !here.is_absolute()) {
-        return Err(BrowseDirectoryError::InvalidInput(
-            "path must be absolute".to_string(),
-        ));
+        return Err(BrowseDirectoryError::NotAbsolute);
     }
 
     match Disk::local().stat_blocking(path) {
         Ok(stat) if stat.is_folder() => Ok(()),
-        Ok(_) => Err(BrowseDirectoryError::InvalidInput(
-            "Path is not a directory".to_string(),
-        )),
-        Err(error) if error.cause() == Cause::NotFound => Err(BrowseDirectoryError::InvalidInput(
-            "Directory does not exist".to_string(),
-        )),
-        Err(error) if error.cause() == Cause::Permission => Err(
-            BrowseDirectoryError::InvalidInput("Directory is not readable".to_string()),
-        ),
-        Err(error) => Err(BrowseDirectoryError::Internal(format!(
-            "failed to read directory metadata: {error}"
-        ))),
+        Ok(_) => Err(BrowseDirectoryError::NotADirectory),
+        Err(error) if error.cause() == Cause::NotFound => Err(BrowseDirectoryError::Missing),
+        Err(error) if error.cause() == Cause::Permission => Err(BrowseDirectoryError::NotReadable),
+        Err(error) => Err(BrowseDirectoryError::Folder(FolderFault::Metadata(error))),
     }
 }
 
-fn existing_directory(path: &Location) -> Result<(), String> {
+fn existing_directory(path: &Location) -> Result<(), FolderFault> {
     let stat = Disk::local()
         .stat_blocking(path)
-        .map_err(|error| format!("failed to read directory metadata: {error}"))?;
+        .map_err(FolderFault::Metadata)?;
     if !stat.is_folder() {
-        return Err("path is not a directory".to_string());
+        return Err(FolderFault::NotADirectory);
     }
     Ok(())
 }
@@ -217,7 +243,7 @@ fn directory_listing_for_path(
     path: &Location,
     include_files: bool,
 ) -> Result<DirectoryBrowseListing, BrowseDirectoryError> {
-    existing_directory(path).map_err(BrowseDirectoryError::Internal)?;
+    existing_directory(path).map_err(BrowseDirectoryError::Folder)?;
 
     let mut entries = Vec::new();
     let mut files = Vec::new();
@@ -225,10 +251,8 @@ fn directory_listing_for_path(
     let children = disk
         .list_blocking(path)
         .map_err(|error| match error.cause() {
-            Cause::Permission => {
-                BrowseDirectoryError::InvalidInput("Directory is not readable".to_string())
-            }
-            _ => BrowseDirectoryError::Internal(format!("failed to read directory: {error}")),
+            Cause::Permission => BrowseDirectoryError::NotReadable,
+            _ => BrowseDirectoryError::Unlisted(error),
         })?;
     for entry in children.filter_map(|entry| entry.ok()) {
         let entry_path = path.join(entry.name());
@@ -298,9 +322,10 @@ mod tests {
         let error = create_directory(&Location::local(tempdir.path()), "nested/child")
             .expect_err("nested paths should be rejected");
 
+        assert!(matches!(error, CreateDirectoryError::NameHasSeparator));
         assert_eq!(
-            error,
-            CreateDirectoryError::InvalidInput("folder name must not contain path separators")
+            error.to_string(),
+            "folder name must not contain path separators"
         );
     }
 
@@ -391,12 +416,9 @@ mod tests {
             directory_listing_for_path(&Location::local(&other), false).expect("other")
         );
         let missing = tempdir.path().join("storage/elsewhere");
-        assert_eq!(
-            browse_from_places(&Location::local(&missing), false, &places),
-            Err(BrowseDirectoryError::InvalidInput(
-                "Directory does not exist".to_string()
-            ))
-        );
+        let refused = browse_from_places(&Location::local(&missing), false, &places).unwrap_err();
+        assert!(matches!(refused, BrowseDirectoryError::Missing));
+        assert_eq!(refused.to_string(), "Directory does not exist");
         // A name that only shares a prefix with a place is not above it.
         let prefix = tempdir.path().join("stor");
         assert!(browse_from_places(&Location::local(&prefix), false, &places).is_err());
@@ -410,12 +432,9 @@ mod tests {
             path: missing.clone(),
             label: "Gone".to_string(),
         }];
-        assert_eq!(
-            browse_from_places(&Location::local(&missing), false, &places),
-            Err(BrowseDirectoryError::InvalidInput(
-                "Directory does not exist".to_string()
-            ))
-        );
+        let refused = browse_from_places(&Location::local(&missing), false, &places).unwrap_err();
+        assert!(matches!(refused, BrowseDirectoryError::Missing));
+        assert_eq!(refused.to_string(), "Directory does not exist");
         assert!(
             browse_from_places(&Location::local(Path::new("relative")), false, &places).is_err()
         );

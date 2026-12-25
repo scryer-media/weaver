@@ -483,6 +483,63 @@ pub fn redacted_tracker_text(text: &str) -> String {
     out
 }
 
+/// `text` the tracker at `url` sent, as it is kept: read by
+/// [`redacted_tracker_text`], and every secret part of `url` it says back
+/// bare, as in "unknown passkey …", taken out as well.
+pub(crate) fn tracker_words(url: &Url, text: &str) -> String {
+    let mut words = redacted_tracker_text(text);
+    for part in secret_parts(url) {
+        if words.contains(&part) {
+            words = words.replace(&part, "…");
+        }
+    }
+    words
+}
+
+/// The shortest path segment taken for a secret.
+const SECRET_SEGMENT: usize = 8;
+
+/// The shortest user, password or query value taken for a secret. A shorter
+/// one is no passkey, and replacing it would cut into the tracker's own
+/// words: a `1` out of `retry in 10 minutes`.
+const SECRET_VALUE: usize = 4;
+
+/// The path segment that names the announce endpoint, never a secret.
+const ANNOUNCE_SEGMENT: &str = "announce";
+
+/// The parts of a tracker's `url` that may be its passkey: its user and
+/// password and each query value, one of a pair with no name among them, of
+/// [`SECRET_VALUE`] characters or more, and each path segment of
+/// [`SECRET_SEGMENT`] characters or more but [`ANNOUNCE_SEGMENT`], as the
+/// URL spells it and as it reads decoded. The longest come first, so none
+/// is left over from a shorter one inside it.
+fn secret_parts(url: &Url) -> Vec<String> {
+    let long = |least: usize| move |part: &&str| part.chars().count() >= least;
+    let segments = url
+        .path()
+        .split('/')
+        .filter(long(SECRET_SEGMENT))
+        .filter(|segment| *segment != ANNOUNCE_SEGMENT);
+    let values = url
+        .query()
+        .into_iter()
+        .flat_map(|query| query.split('&'))
+        .map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value));
+    let mut parts: Vec<String> = [url.username(), url.password().unwrap_or_default()]
+        .into_iter()
+        .chain(values)
+        .filter(long(SECRET_VALUE))
+        .chain(segments)
+        .flat_map(|part| {
+            let decoded = percent_encoding::percent_decode_str(part).decode_utf8_lossy();
+            [part.to_owned(), decoded.into_owned()]
+        })
+        .collect();
+    parts.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    parts.dedup();
+    parts
+}
+
 /// `e` without the URL an HTTP client error names, which carries the
 /// tracker's passkey. Every tracker request's error passes through it
 /// before it is logged or kept as the tracker's message.
@@ -1443,7 +1500,7 @@ struct Refused {
 enum RefusedReason {
     /// The tracker's `failure reason` (libtorrent
     /// `errors::tracker_failure`), in its own words, redacted
-    /// ([`redacted_tracker_text`]).
+    /// ([`tracker_words`]).
     Said(String),
     /// A WebSocket tracker's `failure reason`, read into what it is about.
     Socket(ws::Refusal),
@@ -1496,21 +1553,25 @@ impl Refused {
     }
 }
 
-/// An HTTP tracker's answer to an announce: its accepted response, or why it
-/// refused.
-fn read_answer(bytes: &[u8]) -> anyhow::Result<tracker_comms_http::TrackerResponse<'_>> {
-    read_answer_as(bytes)
+/// The answer of the HTTP tracker at `url` to an announce: its accepted
+/// response, or why it refused.
+fn read_answer<'a>(
+    url: &Url,
+    bytes: &'a [u8],
+) -> anyhow::Result<tracker_comms_http::TrackerResponse<'a>> {
+    read_answer_as(url, bytes)
 }
 
 /// [`read_answer`], its `peers` read as `P`.
 fn read_answer_as<'a, P: serde::Deserialize<'a> + Default>(
+    url: &Url,
     bytes: &'a [u8],
 ) -> anyhow::Result<tracker_comms_http::TrackerResponse<'a, P>> {
     if let Ok((error, _)) =
         crate::bencode::from_bytes_with_rest::<tracker_comms_http::TrackerError>(bytes)
     {
         return Err(Refused::error(
-            RefusedReason::Said(redacted_tracker_text(&error.failure_reason.to_string())),
+            RefusedReason::Said(tracker_words(url, &error.failure_reason.to_string())),
             error.interval,
         ));
     }
@@ -4169,7 +4230,7 @@ fn read_http_announce(
     i2p: bool,
 ) -> anyhow::Result<Announced> {
     if !i2p {
-        let response = read_answer(&answer.body)?;
+        let response = read_answer(tracker_url, &answer.body)?;
         let peers = response.iter_peers().map(TrackerPeer::Addr).collect();
         let seen_as = response.external_ip().zip(answer.from);
         return Ok(announced(
@@ -4181,7 +4242,7 @@ fn read_http_announce(
             seen_as,
         ));
     }
-    let response = read_answer_as::<tracker_comms_http::I2pPeers>(&answer.body)?;
+    let response = read_answer_as::<tracker_comms_http::I2pPeers>(tracker_url, &answer.body)?;
     if response.peers.named != 0 {
         debug!(
             named = response.peers.named,
@@ -4228,7 +4289,7 @@ fn announced<P>(
         warning: response
             .warning_message
             .as_ref()
-            .map(|m| redacted_tracker_text(&String::from_utf8_lossy(m.as_ref()))),
+            .map(|m| tracker_words(tracker_url, &String::from_utf8_lossy(m.as_ref()))),
         seen_as,
         body_len: Some(answer.body.len()),
         accepted: Accepted::default(),
@@ -4393,7 +4454,10 @@ impl UdpTracker {
             url_data: url_data(url),
         };
         let deadline = tokio::time::Instant::now() + completion_timeout(url, ask.completion);
-        let answer = udp.announce(host, port, request, deadline).await?;
+        let answer = udp
+            .announce(host, port, request, deadline)
+            .await
+            .map_err(|fault| fault.said_by(url))?;
         trace!(len = answer.peers.len(), "received announce response");
         Ok(Announced {
             peers: answer.peers.into_iter().map(TrackerPeer::I2p).collect(),
@@ -4431,7 +4495,8 @@ impl UdpTracker {
             url_data: url_data(&ask.tracker.url),
         };
 
-        match self.client.announce(addr, request, self.receive).await {
+        let answer = self.client.announce(addr, request, self.receive).await;
+        match answer.map_err(|fault| fault.said_by(&ask.tracker.url)) {
             Ok(response) => {
                 trace!(len = response.addrs.len(), "received announce response");
                 Ok(Announced {

@@ -7,6 +7,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::encryption::seal_value;
 use weaver_server_db::persistence::sql_runtime::SqlRuntime;
+use weaver_server_db::persistence::store_fault::{ConflictFault, SealedSecret};
 
 // The sealed password an archive opened with, of every queued job that
 // holds one: the key's index on the attribute rows walks only those rows.
@@ -48,9 +49,9 @@ impl JobsArchivePasswordInternalQueries for SqlDatabase {
     fn seal_validated_archive_password(&self, password: &str) -> Result<String, StateError> {
         let key = self
             .encryption_key()
-            .ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
+            .ok_or_else(|| StateError::from(ConflictFault::NoKey))?;
         seal_value(key, password)
-            .map_err(|_| StateError::Conflict("could not encrypt archive password".into()))
+            .map_err(|_| StateError::from(ConflictFault::NotSealed(SealedSecret::ArchivePassword)))
     }
 
     // The opened password, unsealed. Only tests read it back, to prove it
@@ -60,8 +61,7 @@ impl JobsArchivePasswordInternalQueries for SqlDatabase {
         use weaver_server_db::persistence::encryption::decrypt_value;
         use weaver_server_db::persistence::sql_runtime::SqlArg;
         let datastore = self.datastore();
-        let job_id =
-            i64::try_from(job_id).map_err(|_| StateError::Conflict("invalid job id".into()))?;
+        let job_id = i64::try_from(job_id).map_err(|_| StateError::from(ConflictFault::JobId))?;
         let sealed = self.run_sql_blocking_read(async move {
             if SqlRuntime::fetch_optional(
                 datastore.read_exec(),
@@ -101,9 +101,10 @@ impl JobsArchivePasswordInternalQueries for SqlDatabase {
             .map(|sealed| {
                 let key = self
                     .encryption_key()
-                    .ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
-                decrypt_value(key, &sealed)
-                    .map_err(|_| StateError::Conflict("could not decrypt archive password".into()))
+                    .ok_or_else(|| StateError::from(ConflictFault::NoKey))?;
+                decrypt_value(key, &sealed).map_err(|_| {
+                    StateError::from(ConflictFault::NotOpened(SealedSecret::ArchivePassword))
+                })
             })
             .transpose()
     }

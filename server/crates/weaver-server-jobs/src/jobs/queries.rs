@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 use weaver_server_db::persistence::{
     StateError,
     connection::Database,
@@ -28,9 +29,9 @@ pub struct InstallRowFacts {
 }
 
 fn md5_from_bytes(bytes: Vec<u8>) -> Result<[u8; 16], StateError> {
-    bytes.try_into().map_err(|value: Vec<u8>| {
-        StateError::Database(format!("invalid MD5 length: {}", value.len()))
-    })
+    bytes
+        .try_into()
+        .map_err(|value: Vec<u8>| StateError::from(JobStoreFault::Md5Length(value.len())))
 }
 
 // The root phase of a graph job, which is its status while it runs its

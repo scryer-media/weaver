@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fmt::Display;
 use std::io::Cursor;
-use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::{StoreFault, WriteLabel};
 
 #[cfg(test)]
 use crate::JobStatus;
@@ -28,8 +27,8 @@ struct RollupMetricsHistoryChunk {
     points: Vec<RollupMetricsHistoryPoint>,
 }
 
-fn db_err(error: impl Display) -> StateError {
-    StateError::Database(error.to_string())
+fn db_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 pub trait OperationsMetricsStoreQueries {
@@ -212,13 +211,17 @@ fn chunk_start_for_timestamp(timestamp_epoch_sec: i64, tier: MetricsHistoryTier)
 }
 
 fn serialize_chunk<T: Serialize>(payload: &T) -> Result<Vec<u8>, StateError> {
-    let encoded = rmp_serde::to_vec(payload).map_err(db_err)?;
+    let encoded = rmp_serde::to_vec(payload).map_err(unpackable)?;
     zstd::bulk::compress(&encoded, METRICS_HISTORY_COMPRESSION_LEVEL).map_err(db_err)
 }
 
 fn deserialize_chunk<T: DeserializeOwned>(blob: &[u8]) -> Result<T, StateError> {
     let decoded = zstd::stream::decode_all(Cursor::new(blob)).map_err(db_err)?;
-    rmp_serde::from_slice(&decoded).map_err(db_err)
+    rmp_serde::from_slice(&decoded).map_err(unpackable)
+}
+
+fn unpackable(error: impl std::error::Error + Send + Sync + 'static) -> StateError {
+    StateError::Database(StoreFault::Samples(Box::new(error)))
 }
 
 async fn load_chunk_blob_tx(

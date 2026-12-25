@@ -1108,7 +1108,7 @@ pub(crate) fn page_args(
     max: usize,
 ) -> Result<(usize, usize)> {
     let offset = decode_offset_cursor(after)
-        .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
+        .map_err(|refused| graphql_error(RefusalCode::CursorInvalid, refused.to_string()))?;
     Ok((
         offset,
         first.map_or(default, |first| first as usize).min(max),

@@ -27,6 +27,48 @@ fn parent_of(at: &Location) -> LocationRef<'_> {
         .unwrap_or_else(|| LocationRef::local(Path::new(".")))
 }
 
+// Why a move or a placement of a name was refused here, before or beside
+// anything the system said. Carried whole inside the `io::Error`, under the
+// kind its callers go by.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MoveRefused {
+    #[error("directory moves require copy fallback for no-overwrite placement")]
+    FolderNeedsCopy,
+    #[error("source is not a regular file: {0}")]
+    NotAFile(Location),
+    #[error("destination already exists: {0}")]
+    Taken(Location),
+    #[error("destination parent changed during copy: {0}")]
+    ParentChanged(Location),
+    #[error("destination parent is not a directory: {0}")]
+    ParentNotAFolder(Location),
+    #[error("unsupported move source")]
+    UnsupportedSource,
+    #[error("could not allocate temporary path for case-only rename")]
+    NoTemporaryName,
+}
+
+impl MoveRefused {
+    // The refusal `error` carries, when it is one.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref().and_then(|inner| inner.downcast_ref())
+    }
+}
+
+impl From<MoveRefused> for io::Error {
+    fn from(refused: MoveRefused) -> Self {
+        let kind = match &refused {
+            MoveRefused::FolderNeedsCopy => io::ErrorKind::Unsupported,
+            MoveRefused::NotAFile(_)
+            | MoveRefused::ParentNotAFolder(_)
+            | MoveRefused::UnsupportedSource => io::ErrorKind::InvalidInput,
+            MoveRefused::Taken(_) | MoveRefused::NoTemporaryName => io::ErrorKind::AlreadyExists,
+            MoveRefused::ParentChanged(_) => io::ErrorKind::Other,
+        };
+        Self::new(kind, refused)
+    }
+}
+
 // Moves a directory or a file and never replaces an existing target. Atomic
 // wherever the mount takes the exclusive rename; see `rename_down_the_ladder`
 // for the mounts that refuse it.
@@ -428,10 +470,7 @@ fn rename_down_the_ladder(
         };
     }
     if !source.is_folder() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "unsupported move source",
-        ));
+        return Err(MoveRefused::UnsupportedSource.into());
     }
     Ok(disk.rename_blocking(src, dst)?)
 }
@@ -794,17 +833,11 @@ fn place_on(
     }
 
     if source.is_folder() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "directory moves require copy fallback for no-overwrite placement",
-        ));
+        return Err(MoveRefused::FolderNeedsCopy.into());
     }
 
     if !source.is_plain_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("source is not a regular file: {src}"),
-        ));
+        return Err(MoveRefused::NotAFile(src.clone()).into());
     }
 
     let first = if src.share_key().is_some() {
@@ -845,10 +878,7 @@ fn place_on(
 }
 
 fn already_exists(dst: &Location) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        format!("destination already exists: {dst}"),
-    )
+    MoveRefused::Taken(dst.clone()).into()
 }
 
 // Whether either end is on a share, where no name is reserved: its server
@@ -997,9 +1027,7 @@ fn copy_file_no_overwrite_then_remove_source(
     let made_in = directory_fingerprint(disk, parent)?;
     file_cache::copy_on(disk, src, dst, |_| Ok(()))?;
     if directory_fingerprint(disk, parent)? != made_in {
-        return Err(io::Error::other(format!(
-            "destination parent changed during copy: {dst}"
-        )));
+        return Err(MoveRefused::ParentChanged(dst.clone()).into());
     }
     Ok(disk.remove_file_blocking(src)?)
 }
@@ -1037,10 +1065,7 @@ fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io:
     };
     disk.symlink_blocking(&target, dst, to)
         .map_err(|error| match error.cause() {
-            Cause::Exists => io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("destination already exists: {dst}"),
-            ),
+            Cause::Exists => already_exists(dst),
             Cause::NotFound
             | Cause::NoSpace
             | Cause::Quota
@@ -1118,10 +1143,7 @@ fn rename_equivalent_path(disk: &Disk, src: &Location, dst: &Location) -> io::Re
             }
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate temporary path for case-only rename",
-    ))
+    Err(MoveRefused::NoTemporaryName.into())
 }
 
 #[cfg(not(windows))]
@@ -1277,10 +1299,7 @@ fn directory_fingerprint<'a>(
     let at = at.into();
     let found = disk.stat_blocking(at)?;
     if !found.is_folder() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("destination parent is not a directory: {at}"),
-        ));
+        return Err(MoveRefused::ParentNotAFolder(at.to_location()).into());
     }
     // Through a link, as the look was; where a look names no file, the
     // folder is opened for it.
@@ -1441,6 +1460,46 @@ fn current_umask() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    // A caller goes by the kind, an operator reads the words, and the
+    // cause itself is there to ask for.
+    #[test]
+    fn a_refused_move_is_carried_whole() {
+        let at = || Location::local("/a/b");
+        for (refused, kind, words) in [
+            (
+                MoveRefused::FolderNeedsCopy,
+                io::ErrorKind::Unsupported,
+                "directory moves require copy fallback for no-overwrite placement",
+            ),
+            (
+                MoveRefused::NotAFile(at()),
+                io::ErrorKind::InvalidInput,
+                "source is not a regular file: /a/b",
+            ),
+            (
+                MoveRefused::Taken(at()),
+                io::ErrorKind::AlreadyExists,
+                "destination already exists: /a/b",
+            ),
+            (
+                MoveRefused::ParentChanged(at()),
+                io::ErrorKind::Other,
+                "destination parent changed during copy: /a/b",
+            ),
+            (
+                MoveRefused::ParentNotAFolder(at()),
+                io::ErrorKind::InvalidInput,
+                "destination parent is not a directory: /a/b",
+            ),
+        ] {
+            let error = io::Error::from(refused.clone());
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.to_string(), words);
+            assert_eq!(MoveRefused::of(&error), Some(&refused));
+        }
+        assert_eq!(MoveRefused::of(&io::Error::other("disk")), None);
+    }
+
     // A copy under way is no copy left behind: another run of the same job's
     // moves that sweeps its folder leaves it, takes a name of its own beside
     // it, and still removes one a dead run left.

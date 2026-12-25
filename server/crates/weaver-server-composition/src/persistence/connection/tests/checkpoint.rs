@@ -11,6 +11,7 @@ use crate::jobs::queries::JobsQueries;
 use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::{StoreFault, WorkerFault};
 
 fn checkpoint() -> Delta {
     let mut verdict = FeedVerdict::new(FeedStop::FirstArticles {
@@ -342,10 +343,13 @@ fn land_both(
 
 // A checkpoint that says when it is held and when it ends, and the control
 // that lets it go.
+// What a checkpoint's write answered.
+type Written = oneshot::Receiver<Result<(), Arc<StateError>>>;
+
 fn held_checkpoint() -> (
     CheckpointControl,
     mpsc::UnboundedReceiver<()>,
-    oneshot::Receiver<Result<(), StateError>>,
+    Written,
     impl FnOnce() -> CheckpointWrite + Send + 'static,
 ) {
     let control = CheckpointControl::default();
@@ -720,9 +724,12 @@ async fn a_checkpoint_that_panics_leaves_its_job_unheld() {
     .unwrap();
     failures
         .wait_for(|failures| {
-            failures
-                .get(&job)
-                .is_some_and(|error| error.contains("panic"))
+            failures.get(&job).is_some_and(|error| {
+                matches!(
+                    **error,
+                    StateError::Database(StoreFault::Worker(WorkerFault::CheckpointPanicked))
+                )
+            })
         })
         .await
         .unwrap();
@@ -757,11 +764,8 @@ async fn a_write_of_several_lanes_leaves_out_a_job_whose_checkpoint_waits_to_ret
         db.create_active_job(&postgres_sample_job(job)).unwrap();
     }
     // A failure the checkpoint retries and SQLite's own writer does not.
-    execute(
-        &db,
-        "CREATE TRIGGER busy_verdict BEFORE UPDATE OF feed_verdict ON active_jobs BEGIN SELECT RAISE(FAIL, 'deadlock detected'); END",
-        vec![],
-    );
+    let rolled_back = Arc::clone(&db.checkpoints_rolled_back);
+    rolled_back.store(true, std::sync::atomic::Ordering::Release);
     let mut paused = db.paused_checkpoints.subscribe();
     let control = CheckpointControl::default();
     let retry = control.clone();
@@ -792,7 +796,7 @@ async fn a_write_of_several_lanes_leaves_out_a_job_whose_checkpoint_waits_to_ret
         Ok(())
     })
     .unwrap();
-    execute(&db, "DROP TRIGGER busy_verdict", vec![]);
+    rolled_back.store(false, std::sync::atomic::Ordering::Release);
     control.resume();
     completion.await.unwrap().unwrap();
     assert!(

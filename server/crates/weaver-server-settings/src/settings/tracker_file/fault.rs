@@ -6,9 +6,7 @@
 
 use weaver_torrent::SslIdentityFault;
 
-use super::{
-    FIELD_PEER_TCP, FIELD_PEER_UTP, MAX_DECODED_BYTES, MAX_ENTRIES, MAX_UPLOAD_BYTES, TrackerRule,
-};
+use super::{MAX_DECODED_BYTES, MAX_ENTRIES, MAX_UPLOAD_BYTES, RuleField, TrackerRule};
 use crate::settings::faults::{ArchivePasswordsFault, PatternFault, Typed};
 
 #[derive(Debug, thiserror::Error)]
@@ -79,8 +77,12 @@ pub enum TrackerFileFault {
     #[error("{0} must be a [{0}] section.")]
     NotSection(Section),
     #[error("{field} is in both [required] and [recommended].")]
-    SetTwice { field: &'static str },
-    #[error("{FIELD_PEER_TCP} and {FIELD_PEER_UTP} cannot both be false.")]
+    SetTwice { field: RuleField },
+    #[error(
+        "{} and {} cannot both be false.",
+        RuleField::PeerTcp,
+        RuleField::PeerUtp
+    )]
     TransportsOff,
     #[error("{key} must be true or false.")]
     NotSwitch { key: String },
@@ -275,5 +277,5 @@ pub enum LockFault {
     #[error("{pattern} is locked by {tracker}'s tracker file; unbind the rule to remove it.")]
     Host { pattern: String, tracker: String },
     #[error("{field} is locked by {tracker}'s tracker file; unbind the rule to change it.")]
-    Field { field: String, tracker: String },
+    Field { field: RuleField, tracker: String },
 }

@@ -18,6 +18,7 @@ use weaver_server_composition::operations::backup::{catalog, logical, permission
 mod archive;
 mod automatic;
 pub(crate) use logical::OperationsBackupLogicalInternalQueries;
+mod faults;
 mod manifest;
 mod pending;
 mod restore;
@@ -29,6 +30,10 @@ pub use upgrade::{
     skip_upgrade_backup,
 };
 
+pub use self::faults::{
+    BackupFault, BackupIoFault, BackupSource, RestoreBlocked, RestoreFolder, RestoreKeyRefused,
+    RestoreWarning,
+};
 #[cfg(test)]
 pub(crate) use self::manifest::{BACKUP_SCOPE, required_category_remaps};
 pub use self::manifest::{

@@ -51,7 +51,7 @@ impl JobsQuery {
         after: Option<String>,
     ) -> Result<Vec<QueueItem>> {
         let offset = decode_offset_cursor(after.as_deref())
-            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
+            .map_err(|refused| graphql_error(RefusalCode::CursorInvalid, refused.to_string()))?;
         // A caller that names no size gets every matching row, as it always
         // has; one that does is held to the largest page.
         let limit = first.map_or(usize::MAX, |first| {
@@ -336,7 +336,7 @@ impl JobsQuery {
         #[graphql(desc = "The `nextCursor` of the page before.")] after: Option<String>,
     ) -> Result<Option<JobOutputResult>> {
         let cursor = decode_output_files_cursor(after.as_deref())
-            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
+            .map_err(|refused| graphql_error(RefusalCode::CursorInvalid, refused.to_string()))?;
         let offset = cursor.offset;
         let limit = first
             .unwrap_or(JOB_OUTPUT_FILES_DEFAULT_FIRST)

@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::WebhookColumn;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, seal_value};
@@ -29,8 +30,8 @@ use crate::refusal::WebhookRefusal;
 // leaves its id, which its deliveries go by, to no other.
 const LAST_ID_KEY: &str = "webhooks_last_id";
 
-fn corrupt(what: &str) -> StateError {
-    StateError::Database(format!("a stored webhook has no known {what}"))
+fn corrupt(what: WebhookColumn) -> StateError {
+    what.into()
 }
 
 fn seal(key: Option<&EncryptionKey>, secret: &str) -> Result<String, StateError> {
@@ -284,19 +285,19 @@ pub(crate) fn webhook<D: PostprocDatabase>(
             .opt_i64("route_feed")?
             .map(u32::try_from)
             .transpose()
-            .map_err(|_| corrupt("feed"))?;
+            .map_err(|_| corrupt(WebhookColumn::Feed))?;
         Ok(Some(Webhook {
             id,
             name: row.text("name")?,
             enabled: row.bool("enabled")?,
             events: events.remove(&id.0).unwrap_or_default(),
-            method: Method::from_persisted(&row.text("method")?).ok_or_else(|| corrupt("method"))?,
+            method: Method::from_persisted(&row.text("method")?).ok_or_else(|| corrupt(WebhookColumn::Method))?,
             address: open(key, Some(row.text("address")?)),
             destination: row.text("destination")?,
             route: WebhookRoute::from_persisted(&row.text("route_kind")?, feed)
-                .ok_or_else(|| corrupt("route"))?,
+                .ok_or_else(|| corrupt(WebhookColumn::Route))?,
             content_type: ContentType::from_persisted(&row.text("content_type")?)
-                .ok_or_else(|| corrupt("content type"))?,
+                .ok_or_else(|| corrupt(WebhookColumn::ContentType))?,
             body_template: row.opt_text("body_template")?,
             headers: headers
                 .iter()
@@ -349,7 +350,7 @@ pub(crate) fn feeds<D: PostprocDatabase>(db: &D) -> Result<Vec<(u32, String)>, S
         .await?
         .iter()
         .map(|row| {
-            let id = u32::try_from(row.i64("id")?).map_err(|_| corrupt("feed"))?;
+            let id = u32::try_from(row.i64("id")?).map_err(|_| corrupt(WebhookColumn::Feed))?;
             Ok((id, row.text("name")?))
         })
         .collect()
@@ -466,7 +467,7 @@ pub(crate) fn add<D: PostprocDatabase>(
                         &[SqlArg::Text(LAST_ID_KEY.into())],
                     )
                     .await?
-                    .map(|row| row.text("value")?.parse::<i64>().map_err(|_| corrupt("id")))
+                    .map(|row| row.text("value")?.parse::<i64>().map_err(|_| corrupt(WebhookColumn::Id)))
                     .transpose()?
                     .unwrap_or(0);
                 let id = last.max(given).saturating_add(1);

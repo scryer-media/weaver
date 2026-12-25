@@ -6,6 +6,7 @@
 // list of what the job put there stays with its history row.
 
 use std::sync::Arc;
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 
 use super::child_rows::{SENT_FILES_TABLE, delete_job_rows};
 use super::ids::JobId;
@@ -138,11 +139,8 @@ impl JobsShareSendPersistenceQueries for Database {
                     .opt_bytes("checkpoint")?
                     .and_then(|bytes| SendCheckpoint::new(bytes).ok());
                 Ok(ShareSendRow {
-                    share_id: u32::try_from(row.i64("share_id")?).map_err(|_| {
-                        StateError::Database(
-                            "a send's share id is outside the supported range".into(),
-                        )
-                    })?,
+                    share_id: u32::try_from(row.i64("share_id")?)
+                        .map_err(|_| StateError::from(JobStoreFault::SendShareId))?,
                     dest_dir: row.text("dest_dir")?,
                     file: row
                         .opt_text("file_rel")?

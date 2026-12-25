@@ -1088,15 +1088,20 @@ impl Pipeline {
     ) {
         // A `&'static str` per kind rather than a formatted name: this is on
         // the failure path of every dispatch pass while a server is refusing.
-        let metric = match error.kind() {
-            "provider_capacity" => "download.owned_lane.acquire_failed.provider_capacity",
-            "route_capacity" => "download.owned_lane.acquire_failed.route_capacity",
-            "local_capacity" => "download.owned_lane.acquire_failed.local_capacity",
-            "server_recovering" => "download.owned_lane.acquire_failed.server_recovering",
-            "credentials_refused" => "download.owned_lane.acquire_failed.credentials_refused",
-            "no_eligible_server" => "download.owned_lane.acquire_failed.no_eligible_server",
-            "selection_contended" => "download.owned_lane.acquire_failed.selection_contended",
-            _ => "download.owned_lane.acquire_failed.other",
+        use weaver_nntp::client::BlockingBodyLaneAcquireError as Refused;
+        let metric = match error {
+            Refused::ProviderCapacity(_) => "download.owned_lane.acquire_failed.provider_capacity",
+            Refused::RouteCapacity(_) => "download.owned_lane.acquire_failed.route_capacity",
+            Refused::LocalCapacity => "download.owned_lane.acquire_failed.local_capacity",
+            Refused::ServerRecovering => "download.owned_lane.acquire_failed.server_recovering",
+            Refused::CredentialsRefused { .. } => {
+                "download.owned_lane.acquire_failed.credentials_refused"
+            }
+            Refused::NoEligibleServer => "download.owned_lane.acquire_failed.no_eligible_server",
+            Refused::SelectionContended => "download.owned_lane.acquire_failed.selection_contended",
+            Refused::GroupsNotCarried { .. } | Refused::Other(_) => {
+                "download.owned_lane.acquire_failed.other"
+            }
         };
         weaver_server_base::runtime::perf_probe::record_value(metric, 1);
         self.last_owned_lane_acquire_failure_at = Some(Instant::now());
@@ -1126,7 +1131,7 @@ impl Pipeline {
             .collect();
         // Losing a selection race to another lane is ordinary and retries at
         // once. Only a window that swallowed more of them is worth a warning.
-        if error.kind() == "selection_contended" && suppressed_since_last == 0 {
+        if matches!(error, Refused::SelectionContended) && suppressed_since_last == 0 {
             debug!(
                 job_id = lease.job_id.0,
                 kind = error.kind(),

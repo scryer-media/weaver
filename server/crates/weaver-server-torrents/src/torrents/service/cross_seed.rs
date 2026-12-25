@@ -912,7 +912,9 @@ impl TorrentService {
         self.db(move |db| {
             #[cfg(any(test, feature = "test-support"))]
             if super::locked(&seams.proof_unread).is_some_and(|id| ids.contains(&id)) {
-                return Err(StateError::Database("unread".into()));
+                return Err(StateError::Database(
+                    crate::persistence::StoreFault::injected("unread"),
+                ));
             }
             StoredTorrents(db).sealed(&ids)
         })

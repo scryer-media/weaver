@@ -477,6 +477,16 @@ async fn fetch_pieces(
     .await;
 }
 
+// Ends the service's own tasks, its settle loop among them, as a stop does:
+// what falls due from here on waits for a stop.
+async fn unsettled(service: &TorrentService) {
+    let tasks = std::mem::take(&mut *locked(&service.inner.tasks));
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 // The torrent's session, running or paused, counts `pieces`, which its store
 // has, as it counts those it fetches itself once they are stored.
 fn session_counts(torrent: &Live, pieces: impl IntoIterator<Item = u32>) {

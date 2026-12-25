@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::ingest::{SubmissionOptions, SubmitNzbError, classify, submit_nzb_bytes_with_options};
@@ -21,27 +20,28 @@ use weaver_server_settings::categories::CategoryConfig;
 
 use super::WatchFolderConfig;
 use super::intake::{self, IntakeError};
+use super::scan_fault::{EntryFault, Marker, NameFor, RenameFault, RenamedAs, ScanFault, ScanStep};
 
 const PROCESSING_PREFIX: &str = ".weaver-processing-";
 const CLAIM_STALE_AFTER: Duration = Duration::from_secs(15 * 60);
 const TRANSIENT_ESCALATE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-const MARKER_SUFFIXES: [&str; 4] = [".queued", ".error", ".partial", ".processed"];
-const TERMINAL_MARKER_SUFFIXES: [&str; 3] = [".queued", ".error", ".partial"];
+// Left alone like a marked source, and never written here.
+const PROCESSED_SUFFIX: &str = ".processed";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug)]
 pub struct ScanIssue {
     pub path: String,
-    pub reason: String,
+    pub reason: ScanFault,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkerRename {
     pub from: String,
     pub to: String,
-    pub marker: String,
+    pub marker: RenamedAs,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default)]
 pub struct WatchFolderScanReport {
     pub discovered_files: Vec<String>,
     pub queued_nzbs: Vec<String>,
@@ -52,17 +52,17 @@ pub struct WatchFolderScanReport {
 }
 
 impl WatchFolderScanReport {
-    fn push_transient(&mut self, path: &Path, reason: impl Into<String>) {
+    fn push_transient(&mut self, path: &Path, reason: ScanFault) {
         self.transient_errors.push(ScanIssue {
             path: display_path(path),
-            reason: reason.into(),
+            reason,
         });
     }
 
-    fn push_permanent(&mut self, path: &Path, reason: impl Into<String>) {
+    fn push_permanent(&mut self, path: &Path, reason: ScanFault) {
         self.permanent_errors.push(ScanIssue {
             path: display_path(path),
-            reason: reason.into(),
+            reason,
         });
     }
 }
@@ -173,13 +173,13 @@ impl WatchFolderScanner {
             report.discovered_files.push(display_path(&candidate.path));
             let related_paths = match intake::related_candidate_paths(&candidate.path) {
                 Ok(paths) => paths,
-                Err(IntakeError::Transient(reason)) => {
-                    self.record_transient_or_escalate(&candidate.path, reason, &mut report)
+                Err(error @ IntakeError::Transient(_)) => {
+                    self.record_transient_or_escalate(&candidate.path, error.into(), &mut report)
                         .await;
                     continue;
                 }
-                Err(IntakeError::Permanent(reason)) => {
-                    report.push_permanent(&candidate.path, reason);
+                Err(error @ IntakeError::Permanent(_)) => {
+                    report.push_permanent(&candidate.path, error.into());
                     continue;
                 }
             };
@@ -197,7 +197,7 @@ impl WatchFolderScanner {
         for pending in unstable {
             self.record_transient_or_escalate(
                 &pending.candidate.path,
-                "file is not stable yet",
+                ScanFault::NotStable,
                 &mut report,
             )
             .await;
@@ -225,18 +225,14 @@ impl WatchFolderScanner {
             .and_then(|value| value.to_str())
             .map(str::to_string)
         else {
-            report.push_permanent(&source_path, "source filename is not valid UTF-8");
+            report.push_permanent(&source_path, ScanFault::NotUtf8);
             return;
         };
         let claimed = match ClaimedSource::claim(&source_path, pending.related_paths) {
             Ok(claimed) => claimed,
             Err(error) => {
-                self.record_transient_or_escalate(
-                    &source_path,
-                    format!("failed to claim source: {error}"),
-                    report,
-                )
-                .await;
+                self.record_transient_or_escalate(&source_path, ScanFault::Claim(error), report)
+                    .await;
                 return;
             }
         };
@@ -248,15 +244,15 @@ impl WatchFolderScanner {
         .await;
         let intake_output = match intake_result {
             Ok(Ok(output)) => output,
-            Ok(Err(IntakeError::Transient(reason))) => {
+            Ok(Err(error @ IntakeError::Transient(_))) => {
                 claimed.restore(report);
-                self.record_transient_or_escalate(&source_path, reason, report)
+                self.record_transient_or_escalate(&source_path, error.into(), report)
                     .await;
                 return;
             }
-            Ok(Err(IntakeError::Permanent(reason))) => {
-                report.push_permanent(&source_path, reason);
-                claimed.mark(".error", report);
+            Ok(Err(error @ IntakeError::Permanent(_))) => {
+                report.push_permanent(&source_path, error.into());
+                claimed.mark(Marker::Error, report);
                 self.clear_transient(&source_path).await;
                 return;
             }
@@ -264,7 +260,7 @@ impl WatchFolderScanner {
                 claimed.restore(report);
                 self.record_transient_or_escalate(
                     &source_path,
-                    format!("intake task failed: {error}"),
+                    ScanFault::IntakeTask(error),
                     report,
                 )
                 .await;
@@ -275,8 +271,8 @@ impl WatchFolderScanner {
         let mut queued = 0usize;
         let mut permanent = intake_output.permanent_errors.len();
         let mut transient = 0usize;
-        for reason in intake_output.permanent_errors {
-            report.push_permanent(&source_path, reason);
+        for fault in intake_output.permanent_errors {
+            report.push_permanent(&source_path, ScanFault::Permanent(fault));
         }
         for entry in intake_output.nzbs {
             let kind = classify(&entry.bytes);
@@ -299,13 +295,25 @@ impl WatchFolderScanner {
                         .queued_nzbs
                         .push(format!("{job_id}:{}", entry.filename));
                 }
-                Added::Permanent(error) => {
+                Added::Permanent(fault) => {
                     permanent += 1;
-                    report.push_permanent(&source_path, format!("{}: {error}", entry.filename));
+                    report.push_permanent(
+                        &source_path,
+                        ScanFault::Entry {
+                            name: entry.filename,
+                            fault,
+                        },
+                    );
                 }
-                Added::Transient(error) => {
+                Added::Transient(fault) => {
                     transient += 1;
-                    report.push_transient(&source_path, format!("{}: {error}", entry.filename));
+                    report.push_transient(
+                        &source_path,
+                        ScanFault::Entry {
+                            name: entry.filename,
+                            fault,
+                        },
+                    );
                 }
             }
         }
@@ -313,28 +321,24 @@ impl WatchFolderScanner {
         match source_disposition(queued, permanent, transient) {
             SourceDisposition::RestoreForRetry => {
                 claimed.restore(report);
-                self.record_transient_or_escalate(
-                    &source_path,
-                    "all NZB submissions failed transiently",
-                    report,
-                )
-                .await;
+                self.record_transient_or_escalate(&source_path, ScanFault::AllPutOff, report)
+                    .await;
             }
             SourceDisposition::MarkError if queued == 0 && permanent == 0 => {
-                report.push_permanent(&source_path, "input did not contain any NZB files");
-                claimed.mark(".error", report);
+                report.push_permanent(&source_path, ScanFault::NoNzbs);
+                claimed.mark(Marker::Error, report);
                 self.clear_transient(&source_path).await;
             }
             SourceDisposition::MarkError => {
-                claimed.mark(".error", report);
+                claimed.mark(Marker::Error, report);
                 self.clear_transient(&source_path).await;
             }
             SourceDisposition::MarkQueued => {
-                claimed.mark(".queued", report);
+                claimed.mark(Marker::Queued, report);
                 self.clear_transient(&source_path).await;
             }
             SourceDisposition::MarkPartial => {
-                claimed.mark(".partial", report);
+                claimed.mark(Marker::Partial, report);
                 self.clear_transient(&source_path).await;
             }
         }
@@ -362,36 +366,37 @@ impl WatchFolderScanner {
         .await
         {
             Ok(job) => Added::Queued(job.job_id.0),
-            Err(error) if is_permanent_submit_error(&error) => Added::Permanent(error.to_string()),
-            Err(error) => Added::Transient(error.to_string()),
+            Err(error) if is_permanent_submit_error(&error) => {
+                Added::Permanent(EntryFault::Submit(Box::new(error)))
+            }
+            Err(error) => Added::Transient(EntryFault::Submit(Box::new(error))),
         }
     }
 
     async fn record_transient_or_escalate(
         &self,
         path: &Path,
-        reason: impl Into<String>,
+        fault: ScanFault,
         report: &mut WatchFolderScanReport,
     ) {
-        let reason = reason.into();
         let fingerprint = fingerprint(path).ok();
         let should_escalate = {
             let mut tracker = self.transient_tracker.lock().await;
             tracker.record(path, fingerprint, SystemTime::now())
         };
         if !should_escalate {
-            report.push_transient(path, reason);
+            report.push_transient(path, fault);
             return;
         }
 
         report.push_permanent(
             path,
-            format!(
-                "transient input exceeded {} seconds: {reason}",
-                TRANSIENT_ESCALATE_AFTER.as_secs()
-            ),
+            ScanFault::PutOffTooLong {
+                after_secs: TRANSIENT_ESCALATE_AFTER.as_secs(),
+                fault: Box::new(fault),
+            },
         );
-        mark_existing_source(path, ".error", report);
+        mark_existing_source(path, Marker::Error, report);
         self.clear_transient(path).await;
     }
 
@@ -403,8 +408,8 @@ impl WatchFolderScanner {
 // How one entry of a source went.
 enum Added {
     Queued(u64),
-    Permanent(String),
-    Transient(String),
+    Permanent(EntryFault),
+    Transient(EntryFault),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,7 +516,7 @@ fn discover_candidates(
             let Some(category) = category_map.get(&name.to_ascii_lowercase()).cloned() else {
                 skipped.push(ScanIssue {
                     path: display_path(&path),
-                    reason: "unknown category subfolder".to_string(),
+                    reason: ScanFault::UnknownCategory,
                 });
                 continue;
             };
@@ -542,7 +547,7 @@ fn discover_files_in_dir(
         if should_ignore_file_name(name) {
             skipped.push(ScanIssue {
                 path: display_path(&path),
-                reason: "ignored marker-suffixed file".to_string(),
+                reason: ScanFault::Marked,
             });
             continue;
         }
@@ -554,7 +559,7 @@ fn discover_files_in_dir(
         } else {
             skipped.push(ScanIssue {
                 path: display_path(&path),
-                reason: unsupported_input_reason(name).to_string(),
+                reason: unsupported_input(name),
             });
         }
     }
@@ -566,15 +571,18 @@ fn should_ignore_file_name(name: &str) -> bool {
         return true;
     }
     let lower = name.to_ascii_lowercase();
-    MARKER_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
+    lower.ends_with(PROCESSED_SUFFIX)
+        || Marker::ALL
+            .iter()
+            .any(|marker| lower.ends_with(marker.suffix()))
 }
 
-fn unsupported_input_reason(name: &str) -> &'static str {
+fn unsupported_input(name: &str) -> ScanFault {
     match weaver_model::files::FileRole::from_filename(name) {
         weaver_model::files::FileRole::RarVolume { .. }
         | weaver_model::files::FileRole::SevenZipSplit { .. }
-        | weaver_model::files::FileRole::SplitFile { .. } => "waiting for first archive volume",
-        _ => "unsupported watch-folder input",
+        | weaver_model::files::FileRole::SplitFile { .. } => ScanFault::AwaitsFirstVolume,
+        _ => ScanFault::Unsupported,
     }
 }
 
@@ -628,9 +636,9 @@ async fn add_to_class(intake: &dyn ClassIntake, submission: Submission) -> Added
 // change of route or settings can lift it.
 fn refused(refusal: AddRefusal) -> Added {
     if refusal.transient() {
-        Added::Transient(refusal.text)
+        Added::Transient(EntryFault::Refused(refusal))
     } else {
-        Added::Permanent(refusal.text)
+        Added::Permanent(EntryFault::Refused(refusal))
     }
 }
 
@@ -667,14 +675,12 @@ struct ClaimedSource {
 }
 
 impl ClaimedSource {
-    fn claim(source_path: &Path, related_paths: Vec<PathBuf>) -> std::io::Result<Self> {
+    fn claim(source_path: &Path, related_paths: Vec<PathBuf>) -> Result<Self, RenameFault> {
         let file_name = source_path
             .file_name()
             .and_then(|value| value.to_str())
-            .ok_or_else(|| std::io::Error::other("source filename is not valid UTF-8"))?;
-        let parent = source_path
-            .parent()
-            .ok_or_else(|| std::io::Error::other("source path has no parent"))?;
+            .ok_or(RenameFault::NotUtf8)?;
+        let parent = source_path.parent().ok_or(RenameFault::NoParent)?;
         for suffix in 0..1000 {
             let candidate_name = format!("{PROCESSING_PREFIX}{suffix}-{file_name}");
             let candidate = parent.join(candidate_name);
@@ -690,13 +696,10 @@ impl ClaimedSource {
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "could not find an unused processing filename",
-        ))
+        Err(RenameFault::NoFreeName(NameFor::Claim))
     }
 
     fn restore(self, report: &mut WatchFolderScanReport) {
@@ -704,17 +707,19 @@ impl ClaimedSource {
             &Location::local(&self.claimed_path),
             &Location::local(&self.original_path),
         ) {
-            report.push_transient(
-                &self.original_path,
-                format!("failed to restore claimed source: {error}"),
-            );
+            report.push_transient(&self.original_path, ScanFault::Restore(error));
         }
     }
 
-    fn mark(self, marker: &str, report: &mut WatchFolderScanReport) {
+    fn mark(self, marker: Marker, report: &mut WatchFolderScanReport) {
         match append_marker(&self.claimed_path, &self.original_path, marker) {
             Ok(marked_path) => {
-                report_marker_rename(report, &self.original_path, &marked_path, marker);
+                report_marker_rename(
+                    report,
+                    &self.original_path,
+                    &marked_path,
+                    RenamedAs::Marked(marker),
+                );
                 for path in self
                     .related_original_paths
                     .into_iter()
@@ -723,28 +728,32 @@ impl ClaimedSource {
                     mark_existing_source(&path, marker, report);
                 }
             }
-            Err(error) => report.push_transient(
-                &self.original_path,
-                format!("failed to append marker {marker}: {error}"),
-            ),
+            Err(fault) => {
+                report.push_transient(&self.original_path, ScanFault::Mark { marker, fault })
+            }
         }
     }
 }
 
-fn mark_existing_source(path: &Path, marker: &str, report: &mut WatchFolderScanReport) {
+fn mark_existing_source(path: &Path, marker: Marker, report: &mut WatchFolderScanReport) {
     match append_marker(path, path, marker) {
-        Ok(marked_path) => report_marker_rename(report, path, &marked_path, marker),
-        Err(error) => {
-            report.push_transient(path, format!("failed to append marker {marker}: {error}"))
+        Ok(marked_path) => {
+            report_marker_rename(report, path, &marked_path, RenamedAs::Marked(marker))
         }
+        Err(fault) => report.push_transient(path, ScanFault::Mark { marker, fault }),
     }
 }
 
-fn report_marker_rename(report: &mut WatchFolderScanReport, from: &Path, to: &Path, marker: &str) {
+fn report_marker_rename(
+    report: &mut WatchFolderScanReport,
+    from: &Path,
+    to: &Path,
+    marker: RenamedAs,
+) {
     report.marker_renamed_sources.push(MarkerRename {
         from: display_path(from),
         to: display_path(to),
-        marker: marker.to_string(),
+        marker,
     });
 }
 
@@ -780,9 +789,10 @@ fn recover_stale_claims_in_dir(
             Err(error) => {
                 report.push_transient(
                     dir,
-                    format!(
-                        "failed to read watch folder entry during stale claim recovery: {error}"
-                    ),
+                    ScanFault::EntryUnread {
+                        during: ScanStep::StaleClaims,
+                        error,
+                    },
                 );
                 continue;
             }
@@ -793,9 +803,10 @@ fn recover_stale_claims_in_dir(
             Err(error) => {
                 report.push_transient(
                     &path,
-                    format!(
-                        "failed to inspect watch folder entry during stale claim recovery: {error}"
-                    ),
+                    ScanFault::EntryNotInspected {
+                        during: ScanStep::StaleClaims,
+                        error,
+                    },
                 );
                 continue;
             }
@@ -812,10 +823,7 @@ fn recover_stale_claims_in_dir(
         let stat = match entry.stat_blocking() {
             Ok(stat) => stat,
             Err(error) => {
-                report.push_transient(
-                    &path,
-                    format!("failed to inspect stale processing claim: {error}"),
-                );
+                report.push_transient(&path, ScanFault::ClaimNotInspected(error));
                 continue;
             }
         };
@@ -827,33 +835,20 @@ fn recover_stale_claims_in_dir(
         }) {
             continue;
         }
-        let target = match stale_claim_restore_path(dir, original_name) {
-            Ok(target) => target,
-            Err(error) => {
-                report.push_transient(
-                    &path,
-                    format!("failed to choose stale claim recovery path: {error}"),
-                );
-                continue;
-            }
-        };
+        let target = stale_claim_restore_path(dir, original_name);
         match runtime_fs::rename_no_overwrite(&Location::local(&path), &Location::local(&target)) {
-            Ok(()) => report_marker_rename(report, &path, &target, "recovered"),
+            Ok(()) => report_marker_rename(report, &path, &target, RenamedAs::Recovered),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 match recover_stale_claim_with_collision_suffix(&path, dir, original_name) {
                     Ok(marked_path) => {
-                        report_marker_rename(report, &path, &marked_path, "recovered")
+                        report_marker_rename(report, &path, &marked_path, RenamedAs::Recovered)
                     }
-                    Err(error) => report.push_transient(
-                        &path,
-                        format!("failed to recover stale processing claim: {error}"),
-                    ),
+                    Err(error) => report.push_transient(&path, ScanFault::ClaimNotRecovered(error)),
                 }
             }
-            Err(error) => report.push_transient(
-                &target,
-                format!("failed to recover stale processing claim: {error}"),
-            ),
+            Err(error) => {
+                report.push_transient(&target, ScanFault::ClaimNotRecovered(error.into()))
+            }
         }
     }
     Ok(())
@@ -869,32 +864,29 @@ fn original_name_from_claim(name: &str) -> Option<&str> {
     Some(original)
 }
 
-fn stale_claim_restore_path(dir: &Path, original_name: &str) -> std::io::Result<PathBuf> {
+fn stale_claim_restore_path(dir: &Path, original_name: &str) -> PathBuf {
     let original = dir.join(original_name);
     if !exists(&original) {
-        return Ok(original);
+        return original;
     }
-    Ok(stale_claim_restore_collision_path(dir, original_name, 1))
+    stale_claim_restore_collision_path(dir, original_name, 1)
 }
 
 fn recover_stale_claim_with_collision_suffix(
     path: &Path,
     dir: &Path,
     original_name: &str,
-) -> std::io::Result<PathBuf> {
+) -> Result<PathBuf, RenameFault> {
     for suffix in 1..1000 {
         let candidate = stale_claim_restore_collision_path(dir, original_name, suffix);
         match runtime_fs::rename_no_overwrite(&Location::local(path), &Location::local(&candidate))
         {
             Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "could not find an unused stale claim recovery filename",
-    ))
+    Err(RenameFault::NoFreeName(NameFor::Recovery))
 }
 
 fn stale_claim_restore_collision_path(dir: &Path, original_name: &str, suffix: usize) -> PathBuf {
@@ -929,7 +921,7 @@ fn reconcile_related_volume_residue_in_dir(
     dir: &Path,
     report: &mut WatchFolderScanReport,
 ) -> Result<(), WatchFolderScannerError> {
-    let mut marked_first_volumes = HashMap::<ArchiveSetKey, &'static str>::new();
+    let mut marked_first_volumes = HashMap::<ArchiveSetKey, Marker>::new();
     let mut unmarked_later_volumes = Vec::<(PathBuf, ArchiveSetKey)>::new();
 
     for entry in Disk::local().list_blocking(&Location::local(dir))? {
@@ -938,7 +930,10 @@ fn reconcile_related_volume_residue_in_dir(
             Err(error) => {
                 report.push_transient(
                     dir,
-                    format!("failed to read watch folder entry during volume residue reconciliation: {error}"),
+                    ScanFault::EntryUnread {
+                        during: ScanStep::VolumeResidue,
+                        error,
+                    },
                 );
                 continue;
             }
@@ -949,7 +944,10 @@ fn reconcile_related_volume_residue_in_dir(
             Err(error) => {
                 report.push_transient(
                     &path,
-                    format!("failed to inspect watch folder entry during volume residue reconciliation: {error}"),
+                    ScanFault::EntryNotInspected {
+                        during: ScanStep::VolumeResidue,
+                        error,
+                    },
                 );
                 continue;
             }
@@ -983,19 +981,19 @@ fn reconcile_related_volume_residue_in_dir(
 
     for (path, key) in unmarked_later_volumes {
         if let Some(marker) = marked_first_volumes.get(&key) {
-            mark_existing_source(&path, marker, report);
+            mark_existing_source(&path, *marker, report);
         }
     }
 
     Ok(())
 }
 
-fn strip_terminal_marker(name: &str) -> Option<(&str, &'static str)> {
+fn strip_terminal_marker(name: &str) -> Option<(&str, Marker)> {
     let lower = name.to_ascii_lowercase();
-    TERMINAL_MARKER_SUFFIXES.iter().find_map(|marker| {
+    Marker::ALL.into_iter().find_map(|marker| {
         lower
-            .ends_with(marker)
-            .then(|| (&name[..name.len() - marker.len()], *marker))
+            .ends_with(marker.suffix())
+            .then(|| (&name[..name.len() - marker.suffix().len()], marker))
     })
 }
 
@@ -1025,15 +1023,13 @@ fn archive_set_key(name: &str) -> Option<(ArchiveSetKey, u32)> {
 fn append_marker(
     current_path: &Path,
     original_path: &Path,
-    marker: &str,
-) -> std::io::Result<PathBuf> {
+    marker: Marker,
+) -> Result<PathBuf, RenameFault> {
     let file_name = original_path
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| std::io::Error::other("source filename is not valid UTF-8"))?;
-    let parent = original_path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("source path has no parent"))?;
+        .ok_or(RenameFault::NotUtf8)?;
+    let parent = original_path.parent().ok_or(RenameFault::NoParent)?;
     for suffix in 0..1000 {
         let candidate_name = if suffix == 0 {
             format!("{file_name}{marker}")
@@ -1047,13 +1043,10 @@ fn append_marker(
         ) {
             Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "could not find an unused marker filename",
-    ))
+    Err(RenameFault::NoFreeName(NameFor::Marker))
 }
 
 fn is_permanent_submit_error(error: &SubmitNzbError) -> bool {
@@ -1105,7 +1098,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(skipped.len(), 1);
-        assert_eq!(skipped[0].reason, "unknown category subfolder");
+        assert!(matches!(skipped[0].reason, ScanFault::UnknownCategory));
 
         let paths = candidates
             .iter()
@@ -1146,12 +1139,12 @@ mod tests {
         assert!(
             skipped
                 .iter()
-                .any(|issue| issue.reason == "ignored marker-suffixed file")
+                .any(|issue| matches!(issue.reason, ScanFault::Marked))
         );
         assert!(
             skipped
                 .iter()
-                .any(|issue| issue.reason == "unsupported watch-folder input")
+                .any(|issue| matches!(issue.reason, ScanFault::Unsupported))
         );
     }
 
@@ -1162,7 +1155,7 @@ mod tests {
         fs::write(&source, b"nzb").unwrap();
         fs::write(temp.path().join("release.nzb.gz.queued"), b"old").unwrap();
 
-        let marked = append_marker(&source, &source, ".queued").unwrap();
+        let marked = append_marker(&source, &source, Marker::Queued).unwrap();
 
         assert_eq!(
             marked.file_name().and_then(|value| value.to_str()),
@@ -1208,7 +1201,10 @@ mod tests {
         assert!(temp.path().join("release.nzb").exists());
         assert!(!claimed.exists());
         assert_eq!(report.marker_renamed_sources.len(), 1);
-        assert_eq!(report.marker_renamed_sources[0].marker, "recovered");
+        assert_eq!(
+            report.marker_renamed_sources[0].marker,
+            RenamedAs::Recovered
+        );
     }
 
     #[test]
@@ -1264,7 +1260,7 @@ mod tests {
         let claimed = ClaimedSource::claim(&first, vec![first.clone(), second.clone()]).unwrap();
         let mut report = WatchFolderScanReport::default();
 
-        claimed.mark(".queued", &mut report);
+        claimed.mark(Marker::Queued, &mut report);
 
         assert!(temp.path().join("release.part1.rar.queued").exists());
         assert!(temp.path().join("release.part2.rar.queued").exists());
@@ -1282,7 +1278,10 @@ mod tests {
 
         assert!(temp.path().join("release.part2.rar.queued").exists());
         assert_eq!(report.marker_renamed_sources.len(), 1);
-        assert_eq!(report.marker_renamed_sources[0].marker, ".queued");
+        assert_eq!(
+            report.marker_renamed_sources[0].marker,
+            RenamedAs::Marked(Marker::Queued)
+        );
     }
 
     #[test]
@@ -1301,7 +1300,10 @@ mod tests {
             b"existing"
         );
         assert_eq!(report.marker_renamed_sources.len(), 1);
-        assert_eq!(report.marker_renamed_sources[0].marker, ".partial");
+        assert_eq!(
+            report.marker_renamed_sources[0].marker,
+            RenamedAs::Marked(Marker::Partial)
+        );
     }
 
     #[test]

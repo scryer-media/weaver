@@ -144,7 +144,7 @@ impl Shared {
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || rows_of(posting.store(), &db))
             .await
-            .map_err(|error| StateError::Database(error.to_string()))?
+            .map_err(StateError::TaskEnded)?
     }
 
     fn take(&self, rows: Rows) {

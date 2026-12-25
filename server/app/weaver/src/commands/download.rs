@@ -13,9 +13,9 @@ use crate::{shutdown, wiring};
 use weaver_server_core::Database;
 use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::ingest::{self, SubmissionOptions, SubmitNzbError};
-use weaver_server_core::jobs::{DuplicateMode, JobId, JobStatus, SubmissionOrigin};
+use weaver_server_core::jobs::{DuplicateMode, JobFailure, JobId, JobStatus, SubmissionOrigin};
 use weaver_server_core::settings::Config;
-use weaver_server_core::{Pipeline, SchedulerHandle};
+use weaver_server_core::{Pipeline, SchedulerError, SchedulerHandle};
 use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
 #[allow(clippy::too_many_arguments)]
@@ -390,11 +390,35 @@ async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
     }
 }
 
+// Why a standalone job has no delivery to report.
+#[derive(Debug)]
+enum NotEnded {
+    Failed(JobFailure),
+    EventsClosed,
+    StatusUnread(SchedulerError),
+}
+
+impl std::fmt::Display for NotEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(failure) => write!(f, "{failure}"),
+            Self::EventsClosed => {
+                f.write_str("pipeline event stream closed before the job reached a terminal status")
+            }
+            Self::StatusUnread(error) => {
+                write!(f, "could not read standalone job status: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for NotEnded {}
+
 async fn wait_for_job_terminal(
     events: &mut broadcast::Receiver<PipelineEvent>,
     handle: &SchedulerHandle,
     job_id: JobId,
-) -> Result<Ended, String> {
+) -> Result<Ended, NotEnded> {
     let mut status_tick = tokio::time::interval(std::time::Duration::from_millis(250));
     loop {
         tokio::select! {
@@ -407,21 +431,21 @@ async fn wait_for_job_terminal(
                         return Ok(ended);
                     }
                 }
-                Ok(PipelineEvent::JobFailed { job_id: failed, failure }) if failed == job_id => return Err(failure.to_string()),
+                Ok(PipelineEvent::JobFailed { job_id: failed, failure }) if failed == job_id => return Err(NotEnded::Failed(failure)),
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(count)) => {
                     tracing::warn!(job_id = job_id.0, count, "standalone download event receiver lagged; checking job status");
                 }
-                Err(broadcast::error::RecvError::Closed) => return Err("pipeline event stream closed before the job reached a terminal status".to_string()),
+                Err(broadcast::error::RecvError::Closed) => return Err(NotEnded::EventsClosed),
             },
             _ = status_tick.tick() => match handle.get_job(job_id) {
                 Ok(job) => match &job.status {
-                    JobStatus::Failed { error } => return Err(error.to_string()),
+                    JobStatus::Failed { error } => return Err(NotEnded::Failed(error.clone())),
                     status => if let Some(ended) = Ended::of(status) {
                         return Ok(ended);
                     },
                 },
-                Err(error) => return Err(format!("could not read standalone job status: {error}")),
+                Err(error) => return Err(NotEnded::StatusUnread(error)),
             },
         }
     }

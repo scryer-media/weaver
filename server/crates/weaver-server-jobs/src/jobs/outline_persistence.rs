@@ -8,7 +8,22 @@
 //   ([groups, ...], [(full_name, groups_index, date, articles, bytes), ...])
 
 use std::collections::HashMap;
-use weaver_server_db::persistence::{StateError, sql_runtime::db_err};
+use weaver_server_db::persistence::{StateError, StoreFault, sql_runtime::db_err};
+
+// Why a stored outline does not read.
+#[derive(Debug, thiserror::Error)]
+pub enum OutlineFault {
+    #[error("empty outline")]
+    Empty,
+    #[error("outline format {0} is not {OUTLINE_FORMAT}")]
+    Format(u8),
+    #[error("{0}")]
+    Compressed(std::io::Error),
+    #[error("{0}")]
+    Body(rmp_serde::decode::Error),
+    #[error("outline file names group list {0}, which it lacks")]
+    GroupList(u32),
+}
 
 // One posted file of the outline, in the NZB's file order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +66,8 @@ pub fn encode_outline_files(files: &[OutlineFile]) -> Result<Vec<u8>, StateError
             )
         })
         .collect();
-    let body = rmp_serde::to_vec(&(lists, rows)).map_err(db_err)?;
+    let body = rmp_serde::to_vec(&(lists, rows))
+        .map_err(|error| StateError::Database(StoreFault::Outline(Box::new(error))))?;
     let packed = zstd::bulk::compress(&body, OUTLINE_ZSTD_LEVEL).map_err(db_err)?;
     let mut blob = Vec::with_capacity(1 + packed.len());
     blob.push(OUTLINE_FORMAT);
@@ -61,20 +77,20 @@ pub fn encode_outline_files(files: &[OutlineFile]) -> Result<Vec<u8>, StateError
 
 // The files of a stored blob. Every failure is total: a blob that is not
 // exactly one outline of this format holds no file.
-pub fn decode_outline_files(blob: &[u8]) -> Result<Vec<OutlineFile>, String> {
-    let (&format, packed) = blob.split_first().ok_or("empty outline")?;
+pub fn decode_outline_files(blob: &[u8]) -> Result<Vec<OutlineFile>, OutlineFault> {
+    let (&format, packed) = blob.split_first().ok_or(OutlineFault::Empty)?;
     if format != OUTLINE_FORMAT {
-        return Err(format!("outline format {format} is not {OUTLINE_FORMAT}"));
+        return Err(OutlineFault::Format(format));
     }
-    let body = zstd::stream::decode_all(packed).map_err(|error| error.to_string())?;
+    let body = zstd::stream::decode_all(packed).map_err(OutlineFault::Compressed)?;
     let (lists, rows): (Vec<Vec<String>>, Vec<ReadFile>) =
-        rmp_serde::from_slice(&body).map_err(|error| error.to_string())?;
+        rmp_serde::from_slice(&body).map_err(OutlineFault::Body)?;
     rows.into_iter()
         .map(|(full_name, at, date, articles, bytes)| {
             let groups = lists
                 .get(at as usize)
                 .cloned()
-                .ok_or_else(|| format!("outline file names group list {at}, which it lacks"))?;
+                .ok_or(OutlineFault::GroupList(at))?;
             Ok(OutlineFile {
                 full_name,
                 groups,

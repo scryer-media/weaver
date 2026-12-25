@@ -77,7 +77,7 @@ pub async fn url_completed<D: PostprocDatabase>(
         raise_queue_event(&worker_db, RaisedEvent::new(context, facts))
     })
     .await
-    .map_err(|error| StateError::Database(error.to_string()))?
+    .map_err(StateError::TaskEnded)?
 }
 
 pub fn mark_history_good<D: PostprocDatabase>(db: &D, job_id: JobId) -> Result<bool, StateError> {

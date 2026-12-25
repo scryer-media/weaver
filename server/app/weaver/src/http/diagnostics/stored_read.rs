@@ -43,7 +43,7 @@ use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::shares::SharesPersistenceQueries;
-use weaver_server_disk::store::{Cause, Disk, Location};
+use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 use weaver_server_rules_store::RulesStore;
 
 use super::archive::{ManifestStep, ManifestTable};
@@ -556,17 +556,32 @@ fn go(on: bool) -> Option<()> {
     on.then_some(())
 }
 
+// Why the scripts directory's names were not read.
+enum ScriptsUnread {
+    Store(weaver_server_core::StateError),
+    Disk(DiskError),
+}
+
+impl std::fmt::Display for ScriptsUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(error) => write!(f, "{error}"),
+            Self::Disk(error) => write!(f, "{error}"),
+        }
+    }
+}
+
 // The scripts directory and every script file in it.
-fn script_directory(db: &Database) -> Result<(Option<String>, Vec<String>), String> {
+fn script_directory(db: &Database) -> Result<(Option<String>, Vec<String>), ScriptsUnread> {
     let dir = db
         .diagnostic_script_directory()
-        .map_err(|error| error.to_string())?;
+        .map_err(ScriptsUnread::Store)?;
     let mut scripts = Vec::new();
     if let Some(dir) = &dir {
         match Disk::local().list_blocking(&Location::local(dir.as_str())) {
             Ok(entries) => {
                 for entry in entries {
-                    let entry = entry.map_err(|error| error.to_string())?;
+                    let entry = entry.map_err(ScriptsUnread::Disk)?;
                     let name = entry.name().to_string_lossy().into_owned();
                     if !name.starts_with('.') {
                         scripts.push(name);
@@ -574,7 +589,7 @@ fn script_directory(db: &Database) -> Result<(Option<String>, Vec<String>), Stri
                 }
             }
             Err(error) if error.cause() == Cause::NotFound => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(ScriptsUnread::Disk(error)),
         }
     }
     Ok((dir, scripts))
@@ -896,7 +911,7 @@ impl<R: Read> Read for Counted<R> {
 pub(super) fn posted_names_with(
     nzb: &[u8],
     context: &mut zstd::zstd_safe::DCtx<'static>,
-) -> Result<(NzbNames, u64), String> {
+) -> Result<(NzbNames, u64), weaver_nzb::NzbError> {
     if nzb.starts_with(&ZSTD_MAGIC) {
         let mut reader = BufReader::with_capacity(
             PARSE_BUFFER,
@@ -905,11 +920,10 @@ pub(super) fn posted_names_with(
                 bytes: 0,
             },
         );
-        let names =
-            weaver_nzb::parse_nzb_names_reader(&mut reader).map_err(|error| error.to_string())?;
+        let names = weaver_nzb::parse_nzb_names_reader(&mut reader)?;
         Ok((names, reader.get_ref().bytes))
     } else {
-        let names = weaver_nzb::parse_nzb_names_reader(nzb).map_err(|error| error.to_string())?;
+        let names = weaver_nzb::parse_nzb_names_reader(nzb)?;
         Ok((names, nzb.len() as u64))
     }
 }

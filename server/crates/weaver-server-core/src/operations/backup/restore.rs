@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::{BackupFault, RestoreFolder};
 use crate::settings::service::SettingsServiceQueries;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use weaver_server_db::persistence::store_fault::BackupStoreFault;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection, Row, Sqlite, Transaction};
@@ -43,13 +46,13 @@ fn resolve_restore_paths(
     options: &RestoreOptions,
 ) -> Result<ResolvedRestorePaths, BackupServiceError> {
     take_folder_here(options.data_dir.trim(), None).map_err(unusable)?;
-    let data = absolute_restore_path("data_dir", &options.data_dir)?;
+    let data = absolute_restore_path(RestoreFolder::Data, &options.data_dir)?;
     let intermediate = match normalized_optional_path(&options.intermediate_dir) {
-        Some(path) => restore_job_folder("intermediate_dir", &path)?,
+        Some(path) => restore_job_folder(RestoreFolder::Intermediate, &path)?,
         None => Location::local(data.join("intermediate")),
     };
     let complete = match normalized_optional_path(&options.complete_dir) {
-        Some(path) => restore_job_folder("complete_dir", &path)?,
+        Some(path) => restore_job_folder(RestoreFolder::Complete, &path)?,
         None => Location::local(data.join("complete")),
     };
     Ok(ResolvedRestorePaths {
@@ -81,35 +84,39 @@ pub(crate) fn normalize_restore_options(
 }
 
 fn unusable(refused: FolderRefused) -> BackupServiceError {
-    BackupServiceError::Validation(refused.to_string())
+    BackupServiceError::Validation(BackupFault::Folder(Arc::new(refused)))
 }
 
 // A folder jobs work in or are delivered to, which may be on a share. Whether
 // the share answers is not asked: the restore is of what was saved.
-fn restore_job_folder(label: &str, value: &str) -> Result<Location, BackupServiceError> {
-    let at = Location::parse(value.trim())
-        .map_err(|why| BackupServiceError::Validation(format!("{label}: {why}")))?;
+fn restore_job_folder(folder: RestoreFolder, value: &str) -> Result<Location, BackupServiceError> {
+    let at = Location::parse(value.trim()).map_err(|why| {
+        BackupServiceError::Validation(BackupFault::FolderLocation { folder, why })
+    })?;
     match at.share_key() {
         Some(_) => Ok(at),
-        None => absolute_restore_path(label, value).map(Location::local),
+        None => absolute_restore_path(folder, value).map(Location::local),
     }
 }
 
-fn absolute_restore_path(label: &str, value: &str) -> Result<PathBuf, BackupServiceError> {
+fn absolute_restore_path(
+    folder: RestoreFolder,
+    value: &str,
+) -> Result<PathBuf, BackupServiceError> {
     let value = value.trim();
     let path = PathBuf::from(value);
     if path.is_empty() || !path.is_absolute() {
-        return Err(BackupServiceError::Validation(format!(
-            "{label} must be an absolute path"
-        )));
+        return Err(BackupServiceError::Validation(
+            BackupFault::FolderNotAbsolute(folder),
+        ));
     }
     if value.contains('\0')
         || path
             .components()
             .any(|component| matches!(component, Component::ParentDir))
     {
-        return Err(BackupServiceError::Validation(format!(
-            "{label} contains an unsafe path component"
+        return Err(BackupServiceError::Validation(BackupFault::FolderUnsafe(
+            folder,
         )));
     }
     Ok(path
@@ -133,14 +140,12 @@ fn category_remap_map(
     for remap in &options.category_remaps {
         let category = remap.category_name.trim();
         if category.is_empty() {
-            return Err(BackupServiceError::Validation(
-                "category remap name must not be empty".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::RemapNameEmpty));
         }
-        let destination = restore_job_folder("category remap destination", &remap.new_dest_dir)?;
+        let destination = restore_job_folder(RestoreFolder::Category, &remap.new_dest_dir)?;
         if remaps.insert(category.to_string(), destination).is_some() {
-            return Err(BackupServiceError::Validation(format!(
-                "category {category} is remapped more than once"
+            return Err(BackupServiceError::Validation(BackupFault::RemappedTwice(
+                category.to_owned(),
             )));
         }
     }
@@ -159,9 +164,8 @@ fn validate_used_category_remaps(
     if unused.is_empty() {
         Ok(())
     } else {
-        Err(BackupServiceError::Validation(format!(
-            "category remaps do not match required source categories: {}",
-            unused.join(", ")
+        Err(BackupServiceError::Validation(BackupFault::RemapsUnused(
+            unused,
         )))
     }
 }
@@ -175,10 +179,9 @@ fn normalize_path_remaps(remaps: &mut Vec<PathRemap>) -> Result<(), BackupServic
         let key = stored_path_match_key(&remap.source);
         if let Some(existing) = unique.get(&key) {
             if existing.target != remap.target {
-                return Err(BackupServiceError::Validation(format!(
-                    "source path {} has conflicting restore destinations",
-                    remap.source
-                )));
+                return Err(BackupServiceError::Validation(
+                    BackupFault::PathRemapsConflict(remap.source),
+                ));
             }
             continue;
         }
@@ -336,17 +339,14 @@ pub(crate) fn rewrite_backup_db_for_restore(
         path_remaps,
     })?;
 
-    let backup_db = Database::open(backup_db_path)
-        .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+    let backup_db = Database::open(backup_db_path).map_err(BackupServiceError::unusable)?;
     let rewritten = backup_db
         .load_config()
-        .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+        .map_err(BackupServiceError::unusable)?;
     backup_db
         .checkpoint_sqlite()
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
-    backup_db
-        .close()
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+        .map_err(BackupServiceError::unusable)?;
+    backup_db.close().map_err(BackupServiceError::unusable)?;
     rewritten
         .validate()
         .map_err(BackupServiceError::config_refused)?;
@@ -359,12 +359,12 @@ fn rewrite_backup_db_artifact_blocking(rewrite: BackupDbRewrite) -> Result<(), B
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+            .map_err(BackupServiceError::unusable)?;
         runtime.block_on(rewrite_backup_db_artifact(rewrite))
     });
-    handle.join().map_err(|_| {
-        BackupServiceError::Validation("backup rewrite worker thread panicked".to_string())
-    })?
+    handle
+        .join()
+        .map_err(|_| BackupServiceError::Validation(BackupFault::RewritePanicked))?
 }
 
 #[expect(
@@ -387,29 +387,26 @@ async fn rewrite_backup_db_artifact(rewrite: BackupDbRewrite) -> Result<(), Back
         .busy_timeout(std::time::Duration::from_millis(5_000));
     let mut conn = SqliteConnection::connect_with(&options)
         .await
-        .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
-    let mut tx = conn
-        .begin()
-        .await
-        .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+        .map_err(BackupServiceError::unusable)?;
+    let mut tx = conn.begin().await.map_err(BackupServiceError::unusable)?;
 
     set_or_insert_setting(&mut tx, "data_dir", &data_dir).await?;
 
     let history = sqlx::query("SELECT job_id, output_dir, nzb_path FROM job_history")
         .fetch_all(&mut *tx)
         .await
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+        .map_err(BackupServiceError::unusable)?;
     for row in history {
         let job_id: i64 = row
             .try_get("job_id")
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+            .map_err(BackupServiceError::unusable)?;
         let output_dir = row
             .try_get::<Option<String>, _>("output_dir")
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?
+            .map_err(BackupServiceError::unusable)?
             .map(|path| rewrite_path_with_roots(&path, &path_remaps));
         let nzb_path = row
             .try_get::<Option<String>, _>("nzb_path")
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?
+            .map_err(BackupServiceError::unusable)?
             .map(|path| rewrite_path_with_roots(&path, &path_remaps));
         sqlx::query("UPDATE job_history SET output_dir = ?, nzb_path = ? WHERE job_id = ?")
             .bind(output_dir)
@@ -417,7 +414,7 @@ async fn rewrite_backup_db_artifact(rewrite: BackupDbRewrite) -> Result<(), Back
             .bind(job_id)
             .execute(&mut *tx)
             .await
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+            .map_err(BackupServiceError::unusable)?;
     }
 
     rewrite_legacy_machine_paths(&mut tx, &path_remaps).await?;
@@ -431,7 +428,7 @@ async fn rewrite_backup_db_artifact(rewrite: BackupDbRewrite) -> Result<(), Back
                 .bind("intermediate_dir")
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+                .map_err(BackupServiceError::unusable)?;
         }
     }
 
@@ -444,7 +441,7 @@ async fn rewrite_backup_db_artifact(rewrite: BackupDbRewrite) -> Result<(), Back
                 .bind("complete_dir")
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+                .map_err(BackupServiceError::unusable)?;
         }
     }
 
@@ -454,17 +451,15 @@ async fn rewrite_backup_db_artifact(rewrite: BackupDbRewrite) -> Result<(), Back
             .bind(i64::from(category_id))
             .execute(&mut *tx)
             .await
-            .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+            .map_err(BackupServiceError::unusable)?;
         if updated.rows_affected() == 0 {
-            return Err(BackupServiceError::Validation(format!(
-                "category id {category_id} not found in backup"
-            )));
+            return Err(BackupServiceError::Validation(
+                BackupFault::CategoryUnknown(category_id),
+            ));
         }
     }
 
-    tx.commit()
-        .await
-        .map_err(|e| BackupServiceError::Validation(e.to_string()))
+    tx.commit().await.map_err(BackupServiceError::unusable)
 }
 
 async fn rewrite_legacy_machine_paths(
@@ -474,15 +469,11 @@ async fn rewrite_legacy_machine_paths(
     let settings = sqlx::query("SELECT key, value FROM settings WHERE key = 'watch_folder.path'")
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+        .map_err(BackupServiceError::unusable)?;
     let mut disable_watch_folder = false;
     for row in settings {
-        let key: String = row
-            .try_get("key")
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
-        let value: String = row
-            .try_get("value")
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+        let key: String = row.try_get("key").map_err(BackupServiceError::unusable)?;
+        let value: String = row.try_get("value").map_err(BackupServiceError::unusable)?;
         let rewritten = {
             let mapped = rewrite_watched_folder(&value, roots);
             disable_watch_folder = mapped.is_none();
@@ -516,14 +507,14 @@ async fn set_or_insert_setting(
         .bind(key)
         .execute(&mut **conn)
         .await
-        .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+        .map_err(BackupServiceError::unusable)?;
     if updated.rows_affected() == 0 {
         sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
             .bind(key)
             .bind(value)
             .execute(&mut **conn)
             .await
-            .map_err(|e| BackupServiceError::Validation(e.to_string()))?;
+            .map_err(BackupServiceError::unusable)?;
     }
     Ok(())
 }
@@ -580,7 +571,7 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
         category_destinations.insert(name.to_string(), target);
         Ok(())
     })
-    .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    .map_err(BackupServiceError::unusable)?;
     if !missing.is_empty() {
         missing.sort();
         missing.dedup();
@@ -591,8 +582,8 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
     validate_used_category_remaps(&remaps, &used_remaps)?;
     normalize_path_remaps(&mut path_remaps)?;
 
-    let source_settings = read_table_objects(root, "settings")
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    let source_settings =
+        read_table_objects(root, "settings").map_err(BackupServiceError::unusable)?;
     let source_setting_keys = source_settings
         .iter()
         .filter_map(|row| row.get("key").and_then(serde_json::Value::as_str))
@@ -620,9 +611,10 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
         row.insert("value".into(), serde_json::Value::String(replacement));
         Ok(())
     })?;
-    let settings_metadata = manifest.tables.get("settings").ok_or_else(|| {
-        BackupServiceError::Validation("logical backup has no settings table".into())
-    })?;
+    let settings_metadata = manifest
+        .tables
+        .get("settings")
+        .ok_or_else(|| BackupServiceError::Validation(BackupFault::SettingsTableMissing))?;
     if !settings_metadata
         .columns
         .iter()
@@ -633,7 +625,7 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
             .any(|column| column == "value")
     {
         return Err(BackupServiceError::Validation(
-            "logical backup settings table is missing key/value columns".into(),
+            BackupFault::SettingsColumnsMissing,
         ));
     }
     let setting_template = source_settings.first().cloned().unwrap_or_else(|| {
@@ -667,9 +659,7 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
             return Ok(());
         }
         let rewritten = category_destinations.get(name).ok_or_else(|| {
-            crate::StateError::Database(format!(
-                "category {name} has no resolved restore destination"
-            ))
+            crate::StateError::from(BackupStoreFault::CategoryUnplaced(name.to_owned()))
         })?;
         row.insert(
             "dest_dir".into(),
@@ -687,8 +677,7 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
     manifest.source_paths.data_dir = resolved.data.display().to_string();
     manifest.source_paths.intermediate_dir = resolved.intermediate.to_string();
     manifest.source_paths.complete_dir = resolved.complete.to_string();
-    let bytes = serde_json::to_vec_pretty(manifest)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(BackupServiceError::unusable)?;
     Disk::local()
         .write_blocking(&Location::local(root.join("manifest.json")), &bytes)
         .map_err(super::manifest::io_err)?;
@@ -708,8 +697,8 @@ where
         return Ok(());
     };
     let source_columns = source_metadata.columns.clone();
-    let mut metadata = rewrite_table_objects(root, table, rewrite)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    let mut metadata =
+        rewrite_table_objects(root, table, rewrite).map_err(BackupServiceError::unusable)?;
     let rewritten_columns = metadata
         .columns
         .iter()
@@ -718,9 +707,9 @@ where
         .iter()
         .collect::<std::collections::BTreeSet<_>>();
     if metadata.rows != 0 && rewritten_columns != expected_columns {
-        return Err(BackupServiceError::Validation(format!(
-            "rewriting backup table {table} changed its source columns"
-        )));
+        return Err(BackupServiceError::Validation(
+            BackupFault::RewriteChangedColumns(table.to_owned()),
+        ));
     }
     metadata.columns = source_columns;
     manifest
@@ -736,12 +725,11 @@ fn append_manifest_table_rows(
     table: &str,
     rows: &[serde_json::Map<String, serde_json::Value>],
 ) -> Result<(), BackupServiceError> {
-    let metadata = manifest
-        .tables
-        .get(table)
-        .ok_or_else(|| BackupServiceError::Validation(format!("backup has no {table} table")))?;
-    let metadata = append_table_objects(root, table, rows, metadata)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    let metadata = manifest.tables.get(table).ok_or_else(|| {
+        BackupServiceError::Validation(BackupFault::TableMissing(table.to_owned()))
+    })?;
+    let metadata =
+        append_table_objects(root, table, rows, metadata).map_err(BackupServiceError::unusable)?;
     manifest
         .part_checksums
         .insert(format!("tables/{table}.ndjson"), metadata.checksum.clone());
@@ -862,11 +850,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn restore_targets_reject_parent_traversal() {
-        use super::absolute_restore_path;
+        use super::{RestoreFolder, absolute_restore_path};
 
-        assert!(absolute_restore_path("data_dir", "/safe/../escape").is_err());
+        assert!(absolute_restore_path(RestoreFolder::Data, "/safe/../escape").is_err());
         assert_eq!(
-            absolute_restore_path("data_dir", "/safe/./target").unwrap(),
+            absolute_restore_path(RestoreFolder::Data, "/safe/./target").unwrap(),
             PathBuf::from("/safe/target")
         );
     }

@@ -1347,7 +1347,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
             let texts = match inner.store.torrent_texts_read(id)? {
                 None => TorrentTexts::default(),
                 Some(Ok(texts)) => texts,
-                Some(Err(text)) => return unreadable("trackers", text),
+                Some(Err(fault)) => return unreadable("trackers", fault.to_string()),
             };
             let kept = match inner.store.load_state(id)? {
                 Some(state) => match snapshot::decode(state.plan_format, &state.plan) {

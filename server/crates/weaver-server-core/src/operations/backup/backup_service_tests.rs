@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::{BackupFault, RestoreWarning};
 use super::*;
 use crate::history::event_kind::{EventKind, StoredEventKind};
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
@@ -445,8 +446,10 @@ async fn logical_backup_rejects_a_master_key_that_cannot_decrypt_its_data() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, BackupServiceError::Validation(ref message)
-            if message.contains("encryption master key")),
+        matches!(
+            error,
+            BackupServiceError::Validation(BackupFault::DataNotOfItsKey(_))
+        ),
         "{error:?}"
     );
 }
@@ -2401,8 +2404,7 @@ async fn automatic_backup_key_is_encrypted_and_restored_with_settings() {
     assert!(
         inspect
             .warnings
-            .iter()
-            .any(|warning| warning.contains("automatic-backup schedule"))
+            .contains(&RestoreWarning::CarriesAutomaticSchedule)
     );
     service
         .update_auto_backup_settings(input(false, None, true))

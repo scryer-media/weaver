@@ -375,7 +375,7 @@ fn submission_attributes_are_bounded_whole() {
         None
     );
     // The refusal carries the bound as `reason` beside `INVALID_INPUT`.
-    let error = SubmitMetadataError::Limit(AttributeLimit::Count).into_graphql();
+    let error = submit_metadata_refusal(SubmitMetadataError::Limit(AttributeLimit::Count));
     let extensions = error.extensions.expect("extensions");
     assert_eq!(
         extensions.get("code"),

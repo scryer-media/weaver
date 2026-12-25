@@ -839,7 +839,9 @@ fn a_refusal_reaches_a_state_error_as_its_plain_sentence_and_code() {
         assert_eq!(carried, &Refusal::from(refusal));
     }
     // A storage fault is not a refusal and keeps its own wording.
-    let fault = StateError::Database("unknown stored egress binding".into());
+    let fault = StateError::Database(weaver_server_db::persistence::StoreFault::injected(
+        "unknown stored egress binding",
+    ));
     assert!(fault.refusal().is_none());
     assert_eq!(
         fault.to_string(),

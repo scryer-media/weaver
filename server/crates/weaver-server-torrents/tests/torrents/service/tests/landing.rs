@@ -150,6 +150,76 @@ async fn a_stop_waits_for_a_complete_torrent_to_land() {
     assert_eq!(ends(&rig.db), 1);
 }
 
+// Its session finished it and no settle completed it: a stop completes it,
+// moves it and raises its end, so a start with torrents off reads it
+// complete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_completes_a_finished_torrent_no_settle_completed() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let places = downloading(&rig.service, rig.dir.path()).await;
+    unsettled(&rig.service).await;
+    fetched(&rig.service, &places).await;
+    assert_eq!(places.stored(&rig.db).completed_at_ms, None);
+
+    let again = super::settings::restarted_off(&rig).await;
+
+    places.assert_landed(&rig.db);
+    assert_eq!(places.stored(&rig.db).completed_at_ms, Some(EPOCH_MS));
+    rig.db.admitted_so_far().await;
+    assert_eq!(ends(&rig.db), 1);
+    let (state, _, _, status) = super::settings::shown_off(&again, places.job_id).await;
+    assert_eq!(
+        (state, status),
+        (TorrentState::Stopped, crate::jobs::JobStatus::Complete)
+    );
+    again.stop().await;
+    assert_eq!(ends(&rig.db), 1);
+}
+
+// One with every piece whose unpacking has not ended is not completed by a
+// stop: the next start with torrents on goes on with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_does_not_complete_a_torrent_still_unpacking() {
+    let archive: &[u8] = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            unpack: Some(true),
+            ..request(AddSource::Metainfo(metainfo(
+                "packed",
+                &[("set.rar", archive)],
+                1024,
+                false,
+            )))
+        })
+        .await
+        .unwrap();
+    unsettled(&rig.service).await;
+    fetch_every_piece(&rig.service, job_id, archive).await;
+    {
+        let live = rig.service.inner.live.lock().await;
+        let torrent = &live[&job_id];
+        assert!(torrent.download_over() && torrent.unpacking());
+        assert!(torrent.store.as_ref().unwrap().tee().is_some());
+    }
+
+    rig.service.stop().await;
+
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(stored.completed_at_ms, None);
+    assert!(!stored.unpack_over);
+    rig.db.admitted_so_far().await;
+    assert_eq!(ends(&rig.db), 0);
+}
+
 // The process ends while the move has begun and no file has moved: the next
 // start moves the torrent, deletes the folder it downloaded in, and raises
 // the end of its download, which was never raised.

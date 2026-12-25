@@ -521,9 +521,7 @@ pub(crate) fn decode_timeline_member_subject(value: Option<&str>) -> Option<Time
 
 pub(crate) const DOWNLOAD_FINALIZATION_MARKER: &str = JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
 
-pub(crate) fn marks_download_finalization(value: Option<&str>) -> bool {
-    value == Some(DOWNLOAD_FINALIZATION_MARKER)
-}
+pub(crate) use weaver_server_core::history::timeline::marks_download_finalization;
 
 // The kinds of event, as the schema names them. Only the schema's own objects
 // hold it: the store and the facades use the one it is made from.

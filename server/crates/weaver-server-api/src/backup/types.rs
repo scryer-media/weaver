@@ -136,6 +136,7 @@ pub struct AutoBackupSettingsInputGql {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weaver_server_core::operations::backup::{BackupFault, BackupIoFault};
 
     // The GraphQL code follows the /api status of each kind; the sentence
     // is unchanged.
@@ -146,10 +147,10 @@ mod tests {
             (BackupServiceError::NotPristine, "CONFLICT"),
             (BackupServiceError::InvalidPassword, "INVALID_INPUT"),
             (
-                BackupServiceError::Validation("bad".into()),
+                BackupServiceError::Validation(BackupFault::ArchiveTooLarge),
                 "INVALID_INPUT",
             ),
-            (BackupServiceError::Io("disk".into()), "INTERNAL"),
+            (BackupServiceError::Io(BackupIoFault::TimedOut), "INTERNAL"),
         ];
         for (error, code) in cases {
             let message = error.to_string();

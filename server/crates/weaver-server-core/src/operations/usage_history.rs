@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::StoreFault;
 
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 
@@ -971,7 +972,12 @@ fn parse_day(text: &str) -> Result<Option<NaiveDate>, StateError> {
     }
     NaiveDate::parse_from_str(text, DAY_FORMAT)
         .map(Some)
-        .map_err(|error| StateError::Database(format!("bad usage day {text:?}: {error}")))
+        .map_err(|error| {
+            StateError::Database(StoreFault::UsageDay {
+                day: text.to_owned(),
+                error,
+            })
+        })
 }
 
 fn to_u64(value: i64) -> u64 {

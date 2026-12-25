@@ -5,7 +5,6 @@ use std::net::{IpAddr, SocketAddr};
 
 use async_graphql::{Context, Object, Result};
 use base64::Engine;
-use weaver_server_core::StateError;
 use weaver_server_core::ingest::Kind;
 use weaver_server_core::jobs::class::AddRefusal;
 use weaver_server_core::jobs::ids::JobId;
@@ -24,8 +23,8 @@ use crate::auth::{CallerScope, ControlGuard, graphql_error, invalid_input, not_f
 use crate::jobs::batch::MAX_QUEUE_BATCH_IDS;
 use crate::jobs::staging::{classify_upload, upload_refusal};
 use crate::jobs::types::{
-    CLIENT_REQUEST_ID_ATTRIBUTE_KEY, QueueBatchRefusal, QueueBatchResult, SubmitMetadataError,
-    submit_metadata,
+    CLIENT_REQUEST_ID_ATTRIBUTE_KEY, QueueBatchRefusal, QueueBatchResult, submit_metadata,
+    submit_metadata_refusal,
 };
 use crate::refusal_code::RefusalCode;
 use crate::settings::types::SeedingPolicyInput;
@@ -55,8 +54,7 @@ fn action_refusal(error: &ActionError) -> (RefusalCode, String) {
         ActionError::Invalid(_) | ActionError::Moving => RefusalCode::InvalidInput,
         ActionError::State(fault) => {
             tracing::error!(error = %fault, "torrent action failed on its state");
-            let error = StateError::Database(fault.to_string());
-            return (crate::observability::state_code(&error), error.to_string());
+            return (RefusalCode::Internal, format!("database error: {fault}"));
         }
         ActionError::Unanswered(unanswered) => (*unanswered).into(),
         ActionError::Stopping => RefusalCode::Internal,
@@ -144,7 +142,7 @@ impl TorrentsMutation {
             .map(SeedingPolicyInput::into_policy)
             .transpose()?;
         let metadata = submit_metadata(input.attributes, input.client_request_id.clone())
-            .map_err(SubmitMetadataError::into_graphql)?;
+            .map_err(submit_metadata_refusal)?;
         let request = AddRequest {
             source,
             category: input.category,
@@ -819,6 +817,9 @@ fn torrent_batch_result(
 
 #[cfg(test)]
 mod tests {
+    use weaver_server_core::StateError;
+    use weaver_server_db::persistence::StoreFault;
+
     use super::*;
 
     // A batch refuses each torrent under the code and message the action
@@ -830,7 +831,7 @@ mod tests {
             ActionError::NotFound(JobId(1)),
             ActionError::UnmetGoal("ratio 0.5 of 1".into()),
             ActionError::Invalid("no such priority".into()),
-            ActionError::State(StateError::Database("disk I/O error".into()).into()),
+            ActionError::State(StateError::Database(StoreFault::injected("disk I/O error")).into()),
             ActionError::Forbidden("outside the save folders".into()),
         ];
         let ids: Vec<JobId> = (1..=6).map(JobId).collect();

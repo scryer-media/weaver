@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use crate::persistence::store_fault::OpenFault;
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -24,9 +25,9 @@ impl DatabaseTarget {
         match self {
             Self::SqlitePath(path) => Ok(Some(path.clone())),
             Self::SqliteUrl(url) => {
-                let options: sqlx::sqlite::SqliteConnectOptions = url.parse().map_err(|error| {
-                    StateError::Database(format!("invalid SQLite URL: {error}"))
-                })?;
+                let options: sqlx::sqlite::SqliteConnectOptions = url
+                    .parse()
+                    .map_err(|error| StateError::from(OpenFault::SqliteUrl(error)))?;
                 Ok(Some(options.get_filename().to_path_buf()))
             }
             Self::PostgresUrl(_) => Ok(None),
@@ -42,9 +43,7 @@ impl DatabaseTarget {
         match env::var(DATABASE_URL_ENV) {
             Ok(raw) => Self::from_database_url(raw, config_path),
             Err(env::VarError::NotPresent) => Ok(Self::from_config_path(config_path)),
-            Err(error) => Err(StateError::Database(format!(
-                "failed to read {DATABASE_URL_ENV}: {error}"
-            ))),
+            Err(error) => Err(StateError::from(OpenFault::UrlUnreadable(error))),
         }
     }
 
@@ -65,9 +64,7 @@ impl DatabaseTarget {
             return Ok(Self::SqliteUrl(trimmed.to_string()));
         }
 
-        Err(StateError::Database(format!(
-            "unsupported {DATABASE_URL_ENV} scheme; expected postgres://, postgresql://, or sqlite:"
-        )))
+        Err(StateError::from(OpenFault::UrlScheme))
     }
 }
 

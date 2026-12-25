@@ -22,6 +22,55 @@ const API_KEY_FILE_ENV: &str = "WEAVER_API_KEY_FILE";
 const JOB_REPORT_QUERY: &str =
     "query JobSupportReport($jobId: Int!) { jobSupportReport(jobId: $jobId) { text json } }";
 
+// Why a report was not printed.
+#[derive(Debug)]
+enum ReportFault {
+    // The file named by WEAVER_API_KEY_FILE.
+    KeyFile(std::io::Error),
+    Request {
+        endpoint: String,
+        error: reqwest::Error,
+    },
+    Refused {
+        endpoint: String,
+        status: reqwest::StatusCode,
+    },
+    Answer {
+        endpoint: String,
+        status: reqwest::StatusCode,
+        error: reqwest::Error,
+    },
+    // The server's own words, one per GraphQL error.
+    Server(Vec<String>),
+    NoReport,
+    Read(std::io::Error),
+    TooLarge(u64),
+    NotAnNzb(weaver_nzb::NzbError),
+}
+
+impl std::fmt::Display for ReportFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::KeyFile(error) => write!(f, "{API_KEY_FILE_ENV}: {error}"),
+            Self::Request { endpoint, error } => write!(f, "{endpoint}: {error}"),
+            Self::Refused { endpoint, status } => write!(
+                f,
+                "{endpoint} refused the request ({status}); set {API_KEY_ENV} or {API_KEY_FILE_ENV}"
+            ),
+            Self::Answer {
+                endpoint,
+                status,
+                error,
+            } => write!(f, "{endpoint} ({status}): {error}"),
+            Self::Server(messages) => f.write_str(&messages.join("; ")),
+            Self::NoReport => f.write_str("the server's response carried no report"),
+            Self::Read(error) => write!(f, "{error}"),
+            Self::TooLarge(limit) => write!(f, "NZB is larger than {limit} bytes"),
+            Self::NotAnNzb(error) => write!(f, "{error}"),
+        }
+    }
+}
+
 // Exit code 0 when a report was printed, 1 when the file could not be read
 // or is not an NZB, or the server could not give the job's report.
 pub(crate) async fn run(command: NzbCommand) -> i32 {
@@ -62,7 +111,7 @@ pub(crate) async fn run(command: NzbCommand) -> i32 {
     }
 }
 
-fn api_key_from_env() -> Result<Option<String>, String> {
+fn api_key_from_env() -> Result<Option<String>, ReportFault> {
     if let Some(key) = std::env::var(API_KEY_ENV)
         .ok()
         .map(|key| key.trim().to_string())
@@ -75,7 +124,7 @@ fn api_key_from_env() -> Result<Option<String>, String> {
     };
     let key = super::open(Path::new(&path))
         .and_then(std::io::read_to_string)
-        .map_err(|error| format!("{API_KEY_FILE_ENV}: {error}"))?;
+        .map_err(ReportFault::KeyFile)?;
     let key = key.trim();
     Ok((!key.is_empty()).then(|| key.to_string()))
 }
@@ -94,7 +143,7 @@ async fn fetch_job_report(
     api_key: Option<&str>,
     job_id: u32,
     json: bool,
-) -> Result<String, String> {
+) -> Result<String, ReportFault> {
     let endpoint = graphql_endpoint(base);
     let mut request = reqwest::Client::new()
         .post(&endpoint)
@@ -105,45 +154,49 @@ async fn fetch_job_report(
     if let Some(key) = api_key {
         request = request.bearer_auth(key);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("{endpoint}: {error}"))?;
+    let response = request.send().await.map_err(|error| ReportFault::Request {
+        endpoint: endpoint.clone(),
+        error,
+    })?;
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Err(format!(
-            "{endpoint} refused the request ({status}); set {API_KEY_ENV} or {API_KEY_FILE_ENV}"
-        ));
+        return Err(ReportFault::Refused { endpoint, status });
     }
-    let body: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|error| format!("{endpoint} ({status}): {error}"))?;
+    let body: serde_json::Value = response.json().await.map_err(|error| ReportFault::Answer {
+        endpoint,
+        status,
+        error,
+    })?;
     report_from_response(&body, json)
 }
 
 // The report out of a GraphQL response, or the server's errors.
-fn report_from_response(body: &serde_json::Value, json: bool) -> Result<String, String> {
+fn report_from_response(body: &serde_json::Value, json: bool) -> Result<String, ReportFault> {
     if let Some(errors) = body["errors"]
         .as_array()
         .filter(|errors| !errors.is_empty())
     {
-        let messages: Vec<&str> = errors
+        let messages = errors
             .iter()
-            .map(|error| error["message"].as_str().unwrap_or("unknown error"))
+            .map(|error| {
+                error["message"]
+                    .as_str()
+                    .unwrap_or("unknown error")
+                    .to_string()
+            })
             .collect();
-        return Err(messages.join("; "));
+        return Err(ReportFault::Server(messages));
     }
     let report = &body["data"]["jobSupportReport"];
     let field = if json { "json" } else { "text" };
     report[field]
         .as_str()
         .map(|value| value.trim_end().to_string())
-        .ok_or_else(|| "the server's response carried no report".to_string())
+        .ok_or(ReportFault::NoReport)
 }
 
-fn analyze_file(path: &Path, json: bool) -> Result<String, String> {
-    let file = super::open(path).map_err(|error| error.to_string())?;
+fn analyze_file(path: &Path, json: bool) -> Result<String, ReportFault> {
+    let file = super::open(path).map_err(ReportFault::Read)?;
     let xml = read_nzb(file, MAX_NZB_BYTES)?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -152,30 +205,26 @@ fn analyze_file(path: &Path, json: bool) -> Result<String, String> {
     render_xml(&xml, json, now)
 }
 
-fn too_large(limit: u64) -> String {
-    format!("NZB is larger than {limit} bytes")
-}
-
 // Reads an NZB as a stream, holding no more than `limit` bytes of the file
 // or of its decompressed XML. The compression is read from the bytes, so a
 // renamed file still opens.
-fn read_nzb(source: impl Read, limit: u64) -> Result<Vec<u8>, String> {
+fn read_nzb(source: impl Read, limit: u64) -> Result<Vec<u8>, ReportFault> {
     let mut raw = BufReader::new(source.take(limit + 1));
     let decoded = decompress(&mut raw, limit);
     // A cut-off compressed stream fails to decode; the size is the real cause.
     if raw.get_ref().limit() == 0 {
-        return Err(too_large(limit));
+        return Err(ReportFault::TooLarge(limit));
     }
     decoded
 }
 
-fn decompress(raw: &mut impl BufRead, limit: u64) -> Result<Vec<u8>, String> {
-    let head = raw.fill_buf().map_err(|error| error.to_string())?;
+fn decompress(raw: &mut impl BufRead, limit: u64) -> Result<Vec<u8>, ReportFault> {
+    let head = raw.fill_buf().map_err(ReportFault::Read)?;
     let (gzip, zstd) = (head.starts_with(GZIP_MAGIC), head.starts_with(ZSTD_MAGIC));
     let decoded: Box<dyn Read + '_> = if gzip {
         Box::new(flate2::bufread::GzDecoder::new(raw))
     } else if zstd {
-        Box::new(zstd::stream::read::Decoder::with_buffer(raw).map_err(|error| error.to_string())?)
+        Box::new(zstd::stream::read::Decoder::with_buffer(raw).map_err(ReportFault::Read)?)
     } else {
         Box::new(raw)
     };
@@ -183,22 +232,22 @@ fn decompress(raw: &mut impl BufRead, limit: u64) -> Result<Vec<u8>, String> {
     decoded
         .take(limit + 1)
         .read_to_end(&mut xml)
-        .map_err(|error| error.to_string())?;
+        .map_err(ReportFault::Read)?;
     if xml.len() as u64 > limit {
-        return Err(too_large(limit));
+        return Err(ReportFault::TooLarge(limit));
     }
     Ok(xml)
 }
 
 #[cfg(test)]
-fn render(bytes: Vec<u8>, json: bool, now_epoch_secs: u64) -> Result<String, String> {
+fn render(bytes: Vec<u8>, json: bool, now_epoch_secs: u64) -> Result<String, ReportFault> {
     let xml = read_nzb(bytes.as_slice(), MAX_NZB_BYTES)?;
     render_xml(&xml, json, now_epoch_secs)
 }
 
-fn render_xml(xml: &[u8], json: bool, now_epoch_secs: u64) -> Result<String, String> {
+fn render_xml(xml: &[u8], json: bool, now_epoch_secs: u64) -> Result<String, ReportFault> {
     let (nzb, diagnostics) =
-        weaver_nzb::parse_nzb_with_diagnostics(xml).map_err(|error| error.to_string())?;
+        weaver_nzb::parse_nzb_with_diagnostics(xml).map_err(ReportFault::NotAnNzb)?;
     let report = weaver_nzb::analysis::analyze(&nzb, &diagnostics, now_epoch_secs)
         .with_weaver_version(env!("CARGO_PKG_VERSION"));
     Ok(if json {
@@ -212,7 +261,9 @@ fn render_xml(xml: &[u8], json: bool, now_epoch_secs: u64) -> Result<String, Str
 mod tests {
     use std::io::Write as _;
 
-    use super::{fetch_job_report, graphql_endpoint, read_nzb, render, report_from_response};
+    use super::{
+        ReportFault, fetch_job_report, graphql_endpoint, read_nzb, render, report_from_response,
+    };
 
     const NOW: u64 = 1_790_000_000;
 
@@ -259,25 +310,30 @@ mod tests {
     #[test]
     fn an_oversized_nzb_is_refused_while_it_is_read() {
         const LIMIT: u64 = 1024;
-        let too_large = Err(super::too_large(LIMIT));
+        let too_large =
+            |read: Result<Vec<u8>, ReportFault>| matches!(read, Err(ReportFault::TooLarge(LIMIT)));
+        assert_eq!(
+            ReportFault::TooLarge(LIMIT).to_string(),
+            "NZB is larger than 1024 bytes"
+        );
 
         // An endless source ends at the cap instead of being buffered whole.
-        assert_eq!(read_nzb(std::io::repeat(b'<'), LIMIT), too_large);
+        assert!(too_large(read_nzb(std::io::repeat(b'<'), LIMIT)));
 
         let exact = vec![b'<'; LIMIT as usize];
-        assert_eq!(read_nzb(exact.as_slice(), LIMIT), Ok(exact.clone()));
+        assert_eq!(read_nzb(exact.as_slice(), LIMIT).unwrap(), exact);
         let over = vec![b'<'; LIMIT as usize + 1];
-        assert_eq!(read_nzb(over.as_slice(), LIMIT), too_large);
+        assert!(too_large(read_nzb(over.as_slice(), LIMIT)));
 
         // A small compressed file whose XML is over the cap.
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         encoder.write_all(&vec![b'<'; 64 * LIMIT as usize]).unwrap();
         let bomb = encoder.finish().unwrap();
         assert!((bomb.len() as u64) < LIMIT);
-        assert_eq!(read_nzb(bomb.as_slice(), LIMIT), too_large);
+        assert!(too_large(read_nzb(bomb.as_slice(), LIMIT)));
         let bomb = zstd::encode_all(vec![b'<'; 64 * LIMIT as usize].as_slice(), 19).unwrap();
         assert!((bomb.len() as u64) < LIMIT);
-        assert_eq!(read_nzb(bomb.as_slice(), LIMIT), too_large);
+        assert!(too_large(read_nzb(bomb.as_slice(), LIMIT)));
 
         // A compressed file that is itself over the cap.
         let mut state = 0x9e37_79b9_u32;
@@ -293,7 +349,7 @@ mod tests {
         encoder.write_all(&noise).unwrap();
         let large = encoder.finish().unwrap();
         assert!(large.len() as u64 > LIMIT);
-        assert_eq!(read_nzb(large.as_slice(), LIMIT), too_large);
+        assert!(too_large(read_nzb(large.as_slice(), LIMIT)));
     }
 
     #[test]
@@ -325,7 +381,7 @@ mod tests {
             "errors": [{ "message": "job 9 not found" }]
         });
         assert_eq!(
-            report_from_response(&body, false).unwrap_err(),
+            report_from_response(&body, false).unwrap_err().to_string(),
             "job 9 not found"
         );
         assert!(report_from_response(&serde_json::json!({}), false).is_err());
@@ -382,7 +438,8 @@ mod tests {
         assert_eq!(
             fetch_job_report(&base, Some("wrong"), 42, false)
                 .await
-                .unwrap_err(),
+                .unwrap_err()
+                .to_string(),
             "rejected"
         );
         server.abort();

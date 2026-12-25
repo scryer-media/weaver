@@ -34,6 +34,24 @@ pub struct ExtractionLimits {
     pub max_memory_bytes: u64,
 }
 
+// Why an extraction limit set in the environment was not taken.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LimitFault {
+    #[error("invalid {name} value '{raw}': {source}")]
+    NotANumber {
+        name: &'static str,
+        raw: String,
+        source: std::num::ParseIntError,
+    },
+    #[error("invalid {name} value '{raw}': must be greater than zero")]
+    Zero { name: &'static str, raw: String },
+    #[error("failed to read {name}: {source}")]
+    Unreadable {
+        name: &'static str,
+        source: std::env::VarError,
+    },
+}
+
 impl ExtractionLimits {
     // No limit at all: a writer standing alone, outside a job.
     pub fn unbounded() -> Self {
@@ -56,7 +74,7 @@ impl ExtractionLimits {
     pub fn from_env_with_profile_ceiling(
         complete_dir: &Location,
         ceiling_bytes: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, LimitFault> {
         if std::env::var(MAX_MEMORY_ENV).is_ok() {
             info!(
                 variable = MAX_MEMORY_ENV,
@@ -86,7 +104,7 @@ impl ExtractionLimits {
     fn resolve(
         complete_dir: &Location,
         profile_ceiling_bytes: Option<u64>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, LimitFault> {
         // The completed-download directory may not exist yet at startup; its
         // nearest existing ancestor answers for the filesystem the reserve is
         // derived from.
@@ -148,21 +166,15 @@ pub fn default_disk_reserve_bytes(total_filesystem_bytes: Option<u64>) -> u64 {
         .unwrap_or(512 * MIB)
 }
 
-fn parse_positive_u64(name: &str, default: u64) -> Result<u64, String> {
+fn parse_positive_u64(name: &'static str, default: u64) -> Result<u64, LimitFault> {
     match std::env::var(name) {
-        Ok(raw) => {
-            let value = raw
-                .parse::<u64>()
-                .map_err(|error| format!("invalid {name} value '{raw}': {error}"))?;
-            if value == 0 {
-                return Err(format!(
-                    "invalid {name} value '{raw}': must be greater than zero"
-                ));
-            }
-            Ok(value)
-        }
+        Ok(raw) => match raw.parse::<u64>() {
+            Ok(0) => Err(LimitFault::Zero { name, raw }),
+            Ok(value) => Ok(value),
+            Err(source) => Err(LimitFault::NotANumber { name, raw, source }),
+        },
         Err(std::env::VarError::NotPresent) => Ok(default),
-        Err(error) => Err(format!("failed to read {name}: {error}")),
+        Err(source) => Err(LimitFault::Unreadable { name, source }),
     }
 }
 

@@ -17,6 +17,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::ConflictFault;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
@@ -582,7 +583,7 @@ where
                         Ok(done) => (Ok(done), None),
                         Err(RulesStoreError::State(error)) => (Err(error), None),
                         Err(refused) => (
-                            Err(StateError::Conflict("the write was refused".to_owned())),
+                            Err(StateError::from(ConflictFault::WriteRefused)),
                             Some(refused),
                         ),
                     };

@@ -511,7 +511,7 @@ fn repair_failures(job: &Prepared) -> Vec<String> {
     )
     .into_iter()
     .filter_map(|event| match event {
-        PipelineEvent::RepairFailed { error, .. } => Some(error),
+        PipelineEvent::RepairFailed { fault, .. } => Some(fault.to_string()),
         _ => None,
     })
     .collect()
