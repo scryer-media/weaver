@@ -186,7 +186,7 @@ impl FeedVerdict {
     }
 
     pub fn encode(&self) -> Result<String, StateError> {
-        serde_json::to_string(&Written {
+        weaver_json::to_string(&Written {
             version: VERSION,
             stop: &self.stop,
             abandoned: &self.abandoned,
@@ -264,6 +264,15 @@ mod tests {
                 verdict.abandon_article(1, ordinal);
             }
             let written = verdict.encode().unwrap();
+            assert_eq!(
+                written,
+                serde_json::to_string(&Written {
+                    version: VERSION,
+                    stop: &verdict.stop,
+                    abandoned: &verdict.abandoned,
+                })
+                .unwrap()
+            );
             let read = FeedVerdict::decode(&written).unwrap();
             assert_eq!(read, verdict, "{written}");
             assert_eq!(read.abandoned_files().collect::<Vec<_>>(), [1, 3]);

@@ -507,7 +507,7 @@ pub(crate) fn encode_timeline_member_subject(
     member: &str,
     volume_index: Option<usize>,
 ) -> Option<String> {
-    serde_json::to_string(&TimelineMemberSubject {
+    weaver_json::to_string(&TimelineMemberSubject {
         set_name: set_name.to_string(),
         member: member.to_string(),
         volume_index,

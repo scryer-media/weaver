@@ -35,7 +35,7 @@ impl StoredAttributes {
     pub fn list(self) -> Vec<(String, String)> {
         let record = (!self.names.is_empty()).then(|| {
             let entries: Vec<&FullFileName> = self.names.iter().map(|(_, entry)| entry).collect();
-            serde_json::to_string(&entries).unwrap_or_default()
+            weaver_json::to_string(&entries).unwrap_or_default()
         });
         let mut list = Vec::with_capacity(self.rows.len() + 1);
         let mut record = record;
@@ -61,7 +61,7 @@ fn record_of(list: &[(String, String)]) -> Option<(usize, Vec<FullFileName>)> {
         .enumerate()
         .find(|(_, (key, _))| key == FULL_FILE_NAMES_METADATA_KEY)?;
     let entries: Vec<FullFileName> = weaver_json::from_str(value).ok()?;
-    (!entries.is_empty() && serde_json::to_string(&entries).ok()? == *value)
+    (!entries.is_empty() && weaver_json::to_string(&entries).ok()? == *value)
         .then_some((index, entries))
 }
 

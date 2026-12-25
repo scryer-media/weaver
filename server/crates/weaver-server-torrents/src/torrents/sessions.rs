@@ -2806,7 +2806,8 @@ fn load_slots(db: &Database) -> Result<BTreeMap<String, u16>, StateError> {
 }
 
 fn save_slots(db: &Database, slots: &BTreeMap<String, u16>) -> Result<(), StateError> {
-    let value = serde_json::to_string(slots).map_err(|error| StateError::Database(error.into()))?;
+    let value =
+        weaver_json::to_string(slots).map_err(|error| StateError::Database(error.into()))?;
     db.set_setting(SLOTS_KEY, &value)
 }
 

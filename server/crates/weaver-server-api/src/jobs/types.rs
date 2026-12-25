@@ -1983,7 +1983,7 @@ pub fn encode_output_files_cursor(cursor: &OutputFilesCursor) -> String {
     let body = match &cursor.after {
         Some(after) => format!(
             "fil:{}",
-            serde_json::to_string(&(
+            weaver_json::to_string(&(
                 cursor.offset,
                 &after.name,
                 &after.rel_path,

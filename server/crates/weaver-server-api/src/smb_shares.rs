@@ -81,9 +81,9 @@ impl std::fmt::Display for ShareRefusal {
 
 impl From<ShareRefusal> for Refusal {
     fn from(refusal: ShareRefusal) -> Self {
-        let mut params = serde_json::Map::new();
+        let mut params = weaver_json::Map::new();
         if let ShareRefusal::InUse { category } = &refusal {
-            params.insert("category".to_string(), category.clone().into());
+            params.insert("category", category.clone());
         }
         Self {
             code: refusal.code(),

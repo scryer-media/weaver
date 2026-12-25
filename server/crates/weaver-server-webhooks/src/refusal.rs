@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use serde_json::{Map, Value, json};
+use weaver_json::{Map, Value, json};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::error::Refusal;
 use weaver_server_db::persistence::refusal_code::RefusalCode;
@@ -274,7 +274,7 @@ impl WebhookRefusal {
         }
     }
 
-    pub fn params(&self) -> Map<String, Value> {
+    pub fn params(&self) -> Map {
         let params = match self {
             Self::NotFound
             | Self::NameRequired

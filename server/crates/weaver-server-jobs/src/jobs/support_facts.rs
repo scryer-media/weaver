@@ -195,7 +195,7 @@ impl JobSupportFacts {
         if self.is_empty() {
             return None;
         }
-        serde_json::to_string(self).ok()
+        weaver_json::to_string(self).ok()
     }
 
     // Read a stored record. One written by a newer version, or corrupted in
@@ -238,6 +238,16 @@ fn identifier(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_facts_are_stored_as_the_text_they_were_before() {
+        let mut facts = JobSupportFacts::default();
+        facts.note_demotion("par2 \"damaged\"\n", "d\u{e9}livr\u{e9}", 100);
+        for segment in 1..=40 {
+            facts.note_gap(GapKind::Missing, GapPosition(2, segment));
+        }
+        assert_eq!(facts.to_storage_json(), serde_json::to_string(&facts).ok());
+    }
 
     #[test]
     fn the_first_demotion_is_kept_and_later_ones_are_counted() {

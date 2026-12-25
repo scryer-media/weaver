@@ -70,6 +70,10 @@ impl Map {
         self.0.iter()
     }
 
+    pub fn iter_mut(&mut self) -> map::IterMut<'_, String, Value> {
+        self.0.iter_mut()
+    }
+
     pub fn keys(&self) -> map::Keys<'_, String, Value> {
         self.0.keys()
     }

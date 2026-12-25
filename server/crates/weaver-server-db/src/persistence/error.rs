@@ -15,7 +15,7 @@ pub struct Refusal {
     // Which bound or rule refused it, when one code covers several.
     pub reason: Option<RefusalReason>,
     pub message: String,
-    pub params: serde_json::Map<String, serde_json::Value>,
+    pub params: weaver_json::Map,
 }
 
 // What a refusal's code leaves open. Stable, and part of the API, which gives
@@ -134,7 +134,7 @@ pub enum StateError {
 #[derive(Debug, thiserror::Error)]
 pub enum FeedVerdictFault {
     #[error("feed verdict could not be encoded: {0}")]
-    Unwritable(serde_json::Error),
+    Unwritable(weaver_json::JsonError),
     #[error("feed verdict could not be decoded: {0}")]
     Unreadable(serde_json::Error),
     #[error("unsupported feed verdict version {0}")]
@@ -536,7 +536,7 @@ pub enum ConfirmationStoreFault {
     #[error("database error: confirmations writer unavailable")]
     WriterGone,
     #[error("database error: {0}")]
-    Unwritable(serde_json::Error),
+    Unwritable(weaver_json::JsonError),
 }
 
 impl From<ConfirmationStoreFault> for StateError {

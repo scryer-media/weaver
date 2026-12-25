@@ -1389,7 +1389,7 @@ async fn a_provider_answering_429_fails_the_run_as_rate_limited() {
         failure.to_string(),
         format!("GET {url} answered HTTP 429 Too Many Requests")
     );
-    assert_eq!(failure.params().get("url"), Some(&serde_json::json!(url)));
+    assert_eq!(failure.params().get("url"), Some(&weaver_json::json!(url)));
     let result = run.result.unwrap();
     assert_eq!(result.bytes, 0);
     assert!(
@@ -1421,7 +1421,7 @@ async fn a_provider_answering_another_error_status_fails_the_run_with_that_statu
     );
     assert_eq!(
         failure.params().get("status"),
-        Some(&serde_json::json!(404))
+        Some(&weaver_json::json!(404))
     );
 }
 

@@ -180,11 +180,45 @@ impl AppearanceStore {
             progress_colors,
         };
         if next != saved {
-            let value =
-                serde_json::to_string(&next).map_err(|error| StateError::Database(error.into()))?;
+            let value = weaver_json::to_string(&next)
+                .map_err(|error| StateError::Database(error.into()))?;
             db.set_setting(KEY, &value)?;
             self.saved.send_replace(next.clone());
         }
         Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_appearance_is_stored_as_the_text_it_was_before() {
+        let db = Database::open_in_memory().unwrap();
+        let store = AppearanceStore::load(&db).unwrap();
+        let change = |stage, color| WebProgressColorChange {
+            palette: WebPalette::Amber,
+            stage,
+            color: Some(color),
+        };
+        let saved = store
+            .save(
+                &db,
+                WebAppearanceInput {
+                    palette: Some(WebPalette::Phosphor),
+                    mode: None,
+                    accent: MaybeUndefined::Value(WebAccent::Rose),
+                    progress_colors: Some(vec![
+                        change(WebProgressStage::Failed, WebProgressColor::Red),
+                        change(WebProgressStage::Paused, WebProgressColor::Grey),
+                    ]),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            db.get_setting(KEY).unwrap(),
+            serde_json::to_string(&saved).ok()
+        );
     }
 }

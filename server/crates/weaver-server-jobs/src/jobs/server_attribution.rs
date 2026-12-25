@@ -103,7 +103,7 @@ impl JobServerAttribution {
         if self.is_empty() {
             return None;
         }
-        serde_json::to_string(self).ok()
+        weaver_json::to_string(self).ok()
     }
 
     // Read back a stored ledger. A row written by a newer version, or one
@@ -131,6 +131,17 @@ pub fn contributions_from_storage(raw: Option<&str>) -> Vec<JobServerContributio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ledger_is_stored_as_the_text_it_was_before() {
+        let mut attribution = JobServerAttribution::default();
+        attribution.note_article(7, 100);
+        attribution.note_article(u32::MAX, u32::MAX.into());
+        assert_eq!(
+            attribution.to_storage_json(),
+            serde_json::to_string(&attribution).ok()
+        );
+    }
 
     #[test]
     fn counts_accumulate_per_server() {

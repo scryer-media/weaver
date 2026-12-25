@@ -152,7 +152,7 @@ pub fn bounded_name(name: &str) -> String {
 
 impl DownloadSummary {
     pub fn to_storage_json(&self) -> Option<String> {
-        serde_json::to_string(self).ok()
+        weaver_json::to_string(self).ok()
     }
 
     // A stored summary, or `None` for one this build cannot read.
@@ -192,6 +192,7 @@ mod tests {
             ..DownloadSummary::default()
         };
         let json = summary.to_storage_json().unwrap();
+        assert_eq!(json, serde_json::to_string(&summary).unwrap());
         assert_eq!(DownloadSummary::from_storage_json(&json), Some(summary));
         assert_eq!(
             DownloadSummary::from_storage_json(r#"{"v":99,"post":{"files":0,"articles":0}}"#),

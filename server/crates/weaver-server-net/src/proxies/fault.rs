@@ -9,14 +9,14 @@ use std::fmt;
 pub use weaver_tunnel::fault::{Param, ProxyFault};
 
 // The values a fault's sentence may name, as the API sends them.
-pub fn fault_params(fault: &ProxyFault) -> serde_json::Map<String, serde_json::Value> {
+pub fn fault_params(fault: &ProxyFault) -> weaver_json::Map {
     fault
         .params()
         .into_iter()
         .map(|(name, value)| {
             let value = match value {
-                Param::Text(text) => serde_json::Value::String(text),
-                Param::Number(number) => serde_json::Value::from(number),
+                Param::Text(text) => weaver_json::Value::String(text),
+                Param::Number(number) => weaver_json::Value::from(number),
             };
             (name.to_owned(), value)
         })
@@ -65,8 +65,8 @@ mod tests {
             public_key: "KEY".into(),
         };
         assert_eq!(
-            serde_json::Value::Object(fault_params(&fault)),
-            serde_json::json!({ "seconds": 12, "publicKey": "KEY" })
+            weaver_json::Value::Object(fault_params(&fault)),
+            weaver_json::json!({ "seconds": 12, "publicKey": "KEY" })
         );
         assert!(fault_params(&ProxyFault::AuthRequired).is_empty());
     }
@@ -141,7 +141,7 @@ mod tests {
         ];
         for refusal in &refusals {
             texts.push(format!("{refusal} {refusal:?}"));
-            texts.push(serde_json::Value::Object(refusal.params()).to_string());
+            texts.push(weaver_json::Value::Object(refusal.params()).to_string());
         }
         let key_errors = [
             weaver_tunnel::validate_wireguard_keys(&format!("{private}x"), &own_key, None),
@@ -177,7 +177,7 @@ mod tests {
             let fault = weaver_tunnel::fault::classify(error, Duration::from_secs(30));
             texts.push(format!("{error} {error:?}"));
             texts.push(format!("{fault} {fault:?} {}", fault.code()));
-            texts.push(serde_json::Value::Object(fault_params(&fault)).to_string());
+            texts.push(weaver_json::Value::Object(fault_params(&fault)).to_string());
             if matches!(fault, ProxyFault::WireGuardNoHandshake { .. }) {
                 handshake = Some(fault.to_string());
             }

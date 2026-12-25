@@ -852,7 +852,9 @@ fn a_refusal_reaches_a_state_error_as_its_plain_sentence_and_code() {
 #[test]
 fn only_the_sentences_that_name_values_carry_them() {
     for (refusal, code, _) in table() {
-        let params = serde_json::Value::Object(refusal.params());
+        let written = weaver_json::to_string(&refusal.params()).unwrap();
+        let params: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(written, params.to_string());
         match code {
             "WIREGUARD_PROXY_PATH_CONFLICT" => assert_eq!(
                 params,

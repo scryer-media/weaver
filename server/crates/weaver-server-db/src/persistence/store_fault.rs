@@ -872,6 +872,8 @@ pub enum JobStoreFault {
     AdoptedFile(i64),
     #[error("invalid archive passwords: {0}")]
     ArchivePasswords(serde_json::Error),
+    #[error("the archive passwords could not be written: {0}")]
+    ArchivePasswordsUnwritable(weaver_json::JsonError),
     #[error("unknown archive password source {0}")]
     ArchivePasswordSource(String),
     #[error("encryption key is required to store archive passwords")]

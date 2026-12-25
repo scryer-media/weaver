@@ -410,7 +410,7 @@ pub(crate) fn preview_network_access(
 }
 
 fn normalize_trusted_networks(values: &[String]) -> Result<Vec<String>, Error> {
-    let json = serde_json::to_string(values).map_err(|error| {
+    let json = weaver_json::to_string(values).map_err(|error| {
         network_access_error(RefusalCode::InvalidTrustedNetworks, error.to_string())
     })?;
     let parsed =
