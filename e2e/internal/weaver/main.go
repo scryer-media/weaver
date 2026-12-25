@@ -51,7 +51,7 @@ type Scenario struct {
 	// terminal error and the run has to fail for that reason. Matched
 	// case-insensitively against the job's terminal error message.
 	ExpectedErrorContains              string            `json:"expectedErrorContains,omitempty"`
-	ExpectedFailureKind                string            `json:"expectedFailureKind,omitempty"`
+	ExpectedFailureCause               string            `json:"expectedFailureCause,omitempty"`
 	Password                           string            `json:"password,omitempty"`
 	SegmentSize                        int               `json:"segment_size,omitempty"`
 	NZBSegmentNumbers                  []int             `json:"nzb_segment_numbers,omitempty"`

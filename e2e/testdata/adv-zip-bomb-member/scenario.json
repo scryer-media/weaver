@@ -8,7 +8,7 @@
     "group": "tight",
     "outcome": "failed",
     "errorContains": "WEAVER_EXTRACTION_REJECTED[member_bytes]",
-    "failureKind": "unpack",
+    "failureCause": "extraction_limit",
     "budgetRefusals": 1,
     "rejectionMetric": "member_bytes",
     "extractsNothing": true
