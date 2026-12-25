@@ -3094,6 +3094,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Λήφθηκε",
   "next.crossSeed.attempts": "Προσπάθειες",
   "next.crossSeed.route": "Αναζήτηση cross-seed",
+  "next.crossSeed.fullCheck": "Έλεγχος κάθε κομματιού",
   "next.crossSeed.search": "Αναζήτηση για cross-seed",
   "next.crossSeed.searchSources": "Πηγές αναζήτησης",
   "next.crossSeed.searchSource": "Πηγή αναζήτησης",
@@ -3170,6 +3171,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.torrentsOff": "Τα torrent είναι ανενεργά",
   "next.crossSeed.added": "Προστέθηκε ως cross-seed του #{{id}}",
   "next.crossSeed.downloads": "Απομένουν {{size}}, λήψη μετά τον έλεγχο",
+  "next.crossSeed.checks": "διαμοιράζεται μετά τον έλεγχο",
   "next.crossSeed.waits": "Απομένουν {{size}}, συνεχίστε το για λήψη",
   "next.crossSeed.trackersAdded.one":
     "{{count}} tracker προστέθηκε στο #{{id}}",

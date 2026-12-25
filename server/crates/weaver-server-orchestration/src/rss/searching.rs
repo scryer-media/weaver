@@ -27,16 +27,18 @@ use crate::jobs::JobId;
 use crate::jobs::class::{ClassIntake, FinishedTorrent, Route};
 use crate::jobs::model::Protocol;
 use crate::proxies::{
-    BodyError, Consumer, FetchFailureKind, FetchOptions, read_body, routed_fetch, routed_request,
+    BodyError, Consumer, FetchFailureKind, FetchOptions, read_body, routed_request,
 };
 use crate::rss::persistence::guid_hash;
 use crate::rss::search_feed::{AnswerFault, SaidHash, SearchItem, parse_results};
-use crate::rss::search_request::{FillFault, RequestTemplate, SearchRequest, search_words};
+use crate::rss::search_request::{
+    FillFault, RequestTemplate, SearchRequest, headers_hold_key, search_words,
+};
 use crate::torrents::file_index::is_about;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::search_sources::{
-    AskedSource, CrossSeedSearchSources, SearchAgain, SearchFault, SearchSource, SearchSourceState,
-    SearchedPlace, Searchee, SourceSecret,
+    AskedSource, CrossSeedSearchSources, SearchAgain, SearchFault, SearchParts, SearchSource,
+    SearchSourceState, SearchedPlace, Searchee, SourceSecret,
 };
 use crate::torrents::snatches::{
     BegunSnatch, CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, SnatchKey,
@@ -315,12 +317,18 @@ struct Told {
 enum Asked<'a> {
     // A search, as its request template says.
     Search(&'a SearchRequest),
-    // The .torrent of a result, by its link and with nothing of the
-    // template's: the link may be another host's.
-    Torrent(&'a Url),
+    // The .torrent of a result, by its link: with the template's headers
+    // where the source itself is asked for it, and nothing of them elsewhere.
+    Torrent(&'a SearchRequest),
 }
 
-impl Asked<'_> {
+impl<'a> Asked<'a> {
+    const fn request(self) -> &'a SearchRequest {
+        match self {
+            Self::Search(request) | Self::Torrent(request) => request,
+        }
+    }
+
     const fn timeout(self) -> Duration {
         match self {
             Self::Search(_) => SEARCH_TIMEOUT,
@@ -1191,6 +1199,7 @@ impl RssService {
         let Some(_held) = self.inner.held.take(key) else {
             return Ok(());
         };
+        let request = self.torrent_request(source, url).await?;
         let asked = source.asked();
         let (now, jitter) = (self.now(), self.jitter());
         let begun = self
@@ -1205,7 +1214,7 @@ impl RssService {
             BegunSnatch::Changed => return Err(SearchSourceFault::Gone),
         }
         let fetched = self
-            .answer(source, Asked::Torrent(&url), turn)
+            .answer(source, Asked::Torrent(&request), turn)
             .await
             .map(|told| told.body);
         let fault = fetched.as_ref().err().map(|unanswered| unanswered.fault);
@@ -1349,28 +1358,41 @@ impl RssService {
         source: &SearchSource,
         words: &str,
     ) -> Result<SearchRequest, SearchSourceFault> {
-        let id = source.id;
-        let parts = self
-            .ask(move |db| db.cross_seed_search_parts(&[id]))
-            .await?
-            .remove(&id)
-            .filter(|parts| parts.generation == source.generation)
-            .ok_or(SearchSourceFault::Gone)?;
+        let parts = self.parts_of(source).await?;
         let template = RequestTemplate {
             method: source.method,
             url: &source.url,
             headers: &parts.headers,
             body: parts.body.as_deref(),
         };
-        let secret = match &source.secret {
-            SourceSecret::None => None,
-            SourceSecret::Open(secret) => Some(secret.as_str()),
-            SourceSecret::Sealed if template.holds_key() => {
-                return Err(SearchSourceFault::SecretSealed);
-            }
-            SourceSecret::Sealed => None,
-        };
+        let secret = secret_of(source, template.holds_key())?;
         Ok(template.fill(words, secret)?)
+    }
+
+    // The request for the .torrent at `url`, a result of `source`. Only the
+    // source itself is handed its headers, which may hold its secret.
+    async fn torrent_request(
+        &self,
+        source: &SearchSource,
+        url: Url,
+    ) -> Result<SearchRequest, SearchSourceFault> {
+        if !is_at(source, &url) {
+            return Ok(SearchRequest::plain(url));
+        }
+        let headers = self.parts_of(source).await?.headers;
+        let secret = secret_of(source, headers_hold_key(&headers))?;
+        Ok(SearchRequest::with_headers(url, &headers, secret)?)
+    }
+
+    // The headers and the body `source` is asked with, while it is as it was
+    // read.
+    async fn parts_of(&self, source: &SearchSource) -> Result<SearchParts, SearchSourceFault> {
+        let id = source.id;
+        self.ask(move |db| db.cross_seed_search_parts(&[id]))
+            .await?
+            .remove(&id)
+            .filter(|parts| parts.generation == source.generation)
+            .ok_or(SearchSourceFault::Gone)
     }
 
     // What `asked` is answered, on the cross-seed search route and no other,
@@ -1401,14 +1423,8 @@ impl RssService {
         let left_before = std::mem::replace(&mut turn.left, true);
         turn.tried = true;
         let route = Consumer::CrossSeedSearch;
-        let fetched = match asked {
-            Asked::Search(SearchRequest { url, first }) => {
-                routed_request(&runtime, route, url, &options, first).await
-            }
-            Asked::Torrent(url) => {
-                routed_fetch(&runtime, route, url, &options, |request, _, _| request).await
-            }
-        };
+        let SearchRequest { url, first } = asked.request();
+        let fetched = routed_request(&runtime, route, url, &options, first).await;
         let response = match fetched {
             Ok(response) => response,
             Err(failure) if failure.never_left() => {
@@ -1483,6 +1499,24 @@ impl RssService {
 // The host `source` is asked at, which no placeholder is part of.
 fn host_of(source: &SearchSource) -> Option<String> {
     Url::parse(&source.url).ok()?.host_str().map(str::to_owned)
+}
+
+// Whether `url` is at the host and the port `source` is asked at.
+fn is_at(source: &SearchSource, url: &Url) -> bool {
+    Url::parse(&source.url).is_ok_and(|asked| {
+        asked.host_str() == url.host_str()
+            && asked.port_or_known_default() == url.port_or_known_default()
+    })
+}
+
+// The secret of `source`, for a request it `is_part` of or not.
+fn secret_of(source: &SearchSource, is_part: bool) -> Result<Option<&str>, SearchSourceFault> {
+    match &source.secret {
+        SourceSecret::None => Ok(None),
+        SourceSecret::Open(secret) => Ok(Some(secret.as_str())),
+        SourceSecret::Sealed if is_part => Err(SearchSourceFault::SecretSealed),
+        SourceSecret::Sealed => Ok(None),
+    }
 }
 
 fn secs(secs: i64) -> Duration {

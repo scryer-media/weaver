@@ -79,6 +79,8 @@ pub struct CrossSeeded {
 pub enum CrossSeedStart {
     /// It lacks nothing, and seeds.
     Seeds,
+    /// It lacks nothing. Every piece is checked, then it seeds.
+    Checks,
     /// It is checked, then fetches what is left by itself.
     Fetches { left: u64 },
     /// It is checked, then waits for the operator to start it: more is left
@@ -88,12 +90,22 @@ pub enum CrossSeedStart {
 
 impl CrossSeedStart {
     /// Of a torrent matched but for `missing` files, with `left` to fetch,
-    /// and `most` that one starts by itself with.
-    const fn of(missing: usize, left: u64, most: u64) -> Self {
-        match (missing, left <= most) {
-            (0, _) => Self::Seeds,
-            (_, true) => Self::Fetches { left },
-            (_, false) => Self::Waits { left },
+    /// and `most` that one starts by itself with. One that lacks none is
+    /// checked first when `full_check` says so.
+    const fn of(missing: usize, left: u64, most: u64, full_check: bool) -> Self {
+        match (missing, left <= most, full_check) {
+            (0, _, false) => Self::Seeds,
+            (0, _, true) => Self::Checks,
+            (_, true, _) => Self::Fetches { left },
+            (_, false, _) => Self::Waits { left },
+        }
+    }
+
+    /// Whether every file is its source's.
+    const fn lacks_nothing(self) -> bool {
+        match self {
+            Self::Seeds | Self::Checks => true,
+            Self::Fetches { .. } | Self::Waits { .. } => false,
         }
     }
 
@@ -101,7 +113,7 @@ impl CrossSeedStart {
     /// by.
     pub const fn decision(self) -> SnatchDecision {
         match self {
-            Self::Seeds => SnatchDecision::Added,
+            Self::Seeds | Self::Checks => SnatchDecision::Added,
             Self::Fetches { .. } => SnatchDecision::AddedPartly,
             Self::Waits { .. } => SnatchDecision::AddedWaiting,
         }
@@ -525,9 +537,9 @@ fn standing(torrent: &Live) -> Option<Standing> {
 
 impl TorrentService {
     /// Adds the torrent whose .torrent `metainfo` is, as a cross-seed of the
-    /// first torrent here proven to have its files: complete, in seed mode,
-    /// in that torrent's category, its files linked to that torrent's, or
-    /// those themselves where no link can be made.
+    /// first torrent here proven to have its files: complete, in seed mode or
+    /// checked first, in that torrent's category, its files linked to that
+    /// torrent's, or those themselves where no link can be made.
     pub async fn cross_seed(
         &self,
         metainfo: Vec<u8>,
@@ -913,6 +925,7 @@ impl TorrentService {
                 pairing.missing().len(),
                 pairing.left(candidate),
                 self.most_left_to_start(),
+                self.settings().torrent.cross_seed_full_check,
             ),
             pairing,
             files: standing.files,
@@ -1011,7 +1024,7 @@ impl TorrentService {
                     ended.await;
                     self.duplicate(parsed.hashes).await?;
                 }
-                Err(refusal) if refusal.is_no_link() && proven.start == CrossSeedStart::Seeds => {
+                Err(refusal) if refusal.is_no_link() && proven.start.lacks_nothing() => {
                     let torrent = self.add_in_place(&adding, links).await?;
                     return Ok(self.cross_seeded(torrent, &adding, LinkKind::InPlace).await);
                 }
@@ -1085,13 +1098,14 @@ impl TorrentService {
             placement: super::Placement::default(),
             tags: Vec::new(),
         };
-        let whole = proven.start == CrossSeedStart::Seeds;
+        let unchecked = proven.start == CrossSeedStart::Seeds;
         // A clone is written like any file; of hard links, those files alone
-        // are the source's.
-        let linked_files = (!whole && link == LinkKind::HardLinked).then(|| {
-            let linked = proven.pairing.pairs().iter().map(|pair| pair.candidate);
-            LinkedFiles::of(parsed.layout.file_count() as u32, linked)
-        });
+        // are the source's, which are all of them for one that lacks none.
+        let linked_files =
+            (!proven.start.lacks_nothing() && link == LinkKind::HardLinked).then(|| {
+                let linked = proven.pairing.pairs().iter().map(|pair| pair.candidate);
+                LinkedFiles::of(parsed.layout.file_count() as u32, linked)
+            });
         let made = self.record(
             job_id,
             &request,
@@ -1102,10 +1116,10 @@ impl TorrentService {
             Some(metainfo.clone()),
         );
         TorrentRecord {
-            seed_mode: whole,
-            // One that lacks files is checked first, every piece: it says
-            // nothing to its trackers, and fetches nothing, until then.
-            kept: if whole {
+            seed_mode: unchecked,
+            // Any other is checked first, every piece: it says nothing to
+            // its trackers, and fetches nothing, until then.
+            kept: if unchecked {
                 made.kept
             } else {
                 KeptIntent::AwaitingCheck
@@ -1234,7 +1248,7 @@ impl TorrentService {
         MOST_LEFT_TO_START
     }
 
-    // A cross-seed made of part of its files joined a session: once its
+    // A cross-seed that is checked first joined a session: once its
     // check there ends, it starts when little enough is left to fetch, and
     // is left paused otherwise, as when the check failed. One that failed
     // for a file it may not write is stopped by that, as any is, and says

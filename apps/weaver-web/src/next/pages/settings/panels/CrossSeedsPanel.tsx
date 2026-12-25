@@ -29,6 +29,8 @@ import { useCrossSeedSearchSources } from "./CrossSeedSearchSources";
 interface CrossSeedSettings {
   /** How closely a cross-seed's files must be named as those here. */
   crossSeedMatch: CrossSeedMatch;
+  /** Whether every piece of one is checked before it seeds. */
+  crossSeedFullCheck: boolean;
   /** Whether the search sources are searched for cross-seeds. */
   crossSeedSearch: boolean;
 }
@@ -115,6 +117,17 @@ export function CrossSeedsPanel() {
                 options: crossSeedMatchOptions(t),
                 onChange: (choice) =>
                   change({ crossSeedMatch: choice as CrossSeedMatch }),
+              },
+            },
+            {
+              id: "crossSeedFullCheck",
+              label: t("next.crossSeed.fullCheck"),
+              keywords: "cross seed check verify pieces hash",
+              control: {
+                kind: "toggle",
+                value: values.crossSeedFullCheck,
+                onChange: (crossSeedFullCheck) =>
+                  change({ crossSeedFullCheck }),
               },
             },
             {

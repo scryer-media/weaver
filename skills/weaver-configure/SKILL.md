@@ -44,6 +44,7 @@ is shown to the operator first and waits for a yes.
 | `DeleteCrossSeedSearchSource` | `deleteCrossSeedSearchSource` | ADMIN |
 | `TestCrossSeedSearchSource` | `testCrossSeedSearchSource` | ADMIN |
 | `SetCrossSeedSearch` | `updateSettings` | ADMIN |
+| `SetCrossSeedFullCheck` | `updateSettings` | ADMIN |
 | `ListRules` | `rules` | ADMIN |
 | `ReadRule` | `rule` | ADMIN |
 | `RuleSchema` | `ruleSchema`, `ruleTemplates` | ADMIN |
@@ -196,7 +197,10 @@ lacks. It takes the .torrent file, not a magnet.
    `FLEXIBLE`, and up to 2 percent of the content may be missing here, which
    is downloaded. Left out, `matchMode` is the server's `crossSeedMatch`
    setting, `FLEXIBLE` unless changed. Under any, the files held are proven
-   to be the torrent's own before it is added.
+   to be the torrent's own before it is added: by equal hashes where both
+   torrents carry them, else by pieces read from each file. With
+   `crossSeedFullCheck` on (`SetCrossSeedFullCheck`, off unless changed) every
+   piece is checked before it seeds, too.
 2. Build the variables from the file and send them:
 
    ```sh
@@ -207,6 +211,7 @@ lacks. It takes the .torrent file, not a magnet.
 
 3. `added` gives its id, the torrent it was made from (`sourceId`), the
    `proof` and the `link`. `start` is what it does first: `SEEDS`;
+   `CHECKS`, checked whole, then seeding, with `crossSeedFullCheck` on;
    `DOWNLOADS`, checked whole, then downloading `bytesLeft` by itself; or
    `WAITS`, checked, then paused, for `bytesLeft` is over 50 MiB: tell the
    operator, who resumes it to download them. `trackersAdded` instead: the same torrent is held
@@ -237,6 +242,10 @@ is searched for, by its name, on each enabled search source: at once when
 its download ends, and in a pass once a day. What is found is added as a
 cross-seed only if it is of about the size of the torrent searched for and
 its files match and are proven, as for a `MATCH` rule below.
+
+A .torrent at the host and port of the source's own URL is asked for with the
+source's headers, the secret filled in, but for a header that holds `{query}`.
+One anywhere else is asked for with none of them.
 
 A source is asked for one thing every 30 seconds, be it a search, a test or
 a .torrent from its own host, and for at most 400 searches a pass. A

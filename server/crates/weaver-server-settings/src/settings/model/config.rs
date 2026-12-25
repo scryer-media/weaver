@@ -1005,6 +1005,7 @@ name = "tv"
             slow_inactive_secs: 90,
             cross_seed_match: CrossSeedMatch::Strict,
             cross_seed_search: false,
+            cross_seed_full_check: true,
         };
 
         let reparsed: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();

@@ -3020,6 +3020,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Haettu",
   "next.crossSeed.attempts": "Yritykset",
   "next.crossSeed.route": "Cross-seed-haku",
+  "next.crossSeed.fullCheck": "Tarkista jokainen osa",
   "next.crossSeed.search": "Hae cross-seedejä",
   "next.crossSeed.searchSources": "Hakulähteet",
   "next.crossSeed.searchSource": "Hakulähde",
@@ -3095,6 +3096,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.added": "Lisätty torrentin #{{id}} cross-seediksi",
   "next.crossSeed.downloads":
     "{{size}} jäljellä, ladataan tarkistuksen jälkeen",
+  "next.crossSeed.checks": "jaetaan tarkistuksen jälkeen",
   "next.crossSeed.waits": "{{size}} jäljellä, lataa jatkamalla",
   "next.crossSeed.trackersAdded.one":
     "{{count}} seurantapalvelin lisätty torrentiin #{{id}}",

@@ -2084,6 +2084,10 @@ pub struct TorrentSettings {
     /// Whether the search sources are searched for cross-seeds of the torrents held
     /// here.
     pub cross_seed_search: bool,
+    /// Whether every piece of a torrent made from one held here is checked
+    /// before it seeds. Off, one that lacks nothing seeds at once, on the
+    /// proof it was added by.
+    pub cross_seed_full_check: bool,
 }
 
 #[async_graphql::ComplexObject]
@@ -2150,6 +2154,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             slow_inactive_secs: value.slow_inactive_secs,
             cross_seed_match: value.cross_seed_match.into(),
             cross_seed_search: value.cross_seed_search,
+            cross_seed_full_check: value.cross_seed_full_check,
         }
     }
 }
@@ -2209,6 +2214,7 @@ pub struct TorrentSettingsInput {
     pub slow_inactive_secs: Option<u32>,
     pub cross_seed_match: Option<TorrentCrossSeedMatchGql>,
     pub cross_seed_search: Option<bool>,
+    pub cross_seed_full_check: Option<bool>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2385,6 +2391,9 @@ impl TorrentSettingsInput {
         }
         if let Some(search) = self.cross_seed_search {
             torrent.cross_seed_search = search;
+        }
+        if let Some(full) = self.cross_seed_full_check {
+            torrent.cross_seed_full_check = full;
         }
     }
 }

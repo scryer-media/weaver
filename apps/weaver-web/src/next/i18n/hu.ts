@@ -3019,6 +3019,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Lekérve",
   "next.crossSeed.attempts": "Próbálkozások",
   "next.crossSeed.route": "Cross-seed keresés",
+  "next.crossSeed.fullCheck": "Minden darab ellenőrzése",
   "next.crossSeed.search": "Cross-seedek keresése",
   "next.crossSeed.searchSources": "Keresési források",
   "next.crossSeed.searchSource": "Keresési forrás",
@@ -3091,6 +3092,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.torrentsOff": "A torrentek ki vannak kapcsolva",
   "next.crossSeed.added": "Hozzáadva a(z) #{{id}} cross-seedjeként",
   "next.crossSeed.downloads": "{{size}} hiányzik, ellenőrzés után letöltődik",
+  "next.crossSeed.checks": "ellenőrzés után seedel",
   "next.crossSeed.waits": "{{size}} hiányzik, folytassa a letöltéshez",
   "next.crossSeed.trackersAdded.one":
     "{{count}} tracker hozzáadva ehhez: #{{id}}",

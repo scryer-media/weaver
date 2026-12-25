@@ -78,7 +78,7 @@ pub struct RequestTemplate<'a> {
     pub body: Option<&'a str>,
 }
 
-/// A request to send: it holds the secret, so it is not to be printed.
+/// A request to send: it may hold the secret, so it is not to be printed.
 pub struct SearchRequest {
     pub url: Url,
     pub first: FirstRequest,
@@ -322,16 +322,7 @@ impl RequestTemplate<'_> {
         let filling = Filling { words, secret };
         let url = filling.fill(self.url, Escape::Url, Escape::Url)?;
         let url = Url::parse(&url).map_err(|_| FillFault::Unusable)?;
-        let mut headers = HeaderMap::with_capacity(self.headers.len());
-        for header in self.headers {
-            let name =
-                HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| FillFault::Unusable)?;
-            let value = filling.fill(&header.value, query_escape(words), Escape::None)?;
-            let mut value =
-                HeaderValue::from_bytes(value.as_bytes()).map_err(|_| FillFault::Unusable)?;
-            value.set_sensitive(true);
-            headers.insert(name, value);
-        }
+        let headers = filled_headers(self.headers.iter(), &filling)?;
         let body = match self.body {
             Some(body) => {
                 let kind = BodyKind::of(self.content_type().unwrap_or_default());
@@ -353,6 +344,60 @@ impl RequestTemplate<'_> {
             },
         })
     }
+}
+
+impl SearchRequest {
+    /// The GET of what is at `url` alone, with nothing of a template's.
+    pub fn plain(url: Url) -> Self {
+        Self {
+            url,
+            first: FirstRequest {
+                method: http::Method::GET,
+                headers: HeaderMap::new(),
+                body: None,
+            },
+        }
+    }
+
+    /// The GET of what is at `url`, with `headers` and the secret in them:
+    /// all but one that names what is searched for, as nothing is.
+    pub fn with_headers(
+        url: Url,
+        headers: &[SearchHeader],
+        secret: Option<&str>,
+    ) -> Result<Self, FillFault> {
+        let filling = Filling { words: "", secret };
+        let kept = headers.iter().filter(|header| {
+            let mut pieces = pieces(&header.value);
+            pieces.all(|piece| piece != Piece::Query)
+        });
+        let mut request = Self::plain(url);
+        request.first.headers = filled_headers(kept, &filling)?;
+        Ok(request)
+    }
+}
+
+/// Whether the secret is part of any of `headers`.
+pub fn headers_hold_key(headers: &[SearchHeader]) -> bool {
+    let mut pieces = headers.iter().flat_map(|header| pieces(&header.value));
+    pieces.any(|piece| piece == Piece::Key)
+}
+
+fn filled_headers<'a>(
+    headers: impl Iterator<Item = &'a SearchHeader>,
+    filling: &Filling<'_>,
+) -> Result<HeaderMap, FillFault> {
+    let mut filled = HeaderMap::new();
+    for header in headers {
+        let name =
+            HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| FillFault::Unusable)?;
+        let value = filling.fill(&header.value, query_escape(filling.words), Escape::None)?;
+        let mut value =
+            HeaderValue::from_bytes(value.as_bytes()).map_err(|_| FillFault::Unusable)?;
+        value.set_sensitive(true);
+        filled.insert(name, value);
+    }
+    Ok(filled)
 }
 
 /// Whether `secret` can stand in any part of a request: it holds no control
@@ -577,5 +622,31 @@ mod tests {
             "the secret is part of it"
         );
         assert!(template.holds_key() && !get(URL, &[]).holds_key());
+    }
+
+    // What is fetched by a link of its own takes the headers alone, and not
+    // one that says what is searched for.
+    #[test]
+    fn a_link_is_asked_for_with_the_headers_alone() {
+        let headers = [
+            header("X-Words", "for {query}"),
+            header("Authorization", "Bearer {key}"),
+            header("X-Other", "as it is"),
+        ];
+        let link = Url::parse("https://h.test/a.torrent").unwrap();
+        let made = SearchRequest::with_headers(link.clone(), &headers, Some("k/é"));
+        let made = made.ok().unwrap();
+        assert_eq!((&made.url, &made.first.method), (&link, &http::Method::GET));
+        assert!(made.first.body.is_none());
+        let named: Vec<_> = made.first.headers.keys().map(HeaderName::as_str).collect();
+        assert_eq!(named, ["authorization", "x-other"]);
+        assert_eq!(
+            made.first.headers["authorization"].as_bytes(),
+            "Bearer k/é".as_bytes()
+        );
+        assert!(!format!("{:?}", made.first.headers).contains("Bearer"));
+        assert!(headers_hold_key(&headers) && !headers_hold_key(&headers[2..]));
+        let unfilled = SearchRequest::with_headers(link, &headers, None);
+        assert_eq!(unfilled.err(), Some(FillFault::NoSecret));
     }
 }

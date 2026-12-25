@@ -1522,6 +1522,10 @@ enum CrossSeedStart {
 	"""
 	SEEDS
 	"""
+	It lacks nothing. Every piece is checked, then it seeds.
+	"""
+	CHECKS
+	"""
 	It is checked, then downloads `bytesLeft` by itself.
 	"""
 	DOWNLOADS
@@ -13401,6 +13405,12 @@ type TorrentSettings {
 	"""
 	crossSeedSearch: Boolean!
 	"""
+	Whether every piece of a torrent made from one held here is checked
+	before it seeds. Off, one that lacks nothing seeds at once, on the
+	proof it was added by.
+	"""
+	crossSeedFullCheck: Boolean!
+	"""
 	Whether the search sources can be asked on the cross-seed search
 	route.
 	"""
@@ -13485,6 +13495,7 @@ input TorrentSettingsInput {
 	slowInactiveSecs: Int
 	crossSeedMatch: TorrentCrossSeedMatch
 	crossSeedSearch: Boolean
+	crossSeedFullCheck: Boolean
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.

@@ -144,8 +144,8 @@ impl TorrentIntent {
 /// What a torrent's kept state says: what the operator asked of it, or that
 /// a wind-down to the downloads alone stopped it. The second is stopped like
 /// any other, and resumes by itself when torrents are turned on again. Or it
-/// was made of the part of its files another torrent has, and what it does
-/// next waits on the first check of them. Or the copy of a file's bytes out
+/// was made of files another torrent has, all or some of its own, and what it
+/// does next waits on the first check of them. Or the copy of a file's bytes out
 /// of its side store failed, which stops it for a fault. Each is kept in the same column as
 /// the intent, so it needs no column of its own, and any intent written
 /// later, as the operator's pause or resume, writes it away.

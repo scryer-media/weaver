@@ -2970,6 +2970,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Alındı",
   "next.crossSeed.attempts": "Denemeler",
   "next.crossSeed.route": "Cross-seed araması",
+  "next.crossSeed.fullCheck": "Her parçayı denetle",
   "next.crossSeed.search": "Cross-seed ara",
   "next.crossSeed.searchSources": "Arama kaynakları",
   "next.crossSeed.searchSource": "Arama kaynağı",
@@ -3041,6 +3042,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.torrentsOff": "Torrentler kapalı",
   "next.crossSeed.added": "#{{id}} için cross-seed olarak eklendi",
   "next.crossSeed.downloads": "{{size}} kaldı, denetimden sonra indirilir",
+  "next.crossSeed.checks": "denetimden sonra seed edilir",
   "next.crossSeed.waits": "{{size}} kaldı, indirmek için sürdürün",
   "next.crossSeed.trackersAdded.one": "#{{id}} için {{count}} izleyici eklendi",
   "next.crossSeed.trackersAdded.other":

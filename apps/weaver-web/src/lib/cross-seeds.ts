@@ -424,10 +424,11 @@ export function crossSeedRefusalText(
 }
 
 /** What a cross-seed does first once it is added. */
-export type CrossSeedStart = "SEEDS" | "DOWNLOADS" | "WAITS";
+export type CrossSeedStart = "SEEDS" | "CHECKS" | "DOWNLOADS" | "WAITS";
 
 const START_LABELS: Record<CrossSeedStart, string | null> = {
   SEEDS: null,
+  CHECKS: "next.crossSeed.checks",
   DOWNLOADS: "next.crossSeed.downloads",
   WAITS: "next.crossSeed.waits",
 };

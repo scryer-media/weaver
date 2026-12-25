@@ -3041,6 +3041,7 @@ export const nextEs: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Obtenido",
   "next.crossSeed.attempts": "Intentos",
   "next.crossSeed.route": "Búsqueda de cross-seeds",
+  "next.crossSeed.fullCheck": "Comprobar cada pieza",
   "next.crossSeed.search": "Buscar cross-seeds",
   "next.crossSeed.searchSources": "Fuentes de búsqueda",
   "next.crossSeed.searchSource": "Fuente de búsqueda",
@@ -3118,6 +3119,7 @@ export const nextEs: LocaleDictionary = {
   "next.crossSeed.added": "Añadido como cross-seed de #{{id}}",
   "next.crossSeed.downloads":
     "Faltan {{size}}, se descargan tras la comprobación",
+  "next.crossSeed.checks": "se comparte tras la comprobación",
   "next.crossSeed.waits": "Faltan {{size}}, reanúdalo para descargar",
   "next.crossSeed.trackersAdded.one": "{{count}} tracker añadido a #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} trackers añadidos a #{{id}}",

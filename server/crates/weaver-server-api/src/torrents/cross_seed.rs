@@ -486,6 +486,8 @@ impl From<Proof> for CrossSeedProofGql {
 pub enum CrossSeedStartGql {
     /// It lacks nothing, and seeds.
     Seeds,
+    /// It lacks nothing. Every piece is checked, then it seeds.
+    Checks,
     /// It is checked, then downloads `bytesLeft` by itself.
     Downloads,
     /// It is checked, then waits to be resumed: `bytesLeft` is more than one
@@ -516,6 +518,7 @@ impl From<CrossSeeded> for CrossSeedAddedGql {
     fn from(added: CrossSeeded) -> Self {
         let (start, bytes_left) = match added.start {
             CrossSeedStart::Seeds => (CrossSeedStartGql::Seeds, 0),
+            CrossSeedStart::Checks => (CrossSeedStartGql::Checks, 0),
             CrossSeedStart::Fetches { left } => (CrossSeedStartGql::Downloads, left),
             CrossSeedStart::Waits { left } => (CrossSeedStartGql::Waits, left),
         };
@@ -1205,6 +1208,7 @@ mod tests {
     fn a_cross_seed_added_says_what_it_does_first() {
         let starts = [
             (CrossSeedStart::Seeds, CrossSeedStartGql::Seeds, 0),
+            (CrossSeedStart::Checks, CrossSeedStartGql::Checks, 0),
             (
                 CrossSeedStart::Fetches { left: 40 },
                 CrossSeedStartGql::Downloads,

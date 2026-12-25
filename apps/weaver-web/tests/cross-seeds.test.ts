@@ -144,6 +144,14 @@ test("one added says what is left of it, and whether it waits", () => {
     "Added as a cross-seed of #7",
   );
   assert.equal(
+    crossSeedAddedText(t, formatSize, {
+      ...added,
+      start: "CHECKS",
+      bytesLeft: 0,
+    }),
+    "Added as a cross-seed of #7 · seeds once checked",
+  );
+  assert.equal(
     crossSeedAddedText(t, formatSize, { ...added, start: "DOWNLOADS" }),
     "Added as a cross-seed of #7 · 2.0 KB left, downloads once checked",
   );

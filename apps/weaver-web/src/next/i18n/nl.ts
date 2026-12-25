@@ -3034,6 +3034,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Opgehaald",
   "next.crossSeed.attempts": "Pogingen",
   "next.crossSeed.route": "Cross-seeds zoeken",
+  "next.crossSeed.fullCheck": "Elk deel controleren",
   "next.crossSeed.search": "Naar cross-seeds zoeken",
   "next.crossSeed.searchSources": "Zoekbronnen",
   "next.crossSeed.searchSource": "Zoekbron",
@@ -3111,6 +3112,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.torrentsOff": "Torrents staan uit",
   "next.crossSeed.added": "Toegevoegd als cross-seed van #{{id}}",
   "next.crossSeed.downloads": "{{size}} over, downloadt na controle",
+  "next.crossSeed.checks": "seedt na controle",
   "next.crossSeed.waits": "{{size}} over, hervat om te downloaden",
   "next.crossSeed.trackersAdded.one":
     "{{count}} tracker toegevoegd aan #{{id}}",

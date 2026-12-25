@@ -3118,6 +3118,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Отримано",
   "next.crossSeed.attempts": "Спроби",
   "next.crossSeed.route": "Пошук крос-сидів",
+  "next.crossSeed.fullCheck": "Перевіряти кожну частину",
   "next.crossSeed.search": "Шукати крос-сиди",
   "next.crossSeed.searchSources": "Джерела пошуку",
   "next.crossSeed.searchSource": "Джерело пошуку",
@@ -3191,6 +3192,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.added": "Додано як крос-сид #{{id}}",
   "next.crossSeed.downloads":
     "Залишилося {{size}}, завантаження після перевірки",
+  "next.crossSeed.checks": "роздається після перевірки",
   "next.crossSeed.waits": "Залишилося {{size}}, відновіть для завантаження",
   "next.crossSeed.trackersAdded.one": "{{count}} трекер додано до #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} трекерів додано до #{{id}}",

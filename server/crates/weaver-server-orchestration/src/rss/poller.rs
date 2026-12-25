@@ -111,6 +111,10 @@ impl RssService {
                     let service = of();
                     async move { service.poll_when_due().await }
                 }),
+                kept_running("feeds asked for", || {
+                    let service = of();
+                    async move { service.sync_when_asked().await }
+                }),
                 kept_running("matched items", || {
                     let service = of();
                     async move { service.run_matched_worker().await }
@@ -224,24 +228,30 @@ impl RssService {
 
     // Fire-and-forget trigger used by the NZBGet `fetchfeeds` facade.
     //
-    // Spawns a background sync and returns immediately. Concurrent callers
-    // are coalesced: if a sync is already running, this drops the request
-    // instead of queueing another full feed sweep behind `sync_lock`.
+    // Asks the background loop for a sync and returns immediately. Concurrent
+    // callers are coalesced: if a sync is already running, this drops the
+    // request instead of queueing another full feed sweep behind `sync_lock`.
     pub fn request_background_sync(&self) {
-        let service = self.clone();
-        tokio::spawn(async move {
-            let Ok(_guard) = service.inner.sync_lock.try_lock() else {
-                // A sync is already in flight; drop this request rather than
-                // queueing another one behind the lock.
-                return;
+        if self.inner.sync_lock.try_lock().is_ok() {
+            self.inner.sync_asked.notify_one();
+        }
+    }
+
+    // The syncs asked for, each run here, so that it ends with the
+    // background loop.
+    async fn sync_when_asked(&self) {
+        loop {
+            self.inner.sync_asked.notified().await;
+            let Ok(_guard) = self.inner.sync_lock.try_lock() else {
+                continue;
             };
-            if let Err(error) = service
+            if let Err(error) = self
                 .run_sync_inner(RssSyncTarget::AllEnabledFeeds, false)
                 .await
             {
                 warn!(error = %error, "RSS background sync failed");
             }
-        });
+        }
     }
 
     async fn run_sync_inner(

@@ -2502,6 +2502,7 @@ export const CROSS_SEED_SETTINGS_QUERY = gql`
     settings {
       torrent {
         crossSeedMatch
+        crossSeedFullCheck
         crossSeedSearch
         crossSeedSearchRoute
       }
@@ -2514,6 +2515,7 @@ export const UPDATE_CROSS_SEED_SETTINGS_MUTATION = gql`
     updateSettings(input: $input) {
       torrent {
         crossSeedMatch
+        crossSeedFullCheck
         crossSeedSearch
       }
     }

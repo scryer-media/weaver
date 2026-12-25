@@ -3104,6 +3104,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Preluat",
   "next.crossSeed.attempts": "Încercări",
   "next.crossSeed.route": "Căutare cross-seed",
+  "next.crossSeed.fullCheck": "Verifică fiecare piesă",
   "next.crossSeed.search": "Caută cross-seeduri",
   "next.crossSeed.searchSources": "Surse de căutare",
   "next.crossSeed.searchSource": "Sursă de căutare",
@@ -3178,6 +3179,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.torrentsOff": "Torrentele sunt dezactivate",
   "next.crossSeed.added": "Adăugat ca cross-seed al #{{id}}",
   "next.crossSeed.downloads": "Au rămas {{size}}, se descarcă după verificare",
+  "next.crossSeed.checks": "se distribuie după verificare",
   "next.crossSeed.waits": "Au rămas {{size}}, reluați pentru descărcare",
   "next.crossSeed.trackersAdded.one": "{{count}} tracker adăugat la #{{id}}",
   "next.crossSeed.trackersAdded.other":

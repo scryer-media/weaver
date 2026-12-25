@@ -372,3 +372,28 @@ async fn searching_is_off_until_it_is_switched_on() {
     assert!(h.db.load_config().unwrap().torrent.cross_seed_search);
     assert!(h.config.read().await.torrent.cross_seed_search);
 }
+
+#[tokio::test]
+async fn a_full_check_is_off_until_it_is_switched_on() {
+    let h = TestHarness::new().await;
+    let read = "{ settings { torrent { crossSeedFullCheck } } }";
+    let shown = h.execute(read).await;
+    assert_no_errors(&shown);
+    assert_eq!(
+        response_data(&shown)["settings"]["torrent"]["crossSeedFullCheck"],
+        false
+    );
+    let saved = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { crossSeedFullCheck: true } }) \
+             { torrent { crossSeedFullCheck } } }",
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["crossSeedFullCheck"],
+        true
+    );
+    assert!(h.db.load_config().unwrap().torrent.cross_seed_full_check);
+    assert!(h.config.read().await.torrent.cross_seed_full_check);
+}

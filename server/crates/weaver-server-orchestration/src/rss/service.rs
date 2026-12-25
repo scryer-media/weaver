@@ -262,6 +262,8 @@ pub struct RssServiceInner {
     pub(super) config: SharedConfig,
     pub(super) security: RuntimeSecurityConfig,
     pub(super) sync_lock: Mutex<()>,
+    // Rung when a sync of every feed is asked for.
+    pub(super) sync_asked: tokio::sync::Notify,
     pub(super) scheduled_paused: tokio::sync::watch::Sender<bool>,
     pub(super) matched: super::matching::Matched,
     pub(super) searching: super::searching::Searching,
@@ -355,6 +357,7 @@ impl RssService {
                 config,
                 security,
                 sync_lock: Mutex::new(()),
+                sync_asked: tokio::sync::Notify::new(),
                 scheduled_paused: tokio::sync::watch::channel(false).0,
                 matched: super::matching::Matched::new(),
                 searching: super::searching::Searching::new(),

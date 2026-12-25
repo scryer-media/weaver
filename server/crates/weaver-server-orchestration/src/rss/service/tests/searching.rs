@@ -225,6 +225,8 @@ struct Served {
     asked: StdMutex<Vec<Asked>>,
     searches: watch::Sender<usize>,
     fetched: AtomicUsize,
+    // The headers each .torrent was asked for with.
+    fetched_with: StdMutex<Vec<axum::http::HeaderMap>>,
     // Where a request to its address goes on to, by name.
     sent_on: StdMutex<Option<String>>,
 }
@@ -292,6 +294,7 @@ impl Searched {
             asked: StdMutex::default(),
             searches: watch::Sender::new(0),
             fetched: AtomicUsize::new(0),
+            fetched_with: StdMutex::default(),
             sent_on: StdMutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -303,7 +306,9 @@ impl Searched {
                 "/api",
                 axum::routing::any(move |asked: Request| async move { api.api(asked).await }),
             )
-            .fallback(get(move || async move {
+            .fallback(get(move |asked: Request| async move {
+                let headers = asked.headers().clone();
+                dl.fetched_with.lock().unwrap().push(headers);
                 dl.fetched.fetch_add(1, Ordering::SeqCst);
                 dl.torrent.lock().unwrap().give()
             }))
@@ -656,6 +661,44 @@ async fn a_search_sent_on_takes_nothing_along() {
     assert_eq!(asked.method, axum::http::Method::GET);
     assert!(asked.body.is_empty() && !asked.headers.contains_key("content-type"));
     assert!(!format!("{} {:?}", asked.query, asked.headers).contains(KEY));
+}
+
+// The source itself is asked for a .torrent with its own headers, the secret
+// in them, but for one that says what is searched for. Another host is asked
+// with none of them, and so is one the source sends the request on to.
+#[tokio::test]
+async fn only_the_source_is_handed_its_headers_with_a_torrent() {
+    for (at_source, sent_on) in [(true, false), (false, false), (true, true)] {
+        let searched = Searched::new().await;
+        let headers = [("X-Key", "Bearer {key}"), ("X-For", "{query}")];
+        let source = SearchSourceEdit {
+            headers: headers
+                .map(|(name, value)| SearchHeader {
+                    name: name.to_owned(),
+                    value: value.to_owned(),
+                })
+                .to_vec(),
+            ..edit(template(&searched.base))
+        };
+        searched.edits(source);
+        searched.holds(7, NAME);
+        let mut item = searched.item("a", SIZE);
+        if !at_source {
+            item = item.replace(&searched.base, &searched.elsewhere());
+        }
+        searched.served.set_search(Answer::ok(results(&item)));
+        searched.sends_on(sent_on);
+        searched.run(2 * SEARCH_SPACING_SECS).await;
+        let asked = std::mem::take(&mut *searched.served.fetched_with.lock().unwrap());
+        let [asked] = &asked[..] else {
+            panic!("one .torrent is fetched");
+        };
+        let key = asked.get("x-key").map(|value| value.to_str().unwrap());
+        let handed = format!("Bearer {KEY}");
+        let own = at_source && !sent_on;
+        assert_eq!(key, own.then_some(&*handed), "{at_source} {sent_on}");
+        assert!(!asked.contains_key("x-for"));
+    }
 }
 
 // To try a source out is to search it for one fixed word: how many results

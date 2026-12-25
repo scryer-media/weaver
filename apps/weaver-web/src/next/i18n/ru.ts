@@ -3075,6 +3075,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "Загружен",
   "next.crossSeed.attempts": "Попытки",
   "next.crossSeed.route": "Поиск кросс-сидов",
+  "next.crossSeed.fullCheck": "Проверять каждую часть",
   "next.crossSeed.search": "Искать кросс-сиды",
   "next.crossSeed.searchSources": "Источники поиска",
   "next.crossSeed.searchSource": "Источник поиска",
@@ -3149,6 +3150,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.torrentsOff": "Торренты выключены",
   "next.crossSeed.added": "Добавлен как кросс-сид #{{id}}",
   "next.crossSeed.downloads": "Осталось {{size}}, загрузка после проверки",
+  "next.crossSeed.checks": "раздаётся после проверки",
   "next.crossSeed.waits": "Осталось {{size}}, возобновите для загрузки",
   "next.crossSeed.trackersAdded.one": "{{count}} трекер добавлен к #{{id}}",
   "next.crossSeed.trackersAdded.other":

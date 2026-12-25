@@ -3009,6 +3009,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "取得済み",
   "next.crossSeed.attempts": "試行回数",
   "next.crossSeed.route": "クロスシードの検索",
+  "next.crossSeed.fullCheck": "すべてのピースを確認",
   "next.crossSeed.search": "クロスシードを検索",
   "next.crossSeed.searchSources": "検索元",
   "next.crossSeed.searchSource": "検索元",
@@ -3083,6 +3084,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.torrentsOff": "トレントは無効です",
   "next.crossSeed.added": "#{{id}} のクロスシードとして追加しました",
   "next.crossSeed.downloads": "残り {{size}}、チェック後にダウンロード",
+  "next.crossSeed.checks": "確認後にシード",
   "next.crossSeed.waits": "残り {{size}}、再開するとダウンロード",
   "next.crossSeed.trackersAdded.one":
     "#{{id}} に {{count}} 件のトラッカーを追加しました",

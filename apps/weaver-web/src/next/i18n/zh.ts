@@ -2766,6 +2766,7 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.state.FETCHED": "已获取",
   "next.crossSeed.attempts": "尝试次数",
   "next.crossSeed.route": "辅种搜索",
+  "next.crossSeed.fullCheck": "校验每个分块",
   "next.crossSeed.search": "搜索辅种",
   "next.crossSeed.searchSources": "搜索源",
   "next.crossSeed.searchSource": "搜索源",
@@ -2834,6 +2835,7 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.torrentsOff": "种子功能已关闭",
   "next.crossSeed.added": "已添加为 #{{id}} 的辅种",
   "next.crossSeed.downloads": "剩余 {{size}}，校验后下载",
+  "next.crossSeed.checks": "校验后做种",
   "next.crossSeed.waits": "剩余 {{size}}，恢复后下载",
   "next.crossSeed.trackersAdded.one": "已向 #{{id}} 添加 {{count}} 个 Tracker",
   "next.crossSeed.trackersAdded.other":

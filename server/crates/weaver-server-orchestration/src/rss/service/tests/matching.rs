@@ -697,6 +697,31 @@ async fn a_poll_does_not_wait_for_a_proof() {
     running.abort();
 }
 
+// A sync asked for in the background runs, and ends with the background loop:
+// one that waits for a feed's answer then lets go, and says nothing of it.
+#[tokio::test]
+async fn a_sync_asked_for_ends_with_the_background_loop() {
+    let fed = Fed::new().await;
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fed.db
+        .update_rss_feed(&RssFeedRow {
+            url: format!("http://{}/feed", silent.local_addr().unwrap()),
+            // Not due by itself.
+            last_polled_at: Some(fed.service.now()),
+            ..fed.db.get_rss_feed(1).unwrap().unwrap()
+        })
+        .unwrap();
+    let running = fed.service.start_background_loop();
+    fed.service.request_background_sync();
+    // It waits for the feed's answer.
+    let (_held, _) = silent.accept().await.unwrap();
+    assert!(fed.service.inner.sync_lock.try_lock().is_err());
+    running.abort();
+    let _ended = fed.service.inner.sync_lock.lock().await;
+    let feed = fed.db.get_rss_feed(1).unwrap().unwrap();
+    assert_eq!((feed.last_error, feed.consecutive_failures), (None, 0));
+}
+
 // An item whose .torrent came and that nothing came of is gone on with from
 // the file kept, whether or not its feed still lists it.
 #[tokio::test]
