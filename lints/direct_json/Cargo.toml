@@ -1,0 +1,33 @@
+[package]
+name = "direct_json"
+version = "0.1.0"
+description = "Refuses JSON read or written with serde_json directly"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dylint_linting = "=6.4.0"
+
+[dev-dependencies]
+dylint_testing = "=6.4.0"
+# What the ui files call.
+serde_json = "1"
+
+# The ui files are examples, so they are built against the real serde_json.
+[[example]]
+name = "calls"
+path = "ui/calls.rs"
+
+[[example]]
+name = "passes"
+path = "ui/passes.rs"
+
+# Its own workspace: it builds on the nightly it pins, apart from Weaver.
+[workspace]
+
+[package.metadata.rust-analyzer]
+rustc_private = true

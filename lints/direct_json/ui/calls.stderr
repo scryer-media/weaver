@@ -1,0 +1,124 @@
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:16:13
+   |
+LL |     let _ = serde_json::from_str::<Value>(text);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(direct_json)]` on by default
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:17:13
+   |
+LL |     let _ = serde_json::from_slice::<Value>(text.as_bytes());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:18:13
+   |
+LL |     let _ = serde_json::from_reader::<_, Value>(text.as_bytes());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:19:24
+   |
+LL |     let value: Value = read(text).unwrap();
+   |                        ^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:21:13
+   |
+LL |     let _ = serde_json::to_string(&value);
+   |             ^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:22:13
+   |
+LL |     let _ = serde_json::to_string_pretty(&value);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:23:13
+   |
+LL |     let _ = serde_json::to_vec(&value);
+   |             ^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:24:13
+   |
+LL |     let _ = serde_json::to_vec_pretty(&value);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:25:13
+   |
+LL |     let _ = serde_json::to_writer(&mut out, &value);
+   |             ^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:26:13
+   |
+LL |     let _ = serde_json::to_writer_pretty(&mut out, &value);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:28:13
+   |
+LL |     let _ = Serializer::new(&mut out);
+   |             ^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:29:13
+   |
+LL |     let _ = Serializer::pretty(&mut out);
+   |             ^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:30:13
+   |
+LL |     let _ = Serializer::with_formatter(&mut out, CompactFormatter);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:31:13
+   |
+LL |     let _ = Deserializer::from_str(text);
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:32:13
+   |
+LL |     let _ = Deserializer::from_slice(text.as_bytes());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:33:13
+   |
+LL |     let _ = Deserializer::from_reader(text.as_bytes());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:37:28
+   |
+LL |     let _ = Some(text).map(serde_json::from_str::<Value>);
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:38:13
+   |
+LL |     let _ = serde_json::de::from_str::<Value>(text);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:39:13
+   |
+LL |     assert!(serde_json::from_str::<Value>(text).is_ok());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this reads or writes JSON with `serde_json` directly; use `weaver_json`'s function of the same name
+  --> $DIR/calls.rs:40:13
+   |
+LL |     let _ = written!(&value);
+   |             ^^^^^^^^^^^^^^^^
+
+error: aborting due to 20 previous errors
+
