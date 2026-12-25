@@ -20,7 +20,7 @@
 use super::super::super::graph::{Answers, Turns, fingerprint, restore};
 use super::post::{Post, Role};
 use super::*;
-use crate::history::nzbget_state::HistoryNzbgetStateQueries;
+use crate::history::queries::HistoryQueries;
 use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::engines::harness::{JOB, finished};
 
@@ -603,7 +603,10 @@ impl Ran {
                     "{context}: failed where it must complete: {error}: {trace:?}"
                 );
                 assert!(
-                    !error.trim().is_empty(),
+                    !matches!(
+                        error.code(),
+                        JobFailureCode::Unrecorded | JobFailureCode::Unclassified
+                    ),
                     "{context}: an unnamed failure: {trace:?}"
                 );
                 let leaked: Vec<_> = post
