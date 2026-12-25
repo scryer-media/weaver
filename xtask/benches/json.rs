@@ -423,6 +423,26 @@ fn values(criterion: &mut Criterion) {
             black_box(out.len())
         })
     });
+    group.bench_function("json_and_append/serde_json", |b| {
+        let mut out = Vec::new();
+        b.iter(|| {
+            out.clear();
+            for (index, item) in items.iter().enumerate() {
+                serde_json::to_writer(&mut out, &slot!(serde_json::json, item, index)).unwrap();
+            }
+            black_box(out.len())
+        })
+    });
+    group.bench_function("json_and_append/weaver_json", |b| {
+        let mut out = Vec::new();
+        b.iter(|| {
+            out.clear();
+            for (index, item) in items.iter().enumerate() {
+                weaver_json::append(&mut out, &slot!(weaver_json::json, item, index)).unwrap();
+            }
+            black_box(out.len())
+        })
+    });
     group.finish();
 
     value_rows!(criterion, "facade_queue_value", text);

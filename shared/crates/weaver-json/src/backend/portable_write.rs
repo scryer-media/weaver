@@ -6,14 +6,16 @@ use std::io;
 use serde::Serialize;
 use serde_json::Serializer;
 
-use super::{FIRST_BUFFER, Kept, Layout, Portable, WriteJson};
+use super::{Kept, Layout, Portable, WriteJson};
 use crate::{ErrorKind, JsonError};
 
 impl WriteJson for Portable {
-    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
-        let mut out = Vec::with_capacity(FIRST_BUFFER);
-        write(&mut out, value, layout).map_err(|_| JsonError::new(ErrorKind::Unwritable))?;
-        Ok(out)
+    fn extend<T: Serialize + ?Sized>(
+        out: &mut Vec<u8>,
+        value: &T,
+        layout: Layout,
+    ) -> Result<(), JsonError> {
+        write(out, value, layout).map_err(|_| JsonError::new(ErrorKind::Unwritable))
     }
 
     fn to_writer<W: io::Write, T: Serialize + ?Sized>(

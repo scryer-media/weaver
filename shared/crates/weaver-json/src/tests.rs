@@ -34,8 +34,12 @@ impl<R: ReadJson, W> ReadJson for Pair<R, W> {
 }
 
 impl<R, W: WriteJson> WriteJson for Pair<R, W> {
-    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
-        W::to_vec(value, layout)
+    fn extend<T: Serialize + ?Sized>(
+        out: &mut Vec<u8>,
+        value: &T,
+        layout: Layout,
+    ) -> Result<(), JsonError> {
+        W::extend(out, value, layout)
     }
 
     fn to_writer<O: io::Write, T: Serialize + ?Sized>(
@@ -80,6 +84,8 @@ on_each_backend!(
     every_character_is_escaped_as_before,
     a_long_string_takes_its_own_length,
     a_writer_gets_its_own_error_back,
+    appended_text_follows_what_was_there,
+    a_failed_append_leaves_the_buffer_as_it_was,
 );
 
 fn to_string<B: Backend, T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError> {
@@ -350,6 +356,11 @@ fn writes_alike<B: Backend, T: Serialize>(value: &T) {
     let (mut plain, mut indented) = (Vec::new(), Vec::new());
     B::to_writer(&mut plain, value, Layout::Compact).unwrap();
     B::to_writer(&mut indented, value, Layout::Pretty).unwrap();
+    assert_eq!(plain, expected.as_bytes());
+    assert_eq!(indented, pretty.as_bytes());
+    let (mut plain, mut indented) = (Vec::new(), Vec::new());
+    B::append(&mut plain, value, Layout::Compact).unwrap();
+    B::append(&mut indented, value, Layout::Pretty).unwrap();
     assert_eq!(plain, expected.as_bytes());
     assert_eq!(indented, pretty.as_bytes());
     assert_eq!(
@@ -681,6 +692,11 @@ fn both_writers_write_the_same_bytes() {
             Vector::to_writer(&mut vector, value, layout).unwrap();
             assert_eq!(portable, written);
             assert_eq!(vector, written);
+            let (mut portable, mut vector) = (Vec::new(), Vec::new());
+            Portable::append(&mut portable, value, layout).unwrap();
+            Vector::append(&mut vector, value, layout).unwrap();
+            assert_eq!(portable, written);
+            assert_eq!(vector, written);
         }
     }
     let mut read = 0;
@@ -773,6 +789,46 @@ fn a_writer_gets_its_own_error_back<B: Backend>() {
         let error = io::Error::from(error);
         assert_eq!(error.kind(), io::ErrorKind::StorageFull);
         assert_eq!(error.to_string(), "the disk is full");
+    }
+}
+
+fn appended_text_follows_what_was_there<B: Backend>() {
+    for layout in [Layout::Compact, Layout::Pretty] {
+        let mut out = b"[".to_vec();
+        let mut expected = out.clone();
+        for value in [json!({ "id": 1, "name": "a\"b" }), json!([]), json!(null)] {
+            B::append(&mut out, &value, layout).unwrap();
+            out.push(b',');
+            expected.extend(B::to_vec(&value, layout).unwrap());
+            expected.push(b',');
+        }
+        assert_eq!(out, expected);
+    }
+}
+
+fn a_failed_append_leaves_the_buffer_as_it_was<B: Backend>() {
+    // The first member is written before the second is refused, and is longer
+    // than the room `out` starts with.
+    #[derive(Serialize)]
+    struct Half {
+        written: String,
+        refused: BTreeMap<Vec<u8>, u8>,
+    }
+    let half = Half {
+        written: "w".repeat(4096),
+        refused: BTreeMap::from([(vec![1], 2)]),
+    };
+    for layout in [Layout::Compact, Layout::Pretty] {
+        let mut part = Vec::new();
+        B::extend(&mut part, &half, layout).unwrap_err();
+        assert!(part.len() > 4096, "{}", part.len());
+
+        let mut out = b"kept,".to_vec();
+        let error = B::append(&mut out, &half, layout).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unwritable);
+        assert_eq!(out, b"kept,");
+        B::append(&mut out, &1, layout).unwrap();
+        assert_eq!(out, b"kept,1");
     }
 }
 

@@ -8,14 +8,16 @@ use sonic_rs::Serializer;
 use sonic_rs::format::{CompactFormatter, Formatter, PrettyFormatter};
 use sonic_rs::writer::{BufferedWriter, WriteExt};
 
-use super::{FIRST_BUFFER, Kept, Layout, Vector, WriteJson};
+use super::{Kept, Layout, Vector, WriteJson};
 use crate::{ErrorKind, JsonError};
 
 impl WriteJson for Vector {
-    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
-        let mut out = Vec::with_capacity(FIRST_BUFFER);
-        write(&mut out, value, layout).map_err(|_| JsonError::new(ErrorKind::Unwritable))?;
-        Ok(out)
+    fn extend<T: Serialize + ?Sized>(
+        out: &mut Vec<u8>,
+        value: &T,
+        layout: Layout,
+    ) -> Result<(), JsonError> {
+        write(out, value, layout).map_err(|_| JsonError::new(ErrorKind::Unwritable))
     }
 
     fn to_writer<W: io::Write, T: Serialize + ?Sized>(

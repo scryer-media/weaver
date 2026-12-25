@@ -104,7 +104,7 @@ impl JsonSessionPersistenceStore {
         trace!(?tmp_filename, "opened temp file");
 
         let mut buf = Vec::new();
-        weaver_json::to_writer(&mut buf, &*db_content).context("error serializing")?;
+        weaver_json::append(&mut buf, &*db_content).context("error serializing")?;
 
         trace!(?tmp_filename, "serialized DB as JSON");
         tmp.write_all(&buf)

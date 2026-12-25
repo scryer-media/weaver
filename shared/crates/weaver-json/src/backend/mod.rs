@@ -109,7 +109,33 @@ pub(crate) trait ReadJson {
 }
 
 pub(crate) trait WriteJson {
-    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError>;
+    // Written straight onto the end of `out`. A failed write may leave part
+    // of the text there.
+    fn extend<T: Serialize + ?Sized>(
+        out: &mut Vec<u8>,
+        value: &T,
+        layout: Layout,
+    ) -> Result<(), JsonError>;
+
+    // As `extend`, and a failed write leaves `out` as it was.
+    fn append<T: Serialize + ?Sized>(
+        out: &mut Vec<u8>,
+        value: &T,
+        layout: Layout,
+    ) -> Result<(), JsonError> {
+        let before = out.len();
+        let written = Self::extend(out, value, layout);
+        if written.is_err() {
+            out.truncate(before);
+        }
+        written
+    }
+
+    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
+        let mut out = Vec::with_capacity(FIRST_BUFFER);
+        Self::extend(&mut out, value, layout)?;
+        Ok(out)
+    }
 
     fn to_writer<W: io::Write, T: Serialize + ?Sized>(
         writer: W,
@@ -118,8 +144,8 @@ pub(crate) trait WriteJson {
     ) -> Result<(), JsonError>;
 }
 
-// What a write into memory starts with, enough for most small documents and
-// the spare room `Vector` asks for. It grows as the text does.
+// What a write into memory of its own starts with, enough for most small
+// documents and the spare room `Vector` asks for. It grows as the text does.
 const FIRST_BUFFER: usize = 1024;
 
 // Keeps the writer's own error, which the serializer would hand back as text.

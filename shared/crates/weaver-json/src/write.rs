@@ -18,8 +18,15 @@ pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError> 
     text(to_vec(value)?)
 }
 
+/// Write `value` as compact JSON onto the end of `out`. When it fails, `out`
+/// holds what it held before.
+pub fn append<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<(), JsonError> {
+    Writer::append(out, value, Layout::Compact)
+}
+
 /// Write `value` as compact JSON into `writer`, which is not flushed. Each
 /// token is one or more writes, so an unbuffered writer wants a `BufWriter`.
+/// Into a `Vec`, [`append`] is quicker.
 pub fn to_writer<W: io::Write, T: Serialize + ?Sized>(
     writer: W,
     value: &T,
