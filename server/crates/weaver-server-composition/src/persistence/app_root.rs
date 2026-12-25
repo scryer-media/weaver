@@ -8,9 +8,13 @@
 // the old one, then records the new one.
 
 use std::ffi::OsString;
+use std::path::Path;
 use std::time::Instant;
 
 use weaver_server_jobs::jobs::attributes::EXISTING_DIR_ATTRIBUTE_KEY;
+use weaver_server_jobs::jobs::working_dir::{
+    OutputMarkerMove, WorkingMarkersMoved, move_output_marker, move_working_markers,
+};
 use weaver_server_settings::settings::archive_passwords::PASSWORD_FILE;
 use weaver_server_settings::settings::keys::{
     APP_ROOT_KEY, BACKUP_STORAGE_KEY, PENDING_DOWNLOAD_ROOT_KEY, SCRIPT_DIRECTORY_KEY,
@@ -179,6 +183,46 @@ const PATH_TABLES: &[PathTable] = &[
     },
 ];
 
+// The columns that name a folder Weaver marks as one it delivered into. Such
+// a marker is bound to the folder's path, and is made again for the new one.
+struct MarkedFolders {
+    table: &'static str,
+    // The table's integer primary key.
+    owner: &'static str,
+    column: &'static str,
+}
+
+const MARKED_FOLDERS: &[MarkedFolders] = &[
+    MarkedFolders {
+        table: "job_history",
+        owner: "job_id",
+        column: "output_dir",
+    },
+    MarkedFolders {
+        table: "active_jobs",
+        owner: "job_id",
+        column: "output_dir",
+    },
+    // The folder made for the torrent.
+    MarkedFolders {
+        table: "torrents",
+        owner: "job_id",
+        column: "storage_dir",
+    },
+    // A cross-seed's folder.
+    MarkedFolders {
+        table: "torrents",
+        owner: "job_id",
+        column: "files_dir",
+    },
+    // The folder a torrent downloads in until it is complete.
+    MarkedFolders {
+        table: "torrents",
+        owner: "job_id",
+        column: "save_path",
+    },
+];
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppRootError {
     #[error("the app's root is not valid UTF-8")]
@@ -216,6 +260,23 @@ impl AppRoot {
     fn holds(&self, other: &Self) -> bool {
         other.0.starts_with(&self.prefix())
     }
+
+    // Where `path`, this root or a path under it, was under `old`.
+    fn path_under(&self, old: &Self, path: &str) -> Option<String> {
+        let rest = path.strip_prefix(self.0.as_str())?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| format!("{}{rest}", old.0))
+    }
+
+    // SQL that says whether `column` is this root or under it. The path is
+    // compared as stored: a pattern would read a `%` or `_` in it.
+    fn is_above(&self, column: &str, args: &mut Vec<SqlArg>) -> String {
+        args.extend([
+            SqlArg::Text(self.0.clone()),
+            SqlArg::Text(self.prefix()),
+            SqlArg::Text(self.prefix()),
+        ]);
+        format!("({column} = {{}} OR substr({column}, 1, length({{}})) = {{}})")
+    }
 }
 
 // What following the root did.
@@ -239,7 +300,8 @@ impl Database {
     // Brings every saved path under `root`, from the root they were saved
     // under. Call it before any saved path is read. The root is stored last,
     // so an interrupted run goes on at the next call: a row already moved is
-    // no longer under the old root.
+    // no longer under the old root, and a marker already made again is valid.
+    // It reads and writes folders on the calling thread, which may block.
     pub fn follow_app_root(&self, root: &AppRoot) -> Result<AppRootOutcome, AppRootError> {
         self.follow_app_root_in(root, ROWS_PER_BATCH)
     }
@@ -283,14 +345,145 @@ impl Database {
                 });
             }
         }
+        let working = self.move_working_root_markers(&old, root)?;
+        let outputs = self.move_output_folder_markers(&old, root, rows_per_batch)?;
         self.set_setting(APP_ROOT_KEY, &root.0)?;
         tracing::info!(
             rows = ?moved,
+            working_markers = ?working.markers,
+            unreadable_working_roots = working.unreadable_roots,
+            output_markers = ?outputs,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "moved the saved paths to the app's folder"
         );
         Ok(AppRootOutcome::Moved(moved))
     }
+
+    // The markers of the working directories, all direct children of the
+    // intermediate folder: a usenet job's, and a torrent's unpacking.
+    fn move_working_root_markers(
+        &self,
+        old: &AppRoot,
+        root: &AppRoot,
+    ) -> Result<WorkingRootMoved, AppRootError> {
+        let mut moved = WorkingRootMoved::default();
+        if let Some(intermediate) = self.saved_intermediate_dir()?
+            && let Some(before) = root.path_under(old, &intermediate)
+        {
+            match move_working_markers(Path::new(&intermediate), Path::new(&before)) {
+                Ok(markers) => moved.markers = markers,
+                Err(_) => moved.unreadable_roots += 1,
+            }
+        }
+        Ok(moved)
+    }
+
+    // The intermediate folder as the configuration resolves it: its setting,
+    // else what that was called before, else its place in the data folder.
+    fn saved_intermediate_dir(&self) -> Result<Option<String>, StateError> {
+        for key in ["intermediate_dir", "output_dir"] {
+            if let Some(dir) = self.get_setting(key)? {
+                return Ok(Some(dir));
+            }
+        }
+        Ok(self
+            .get_setting("data_dir")?
+            .map(|data| format!("{data}/intermediate")))
+    }
+
+    // The markers of the saved folders under the new root, a page of rows at
+    // a time: the page is read, then its folders are visited.
+    fn move_output_folder_markers(
+        &self,
+        old: &AppRoot,
+        root: &AppRoot,
+        rows_per_page: i64,
+    ) -> Result<OutputMarkersMoved, AppRootError> {
+        let mut moved = OutputMarkersMoved::default();
+        for folders in MARKED_FOLDERS {
+            let mut after = i64::MIN;
+            loop {
+                let datastore = self.datastore();
+                let under = root.clone();
+                let page = self.run_sql_blocking(async move {
+                    marked_folder_page(&datastore, folders, &under, after, rows_per_page).await
+                })?;
+                let Some((last, _)) = page.last() else {
+                    break;
+                };
+                after = *last;
+                for (_, dir) in &page {
+                    let Some(before) = root.path_under(old, dir) else {
+                        continue;
+                    };
+                    moved.count(move_output_marker(Path::new(dir), Path::new(&before)).ok());
+                }
+            }
+        }
+        Ok(moved)
+    }
+}
+
+// What became of the working directories' markers.
+#[derive(Default)]
+struct WorkingRootMoved {
+    markers: WorkingMarkersMoved,
+    unreadable_roots: u64,
+}
+
+// What became of the delivered folders' markers, per saved row that names a
+// folder.
+#[derive(Debug, Default)]
+struct OutputMarkersMoved {
+    rewritten: u64,
+    current: u64,
+    left: u64,
+    unmarked: u64,
+    failed: u64,
+}
+
+impl OutputMarkersMoved {
+    fn count(&mut self, moved: Option<OutputMarkerMove>) {
+        let count = match moved {
+            Some(OutputMarkerMove::Rewritten) => &mut self.rewritten,
+            Some(OutputMarkerMove::Current) => &mut self.current,
+            Some(OutputMarkerMove::Left) => &mut self.left,
+            Some(OutputMarkerMove::NothingToDo) => &mut self.unmarked,
+            None => &mut self.failed,
+        };
+        *count += 1;
+    }
+}
+
+// The next page of folders under `root` that `folders` names, each with its
+// row's owner, in owner order.
+async fn marked_folder_page(
+    datastore: &StoreDatastore,
+    folders: &MarkedFolders,
+    root: &AppRoot,
+    after: i64,
+    rows_per_page: i64,
+) -> Result<Vec<(i64, String)>, StateError> {
+    let MarkedFolders {
+        table,
+        owner,
+        column,
+    } = folders;
+    let mut args = vec![SqlArg::I64(after)];
+    let under = root.is_above(column, &mut args);
+    args.push(SqlArg::I64(rows_per_page));
+    SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!(
+            "SELECT {owner} AS owner, {column} AS dir FROM {table} \
+             WHERE {owner} > {{}} AND {under} ORDER BY {owner} LIMIT {{}}"
+        ),
+        &args,
+    )
+    .await?
+    .iter()
+    .map(|row| Ok((row.i64("owner")?, row.text("dir")?)))
+    .collect()
 }
 
 struct Roots {
@@ -299,17 +492,6 @@ struct Roots {
 }
 
 impl Roots {
-    // SQL that says whether `column` is the old root or under it. The path is
-    // compared as stored: a pattern would read a `%` or `_` in it.
-    fn is_under(&self, column: &str, args: &mut Vec<SqlArg>) -> String {
-        args.extend([
-            SqlArg::Text(self.old.0.clone()),
-            SqlArg::Text(self.old.prefix()),
-            SqlArg::Text(self.old.prefix()),
-        ]);
-        format!("({column} = {{}} OR substr({column}, 1, length({{}})) = {{}})")
-    }
-
     // SQL for where a `column` under the old root is under the new one. The
     // remainder starts at the `/` after the old root, the prefix's last
     // character; the root itself has none.
@@ -339,7 +521,7 @@ fn move_statement(table: &PathTable, roots: &Roots) -> (String, Vec<SqlArg>) {
     let mut args = Vec::new();
     let mut set = Vec::with_capacity(table.columns.len());
     for column in table.columns {
-        let under = roots.is_under(column, &mut args);
+        let under = roots.old.is_above(column, &mut args);
         let moved = roots.moved(column, &mut args);
         set.push(format!(
             "{column} = CASE WHEN {under} THEN {moved} ELSE {column} END"
@@ -348,7 +530,7 @@ fn move_statement(table: &PathTable, roots: &Roots) -> (String, Vec<SqlArg>) {
     let under = table
         .columns
         .iter()
-        .map(|column| roots.is_under(column, &mut args))
+        .map(|column| roots.old.is_above(column, &mut args))
         .collect::<Vec<_>>()
         .join(" OR ");
     let mut sql = format!(

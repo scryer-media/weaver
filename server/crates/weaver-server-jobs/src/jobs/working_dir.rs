@@ -486,8 +486,8 @@ fn write_working_marker(dir: &Dir, value: &str) -> std::io::Result<()> {
         .write_all(value.as_bytes())
 }
 
-// Where the v2 form of a marker is written before it replaces the v1 one.
-// Never read as a marker.
+// Where a marker is written before it replaces the one a folder has, in a
+// working folder and in an output folder. Never read as a marker.
 pub const WORKING_DIR_MARKER_UPGRADE: &str = ".weaver-job-dir.upgrade";
 
 // Replaces a verified v1 marker with its v2 form, so the directory stops
@@ -499,6 +499,12 @@ pub const WORKING_DIR_MARKER_UPGRADE: &str = ".weaver-job-dir.upgrade";
 // an earlier attempt is removed first.
 pub fn upgrade_legacy_marker(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Result<()> {
     let current = working_marker_value(dir, path, job_id)?;
+    replace_marker(dir, WORKING_DIR_MARKER, &current)
+}
+
+// Puts `value` in the marker `name` of `dir` in one step, by way of the
+// temporary file.
+fn replace_marker(dir: &Dir, name: &str, value: &str) -> std::io::Result<()> {
     match dir.remove_file(WORKING_DIR_MARKER_UPGRADE) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
         _ => {}
@@ -509,17 +515,27 @@ pub fn upgrade_legacy_marker(dir: &Dir, path: &Path, job_id: JobId) -> std::io::
         .create_new(true)
         .follow(FollowSymlinks::No);
     let mut file = dir.open_with(WORKING_DIR_MARKER_UPGRADE, &options)?;
-    file.write_all(current.as_bytes())?;
-    file.sync_all()?;
+    let written = file
+        .write_all(value.as_bytes())
+        .and_then(|()| file.sync_all());
     drop(file);
-    dir.rename(WORKING_DIR_MARKER_UPGRADE, dir, WORKING_DIR_MARKER)
+    let replaced = written.and_then(|()| dir.rename(WORKING_DIR_MARKER_UPGRADE, dir, name));
+    if replaced.is_err() {
+        // An output folder is the user's: nothing half made stays in it.
+        let _ = dir.remove_file(WORKING_DIR_MARKER_UPGRADE);
+    }
+    replaced
 }
 
 pub fn read_working_marker(dir: &Dir) -> std::io::Result<String> {
-    if !dir.symlink_metadata(WORKING_DIR_MARKER)?.is_file() {
+    read_marker(dir, WORKING_DIR_MARKER)
+}
+
+fn read_marker(dir: &Dir, name: &str) -> std::io::Result<String> {
+    if !dir.symlink_metadata(name)?.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "working directory marker is not a regular file",
+            "directory marker is not a regular file",
         ));
     }
     let mut options = OpenOptions::new();
@@ -529,11 +545,11 @@ pub fn read_working_marker(dir: &Dir) -> std::io::Result<String> {
         use cap_std::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let file = dir.open_with(WORKING_DIR_MARKER, &options)?;
+    let file = dir.open_with(name, &options)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "working directory marker is not a regular file",
+            "directory marker is not a regular file",
         ));
     }
     let mut value = String::new();
@@ -589,6 +605,110 @@ fn mark_open_working_dir(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Resu
         }
     }
     write_working_marker(dir, &working_marker_value(dir, path, job_id)?)
+}
+
+// Why a folder's marker could not follow the folder to its new path.
+#[derive(Debug, thiserror::Error)]
+pub enum MarkerMoveError {
+    #[error("the folder or its marker could not be read: {0}")]
+    Read(#[source] std::io::Error),
+    #[error("the folder's marker could not be written: {0}")]
+    Write(#[source] std::io::Error),
+}
+
+// What following a working root to its new path did with the directories in
+// it. One with no marker is no working directory, and is not counted.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WorkingMarkersMoved {
+    // Made for the directory's old path, and made again for its new one.
+    pub rewritten: u64,
+    // Valid for the new path already.
+    pub current: u64,
+    // Valid for neither path, or naming no job: as it was.
+    pub left: u64,
+    // The directory or its marker could not be read.
+    pub unreadable: u64,
+    // Made for the old path, and could not be replaced: as it was.
+    pub unwritten: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkingMarkerMove {
+    Unmarked,
+    Rewritten,
+    Current,
+    Left,
+}
+
+// The working directories in `root`, a folder that was at `old_root` when
+// their markers were written and moved whole since. A marker is bound to the
+// path as well as to the directory, so one that is the directory's own under
+// the old path is replaced by one for the new path. Safe to repeat. A root
+// that is not there holds none.
+pub fn move_working_markers(
+    root: &Path,
+    old_root: &Path,
+) -> Result<WorkingMarkersMoved, MarkerMoveError> {
+    let mut moved = WorkingMarkersMoved::default();
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(moved),
+        Err(error) => return Err(MarkerMoveError::Read(error)),
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            moved.unreadable += 1;
+            continue;
+        };
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(_) => continue,
+            Err(_) => {
+                moved.unreadable += 1;
+                continue;
+            }
+        }
+        match move_working_marker(root, &entry.path(), &old_root.join(entry.file_name())) {
+            Ok(WorkingMarkerMove::Unmarked) => {}
+            Ok(WorkingMarkerMove::Rewritten) => moved.rewritten += 1,
+            Ok(WorkingMarkerMove::Current) => moved.current += 1,
+            Ok(WorkingMarkerMove::Left) => moved.left += 1,
+            Err(MarkerMoveError::Read(_)) => moved.unreadable += 1,
+            Err(MarkerMoveError::Write(_)) => moved.unwritten += 1,
+        }
+    }
+    Ok(moved)
+}
+
+fn move_working_marker(
+    root: &Path,
+    path: &Path,
+    old_path: &Path,
+) -> Result<WorkingMarkerMove, MarkerMoveError> {
+    // Opened before the lock is taken, as an adoption's directory is.
+    let dir = open_working_directory(root, path).map_err(MarkerMoveError::Read)?;
+    let _claims = claims();
+    let stored = match read_working_marker(&dir) {
+        Ok(stored) => stored,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(WorkingMarkerMove::Unmarked);
+        }
+        Err(error) => return Err(MarkerMoveError::Read(error)),
+    };
+    let Some(job_id) = marker_job_id(&stored) else {
+        return Ok(WorkingMarkerMove::Left);
+    };
+    match match_marker(&dir, path, &stored, job_id).map_err(MarkerMoveError::Read)? {
+        MarkerMatch::Current | MarkerMatch::Legacy => return Ok(WorkingMarkerMove::Current),
+        MarkerMatch::Mismatch => {}
+    }
+    match match_marker(&dir, old_path, &stored, job_id).map_err(MarkerMoveError::Read)? {
+        MarkerMatch::Current | MarkerMatch::Legacy => {
+            upgrade_legacy_marker(&dir, path, job_id).map_err(MarkerMoveError::Write)?;
+            Ok(WorkingMarkerMove::Rewritten)
+        }
+        MarkerMatch::Mismatch => Ok(WorkingMarkerMove::Left),
+    }
 }
 
 // A job's staging directory is `<destination>/.weaver-staging/<job id>`, and
@@ -1178,11 +1298,81 @@ pub fn mark_legacy_output_dir(dir: &Path) -> std::io::Result<()> {
     let canonical = std::fs::canonicalize(dir)?;
     std::fs::write(
         dir.join(OUTPUT_DIR_MARKER),
-        format!(
-            "{OUTPUT_MARKER_V1_PREFIX}{}\n",
-            output_path_digest(&canonical)
-        ),
+        output_marker_line(OutputDirOwner::Legacy, &canonical),
     )
+}
+
+// What following a delivered folder to its new path did with its marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputMarkerMove {
+    // Made for the folder's old path, and made again for its new one, naming
+    // the same owner.
+    Rewritten,
+    // Valid for the new path already.
+    Current,
+    // Valid for neither path: as it was.
+    Left,
+    // No folder there, a link in its place, or no marker in it.
+    NothingToDo,
+}
+
+// The marker of the delivered folder `dir`, which was at `old` when it was
+// marked and moved since with a folder above it. Safe to repeat.
+pub fn move_output_marker(dir: &Path, old: &Path) -> Result<OutputMarkerMove, MarkerMoveError> {
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    match std::fs::symlink_metadata(dir) {
+        Ok(found) if found.is_dir() => {}
+        Ok(_) => return Ok(OutputMarkerMove::NothingToDo),
+        Err(error) if missing(&error) => return Ok(OutputMarkerMove::NothingToDo),
+        Err(error) => return Err(MarkerMoveError::Read(error)),
+    }
+    let canonical = std::fs::canonicalize(dir).map_err(MarkerMoveError::Read)?;
+    let opened = Dir::open_ambient_dir(&canonical, cap_std::ambient_authority())
+        .map_err(MarkerMoveError::Read)?;
+    let stored = match read_marker(&opened, OUTPUT_DIR_MARKER) {
+        Ok(stored) => stored,
+        Err(error) if missing(&error) => return Ok(OutputMarkerMove::NothingToDo),
+        // Not a file of text: no marker Weaver wrote.
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Ok(OutputMarkerMove::Left);
+        }
+        Err(error) => return Err(MarkerMoveError::Read(error)),
+    };
+    if parse_output_marker(stored.as_bytes(), &canonical).is_some() {
+        return Ok(OutputMarkerMove::Current);
+    }
+    let owner = canonical_before(dir, old, &canonical)
+        .and_then(|old| parse_output_marker(stored.as_bytes(), &old))
+        .or_else(|| parse_output_marker(stored.as_bytes(), old));
+    let Some(owner) = owner else {
+        return Ok(OutputMarkerMove::Left);
+    };
+    replace_marker(
+        &opened,
+        OUTPUT_DIR_MARKER,
+        &output_marker_line(owner, &canonical),
+    )
+    .map_err(MarkerMoveError::Write)?;
+    Ok(OutputMarkerMove::Rewritten)
+}
+
+// What `old` resolved to while the folder now at `dir` was there. The old
+// path is gone and cannot be resolved, but the folders above where the two
+// paths part are the same ones, and `canonical`, `dir` resolved, says what
+// they resolve to. None when a link below that point is on the way.
+fn canonical_before(dir: &Path, old: &Path, canonical: &Path) -> Option<PathBuf> {
+    let shared = dir
+        .components()
+        .zip(old.components())
+        .take_while(|(new, old)| new == old)
+        .count();
+    let moved: PathBuf = dir.components().skip(shared).collect();
+    let was: PathBuf = old.components().skip(shared).collect();
+    if !canonical.ends_with(&moved) {
+        return None;
+    }
+    let above = canonical.ancestors().nth(moved.components().count())?;
+    Some(above.join(was))
 }
 
 // Marks `dir`, whose marker was just made, as one whose files are yet to be
@@ -1478,12 +1668,18 @@ pub fn is_relocated_output_dir(dir: &Path, previous: &Path, job_id: JobId) -> bo
 
 fn output_marker_value(dir: &Path, job_id: JobId) -> std::io::Result<Vec<u8>> {
     let canonical = std::fs::canonicalize(dir)?;
-    Ok(format!(
-        "{OUTPUT_MARKER_V2_PREFIX}{}:{}\n",
-        job_id.0,
-        output_path_digest(&canonical)
-    )
-    .into_bytes())
+    Ok(output_marker_line(OutputDirOwner::Job(job_id), &canonical).into_bytes())
+}
+
+// The marker of `owner` for the folder at `canonical`.
+fn output_marker_line(owner: OutputDirOwner, canonical: &Path) -> String {
+    let digest = output_path_digest(canonical);
+    match owner {
+        OutputDirOwner::Job(job_id) => {
+            format!("{OUTPUT_MARKER_V2_PREFIX}{}:{digest}\n", job_id.0)
+        }
+        OutputDirOwner::Legacy => format!("{OUTPUT_MARKER_V1_PREFIX}{digest}\n"),
+    }
 }
 
 // Moved from the pipeline's queue: history's file removal below the pipeline

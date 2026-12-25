@@ -410,6 +410,180 @@ fn a_marker_names_its_job_and_a_legacy_one_names_none() {
     assert!(!OutputDirOwner::Legacy.admits(JobId(8), false));
 }
 
+// The one count that is not zero, for a root with one marked directory.
+#[cfg(unix)]
+fn one_working(count: impl FnOnce(&mut WorkingMarkersMoved) -> &mut u64) -> WorkingMarkersMoved {
+    let mut moved = WorkingMarkersMoved::default();
+    *count(&mut moved) = 1;
+    moved
+}
+
+#[cfg(unix)]
+#[test]
+fn a_working_marker_follows_its_root_to_a_new_path() {
+    type Mark = fn(&Path, &Path);
+    let marks: [(&str, Mark); 3] = [
+        ("v2", |root, path| {
+            mark_weaver_owned_working_dir(root, path, JobId(7)).unwrap();
+        }),
+        ("v1 with its device", |_, path| {
+            let dev = std::fs::metadata(path).unwrap().dev();
+            write_v1_marker(path, Some(dev), JobId(7));
+        }),
+        ("v1 with none", |_, path| {
+            write_v1_marker(path, None, JobId(7));
+        }),
+    ];
+    for (name, mark) in marks {
+        let temp = tempfile::tempdir().unwrap();
+        let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+        std::fs::create_dir_all(old.join("job")).unwrap();
+        mark(&old, &old.join("job"));
+        // Neither is a working directory.
+        std::fs::create_dir(old.join("unmarked")).unwrap();
+        std::fs::write(old.join("file"), b"").unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let job = new.join("job");
+        assert!(owned_working_directory(&new, &job).is_err(), "{name}");
+
+        assert_eq!(
+            move_working_markers(&new, &old).unwrap(),
+            one_working(|moved| &mut moved.rewritten),
+            "{name}"
+        );
+        assert!(owned_working_directory(&new, &job).is_ok(), "{name}");
+        assert_eq!(
+            working_dir_owner(&new, &job).unwrap(),
+            Some(JobId(7)),
+            "{name}"
+        );
+        assert!(!job.join(WORKING_DIR_MARKER_UPGRADE).exists());
+
+        let written = std::fs::read(working_dir_marker_path(&job)).unwrap();
+        assert_eq!(
+            move_working_markers(&new, &old).unwrap(),
+            one_working(|moved| &mut moved.current),
+            "{name}: a second run changes nothing"
+        );
+        assert_eq!(
+            std::fs::read(working_dir_marker_path(&job)).unwrap(),
+            written
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_working_marker_for_another_path_or_job_stays_and_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+    let elsewhere = temp.path().join("elsewhere");
+    std::fs::create_dir_all(old.join("path")).unwrap();
+    std::fs::create_dir_all(old.join("job")).unwrap();
+    // The directory's own number and job, under a path it was never at.
+    let ino = std::fs::metadata(old.join("path")).unwrap().ino();
+    let hash = marker_hash(&elsewhere.join("path"), None, ino, JobId(7));
+    std::fs::write(
+        working_dir_marker_path(&old.join("path")),
+        format!("{MARKER_V2_PREFIX}7:{hash}\n"),
+    )
+    .unwrap();
+    // The directory's own path and number, hashed for another job.
+    let ino = std::fs::metadata(old.join("job")).unwrap().ino();
+    let hash = marker_hash(&old.join("job"), None, ino, JobId(8));
+    std::fs::write(
+        working_dir_marker_path(&old.join("job")),
+        format!("{MARKER_V2_PREFIX}7:{hash}\n"),
+    )
+    .unwrap();
+    std::fs::rename(&old, &new).unwrap();
+    let dirs = [new.join("path"), new.join("job")];
+    let read = || {
+        dirs.each_ref()
+            .map(|dir| std::fs::read(working_dir_marker_path(dir)).unwrap())
+    };
+    let before = read();
+
+    assert_eq!(
+        move_working_markers(&new, &old).unwrap(),
+        WorkingMarkersMoved {
+            left: 2,
+            ..WorkingMarkersMoved::default()
+        }
+    );
+    assert_eq!(read(), before);
+    for dir in &dirs {
+        assert!(owned_working_directory(&new, dir).is_err());
+    }
+    // A root that is not there holds no marker.
+    assert_eq!(
+        move_working_markers(&elsewhere, &old).unwrap(),
+        WorkingMarkersMoved::default()
+    );
+}
+
+#[test]
+fn an_output_marker_follows_its_folder_and_keeps_its_owner() {
+    type Mark = fn(&Path);
+    let marks: [(OutputDirOwner, Mark); 2] = [
+        (OutputDirOwner::Job(JobId(7)), |dir| {
+            mark_weaver_owned_output_dir(dir, JobId(7)).unwrap();
+        }),
+        (OutputDirOwner::Legacy, |dir| {
+            mark_legacy_output_dir(dir).unwrap();
+        }),
+    ];
+    for (owner, mark) in marks {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("old/complete/job");
+        let new = temp.path().join("new/complete/job");
+        std::fs::create_dir_all(&old).unwrap();
+        mark(&old);
+        std::fs::rename(temp.path().join("old"), temp.path().join("new")).unwrap();
+        assert_eq!(output_dir_owner(&new), None);
+
+        assert_eq!(
+            move_output_marker(&new, &old).unwrap(),
+            OutputMarkerMove::Rewritten
+        );
+        assert_eq!(output_dir_owner(&new), Some(owner));
+        assert!(!new.join(WORKING_DIR_MARKER_UPGRADE).exists());
+        let written = std::fs::read(new.join(OUTPUT_DIR_MARKER)).unwrap();
+        assert_eq!(
+            move_output_marker(&new, &old).unwrap(),
+            OutputMarkerMove::Current
+        );
+        assert_eq!(std::fs::read(new.join(OUTPUT_DIR_MARKER)).unwrap(), written);
+    }
+}
+
+#[test]
+fn an_output_marker_for_another_folder_stays() {
+    let temp = tempfile::tempdir().unwrap();
+    let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+    let other = temp.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    assert_eq!(
+        move_output_marker(&new, &old).unwrap(),
+        OutputMarkerMove::NothingToDo
+    );
+    mark_weaver_owned_output_dir(&other, JobId(7)).unwrap();
+    std::fs::copy(other.join(OUTPUT_DIR_MARKER), new.join(OUTPUT_DIR_MARKER)).unwrap();
+    let before = std::fs::read(new.join(OUTPUT_DIR_MARKER)).unwrap();
+
+    assert_eq!(
+        move_output_marker(&new, &old).unwrap(),
+        OutputMarkerMove::Left
+    );
+    assert_eq!(std::fs::read(new.join(OUTPUT_DIR_MARKER)).unwrap(), before);
+    assert_eq!(output_dir_owner(&new), None);
+    assert_eq!(
+        move_output_marker(&temp.path().join("gone"), &old).unwrap(),
+        OutputMarkerMove::NothingToDo
+    );
+}
+
 #[test]
 fn rename_journal_recovers_before_and_after_the_directory_move() {
     for moved in [false, true] {
