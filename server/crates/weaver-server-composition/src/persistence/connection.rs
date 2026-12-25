@@ -1814,22 +1814,23 @@ impl Database {
 
     // Check if the database has no settings (i.e. fresh / needs migration).
     //
-    // The install-generation stamp and the last-started-version marker are
-    // written the moment a new database is created, before any configuration
-    // is imported into it, so they do not make the database hold settings of
-    // its own.
+    // The install-generation stamp, the last-started-version marker and the
+    // app's own folder are written the moment a new database is created,
+    // before any configuration is imported into it, so they do not make the
+    // database hold settings of its own.
     pub fn is_empty(&self) -> Result<bool, StateError> {
         use crate::persistence::sql_runtime::SqlArg;
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             let count = crate::persistence::sql_runtime::SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT COUNT(*) AS count FROM settings WHERE key NOT IN ({}, {})",
+                "SELECT COUNT(*) AS count FROM settings WHERE key NOT IN ({}, {}, {})",
                 &[
                     SqlArg::Text(
                         weaver_server_base::security::SETTING_INSTALL_GENERATION.to_string(),
                     ),
                     SqlArg::Text(crate::operations::backup::LAST_VERSION.to_string()),
+                    SqlArg::Text(crate::settings::keys::APP_ROOT_KEY.to_string()),
                 ],
             )
             .await?

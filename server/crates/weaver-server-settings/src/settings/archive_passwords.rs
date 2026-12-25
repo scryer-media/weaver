@@ -9,7 +9,7 @@ use weaver_server_db::persistence::{StateError, connection::Database, error::Loa
 use weaver_server_jobs::jobs::model::{ArchivePasswordCandidate, ArchivePasswordSource};
 
 pub const PASSWORDS: &str = "archive_passwords";
-const PASSWORD_FILE: &str = "archive_password_file";
+pub const PASSWORD_FILE: &str = "archive_password_file";
 const MAX_PASSWORD_BYTES: usize = 64 * 1024;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 // A job's archive-password candidate list is four buckets in this order, each

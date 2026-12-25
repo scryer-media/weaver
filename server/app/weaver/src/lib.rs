@@ -6,6 +6,7 @@
 
 // Windows and everything else get different allocators, so the module that
 // `allocator` names differs by target; both define the same three items.
+use weaver_server_core::persistence::app_root::{AppRoot, AppRootError};
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::service::SettingsServiceQueries;
@@ -414,7 +415,7 @@ async fn async_main(args: impl IntoIterator<Item = OsString>) {
             );
         }
     }
-    let (db, pending_download_root) =
+    let (db, mut pending_download_root) =
         match bootstrap::open_database(&config_path, implicit_download_root.as_deref()) {
             Ok(db) => db,
             Err(error) => {
@@ -432,6 +433,39 @@ async fn async_main(args: impl IntoIterator<Item = OsString>) {
                 std::process::exit(1);
             }
         };
+    // iOS gives the app another folder on an install or update, so the paths
+    // saved under the last one move to it before anything below reads one.
+    let app_root = if cfg!(target_os = "ios") {
+        std::env::var_os("WEAVER_APP_ROOT")
+    } else {
+        None
+    };
+    if let Some(app_root) = app_root {
+        let database = db.clone();
+        let followed = tokio::task::spawn_blocking(move || {
+            let app_root = AppRoot::parse(app_root)?;
+            database.follow_app_root(&app_root)?;
+            // This one was read when the database opened, so before the move.
+            Ok::<_, AppRootError>(match pending_download_root {
+                Some(_) => bootstrap::pending_download_root(&database)?,
+                None => None,
+            })
+        })
+        .await;
+        pending_download_root = match followed {
+            Ok(Ok(pending)) => pending,
+            Ok(Err(error)) => {
+                error!("failed to follow the app's folder: {error}");
+                drop(log_guards.take());
+                std::process::exit(1);
+            }
+            Err(error) => {
+                error!("following the app's folder did not finish: {error}");
+                drop(log_guards.take());
+                std::process::exit(1);
+            }
+        };
+    }
     // Every command that opens the database may have migrated it, so each one
     // records the version it ran; the next start then backs up only a real upgrade.
     if command.opens_database()

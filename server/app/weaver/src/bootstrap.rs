@@ -182,7 +182,12 @@ fn read_bootstrap_password_file(path: &Path) -> Result<String, BootstrapLoginErr
     Ok(password)
 }
 
-pub(crate) const PENDING_DOWNLOAD_ROOT: &str = "bootstrap.pending_download_root";
+pub(crate) use weaver_server_core::settings::keys::PENDING_DOWNLOAD_ROOT_KEY as PENDING_DOWNLOAD_ROOT;
+
+// The download root kept for a new profile that has not saved its folders yet.
+pub(crate) fn pending_download_root(db: &Database) -> Result<Option<PathBuf>, StateError> {
+    Ok(db.get_setting(PENDING_DOWNLOAD_ROOT)?.map(PathBuf::from))
+}
 
 pub(crate) fn open_database(
     config_path: &Path,
@@ -203,7 +208,7 @@ pub(crate) fn open_database(
         )?;
     }
     let pending_root = if implicit_download_root.is_some() {
-        db.get_setting(PENDING_DOWNLOAD_ROOT)?.map(PathBuf::from)
+        pending_download_root(&db)?
     } else {
         None
     };

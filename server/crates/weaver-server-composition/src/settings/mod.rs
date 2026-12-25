@@ -4,11 +4,11 @@
 pub mod archive_passwords;
 pub use archive_passwords::SettingsArchivePasswordsQueries;
 pub mod env_seed;
-pub use weaver_server_settings::settings::levels;
 pub use weaver_server_settings::settings::model;
 pub use weaver_server_settings::settings::persistence;
 pub use weaver_server_settings::settings::queries;
 pub use weaver_server_settings::settings::record;
+pub use weaver_server_settings::settings::{keys, levels};
 pub mod repository;
 mod schedules;
 pub use schedules::SettingsSchedulesQueries;

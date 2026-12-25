@@ -138,10 +138,20 @@ private struct ServerLayout {
     /// Any free port: the server says which one it took when it is ready.
     static let anyPort: UInt16 = 0
 
-    let data = URL.applicationSupportDirectory
-    let temporary = URL.temporaryDirectory
-    let incomplete = URL.documentsDirectory.appending(path: "incomplete", directoryHint: .isDirectory)
-    let complete = URL.documentsDirectory.appending(path: "complete", directoryHint: .isDirectory)
+    /// The app's container, as the filesystem spells it: the server saves some
+    /// paths in that spelling, and all of them must start alike. The system
+    /// gives the container a new path with each install.
+    let root: URL = {
+        let home = URL.homeDirectory
+        guard let real = realpath(home.path, nil) else { return home }
+        defer { free(real) }
+        return URL(filePath: String(cString: real), directoryHint: .isDirectory)
+    }()
+
+    var data: URL { root.appending(path: "Library/Application Support", directoryHint: .isDirectory) }
+    var temporary: URL { root.appending(path: "tmp", directoryHint: .isDirectory) }
+    var incomplete: URL { root.appending(path: "Documents/incomplete", directoryHint: .isDirectory) }
+    var complete: URL { root.appending(path: "Documents/complete", directoryHint: .isDirectory) }
 
     var logs: URL { data.appending(path: "logs", directoryHint: .isDirectory) }
 
@@ -160,6 +170,8 @@ private struct ServerLayout {
         try set("WEAVER_ACCESS_MODE", "authenticated")
         try set("WEAVER_DEVICE_SESSION", "1")
         try set("WEAVER_LOG_FILE", logs.appending(path: "weaver.log", directoryHint: .notDirectory).path)
+        // Saved paths under an earlier container are moved to this one.
+        try set("WEAVER_APP_ROOT", root.path)
         try set("WEAVER_INTERMEDIATE_DIR", incomplete.path)
         try set("WEAVER_COMPLETE_DIR", complete.path)
         try set("WEAVER_TORRENTS", "0")
