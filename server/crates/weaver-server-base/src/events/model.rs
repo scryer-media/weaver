@@ -362,6 +362,13 @@ pub enum PipelineEvent {
         job_id: JobId,
     },
 
+    // Final move stopped with at least one usable file in complete: the job
+    // ends in part, for this failure.
+    MoveToCompleteFailed {
+        job_id: JobId,
+        failure: JobFailure,
+    },
+
     // Runtime-only phase progress or download wait metadata changed for a job.
     PhaseProgressUpdated {
         job_id: JobId,

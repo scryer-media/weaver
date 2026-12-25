@@ -18,15 +18,20 @@ use super::fault::{
 };
 use crate::jobs::hold::JobFault;
 use crate::jobs::job_failure::JobFailure;
-use crate::jobs::working_dir::{WORKING_DIR_MARKER, mark_weaver_owned_output_dir};
+use crate::jobs::working_dir::{
+    WORKING_DIR_MARKER, mark_weaver_owned_output_dir, release_failed_working_dir,
+    release_working_dir_beside_staging,
+};
+use crate::pipeline::PartDelivered;
 use crate::pipeline::full_disk::{Stage, Wants};
+use crate::pipeline::graph::status::usable_output;
 use crate::pipeline::orchestrator::scripts::told_path;
 use crate::post_processing::model::PostProcessingSettings;
 use crate::runtime::{file_cache, fs as runtime_fs};
 use weaver_server_disk::runtime::fs::{
     PlacedBy, Placement, Placing, Refusal, StepsRefused, place_for_delivery,
 };
-use weaver_server_disk::store::{Cause, Disk, DiskError, Location, OpenMode, Stat};
+use weaver_server_disk::store::{Cause, Disk, DiskError, EntryKind, Location, OpenMode, Stat};
 
 // How many entries of a final move each step placed: a folder renamed whole
 // is one, and a folder copied is each file in it.
@@ -1023,7 +1028,7 @@ where
     let returned = staging.map_or(Ok(StagedReturn::Whole), |staging| {
         return_staged_delivery_using(staging, working_dir, move_entry)
     });
-    let freed = crate::jobs::working_dir::release_failed_working_dir(root, working_dir, job_id);
+    let freed = release_failed_working_dir(root, working_dir, job_id);
     FailedRelease { returned, freed }
 }
 
@@ -1480,6 +1485,12 @@ fn move_delivered_entry(
 ) -> Result<MoveTally, EntryNotMoved> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     {
+        if SOURCE_UNREADABLE_ONCE.lock().unwrap().remove(src) {
+            return Err(EntryNotMoved::Copy {
+                step: std::io::Error::from(std::io::ErrorKind::CrossesDevices),
+                copy: std::io::Error::from_raw_os_error(5),
+            });
+        }
         let refused = NO_ROOM_ONCE.lock().unwrap().remove(src);
         let mut room = DESTINATION_ROOM.lock().unwrap();
         match room.as_mut() {
@@ -1590,6 +1601,12 @@ pub(crate) static DESTINATION_ROOM: std::sync::Mutex<Option<u32>> = std::sync::M
 // fits.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) static NO_ROOM_ONCE: std::sync::Mutex<std::collections::BTreeSet<Location>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+// Sources whose copy cannot read them, once each: each stays where it is,
+// and nothing of it is left in the destination.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+pub(crate) static SOURCE_UNREADABLE_ONCE: std::sync::Mutex<std::collections::BTreeSet<Location>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 // The copy that finds no room leaves what it wrote in the destination, under
@@ -1820,6 +1837,174 @@ fn entry_name(entry: &Location) -> &std::ffi::OsStr {
     entry.file_name().unwrap_or_default()
 }
 
+// What a job hands over, for a final move that fails to tell what of it was
+// delivered.
+enum Handed {
+    // Its graph's: each file it ruled whole, by its name in the delivery.
+    Files(Vec<String>),
+    // The graph is gone with a restart, and what it ruled was a whole
+    // delivery: every file is a whole one.
+    Whole,
+    // The graph is gone, and which of the files it ruled whole with it.
+    Unknown,
+}
+
+// Whether a whole file is at `at`, moved there. One of `sources`, the same
+// name where the move takes it from, may still hold it: a copy whose source
+// was not removed is a whole one when it holds the same bytes, and any other
+// file at `at` is not the job's.
+fn has_landed(at: &Location, sources: &[Location]) -> bool {
+    let disk = Disk::local();
+    let file = |look: &Stat| look.is_plain_file() && !look.redirects;
+    let Ok(landed) = disk.stat_entry_blocking(at) else {
+        return false;
+    };
+    file(&landed)
+        && sources
+            .iter()
+            .all(|source| match disk.stat_entry_blocking(source) {
+                Err(error) => error.cause() == Cause::NotFound,
+                Ok(held) => {
+                    file(&held)
+                        && held.len == landed.len
+                        && starts_with_file(source, at).unwrap_or(false)
+                }
+            })
+}
+
+// The file of a delivery's name under `root`.
+fn named_under(root: &Location, name: &str) -> Location {
+    name.split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .fold(root.clone(), |at, part| at.join(part))
+}
+
+// The whole files a failed move from `sources` did not deliver into `dest`,
+// by their names in the delivery. `None` when no file someone can use was.
+fn not_delivered(handed: Handed, sources: &[Location], dest: &Location) -> Option<HashSet<String>> {
+    match handed {
+        Handed::Files(names) => {
+            let mut usable = false;
+            let mut missing = HashSet::new();
+            for name in names {
+                let held: Vec<Location> = sources
+                    .iter()
+                    .map(|source| named_under(source, &name))
+                    .collect();
+                if has_landed(&named_under(dest, &name), &held) {
+                    usable |= usable_output(&name);
+                } else {
+                    missing.insert(name);
+                }
+            }
+            usable.then_some(missing)
+        }
+        Handed::Whole => usable_file_landed(sources, dest).then(HashSet::new),
+        Handed::Unknown => None,
+    }
+}
+
+// Whether any file under `dest` is one someone can use, moved there from
+// `sources`. No link is followed.
+fn usable_file_landed(sources: &[Location], dest: &Location) -> bool {
+    let mut folders = vec![(dest.clone(), sources.to_vec())];
+    while let Some((folder, sources)) = folders.pop() {
+        let Ok(entries) = Disk::local().list_blocking(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let name = entry.name();
+            let held = || sources.iter().map(|source| source.join(&name)).collect();
+            match entry.kind_blocking() {
+                Ok(EntryKind::Folder) => folders.push((folder.join(&name), held())),
+                Ok(EntryKind::File) => {
+                    let held: Vec<Location> = held();
+                    if usable_output(&name.to_string_lossy())
+                        && has_landed(&folder.join(&name), &held)
+                    {
+                        return true;
+                    }
+                }
+                Ok(EntryKind::Link | EntryKind::Other) | Err(_) => {}
+            }
+        }
+    }
+    false
+}
+
+// Where a failed move took its files from, and where to.
+struct FailedMove {
+    job_id: JobId,
+    root: Location,
+    working_dir: Location,
+    staging_dir: Option<Location>,
+    dest: Location,
+}
+
+impl FailedMove {
+    // What the move delivered all the same, which the job ends with when a
+    // file of it is one someone can use: the destination is then made the
+    // job's output as a finished move's is, and the folders the move took
+    // from keep only what did not move. `None` leaves everything as it is.
+    fn keep_part(self, handed: Handed) -> Option<PartDelivered> {
+        let sources: Vec<Location> = std::iter::once(&self.working_dir)
+            .chain(&self.staging_dir)
+            .cloned()
+            .collect();
+        let missing = not_delivered(handed, &sources, &self.dest)?;
+        let job_id = self.job_id.0;
+        if let Err(error) = runtime_fs::normalize_extracted_tree(&self.dest) {
+            warn!(job_id, dir = %self.dest, %error, "could not set the modes of a delivery that is short");
+        }
+        if let Err(error) = mark_weaver_owned_output_dir(&self.dest, self.job_id) {
+            warn!(job_id, dir = %self.dest, %error, "could not mark the output directory of a delivery that is short as Weaver-owned; recursive history cleanup will refuse it");
+        }
+        let staged = self.staging_dir.filter(|staging| {
+            remove_emptied_staging(staging).map_or_else(
+                |error| {
+                    warn!(job_id, dir = %staging, %error, "failed to remove staging directory after a move that failed");
+                    true
+                },
+                |left| left > 0,
+            )
+        });
+        let chunks = self.working_dir.join(".weaver-chunks");
+        if let Err(error) = Disk::local().remove_dir_all_blocking(&chunks)
+            && error.cause() != Cause::NotFound
+        {
+            warn!(job_id, path = %chunks, %error, "failed to remove chunk workspace after a move that failed");
+        }
+        let release = if staged.is_some() {
+            release_working_dir_beside_staging
+        } else {
+            release_failed_working_dir
+        };
+        if let Err(error) = release(&self.root, &self.working_dir, self.job_id) {
+            warn!(job_id, dir = %self.working_dir, %error, "failed to release the working directory after a move that failed");
+        }
+        let left_in = Some(self.working_dir)
+            .filter(holds_job_files)
+            .into_iter()
+            .chain(staged)
+            .collect();
+        Some(PartDelivered { missing, left_in })
+    }
+}
+
+// Whether a working directory holds anything but its marker. One that cannot
+// be read is taken to.
+fn holds_job_files(dir: &Location) -> bool {
+    match Disk::local().list_blocking(dir) {
+        Ok(mut entries) => {
+            entries.any(|entry| entry.map_or(true, |entry| *entry.name() != *WORKING_DIR_MARKER))
+        }
+        Err(error) => error.cause() != Cause::NotFound,
+    }
+}
+
 // What a final move's task is given.
 struct FinalMove {
     job_id: JobId,
@@ -1843,6 +2028,7 @@ struct FinalMove {
     policy_source: DeliveryPolicySource,
     // Consumed inputs whose removal failed: they stay where they are.
     left_behind: HashSet<Location>,
+    handed: Handed,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2249,20 +2435,10 @@ async fn run_move_to_claimed_destination(
         });
     }
 
-    // Both delivery routes have landed in `dest` and nothing else will be added
-    // to it, so this is the first and only moment the delivered set exists as
-    // one directory. Renaming here is still a same-directory rename, and it
-    // finishes before the move reports done — everything downstream of the
-    // move sees only the final names.
-    let renamed_members = match naming {
-        Some(naming) => {
-            deobfuscate::rename_obfuscated_members(job_id, &dest, &naming, &policy).await
-        }
-        None => Vec::new(),
-    };
-
     // The delivered tree is the user's Weaver runs as, with the modes its
-    // umask gives, whatever the archives it came out of said.
+    // umask gives, whatever the archives it came out of said. Set before any
+    // file is renamed, so a move that fails here leaves the names the
+    // delivery has.
     let delivered = dest.clone();
     match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
         runtime_fs::normalize_extracted_tree(&delivered)
@@ -2284,6 +2460,18 @@ async fn run_move_to_claimed_destination(
             ));
         }
     }
+
+    // Both delivery routes have landed in `dest` and nothing else will be added
+    // to it, so this is the first and only moment the delivered set exists as
+    // one directory. Renaming here is still a same-directory rename, and it
+    // finishes before the move reports done — everything downstream of the
+    // move sees only the final names.
+    let renamed_members = match naming {
+        Some(naming) => {
+            deobfuscate::rename_obfuscated_members(job_id, &dest, &naming, &policy).await
+        }
+        None => Vec::new(),
+    };
 
     let output_dir = dest.clone();
     match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
@@ -2857,6 +3045,7 @@ impl Pipeline {
             naming,
             policy_source: self.delivery_policy(job_id),
             left_behind,
+            handed: self.handed_over(job_id),
         });
         Ok(())
     }
@@ -3100,6 +3289,7 @@ impl Pipeline {
             naming,
             policy_source: self.delivery_policy(job_id),
             left_behind,
+            handed: self.handed_over(job_id),
         });
     }
 
@@ -3134,7 +3324,15 @@ impl Pipeline {
             naming,
             policy_source,
             left_behind,
+            handed,
         } = final_move;
+        let failed = FailedMove {
+            job_id,
+            root: self.intermediate_dir.clone(),
+            working_dir: working_dir.clone(),
+            staging_dir: staging_dir.clone(),
+            dest: dest.clone(),
+        };
         let move_done_tx = self.move_done_tx.clone();
         let reserve = self.extraction_limits.min_free_bytes;
         let intermediate_dir = self.intermediate_dir.clone();
@@ -3261,11 +3459,25 @@ impl Pipeline {
                         "final move failed"
                     ),
                 }
+                let part = match &result {
+                    Err(failure) if failure.may_end_in_part() => {
+                        weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+                            failed.keep_part(handed)
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            warn!(job_id = job_id.0, %error, "the look at what a failed move delivered ended early");
+                            None
+                        })
+                    }
+                    Ok(_) | Err(_) => None,
+                };
                 let _ = move_done_tx
                     .send(MoveToCompleteDone {
                         job_id,
                         dest,
                         result,
+                        part,
                     })
                     .await;
             },
@@ -3277,6 +3489,7 @@ impl Pipeline {
             job_id,
             dest,
             result,
+            part,
         } = done;
         self.phase_end(job_id, JobPhase::Moving);
         self.inflight_moves.remove(&job_id);
@@ -3327,13 +3540,13 @@ impl Pipeline {
                 self.fail_delivery_security_check(job_id, unread.failure());
             }
             Err(MoveToCompleteFailure::Unread(unread)) => {
-                self.fail_job(job_id, unread.failure());
+                self.end_failed_move(job_id, dest, unread.failure(), part);
             }
             Err(MoveToCompleteFailure::Operational(fault)) => {
-                self.fail_job(job_id, fault.failure());
+                self.end_failed_move(job_id, dest, fault.failure(), part);
             }
             Err(MoveToCompleteFailure::NameRefused(refused)) => {
-                self.fail_job(job_id, refused.failure());
+                self.end_failed_move(job_id, dest, refused.failure(), part);
             }
             Err(MoveToCompleteFailure::RowFull(not_recorded)) => {
                 // Nothing moved and the claim was given back: the job waits
@@ -3381,6 +3594,66 @@ impl Pipeline {
                     },
                 );
             }
+        }
+    }
+
+    // A final move that failed fails the job, unless it delivered a file
+    // someone can use (`part`): the job then ends in part, with the folder
+    // the move was filling for its output, and says where the rest stays.
+    fn end_failed_move(
+        &mut self,
+        job_id: JobId,
+        dest: Location,
+        failure: JobFailure,
+        part: Option<PartDelivered>,
+    ) {
+        let Some(PartDelivered { missing, left_in }) = part else {
+            self.fail_job(job_id, failure);
+            return;
+        };
+        let before = self.delivered_verdict(job_id);
+        let Some(state) = self.jobs.get_mut(&job_id) else {
+            warn!(job_id = job_id.0, dest = %dest, "final move failed after job runtime was removed");
+            return;
+        };
+        let lacked = before
+            .as_ref()
+            .and_then(|verdict| verdict.shortfall.as_ref());
+        let failure = lacked.map_or(failure.clone(), |lacked| failure.adding(lacked));
+        let failure = left_in.iter().fold(failure, |failure, folder| {
+            failure.adding(format_args!("what did not move stays in {folder}"))
+        });
+        state.working_dir = dest;
+        state.staging_dir = None;
+        state.delivered = Some(crate::post_processing::model::DeliveredVerdict {
+            partial: true,
+            shortfall_stage: crate::post_processing::model::PipelineFailureStage::Move,
+            shortfall: Some(failure.clone()),
+            recovery_verified: before
+                .as_ref()
+                .is_some_and(|verdict| verdict.recovery_verified),
+            unpacked: before.as_ref().is_some_and(|verdict| verdict.unpacked),
+        });
+        if !missing.is_empty() {
+            self.undelivered.insert(job_id, missing);
+        }
+        self.emit_job_event(PipelineEvent::MoveToCompleteFailed { job_id, failure });
+        self.start_terminal_post_processing(job_id);
+    }
+
+    // What the job hands its final move, as its graph rules it, or as its
+    // row says the graph ruled before a restart.
+    fn handed_over(&self, job_id: JobId) -> Handed {
+        if let Some(delivery) = self.graph_delivery(job_id) {
+            return Handed::Files(delivery.whole);
+        }
+        match self
+            .jobs
+            .get(&job_id)
+            .and_then(|state| state.delivered.as_ref())
+        {
+            Some(verdict) if !verdict.partial => Handed::Whole,
+            Some(_) | None => Handed::Unknown,
         }
     }
 
@@ -3586,14 +3859,22 @@ impl Pipeline {
         }
     }
 
-    // What the job's delivery came to: its graph's ruling while it has one,
-    // else the ruling its row kept when its final move began.
+    // What the job's delivery came to: what its failed final move left of
+    // it, else its graph's ruling while it has one, else the ruling its row
+    // kept when its final move began.
     pub(in crate::pipeline) fn delivered_verdict(
         &self,
         job_id: JobId,
     ) -> Option<crate::post_processing::model::DeliveredVerdict> {
+        let kept = self
+            .jobs
+            .get(&job_id)
+            .and_then(|state| state.delivered.as_ref());
+        if let Some(verdict) = kept.filter(|verdict| verdict.ruled_by_the_move()) {
+            return Some(verdict.clone());
+        }
         self.graph_delivered_verdict(job_id)
-            .or_else(|| self.jobs.get(&job_id)?.delivered.clone())
+            .or_else(|| kept.cloned())
     }
 
     // The context a job's scripts are handed, told `facts` about how its

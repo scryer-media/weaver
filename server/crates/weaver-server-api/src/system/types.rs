@@ -1038,6 +1038,12 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 file_id: None,
                 message: "move to complete finished".into(),
             },
+            PipelineEvent::MoveToCompleteFailed { job_id, failure } => Self {
+                kind: EventKindGql::MoveToCompleteFailed,
+                job_id: Some(job_id.0),
+                file_id: None,
+                message: failure.to_string(),
+            },
             PipelineEvent::SegmentRetryScheduled {
                 segment_id,
                 attempt,

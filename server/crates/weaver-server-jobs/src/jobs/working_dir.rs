@@ -850,6 +850,33 @@ pub fn release_failed_working_dir(
     path: &Location,
     job_id: JobId,
 ) -> std::io::Result<()> {
+    release_working_dir(root, path, job_id, Emptied::Goes)
+}
+
+// As `release_failed_working_dir`, for a job with files of its delivery left
+// in its staging directory: a restart tells a final move that has not ended
+// by the working directory, which stays even with nothing but its marker.
+pub fn release_working_dir_beside_staging(
+    root: &Location,
+    path: &Location,
+    job_id: JobId,
+) -> std::io::Result<()> {
+    release_working_dir(root, path, job_id, Emptied::Stays)
+}
+
+// What becomes of a released directory that holds nothing but its marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Emptied {
+    Goes,
+    Stays,
+}
+
+fn release_working_dir(
+    root: &Location,
+    path: &Location,
+    job_id: JobId,
+    emptied: Emptied,
+) -> std::io::Result<()> {
     let dir = match open_working_directory(root, path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => result?,
@@ -866,6 +893,10 @@ pub fn release_failed_working_dir(
             Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
             _ => {}
         }
+    }
+    match emptied {
+        Emptied::Stays => return Ok(()),
+        Emptied::Goes => {}
     }
     let mut delivered = false;
     for name in dir.names()? {

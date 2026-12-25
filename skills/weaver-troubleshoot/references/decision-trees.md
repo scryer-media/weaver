@@ -95,6 +95,8 @@ its own. Report it and stop.
    - `SFV_MISMATCH` events → a note, never the cause of a failure.
    - `EXTRACTION_FAILED` / `EXTRACTION_MEMBER_FAILED` events → unpack
      failed; quote the event message.
+   - `MOVE_TO_COMPLETE_FAILED` event → the final move failed part way; quote
+     its message, which says where the files that did not move stay.
    - `SCRIPT_ERROR` events → a post-processing script failed.
 4. A job marked Partial that delivered only volumes, split parts, PAR2/PAR3,
    `.rev` or SFV files, or a Failed job that delivered a whole usable file,

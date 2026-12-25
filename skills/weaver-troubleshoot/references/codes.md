@@ -36,6 +36,8 @@ PAR3, `.rev`), an SFV. Nothing usable is Failed. Examples:
   Failed.
 - Two files in the archive, one unpacked whole: Partial.
 - No recovery, three plain files, one lost an article: Partial.
+- Two whole files, the final move could read only one: Partial, with the
+  move's cause. Nothing usable reached the complete folder: Failed.
 
 `health` is per mille: 1000 means no article lost. `failedBytes` > 0 means
 articles were lost.
@@ -163,6 +165,7 @@ The ones that explain a failure:
 | `RECOVERY_SET_UNUSED` | A recovery set was not used |
 | `SFV_MISMATCH` | A delivered file does not match its CRC32 in an SFV. A note only: it changes no status and fails no job |
 | `STAGED_DELIVERY_LEFT` | A failed job's delivered files stay in its staging folder: their names are taken in the working folder, or they could not be moved. Deleting the history entry removes them, kept files or not |
+| `MOVE_TO_COMPLETE_FAILED` | The final move failed with at least one usable file in the complete folder. The job ends Partial with the move's cause, and its message says where the files that did not move stay. A move that delivered nothing usable ends in `JOB_FAILED` alone |
 | `SCRIPT_ERROR`, `SCRIPT_WARNING` | A post-processing script complained |
 | `JOB_FAILED` | The final failure |
 
