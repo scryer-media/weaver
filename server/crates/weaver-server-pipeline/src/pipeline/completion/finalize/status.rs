@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::hold::JobFault;
 use crate::jobs::model::PostState;
 use crate::jobs::model::RunState;
 use crate::jobs::persistence::JobsPersistenceQueries;
@@ -150,7 +151,26 @@ impl Pipeline {
                     .jobs
                     .get(&job_id)
                     .map(|state| state.working_dir.clone()),
-                _ => None,
+                ActiveStatus::AwaitingQueueScripts
+                | ActiveStatus::Queued
+                | ActiveStatus::Downloading
+                | ActiveStatus::Checking
+                | ActiveStatus::Verifying
+                | ActiveStatus::QueuedRepair
+                | ActiveStatus::Repairing
+                | ActiveStatus::QueuedExtract
+                | ActiveStatus::Extracting
+                | ActiveStatus::QueuedPostProcessing
+                | ActiveStatus::PostProcessing
+                | ActiveStatus::Complete
+                | ActiveStatus::Partial
+                | ActiveStatus::Failed
+                | ActiveStatus::Paused
+                | ActiveStatus::FetchingMetadata
+                | ActiveStatus::CheckingFiles
+                | ActiveStatus::Seeding
+                | ActiveStatus::Stalled
+                | ActiveStatus::Cancelled => None,
             })
             .map(|dir| dir.to_string_lossy().into_owned());
         // The moving row keeps what the delivery ruled, in the same
@@ -168,7 +188,7 @@ impl Pipeline {
             download_state,
             post_state,
             run_state,
-            error,
+            failure,
             queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms,
             paused_resume_status,
@@ -202,7 +222,7 @@ impl Pipeline {
                     download_state,
                     post_state,
                     run_state,
-                    error.as_deref(),
+                    failure.as_ref(),
                     queued_repair_at_epoch_ms,
                     queued_extract_at_epoch_ms,
                     paused_resume_status,
@@ -234,9 +254,9 @@ impl Pipeline {
             download_state: Some(state.download_state),
             post_state: Some(state.post_state),
             run_state: Some(state.run_state),
-            error: match &state.status {
+            failure: match &state.status {
                 JobStatus::Failed { error } => Some(error.clone()),
-                _ => state.failure_error.as_ref().map(ToString::to_string),
+                _ => state.failure_error.as_ref().map(JobFault::failure),
             },
             queued_repair_at_epoch_ms: state.queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms: state.queued_extract_at_epoch_ms,
@@ -355,7 +375,7 @@ impl Pipeline {
                 || old_run_state != new_run_state;
             let now = crate::jobs::model::epoch_ms_now();
             if let JobStatus::Failed { error } = &new_status {
-                state.failure_error = Some(crate::jobs::hold::JobFault::Failed(error.clone()));
+                state.failure_error = Some(JobFault::Failed(error.clone()));
             } else if !matches!(new_status, JobStatus::Failed { .. }) {
                 state.failure_error = None;
             }

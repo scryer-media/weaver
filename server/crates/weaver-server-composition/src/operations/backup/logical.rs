@@ -1280,6 +1280,13 @@ fn upgrade_older_row(
     {
         networking_bandwidth_v94::upgrade_egress_row(row);
     }
+    if table == "job_history"
+        && source_schema_version < stored_forms_v198::SCHEMA_VERSION
+        && let Some(class) = row.remove("failure_kind")
+    {
+        // The column's older name. The step below stores the cause of it.
+        row.insert("failure_cause".to_string(), class);
+    }
 }
 
 fn upgrade_older_columns(
@@ -2672,7 +2679,7 @@ mod logical_reader_tests {
             .import_logical_backup(&tables, &archive.tables, archive.schema_version)
             .unwrap_err();
         assert_eq!(
-            error.refusal().map(|refusal| refusal.code),
+            error.refusal().map(|refusal| refusal.code.as_str()),
             Some(
                 crate::proxies::NetworkRefusal::ProxyDnsServerInvalid
                     .code()
@@ -2706,7 +2713,7 @@ mod logical_reader_tests {
             .import_logical_backup(&tables, &archive.tables, archive.schema_version)
             .unwrap_err();
         assert_eq!(
-            error.refusal().map(|refusal| refusal.code),
+            error.refusal().map(|refusal| refusal.code.as_str()),
             Some(
                 crate::proxies::NetworkRefusal::ProxyDnsServerDuplicate
                     .code()
@@ -3479,6 +3486,7 @@ mod logical_reader_tests {
                 job_hash: None,
                 name: "lantern".into(),
                 status: crate::jobs::model::HistoryStatus::Complete,
+                failure_cause: None,
                 error_message: None,
                 total_bytes: 30,
                 downloaded_bytes: 30,

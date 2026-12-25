@@ -12,6 +12,7 @@ use super::model::{
 use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
+use weaver_server_jobs::jobs::job_failure::StoredFailureCause;
 use weaver_server_jobs::jobs::model::HistoryStatus;
 use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure, ShareSendFailureCode};
 
@@ -28,7 +29,7 @@ pub use super::retention::HistoryInternalQueries;
 type PersistedNzbRecord = (PathBuf, Option<Vec<u8>>);
 
 const JOB_HISTORY_SELECT: &str =
-    "SELECT job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
+    "SELECT job_id, job_hash, name, status, error_message, failure_cause, total_bytes, downloaded_bytes,
         optional_recovery_bytes, optional_recovery_downloaded_bytes,
         failed_bytes, health, category, output_dir, nzb_path,
         created_at, completed_at, server_attribution, protocol, archived_at,
@@ -37,7 +38,7 @@ const JOB_HISTORY_SELECT: &str =
    FROM job_history";
 
 const JOB_HISTORY_SELECT_ALIASED: &str =
-    "SELECT h.job_id, h.job_hash, h.name, h.status, h.error_message, h.total_bytes, h.downloaded_bytes,
+    "SELECT h.job_id, h.job_hash, h.name, h.status, h.error_message, h.failure_cause, h.total_bytes, h.downloaded_bytes,
         h.optional_recovery_bytes, h.optional_recovery_downloaded_bytes,
         h.failed_bytes, h.health, h.category, h.output_dir, h.nzb_path,
         h.created_at, h.completed_at, h.server_attribution, h.protocol,
@@ -925,6 +926,9 @@ pub fn job_history_row_from_sql(
         name: row.text("name")?,
         status: HistoryStatus::of_stored(&row.text("status")?),
         error_message: row.opt_text("error_message")?,
+        failure_cause: row
+            .opt_text("failure_cause")?
+            .map(StoredFailureCause::of_stored),
         total_bytes: row.i64("total_bytes")? as u64,
         downloaded_bytes: row.i64("downloaded_bytes")? as u64,
         optional_recovery_bytes: row.i64("optional_recovery_bytes")? as u64,

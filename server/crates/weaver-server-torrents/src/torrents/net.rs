@@ -24,27 +24,36 @@ use weaver_torrent::network::{
     DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, Resolved, Resolver,
     TcpRoom, TcpWant,
 };
-use weaver_torrent::upnp::{PortMapReceiver, PortMapped, PortmapProtocol, PortmapTransport};
+use weaver_torrent::upnp::{
+    PortMapReceiver, PortMapped, PortmapProtocol, PortmapTransport, Unmapped,
+};
 use weaver_torrent::{
     ClientShape, ClientUse, Egress, HttpClients, HttpTarget, SocketFactory, StreamListener,
 };
 use weaver_tunnel::bridge::ConnectionOutcome;
 use weaver_tunnel::endpoint::{DatagramSocket as TunnelSocket, DatagramTransport};
 use weaver_tunnel::pipe::{
-    DialedStream, Dialer, InboundListener as Listening, PortForwarding, Purpose, Resolution,
-    Revocable, Target,
+    DialError, DialedStream, Dialer, InboundListener as Listening, PortForwarding, Purpose,
+    Resolution, Revocable, Target,
 };
 use weaver_tunnel::send_buffer::{self, PeerSends, SendBuffer};
 
-use crate::proxies::PathBridge;
 #[cfg(test)]
 use crate::proxies::{EgressBinding, LegPath};
+use crate::proxies::{Held, PathBridge};
 use crate::torrents::leg_fault::LegFault;
 use crate::torrents::service::fault::Shared;
 use weaver_server_pipeline::torrents::net::carrier;
 #[cfg(test)]
 use weaver_server_pipeline::torrents::net::reachable;
 pub use weaver_server_pipeline::torrents::net::{Exposure, LegKind, Shape};
+
+// The route's own error from a dial to a peer, as the session's socket error
+// carries it. It names no source, so the socket error reads as its words
+// alone.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct NotDialed(pub(crate) Held<DialError>);
 
 #[cfg(test)]
 #[path = "net/i2p_tests.rs"]
@@ -529,7 +538,7 @@ impl SocketFactory for LegSockets {
             let dialed = (&mut dial.0)
                 .await
                 .map_err(io::Error::other)?
-                .map_err(|error| io::Error::other(error.to_string()))?;
+                .map_err(|error| io::Error::other(NotDialed(Held::new(error))))?;
             let rides = self.tunnels.hold(addr, &dialed.path);
             self.sends.opened(dialed.outcome.send_buffer());
             let (read, write) = halves(dialed.stream, dialed.read_mark, &self.sends);
@@ -1630,6 +1639,7 @@ impl StreamListener for Arriving {
         tokio::spawn(async move {
             while mapping.changed().await.is_ok() {
                 let now = mapping.borrow_and_update().clone();
+                let error = now.error.clone().map(Unmapped::Tunnel);
                 let report = |protocol, error| PortMapped {
                     transport: PortmapTransport::NatPmp,
                     protocol,
@@ -1639,8 +1649,8 @@ impl StreamListener for Arriving {
                     error,
                 };
                 for report in [
-                    report(PortmapProtocol::Tcp, now.error.clone()),
-                    report(PortmapProtocol::Udp, now.error.clone()),
+                    report(PortmapProtocol::Tcp, error.clone()),
+                    report(PortmapProtocol::Udp, error),
                 ] {
                     if reports.send(report).is_err() {
                         return;
@@ -1972,8 +1982,7 @@ where
                 if !addrs.is_empty() && host.parse::<IpAddr>().is_err() {
                     bridge.path.pin(host, addrs.to_vec());
                 }
-                crate::proxies::through_bridge(builder, &bridge.bridge)
-                    .map_err(anyhow::Error::msg)?
+                crate::proxies::through_bridge(builder, &bridge.bridge)?
             }
             None => crate::proxies::pinned(builder, host, port, addrs),
         };
@@ -2377,7 +2386,9 @@ mod tests {
     #[test]
     fn a_device_leg_builds_no_gateway_client_off_its_device() {
         let failing = || -> Result<reqwest::ClientBuilder, LegFault> {
-            Err(LegFault::Route("no such device".into()))
+            Err(LegFault::Route(
+                crate::proxies::LegDown::said("no such device").into(),
+            ))
         };
         let device = LegClients::new(
             failing,

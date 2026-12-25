@@ -45,6 +45,7 @@ fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> 
         metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

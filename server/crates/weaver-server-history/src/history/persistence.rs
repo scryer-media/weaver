@@ -15,6 +15,7 @@ use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_tx,
 };
+use weaver_server_jobs::jobs::job_failure::StoredFailureCause;
 use weaver_server_jobs::jobs::model::{CopiedHistoryStatus, KeptHistoryWord};
 use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure};
 
@@ -153,7 +154,7 @@ pub async fn write_history_attributes_tx(
 
 // The columns of a history row as `job_history_args` binds them.
 const HISTORY_INSERT: &str = "INSERT INTO job_history
-    (job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
+    (job_id, job_hash, name, status, error_message, failure_cause, total_bytes, downloaded_bytes,
      optional_recovery_bytes, optional_recovery_downloaded_bytes,
      failed_bytes, health, category, output_dir, nzb_path,
      created_at, completed_at, server_attribution, protocol,
@@ -161,13 +162,14 @@ const HISTORY_INSERT: &str = "INSERT INTO job_history
      output_share_id, output_share_host, output_share_name, output_share_path,
      failure_code, failure_file)
  VALUES ";
-const HISTORY_ROW: &str = "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
-const HISTORY_ARGS: usize = 27;
+const HISTORY_ROW: &str = "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
+const HISTORY_ARGS: usize = 28;
 const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     job_hash = excluded.job_hash,
     name = excluded.name,
     status = excluded.status,
     error_message = excluded.error_message,
+    failure_cause = excluded.failure_cause,
     total_bytes = excluded.total_bytes,
     downloaded_bytes = excluded.downloaded_bytes,
     optional_recovery_bytes = excluded.optional_recovery_bytes,
@@ -221,10 +223,8 @@ pub async fn insert_copied_job_history_tx(
                 tx,
                 JobId(entry.job_id),
                 *status,
-                entry.error_message.as_deref(),
-                entry.typed_terminal_cause(),
-                entry.health,
-                entry.failed_bytes,
+                entry.failure_code(),
+                None,
                 entry.completed_at,
             )
             .await?;
@@ -348,10 +348,8 @@ async fn insert_unique_job_histories_tx(
                 weaver_server_jobs::jobs::duplicate_persistence::HistoryTransition {
                     job_id: JobId(entry.job_id),
                     history_status: *history_status,
-                    raw_error: entry.error_message.as_deref(),
-                    typed_terminal_cause: entry.typed_terminal_cause(),
-                    health: entry.health,
-                    failed_bytes: entry.failed_bytes,
+                    failure: entry.failure_code(),
+                    articles: None,
                     now: entry.completed_at,
                 },
             ),
@@ -547,8 +545,8 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
                         SqlRuntime::execute(datastore.write_exec(), &sql, &args).await?;
                     }
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "insert_integration_events",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::InsertIntegrationEvents.as_str(),
                         started.elapsed(),
                     );
                     Ok(())
@@ -945,6 +943,11 @@ pub fn failure_args(failure: Option<&ShareSendFailure>) -> [SqlArg; 2] {
     ]
 }
 
+// The column a row's cause of failure is stored in.
+pub fn failure_cause_arg(cause: Option<&StoredFailureCause>) -> SqlArg {
+    SqlArg::OptText(cause.map(|cause| cause.as_str().to_string()))
+}
+
 fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
     let (release_name, search_key) =
         crate::history::attributes::history_search_columns(&entry.name, &entry.metadata);
@@ -954,6 +957,7 @@ fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
         SqlArg::Text(entry.name.clone()),
         SqlArg::Text(status.to_owned()),
         SqlArg::OptText(entry.error_message.clone()),
+        failure_cause_arg(entry.failure_cause.as_ref()),
         SqlArg::I64(entry.total_bytes as i64),
         SqlArg::I64(entry.downloaded_bytes as i64),
         SqlArg::I64(entry.optional_recovery_bytes as i64),

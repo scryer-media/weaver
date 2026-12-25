@@ -649,7 +649,10 @@ async fn a_header_naming_a_4_gib_dictionary_on_efficient_is_bounded() {
                 assert_eq!(bytes.len(), body.len(), "{name}");
             }
             Some(JobStatus::Failed { error }) => {
-                assert!(error.contains("of decode memory"), "{name}: {error}");
+                assert!(
+                    error.to_string().contains("of decode memory"),
+                    "{name}: {error}"
+                );
                 assert!(outcome.files.is_empty(), "{name}");
             }
             other => panic!("{name}: {other:?}"),

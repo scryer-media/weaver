@@ -58,7 +58,7 @@ async fn the_queue_orders_torrents_and_jobs_by_when_they_were_added() {
     assert_eq!(
         finished.0.status,
         JobStatus::Failed {
-            error: "cancelled".into()
+            error: crate::jobs::job_failure::JobFailure::Cancelled
         }
     );
     assert_eq!(finished.0.protocol, Protocol::Torrent);
@@ -415,11 +415,11 @@ async fn a_refused_unpause_keeps_the_intent_and_shows_the_error() {
     );
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stopped);
-    assert_eq!(view.detail.as_deref(), Some("already live"));
+    assert_eq!(view.detail_words().as_deref(), Some("already live"));
     assert_eq!(
         job_status(&view),
         JobStatus::Failed {
-            error: "already live".into()
+            error: crate::jobs::job_failure::JobFailure::torrent_session_failed("already live")
         }
     );
 }
@@ -463,7 +463,7 @@ async fn a_forced_torrent_seeds_past_its_goal() {
     assert_eq!(intent(&rig), TorrentIntent::Stopped);
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.stated, view.detail.as_deref()),
+        (view.state, view.stated, view.detail_words().as_deref()),
         (TorrentState::Stopped, Some(status::Stated::GoalMet), None)
     );
 }

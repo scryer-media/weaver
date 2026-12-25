@@ -29,6 +29,7 @@ use weaver_server_composition::jobs::share_send::{
 
 use super::*;
 use crate::history::delete_files::DeliveredCopy;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::RunState;
 use crate::shares::{DialRefused, SendFailure, Share, ShareConfig, ShareError, connect_share};
 use source::SourceFile;
@@ -624,7 +625,9 @@ impl Pipeline {
         );
         self.finalize_failed_job_after_terminal_post_processing(
             job_id,
-            format!("could not send the files to the share: {failure}"),
+            JobFailure::share_send_failed(format_args!(
+                "could not send the files to the share: {failure}"
+            )),
         );
         self.report_job(job_id);
     }

@@ -43,7 +43,7 @@ fn granted(outcome: &Outcome) {
         outcome.graph().delivery
     );
     if let Some(JobStatus::Failed { error }) = &outcome.status {
-        assert!(!error.contains("decode memory"), "{error}");
+        assert!(!error.to_string().contains("decode memory"), "{error}");
     }
 }
 
@@ -70,7 +70,7 @@ fn failed(outcome: &Outcome, name: &str, why: Why, error: &str) {
     assert_eq!(
         outcome.status,
         Some(JobStatus::Failed {
-            error: error.to_string()
+            error: crate::jobs::job_failure::JobFailure::memory_limit(error)
         })
     );
 }
@@ -470,7 +470,7 @@ fn offers_retry(outcome: &Outcome) -> bool {
 
 fn outcome_error(outcome: &Outcome) -> String {
     match &outcome.status {
-        Some(JobStatus::Failed { error }) => error.clone(),
+        Some(JobStatus::Failed { error }) => error.to_string(),
         other => panic!("{other:?}"),
     }
 }

@@ -35,7 +35,7 @@ use weaver_server_posting_store::{
     check_layer, check_servers, check_tags, resolve,
 };
 
-use crate::activity::{UPLOADS_UNAVAILABLE, UploadActivity};
+use crate::activity::UploadActivity;
 use crate::clock::PostingClock;
 use crate::files;
 use crate::retention;
@@ -280,22 +280,7 @@ pub enum PostingError {
     PasswordRandomness(getrandom::Error),
 }
 
-// The code a refused posting request answers with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PostingRefusalCode {
-    Job(PostingCode),
-    // The server has no uploads.
-    UploadsUnavailable,
-}
-
-impl PostingRefusalCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Job(code) => code.as_str(),
-            Self::UploadsUnavailable => UPLOADS_UNAVAILABLE,
-        }
-    }
-}
+pub use weaver_server_db::persistence::refusal_code::PostingRefusalCode;
 
 impl PostingError {
     // The stable code a caller decides on, where the error has one.

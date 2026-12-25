@@ -380,7 +380,14 @@ fn category(name: &str) -> CategoryConfig {
 fn job(id: u64, status: JobStatus) -> JobInfo {
     let (download_state, post_state, run_state) = runtime_lanes_from_status_snapshot(&status);
     let error = match &status {
-        JobStatus::Failed { error } => Some(error.clone()),
+        JobStatus::Failed { error } => Some(error.to_string()),
+        _ => None,
+    };
+    let failure_cause = match &status {
+        JobStatus::Failed { error } => Some(error.code()),
+        JobStatus::Partial => {
+            Some(weaver_server_core::jobs::job_failure::JobFailureCode::ArchiveUnreadable)
+        }
         _ => None,
     };
     JobInfo {
@@ -419,6 +426,7 @@ fn job(id: u64, status: JobStatus) -> JobInfo {
         output_share: None,
         failure: None,
         send_wait: None,
+        failure_cause,
         error,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -439,6 +447,8 @@ fn finished(id: u64, status: HistoryStatus) -> JobHistoryRow {
         job_hash: None,
         name: format!("History.Release.{id}"),
         status,
+        failure_cause: (status == HistoryStatus::Failed)
+            .then(|| weaver_server_core::jobs::job_failure::JobFailureCode::MissingArticles.into()),
         error_message: failed.then(|| "article failures".to_owned()),
         total_bytes: 456,
         downloaded_bytes: if complete { 456 } else { 100 },

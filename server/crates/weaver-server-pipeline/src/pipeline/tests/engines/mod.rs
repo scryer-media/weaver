@@ -50,7 +50,7 @@
 //   Outcome {
 //     status,                     the job's last status
 //     failure,                    the failure message, when it failed
-//     failure_kind,               the history row's failure kind
+//     failure_cause,               the history row's failure kind
 //     files,                      delivered path (under the complete
 //                                 directory) to bytes
 //     claims,                     post name to Claim, payload posts only,

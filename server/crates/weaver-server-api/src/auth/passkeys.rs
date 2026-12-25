@@ -144,7 +144,7 @@ fn refusal(error: PasskeyError) -> Error {
             if let PasskeyRefusal::Rejected(reason) = refusal {
                 tracing::info!(%reason, "passkey refused");
             }
-            graphql_error(RefusalCode::Passkey(refusal), refusal.message())
+            graphql_error(RefusalCode::Passkey(refusal.code()), refusal.message())
         }
         PasskeyError::Storage(error) => state_error(error),
         PasskeyError::Random => internal_error(error.to_string()),

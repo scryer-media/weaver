@@ -156,7 +156,7 @@ pub(crate) fn batch_result(outcome: BatchOutcome) -> QueueBatchResult {
                 SchedulerError::State(weaver_server_core::StateError::Refused(refusal)) => {
                     QueueBatchRefusal {
                         id: id.0,
-                        code: refusal.code.to_string(),
+                        code: refusal.code.as_str().to_string(),
                         reason: refusal.reason.map(|reason| reason.as_str().to_owned()),
                         message: refusal.message,
                     }

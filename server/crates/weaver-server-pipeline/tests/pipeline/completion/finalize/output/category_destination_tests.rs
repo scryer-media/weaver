@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::working_dir::DirectoryOwnerFault;
+use crate::post_processing::effects::ScriptDirectoryFault;
 
 fn category(
     name: &str,
@@ -80,9 +82,12 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
     let error = validate_script_move_destination(db.clone(), context.clone(), &destination)
         .await
         .unwrap_err();
-    assert!(
-        matches!(error, MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(message)) if message.contains("foreign ownership marker"))
-    );
+    assert!(matches!(
+        error,
+        MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(
+            ScriptDirectoryFault::OwnerUnread(DirectoryOwnerFault::Foreign)
+        ))
+    ));
     assert_eq!(
         std::fs::read(source.join("payload.bin")).unwrap(),
         b"payload"

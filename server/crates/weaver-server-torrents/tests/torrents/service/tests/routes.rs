@@ -26,7 +26,7 @@ async fn a_route_that_goes_down_holds_its_torrents_and_a_category_move_changes_s
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stalled);
     assert_eq!(
-        (view.detail.as_deref(), view.route_reason),
+        (view.detail_words().as_deref(), view.route_reason),
         (Some("tunnel gone"), Some(TorrentRouteReason::LegDown))
     );
     let held = rig.service.inner.sessions.views().await;
@@ -398,7 +398,9 @@ async fn a_route_on_a_disabled_proxy_plans_down() {
     assert_eq!(down_on(chain()).await, None);
     set_enabled(false);
     proxies.reload().await.unwrap();
-    let disabled = Some(RouteFailure::leg_down("proxy 1 is disabled".into()));
+    let disabled = Some(RouteFailure::leg_down(
+        crate::proxies::LegDown::ProxyDisabled(1),
+    ));
     assert_eq!(down_on(one()).await, disabled);
     assert_eq!(down_on(chain()).await, disabled);
     set_enabled(true);
@@ -750,7 +752,7 @@ async fn a_stored_route_with_two_exits_holds_until_it_is_edited_to_one() {
     );
     let view = service.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.detail.as_deref(), view.route_reason),
+        (view.detail_words().as_deref(), view.route_reason),
         (None, Some(refusal))
     );
     let listed = service.routes().await;
@@ -1004,7 +1006,7 @@ async fn a_torrent_past_the_session_limit_says_so() {
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stalled);
     assert_eq!(
-        (view.detail.as_deref(), view.route_reason),
+        (view.detail_words().as_deref(), view.route_reason),
         (None, Some(TorrentRouteReason::SessionLimit))
     );
     rig.service.stop().await;
@@ -1198,7 +1200,7 @@ async fn an_add_whose_route_fails_to_open_says_why_and_sends_nothing() {
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stalled);
     assert_eq!(
-        (view.detail.as_deref(), view.route_reason),
+        (view.detail_words().as_deref(), view.route_reason),
         (
             Some("No handshake within 30 seconds."),
             Some(TorrentRouteReason::LegOpenFailed)
@@ -1524,7 +1526,7 @@ async fn a_session_that_cannot_be_built_says_why() {
     let said = |view: TorrentView| {
         assert_eq!(view.state, TorrentState::Stalled);
         assert_eq!(
-            (view.detail.as_deref(), view.route_reason),
+            (view.detail_words().as_deref(), view.route_reason),
             (
                 Some("no listening port"),
                 Some(TorrentRouteReason::LegOpenFailed)
@@ -1575,7 +1577,11 @@ async fn a_failing_route_is_opened_once_a_pass_for_all_its_torrents() {
     for job_id in jobs {
         let view = rig.service.torrent(job_id).await.unwrap();
         assert_eq!(
-            (view.state, view.detail.as_deref(), view.route_reason),
+            (
+                view.state,
+                view.detail_words().as_deref(),
+                view.route_reason
+            ),
             (
                 TorrentState::Stalled,
                 Some("No handshake within 30 seconds."),

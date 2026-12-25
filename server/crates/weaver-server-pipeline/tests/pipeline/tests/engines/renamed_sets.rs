@@ -932,7 +932,7 @@ async fn an_old_style_set_whose_recovery_articles_are_another_posts_binds_no_set
     assert!(lines.of("recovery set ruled").is_empty());
     assert!(
         matches!(&graph.status, Some(weaver_server_pipeline::jobs::model::JobStatus::Failed { error })
-            if error.starts_with("no file was delivered whole; 5 short: ")),
+            if error.to_string().starts_with("no file was delivered whole; 5 short: ")),
         "{:?}",
         graph.status
     );

@@ -11,6 +11,7 @@ pub mod events;
 pub mod jobs {
     pub mod graph_checkpoint;
     pub mod ids;
+    pub mod job_failure;
     pub mod model;
 }
 pub mod operations {

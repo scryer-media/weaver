@@ -9,11 +9,13 @@ use std::sync::Arc;
 
 pub use weaver_torrent::IpRanges;
 use weaver_torrent::SessionLimits;
-pub use weaver_torrent::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+pub use weaver_torrent::upnp::{
+    PortMapped, PortmapProtocol, PortmapTransport, Refused as MappingRefused, Unmapped,
+};
 
 use crate::proxies::{
-    Consumer, EgressBinding, EgressHealth, EgressInterface, LegPath, NetworkRuntime, ResolvedBy,
-    Rung, SYSTEM_EGRESS_ID,
+    Consumer, EgressBinding, EgressHealth, EgressInterface, LegDown, LegPath, NetworkRuntime,
+    ResolvedBy, Rung, SYSTEM_EGRESS_ID,
 };
 use weaver_server_db::persistence::StateError;
 pub use weaver_server_net::proxies::session_key::{RouteKey, refused_key};
@@ -51,10 +53,8 @@ pub type SharedFault = Arc<dyn std::error::Error + Send + Sync>;
 /// The fault behind a route without a session.
 #[derive(Clone, Debug)]
 pub enum RouteDetail {
-    /// The leg, its proxy or its pool member is down, as the network layer
-    /// words it.
-    Down(String),
-    PoolEmpty(u32),
+    /// The leg, its proxy, its pool or its pool member is down.
+    Down(LegDown),
     /// The session's state directory.
     StateDirectory(Arc<std::io::Error>),
     Leg(SharedFault),
@@ -70,8 +70,7 @@ pub enum RouteDetail {
 impl std::fmt::Display for RouteDetail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Down(reason) => f.write_str(reason),
-            Self::PoolEmpty(pool) => write!(f, "pool {pool} has no member that is enabled"),
+            Self::Down(down) => write!(f, "{down}"),
             Self::StateDirectory(error) => write!(f, "{error}"),
             Self::Leg(fault) | Self::StoredPorts(fault) | Self::Blocklist(fault) => {
                 write!(f, "{fault}")
@@ -125,7 +124,7 @@ impl RouteFailure {
         }
     }
 
-    pub fn leg_down(reason: String) -> Self {
+    pub fn leg_down(reason: LegDown) -> Self {
         Self::with_detail(TorrentRouteReason::LegDown, RouteDetail::Down(reason))
     }
 

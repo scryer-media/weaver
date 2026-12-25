@@ -15,7 +15,8 @@ use crate::jobs::handle::HoldTarget;
 use crate::jobs::{HoldOrigin, HoldOwner, HoldSet};
 use crate::settings::TorrentLimit;
 use crate::torrents::service::cause::{EngineFault, RestoreHeld};
-use crate::torrents::sessions::{RouteFailure, TorrentRouteReason};
+use crate::torrents::service::fault::Shared;
+use crate::torrents::sessions::{RouteDetail, RouteFailure, TorrentRouteReason};
 use crate::torrents::store::LinkedFault;
 use crate::torrents::{KeptIntent, TorrentIntent, TorrentState};
 
@@ -216,16 +217,15 @@ impl Held {
     // The diagnostic behind the hold's reason, when it has one: why the
     // session could not be built, or why the leg is down. Torrents being
     // off has none: a stop with words is a failure.
-    fn diagnostic(&self) -> Option<String> {
+    fn diagnostic(&self) -> Option<RouteDetail> {
         if self.off() {
             return None;
         }
         match self {
             Self::RouteDown(failure) | Self::Session(failure) => failure
                 .detail
-                .as_ref()
-                .map(ToString::to_string)
-                .filter(|detail| !detail.is_empty()),
+                .clone()
+                .filter(|detail| !detail.to_string().is_empty()),
             Self::SessionLimit => None,
         }
     }
@@ -243,23 +243,59 @@ pub enum Fault {
     MoveFailed(super::service::ActionError),
 }
 
-/// Why a torrent is in its state: in words, or, while its route holds it,
+/// What a torrent says of its state beside its reason. The words are made
+/// where they are shown.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum TorrentDetail {
+    #[error("{0}")]
+    Fault(Fault),
+    /// The diagnostic behind the hold of its route.
+    #[error("{0}")]
+    Route(RouteDetail),
+    #[error("{0}")]
+    Linked(LinkedFault),
+    /// `LinkedFault::ListedByAnother`, with the other torrent by its name,
+    /// where a person reads it.
+    #[error(
+        "the torrent \"{name}\" has one of the files to be written, and nothing is written to it"
+    )]
+    ListedByAnother { name: String },
+    /// The words beside [`Stated::CopyFailed`], and the error while it is
+    /// held.
+    #[error("{}", COPY_FAILED)]
+    CopyFailed,
+    #[error("{}: {}", COPY_FAILED, .0)]
+    CopyFailedWith(Shared<std::io::Error>),
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TorrentDetail {
+    /// A detail that says `words`.
+    pub fn said(words: &'static str) -> std::sync::Arc<Self> {
+        use crate::torrents::service::ActionError;
+        use crate::torrents::service::cause::InvalidCause;
+        std::sync::Arc::new(Self::Fault(Fault::MoveFailed(ActionError::Invalid(
+            InvalidCause::Test(words),
+        ))))
+    }
+}
+
+/// Why a torrent is in its state: its fault, or, while its route holds it,
 /// by the route's reason and the diagnostic behind it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Why {
     Said(Fault),
     /// A reason the service states itself.
     Stated(Stated),
-    Route(TorrentRouteReason, Option<String>),
+    Route(TorrentRouteReason, Option<RouteDetail>),
 }
 
 /// A torrent's reason taken apart for its view.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WhyParts {
-    /// Free words (an error, an unpacking refusal), or the route's
-    /// diagnostic, or a linked file's fault or a failed copy; no other
-    /// stated reason's.
-    pub detail: Option<String>,
+    /// Its fault, or the route's diagnostic, or a linked file's fault or a
+    /// failed copy; no other stated reason's.
+    pub detail: Option<TorrentDetail>,
     pub stated: Option<Stated>,
     pub route_reason: Option<TorrentRouteReason>,
 }
@@ -268,13 +304,13 @@ impl Why {
     pub fn split(why: Option<Self>) -> WhyParts {
         match why {
             Some(Self::Said(fault)) => WhyParts {
-                detail: Some(fault.to_string()),
+                detail: Some(TorrentDetail::Fault(fault)),
                 ..WhyParts::default()
             },
             Some(Self::Stated(stated)) => WhyParts {
                 detail: match stated {
-                    Stated::Linked(fault) => Some(fault.to_string()),
-                    Stated::CopyFailed => Some(COPY_FAILED.to_owned()),
+                    Stated::Linked(fault) => Some(TorrentDetail::Linked(fault)),
+                    Stated::CopyFailed => Some(TorrentDetail::CopyFailed),
                     Stated::DiskSpace
                     | Stated::DiskTooSmall
                     | Stated::DiskFull
@@ -287,7 +323,7 @@ impl Why {
                 ..WhyParts::default()
             },
             Some(Self::Route(reason, diagnostic)) => WhyParts {
-                detail: diagnostic,
+                detail: diagnostic.map(TorrentDetail::Route),
                 stated: None,
                 route_reason: Some(reason),
             },
@@ -698,11 +734,44 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use crate::proxies::LegDown;
 
     fn session(words: &str) -> EngineFault {
         EngineFault::Session(weaver_torrent::TorrentFault::Stopped(std::sync::Arc::new(
             anyhow::Error::msg(words.to_owned()),
         )))
+    }
+
+    // Each detail reads as it did when a view carried it as words.
+    #[test]
+    fn each_detail_keeps_its_released_words() {
+        for (detail, words) in [
+            (
+                TorrentDetail::Fault(Fault::Engine(session("disk gone"))),
+                "disk gone",
+            ),
+            (
+                TorrentDetail::Route(RouteDetail::Down(LegDown::said("tunnel gone"))),
+                "tunnel gone",
+            ),
+            (
+                TorrentDetail::ListedByAnother {
+                    name: "other".to_owned(),
+                },
+                "the torrent \"other\" has one of the files to be written, \
+                 and nothing is written to it",
+            ),
+            (
+                TorrentDetail::CopyFailed,
+                "could not copy a file's bytes out of the side store",
+            ),
+            (
+                TorrentDetail::CopyFailedWith(std::io::Error::other("disk gone").into()),
+                "could not copy a file's bytes out of the side store: disk gone",
+            ),
+        ] {
+            assert_eq!(detail.to_string(), words);
+        }
     }
 
     // What a torrent shows, without what stopped it.
@@ -719,7 +788,9 @@ mod tests {
     #[test]
     fn a_stop_names_its_cause() {
         let held = Some(RestoreHeld::Crashed(
-            "its restore is held: disk gone".to_owned(),
+            weaver_server_base::runtime::panic_trap::Crash {
+                message: "lantern".to_owned(),
+            },
         ));
         let asked = Observed {
             kept: KeptIntent::Intent(TorrentIntent::Stopped),
@@ -913,8 +984,8 @@ mod tests {
                 Why::split(Some(stated.into())),
                 WhyParts {
                     detail: match stated {
-                        Stated::Linked(fault) => Some(fault.to_string()),
-                        Stated::CopyFailed => Some(COPY_FAILED.to_owned()),
+                        Stated::Linked(fault) => Some(TorrentDetail::Linked(fault)),
+                        Stated::CopyFailed => Some(TorrentDetail::CopyFailed),
                         _ => None,
                     },
                     stated: Some(stated),
@@ -926,7 +997,7 @@ mod tests {
         assert_eq!(
             Why::split(Some(session(Stated::GoalMet.key()).into())),
             WhyParts {
-                detail: Some("goal_met".to_owned()),
+                detail: Some(TorrentDetail::Fault(Fault::Engine(session("goal_met")))),
                 ..WhyParts::default()
             }
         );
@@ -1230,7 +1301,7 @@ mod tests {
             project(&Observed {
                 paused_by: Some(HoldOrigin::SpeedTest),
                 complete: true,
-                held: Some(Held::RouteDown(RouteFailure::leg_down(String::new()))),
+                held: Some(Held::RouteDown(RouteFailure::leg_down(LegDown::said("")))),
                 ..seen(Engine::Paused { finished: true })
             }),
             (
@@ -1241,7 +1312,7 @@ mod tests {
         assert_eq!(
             project(&Observed {
                 kept: KeptIntent::Intent(TorrentIntent::Paused),
-                held: Some(Held::RouteDown(RouteFailure::leg_down(String::new()))),
+                held: Some(Held::RouteDown(RouteFailure::leg_down(LegDown::said("")))),
                 ..seen(live.clone())
             }),
             (TorrentState::Paused, None)
@@ -1249,7 +1320,7 @@ mod tests {
         assert_eq!(
             project(&Observed {
                 complete: true,
-                held: Some(Held::RouteDown(RouteFailure::leg_down(String::new()))),
+                held: Some(Held::RouteDown(RouteFailure::leg_down(LegDown::said("")))),
                 ..seen(Engine::Absent)
             }),
             (
@@ -1259,16 +1330,16 @@ mod tests {
         );
         assert_eq!(
             project(&Observed {
-                held: Some(Held::RouteDown(RouteFailure::leg_down(
-                    "tunnel gone".into()
-                ))),
+                held: Some(Held::RouteDown(RouteFailure::leg_down(LegDown::said(
+                    "tunnel gone"
+                )))),
                 ..seen(Engine::Absent)
             }),
             (
                 TorrentState::Stalled,
                 Some(Why::Route(
                     TorrentRouteReason::LegDown,
-                    Some("tunnel gone".into())
+                    Some(RouteDetail::Down(LegDown::said("tunnel gone")))
                 ))
             )
         );
@@ -1459,7 +1530,9 @@ mod tests {
             project(&Observed {
                 held: Some(Held::Session(RouteFailure::with_detail(
                     crate::torrents::sessions::TorrentRouteReason::ListenPortUnavailable,
-                    crate::torrents::sessions::RouteDetail::Down("no listening port".into())
+                    crate::torrents::sessions::RouteDetail::Down(LegDown::said(
+                        "no listening port"
+                    ))
                 ))),
                 ..seen(Engine::Absent)
             }),
@@ -1467,7 +1540,7 @@ mod tests {
                 TorrentState::Stalled,
                 Some(Why::Route(
                     TorrentRouteReason::ListenPortUnavailable,
-                    Some("no listening port".into())
+                    Some(RouteDetail::Down(LegDown::said("no listening port")))
                 ))
             )
         );

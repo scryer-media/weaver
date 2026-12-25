@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_base::jobs::ids::JobId;
+
 use super::encryption::SealFault;
+use super::refusal_code::RefusalCode;
 
 // An operator's input that was refused. `code` is stable and part of the API;
 // `message` is the plain sentence; `params` holds the values the sentence
 // names, for a client that words the refusal itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
-    pub code: &'static str,
+    pub code: RefusalCode,
     // Which bound or rule refused it, when one code covers several.
     pub reason: Option<RefusalReason>,
     pub message: String,
@@ -72,6 +75,10 @@ pub enum StateError {
     #[error("{0}")]
     Torrent(TorrentStoreFault),
 
+    // A torrent's stored rows, which cannot be read or written.
+    #[error("database error: {0}")]
+    TorrentRow(TorrentRowStoreFault),
+
     // An API key's row that cannot be read or written.
     #[error("{0}")]
     ApiKey(ApiKeyStoreFault),
@@ -109,10 +116,52 @@ pub enum StateError {
     #[error("database error: {0}")]
     Seal(#[from] SealFault),
 
+    // A job's kept health verdict, which cannot be read or written.
+    #[error("database error: {0}")]
+    FeedVerdict(FeedVerdictFault),
+
+    // What a script asked for or did, which cannot be kept or was not done.
+    #[error("database error: {0}")]
+    Script(ScriptStoreFault),
+
     // The system's random source gave nothing, so what was to be drawn from
     // it was not made.
     #[error("the system's random source failed: {0}")]
     NoRandomBytes(getrandom::Error),
+}
+
+// Why a job's kept health verdict cannot be read or written, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum FeedVerdictFault {
+    #[error("feed verdict could not be encoded: {0}")]
+    Unwritable(serde_json::Error),
+    #[error("feed verdict could not be decoded: {0}")]
+    Unreadable(serde_json::Error),
+    #[error("unsupported feed verdict version {0}")]
+    UnknownVersion(u8),
+}
+
+impl From<FeedVerdictFault> for StateError {
+    fn from(fault: FeedVerdictFault) -> Self {
+        Self::FeedVerdict(fault)
+    }
+}
+
+// Why what a script asked for or did is not kept or was not done, by cause.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScriptStoreFault {
+    #[error("script parameters exceed the 4096-entry or 1 MiB limit")]
+    ParametersTooLarge,
+    // The run ended in an error, in the words kept with its event. They are
+    // for the operator and nothing decides on them.
+    #[error("{0}")]
+    RunFailed(String),
+}
+
+impl From<ScriptStoreFault> for StateError {
+    fn from(fault: ScriptStoreFault) -> Self {
+        Self::Script(fault)
+    }
 }
 
 // Why a torrent's row cannot be written as asked, by cause.
@@ -126,6 +175,140 @@ impl From<TorrentStoreFault> for StateError {
     fn from(fault: TorrentStoreFault) -> Self {
         Self::Torrent(fault)
     }
+}
+
+// A torrent's stored value, by the name its fault gives it: the column it is
+// read from, or what the value is.
+macro_rules! torrent_columns {
+    ($($name:ident => $word:literal,)+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum TorrentColumn {
+            $($name,)+
+        }
+
+        impl TorrentColumn {
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$name => $word,)+
+                }
+            }
+        }
+    };
+}
+
+torrent_columns! {
+    ActiveDurationS => "active_duration_s",
+    Attempts => "attempts",
+    Bytes => "bytes",
+    Category => "category",
+    CategoryId => "category_id",
+    ConsecutiveSeedingS => "consecutive_seeding_s",
+    LastIndexerIdSetting => "cross_seed_last_indexer_id",
+    DownloadEnds => "download_ends",
+    DownloadLimit => "download_limit",
+    DownloadedBytes => "downloaded_bytes",
+    FailedBytes => "failed_bytes",
+    FileIndex => "file index",
+    FilePriorities => "file priorities",
+    FinishedDurationS => "finished_duration_s",
+    GuidHash => "guid_hash",
+    Id => "id",
+    NewIndexerId => "indexer id",
+    IndexerId => "indexer_id",
+    InfoHashV1 => "info_hash_v1",
+    InfoHashV2 => "info_hash_v2",
+    InfohashV1 => "infohash_v1",
+    InfohashV2 => "infohash_v2",
+    Intent => "intent",
+    Job => "job",
+    JobId => "job_id",
+    Kept => "kept",
+    Layout => "layout",
+    Made => "made",
+    MadeJobId => "made_job_id",
+    RowCount => "n",
+    OriginId => "origin_id",
+    Policy => "policy",
+    PoolMember => "pool_member",
+    RedundantBytes => "redundant_bytes",
+    Source => "source",
+    SourceJobId => "source_job_id",
+    TotalLength => "total_length",
+    TrackerNaming => "tracker naming",
+    TrackerTier => "tracker tier",
+    UnpackResult => "unpack result",
+    UploadLimit => "upload_limit",
+    UploadedBytes => "uploaded_bytes",
+    WebSeedNaming => "web seed naming",
+}
+
+impl std::fmt::Display for TorrentColumn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+// Why a torrent's stored rows are not read or written, by cause. The bounds a
+// row broke are the torrent store's, and come with the fault.
+#[derive(Debug, thiserror::Error)]
+pub enum TorrentRowStoreFault {
+    // A column holds a value this build does not take.
+    #[error("stored torrent {what} is not valid: {value}")]
+    NotValid { what: TorrentColumn, value: String },
+    #[error("{0}")]
+    JobId(std::num::TryFromIntError),
+    #[error("{0} exceeds the database range")]
+    PastRange(u64),
+    #[error("{0}")]
+    PolicyUnwritable(serde_json::Error),
+    #[error("a magnet holds at most {most} web seeds before its metainfo")]
+    TooManyPendingWebSeeds { most: usize },
+    #[error("a web seed URL is at most {most} bytes")]
+    WebSeedTooLong { most: usize },
+    #[error("a torrent placed from another's files needs its link and its origin")]
+    CrossSeedUnplaced,
+    #[error("a torrent needs a v1 or a v2 infohash")]
+    NoInfohash,
+    #[error("the torrent has no row to record its move on")]
+    NoRowForMove,
+    #[error("a path digest is not 16 bytes")]
+    PathDigest,
+    #[error("file {0} is out of range")]
+    FileOutOfRange(i64),
+    #[error("a torrent saves at most {most} peers, not {given}")]
+    TooManyPeers { most: usize, given: usize },
+    #[error("a .torrent over {most} bytes is not kept")]
+    MetainfoTooLarge { most: usize },
+    #[error("a tracker URL of torrent {} does not decrypt: {error}", .job_id.0)]
+    TrackerUnread {
+        job_id: JobId,
+        error: SecretUnopened,
+    },
+    #[error("{0}")]
+    WebSeedUnread(SecretUnopened),
+}
+
+impl From<TorrentRowStoreFault> for StateError {
+    fn from(fault: TorrentRowStoreFault) -> Self {
+        Self::TorrentRow(fault)
+    }
+}
+
+// Why a stored secret of a torrent's did not open.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum SecretUnopened {
+    #[error("no instance key to decrypt a tracker URL")]
+    NoUrlKey,
+    #[error("no instance key to decrypt an API key")]
+    NoApiKeyKey,
+    #[error("no instance key to decrypt a metainfo")]
+    NoMetainfoKey,
+    #[error("{0}")]
+    Undecrypted(SealFault),
+    #[error("a sealed metainfo is not text: {0}")]
+    NotText(std::str::Utf8Error),
+    #[error("a sealed metainfo does not decode: {0}")]
+    NotDecoded(base64::DecodeError),
 }
 
 // Why an API key's row cannot be read or written, by cause.
@@ -448,6 +631,7 @@ impl StateError {
             | Self::I2p(_)
             | Self::Network(_)
             | Self::Torrent(_)
+            | Self::TorrentRow(_)
             | Self::ApiKey(_)
             | Self::Server(_)
             | Self::Schedule(_)
@@ -458,34 +642,30 @@ impl StateError {
             | Self::Setting(_)
             | Self::Seal(_)
             | Self::TaskEnded(_)
+            | Self::FeedVerdict(_)
+            | Self::Script(_)
             | Self::NoRandomBytes(_) => None,
         }
     }
 }
 
-// Why an ordered write did not commit, as its waiter is told: the message,
-// and whether the database's disk had no room for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteFailed {
-    pub message: String,
-    pub out_of_space: bool,
+// Why an ordered write did not commit, as its waiter is told.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum WriteFailed {
+    // The write ran and the store refused it.
+    #[error("{0}")]
+    Refused(std::sync::Arc<StateError>),
+    #[error("the write could not be queued")]
+    NotQueued,
+    #[error("the database writer closed before it ran")]
+    WriterClosed,
 }
 
 impl WriteFailed {
-    // A write that failed for a reason other than room.
-    pub fn other(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            out_of_space: false,
-        }
-    }
-}
-
-impl From<&StateError> for WriteFailed {
-    fn from(error: &StateError) -> Self {
-        Self {
-            message: error.to_string(),
-            out_of_space: match error {
+    // Whether the database's disk had no room for the write.
+    pub fn out_of_space(&self) -> bool {
+        match self {
+            Self::Refused(error) => match &**error {
                 StateError::OutOfSpace(_) => true,
                 StateError::Io(error) => weaver_server_disk::operations::is_out_of_space(error),
                 StateError::Database(_)
@@ -494,6 +674,7 @@ impl From<&StateError> for WriteFailed {
                 | StateError::I2p(_)
                 | StateError::Network(_)
                 | StateError::Torrent(_)
+                | StateError::TorrentRow(_)
                 | StateError::ApiKey(_)
                 | StateError::Server(_)
                 | StateError::Schedule(_)
@@ -504,14 +685,17 @@ impl From<&StateError> for WriteFailed {
                 | StateError::Setting(_)
                 | StateError::Seal(_)
                 | StateError::TaskEnded(_)
+                | StateError::FeedVerdict(_)
+                | StateError::Script(_)
                 | StateError::NoRandomBytes(_) => false,
             },
+            Self::NotQueued | Self::WriterClosed => false,
         }
     }
 }
 
-impl std::fmt::Display for WriteFailed {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
+impl From<StateError> for WriteFailed {
+    fn from(error: StateError) -> Self {
+        Self::Refused(std::sync::Arc::new(error))
     }
 }

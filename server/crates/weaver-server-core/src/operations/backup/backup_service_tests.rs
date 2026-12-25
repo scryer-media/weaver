@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::history::event_kind::{EventKind, StoredEventKind};
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryQueries;
 use crate::history::timeline::HistoryTimelineQueries;
@@ -215,6 +216,7 @@ fn populate_source_db(db: &Database) {
         job_hash: None,
         name: "Backup Fixture".into(),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,
@@ -802,7 +804,7 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
     let db = Database::open(&root.path().join("source.db")).unwrap();
     populate_source_db(&db);
     for sequence in 0..500_i64 {
-        db.insert_job_event(41, sequence, "DownloadStarted", "seed event", None)
+        db.insert_job_event(41, sequence, EventKind::DownloadStarted, "seed event", None)
             .unwrap();
     }
 
@@ -822,6 +824,7 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
                     job_hash: None,
                     name: format!("Concurrent Fixture {job_id}"),
                     status: crate::jobs::model::HistoryStatus::Complete,
+                    failure_cause: None,
                     error_message: None,
                     total_bytes: 1,
                     downloaded_bytes: 1,
@@ -840,7 +843,13 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
                 })
                 .unwrap();
             writer_db
-                .insert_job_event(job_id, 1, "DownloadStarted", "concurrent event", None)
+                .insert_job_event(
+                    job_id,
+                    1,
+                    EventKind::DownloadStarted,
+                    "concurrent event",
+                    None,
+                )
                 .unwrap();
             inserted += 1;
         }
@@ -950,7 +959,7 @@ async fn backup_waits_for_queued_database_writes_before_opening_its_snapshot() {
             db.insert_job_event(
                 41,
                 99,
-                "backup_flush",
+                StoredEventKind::of_stored("backup_flush"),
                 "queued write reached the backup snapshot",
                 None,
             )
@@ -2582,6 +2591,7 @@ fn finished_job(job_id: u64) -> JobHistoryRow {
         job_hash: None,
         name: format!("job-{job_id}"),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,

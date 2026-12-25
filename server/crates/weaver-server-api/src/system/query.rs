@@ -17,6 +17,7 @@ use crate::system::types::{ServerActivity, ServerHealthState, ServerTier};
 use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_nntp::pool::NntpPool;
+use weaver_server_core::categories::CompletionParentError;
 use weaver_server_core::operations::metrics_store::OperationsMetricsStoreQueries;
 use weaver_server_core::operations::{OnDemandSpace, Reach, StorageCapacity};
 
@@ -524,7 +525,7 @@ impl SystemQuery {
 struct ConfiguredStorageInput {
     labels: Vec<String>,
     path: PathBuf,
-    error: Option<String>,
+    error: Option<CompletionParentError>,
 }
 
 fn configured_storage_inputs(
@@ -607,7 +608,7 @@ async fn configured_storage(
                     labels: input.labels,
                     path,
                     capacity: None,
-                    error: Some(error),
+                    error: Some(error.to_string()),
                     drive: None,
                     capacity_caveat: None,
                 },
@@ -655,7 +656,7 @@ fn storage_row(
     let (capacity, error) = match space {
         OnDemandSpace::Read(space) => (Some(disk_capacity(space)), None),
         OnDemandSpace::Failed(error) => (None, Some(unavailable(&error))),
-        OnDemandSpace::Lost(error) => (None, Some(error)),
+        OnDemandSpace::Lost(error) => (None, Some(error.to_string())),
         OnDemandSpace::TimedOut => (None, Some(DID_NOT_ANSWER.to_string())),
     };
     ConfiguredStorage {
@@ -678,7 +679,7 @@ fn disk_capacity(space: weaver_server_core::operations::DiskSpace) -> DiskCapaci
     }
 }
 
-fn unavailable(error: &str) -> String {
+fn unavailable(error: &impl std::fmt::Display) -> String {
     format!("Filesystem capacity is unavailable for this path: {error}")
 }
 

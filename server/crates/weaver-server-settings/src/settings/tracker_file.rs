@@ -21,9 +21,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use super::faults::Typed;
 use super::model::{
     ArchivePasswords, Leaf, PeerTransport, SeedTimeCounting, SeedingAction, SeedingGoalMode,
     SeedingPolicy, TorrentEncryption, TrackerCertificate, TrackerRule,
+};
+
+mod fault;
+pub use fault::{
+    ArchiveFault, Choices, LockFault, Section, SslMember, TextField, TomlFault, TrackerFileFault,
 };
 
 // The largest upload accepted, in bytes.
@@ -306,7 +312,10 @@ impl TrackerFile {
     // The rule among `rules` this file fills: the one that holds one of its
     // hosts, or none for a new rule. A file whose hosts two rules hold is
     // refused, naming them.
-    pub fn rule_in<'r>(&self, rules: &'r [TrackerRule]) -> Result<Option<&'r TrackerRule>, String> {
+    pub fn rule_in<'r>(
+        &self,
+        rules: &'r [TrackerRule],
+    ) -> Result<Option<&'r TrackerRule>, TrackerFileFault> {
         let hosts: std::collections::HashSet<_> = self.host_patterns.iter().collect();
         let mut held = rules.iter().filter(|rule| {
             rule.host_patterns
@@ -317,10 +326,10 @@ impl TrackerFile {
             return Ok(None);
         };
         match held.next() {
-            Some(other) => Err(format!(
-                "The tracker file's hosts are covered by two rules, {} and {}; remove the hosts from one of them first.",
-                one.name, other.name
-            )),
+            Some(other) => Err(TrackerFileFault::TwoRules {
+                one: one.name.clone(),
+                other: other.name.clone(),
+            }),
             None => {
                 let kept = one
                     .host_patterns
@@ -328,10 +337,7 @@ impl TrackerFile {
                     .filter(|p| !hosts.contains(*p))
                     .count();
                 if kept + hosts.len() > TrackerRule::MAX_PATTERNS {
-                    return Err(format!(
-                        "The combined tracker rule exceeds {} hosts.",
-                        TrackerRule::MAX_PATTERNS
-                    ));
+                    return Err(TrackerFileFault::RuleFull);
                 }
                 Ok(Some(one))
             }
@@ -376,7 +382,7 @@ fn recommend_leaf<T: PartialEq + Copy>(
 
 // Refuses a change `changed` makes to a field the tracker file bound to
 // `rule` locked, naming the field and the tracker.
-pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), String> {
+pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), LockFault> {
     let Some(bound) = &rule.bound else {
         return Ok(());
     };
@@ -388,10 +394,10 @@ pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), Stri
         .iter()
         .find(|pattern| !changed.host_patterns.contains(pattern))
     {
-        return Err(format!(
-            "{pattern} is locked by {}'s tracker file; unbind the rule to remove it.",
-            bound.name
-        ));
+        return Err(LockFault::Host {
+            pattern: pattern.clone(),
+            tracker: bound.name.clone(),
+        });
     }
     let differs = |field: &str| match field {
         FIELD_DHT => rule.dht != changed.dht,
@@ -409,10 +415,10 @@ pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), Stri
         _ => false,
     };
     match bound.locked.iter().find(|field| differs(field)) {
-        Some(field) => Err(format!(
-            "{field} is locked by {}'s tracker file; unbind the rule to change it.",
-            bound.name
-        )),
+        Some(field) => Err(LockFault::Field {
+            field: field.clone(),
+            tracker: bound.name.clone(),
+        }),
         None => Ok(()),
     }
 }
@@ -651,7 +657,7 @@ pub fn fingerprint(bytes: &[u8], rule: Option<&TrackerRule>) -> String {
 // Reads `bytes` as a tracker file, opening an archive with `password` when
 // it is one. An error is one sentence for the user; it never holds the
 // password or a byte of the file beyond the key or member it names.
-pub fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, String> {
+pub fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, TrackerFileFault> {
     read_limited(bytes, password, &DECODE_LIMIT)
 }
 
@@ -660,25 +666,18 @@ fn read_limited(
     bytes: &[u8],
     password: Option<&str>,
     limit: &DecodeLimit,
-) -> Result<TrackerFile, String> {
+) -> Result<TrackerFile, TrackerFileFault> {
     if bytes.len() > MAX_UPLOAD_BYTES {
-        return Err(format!(
-            "The tracker file is larger than {} KiB.",
-            MAX_UPLOAD_BYTES / 1024
-        ));
+        return Err(TrackerFileFault::UploadTooLarge);
     }
     let password = password.filter(|password| !password.is_empty());
     let Some(kind) = Kind::of(bytes) else {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| "The tracker file is neither TOML nor a 7z, ZIP or RAR archive.")?;
+        let text = std::str::from_utf8(bytes).map_err(|_| TrackerFileFault::UnknownForm)?;
         return parse(text, &Members::default());
     };
-    let _slot = limit.take().ok_or_else(|| {
-        format!(
-            "{} tracker files are being read already; try again in a moment.",
-            limit.most
-        )
-    })?;
+    let _slot = limit
+        .take()
+        .ok_or(TrackerFileFault::Busy { most: limit.most })?;
     let members = match kind {
         Kind::SevenZip => sevenz(bytes, password)?,
         Kind::Zip => zip(bytes, password)?,
@@ -690,11 +689,13 @@ fn read_limited(
         .filter(|name| name.to_ascii_lowercase().ends_with(".toml"));
     let toml = match (tomls.next(), tomls.next()) {
         (Some(toml), None) => toml.clone(),
-        (None, _) => return Err("The archive holds no TOML file.".to_owned()),
-        (Some(_), Some(_)) => return Err("The archive holds more than one TOML file.".to_owned()),
+        (None, _) => return Err(TrackerFileFault::NoToml),
+        (Some(_), Some(_)) => return Err(TrackerFileFault::ManyTomls),
     };
-    let text = std::str::from_utf8(&members.files[&toml])
-        .map_err(|_| format!("{toml} is not UTF-8 text."))?;
+    let text =
+        std::str::from_utf8(&members.files[&toml]).map_err(|_| TrackerFileFault::NotUtf8 {
+            member: toml.clone(),
+        })?;
     let file = parse(text, &members)?;
     // Every member is the TOML or a file the TOML names.
     let named = members.named.borrow();
@@ -703,9 +704,9 @@ fn read_limited(
         .keys()
         .find(|name| **name != toml && !named.contains(name.as_str()))
     {
-        return Err(format!(
-            "The archive holds {extra}, which the tracker file does not name."
-        ));
+        return Err(TrackerFileFault::UnnamedMember {
+            member: extra.clone(),
+        });
     }
     Ok(file)
 }
@@ -786,64 +787,54 @@ impl Members {
         raw_name: &str,
         directory: bool,
         link: bool,
-        bytes: impl FnOnce(u64) -> Result<Vec<u8>, String>,
-    ) -> Result<(), String> {
+        bytes: impl FnOnce(u64) -> Result<Vec<u8>, TrackerFileFault>,
+    ) -> Result<(), TrackerFileFault> {
         *entries += 1;
         if *entries > MAX_ENTRIES {
-            return Err(format!(
-                "The archive holds more than {MAX_ENTRIES} entries."
-            ));
+            return Err(TrackerFileFault::TooManyEntries);
         }
         let name = member_path(raw_name)?;
         if link {
-            return Err(format!("The archive's {name} is a link."));
+            return Err(TrackerFileFault::Link { member: name });
         }
         if directory {
             return Ok(());
         }
         if is_archive_name(&name) {
-            return Err(format!("The archive's {name} is an archive inside it."));
+            return Err(TrackerFileFault::NestedArchive { member: name });
         }
         let used: u64 = self.files.values().map(|bytes| bytes.len() as u64).sum();
         let left = MAX_DECODED_BYTES.saturating_sub(used);
         let bytes = bytes(left)?;
         if bytes.len() as u64 > left {
-            return Err(too_large());
+            return Err(TrackerFileFault::DecodesTooLarge);
         }
         if Kind::of(&bytes).is_some() {
-            return Err(format!("The archive's {name} is an archive inside it."));
+            return Err(TrackerFileFault::NestedArchive { member: name });
         }
         if self.files.insert(name.clone(), bytes).is_some() {
-            return Err(format!("The archive holds {name} twice."));
+            return Err(TrackerFileFault::MemberTwice { member: name });
         }
         Ok(())
     }
 
     // The bytes of the member `key` names, recording that the TOML named it.
-    fn named(&self, key: &str, path: &str) -> Result<&[u8], String> {
-        let name = member_path(path).map_err(|_| {
-            format!("ssl.{key} must name a file in the archive, not a path outside it.")
-        })?;
-        let bytes = self
-            .files
-            .get(&name)
-            .ok_or_else(|| format!("ssl.{key} names {name}, which the archive does not hold."))?;
+    fn named(&self, key: SslMember, path: &str) -> Result<&[u8], TrackerFileFault> {
+        let name = member_path(path).map_err(|_| TrackerFileFault::SslOutsidePath(key))?;
+        let Some(bytes) = self.files.get(&name) else {
+            return Err(TrackerFileFault::SslMissing { key, member: name });
+        };
         self.named.borrow_mut().insert(name);
         Ok(bytes)
     }
 }
 
-fn too_large() -> String {
-    format!(
-        "The archive decodes to more than {} KiB.",
-        MAX_DECODED_BYTES / 1024
-    )
-}
-
 // A member's path as `a/b`, refused when it is absolute, climbs out of the
 // archive, or names a drive.
-fn member_path(raw: &str) -> Result<String, String> {
-    let unsafe_path = || format!("The archive's {raw} is a path outside it.");
+fn member_path(raw: &str) -> Result<String, TrackerFileFault> {
+    let unsafe_path = || TrackerFileFault::OutsidePath {
+        member: raw.to_owned(),
+    };
     if raw.contains('\0') {
         return Err(unsafe_path());
     }
@@ -884,11 +875,7 @@ fn read_at_most(reader: &mut dyn Read, limit: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-const NEEDS_PASSWORD: &str = "The archive needs a password.";
-const WRONG_PASSWORD: &str = "The password does not open the archive.";
-const MULTI_VOLUME: &str = "The archive is one volume of several; a tracker file is one volume.";
-
-fn sevenz(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
+fn sevenz(bytes: &[u8], password: Option<&str>) -> Result<Members, TrackerFileFault> {
     use sevenz_turbo::{ArchiveLimits, ArchiveReader, BlockErrorKind, Error, Password};
 
     // A first volume names an end header past its own end.
@@ -901,7 +888,7 @@ fn sevenz(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
         })
         .unwrap_or(0);
     if declared_end > bytes.len() as u64 {
-        return Err(MULTI_VOLUME.to_owned());
+        return Err(TrackerFileFault::MultiVolume);
     }
     let limits = ArchiveLimits {
         memory_limit_bytes: MAX_DICTIONARY_BYTES,
@@ -914,7 +901,7 @@ fn sevenz(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
         reject_unsafe_paths: true,
         ..ArchiveLimits::default()
     };
-    let refusal = |error: Error| -> String {
+    let refusal = |error: Error| -> TrackerFileFault {
         let password_failure = |error: &Error| {
             matches!(
                 error,
@@ -932,17 +919,19 @@ fn sevenz(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
             )
         };
         match &error {
-            Error::UnsafeEntryName { name, .. } => {
-                format!("The archive's {name} is a path outside it.")
-            }
+            Error::UnsafeEntryName { name, .. } => TrackerFileFault::OutsidePath {
+                member: name.to_string(),
+            },
             Error::LimitExceeded { .. } | Error::MemoryLimited { .. } => {
-                format!("The archive asks for more than a tracker file may: {error}.")
+                TrackerFileFault::AsksTooMuch(Box::new(error.into()))
             }
-            Error::EndHeaderTooLarge { .. } => "The archive's headers are too large.".to_owned(),
-            Error::PasswordRequired if password.is_none() => NEEDS_PASSWORD.to_owned(),
-            error if password.is_some() && password_failure(error) => WRONG_PASSWORD.to_owned(),
-            error if password_failure(error) => NEEDS_PASSWORD.to_owned(),
-            error => format!("The archive cannot be read: {error}."),
+            Error::EndHeaderTooLarge { .. } => TrackerFileFault::HeadersTooLarge,
+            Error::PasswordRequired if password.is_none() => TrackerFileFault::NeedsPassword,
+            error if password.is_some() && password_failure(error) => {
+                TrackerFileFault::WrongPassword
+            }
+            error if password_failure(error) => TrackerFileFault::NeedsPassword,
+            _ => TrackerFileFault::Unreadable(Box::new(error.into())),
         }
     };
     let password_given = password.is_some();
@@ -970,9 +959,12 @@ fn sevenz(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
                         .and_then(|inner| inner.downcast_ref::<Error>())
                         .is_some_and(|inner| matches!(inner, Error::PasswordRequired));
                     match password_given {
-                        true => WRONG_PASSWORD.to_owned(),
-                        false if locked => NEEDS_PASSWORD.to_owned(),
-                        false => format!("The archive's {} cannot be read: {error}.", entry.name()),
+                        true => TrackerFileFault::WrongPassword,
+                        false if locked => TrackerFileFault::NeedsPassword,
+                        false => TrackerFileFault::MemberUnreadable {
+                            member: entry.name().to_owned(),
+                            error,
+                        },
                     }
                 })
             },
@@ -992,21 +984,21 @@ fn sevenz(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
     Ok(members)
 }
 
-fn zip(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
+fn zip(bytes: &[u8], password: Option<&str>) -> Result<Members, TrackerFileFault> {
     use ::zip::result::ZipError;
 
     // A split archive's first part opens with the spanning marker.
     if bytes.starts_with(b"PK\x07\x08") {
-        return Err(MULTI_VOLUME.to_owned());
+        return Err(TrackerFileFault::MultiVolume);
     }
     let mut archive = ::zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| match error {
-        ZipError::UnsupportedArchive(why) if why.contains("multi-disk") => MULTI_VOLUME.to_owned(),
-        error => format!("The archive cannot be read: {error}."),
+        ZipError::UnsupportedArchive(why) if why.contains("multi-disk") => {
+            TrackerFileFault::MultiVolume
+        }
+        error => TrackerFileFault::Unreadable(Box::new(error.into())),
     })?;
     if archive.len() > MAX_ENTRIES {
-        return Err(format!(
-            "The archive holds more than {MAX_ENTRIES} entries."
-        ));
+        return Err(TrackerFileFault::TooManyEntries);
     }
     let mut members = Members::default();
     let mut entries = 0;
@@ -1016,23 +1008,26 @@ fn zip(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
             None => archive.by_index(index),
         };
         let mut entry = entry.map_err(|error| match error {
-            ZipError::InvalidPassword => WRONG_PASSWORD.to_owned(),
+            ZipError::InvalidPassword => TrackerFileFault::WrongPassword,
             ZipError::UnsupportedArchive(why) if why == ZipError::PASSWORD_REQUIRED => {
-                NEEDS_PASSWORD.to_owned()
+                TrackerFileFault::NeedsPassword
             }
-            error => format!("The archive cannot be read: {error}."),
+            error => TrackerFileFault::Unreadable(Box::new(error.into())),
         })?;
         let name = entry
             .name()
-            .map_err(|error| format!("The archive cannot be read: {error}."))?
+            .map_err(|error| TrackerFileFault::Unreadable(Box::new(error.into())))?
             .into_owned();
         let (directory, link, encrypted) = (entry.is_dir(), entry.is_symlink(), entry.encrypted());
         members.push(&mut entries, &name, directory, link, |left| {
             read_at_most(&mut entry, left).map_err(|error| {
                 if encrypted && error.kind() == std::io::ErrorKind::InvalidData {
-                    WRONG_PASSWORD.to_owned()
+                    TrackerFileFault::WrongPassword
                 } else {
-                    format!("The archive's {name} cannot be read: {error}.")
+                    TrackerFileFault::MemberUnreadable {
+                        member: name.clone(),
+                        error,
+                    }
                 }
             })
         })?;
@@ -1040,7 +1035,7 @@ fn zip(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
     Ok(members)
 }
 
-fn rar(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
+fn rar(bytes: &[u8], password: Option<&str>) -> Result<Members, TrackerFileFault> {
     use unrar_rs::RarError;
 
     let password_failure = |error: &RarError| {
@@ -1052,21 +1047,21 @@ fn rar(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
                 | RarError::WrongPassword { .. }
         )
     };
-    let refusal = |error: RarError, encrypted: bool| -> String {
+    let refusal = |error: RarError, encrypted: bool| -> TrackerFileFault {
         match &error {
-            RarError::ResourceLimit { .. } => {
-                format!("The archive asks for more than a tracker file may: {error}.")
+            RarError::ResourceLimit { .. } => TrackerFileFault::AsksTooMuch(Box::new(error.into())),
+            RarError::MissingVolume { .. } => TrackerFileFault::MultiVolume,
+            error if password_failure(error) && password.is_none() => {
+                TrackerFileFault::NeedsPassword
             }
-            RarError::MissingVolume { .. } => MULTI_VOLUME.to_owned(),
-            error if password_failure(error) && password.is_none() => NEEDS_PASSWORD.to_owned(),
-            error if password_failure(error) => WRONG_PASSWORD.to_owned(),
+            error if password_failure(error) => TrackerFileFault::WrongPassword,
             // RAR4 checks no password: a wrong one shows as content that
             // does not match its checksum.
             RarError::DataCrcMismatch { .. } if encrypted && password.is_some() => {
-                WRONG_PASSWORD.to_owned()
+                TrackerFileFault::WrongPassword
             }
-            RarError::DataCrcMismatch { .. } if encrypted => NEEDS_PASSWORD.to_owned(),
-            error => format!("The archive cannot be read: {error}."),
+            RarError::DataCrcMismatch { .. } if encrypted => TrackerFileFault::NeedsPassword,
+            _ => TrackerFileFault::Unreadable(Box::new(error.into())),
         }
     };
     let source = Cursor::new(bytes.to_vec());
@@ -1083,20 +1078,18 @@ fn rar(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
     limits.max_ppmd_arena_size = MAX_DICTIONARY_BYTES;
     archive.set_limits(limits);
     if archive.more_volumes() {
-        return Err(MULTI_VOLUME.to_owned());
+        return Err(TrackerFileFault::MultiVolume);
     }
     let metadata = archive.metadata();
     if metadata.members.len() > MAX_ENTRIES {
-        return Err(format!(
-            "The archive holds more than {MAX_ENTRIES} entries."
-        ));
+        return Err(TrackerFileFault::TooManyEntries);
     }
     let mut members = Members::default();
     let mut entries = 0;
     for (index, member) in metadata.members.iter().enumerate() {
         // The archive knows its members by the names their headers hold.
         if !archive.missing_volumes(&member.raw_name).is_empty() {
-            return Err(MULTI_VOLUME.to_owned());
+            return Err(TrackerFileFault::MultiVolume);
         }
         let link = member.is_symlink || member.is_hardlink || member.is_file_copy;
         let encrypted = member.is_encrypted;
@@ -1107,7 +1100,7 @@ fn rar(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
             link,
             |left| {
                 if member.unpacked_size.is_some_and(|size| size > left) {
-                    return Err(too_large());
+                    return Err(TrackerFileFault::DecodesTooLarge);
                 }
                 let mut entry = archive
                     .by_index(index)
@@ -1140,36 +1133,34 @@ const SEEDING_KEYS: [&str; 6] = [
     "seed_time_counting",
 ];
 
-fn parse(text: &str, members: &Members) -> Result<TrackerFile, String> {
-    let table: toml::Table = text.parse().map_err(|error: toml::de::Error| {
-        format!("The tracker file is not TOML: {}", error.message())
-    })?;
+fn parse(text: &str, members: &Members) -> Result<TrackerFile, TrackerFileFault> {
+    let table: toml::Table = text
+        .parse()
+        .map_err(|error: toml::de::Error| TrackerFileFault::NotToml(error.into()))?;
     if let Some(key) = table.keys().find(|key| !TOP_KEYS.contains(&key.as_str())) {
         return Err(not_allowed(key));
     }
     match table.get("version") {
         Some(toml::Value::Integer(1)) => {}
-        Some(_) => return Err("The tracker file's version must be 1.".to_owned()),
-        None => return Err("The tracker file has no version.".to_owned()),
+        Some(_) => return Err(TrackerFileFault::OtherVersion),
+        None => return Err(TrackerFileFault::NoVersion),
     }
-    let name = text_field(&table, "name", MAX_NAME_BYTES)?;
-    let revision = text_field(&table, "revision", MAX_REVISION_BYTES)?;
+    let name = text_field(&table, TextField::Name)?;
+    let revision = text_field(&table, TextField::Revision)?;
     let host_patterns = host_patterns(&table)?;
-    let required = terms(&table, "required")?;
-    let recommended = terms(&table, "recommended")?;
+    let required = terms(&table, Section::Required)?;
+    let recommended = terms(&table, Section::Recommended)?;
     if let Some(field) = required
         .fields()
         .into_iter()
         .find(|field| recommended.fields().contains(field))
     {
-        return Err(format!("{field} is in both [required] and [recommended]."));
+        return Err(TrackerFileFault::SetTwice { field });
     }
     if required.peer_tcp.or(recommended.peer_tcp) == Some(false)
         && required.peer_utp.or(recommended.peer_utp) == Some(false)
     {
-        return Err(format!(
-            "{FIELD_PEER_TCP} and {FIELD_PEER_UTP} cannot both be false."
-        ));
+        return Err(TrackerFileFault::TransportsOff);
     }
     Ok(TrackerFile {
         name,
@@ -1184,77 +1175,78 @@ fn parse(text: &str, members: &Members) -> Result<TrackerFile, String> {
 
 // The file's `host_patterns`: a list of hosts and `*.` domains, each kept as
 // a rule keeps it and once, between one and a rule's most.
-fn host_patterns(table: &toml::Table) -> Result<Vec<String>, String> {
+fn host_patterns(table: &toml::Table) -> Result<Vec<String>, TrackerFileFault> {
     let listed = match table.get("host_patterns") {
         Some(toml::Value::Array(listed)) => listed,
-        Some(_) => return Err("host_patterns must be a list of hosts.".to_owned()),
-        None => return Err("The tracker file has no host_patterns.".to_owned()),
+        Some(_) => return Err(TrackerFileFault::HostsNotList),
+        None => return Err(TrackerFileFault::HostsMissing),
     };
     if listed.len() > TrackerRule::MAX_PATTERNS {
-        return Err(format!(
-            "host_patterns names {} hosts at most.",
-            TrackerRule::MAX_PATTERNS
-        ));
+        return Err(TrackerFileFault::TooManyHosts);
     }
     let mut patterns: Vec<String> = Vec::with_capacity(listed.len());
     for value in listed {
         let toml::Value::String(pattern) = value else {
-            return Err("host_patterns must be a list of hosts.".to_owned());
+            return Err(TrackerFileFault::HostsNotList);
         };
-        let pattern = TrackerRule::pattern(pattern)
-            .map_err(|error| format!("host_patterns is refused: {error}."))?;
+        let pattern = TrackerRule::pattern(pattern).map_err(TrackerFileFault::Host)?;
         if !patterns.contains(&pattern) {
             patterns.push(pattern);
         }
     }
     if patterns.is_empty() {
-        return Err("host_patterns names no host.".to_owned());
+        return Err(TrackerFileFault::NoHost);
     }
     Ok(patterns)
 }
 
-fn not_allowed(key: &str) -> String {
-    format!("{key} is not something a tracker file may set.")
-}
-
-fn section<'t>(table: &'t toml::Table, key: &str) -> Result<Option<&'t toml::Table>, String> {
-    match table.get(key) {
-        None => Ok(None),
-        Some(toml::Value::Table(section)) => Ok(Some(section)),
-        Some(_) => Err(format!("{key} must be a [{key}] section.")),
+fn not_allowed(key: &str) -> TrackerFileFault {
+    TrackerFileFault::NotAllowed {
+        key: Typed::of(key),
     }
 }
 
-fn text_field(table: &toml::Table, key: &str, max: usize) -> Result<String, String> {
-    match table.get(key) {
+fn section(
+    table: &toml::Table,
+    section: Section,
+) -> Result<Option<&toml::Table>, TrackerFileFault> {
+    match table.get(section.as_str()) {
+        None => Ok(None),
+        Some(toml::Value::Table(section)) => Ok(Some(section)),
+        Some(_) => Err(TrackerFileFault::NotSection(section)),
+    }
+}
+
+fn text_field(table: &toml::Table, field: TextField) -> Result<String, TrackerFileFault> {
+    match table.get(field.as_str()) {
         Some(toml::Value::String(value)) => {
             let value = value.trim();
             if value.is_empty() {
-                Err(format!("The tracker file's {key} is empty."))
-            } else if value.len() > max {
-                Err(format!(
-                    "The tracker file's {key} is longer than {max} bytes."
-                ))
+                Err(TrackerFileFault::TextEmpty(field))
+            } else if value.len() > field.max_bytes() {
+                Err(TrackerFileFault::TextTooLong(field))
             } else {
                 Ok(value.to_owned())
             }
         }
-        Some(_) => Err(format!("{key} must be text.")),
-        None => Err(format!("The tracker file has no {key}.")),
+        Some(_) => Err(TrackerFileFault::NotText {
+            key: field.as_str().to_owned(),
+        }),
+        None => Err(TrackerFileFault::TextMissing(field)),
     }
 }
 
-fn terms(table: &toml::Table, section_name: &str) -> Result<Terms, String> {
+fn terms(table: &toml::Table, of: Section) -> Result<Terms, TrackerFileFault> {
     let mut terms = Terms::default();
-    let Some(section) = section(table, section_name)? else {
+    let Some(section) = section(table, of)? else {
         return Ok(terms);
     };
-    let required = section_name == "required";
+    let required = of == Section::Required;
     for (key, value) in section {
-        let path = format!("{section_name}.{key}");
+        let path = format!("{of}.{key}");
         let switch = || match value {
             toml::Value::Boolean(on) => Ok(Some(*on)),
-            _ => Err(format!("{path} must be true or false.")),
+            _ => Err(TrackerFileFault::NotSwitch { key: path.clone() }),
         };
         match key.as_str() {
             FIELD_DHT => terms.dht = switch()?,
@@ -1266,22 +1258,29 @@ fn terms(table: &toml::Table, section_name: &str) -> Result<Terms, String> {
                     value,
                     &path,
                     TorrentEncryption::parse_input,
-                    ENCRYPTIONS,
+                    Choices::Encryption,
                 )?);
             }
             FIELD_PEER_TCP => terms.peer_tcp = switch()?,
             FIELD_PEER_UTP => terms.peer_utp = switch()?,
             FIELD_PREFER_DOWNLOADING => {
-                terms.prefer_downloading =
-                    Some(named(value, &path, PeerTransport::parse, TRANSPORTS)?);
+                terms.prefer_downloading = Some(named(
+                    value,
+                    &path,
+                    PeerTransport::parse,
+                    Choices::Transport,
+                )?);
             }
             FIELD_PREFER_SEEDING => {
-                terms.prefer_seeding = Some(named(value, &path, PeerTransport::parse, TRANSPORTS)?);
+                terms.prefer_seeding = Some(named(
+                    value,
+                    &path,
+                    PeerTransport::parse,
+                    Choices::Transport,
+                )?);
             }
             "seeding" if required => {
-                return Err(format!(
-                    "{path} is refused: a seeding goal may be recommended, never required."
-                ));
+                return Err(TrackerFileFault::SeedingRequired { key: path });
             }
             "seeding" => terms.seeding = Some(seeding(value, &path)?),
             _ => return Err(not_allowed(&path)),
@@ -1290,28 +1289,37 @@ fn terms(table: &toml::Table, section_name: &str) -> Result<Terms, String> {
     Ok(terms)
 }
 
-// The values the API names each setting's choices by.
-const ENCRYPTIONS: &str = "\"allowed\", \"preferred\", \"require\" or \"disabled\"";
-const TRANSPORTS: &str = "\"tcp\" or \"utp\"";
-
 // A value named by text, or a refusal naming the field and what it may be.
 fn named<T>(
     value: &toml::Value,
     path: &str,
     parse: impl Fn(&str) -> Option<T>,
-    names: &str,
-) -> Result<T, String> {
+    choices: Choices,
+) -> Result<T, TrackerFileFault> {
     match value {
         toml::Value::String(name) => {
-            parse(name).ok_or_else(|| format!("{path} must be {names}, not \"{name}\"."))
+            parse(name).ok_or_else(|| unknown_choice(path.to_owned(), choices, name))
         }
-        _ => Err(format!("{path} must be {names}.")),
+        _ => Err(TrackerFileFault::NotNamed {
+            key: path.to_owned(),
+            choices,
+        }),
     }
 }
 
-fn seeding(value: &toml::Value, path: &str) -> Result<SeedingTerms, String> {
+fn unknown_choice(key: String, choices: Choices, named: &str) -> TrackerFileFault {
+    TrackerFileFault::UnknownChoice {
+        key,
+        choices,
+        named: Typed::of(named),
+    }
+}
+
+fn seeding(value: &toml::Value, path: &str) -> Result<SeedingTerms, TrackerFileFault> {
     let toml::Value::Table(table) = value else {
-        return Err(format!("{path} must be a table."));
+        return Err(TrackerFileFault::NotTable {
+            key: path.to_owned(),
+        });
     };
     if let Some(key) = table
         .keys()
@@ -1319,13 +1327,15 @@ fn seeding(value: &toml::Value, path: &str) -> Result<SeedingTerms, String> {
     {
         return Err(not_allowed(&format!("{path}.{key}")));
     }
-    let minutes = |key: &str| -> Result<Option<u32>, String> {
+    let key_of = |key: &str| format!("{path}.{key}");
+    let minutes = |key: &str| -> Result<Option<u32>, TrackerFileFault> {
+        let refused = || TrackerFileFault::NotMinutes { key: key_of(key) };
         match table.get(key) {
             None => Ok(None),
-            Some(toml::Value::Integer(minutes)) => u32::try_from(*minutes)
-                .map(Some)
-                .map_err(|_| format!("{path}.{key} must be a whole number of minutes.")),
-            Some(_) => Err(format!("{path}.{key} must be a whole number of minutes.")),
+            Some(toml::Value::Integer(minutes)) => {
+                u32::try_from(*minutes).map(Some).map_err(|_| refused())
+            }
+            Some(_) => Err(refused()),
         }
     };
     let ratio_goal = match table.get("ratio_goal") {
@@ -1337,38 +1347,39 @@ fn seeding(value: &toml::Value, path: &str) -> Result<SeedingTerms, String> {
                 _ => f64::NAN,
             };
             if !ratio.is_finite() || ratio < 0.0 {
-                return Err(format!("{path}.ratio_goal must be a number, zero or more."));
+                return Err(TrackerFileFault::NotRatio {
+                    key: key_of("ratio_goal"),
+                });
             }
             Some(ratio)
         }
     };
-    let word = |key: &str| -> Result<Option<&str>, String> {
+    let word = |key: &str| -> Result<Option<&str>, TrackerFileFault> {
         match table.get(key) {
             None => Ok(None),
             Some(toml::Value::String(word)) => Ok(Some(word)),
-            Some(_) => Err(format!("{path}.{key} must be text.")),
+            Some(_) => Err(TrackerFileFault::NotText { key: key_of(key) }),
         }
     };
     let mode = word("mode")?
         .map(|mode| {
             SeedingGoalMode::parse(mode)
-                .ok_or_else(|| format!("{path}.mode must be \"any\" or \"all\", not \"{mode}\"."))
+                .ok_or_else(|| unknown_choice(key_of("mode"), Choices::GoalMode, mode))
         })
         .transpose()?;
     let action = word("action")?
         .map(|action| {
-            SeedingAction::parse(action).ok_or_else(|| {
-                format!(
-                    "{path}.action must be \"stop\", \"remove\", \"remove_with_data\" or \"super_seed\", not \"{action}\"."
-                )
-            })
+            SeedingAction::parse(action)
+                .ok_or_else(|| unknown_choice(key_of("action"), Choices::GoalAction, action))
         })
         .transpose()?;
     let counting = word("seed_time_counting")?
         .map(|counting| {
             SeedTimeCounting::parse(counting).ok_or_else(|| {
-                format!(
-                    "{path}.seed_time_counting must be \"cumulative\" or \"consecutive\", not \"{counting}\"."
+                unknown_choice(
+                    key_of("seed_time_counting"),
+                    Choices::SeedTimeCounting,
+                    counting,
                 )
             })
         })
@@ -1385,55 +1396,61 @@ fn seeding(value: &toml::Value, path: &str) -> Result<SeedingTerms, String> {
 
 // The archive passwords in the order given, blanks and repeats dropped, each
 // kept exactly as written.
-fn archive_passwords(table: &toml::Table) -> Result<Option<ArchivePasswords>, String> {
-    let Some(section) = section(table, "archive_passwords")? else {
+fn archive_passwords(table: &toml::Table) -> Result<Option<ArchivePasswords>, TrackerFileFault> {
+    let Some(section) = section(table, Section::ArchivePasswords)? else {
         return Ok(None);
     };
     if let Some(key) = section.keys().find(|key| *key != "values") {
         return Err(not_allowed(&format!("archive_passwords.{key}")));
     }
     let Some(values) = section.get("values") else {
-        return Err("[archive_passwords] has no values.".to_owned());
+        return Err(TrackerFileFault::PasswordsMissing);
     };
     let toml::Value::Array(values) = values else {
-        return Err("archive_passwords.values must be a list of text.".to_owned());
+        return Err(TrackerFileFault::PasswordsNotList);
     };
     let passwords = values
         .iter()
         .map(|value| match value {
             toml::Value::String(password) => Ok(password.clone()),
-            _ => Err("archive_passwords.values must be a list of text.".to_owned()),
+            _ => Err(TrackerFileFault::PasswordsNotList),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    ArchivePasswords::new(passwords)
-        .map(Some)
-        .map_err(|refusal| format!("archive_passwords.values {refusal}"))
+    Ok(Some(ArchivePasswords::new(passwords)?))
 }
 
 // The identity the tracker issued, inline or as two members of the archive,
 // checked as the rule editor checks one.
-fn ssl(table: &toml::Table, members: &Members) -> Result<Option<TrackerCertificate>, String> {
+fn ssl(
+    table: &toml::Table,
+    members: &Members,
+) -> Result<Option<TrackerCertificate>, TrackerFileFault> {
     const KEYS: [&str; 4] = [
         "certificate_pem",
         "private_key_pem",
         "certificate_file",
         "private_key_file",
     ];
-    let Some(section) = section(table, "ssl")? else {
+    let Some(section) = section(table, Section::Ssl)? else {
         return Ok(None);
     };
     if let Some(key) = section.keys().find(|key| !KEYS.contains(&key.as_str())) {
         return Err(not_allowed(&format!("ssl.{key}")));
     }
-    let text = |key: &str| -> Result<Option<&str>, String> {
+    let text = |key: &str| -> Result<Option<&str>, TrackerFileFault> {
         match section.get(key) {
             None => Ok(None),
             Some(toml::Value::String(value)) => Ok(Some(value)),
-            Some(_) => Err(format!("ssl.{key} must be text.")),
+            Some(_) => Err(TrackerFileFault::NotText {
+                key: format!("ssl.{key}"),
+            }),
         }
     };
     let inline = (text("certificate_pem")?, text("private_key_pem")?);
-    let files = (text("certificate_file")?, text("private_key_file")?);
+    let files = (
+        text(SslMember::Certificate.as_str())?,
+        text(SslMember::PrivateKey.as_str())?,
+    );
     let certificate = match (inline, files) {
         ((Some(certificate), Some(key)), (None, None)) => TrackerCertificate {
             certificate_pem: certificate.to_owned(),
@@ -1441,34 +1458,26 @@ fn ssl(table: &toml::Table, members: &Members) -> Result<Option<TrackerCertifica
         },
         ((None, None), (Some(certificate), Some(key))) => {
             if members.files.is_empty() {
-                return Err(
-                    "[ssl] names archive files, and the tracker file is not in an archive."
-                        .to_owned(),
-                );
+                return Err(TrackerFileFault::SslNoArchive);
             }
-            let pem = |key: &str, path: &str| -> Result<String, String> {
+            let pem = |key: SslMember, path: &str| -> Result<String, TrackerFileFault> {
                 String::from_utf8(members.named(key, path)?.to_vec())
-                    .map_err(|_| format!("ssl.{key} names a file that is not PEM text."))
+                    .map_err(|_| TrackerFileFault::SslNotPem(key))
             };
             TrackerCertificate {
-                certificate_pem: pem("certificate_file", certificate)?,
-                private_key_pem: pem("private_key_file", key)?,
+                certificate_pem: pem(SslMember::Certificate, certificate)?,
+                private_key_pem: pem(SslMember::PrivateKey, key)?,
             }
         }
-        ((None, None), (None, None)) => return Err("[ssl] is empty.".to_owned()),
+        ((None, None), (None, None)) => return Err(TrackerFileFault::SslEmpty),
         ((Some(_) | None, Some(_) | None), (None, None)) | ((None, None), _) => {
-            return Err("[ssl] needs both the certificate and the private key.".to_owned());
+            return Err(TrackerFileFault::SslHalf);
         }
         _ => {
-            return Err(
-                "[ssl] gives the identity inline and as archive files; it may do only one."
-                    .to_owned(),
-            );
+            return Err(TrackerFileFault::SslTwice);
         }
     };
-    certificate
-        .identity()
-        .map_err(|error| format!("The [ssl] certificate is refused: {error}"))?;
+    certificate.identity()?;
     Ok(Some(certificate))
 }
 

@@ -1302,7 +1302,7 @@ impl TorrentService {
                         landing = self
                             .stop_torrent(torrent, KeptIntent::CopyFailed, now)
                             .await;
-                        torrent.copy_error = Some(Arc::new(error));
+                        torrent.copy_error = Some(error.into());
                     }
                 }
                 if next.is_none() {

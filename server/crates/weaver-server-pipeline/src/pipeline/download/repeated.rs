@@ -6,31 +6,45 @@
 
 use super::*;
 use crate::MessageId;
+use crate::jobs::job_failure::JobFailure;
 use std::io::{Read, Write};
 use std::sync::Weak;
-use weaver_server_torrent_store::torrents::fault::Shared;
+use weaver_server_disk::pipeline::extraction::safety::MemoryLimitReached;
 
 // Why the cache could not keep an article or hand it back. It fails the job:
 // the reference it answers cannot be served.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ArticleCacheFault {
-    // The process ledger's words: it refuses in text.
     #[error("{0}")]
-    NoMemory(String),
+    NoMemory(MemoryLimitReached),
     #[error("article cache creation failed: {0}")]
-    NotCreated(Shared<std::io::Error>),
+    NotCreated(Arc<std::io::Error>),
     #[error("article cache write failed: {0}")]
-    NotWritten(Shared<std::io::Error>),
+    NotWritten(Arc<std::io::Error>),
     #[error("article cache keep failed: {0}")]
-    NotKept(Shared<tempfile::PathPersistError>),
+    NotKept(Arc<tempfile::PathPersistError>),
     #[error("article cache allocation failed: {0}")]
     NoAllocation(std::collections::TryReserveError),
     #[error("article cache open failed: {0}")]
-    NotOpened(Shared<std::io::Error>),
+    NotOpened(Arc<std::io::Error>),
     #[error("article cache read failed: {0}")]
-    NotRead(Shared<std::io::Error>),
+    NotRead(Arc<std::io::Error>),
     #[error("article cache contents changed")]
     ContentsChanged,
+}
+
+impl ArticleCacheFault {
+    pub(in crate::pipeline) fn failure(&self) -> JobFailure {
+        match self {
+            Self::NoMemory(_) | Self::NoAllocation(_) => JobFailure::out_of_memory(self),
+            Self::NotCreated(error)
+            | Self::NotWritten(error)
+            | Self::NotOpened(error)
+            | Self::NotRead(error) => JobFailure::of_io(error, self),
+            Self::NotKept(error) => JobFailure::of_io(&error.error, self),
+            Self::ContentsChanged => JobFailure::disk_error(self),
+        }
+    }
 }
 
 // Why a job's article cache was not set up.
@@ -550,10 +564,10 @@ impl SharedClaim {
             Err(error) if !is_the_servers_answer(&error) => *data = Err(error),
             Err(error) => {
                 let (message_bytes, raw_size) = match &error {
-                    DownloadError::Fetch(failure) => (failure.message.len(), 0),
+                    DownloadError::Fetch(failure) => (failure.fault.to_string().len(), 0),
                     DownloadError::Decode {
                         error, raw_size, ..
-                    } => (error.len(), *raw_size),
+                    } => (error.to_string().len(), *raw_size),
                     DownloadError::Local { error, raw_size } => {
                         (error.to_string().len(), *raw_size)
                     }
@@ -563,8 +577,8 @@ impl SharedClaim {
                     + (self.requested_excludes.len() + attempts + 1) * 32;
                 let reservation = match cache.memory.try_reserve_retained(cost as u64) {
                     Ok(reservation) => reservation,
-                    Err(words) => {
-                        let reserve = ArticleCacheFault::NoMemory(words);
+                    Err(reached) => {
+                        let reserve = ArticleCacheFault::NoMemory(reached);
                         *self.state = Some(Entry::Fatal(reserve.clone()));
                         *data = Err(DownloadError::Local {
                             raw_size,
@@ -1000,9 +1014,10 @@ mod tests {
             DownloadError::from_nntp(weaver_nntp::NntpError::Timeout),
             DownloadError::from_nntp(weaver_nntp::NntpError::SessionExpired),
             DownloadError::from_nntp(weaver_nntp::NntpError::NoGroupSelected),
-            DownloadError::local(ArticleCacheFault::NoMemory(
-                "decode buffer refused".to_string(),
-            )),
+            DownloadError::local(ArticleCacheFault::NoMemory(MemoryLimitReached {
+                requested: 2,
+                limit: 1,
+            })),
         ];
         for fault in faults {
             let work = work();

@@ -87,8 +87,6 @@ impl TorrentService {
             return;
         };
         self.fail_hold().await;
-        // The words its history and its scripts keep.
-        let error = cause.to_string();
         // What its start promised and did not land goes back.
         if let Some(intake) = &torrent.intake {
             intake.room().release_start();
@@ -96,7 +94,7 @@ impl TorrentService {
         let ended = self
             .seeding_stopped(&torrent, StoppedSeeding::Failed)
             .into_iter()
-            .chain(self.failed_event(&torrent, &error))
+            .chain(self.failed_event(&torrent, &cause))
             .collect();
         // Its slot and rank go to the torrents after it.
         self.inner.signal.want_pass();
@@ -108,7 +106,7 @@ impl TorrentService {
                 torrent,
                 leaving,
                 HistoryEnd::Failed,
-                Some(error),
+                Some(&cause),
                 written,
                 false,
                 Shown::Now,
@@ -176,7 +174,7 @@ impl TorrentService {
         mut torrent: Live,
         leaving: Leaving,
         status: HistoryEnd,
-        error: Option<String>,
+        cause: Option<&FailCause>,
         written: Wrote,
         deleted: bool,
         shown: Shown,
@@ -201,7 +199,7 @@ impl TorrentService {
                 }
             }
         }
-        let (report, row) = self.history_of(&torrent, status, error);
+        let (report, row) = self.history_of(&torrent, status, cause);
         Retired {
             row,
             status: status.status(),
@@ -311,16 +309,17 @@ impl TorrentService {
         &self,
         torrent: &Live,
         status: HistoryEnd,
-        error: Option<String>,
+        cause: Option<&FailCause>,
     ) -> (JobReport, crate::history::JobHistoryRow) {
         let settings = self.settings();
         let now = self.inner.clock.unix_ms();
+        let failure = cause.map(FailCause::job_failure);
         let mut report = report(
             self.view(&settings, torrent, now),
-            status.status().job_status(error.as_deref()),
+            status.status().job_status(failure.clone()),
             now,
         );
-        report.shortfall = error;
+        report.shortfall = failure;
         let row = report.history_row(
             status.status(),
             Some(hashes_of(&torrent.record).best().0.to_vec()),
@@ -782,7 +781,7 @@ impl TorrentService {
         });
         read.await.unwrap_or_else(|error| {
             tracing::warn!(error = %error, "could not read which files the torrents removed keep; those they may share stay");
-            Kept::unread(going, &error.to_string())
+            Kept::unread(going, StateError::TaskEnded(error))
         })
     }
 
@@ -1050,7 +1049,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
     let Some(store) = &of.store else {
         let outputs = match of.made.take() {
             Some(outputs) => outputs,
-            None => of.db.torrent_outputs(job_id),
+            None => of.db.torrent_outputs(job_id).map_err(Shared::from),
         };
         return Wrote {
             outputs: outputs.unwrap_or_default(),
@@ -1059,7 +1058,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
     };
     let outputs = match of.made.take() {
         Some(outputs) => outputs,
-        None => of.db.torrent_outputs(job_id),
+        None => of.db.torrent_outputs(job_id).map_err(Shared::from),
     };
     let outputs = outputs.unwrap_or_else(|error| {
         tracing::warn!(job_id = job_id.0, error = %error, "could not read what a torrent unpacked");

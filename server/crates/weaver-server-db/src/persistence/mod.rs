@@ -9,6 +9,7 @@ pub mod error;
 pub mod executor;
 pub mod i2p;
 pub mod maintenance;
+pub mod refusal_code;
 pub mod sql_runtime;
 pub mod sql_services;
 pub mod sqlite_writer;
@@ -18,8 +19,9 @@ pub mod wal_checkpoint;
 pub mod write_label;
 pub use error::{
     ApiKeyStoreFault, ConfirmationStoreFault, NetworkStoreFault, PolicyOwner, RefusalReason,
-    RoutingStoreFault, ScheduleStoreFault, ServerStoreFault, SettingStoreFault, ShareStoreFault,
-    StateError, TorrentStoreFault, UsageField, VpnStoreFault,
+    RoutingStoreFault, ScheduleStoreFault, SecretUnopened, ServerStoreFault, SettingStoreFault,
+    ShareStoreFault, StateError, TorrentColumn, TorrentRowStoreFault, TorrentStoreFault,
+    UsageField, VpnStoreFault,
 };
 pub use wal_checkpoint::WalCheckpointMetricsSnapshot;
 pub use write_label::{ReadLabel, WriteLabel};

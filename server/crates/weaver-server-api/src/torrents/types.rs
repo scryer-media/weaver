@@ -474,8 +474,9 @@ pub struct TorrentPortMappingGql {
 
 impl From<PortMapped> for TorrentPortMappingGql {
     fn from(mapped: PortMapped) -> Self {
+        let error = mapped.error.as_ref().map(ToString::to_string);
         Self {
-            state: TorrentPortMappingStateGql::of(mapped.external_port, mapped.error.as_deref()),
+            state: TorrentPortMappingStateGql::of(mapped.external_port, error.as_deref()),
             mapper: match mapped.transport {
                 PortmapTransport::Upnp => PortMapperGql::Upnp,
                 PortmapTransport::NatPmp => PortMapperGql::NatPmp,
@@ -488,7 +489,7 @@ impl From<PortMapped> for TorrentPortMappingGql {
             local_port: mapped.local_port,
             external_port: mapped.external_port,
             gateway_address: mapped.public_ip().map(|ip| ip.to_string()),
-            error: mapped.error,
+            error,
         }
     }
 }
@@ -1521,7 +1522,7 @@ impl TorrentGql {
             version: view.version.map(Into::into),
             state: view.state.into(),
             state_reason: view.stated.map(Into::into),
-            state_detail: view.detail,
+            state_detail: view.detail.map(|detail| detail.to_string()),
             route_reason: view.route_reason.map(Into::into),
             category: view.category,
             tags: view.tags,
@@ -2134,7 +2135,7 @@ mod tests {
                     url: "http://tracker.i2p/announce".into(),
                     last: Some(LastAnnounce {
                         at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000),
-                        result: Err(AnnounceError { kind, message }),
+                        result: Err(AnnounceError::new(kind, std::io::Error::other(message))),
                     }),
                     fails: 1,
                     ..TrackerAnnounce::default()

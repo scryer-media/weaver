@@ -2020,7 +2020,11 @@ async fn a_folder_named_during_a_look_is_placed_by_that_look() {
 #[test]
 fn the_disk_warning_names_the_volume_and_the_waiting() {
     assert_eq!(
-        disk_warning(Path::new("/data/complete"), &["a", "b"]),
+        StandingWarning::DiskFull {
+            volume: "/data/complete".into(),
+            waiting: vec!["a".to_owned(), "b".to_owned()],
+        }
+        .to_string(),
         "Disk full on /data/complete: waiting a, b"
     );
 }
@@ -2092,15 +2096,19 @@ async fn a_full_disk_leaves_the_selection_as_it_was() {
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stalled);
     assert_eq!(
-        (view.stated, view.detail.as_deref()),
+        (view.stated, view.detail_words().as_deref()),
         (Some(Stated::DiskFull), None)
     );
     assert_eq!(view.completed_at_ms, None);
     assert_eq!(torrent.file_priorities(), [FilePriority::Normal]);
     let warnings = rig.service.warnings().await;
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains(rig.dir.path().join("complete").to_str().unwrap()));
-    assert!(warnings[0].contains("set"));
+    assert_eq!(
+        warnings,
+        [StandingWarning::DiskFull {
+            volume: rig.dir.path().join("complete"),
+            waiting: vec!["set".to_owned()],
+        }]
+    );
     assert_eq!(
         queue
             .get_job(job_id)

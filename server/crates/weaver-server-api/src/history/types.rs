@@ -433,7 +433,7 @@ pub struct HistoryCommandResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, SimpleObject)]
 pub struct JobEvent {
-    pub kind: EventKind,
+    pub kind: EventKindGql,
     pub job_id: u64,
     pub file_id: Option<String>,
     pub message: String,
@@ -525,8 +525,14 @@ pub(crate) fn marks_download_finalization(value: Option<&str>) -> bool {
     value == Some(DOWNLOAD_FINALIZATION_MARKER)
 }
 
+// The kinds of event, as the schema names them. Only the schema's own objects
+// hold it: the store and the facades use the one it is made from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum, Serialize, Deserialize)]
-pub enum EventKind {
+#[graphql(
+    name = "EventKind",
+    remote = "weaver_server_core::history::event_kind::EventKind"
+)]
+pub enum EventKindGql {
     JobCreated,
     JobPaused,
     JobResumed,
@@ -584,79 +590,19 @@ pub enum EventKind {
     ScriptDebug,
 }
 
-impl std::str::FromStr for EventKind {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, ()> {
-        match s {
-            "JobCreated" => Ok(Self::JobCreated),
-            "JobPaused" => Ok(Self::JobPaused),
-            "JobResumed" => Ok(Self::JobResumed),
-            "JobCancelled" => Ok(Self::JobCancelled),
-            "JobCompleted" => Ok(Self::JobCompleted),
-            "JobFailed" => Ok(Self::JobFailed),
-            "DownloadStarted" => Ok(Self::DownloadStarted),
-            "DownloadFinished" => Ok(Self::DownloadFinished),
-            "DownloadPipelineDrained" => Ok(Self::DownloadPipelineDrained),
-            "ServerAttempt" => Ok(Self::ServerAttempt),
-            "ArticleDownloaded" => Ok(Self::ArticleDownloaded),
-            "ArticleNotFound" => Ok(Self::ArticleNotFound),
-            "SegmentDecoded" => Ok(Self::SegmentDecoded),
-            "SegmentCommitted" => Ok(Self::SegmentCommitted),
-            "FileComplete" => Ok(Self::FileComplete),
-            "FileMissing" => Ok(Self::FileMissing),
-            "VerificationStarted" => Ok(Self::VerificationStarted),
-            "VerificationComplete" => Ok(Self::VerificationComplete),
-            "JobVerificationStarted" => Ok(Self::JobVerificationStarted),
-            "JobVerificationComplete" => Ok(Self::JobVerificationComplete),
-            "RepairStarted" => Ok(Self::RepairStarted),
-            "RepairComplete" => Ok(Self::RepairComplete),
-            "RepairFailed" => Ok(Self::RepairFailed),
-            "ExtractionReady" => Ok(Self::ExtractionReady),
-            "ExtractionMemberStarted" => Ok(Self::ExtractionMemberStarted),
-            "ExtractionMemberWaitingStarted" => Ok(Self::ExtractionMemberWaitingStarted),
-            "ExtractionMemberWaitingFinished" => Ok(Self::ExtractionMemberWaitingFinished),
-            "ExtractionMemberAppendStarted" => Ok(Self::ExtractionMemberAppendStarted),
-            "ExtractionMemberAppendFinished" => Ok(Self::ExtractionMemberAppendFinished),
-            "ExtractionMemberFinished" => Ok(Self::ExtractionMemberFinished),
-            "ExtractionMemberFailed" => Ok(Self::ExtractionMemberFailed),
-            "ExtractionProgress" => Ok(Self::ExtractionProgress),
-            "ExtractionComplete" => Ok(Self::ExtractionComplete),
-            "ExtractionFailed" => Ok(Self::ExtractionFailed),
-            "ArchiveDemoted" => Ok(Self::ArchiveDemoted),
-            "RecoverySetUnused" => Ok(Self::RecoverySetUnused),
-            "SfvMismatch" => Ok(Self::SfvMismatch),
-            "MoveToCompleteStarted" => Ok(Self::MoveToCompleteStarted),
-            "MoveToCompleteFinished" => Ok(Self::MoveToCompleteFinished),
-            "SegmentRetryScheduled" => Ok(Self::SegmentRetryScheduled),
-            "SegmentFailedPermanent" => Ok(Self::SegmentFailedPermanent),
-            "GlobalPaused" => Ok(Self::GlobalPaused),
-            "GlobalResumed" => Ok(Self::GlobalResumed),
-            "PhaseProgressUpdated" => Ok(Self::PhaseProgressUpdated),
-            "PostProcessingScript" => Ok(Self::PostProcessingScript),
-            "ScriptError" => Ok(Self::ScriptError),
-            "ScriptWarning" => Ok(Self::ScriptWarning),
-            "ScriptOutput" => Ok(Self::ScriptOutput),
-            "ScriptDetail" => Ok(Self::ScriptDetail),
-            "ScriptDebug" => Ok(Self::ScriptDebug),
-            _ => Err(()),
-        }
-    }
-}
-
 // A stored job event as the API reports it. A kind the API does not name is
 // left out with a warning rather than reported as some other kind.
 pub(crate) fn job_event_from_core(event: weaver_server_core::JobEvent) -> Option<JobEvent> {
-    let Ok(kind) = event.kind.parse::<EventKind>() else {
+    let Some(kind) = event.kind.known() else {
         tracing::warn!(
             job_id = event.job_id,
-            kind = %event.kind,
+            kind = %event.kind.as_str(),
             "job event of a kind the API does not name left out"
         );
         return None;
     };
     Some(JobEvent {
-        kind,
+        kind: kind.into(),
         job_id: event.job_id,
         file_id: event.file_id,
         message: event.message,

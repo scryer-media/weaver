@@ -22,6 +22,7 @@ fn sample_history() -> JobHistoryRow {
         job_hash: None,
         name: "test.nzb".to_string(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1_000_000,
         downloaded_bytes: 1_000_000,
@@ -225,8 +226,14 @@ fn batched_bundle_delete_clears_every_child_table_and_leaves_other_jobs() {
         let mut row = sample_history();
         row.job_id = job_id;
         db.insert_job_history(&row).unwrap();
-        db.insert_job_event(job_id, 1, "note", "event", None)
-            .unwrap();
+        db.insert_job_event(
+            job_id,
+            1,
+            weaver_server_history::history::event_kind::StoredEventKind::of_stored("note"),
+            "event",
+            None,
+        )
+        .unwrap();
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
             let id = job_id as i64;

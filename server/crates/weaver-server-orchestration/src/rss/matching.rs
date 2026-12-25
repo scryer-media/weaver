@@ -14,14 +14,14 @@ use tokio::sync::broadcast;
 use tokio::time::Instant;
 
 use super::searching::{IndexerFault, rung};
-use super::service::{NotAdded, RssService};
+use super::service::{ItemFault, NotAdded, RequestFault, RssService};
 use crate::ingest::{Kind, TorrentFetchError, classify};
 use crate::jobs::JobId;
 use crate::jobs::class::{
     AddRefusal, CrossSeedAsker, CrossSeedCame, CrossSeedWait, RefusalReason, Route,
 };
 use crate::jobs::model::Protocol;
-use crate::proxies::{BodyError, FetchFailure, read_bounded_body};
+use crate::proxies::{BodyError, FetchFailure, read_body};
 use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
 use crate::rss::persistence::guid_hash;
 use crate::torrents::cross_seed::Reached;
@@ -348,6 +348,16 @@ impl FetchFault {
     }
 }
 
+impl From<RequestFault> for FetchFault {
+    fn from(fault: RequestFault) -> Self {
+        match fault {
+            RequestFault::Url(_) => Self::Url,
+            RequestFault::NoRoute => Self::NoRoute,
+            RequestFault::Transport(failure) => Self::Transport(failure),
+        }
+    }
+}
+
 impl std::fmt::Display for FetchFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -453,7 +463,6 @@ impl From<AddRefusal> for Unmatched {
 // What a sync says of an item of its feed.
 impl From<Unmatched> for NotAdded {
     fn from(why: Unmatched) -> Self {
-        let text = why.to_string();
         match why {
             Unmatched::Refused(refusal) => refusal.into(),
             Unmatched::NoTorrent
@@ -461,10 +470,14 @@ impl From<Unmatched> for NotAdded {
             | Unmatched::NotATorrent
             | Unmatched::TooLarge(_)
             | Unmatched::NoSizeAlike
-            | Unmatched::AskedBefore => Self::Ignored(text),
+            | Unmatched::AskedBefore => Self::Ignored(ItemFault::Unmatched(why)),
             Unmatched::NotYet => Self::NotYet,
-            Unmatched::Unsent(_) | Unmatched::Unfetched { .. } => Self::Unfetched(text),
-            Unmatched::Cancelled | Unmatched::GaveUp(_) | Unmatched::Store(_) => Self::Failed(text),
+            Unmatched::Unsent(_) | Unmatched::Unfetched { .. } => {
+                Self::Unfetched(ItemFault::Unmatched(why))
+            }
+            Unmatched::Cancelled | Unmatched::GaveUp(_) | Unmatched::Store(_) => {
+                Self::Failed(ItemFault::Unmatched(why))
+            }
         }
     }
 }
@@ -555,11 +568,14 @@ impl RssService {
 
     // Fetched on the feed's route, as any item of it is.
     async fn torrent_body(&self, feed: &RssFeedRow, url: &str) -> Result<Vec<u8>, BodyFailure> {
-        let response = self.request_on_feed_route(feed, url, false).await?;
+        let response = self
+            .request_on_feed_route(feed, url, false)
+            .await
+            .map_err(FetchFault::from)?;
         if !response.status().is_success() {
             return Err(FetchFault::Status(response.status()).into());
         }
-        read_bounded_body(response, MAX_TORRENT_FILE_BYTES as u64)
+        read_body(response, MAX_TORRENT_FILE_BYTES as u64)
             .await
             .map_err(|error| match error {
                 BodyError::TooLarge { .. } => BodyFailure::TooLarge(error),

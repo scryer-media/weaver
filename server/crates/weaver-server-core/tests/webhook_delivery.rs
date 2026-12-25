@@ -365,7 +365,7 @@ fn refusal(error: StateError) -> (String, serde_json::Map<String, Value>) {
         panic!("not a refusal: {error}");
     };
     (
-        refusal.code.to_string(),
+        refusal.code.as_str().to_string(),
         refusal.params.into_iter().collect(),
     )
 }

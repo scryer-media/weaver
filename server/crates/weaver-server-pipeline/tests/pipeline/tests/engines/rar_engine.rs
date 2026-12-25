@@ -15,7 +15,7 @@ use super::harness::{
     ARTICLE, Claim, Outcome, Post, Scenario, assert_fetched_once, kinds, payload, run,
 };
 use super::rar::{delivered, posts, with_par2};
-use crate::history::failure_kind::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::obfuscate_volumes;
 use crate::pipeline::tests::direct_store::scenarios::{HeaderCheck, header_encrypted_store_set};
 use crate::pipeline::tests::rar5_fixture_bytes;
@@ -284,7 +284,7 @@ fn assert_needs_password(graph: &Outcome, volumes: &[(String, Vec<u8>)], given: 
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Password));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     assert!(graph.refetched().is_empty(), "{:?}", graph.refetched());
     let delivery = &graph.graph().delivery;

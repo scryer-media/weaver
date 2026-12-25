@@ -11,6 +11,9 @@ pub mod settings;
 pub mod store;
 
 pub use code::{PostingCode, TorrentCode, UPLOADS_UNAVAILABLE, UploadErrorCode};
+// Where a part stood when a try of it failed, as a kept failure names it.
+pub use weaver_posting::PostStage;
+
 pub use model::{
     JobFailure, JobFailureReason, JobPassword, LastTry, MAX_FAILURE_FIELD_CHARS,
     MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS,

@@ -7,9 +7,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::StateError;
+use weaver_server_db::persistence::error::FeedVerdictFault;
 
-// The form written. Version 1 kept the stop as its sentence and the files
-// alone, and is still read.
+// The form written, and the only one read. Migration 198 rewrote version 1,
+// which kept the stop as its sentence and the files alone.
 const VERSION: u8 = 2;
 
 // The round of samples whose projection took a post below its line.
@@ -35,10 +36,6 @@ pub enum FeedStop {
         critical: u32,
         sampled: Option<Sampled>,
     },
-    // One read back from a version 1 verdict, which kept its sentence alone.
-    Recorded {
-        reason: String,
-    },
 }
 
 impl fmt::Display for FeedStop {
@@ -63,7 +60,6 @@ impl fmt::Display for FeedStop {
                     f64::from(*critical) / 10.0
                 )
             }
-            Self::Recorded { reason } => f.write_str(reason),
         }
     }
 }
@@ -153,13 +149,7 @@ struct Versioned {
 }
 
 #[derive(Deserialize)]
-struct ReadV1 {
-    reason: String,
-    abandoned_files: Vec<u32>,
-}
-
-#[derive(Deserialize)]
-struct ReadV2 {
+struct Read {
     stop: FeedStop,
     abandoned: BTreeMap<u32, Ordinals>,
 }
@@ -200,38 +190,18 @@ impl FeedVerdict {
             stop: &self.stop,
             abandoned: &self.abandoned,
         })
-        .map_err(|error| {
-            StateError::Database(format!("feed verdict could not be encoded: {error}"))
-        })
+        .map_err(|error| FeedVerdictFault::Unwritable(error).into())
     }
 
     pub fn decode(value: &str) -> Result<Self, StateError> {
-        let unreadable = |error: serde_json::Error| {
-            StateError::Database(format!("feed verdict could not be decoded: {error}"))
-        };
+        let unreadable = |error| StateError::from(FeedVerdictFault::Unreadable(error));
         let Versioned { version } = serde_json::from_str(value).map_err(unreadable)?;
         match version {
-            1 => {
-                let ReadV1 {
-                    reason,
-                    abandoned_files,
-                } = serde_json::from_str(value).map_err(unreadable)?;
-                Ok(Self {
-                    stop: FeedStop::Recorded { reason },
-                    // Which of a file's articles it abandoned was not kept.
-                    abandoned: abandoned_files
-                        .into_iter()
-                        .map(|file| (file, Ordinals::default()))
-                        .collect(),
-                })
-            }
             VERSION => {
-                let ReadV2 { stop, abandoned } = serde_json::from_str(value).map_err(unreadable)?;
+                let Read { stop, abandoned } = serde_json::from_str(value).map_err(unreadable)?;
                 Ok(Self { stop, abandoned })
             }
-            _ => Err(StateError::Database(format!(
-                "unsupported feed verdict version {version}"
-            ))),
+            _ => Err(FeedVerdictFault::UnknownVersion(version).into()),
         }
     }
 }
@@ -307,30 +277,16 @@ mod tests {
     }
 
     #[test]
-    fn a_version_1_verdict_keeps_its_sentence_and_its_files() {
-        let read = FeedVerdict::decode(
-            r#"{"version":1,"reason":"health 76.2% below critical 85.0%","abandoned_files":[0,4]}"#,
-        )
-        .unwrap();
-        assert_eq!(read.stop.to_string(), "health 76.2% below critical 85.0%");
-        assert_eq!(read.abandoned_files().collect::<Vec<_>>(), [0, 4]);
-        assert!(!read.abandoned_article(0, 0));
-        // Written from then on in the present form.
-        let again = FeedVerdict::decode(&read.encode().unwrap()).unwrap();
-        assert_eq!(again, read);
-    }
-
-    #[test]
     fn a_verdict_this_does_not_know_is_an_error() {
         for value in [
             "",
             "null",
             "{}",
             r#"{"version":3,"stop":{"kind":"health"}}"#,
-            r#"{"version":1,"abandoned_files":[0]}"#,
+            r#"{"version":1,"reason":"health 76.2% below critical 85.0%","abandoned_files":[0]}"#,
             r#"{"version":2,"stop":{"kind":"weather"},"abandoned":{}}"#,
-            r#"{"version":2,"stop":{"kind":"recorded","reason":""},"abandoned":{"0":[[5,2]]}}"#,
-            r#"{"version":2,"stop":{"kind":"recorded","reason":""},"abandoned":{"0":[[1,4],[3,6]]}}"#,
+            r#"{"version":2,"stop":{"kind":"first_articles","missing":1,"total":2},"abandoned":{"0":[[5,2]]}}"#,
+            r#"{"version":2,"stop":{"kind":"first_articles","missing":1,"total":2},"abandoned":{"0":[[1,4],[3,6]]}}"#,
         ] {
             assert!(FeedVerdict::decode(value).is_err(), "{value}");
         }

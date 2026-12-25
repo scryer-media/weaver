@@ -1168,6 +1168,7 @@ async fn a_waited_script_that_cannot_start_is_listed_among_the_jobs_runs() {
         job_hash: None,
         name: "unstarted".into(),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,

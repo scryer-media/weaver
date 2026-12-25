@@ -7,38 +7,8 @@ use weaver_server_import::path_map::PathMapError;
 
 use super::types::{InvalidReason, PathMapReason};
 use crate::auth::graphql_error;
+pub use crate::refusal_code::ClientConfigCode;
 use crate::refusal_code::RefusalCode;
-
-/// The codes a refused config answers with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientConfigCode {
-    TooLarge,
-    NotRecognised,
-    WrongClient,
-    Invalid,
-    PathMapInvalid,
-}
-
-impl ClientConfigCode {
-    #[cfg(test)]
-    pub(crate) const ALL: &'static [Self] = &[
-        Self::TooLarge,
-        Self::NotRecognised,
-        Self::WrongClient,
-        Self::Invalid,
-        Self::PathMapInvalid,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::TooLarge => "CLIENT_CONFIG_TOO_LARGE",
-            Self::NotRecognised => "CLIENT_CONFIG_NOT_RECOGNISED",
-            Self::WrongClient => "CLIENT_CONFIG_WRONG_CLIENT",
-            Self::Invalid => "CLIENT_CONFIG_INVALID",
-            Self::PathMapInvalid => "CLIENT_CONFIG_PATH_MAP_INVALID",
-        }
-    }
-}
 
 /// Why an uploaded config was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

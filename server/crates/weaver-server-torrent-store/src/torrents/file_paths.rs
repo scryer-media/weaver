@@ -28,10 +28,10 @@ use std::sync::Arc;
 use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine, max_rows_for_tx,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 
 use super::file_index::{
     BACKFILL_BYTES, BACKFILL_PAGE, backfill_place, epoch_seconds, save_place_tx,
@@ -354,7 +354,7 @@ pub async fn leaving_tx(
             )
             .await?;
         if let Some(row) = hit {
-            return Ok(Some(JobId(count(&row, "job_id")?)));
+            return Ok(Some(JobId(count(&row, TorrentColumn::JobId)?)));
         }
     }
     Ok(None)
@@ -488,7 +488,7 @@ pub(super) async fn stored_layouts(
     let mut layouts = HashMap::with_capacity(rows.len());
     for row in &rows {
         layouts.insert(
-            JobId(count(row, "job_id")?),
+            JobId(count(row, TorrentColumn::JobId)?),
             StoredLayout {
                 storage_dir: row.opt_text("storage_dir")?,
                 files_dir: row.opt_text("files_dir")?,
@@ -691,7 +691,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
             let mut ids = Vec::with_capacity(page.len());
             let mut bytes = 0u64;
             for row in &page {
-                bytes = bytes.saturating_add(count(row, "bytes")?);
+                bytes = bytes.saturating_add(count(row, TorrentColumn::Bytes)?);
                 if !ids.is_empty() && bytes > BACKFILL_BYTES {
                     break;
                 }

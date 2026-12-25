@@ -176,8 +176,18 @@ pub struct PartException {
     pub server_id: Option<String>,
 }
 
+// Why a job's state could not be saved. The sink that failed logs what the
+// encoder or the store said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SaveFault {
+    #[error("the state could not be encoded")]
+    Encode,
+    #[error("the state could not be written")]
+    Write,
+}
+
 // Saves a checkpoint, or says why it could not.
-pub type CheckpointSink<'a> = dyn Fn(PostCheckpoint) -> Result<(), String> + Sync + 'a;
+pub type CheckpointSink<'a> = dyn Fn(PostCheckpoint) -> Result<(), SaveFault> + Sync + 'a;
 
 // Failed saves in a row that stop a job.
 pub const MAX_SAVE_FAILURES: u32 = 3;
@@ -593,6 +603,35 @@ impl std::fmt::Display for ServerRefusal {
     }
 }
 
+// Where a saved checkpoint does not describe the job it is resumed for.
+// Parts are counted from zero here and from one in the text.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CheckpointMisfit {
+    #[error("{saved} files, the job has {job}")]
+    Files { saved: usize, job: usize },
+    #[error("{name} has {count} parts, the checkpoint {saved}")]
+    Parts {
+        name: String,
+        count: u32,
+        saved: u32,
+    },
+    #[error("mark {mark} past the {count} parts of {name}")]
+    Mark { name: String, count: u32, mark: u32 },
+    #[error("part {} of {name} is past its {count}", u64::from(*.part) + 1)]
+    ExceptionPart { name: String, count: u32, part: u32 },
+    #[error("part {} of {name} is on try {attempt}, past the job's reposts", u64::from(*.part) + 1)]
+    Attempt {
+        name: String,
+        part: u32,
+        attempt: u32,
+    },
+    #[error("part {} of {name} owes a check past its {count}", u64::from(*.part) + 1)]
+    OwedPart { name: String, count: u32, part: u32 },
+    // The file changed since the run that saved the checkpoint.
+    #[error("{name} does not hash as it did when it was posted")]
+    Hash { name: String },
+}
+
 #[derive(Debug, Error)]
 pub enum PostJobError {
     #[error("the job has no file")]
@@ -655,9 +694,9 @@ pub enum PostJobError {
     #[error("the written NZB does not describe the post: {} faults", .0.len())]
     NzbFaults(Vec<NzbCheckFault>),
     #[error("the checkpoint does not fit the job: {0}")]
-    Checkpoint(String),
+    Checkpoint(CheckpointMisfit),
     #[error("the job's state could not be saved: {0}")]
-    StateSaveFailed(String),
+    StateSaveFailed(SaveFault),
 }
 
 impl PostJobError {
@@ -861,11 +900,12 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         if let Some(prior) = self.resume.prior
             && prior.files.len() != job.files.len()
         {
-            return Err(Halt::Post(PostJobError::Checkpoint(format!(
-                "{} files, the job has {}",
-                prior.files.len(),
-                job.files.len()
-            ))));
+            return Err(Halt::Post(PostJobError::Checkpoint(
+                CheckpointMisfit::Files {
+                    saved: prior.files.len(),
+                    job: job.files.len(),
+                },
+            )));
         }
         let posting_workers = usize::try_from(budget / per_article)
             .map_or(job.lane_count, |fit| fit.clamp(1, job.lane_count));

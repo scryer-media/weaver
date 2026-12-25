@@ -299,7 +299,7 @@ async fn an_sfv_names_the_pieces_whose_crcs_its_unanswered_entries_state() {
     let graph = run(&posts(true)).await;
     let twin = run(&posts(false)).await;
     assert_eq!(graph.status, twin.status, "{:?}", graph.failure);
-    assert_eq!(graph.failure_kind, twin.failure_kind);
+    assert_eq!(graph.failure_cause, twin.failure_cause);
     let mut named: Vec<(String, Vec<u8>)> = graph
         .files
         .iter()
@@ -378,7 +378,7 @@ async fn an_sfv_names_the_pieces_split_archive_volumes_and_the_job_ends_as_under
         graph.failure
     );
     assert_eq!(graph.status, posted_so.status, "{:?}", posted_so.failure);
-    assert_eq!(graph.failure_kind, posted_so.failure_kind);
+    assert_eq!(graph.failure_cause, posted_so.failure_cause);
 }
 
 // An SFV that names no file vouches for nothing: a piece lost whole beside

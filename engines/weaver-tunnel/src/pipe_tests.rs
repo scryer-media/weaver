@@ -1581,7 +1581,7 @@ fn only_a_full_tunnel_or_session_budget_is_a_capacity_refusal() {
         DialError::Skipped(crate::Skip::LegRevoked),
         DialError::Skipped(crate::Skip::RungsUnavailable),
         DialError::Timeout {
-            stage: crate::pipe::TimedOut::Stage("network route".into()),
+            stage: crate::pipe::TimedOut::NetworkRoute,
         },
         DialError::Egress(io::Error::other("down")),
         DialError::Refused(io::Error::from(io::ErrorKind::ConnectionRefused)),
@@ -5450,7 +5450,7 @@ fn an_error_naming_an_i2p_destination_shows_only_its_kind() {
             Naming::ProxyOnly { suffix: ".onion" }
                 .admit(&at(host, Purpose::Probe))
                 .unwrap_err(),
-            Refusing("no names").refuse(host).unwrap_err(),
+            Refusing(&NamesRefused::Unscoped).refuse(host).unwrap_err(),
             DialError::Hop {
                 proxy: 1,
                 source: crate::transport::hop_before(host, 80, Reply::Silent),
@@ -5568,4 +5568,27 @@ fn an_unanswered_destination_is_carried_as_its_fault() {
         matches!(&hop, DialError::Hop { proxy: 2, source } if crate::transport::is_silent_hop_before(source)),
         "{hop:?}"
     );
+}
+
+// What a chain says of a stage that carries no datagrams for the next.
+#[test]
+fn a_carrier_that_cannot_carry_reads_as_its_cause_says() {
+    use crate::{Skip, pipe::NoCarrier};
+    for (carrier, words) in [
+        (
+            NoCarrier::Unavailable(Box::new(Skip::RungsUnavailable)),
+            "proxy 1 cannot carry proxy 2: all rungs are unavailable",
+        ),
+        (
+            NoCarrier::Stage("http proxy".into()),
+            "proxy 1 cannot carry proxy 2: http proxy",
+        ),
+    ] {
+        let skip = Skip::CannotCarry {
+            beneath: 1,
+            proxy: 2,
+            carrier,
+        };
+        assert_eq!(skip.to_string(), words);
+    }
 }

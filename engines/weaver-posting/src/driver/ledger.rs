@@ -23,8 +23,9 @@ use weaver_nntp::{NntpError, PostDisposition, PostFailure, PostPoint, PostVerdic
 use super::checkpoint::SaveState;
 use super::stack::{ReadyArticle, Stack};
 use super::{
-    CHECK_BATCH, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, PartFailure, PostJob, PostJobError,
-    PostProgress, PostStage, Run, ServerRefusal, WholeFileHashes, reply_line, reply_text,
+    CHECK_BATCH, CheckpointMisfit, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, PartFailure, PostJob,
+    PostJobError, PostProgress, PostStage, Run, ServerRefusal, WholeFileHashes, reply_line,
+    reply_text,
 };
 use crate::archive::ArchiveCheckpoint;
 use crate::buffer::Reservation;
@@ -1175,30 +1176,33 @@ impl State {
             .filter(|saved| saved.delivered.parts() > 0)
         {
             if saved.delivered.parts() != count {
-                return Err(PostJobError::Checkpoint(format!(
-                    "{name} has {count} parts, the checkpoint {}",
-                    saved.delivered.parts()
-                )));
+                return Err(PostJobError::Checkpoint(CheckpointMisfit::Parts {
+                    name: name.clone(),
+                    count,
+                    saved: saved.delivered.parts(),
+                }));
             }
             if saved.mark > count {
-                return Err(PostJobError::Checkpoint(format!(
-                    "mark {} past the {count} parts of {name}",
-                    saved.mark
-                )));
+                return Err(PostJobError::Checkpoint(CheckpointMisfit::Mark {
+                    name: name.clone(),
+                    count,
+                    mark: saved.mark,
+                }));
             }
             for exception in &saved.exceptions {
                 if exception.part >= count {
-                    return Err(PostJobError::Checkpoint(format!(
-                        "part {} of {name} is past its {count}",
-                        exception.part + 1,
-                    )));
+                    return Err(PostJobError::Checkpoint(CheckpointMisfit::ExceptionPart {
+                        name: name.clone(),
+                        count,
+                        part: exception.part,
+                    }));
                 }
                 if exception.attempt > job.limits.max_attempt() {
-                    return Err(PostJobError::Checkpoint(format!(
-                        "part {} of {name} is on try {}, past the job's reposts",
-                        exception.part + 1,
-                        exception.attempt
-                    )));
+                    return Err(PostJobError::Checkpoint(CheckpointMisfit::Attempt {
+                        name: name.clone(),
+                        part: exception.part,
+                        attempt: exception.attempt,
+                    }));
                 }
                 if exception.attempt > 0 {
                     file.attempts.insert(exception.part, exception.attempt);
@@ -1209,10 +1213,11 @@ impl State {
             }
             for &(part, stable) in &saved.owed {
                 if part >= count {
-                    return Err(PostJobError::Checkpoint(format!(
-                        "part {} of {name} owes a check past its {count}",
-                        part + 1,
-                    )));
+                    return Err(PostJobError::Checkpoint(CheckpointMisfit::OwedPart {
+                        name: name.clone(),
+                        count,
+                        part,
+                    }));
                 }
                 if !saved.delivered.get(part) {
                     file.owed.insert(part, stable);
@@ -1316,10 +1321,9 @@ impl State {
         }
         let saved = file.prior.take().and_then(|prior| prior.hashes);
         if saved.is_some_and(|saved| saved != hashes) {
-            self.stop_with(PostJobError::Checkpoint(format!(
-                "{} does not hash as it did when it was posted",
-                job.files[index as usize].name
-            )));
+            self.stop_with(PostJobError::Checkpoint(CheckpointMisfit::Hash {
+                name: job.files[index as usize].name.clone(),
+            }));
             return;
         }
         file.hashes = Some(hashes);

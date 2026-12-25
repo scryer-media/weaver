@@ -170,7 +170,9 @@ fn assert_fails_for(outcome: &Outcome, name: &str) {
     assert_eq!(
         outcome.status,
         Some(JobStatus::Failed {
-            error: format!("no file was delivered whole; 1 short: {name}")
+            error: crate::jobs::job_failure::JobFailure::files_damaged(format_args!(
+                "no file was delivered whole; 1 short: {name}"
+            ))
         }),
         "{:?}",
         outcome.files.keys()

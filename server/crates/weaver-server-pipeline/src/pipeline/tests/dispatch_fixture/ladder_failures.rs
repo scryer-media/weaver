@@ -187,10 +187,10 @@ impl DispatchFixture {
     pub fn login_refusal_count(&self, id: JobId) -> usize {
         self.0.login_refusals[&id].len()
     }
-    pub fn fail_job_on_health(&mut self, id: JobId, error: String) {
+    pub fn fail_job_on_health(&mut self, id: JobId, error: crate::jobs::job_failure::JobFailure) {
         self.0.fail_job_on_health(id, error);
     }
-    pub fn fail_job(&mut self, id: JobId, error: String) {
+    pub fn fail_job(&mut self, id: JobId, error: crate::jobs::job_failure::JobFailure) {
         self.0.fail_job(id, error);
     }
     pub fn pool_generation(&self) -> u64 {

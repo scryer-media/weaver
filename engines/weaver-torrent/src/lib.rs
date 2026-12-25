@@ -134,7 +134,7 @@ pub use session::{
     MetadataFetch, MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits, SessionOptions,
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
-pub use ssl::SslIdentity;
+pub use ssl::{SslIdentity, SslIdentityFault};
 pub use stream_connect::{
     ByKind, Capabilities, ConnectionKind, ConnectionOptions, DialOrder, DialOrders, Names,
 };

@@ -51,7 +51,7 @@ impl Routes for Offline {
                 names: Some(ResolvedBy::Host),
                 down: Some(
                     weaver_server_core::torrents::sessions::RouteFailure::leg_down(
-                        "offline".into(),
+                        weaver_server_core::proxies::LegDown::said("offline"),
                     ),
                 ),
                 members: Vec::new(),
@@ -63,7 +63,11 @@ impl Routes for Offline {
         &self,
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
-        Some(weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into()))
+        Some(
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            ),
+        )
     }
 
     fn open<'life0, 'life1, 'async_trait>(
@@ -76,7 +80,11 @@ impl Routes for Offline {
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err(LegFault::Route("offline".to_owned())) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(

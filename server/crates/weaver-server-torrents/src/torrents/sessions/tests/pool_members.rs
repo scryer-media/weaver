@@ -674,7 +674,10 @@ async fn a_member_whose_tunnel_cannot_open_is_passed_over_after_repeated_failure
         .iter()
         .find(|candidate| candidate.candidate == 1)
         .unwrap();
-    assert_eq!(one.state, "SUSPECT");
+    assert_eq!(
+        one.state,
+        weaver_nntp::candidate_plan::CandidateState::Suspect
+    );
     assert_eq!(one.failures, 2);
 
     sessions.session(&plan, &IDENTITY.identity()).await.unwrap();

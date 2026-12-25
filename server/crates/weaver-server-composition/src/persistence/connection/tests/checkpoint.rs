@@ -155,7 +155,6 @@ async fn paused_checkpoints_release_execution(direct_lanes: bool) {
         job_id: other,
         history: Box::new(postgres_sample_history(other)),
         typed_terminal_cause: None,
-        failure_kind: None,
         committed: Some(committed),
     });
     archived.await.unwrap();
@@ -1128,15 +1127,10 @@ async fn successful_archives_clear_only_their_cancelled_checkpoint_failures() {
         control.cancel();
         assert!(completion.await.unwrap().is_err());
     }
-    db.try_queue_archive_job_with_terminal_cause(
-        jobs[0],
-        postgres_sample_history(jobs[0]),
-        None,
-        None,
-    )
-    .unwrap()
-    .await
-    .unwrap();
+    db.try_queue_archive_job_with_terminal_cause(jobs[0], postgres_sample_history(jobs[0]), None)
+        .unwrap()
+        .await
+        .unwrap();
     assert!(db.flush_write_queue().await.is_err());
     assert!(!db.checkpoint_failures.borrow().contains_key(&jobs[0]));
     execute(
@@ -1150,7 +1144,6 @@ async fn successful_archives_clear_only_their_cancelled_checkpoint_failures() {
                 .iter()
                 .map(|job| (*job, postgres_sample_history(*job)))
                 .collect(),
-            None,
         )
         .unwrap()
         .await
@@ -1162,7 +1155,7 @@ async fn successful_archives_clear_only_their_cancelled_checkpoint_failures() {
     assert_eq!(remaining, vec![jobs[2]]);
     execute(&db, "DROP TRIGGER reject_history", vec![]);
     let failed = db
-        .try_queue_archive_jobs(vec![(jobs[2], postgres_sample_history(jobs[2]))], None)
+        .try_queue_archive_jobs(vec![(jobs[2], postgres_sample_history(jobs[2]))])
         .unwrap()
         .await
         .unwrap();

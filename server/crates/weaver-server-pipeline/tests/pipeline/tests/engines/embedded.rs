@@ -12,7 +12,7 @@ use super::archive_scenario_fixtures::embedded::{
     assert_record_rebuilt, delivered, flipped, members, stored,
 };
 use super::harness::{ARTICLE, Claim, Outcome, Post, Scenario, par2_set, par3_set, payload, run};
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::protected_rar4_store_set;
 use crate::pipeline::tests::direct_store::{protected_store_set, single_member_store_set};
 use weaver_graph::recovery::RepairOutcome;
@@ -155,7 +155,7 @@ async fn a_trailing_par3_losing_its_only_block_ends_partial_for_repair() {
         "{:?}",
         graph.failure
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert_eq!(graph.graph().blocks_reachable, 0);
     assert_eq!(
         graph.graph().outcomes,

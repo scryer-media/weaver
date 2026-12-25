@@ -20,7 +20,7 @@ use weaver_server_core::operations::metrics::MetricsSnapshot;
 use weaver_server_core::{is_public_history_attribute_key, split_history_metadata};
 
 use super::release_display::release_display_info;
-use crate::refusal_code::RefusalCode;
+use crate::refusal_code::{RefusalCode, RefusalWord};
 use crate::system::types::{DownloadBlock, Metrics};
 use weaver_server_core::jobs::wait_reason::{WaitCode, WaitReason};
 
@@ -1384,7 +1384,7 @@ impl From<&DuplicateDecision> for DuplicateDecisionInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
+#[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct SubmissionResult {
     pub accepted: bool,
     pub status: SubmissionStatus,
@@ -1393,7 +1393,7 @@ pub struct SubmissionResult {
     pub item: Option<QueueItem>,
     pub duplicate_decision: Option<DuplicateDecisionInfo>,
     pub semantic_duplicate: Option<SemanticDuplicateAdmissionInfo>,
-    pub error_code: Option<String>,
+    pub error_code: Option<RefusalWord>,
     pub message: Option<String>,
 }
 
@@ -1410,7 +1410,7 @@ pub struct CancelJobResult {
     pub id: u64,
     pub cancelled: bool,
     /// `NOT_FOUND`, `CONFLICT` or `INTERNAL` when the job was not cancelled.
-    pub error_code: Option<String>,
+    pub error_code: Option<RefusalWord>,
     pub message: Option<String>,
 }
 
@@ -2499,7 +2499,34 @@ fn wait_reason_for(info: &weaver_server_core::JobInfo) -> Option<QueueWaitReason
     {
         Some(WaitCode::DiskSpace) => return Some(QueueWaitReason::DiskSpace),
         Some(WaitCode::DiskTooSmall) => return Some(QueueWaitReason::DiskTooSmall),
-        _ => {}
+        None
+        | Some(
+            WaitCode::Restoring
+            | WaitCode::Propagation
+            | WaitCode::NzbSlot
+            | WaitCode::BytePressure
+            | WaitCode::NoServer
+            | WaitCode::Checkpoint
+            | WaitCode::ConnectionsPosting
+            | WaitCode::ConnectionCapacity
+            | WaitCode::ServerQuota
+            | WaitCode::NoEligibleServer
+            | WaitCode::RouteFull
+            | WaitCode::LaneReplaced
+            | WaitCode::Connecting
+            | WaitCode::Transport
+            | WaitCode::LoginBlocked
+            | WaitCode::DiskFull
+            | WaitCode::GoalMet
+            | WaitCode::Held(_)
+            | WaitCode::FetchTrackers
+            | WaitCode::FetchDiscovery
+            | WaitCode::FetchWaiting
+            | WaitCode::ListersUnknown
+            | WaitCode::CopyFailed
+            | WaitCode::LinkedFiles
+            | WaitCode::ListedFiles,
+        ) => {}
     }
     match info.post_state {
         weaver_server_core::PostState::QueuedRepair => Some(QueueWaitReason::RepairCapacity),

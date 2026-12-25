@@ -1061,7 +1061,7 @@ impl Pipeline {
                 )
             }) && let Err(error) = self.start_move_to_complete(job_id).await
             {
-                self.fail_job(job_id, error.to_string());
+                self.fail_job(job_id, error.failure());
             }
         }
         // The pause held every graph job's repair and extraction slots. Each

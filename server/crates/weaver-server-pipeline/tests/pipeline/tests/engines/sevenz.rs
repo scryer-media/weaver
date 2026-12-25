@@ -23,7 +23,7 @@ use super::harness::{
 };
 use super::sevenz_fixtures::store::{SECRET, assert_members, packed_end, sealed_header, stored};
 use super::sevenz_fixtures::{container, delivered, members, split};
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
 use crate::pipeline::tests::direct_store::scenarios::sevenz_store::{Entry, build_7z_shaped};
 use sevenz_turbo::encoder_options::{AesEncoderOptions, Lzma2Options};
@@ -312,8 +312,8 @@ async fn an_aes_stored_7z_without_a_password_fails_for_it() {
         graph.status
     );
     assert_eq!(
-        graph.failure_kind,
-        Some(HistoryFailureKind::Password),
+        graph.failure_cause,
+        Some(JobFailureCode::PasswordRequired),
         "failure kind",
     );
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
@@ -434,7 +434,7 @@ async fn a_coded_aes_7z_no_candidate_opens_keeps_no_more_than_was_posted() {
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Password));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
     assert!(
         graph.graph().scratch <= posted,
         "the working directory held {} bytes, {posted} were posted",
@@ -646,7 +646,7 @@ async fn a_7z_whose_end_header_is_cut_short_is_refused_and_fails() {
         Some("lantern.7z never placed every member it named")
     );
     assert!(graph.files.is_empty(), "graph: {:?}", graph.files.keys());
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Unpack));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::ArchiveUnreadable));
     assert!(
         graph.refetched().is_empty(),
         "graph: {:?}",
@@ -686,7 +686,7 @@ async fn an_lzma2_7z_with_its_end_header_damaged_past_par2_is_refused() {
         "graph: {:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert!(
         graph.refetched().is_empty(),
         "graph: {:?}",
@@ -734,7 +734,7 @@ async fn a_split_7z_whose_last_volume_is_cut_short_delivers_no_volume_whole() {
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Unpack));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::ArchiveUnreadable));
 }
 
 // An AES-stored 7z whose one file is larger than any a password is proved

@@ -15,8 +15,11 @@ use weaver_tunnel::{
     pipe::{DialError, Resolution},
 };
 
-use super::{Consumer, FetchAttempt, ProxyRuntime};
+use super::{BridgeFault, Consumer, FetchAttempt, Held, ProxyRuntime, RouteError};
 use weaver_server_base::security::is_blocked_egress_ip;
+
+// Why a text is no URL.
+pub type UrlFault = <reqwest::Url as std::str::FromStr>::Err;
 
 // One concrete path an HTTP fetch can take: it resolves names the way its
 // exit does, and dials the addresses the fetch pinned for a name.
@@ -46,7 +49,7 @@ pub struct FetchOptions {
 
 // Why a path refused a destination before any request went out.
 pub enum AdmitError {
-    Url(String),
+    Url(UrlRefused),
     // The path's resolver failed.
     Resolve(DialError),
     // The path's resolver found no address.
@@ -54,6 +57,26 @@ pub enum AdmitError {
     // The host resolves to an address private destinations are refused at.
     Private,
 }
+
+// Why a URL names no destination a fetch could go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlRefused {
+    Scheme,
+    NoHost,
+    Port,
+}
+
+impl std::fmt::Display for UrlRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Scheme => "URL must use http or https",
+            Self::NoHost => "URL must include a host",
+            Self::Port => "invalid URL port",
+        })
+    }
+}
+
+impl std::error::Error for UrlRefused {}
 
 pub struct Admitted {
     pub host: String,
@@ -71,16 +94,16 @@ pub async fn admit(
     allow_private_network: bool,
 ) -> Result<Admitted, AdmitError> {
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(AdmitError::Url("URL must use http or https".into()));
+        return Err(AdmitError::Url(UrlRefused::Scheme));
     }
     let host = url
         .host_str()
-        .ok_or_else(|| AdmitError::Url("URL must include a host".into()))?
+        .ok_or(AdmitError::Url(UrlRefused::NoHost))?
         .trim_matches(['[', ']'])
         .to_owned();
     let port = url
         .port_or_known_default()
-        .ok_or_else(|| AdmitError::Url("invalid URL port".into()))?;
+        .ok_or(AdmitError::Url(UrlRefused::Port))?;
     let addresses = check_host(path, &host, allow_private_network).await?;
     Ok(Admitted {
         host,
@@ -110,7 +133,7 @@ async fn check_host(
 }
 
 // A local SOCKS bridge onto `path`, up until it is dropped or revoked.
-pub fn start_bridge(path: Arc<dyn FetchPath>) -> Result<Arc<Bridge>, String> {
+pub fn start_bridge(path: Arc<dyn FetchPath>) -> Result<Arc<Bridge>, BridgeFault> {
     let budget = path.budget();
     bridge_onto(path, budget)
 }
@@ -128,7 +151,7 @@ pub struct PathBridge {
 }
 
 impl PathBridge {
-    pub fn onto(path: Arc<dyn FetchPath>) -> Result<Self, String> {
+    pub fn onto(path: Arc<dyn FetchPath>) -> Result<Self, BridgeFault> {
         Ok(Self {
             bridge: start_bridge(path.clone())?,
             path,
@@ -143,16 +166,26 @@ impl PathBridge {
 pub fn bridge_onto(
     provider: Arc<dyn TunnelProvider>,
     budget: Duration,
-) -> Result<Arc<Bridge>, String> {
+) -> Result<Arc<Bridge>, BridgeFault> {
+    bridge_with(&tokio::runtime::Handle::current(), provider, budget)
+}
+
+// A bridge onto `provider` whose work runs on `handle`, open to those who
+// hold its credentials alone.
+pub(super) fn bridge_with(
+    handle: &tokio::runtime::Handle,
+    provider: Arc<dyn TunnelProvider>,
+    budget: Duration,
+) -> Result<Arc<Bridge>, BridgeFault> {
     let mut secret = [0u8; 32];
-    getrandom::fill(&mut secret).map_err(|_| "could not generate bridge credentials")?;
+    getrandom::fill(&mut secret).map_err(|_| BridgeFault::Credentials)?;
     Bridge::start(
-        &tokio::runtime::Handle::current(),
+        handle,
         provider,
         budget,
         ("weaver".into(), hex::encode(secret)),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|error| BridgeFault::Start(Held::new(error)))
 }
 
 // The path's resolver knows the host by no address the path can dial.
@@ -168,6 +201,26 @@ impl std::fmt::Display for NoAddress {
 }
 
 impl std::error::Error for NoAddress {}
+
+// Why a path carried nothing, where no dial or lookup of it says so.
+#[derive(Debug)]
+enum PathFault {
+    // The bridge onto it did not start.
+    BridgeDown { label: &'static str },
+    // Its bridge or its client failed before a dial went through.
+    NotCarried { label: &'static str },
+}
+
+impl std::fmt::Display for PathFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BridgeDown { label } => write!(f, "{label} route bridge failed"),
+            Self::NotCarried { label } => write!(f, "{label} transport or routed DNS failed"),
+        }
+    }
+}
+
+impl std::error::Error for PathFault {}
 
 fn no_address(label: &'static str) -> DialError {
     DialError::Egress(std::io::Error::new(
@@ -226,8 +279,8 @@ impl TunnelProvider for Checked {
                 }
                 .engine());
             }
-            Err(AdmitError::Url(message)) => {
-                return Err(weaver_tunnel::HopFault::Above(message.into()).engine());
+            Err(AdmitError::Url(refused)) => {
+                return Err(weaver_tunnel::HopFault::Above(refused.into()).engine());
             }
         }
         self.path.dial_observed(host, port, observed).await
@@ -273,10 +326,7 @@ where
     Fut: std::future::Future<Output = Result<T, E>>,
 {
     let status = runtime.route(consumer, Duration::from_secs(30))?;
-    let attempts = runtime
-        .network
-        .fetch_attempts(consumer, status)
-        .map_err(FetchFailure::no_route)?;
+    let attempts = runtime.network.fetch_attempts(consumer, status)?;
     // What the latest attempt that failed to carry the operation failed of.
     let mut failed = FetchFailureKind::NoRoute;
     // Whose failure that makes it: the destination's once a path was open.
@@ -305,13 +355,13 @@ where
             let builder = super::android_tls::configure(builder);
             let client = through_bridge(builder, &bridge)?
                 .build()
-                .map_err(|e| e.to_string())?;
+                .map_err(|error| BridgeFault::Client(Held::new(error)))?;
             Ok((bridge, client))
         });
         let Ok((_bridge, client)) = built else {
-            attempt.report(Some(&DialError::Egress(std::io::Error::other(format!(
-                "{label} route bridge failed"
-            )))));
+            attempt.report(Some(&DialError::Egress(std::io::Error::other(
+                PathFault::BridgeDown { label },
+            ))));
             continue;
         };
         let result = tokio::select! {
@@ -335,7 +385,7 @@ where
                 attempt.report(Some(&error));
                 at = at.or(FailedAt::of(&error));
                 if matches!(error.as_ref(), DialError::Fatal(_)) {
-                    return Err(FetchFailure::new(kind, error.to_string())
+                    return Err(FetchFailure::new(kind, FetchCause::Dial(Held::from(error)))
                         .at(at)
                         .asked_if(asked));
                 }
@@ -346,7 +396,7 @@ where
                 attempt.report(None);
                 return Err(FetchFailure::new(
                     FetchFailureKind::AddressRefused,
-                    format!("{label} destination address is not allowed"),
+                    FetchCause::AddressRefused { label },
                 )
                 .asked_if(asked));
             }
@@ -411,13 +461,13 @@ pub async fn routed_send(
             let answered = async move {
                 let response = sent
                     .await
-                    .map_err(|error| FetchFailure::of_request(request.label, &error))?;
+                    .map_err(|error| FetchFailure::of_request(request.label, error))?;
                 let reply = RoutedReply {
                     status: response.status(),
                     headers: response.headers().clone(),
                 };
                 // The answer is its head: a body that breaks off changes nothing.
-                let _ = read_bounded_body(response, DISCARDED_BODY_BYTES).await;
+                let _ = read_body(response, DISCARDED_BODY_BYTES).await;
                 Ok(reply)
             };
             async move {
@@ -432,7 +482,9 @@ pub async fn routed_send(
                     answered = answered => answered,
                     () = silent => Err(FetchFailure::new(
                         FetchFailureKind::TimedOut,
-                        format!("{} request timed out after its route connected", request.label),
+                        FetchCause::Unanswered {
+                            label: request.label,
+                        },
                     )),
                 }
             }
@@ -447,7 +499,7 @@ pub async fn routed_send(
 pub fn through_bridge(
     builder: reqwest::ClientBuilder,
     bridge: &Bridge,
-) -> Result<reqwest::ClientBuilder, String> {
+) -> Result<reqwest::ClientBuilder, BridgeFault> {
     bridged(builder, bridge, "socks5h")
 }
 
@@ -455,12 +507,14 @@ fn bridged(
     builder: reqwest::ClientBuilder,
     bridge: &Bridge,
     scheme: &str,
-) -> Result<reqwest::ClientBuilder, String> {
-    let addr = bridge.addr().map_err(|e| e.to_string())?;
+) -> Result<reqwest::ClientBuilder, BridgeFault> {
+    let addr = bridge
+        .addr()
+        .map_err(|error| BridgeFault::Address(Held::new(error)))?;
     let (user, password) = bridge.credentials();
     Ok(builder.no_proxy().proxy(
         reqwest::Proxy::all(format!("{scheme}://{addr}"))
-            .map_err(|e| e.to_string())?
+            .map_err(|error| BridgeFault::Client(Held::new(error)))?
             .basic_auth(user, password),
     ))
 }
@@ -497,14 +551,6 @@ impl RoutedBody {
     }
 }
 
-// Reads a whole body, refusing one larger than `limit`. A body that breaks
-// off fails the read only: the path carried it.
-pub async fn read_body(response: reqwest::Response, limit: u64) -> Result<Vec<u8>, String> {
-    read_bounded_body(response, limit)
-        .await
-        .map_err(|error| error.to_string())
-}
-
 // Why a body was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyError {
@@ -521,11 +567,11 @@ impl std::fmt::Display for BodyError {
     }
 }
 
-// `read_body`, its refusal told apart.
-pub async fn read_bounded_body(
-    mut response: reqwest::Response,
-    limit: u64,
-) -> Result<Vec<u8>, BodyError> {
+impl std::error::Error for BodyError {}
+
+// Reads a whole body, refusing one larger than `limit`. A body that breaks
+// off fails the read only: the path carried it.
+pub async fn read_body(mut response: reqwest::Response, limit: u64) -> Result<Vec<u8>, BodyError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit)
@@ -551,16 +597,126 @@ pub async fn read_bounded_body(
     Ok(body)
 }
 
-// Why a routed fetch failed, by kind, with the sentence it reports.
+// Why a routed fetch failed: its kind, and the cause it reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchFailure {
     pub kind: FetchFailureKind,
-    pub message: String,
+    pub cause: FetchCause,
     pub at: FailedAt,
     // Whether the destination may have been asked, on any path: false only
     // where no request left on one.
     pub asked: bool,
 }
+
+// What a routed fetch failed of, one variant per cause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchCause {
+    // The consumer's route gave no path to try.
+    Route(RouteError),
+    // A dial or lookup no other path can better.
+    Dial(Held<DialError>),
+    AddressRefused {
+        label: &'static str,
+    },
+    NotHttps {
+        label: &'static str,
+    },
+    Url(UrlRefused),
+    Redirect(RedirectFault),
+    // The destination's certificate failed verification.
+    TlsRefused {
+        label: &'static str,
+    },
+    Request {
+        label: &'static str,
+        fault: RequestFault,
+    },
+    // A path connected, and the request on it was cut.
+    Cut {
+        label: &'static str,
+    },
+    // A path connected, and no answer came in time.
+    Unanswered {
+        label: &'static str,
+    },
+    // No path carried the fetch.
+    Exhausted {
+        label: &'static str,
+    },
+}
+
+impl std::fmt::Display for FetchCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Route(error) => write!(f, "{error}"),
+            Self::Dial(error) => write!(f, "{error}"),
+            Self::AddressRefused { label } => {
+                write!(f, "{label} destination address is not allowed")
+            }
+            Self::NotHttps { label } => write!(f, "{label} URL must use https"),
+            Self::Url(refused) => write!(f, "{refused}"),
+            Self::Redirect(fault) => write!(f, "{fault}"),
+            Self::TlsRefused { label } => write!(f, "{label} TLS verification failed"),
+            Self::Request { label, fault } => write!(f, "{label} request failed: {fault}"),
+            Self::Cut { label } => {
+                write!(f, "{label} request failed after its route connected")
+            }
+            Self::Unanswered { label } => {
+                write!(f, "{label} request timed out after its route connected")
+            }
+            Self::Exhausted { label } => {
+                write!(f, "{label} request failed on all permitted routes")
+            }
+        }
+    }
+}
+
+// What a request handed to the client failed of. It says the causes below
+// the client's own text, which names the URL, and so never the URL.
+#[derive(Clone)]
+pub struct RequestFault(Arc<dyn std::error::Error + Send + Sync>);
+
+impl RequestFault {
+    pub fn new(error: reqwest::Error) -> Self {
+        Self(Arc::new(error.without_url()))
+    }
+    // A failure below which nothing says more.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unsaid() -> Self {
+        Self(Arc::new(UrlRefused::NoHost))
+    }
+}
+
+impl std::fmt::Display for RequestFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut source = self.0.source();
+        let mut first = true;
+        while let Some(error) = source {
+            if !first {
+                f.write_str(": ")?;
+            }
+            write!(f, "{error}")?;
+            first = false;
+            source = error.source();
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for RequestFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+// Two faults are the same when they say the same.
+impl PartialEq for RequestFault {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for RequestFault {}
 
 // Whose failure a routed fetch ended for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,33 +777,26 @@ pub enum FetchFailureKind {
 }
 
 impl FetchFailure {
-    pub fn new(kind: FetchFailureKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: FetchFailureKind, cause: FetchCause) -> Self {
         Self {
             kind,
-            message: message.into(),
+            cause,
             at: FailedAt::Destination,
             asked: true,
         }
     }
 
-    fn no_route(message: impl Into<String>) -> Self {
-        Self {
-            at: FailedAt::Route,
-            asked: false,
-            ..Self::new(FetchFailureKind::NoRoute, message)
-        }
-    }
-
     // The failure of a request a path carried, which its destination failed.
-    pub(crate) fn of_request(label: &str, error: &reqwest::Error) -> Self {
-        let kind = if weaver_nntp::tls::is_certificate_error(error) {
+    pub(crate) fn of_request(label: &'static str, error: reqwest::Error) -> Self {
+        let kind = if weaver_nntp::tls::is_certificate_error(&error) {
             FetchFailureKind::Tls
         } else if error.is_timeout() {
             FetchFailureKind::TimedOut
         } else {
             FetchFailureKind::Connection
         };
-        Self::new(kind, format!("{label} request failed: {}", causes(error)))
+        let fault = RequestFault::new(error);
+        Self::new(kind, FetchCause::Request { label, fault })
     }
 
     fn at(self, at: FailedAt) -> Self {
@@ -686,31 +835,38 @@ impl FetchFailure {
     }
 
     // No path carried the fetch; `kind` is what the last one failed of.
-    fn exhausted(kind: FetchFailureKind, label: &str) -> Self {
-        Self::new(
-            kind,
-            format!("{label} request failed on all permitted routes"),
-        )
+    fn exhausted(kind: FetchFailureKind, label: &'static str) -> Self {
+        Self::new(kind, FetchCause::Exhausted { label })
     }
 }
 
-impl From<super::RouteError> for FetchFailure {
-    fn from(error: super::RouteError) -> Self {
+impl From<RouteError> for FetchFailure {
+    fn from(error: RouteError) -> Self {
         let kind = match error {
-            super::RouteError::Changing => FetchFailureKind::RoutesChanging,
-            _ => FetchFailureKind::NoRoute,
+            RouteError::Changing => FetchFailureKind::RoutesChanging,
+            RouteError::Refused(_)
+            | RouteError::Missing(_)
+            | RouteError::ConsumerGone
+            | RouteError::Invalid(_)
+            | RouteError::Stopped
+            | RouteError::Full
+            | RouteError::Allocation(_)
+            | RouteError::LegDown(_)
+            | RouteError::MemberUnusable { .. }
+            | RouteError::NoFetches(_)
+            | RouteError::Fault(_) => FetchFailureKind::NoRoute,
         };
         Self {
             at: FailedAt::Route,
             asked: false,
-            ..Self::new(kind, error.to_string())
+            ..Self::new(kind, FetchCause::Route(error))
         }
     }
 }
 
 impl std::fmt::Display for FetchFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        std::fmt::Display::fmt(&self.cause, f)
     }
 }
 
@@ -719,7 +875,7 @@ impl std::error::Error for FetchFailure {}
 // Callers that report a plain string keep `?` working, with the same text.
 impl From<FetchFailure> for String {
     fn from(failure: FetchFailure) -> Self {
-        failure.message
+        failure.to_string()
     }
 }
 
@@ -733,17 +889,42 @@ pub enum AttemptError {
     // The request failed once it was handed to the client, before its
     // response came: the path's failure unless the attempt's dial went
     // through it. `destination` is the hop's scheme, host and port.
-    Sent { destination: String, cause: String },
+    Sent {
+        destination: String,
+        cause: RequestFault,
+    },
     // The attempt's own time ran out on a hop to `destination`, its scheme,
     // host and port: the path's unless the attempt's dial went through it,
     // as for a request that fails once handed over.
-    TimedOut { destination: String },
+    TimedOut {
+        destination: String,
+    },
     // The destination is refused whichever path it is reached over.
     Destination(FetchFailure),
     // The path carried a response, but the fetch cannot go on from it: a
     // redirect it does not follow.
-    Answered(String),
+    Answered(RedirectFault),
 }
+
+// Why a redirect is not followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectFault {
+    NoLocation,
+    Invalid(UrlFault),
+    TooMany,
+}
+
+impl std::fmt::Display for RedirectFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoLocation => f.write_str("redirect missing Location"),
+            Self::Invalid(error) => write!(f, "invalid redirect: {error}"),
+            Self::TooMany => f.write_str("too many redirects"),
+        }
+    }
+}
+
+impl std::error::Error for RedirectFault {}
 
 // GETs `url` for `consumer` on the first of its route's paths that carries
 // it, in the order the route tries them, following redirects on that path.
@@ -761,10 +942,7 @@ where
 {
     let label = options.label;
     let status = runtime.route(consumer, Duration::from_secs(30))?;
-    let attempts = runtime
-        .network
-        .fetch_attempts(consumer, status)
-        .map_err(FetchFailure::no_route)?;
+    let attempts = runtime.network.fetch_attempts(consumer, status)?;
     // What the destination failed a request of, kept for when no later
     // attempt carries the fetch.
     let mut refused = None;
@@ -849,6 +1027,72 @@ pub struct PublicAddress {
     pub proxy_id: Option<u32>,
 }
 
+// Why a leg's public address is not known.
+#[derive(Debug, Clone)]
+pub enum PublicAddressFault {
+    // The leg has no path to ask over.
+    Route(RouteError),
+    // Every path of the leg went before it was asked over.
+    NoPath {
+        label: &'static str,
+    },
+    Destination(FetchFailure),
+    Redirect(RedirectFault),
+    Dial(Arc<DialError>),
+    // The hop to `destination`, its scheme, host and port.
+    TimedOut {
+        label: &'static str,
+        destination: String,
+    },
+    Cut {
+        label: &'static str,
+        destination: String,
+    },
+    NotCarried {
+        label: &'static str,
+    },
+    Status {
+        label: &'static str,
+        status: http::StatusCode,
+    },
+    Body(BodyError),
+    NoAddress {
+        label: &'static str,
+    },
+}
+
+impl std::fmt::Display for PublicAddressFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Route(error) => write!(f, "{error}"),
+            Self::NoPath { label } => write!(f, "{label} lookup found no path on the leg"),
+            Self::Destination(failure) => write!(f, "{failure}"),
+            Self::Redirect(fault) => write!(f, "{fault}"),
+            Self::Dial(error) => write!(f, "{error}"),
+            Self::TimedOut { label, destination } => {
+                write!(f, "{label} request to {destination} timed out")
+            }
+            Self::Cut { label, destination } => {
+                write!(f, "{label} request to {destination} failed")
+            }
+            Self::NotCarried { label } => write!(f, "{label} request could not be routed"),
+            Self::Status { label, status } => {
+                write!(f, "{label} service answered {}", status.as_u16())
+            }
+            Self::Body(error) => write!(f, "{error}"),
+            Self::NoAddress { label } => write!(f, "{label} service named no address"),
+        }
+    }
+}
+
+impl std::error::Error for PublicAddressFault {}
+
+impl From<RouteError> for PublicAddressFault {
+    fn from(error: RouteError) -> Self {
+        Self::Route(error)
+    }
+}
+
 // The one service a public address lookup asks, and only when the operator
 // asks for a lookup: it answers with the address the request came from.
 const PUBLIC_ADDRESS_URL: &str = "https://one.one.one.one/cdn-cgi/trace";
@@ -861,7 +1105,7 @@ pub async fn public_address(
     runtime: &ProxyRuntime,
     consumer: Consumer,
     position: usize,
-) -> Result<PublicAddress, String> {
+) -> Result<PublicAddress, PublicAddressFault> {
     let url = PUBLIC_ADDRESS_URL.parse().expect("public address URL");
     let options = FetchOptions {
         label: "Public address",
@@ -885,7 +1129,7 @@ pub async fn leg_public_address(
     position: usize,
     url: &reqwest::Url,
     options: &FetchOptions,
-) -> Result<PublicAddress, String> {
+) -> Result<PublicAddress, PublicAddressFault> {
     let label = options.label;
     let status = runtime.route(consumer, Duration::from_secs(30))?;
     let attempts = runtime
@@ -901,18 +1145,19 @@ pub async fn leg_public_address(
         let answer = async {
             let response = fetch_on(&path, url, options, &|request, _, _| request).await?;
             if !response.status().is_success() {
-                return Ok(Err(format!(
-                    "{label} service answered {}",
-                    response.status().as_u16()
-                )));
+                return Ok(Err(PublicAddressFault::Status {
+                    label,
+                    status: response.status(),
+                }));
             }
             Ok(read_body(response, PUBLIC_ADDRESS_BODY_LIMIT)
                 .await
+                .map_err(PublicAddressFault::Body)
                 .and_then(|body| {
-                    traced_address(&body).ok_or_else(|| format!("{label} service named no address"))
+                    traced_address(&body).ok_or(PublicAddressFault::NoAddress { label })
                 }))
         };
-        let result: Result<Result<IpAddr, String>, AttemptError> = tokio::select! {
+        let result: Result<Result<IpAddr, PublicAddressFault>, AttemptError> = tokio::select! {
             biased;
             _ = attempt.cancelled() => continue,
             result = answer => result,
@@ -927,26 +1172,32 @@ pub async fn leg_public_address(
                     proxy_id: attempt.exit_proxy(),
                 });
             }
-            Err(AttemptError::Destination(failure)) => return Err(failure.message),
-            Err(AttemptError::Answered(message)) => return Err(message),
+            Err(AttemptError::Destination(failure)) => {
+                return Err(PublicAddressFault::Destination(failure));
+            }
+            Err(AttemptError::Answered(fault)) => return Err(PublicAddressFault::Redirect(fault)),
             Err(error) => {
                 failure = Some(match (transport, error) {
                     (Some(error), _)
                     | (None, AttemptError::Routed(error) | AttemptError::Unresolved(error)) => {
-                        error.to_string()
+                        PublicAddressFault::Dial(error)
                     }
                     (None, AttemptError::TimedOut { destination }) => {
-                        format!("{label} request to {destination} timed out")
+                        PublicAddressFault::TimedOut { label, destination }
                     }
                     (None, AttemptError::Sent { destination, .. }) => {
-                        format!("{label} request to {destination} failed")
+                        PublicAddressFault::Cut { label, destination }
                     }
-                    (None, _) => format!("{label} request could not be routed"),
+                    (None, AttemptError::Route) => PublicAddressFault::NotCarried { label },
+                    (None, AttemptError::Destination(failure)) => {
+                        PublicAddressFault::Destination(failure)
+                    }
+                    (None, AttemptError::Answered(fault)) => PublicAddressFault::Redirect(fault),
                 });
             }
         }
     }
-    Err(failure.unwrap_or_else(|| format!("{label} lookup found no path on the leg")))
+    Err(failure.unwrap_or(PublicAddressFault::NoPath { label }))
 }
 
 // The address a trace answer names on its `ip=` line.
@@ -988,8 +1239,10 @@ pub fn judge(
     label: &'static str,
 ) -> Verdict {
     let failed_as = |error: Arc<DialError>, kind: FetchFailureKind| Verdict {
-        end: matches!(error.as_ref(), DialError::Fatal(_))
-            .then(|| Err(FetchFailure::new(kind, error.to_string()).at(FailedAt::of(&error)))),
+        end: matches!(error.as_ref(), DialError::Fatal(_)).then(|| {
+            let cause = FetchCause::Dial(Held::from(error.clone()));
+            Err(FetchFailure::new(kind, cause).at(FailedAt::of(&error)))
+        }),
         report: Report::Failed(error, kind),
     };
     let failed = |error: Arc<DialError>| {
@@ -1004,9 +1257,12 @@ pub fn judge(
             report: Report::Answered,
             end: Some(Ok(response)),
         },
-        Err(AttemptError::Answered(message)) => Verdict {
+        Err(AttemptError::Answered(fault)) => Verdict {
             report: Report::Answered,
-            end: Some(Err(FetchFailure::new(FetchFailureKind::Redirect, message))),
+            end: Some(Err(FetchFailure::new(
+                FetchFailureKind::Redirect,
+                FetchCause::Redirect(fault),
+            ))),
         },
         Err(AttemptError::Destination(failure)) => Verdict {
             report: Report::Nothing,
@@ -1027,7 +1283,7 @@ pub fn judge(
             Verdict {
                 report: Report::Carried(FetchFailure::new(
                     FetchFailureKind::Connection,
-                    format!("{label} request failed after its route connected"),
+                    FetchCause::Cut { label },
                 )),
                 end: None,
             }
@@ -1043,7 +1299,7 @@ pub fn judge(
             Verdict {
                 report: Report::Carried(FetchFailure::new(
                     FetchFailureKind::TimedOut,
-                    format!("{label} request timed out after its route connected"),
+                    FetchCause::Unanswered { label },
                 )),
                 end: None,
             }
@@ -1051,13 +1307,13 @@ pub fn judge(
         Err(AttemptError::Route | AttemptError::Sent { .. }) => {
             failed(Arc::new(DialError::Egress(std::io::Error::new(
                 std::io::ErrorKind::ConnectionReset,
-                format!("{label} transport or routed DNS failed"),
+                PathFault::NotCarried { label },
             ))))
         }
         // The time ran out before the attempt's dial went through: in the
         // lookup, the proxy, the tunnel or the connect.
         Err(AttemptError::TimedOut { .. }) => failed(Arc::new(DialError::Timeout {
-            stage: weaver_tunnel::pipe::TimedOut::Stage(format!("{label} route")),
+            stage: weaver_tunnel::pipe::TimedOut::Fetch { label },
         })),
     }
 }
@@ -1105,7 +1361,7 @@ where
         if options.https_only && current.scheme() != "https" {
             return Err(AttemptError::Destination(FetchFailure::new(
                 FetchFailureKind::Url,
-                format!("{label} URL must use https"),
+                FetchCause::NotHttps { label },
             )));
         }
         let builder = reqwest::Client::builder()
@@ -1121,14 +1377,15 @@ where
         let admitted = admit(path.as_ref(), &current, options.allow_private_network)
             .await
             .map_err(|error| match error {
-                AdmitError::Url(message) => {
-                    AttemptError::Destination(FetchFailure::new(FetchFailureKind::Url, message))
-                }
+                AdmitError::Url(refused) => AttemptError::Destination(FetchFailure::new(
+                    FetchFailureKind::Url,
+                    FetchCause::Url(refused),
+                )),
                 AdmitError::Resolve(error) => AttemptError::Unresolved(Arc::new(error)),
                 AdmitError::Empty => AttemptError::Unresolved(Arc::new(no_address(label))),
                 AdmitError::Private => AttemptError::Destination(FetchFailure::new(
                     FetchFailureKind::AddressRefused,
-                    format!("{label} destination address is not allowed"),
+                    FetchCause::AddressRefused { label },
                 )),
             })?;
         #[cfg(target_os = "android")]
@@ -1147,7 +1404,7 @@ where
                 if weaver_nntp::tls::is_certificate_error(&error) {
                     AttemptError::Destination(FetchFailure::new(
                         FetchFailureKind::Tls,
-                        format!("{label} TLS verification failed"),
+                        FetchCause::TlsRefused { label },
                     ))
                 } else if error.is_timeout() {
                     // The client's timeout is the attempt's: its time ran out.
@@ -1157,7 +1414,7 @@ where
                 } else {
                     AttemptError::Sent {
                         destination: scheme_host_port(&current),
-                        cause: causes(&error),
+                        cause: RequestFault::new(error),
                     }
                 }
             })?;
@@ -1175,12 +1432,12 @@ where
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| AttemptError::Answered("redirect missing Location".into()))?;
+            .ok_or(AttemptError::Answered(RedirectFault::NoLocation))?;
         current = current
             .join(location)
-            .map_err(|e| AttemptError::Answered(format!("invalid redirect: {e}")))?;
+            .map_err(|error| AttemptError::Answered(RedirectFault::Invalid(error)))?;
     }
-    Err(AttemptError::Answered("too many redirects".into()))
+    Err(AttemptError::Answered(RedirectFault::TooMany))
 }
 
 // `url` as scheme, host and port only: no credentials, path or query, which
@@ -1192,15 +1449,4 @@ fn scheme_host_port(url: &reqwest::Url) -> String {
         url.host_str().unwrap_or_default(),
         url.port_or_known_default().unwrap_or_default()
     )
-}
-
-// What a request failed of, below reqwest's own text, which names the URL.
-fn causes(error: &reqwest::Error) -> String {
-    let mut causes = Vec::new();
-    let mut source = std::error::Error::source(error);
-    while let Some(error) = source {
-        causes.push(error.to_string());
-        source = error.source();
-    }
-    causes.join(": ")
 }

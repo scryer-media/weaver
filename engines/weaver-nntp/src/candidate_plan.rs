@@ -50,13 +50,87 @@ pub enum Attempt<C> {
         announce: Option<Announce<C>>,
     },
     Wait(u64),
-    Fail(io::ErrorKind, String),
+    Fail(RaceFault),
+}
+
+// Why no candidate can be dialled, one variant per cause.
+#[derive(Clone, Debug)]
+pub enum RaceFault {
+    // No race has ended yet, or none said why it found nothing.
+    NoAddress,
+    // No candidate of the last race answered: its last failure.
+    Lost(std::sync::Arc<io::Error>),
+}
+
+impl RaceFault {
+    pub fn lost(error: io::Error) -> Self {
+        Self::Lost(std::sync::Arc::new(error))
+    }
+    pub fn kind(&self) -> io::ErrorKind {
+        match self {
+            Self::NoAddress => io::ErrorKind::AddrNotAvailable,
+            Self::Lost(error) => error.kind(),
+        }
+    }
+}
+
+impl Display for RaceFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAddress => f.write_str("no address answered"),
+            Self::Lost(error) => Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for RaceFault {}
+
+impl From<RaceFault> for io::Error {
+    fn from(fault: RaceFault) -> Self {
+        Self::new(fault.kind(), fault)
+    }
+}
+
+// What a plan makes of one of its candidates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateState {
+    // No race pinned a candidate lately, and none is raced again yet.
+    Holdoff,
+    // Failed as often in a row as passes it over.
+    Suspect,
+    Probing,
+    // The pin, with deliveries behind it.
+    Pinned,
+    // The pin, before deliveries have confirmed it.
+    Leader,
+    // Out-delivers the pin.
+    Challenger,
+    // Its last connect failed.
+    Failing,
+    Unmeasured,
+    Healthy,
+}
+
+impl CandidateState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Holdoff => "HOLDOFF",
+            Self::Suspect => "SUSPECT",
+            Self::Probing => "PROBING",
+            Self::Pinned => "PINNED",
+            Self::Leader => "LEADER",
+            Self::Challenger => "CHALLENGER",
+            Self::Failing => "FAILING",
+            Self::Unmeasured => "UNMEASURED",
+            Self::Healthy => "HEALTHY",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct CandidateSnapshot<C> {
     pub candidate: C,
-    pub state: &'static str,
+    pub state: CandidateState,
     pub connect_time: Option<Duration>,
     pub body_latency: Option<Duration>,
     pub failures: u32,
@@ -261,7 +335,7 @@ pub struct CandidatePlan<C: Candidate> {
     // A race some event asked for, still to run.
     pub(crate) pending: Option<RaceReason>,
     // Why the last race found nothing, handed to callers that waited on it.
-    pub(crate) last_race_error: Option<(io::ErrorKind, String)>,
+    pub(crate) last_race_error: Option<RaceFault>,
     // When a race last found no address, whether or not it kept a pin. Holds
     // further races off for the timing's `failed_race_holdoff`: every race
     // with nothing pinned, and a suspicion race on a kept pin.
@@ -281,7 +355,7 @@ pub(crate) enum Next<C> {
     },
     Race(RaceReason),
     Wait(u64),
-    Fail(io::ErrorKind, String),
+    Fail(RaceFault),
 }
 
 impl<C: Candidate> CandidatePlan<C> {
@@ -293,11 +367,9 @@ impl<C: Candidate> CandidatePlan<C> {
         let reason = match (self.pinned, self.pending) {
             (None, _) if self.failed_race_is_recent(now) => {
                 if self.candidates.is_empty() {
-                    let (kind, message) = self.last_race_error.clone().unwrap_or((
-                        io::ErrorKind::AddrNotAvailable,
-                        "no address answered".to_string(),
-                    ));
-                    return Next::Fail(kind, message);
+                    return Next::Fail(
+                        self.last_race_error.clone().unwrap_or(RaceFault::NoAddress),
+                    );
                 }
                 None
             }
@@ -654,7 +726,7 @@ impl<C: Candidate> CandidatePlan<C> {
                 announce,
             },
             Next::Wait(generation) => Attempt::Wait(generation),
-            Next::Fail(kind, message) => Attempt::Fail(kind, message),
+            Next::Fail(fault) => Attempt::Fail(fault),
         }
     }
     pub fn set_candidates(&mut self, candidates: Vec<C>, _now: Instant) {
@@ -768,7 +840,7 @@ impl<C: Candidate> CandidatePlan<C> {
     }
     pub fn race_finished(
         &mut self,
-        winner: Result<C, (io::ErrorKind, String)>,
+        winner: Result<C, RaceFault>,
         reason: RaceReason,
         now: Instant,
     ) {
@@ -804,7 +876,7 @@ impl<C: Candidate> CandidatePlan<C> {
         let mut snapshot = self.snapshot();
         if self.pinned.is_none() && self.failed_race_is_recent(now) {
             for candidate in &mut snapshot.candidates {
-                candidate.state = "HOLDOFF";
+                candidate.state = CandidateState::Holdoff;
             }
         }
         snapshot
@@ -825,23 +897,23 @@ impl<C: Candidate> CandidatePlan<C> {
                         state: if stats.consecutive_failures.max(stats.setup_failures)
                             >= SUSPECT_AFTER_FAILURES
                         {
-                            "SUSPECT"
+                            CandidateState::Suspect
                         } else if self.racing {
-                            "PROBING"
+                            CandidateState::Probing
                         } else if self.pinned == Some(candidate) {
                             if stats.delivery.samples >= DELIVERY_MIN_SAMPLES {
-                                "PINNED"
+                                CandidateState::Pinned
                             } else {
-                                "LEADER"
+                                CandidateState::Leader
                             }
                         } else if self.delivery_leader == Some(candidate) {
-                            "CHALLENGER"
+                            CandidateState::Challenger
                         } else if stats.failing() {
-                            "FAILING"
+                            CandidateState::Failing
                         } else if stats.connect_ewma.is_none() {
-                            "UNMEASURED"
+                            CandidateState::Unmeasured
                         } else {
-                            "HEALTHY"
+                            CandidateState::Healthy
                         },
                         connect_time: stats.connect_ewma,
                         body_latency: stats.body_latency_ewma,

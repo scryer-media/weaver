@@ -5,6 +5,7 @@ use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::model::ActiveStatus;
 use crate::jobs::model::HistoryStatus;
+use crate::jobs::model::StoredStatus;
 use crate::jobs::persistence::CompletedHashProvenance;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
@@ -101,7 +102,7 @@ fn create_and_load_active_job() {
     assert_eq!(jobs.len(), 1);
     let job = &jobs[&JobId(1)];
     assert_eq!(job.nzb_path, PathBuf::from("/tmp/test_1.nzb"));
-    assert_eq!(job.status, "queued");
+    assert_eq!(job.status, StoredStatus::Known(ActiveStatus::Queued));
     assert!(job.complete_files.is_empty());
 }
 
@@ -144,7 +145,7 @@ fn create_active_job_with_file_identities_roundtrips_initial_state() {
 
     let jobs = db.load_active_jobs().unwrap();
     let job = &jobs[&JobId(1)];
-    assert_eq!(job.status, "queued");
+    assert_eq!(job.status, StoredStatus::Known(ActiveStatus::Queued));
     assert_eq!(job.file_identities.len(), 2);
     assert_eq!(job.file_identities.get(&0), Some(&identities[0]));
     assert_eq!(job.file_identities.get(&1), Some(&identities[1]));
@@ -175,7 +176,10 @@ fn set_status() {
         .unwrap();
 
     let jobs = db.load_active_jobs().unwrap();
-    assert_eq!(jobs[&JobId(1)].status, "verifying");
+    assert_eq!(
+        jobs[&JobId(1)].status,
+        StoredStatus::Known(ActiveStatus::Verifying)
+    );
 }
 
 #[test]
@@ -199,12 +203,12 @@ fn set_runtime_state_roundtrip() {
 
     let jobs = db.load_active_jobs().unwrap();
     let recovered = &jobs[&JobId(1)];
-    assert_eq!(recovered.status, "paused");
+    assert_eq!(recovered.status, StoredStatus::Known(ActiveStatus::Paused));
     assert_eq!(recovered.queued_repair_at_epoch_ms, Some(12_345.0));
     assert_eq!(recovered.queued_extract_at_epoch_ms, Some(67_890.0));
     assert_eq!(
-        recovered.paused_resume_status.as_deref(),
-        Some("queued_extract")
+        recovered.paused_resume_status,
+        Some(StoredStatus::Known(ActiveStatus::QueuedExtract))
     );
 }
 
@@ -247,6 +251,7 @@ fn archive_job_moves_to_history() {
         job_hash: None,
         name: "test.nzb".to_string(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1_000_000,
         downloaded_bytes: 1_000_000,
@@ -481,6 +486,7 @@ fn cancellation_archive_preserves_directives_newer_than_the_runtime_snapshot() {
         job_hash: None,
         name: "cancelled-script".into(),
         status: HistoryStatus::Cancelled,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,
@@ -529,6 +535,7 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
         job_hash: None,
         name: "test.nzb".to_string(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1_000_000,
         downloaded_bytes: 1_000_000,
@@ -567,6 +574,7 @@ fn finished(job_id: u64) -> JobHistoryRow {
         job_hash: None,
         name: format!("job-{job_id}.nzb"),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1_000,
         downloaded_bytes: 1_000,
@@ -763,6 +771,7 @@ fn max_job_id_all_spans_both_tables() {
         job_hash: None,
         name: "old.nzb".to_string(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -916,6 +925,7 @@ fn archive_job_uses_requested_job_id_for_history_row() {
             job_hash: None,
             name: "mismatch.nzb".to_string(),
             status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,
@@ -956,6 +966,7 @@ fn late_active_state_writes_noop_after_archive() {
             job_hash: None,
             name: "test.nzb".to_string(),
             status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,
@@ -1242,6 +1253,7 @@ fn archive_job_records_that_the_job_had_a_submitted_password() {
             job_hash: None,
             name: format!("test-{job_id}.nzb"),
             status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1_000,
             downloaded_bytes: 1_000,
@@ -1516,7 +1528,6 @@ async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
         db.try_queue_delivered_archive(
             JobId(7),
             row.clone(),
-            None,
             None,
             incomplete.map(|paths| paths.iter().map(|path| path.to_string()).collect()),
         )

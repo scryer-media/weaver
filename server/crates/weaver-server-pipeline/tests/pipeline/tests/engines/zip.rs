@@ -522,7 +522,7 @@ async fn a_zip_whose_only_whole_member_is_a_directory_fails_with_nothing_whole()
     assert!(
         matches!(
             &graph.status,
-            Some(JobStatus::Failed { error }) if error.starts_with("no file was delivered whole")
+            Some(JobStatus::Failed { error }) if error.to_string().starts_with("no file was delivered whole")
         ),
         "{:?}",
         graph.status

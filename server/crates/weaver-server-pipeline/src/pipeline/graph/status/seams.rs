@@ -19,6 +19,7 @@ use super::{
 };
 use crate::jobs::JobPhase;
 use crate::jobs::hold::JobFault;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::JobStatus;
 use crate::pipeline::completion::finalize::check::par2_damage_ignorable;
 use crate::pipeline::completion::finalize::fault::Undelivered;
@@ -202,7 +203,7 @@ async fn deliver(pipeline: &mut Pipeline, job_id: JobId) {
                 .is_some_and(|summary| summary.repaired())
                 .then_some(weaver_server_base::e2e_failpoint::DIRECT_STORE_POST_REPAIR_VERIFY);
             if let Err(error) = pipeline.start_move_to_complete_held(job_id, hold).await {
-                pipeline.fail_job(job_id, error.to_string());
+                pipeline.fail_job(job_id, error.failure());
             }
         }
     }
@@ -720,7 +721,7 @@ pub fn delivery_of(job: &GraphJob, posted: Posted<'_>) -> (Delivery, Option<Fail
 #[derive(Debug, Clone, Copy)]
 pub enum Shortfall<'a> {
     // Delivered in part: it says what it lacks, from its lists.
-    InPart(&'a Delivery),
+    InPart(&'a Delivery, Option<&'a Failure>),
     // Its failure, and what the policy left out beside it.
     Failed(&'a Failure, &'a Delivery),
     // What was withheld, and what the policy left out beside it.
@@ -732,7 +733,7 @@ pub enum Shortfall<'a> {
 impl<'a> Shortfall<'a> {
     pub fn of(delivery: &'a Delivery, failure: Option<&'a Failure>) -> Option<Self> {
         if delivery.status(failure) == JobStatus::Partial {
-            return Some(Self::InPart(delivery));
+            return Some(Self::InPart(delivery, failure));
         }
         match failure {
             Some(failure) => Some(Self::Failed(failure, delivery)),
@@ -743,10 +744,24 @@ impl<'a> Shortfall<'a> {
     }
 }
 
+impl Shortfall<'_> {
+    pub fn failure(&self) -> JobFailure {
+        match self {
+            Self::InPart(delivery, failure) => delivery.partial_failure(*failure),
+            Self::Failed(failure, _) => JobFailure::of(failure.code(), self),
+            Self::Withheld(delivery) => match delivery.withheld_failure() {
+                Some(withheld) => JobFailure::of(withheld.code(), self),
+                None => JobFailure::archive_unreadable(self),
+            },
+            Self::Removed(_) => JobFailure::unwanted_content(self),
+        }
+    }
+}
+
 impl std::fmt::Display for Shortfall<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (why, delivery) = match self {
-            Self::InPart(delivery) => return formatter.write_str(&delivery.partial_error()),
+            Self::InPart(delivery, _) => return formatter.write_str(&delivery.partial_error()),
             Self::Failed(failure, delivery) => (Some(failure.to_string()), delivery),
             Self::Withheld(delivery) => (delivery.withheld_error(), delivery),
             Self::Removed(delivery) => (None, delivery),
@@ -805,7 +820,7 @@ impl Pipeline {
             return false;
         };
         self.enter_short_stage(job_id, Some(PipelineFailureStage::Repair));
-        self.fail_job(job_id, failure.to_string());
+        self.fail_job(job_id, JobFailure::of(failure.code(), &failure));
         true
     }
 
@@ -1050,7 +1065,7 @@ impl Pipeline {
         let state = self.jobs.get(&job_id)?;
         let given_up = self.given_up.get(&job_id);
         let files = &state.spec.files;
-        Some(delivery_of(
+        let (mut delivery, failure) = delivery_of(
             job,
             Posted {
                 files: files.len() as u32,
@@ -1078,7 +1093,9 @@ impl Pipeline {
                     .get(&job_id)
                     .map(Failure::post_given_up),
             },
-        ))
+        );
+        delivery.articles_lost = given_up.is_some_and(|given_up| given_up.missing_bytes() > 0);
+        Some((delivery, failure))
     }
 
     // Whether a graph job that delivered nothing whole failed for its post:
@@ -1149,9 +1166,12 @@ impl Pipeline {
     // stage that left it short, and the error a recovery object that could
     // not rebuild what it found words, or else what was withheld. `None`
     // once the job has gone.
-    pub fn graph_shortfall(&self, job_id: JobId) -> Option<(PipelineFailureStage, Option<String>)> {
+    pub fn graph_shortfall(
+        &self,
+        job_id: JobId,
+    ) -> Option<(PipelineFailureStage, Option<JobFailure>)> {
         self.graph_delivered_verdict(job_id)
-            .map(|verdict| (verdict.shortfall_stage, verdict.shortfall_message))
+            .map(|verdict| (verdict.shortfall_stage, verdict.shortfall))
     }
 
     // What a graph job's delivery came to, as its row keeps it from the
@@ -1165,8 +1185,7 @@ impl Pipeline {
         Some(crate::post_processing::model::DeliveredVerdict {
             partial,
             shortfall_stage: delivery.shortfall_stage(failure.as_ref()),
-            shortfall_message: Shortfall::of(&delivery, failure.as_ref())
-                .map(|why| why.to_string()),
+            shortfall: Shortfall::of(&delivery, failure.as_ref()).map(|why| why.failure()),
             recovery_verified: self.graph_recovery_verified(job_id),
             unpacked: self.graph_unpacked(job_id),
         })

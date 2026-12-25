@@ -16,6 +16,7 @@ use weaver_server_base::jobs::ids::JobId;
 use crate::jobs::error::SchedulerError;
 use crate::jobs::model::{
     ActiveStatus, DownloadState, HeldClass, JobSpec, JobStatus, JobUpdate, PostState, RunState,
+    StoredState, StoredStatus,
 };
 use crate::jobs::wait_reason::WaitReason;
 
@@ -606,7 +607,7 @@ impl JobInfo {
             JobStatus::Complete => Some(PipelineEvent::JobCompleted { job_id }),
             JobStatus::Failed { error } => Some(PipelineEvent::JobFailed {
                 job_id,
-                error: error.clone(),
+                failure: error.clone(),
             }),
             _ => None,
         }
@@ -730,6 +731,10 @@ pub struct JobInfo {
     // Why the job's send to its share failed, once it has.
     #[serde(default)]
     pub failure: Option<crate::jobs::share_send::ShareSendFailure>,
+    // Why the job failed, or came short of what it was to deliver. `error`
+    // says it to the operator.
+    #[serde(skip)]
+    pub failure_cause: Option<crate::jobs::job_failure::JobFailureCode>,
     // Wall-clock creation time (Unix epoch milliseconds).
     pub created_at_epoch_ms: f64,
 }
@@ -797,6 +802,7 @@ impl std::fmt::Debug for JobInfo {
             send_wait,
             output_share,
             failure,
+            failure_cause,
             created_at_epoch_ms,
         } = self;
         f.debug_struct("JobInfo")
@@ -857,6 +863,7 @@ impl std::fmt::Debug for JobInfo {
             .field("send_wait", send_wait)
             .field("output_share", output_share)
             .field("failure", failure)
+            .field("failure_cause", failure_cause)
             .field("created_at_epoch_ms", created_at_epoch_ms)
             .finish()
     }
@@ -869,7 +876,7 @@ pub struct ActiveRuntimeValues {
     pub download_state: Option<DownloadState>,
     pub post_state: Option<PostState>,
     pub run_state: Option<RunState>,
-    pub error: Option<String>,
+    pub failure: Option<crate::jobs::job_failure::JobFailure>,
     pub queued_repair_at_epoch_ms: Option<f64>,
     pub queued_extract_at_epoch_ms: Option<f64>,
     pub paused_resume_status: Option<ActiveStatus>,
@@ -880,50 +887,52 @@ pub struct ActiveRuntimeValues {
 // A job's runtime columns as its active row holds them, read by a restart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredRuntimeValues {
-    status: String,
-    download_state: Option<String>,
-    post_state: Option<String>,
-    run_state: Option<String>,
+    status: StoredStatus,
+    download_state: StoredState<DownloadState>,
+    post_state: StoredState<PostState>,
+    run_state: StoredState<RunState>,
     error: Option<String>,
+    failure_cause: Option<crate::jobs::job_failure::StoredFailureCause>,
     queued_repair_at_epoch_ms: Option<f64>,
     queued_extract_at_epoch_ms: Option<f64>,
-    paused_resume_status: Option<String>,
-    paused_resume_download_state: Option<String>,
-    paused_resume_post_state: Option<String>,
+    paused_resume_status: Option<StoredStatus>,
+    paused_resume_download_state: StoredState<DownloadState>,
+    paused_resume_post_state: StoredState<PostState>,
 }
 
 impl StoredRuntimeValues {
     pub fn of(row: &crate::jobs::record::RecoveredJob) -> Self {
         Self {
             status: row.status.clone(),
-            download_state: row.download_state.clone(),
-            post_state: row.post_state.clone(),
-            run_state: row.run_state.clone(),
+            download_state: row.download_state,
+            post_state: row.post_state,
+            run_state: row.run_state,
             error: row.error.clone(),
+            failure_cause: row.failure_cause.clone(),
             queued_repair_at_epoch_ms: row.queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms: row.queued_extract_at_epoch_ms,
             paused_resume_status: row.paused_resume_status.clone(),
-            paused_resume_download_state: row.paused_resume_download_state.clone(),
-            paused_resume_post_state: row.paused_resume_post_state.clone(),
+            paused_resume_download_state: row.paused_resume_download_state,
+            paused_resume_post_state: row.paused_resume_post_state,
         }
     }
 
     // Whether the row already holds every one of `values`.
     pub fn holds(&self, values: &ActiveRuntimeValues) -> bool {
-        self.status == values.status.as_str()
-            && self.download_state.as_deref() == values.download_state.map(DownloadState::as_str)
-            && self.post_state.as_deref() == values.post_state.map(PostState::as_str)
-            && self.run_state.as_deref() == values.run_state.map(RunState::as_str)
-            && self.error == values.error
+        self.status == StoredStatus::Known(values.status)
+            && self.download_state.holds(values.download_state)
+            && self.post_state.holds(values.post_state)
+            && self.run_state.holds(values.run_state)
+            && self.error == values.failure.as_ref().map(ToString::to_string)
+            && self.failure_cause == values.failure.as_ref().map(|failure| failure.code().into())
             && self.queued_repair_at_epoch_ms == values.queued_repair_at_epoch_ms
             && self.queued_extract_at_epoch_ms == values.queued_extract_at_epoch_ms
-            && self.paused_resume_status.as_deref()
-                == values.paused_resume_status.map(ActiveStatus::as_str)
-            && self.paused_resume_download_state.as_deref()
-                == values
-                    .paused_resume_download_state
-                    .map(DownloadState::as_str)
-            && self.paused_resume_post_state.as_deref()
-                == values.paused_resume_post_state.map(PostState::as_str)
+            && self.paused_resume_status == values.paused_resume_status.map(StoredStatus::Known)
+            && self
+                .paused_resume_download_state
+                .holds(values.paused_resume_download_state)
+            && self
+                .paused_resume_post_state
+                .holds(values.paused_resume_post_state)
     }
 }

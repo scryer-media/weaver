@@ -14,6 +14,8 @@ use super::fault::{
     ClaimFault, DeliveryRoot, DeliverySourceFault, EntriesUnmoved, EntryFault, MoveFault,
     MoveNoRoom, MoveNotRecorded, MoveNotResumed, MoveNotStarted, UnmovedEntry, UnsafeDelivery,
 };
+use crate::jobs::hold::JobFault;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::working_dir::{WORKING_DIR_MARKER, mark_weaver_owned_output_dir};
 use crate::pipeline::full_disk::{Stage, Wants};
 use crate::post_processing::model::PostProcessingSettings;
@@ -1058,7 +1060,7 @@ pub async fn validate_script_move_destination(
     })
     .await
     .map_err(|error| MoveToCompleteFailure::Operational(MoveFault::ScriptCheckEnded(error)))?
-    .map_err(|words| MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(words)))?;
+    .map_err(|fault| MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(fault)))?;
     if validated != expected {
         return Err(MoveToCompleteFailure::Security(
             UnsafeDelivery::ScriptDirectoryChanged,
@@ -1074,17 +1076,15 @@ async fn moving_row_committed(
     durable: tokio::sync::oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>,
     dest: &std::path::Path,
 ) -> Result<(), MoveToCompleteFailure> {
-    let outcome = durable.await.unwrap_or_else(|_| {
-        Err(crate::persistence::error::WriteFailed::other(
-            "the database writer closed before it ran",
-        ))
-    });
+    let outcome = durable
+        .await
+        .unwrap_or_else(|_| Err(crate::persistence::error::WriteFailed::WriterClosed));
     if let Err(error) = outcome {
         let _ = tokio::fs::remove_dir(dest).await;
         // The database's disk had no room for the row: the job waits for
         // room there and records the move again. Any other failure of the
         // write fails the move.
-        let out_of_space = error.out_of_space;
+        let out_of_space = error.out_of_space();
         let not_recorded = MoveNotRecorded(error);
         return Err(if out_of_space {
             MoveToCompleteFailure::RowFull(not_recorded)
@@ -1716,7 +1716,7 @@ pub fn complete_parent_for_category(
     complete_dir: &std::path::Path,
     categories: &[weaver_server_settings::categories::CategoryConfig],
     category: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, weaver_server_settings::categories::CompletionParentError> {
     weaver_server_settings::categories::completion_parent(complete_dir, categories, category)
 }
 
@@ -1740,6 +1740,12 @@ pub(crate) fn complete_destination_name(dir_name: &str, job_id: JobId, attempt: 
     weaver_model::files::path_component_with_suffix(dir_name, &suffix)
 }
 
+// Every numbered name a destination folder could take is taken. Carried inside
+// the i/o error the claim gives, beside what the filesystem refuses.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("exhausted complete-directory collision suffixes")]
+struct NoDestinationNameLeft;
+
 pub async fn claim_complete_destination_path(
     parent: &Path,
     dir_name: &str,
@@ -1762,9 +1768,9 @@ pub async fn claim_complete_destination_path(
                 Err(error) => return Err(error),
             }
         }
-        attempt = attempt.checked_add(1).ok_or_else(|| {
-            std::io::Error::other("exhausted complete-directory collision suffixes")
-        })?;
+        attempt = attempt
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other(NoDestinationNameLeft))?;
     }
 }
 
@@ -1778,7 +1784,7 @@ impl Pipeline {
         let parent = {
             let cfg = self.config.read().await;
             complete_parent_for_category(&self.complete_dir, &cfg.categories, category)
-                .map_err(|words| ClaimFailure::Other(ClaimFault::Category(words)))?
+                .map_err(|error| ClaimFailure::Other(ClaimFault::Category(error)))?
         };
         let reserved: HashSet<PathBuf> = self
             .reserved_complete_destinations
@@ -2131,9 +2137,7 @@ impl Pipeline {
             )
             .unwrap_or_else(|| {
                 let (failed, durable) = tokio::sync::oneshot::channel();
-                let _ = failed.send(Err(crate::persistence::error::WriteFailed::other(
-                    "the write could not be queued",
-                )));
+                let _ = failed.send(Err(crate::persistence::error::WriteFailed::NotQueued));
                 durable
             });
         self.inflight_moves.insert(job_id);
@@ -2198,7 +2202,7 @@ impl Pipeline {
         let (source, names_working_dir) = match found {
             Ok(found) => found,
             Err(error) => {
-                self.fail_job(job_id, MoveNotResumed::SourceUnread(error).to_string());
+                self.fail_job(job_id, MoveNotResumed::SourceUnread(error).failure());
                 return;
             }
         };
@@ -2215,7 +2219,7 @@ impl Pipeline {
             {
                 Ok(dest) => dest,
                 Err(ClaimFailure::Other(fault)) => {
-                    self.fail_job(job_id, fault.to_string());
+                    self.fail_job(job_id, fault.failure());
                     return;
                 }
                 // No room for the destination's folder: the job waits for
@@ -2252,12 +2256,12 @@ impl Pipeline {
                 );
                 self.start_terminal_post_processing(job_id);
             } else {
-                self.fail_job(job_id, MoveNotResumed::BothGone(dest).to_string());
+                self.fail_job(job_id, MoveNotResumed::BothGone(dest).failure());
             }
             return;
         };
         if !delivered {
-            self.fail_job(job_id, MoveNotResumed::DestinationGone(dest).to_string());
+            self.fail_job(job_id, MoveNotResumed::DestinationGone(dest).failure());
             return;
         }
         if let Some(state) = self.jobs.get_mut(&job_id) {
@@ -2288,22 +2292,22 @@ impl Pipeline {
         // move delivers what the job still has.
         if let Err(error) = tokio::fs::create_dir_all(&dest).await {
             let room = crate::operations::is_out_of_space(&error).then(|| Wants::of(&error, None));
-            let words = MoveNotResumed::DestinationNotRemade {
+            let failure = MoveNotResumed::DestinationNotRemade {
                 path: dest.clone(),
                 source: error,
             }
-            .to_string();
+            .failure();
             if let Some(wants) = room {
                 let path = dest.parent().unwrap_or(&dest).to_path_buf();
                 self.hold_move_for_full_disk(
                     job_id,
                     Stage::Moving(dest, again),
                     &path,
-                    &words,
+                    &failure.to_string(),
                     wants,
                 );
             } else {
-                self.fail_job(job_id, words);
+                self.fail_job(job_id, failure);
             }
             return;
         }
@@ -2589,10 +2593,10 @@ impl Pipeline {
                 self.start_terminal_post_processing(job_id);
             }
             Err(MoveToCompleteFailure::Security(error)) => {
-                self.fail_delivery_security_check(job_id, error.to_string());
+                self.fail_delivery_security_check(job_id, error.failure());
             }
             Err(MoveToCompleteFailure::Operational(fault)) => {
-                self.fail_job(job_id, fault.to_string());
+                self.fail_job(job_id, fault.failure());
             }
             Err(MoveToCompleteFailure::RowFull(not_recorded)) => {
                 // Nothing moved and the claim was given back: the job waits
@@ -2659,7 +2663,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         pipeline_outcome: crate::post_processing::model::PipelineOutcome,
-        primary_failure: Option<String>,
+        primary_failure: Option<JobFailure>,
     ) {
         let facts = self.fresh_post_processing_facts(job_id, pipeline_outcome);
         self.start_terminal_post_processing_with_facts(job_id, facts, primary_failure);
@@ -2675,7 +2679,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         facts: crate::post_processing::model::PostProcessingFacts,
-        primary_failure: Option<String>,
+        primary_failure: Option<JobFailure>,
     ) {
         let Some(state) = self.jobs.get(&job_id) else {
             return;
@@ -2772,7 +2776,11 @@ impl Pipeline {
         self.launch_terminal_post_processing_run(job_id, admission, facts, primary_failure, None);
     }
 
-    fn finish_without_terminal_scripts(&mut self, job_id: JobId, primary_failure: Option<String>) {
+    fn finish_without_terminal_scripts(
+        &mut self,
+        job_id: JobId,
+        primary_failure: Option<JobFailure>,
+    ) {
         match primary_failure {
             Some(failure) => {
                 self.finalize_failed_job_after_terminal_post_processing(job_id, failure);
@@ -2888,8 +2896,8 @@ impl Pipeline {
                 )
             });
         let failure_message = match &facts.outcome {
-            crate::post_processing::model::PipelineOutcome::Failed { message, .. } => {
-                Some(message.clone())
+            crate::post_processing::model::PipelineOutcome::Failed { failure, .. } => {
+                Some(failure.to_string())
             }
             crate::post_processing::model::PipelineOutcome::Succeeded => None,
         };
@@ -2937,7 +2945,7 @@ impl Pipeline {
         job_id: JobId,
         admission: crate::post_processing::executor::PostProcessingJobAdmission,
         facts: crate::post_processing::model::PostProcessingFacts,
-        primary_failure: Option<String>,
+        primary_failure: Option<JobFailure>,
         resume: Option<crate::post_processing::model::PostProcessingResume>,
     ) {
         let Some(context) = self.terminal_post_processing_context(job_id, &facts) else {
@@ -3139,7 +3147,7 @@ impl Pipeline {
             .jobs
             .get(&job_id)
             .and_then(|state| state.failure_error.as_ref())
-            .map(ToString::to_string)
+            .map(JobFault::failure)
             .or_else(|| facts.as_ref().and_then(|facts| facts.primary_failure()));
         info!(
             job_id = job_id.0,
@@ -3295,7 +3303,7 @@ impl Pipeline {
                 if effects.marked_bad {
                     self.finalize_failed_job_after_terminal_post_processing(
                         done.job_id,
-                        "FAILURE/BAD: marked bad by script".into(),
+                        JobFailure::ScriptMarkedBad,
                     );
                     return;
                 }
@@ -3303,7 +3311,9 @@ impl Pipeline {
             Err(error) => {
                 self.finalize_failed_job_after_terminal_post_processing(
                     done.job_id,
-                    format!("could not restore applied script directives: {error}"),
+                    JobFailure::store_unavailable(format_args!(
+                        "could not restore applied script directives: {error}"
+                    )),
                 );
                 return;
             }
@@ -3337,14 +3347,14 @@ impl Pipeline {
             }
             Ok(report) => self.finalize_failed_job_after_terminal_post_processing(
                 done.job_id,
-                format!(
+                JobFailure::scripts_failed(format_args!(
                     "post-processing scripts ended with {}",
                     report.summary.as_str()
-                ),
+                )),
             ),
             Err(error) => self.finalize_failed_job_after_terminal_post_processing(
                 done.job_id,
-                format!("post-processing scripts failed: {error}"),
+                JobFailure::scripts_failed(format_args!("post-processing scripts failed: {error}")),
             ),
         }
     }
@@ -3365,7 +3375,7 @@ impl Pipeline {
         let terminal_event = match self.jobs.get(&job_id).map(|state| &state.status) {
             Some(JobStatus::Failed { error }) => PipelineEvent::JobFailed {
                 job_id,
-                error: error.clone(),
+                failure: error.clone(),
             },
             _ => PipelineEvent::JobCompleted { job_id },
         };

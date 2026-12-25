@@ -117,7 +117,11 @@ pub fn has_terminal_cause(pipeline: &Pipeline, id: JobId) -> bool {
     pipeline.semantic_terminal_causes.contains_key(&id)
 }
 
-pub fn fail_on_health(pipeline: &mut Pipeline, id: JobId, error: String) {
+pub fn fail_on_health(
+    pipeline: &mut Pipeline,
+    id: JobId,
+    error: crate::jobs::job_failure::JobFailure,
+) {
     pipeline.fail_job_on_health(id, error);
 }
 pub fn installed_status(pipeline: &Pipeline, id: JobId) -> Option<&JobStatus> {
@@ -271,7 +275,7 @@ pub async fn finish_retiring_graph(pipeline: &mut Pipeline, id: JobId) {
         hear_graph_mail(pipeline, id).await;
     }
 }
-pub fn fail_job(pipeline: &mut Pipeline, id: JobId, error: String) {
+pub fn fail_job(pipeline: &mut Pipeline, id: JobId, error: crate::jobs::job_failure::JobFailure) {
     pipeline.fail_job(id, error);
 }
 pub fn has_feed_verdict(pipeline: &Pipeline, id: JobId) -> bool {

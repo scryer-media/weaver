@@ -1434,29 +1434,56 @@ impl std::error::Error for Uncarried {}
 /// `tracker_connection::fail_impl`); a transport failure gives none.
 #[derive(Debug)]
 struct Refused {
-    reason: String,
+    reason: RefusedReason,
     retry_interval: Duration,
-    /// The tracker gave a `failure reason` (libtorrent
-    /// `errors::tracker_failure`), rather than an answer that does not
-    /// parse.
-    failure: bool,
+}
+
+/// Why an answered announce was not accepted.
+#[derive(Debug)]
+enum RefusedReason {
+    /// The tracker's `failure reason` (libtorrent
+    /// `errors::tracker_failure`), in its own words, redacted
+    /// ([`redacted_tracker_text`]).
+    Said(String),
+    /// A WebSocket tracker's `failure reason`, read into what it is about.
+    Socket(ws::Refusal),
+    /// The answer does not parse.
+    Unreadable(crate::bencode::DeserializeError),
+}
+
+impl RefusedReason {
+    /// The tracker gave a `failure reason`, rather than an answer that does
+    /// not parse.
+    const fn is_failure(&self) -> bool {
+        match self {
+            Self::Said(_) | Self::Socket(_) => true,
+            Self::Unreadable(_) => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.reason)
+        match &self.reason {
+            RefusedReason::Said(words) => {
+                write!(f, "tracker returned failure. Failure reason: {words}")
+            }
+            RefusedReason::Socket(refusal) => refusal.fmt(f),
+            RefusedReason::Unreadable(kind) => {
+                write!(f, "error deserializing the tracker's answer: {kind}")
+            }
+        }
     }
 }
 
 impl std::error::Error for Refused {}
 
 impl Refused {
-    fn error(reason: String, interval: Option<Duration>, failure: bool) -> anyhow::Error {
+    fn error(reason: RefusedReason, interval: Option<Duration>) -> anyhow::Error {
         let interval = interval.unwrap_or(tracker_comms_http::DEFAULT_INTERVAL);
         anyhow::Error::new(Self {
             reason,
             retry_interval: interval.max(MIN_ANNOUNCE_INTERVAL),
-            failure,
         })
     }
 
@@ -1483,26 +1510,13 @@ fn read_answer_as<'a, P: serde::Deserialize<'a> + Default>(
         crate::bencode::from_bytes_with_rest::<tracker_comms_http::TrackerError>(bytes)
     {
         return Err(Refused::error(
-            format!(
-                "tracker returned failure. Failure reason: {}",
-                redacted_tracker_text(&error.failure_reason.to_string())
-            ),
+            RefusedReason::Said(redacted_tracker_text(&error.failure_reason.to_string())),
             error.interval,
-            true,
         ));
     }
     crate::bencode::from_bytes_with_rest::<tracker_comms_http::TrackerResponse<'a, P>>(bytes)
         .map(|(response, _)| response)
-        .map_err(|e| {
-            Refused::error(
-                format!(
-                    "error deserializing the tracker's answer: {}",
-                    e.into_kind()
-                ),
-                None,
-                false,
-            )
-        })
+        .map_err(|e| Refused::error(RefusedReason::Unreadable(e.into_kind()), None))
 }
 
 /// How long an announce may take from start to finish, whatever
@@ -1599,7 +1613,7 @@ fn counted_result<T>(result: &anyhow::Result<T>, protocol: &dyn TrackerProtocol)
             return TrackerResult::Timeout;
         }
         if let Some(refused) = cause.downcast_ref::<Refused>() {
-            return match refused.failure {
+            return match refused.reason.is_failure() {
                 true => TrackerResult::Refused,
                 false => TrackerResult::BadReply,
             };
@@ -1761,21 +1775,64 @@ impl AnnounceErrorKind {
     }
 }
 
-/// An announce that was not accepted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An announce that was not accepted: how it failed, and the error it ended
+/// in, whose causes keep their types. Its words are that error's, and the
+/// only text of the tracker's own among them is redacted
+/// ([`RefusedReason`]). The error is shared, so this copies; two are the same
+/// when their kinds and words are.
+#[derive(Clone)]
 pub struct AnnounceError {
     pub kind: AnnounceErrorKind,
-    pub message: String,
+    cause: Arc<anyhow::Error>,
+}
+
+impl AnnounceError {
+    pub fn new(kind: AnnounceErrorKind, cause: impl Into<anyhow::Error>) -> Self {
+        Self {
+            kind,
+            cause: Arc::new(cause.into()),
+        }
+    }
+
+    /// The error and each of its causes, as the operator reads them.
+    pub fn message(&self) -> String {
+        self.to_string()
+    }
 }
 
 impl std::fmt::Display for AnnounceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        write!(f, "{:#}", self.cause)
     }
 }
 
-impl From<&anyhow::Error> for AnnounceError {
-    fn from(e: &anyhow::Error) -> Self {
+// The words alone: what an error holds beside them is not for a log.
+impl std::fmt::Debug for AnnounceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnnounceError")
+            .field("kind", &self.kind)
+            .field("message", &self.message())
+            .finish()
+    }
+}
+
+impl PartialEq for AnnounceError {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.message() == other.message()
+    }
+}
+
+impl Eq for AnnounceError {}
+
+impl From<anyhow::Error> for AnnounceError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::new(AnnounceErrorKind::of(&e), e)
+    }
+}
+
+impl AnnounceErrorKind {
+    /// How the announce that ended in `e` failed, read off its causes.
+    fn of(e: &anyhow::Error) -> Self {
         let refused = e.chain().find_map(|c| c.downcast_ref::<Refused>());
         let http = e
             .chain()
@@ -1796,28 +1853,19 @@ impl From<&anyhow::Error> for AnnounceError {
             .and_then(weaver_tunnel::i2p::http::HttpFault::router)
             .or(udp)
         {
-            return Self {
-                kind: AnnounceErrorKind::I2p(fault),
-                message: format!("{e:#}"),
-            };
+            return Self::I2p(fault);
         }
         // The end is context on the fault: read off the error, not its chain.
         if let Some(end) = e.downcast_ref::<weaver_tunnel::i2p::http::I2pGetEnd>() {
-            return Self {
-                kind: AnnounceErrorKind::I2pGet(*end),
-                message: format!("{e:#}"),
-            };
+            return Self::I2pGet(*end);
         }
-        Self {
-            kind: match (refused, skipped) {
-                _ if no_i2p => AnnounceErrorKind::NoI2p,
-                _ if uncarried => AnnounceErrorKind::AwaitsDestination,
-                (Some(r), _) if r.failure => AnnounceErrorKind::Refused,
-                (_, true) => AnnounceErrorKind::Skipped,
-                _ if not_public => AnnounceErrorKind::NotPublic,
-                _ => AnnounceErrorKind::Failed,
-            },
-            message: format!("{e:#}"),
+        match (refused, skipped) {
+            _ if no_i2p => Self::NoI2p,
+            _ if uncarried => Self::AwaitsDestination,
+            (Some(r), _) if r.reason.is_failure() => Self::Refused,
+            (_, true) => Self::Skipped,
+            _ if not_public => Self::NotPublic,
+            _ => Self::Failed,
         }
     }
 }
@@ -3798,22 +3846,19 @@ impl TrackerComms {
                     list.waiting_udp.insert(i);
                     list.changed(i);
                 }
-                let skipped = AnnounceError {
-                    kind: AnnounceErrorKind::Skipped,
-                    message: e.to_string(),
-                };
+                let skipped = AnnounceError::new(AnnounceErrorKind::Skipped, e);
                 (Err(skipped), Vec::new(), position)
             }
             Err(e) if e.is::<Uncarried>() => {
                 debug!(?tracker, "{e}");
                 let position = self.list.lock().on_uncarried(&tracker);
-                (Err(AnnounceError::from(&e)), Vec::new(), position)
+                (Err(AnnounceError::from(e)), Vec::new(), position)
             }
             Err(e) => {
                 debug!(?tracker, "error calling tracker: {e:#}");
                 let retry_interval = Refused::retry_interval(&e);
                 let at_list = self.list.lock().on_failure(&tracker, now, retry_interval);
-                (Err(AnnounceError::from(&e)), Vec::new(), at_list)
+                (Err(AnnounceError::from(e)), Vec::new(), at_list)
             }
         };
         self.publish_ended(now, at, &tracker, at_list, LastAnnounce { at, result });

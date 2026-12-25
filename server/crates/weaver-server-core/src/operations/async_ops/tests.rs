@@ -19,6 +19,7 @@ fn history(job_id: u64, completed_at: i64) -> JobHistoryRow {
         job_hash: None,
         name: format!("job-{job_id}"),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

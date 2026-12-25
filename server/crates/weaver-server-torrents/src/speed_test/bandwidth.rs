@@ -10,9 +10,11 @@ use weaver_nntp::transfer::{BodyTransferPermit, ServerTransferControl};
 
 use super::adaptive::{Controller, Decision, TICK, Tick};
 use super::failure::SpeedTestFailure;
+use super::http::CappedFault;
 use super::http::{HttpLeg, HttpOptions, RoutedClient};
 use super::progress::{LegRecorder, Progress};
 use super::runner::Stop;
+use crate::proxies::Held;
 
 // One leg that is up, as a bandwidth run opens connections on it.
 pub(crate) struct BandwidthLeg {
@@ -268,9 +270,7 @@ async fn connection(
                 }
                 Ok(None) => break,
                 Err(error) => {
-                    client
-                        .provider
-                        .fail(format!("reading the body failed: {error}"));
+                    client.provider.fail(CappedFault::Unread(Held::new(error)));
                     break 'gets Ended::Failed;
                 }
             }
@@ -278,7 +278,7 @@ async fn connection(
         drop(quota);
         progress.counted();
         if received == 0 {
-            client.provider.fail("the response has no body");
+            client.provider.fail(CappedFault::Empty);
             break Ended::Failed;
         }
     };

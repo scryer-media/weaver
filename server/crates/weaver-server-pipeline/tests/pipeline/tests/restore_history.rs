@@ -12,9 +12,7 @@ use weaver_server_composition::{JobStatus, SchedulerError};
 use weaver_server_history::history::retention::HistoryInternalQueries;
 use weaver_server_pipeline::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_pipeline::history::queries::HistoryQueries;
-use weaver_server_pipeline::history::{
-    nzbget_state::HistoryNzbgetStateQueries, timeline::HistoryTimelineQueries,
-};
+use weaver_server_pipeline::history::timeline::HistoryTimelineQueries;
 use weaver_server_pipeline::jobs::model::DownloadState;
 use weaver_server_pipeline::jobs::model::HistoryStatus;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
@@ -1478,7 +1476,7 @@ async fn record_job_history_retains_failed_job_nzb() {
         &mut pipeline,
         job_id,
         JobStatus::Failed {
-            error: "boom".to_string(),
+            error: weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("boom"),
         },
     );
     record_history(&mut pipeline, job_id);
@@ -1550,7 +1548,11 @@ async fn job_failed_event_publishes_after_history_archive_commits() {
     insert_active_job(&mut pipeline, job_id, spec).await;
 
     let release = hold_database_writer(&pipeline);
-    fail_job(&mut pipeline, job_id, "durable failure".to_string());
+    fail_job(
+        &mut pipeline,
+        job_id,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("durable failure"),
+    );
     settle_failed_releases(&mut pipeline).await;
 
     assert!(
@@ -1611,7 +1613,11 @@ async fn a_failed_job_leaves_only_what_it_delivered_in_its_working_dir() {
         if let Some(delivered) = delivered {
             std::fs::write(working_dir.join(delivered), b"delivered").unwrap();
         }
-        fail_job(&mut pipeline, job_id, "refused".to_string());
+        fail_job(
+            &mut pipeline,
+            job_id,
+            weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("refused"),
+        );
         // The history row waits on the release, which comes back as an
         // event the actor hears.
         settle_failed_releases(&mut pipeline).await;
@@ -1646,45 +1652,41 @@ async fn failed_history_row_keeps_why_the_job_failed() {
     let temp_dir = tempfile::tempdir().unwrap();
     let (mut pipeline, _, _) = new_direct_pipeline(&temp_dir).await;
     let mut events = handle(&pipeline).subscribe_events();
+    use weaver_server_pipeline::jobs::job_failure::JobFailure;
+
     let cases = [
         (
             30051,
             JobStatus::Repairing,
-            "not enough recovery blocks",
-            weaver_server_pipeline::history::HistoryFailureKind::Repair,
+            JobFailure::repair_failed("not enough recovery blocks"),
         ),
         (
             30052,
             JobStatus::Extracting,
-            "invalid password for encrypted archive",
-            weaver_server_pipeline::history::HistoryFailureKind::Password,
+            JobFailure::password_required("invalid password for encrypted archive"),
         ),
         (
             30053,
             JobStatus::Extracting,
-            "write failed: No space left on device (os error 28)",
-            weaver_server_pipeline::history::HistoryFailureKind::DiskFull,
+            JobFailure::disk_full("write failed: No space left on device (os error 28)"),
         ),
         (
             30054,
             JobStatus::Extracting,
-            "unexpected end of archive",
-            weaver_server_pipeline::history::HistoryFailureKind::Unpack,
+            JobFailure::archive_unreadable("unexpected end of archive"),
         ),
         (
             30055,
             JobStatus::Moving,
-            "could not move the output",
-            weaver_server_pipeline::history::HistoryFailureKind::Move,
+            JobFailure::move_failed("could not move the output"),
         ),
         (
             30056,
             JobStatus::Downloading,
-            "too many articles are missing",
-            weaver_server_pipeline::history::HistoryFailureKind::Health,
+            JobFailure::missing_articles("too many articles are missing"),
         ),
     ];
-    for (id, status, error, expected) in cases {
+    for (id, status, failure) in cases {
         let job_id = JobId(id);
         let spec = standalone_job_spec(
             &format!("Failure Kind {id}"),
@@ -1692,15 +1694,16 @@ async fn failed_history_row_keeps_why_the_job_failed() {
         );
         insert_active_job(&mut pipeline, job_id, spec).await;
         set_installed_status(&mut pipeline, job_id, status);
-        fail_job(&mut pipeline, job_id, error.to_string());
+        fail_job(&mut pipeline, job_id, failure.clone());
         settle_failed_releases(&mut pipeline).await;
         wait_for_job_event(
             &mut events,
             |event| matches!(event, PipelineEvent::JobFailed { job_id: failed, .. } if *failed == job_id),
         )
         .await;
-        let states = database(&pipeline).nzbget_history_states(&[id]).unwrap();
-        assert_eq!(states[&id].failure_kind, Some(expected), "{error}");
+        let row = database(&pipeline).get_job_history(id).unwrap().unwrap();
+        assert_eq!(row.failure_code(), Some(failure.code()), "{failure}");
+        assert_eq!(row.error_message, Some(failure.to_string()));
     }
 }
 
@@ -1928,14 +1931,14 @@ async fn restore_job_reemits_open_download_finalization_and_drains_it() {
             weaver_server_composition::JobEvent {
                 job_id: job_id.0,
                 timestamp: 1,
-                kind: "JobCreated".to_string(),
+                kind: weaver_server_history::history::event_kind::EventKind::JobCreated.into(),
                 message: "created".to_string(),
                 file_id: None,
             },
             weaver_server_composition::JobEvent {
                 job_id: job_id.0,
                 timestamp: 2,
-                kind: "DownloadFinished".to_string(),
+                kind: weaver_server_history::history::event_kind::EventKind::DownloadFinished.into(),
                 message: "download finished".to_string(),
                 file_id: Some(
                     weaver_server_history::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER.to_string(),
@@ -2167,7 +2170,9 @@ async fn updating_history_edits_the_row_and_the_finished_job() {
     fail_job(
         &mut pipeline,
         job_id,
-        "too many articles are missing".to_string(),
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "too many articles are missing",
+        ),
     );
     settle_failed_releases(&mut pipeline).await;
     wait_for_job_event(
@@ -2473,7 +2478,9 @@ async fn a_failed_job_whose_folder_release_outlasts_the_shutdown_bound_is_still_
     fail_job(
         &mut pipeline,
         job_id,
-        "too many articles are missing".to_string(),
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "too many articles are missing",
+        ),
     );
     // The release ran; its report is handed back to the actor only long
     // after the bound on a step that writes nothing.

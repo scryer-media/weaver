@@ -37,6 +37,7 @@ fn history_row(job_id: u64) -> crate::JobHistoryRow {
         job_hash: None,
         name: format!("Invented.Release.{job_id}"),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

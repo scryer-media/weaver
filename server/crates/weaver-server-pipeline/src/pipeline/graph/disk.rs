@@ -426,7 +426,7 @@ impl Pipeline {
         // nothing out.
         self.wake_full_disk();
         match self.pending_graph_terminals.remove(&job_id) {
-            Some(crate::pipeline::health::PendingGraphTerminal::Failed(failure)) => {
+            Some(crate::pipeline::health::PendingGraphTerminal::Failed(pending)) => {
                 let cancelling = self.shared_state.queue.read(|inner| {
                     inner
                         .jobs
@@ -436,7 +436,7 @@ impl Pipeline {
                 // Retirement blocks readmission; never apply an old
                 // failure to a job that no longer has its failed state.
                 if self.jobs.get(&job_id).is_some_and(|state| {
-                    matches!(&state.status, JobStatus::Failed { error } if error == &failure.error)
+                    matches!(&state.status, JobStatus::Failed { error } if error == &pending.failure)
                 }) {
                     if let Some(graph) = graph {
                         self.graph_jobs.insert(job_id, graph);
@@ -447,10 +447,10 @@ impl Pipeline {
                         // failure cleanup or a second history write.
                         self.pending_graph_terminals.insert(
                             job_id,
-                            crate::pipeline::health::PendingGraphTerminal::Failed(failure),
+                            crate::pipeline::health::PendingGraphTerminal::Failed(pending),
                         );
                     } else {
-                        self.continue_job_failure(job_id, failure);
+                        self.continue_job_failure(job_id, pending);
                     }
                 }
             }

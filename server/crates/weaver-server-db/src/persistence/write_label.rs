@@ -225,7 +225,6 @@ WriteLabel {
     SetActiveJobRuntime => "set_active_job_runtime",
     SetActiveJobStagingDir => "set_active_job_staging_dir",
     SetFeedScriptInstances => "set_feed_script_instances",
-    SetHistoryFailureKind => "set_history_failure_kind",
     SetJobTags => "set_job_tags",
     SetNetworkBandwidth => "set_network_bandwidth",
     SetNzbAdmitted => "set_nzb_admitted",

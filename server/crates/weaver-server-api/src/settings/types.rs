@@ -1447,7 +1447,9 @@ impl SeedingPolicyInput {
             action: leaf_of(self.action)?,
             seed_time_counting: leaf_of(self.seed_time_counting)?,
         };
-        policy.validate().map_err(crate::auth::invalid_input)?;
+        policy
+            .validate()
+            .map_err(|fault| crate::auth::invalid_input(fault.to_string()))?;
         Ok(policy)
     }
 }
@@ -1722,7 +1724,7 @@ impl TrackerRuleInput {
             }),
         }
         .checked()
-        .map_err(crate::auth::invalid_input)
+        .map_err(|fault| crate::auth::invalid_input(fault.to_string()))
     }
 }
 

@@ -739,7 +739,7 @@ mod tests {
                 "INTERNAL",
             ),
             (
-                SubmitNzbError::Fetch("connection refused".into()),
+                weaver_server_core::ingest::NzbFetchFault::Empty.into(),
                 "FETCH_FAILED",
             ),
         ];

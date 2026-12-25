@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::job_failure::JobFailure;
 use serde::{Deserialize, Serialize};
 use weaver_model::files::FileRole;
 
@@ -534,22 +535,7 @@ const _: () = {
     }
 };
 
-/// The code of an add a class cannot take because it is not running or is
-/// turned off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DisabledCode {
-    Nzb,
-    Torrents,
-}
-
-impl DisabledCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Nzb => "NZB_DISABLED",
-            Self::Torrents => "TORRENTS_DISABLED",
-        }
-    }
-}
+pub use weaver_server_db::persistence::refusal_code::DisabledCode;
 
 /// Every name a class of job goes by, and what an operator's hold over it
 /// does: one row per protocol, read in place of a match at each caller.
@@ -736,7 +722,7 @@ pub enum JobStatus {
     // Delivered with what extracted; at least one member is damaged or
     // missing. Terminal like Complete; clients see it as failed.
     Partial,
-    Failed { error: String },
+    Failed { error: JobFailure },
     Paused,
     // A magnet link is asking its peers for the torrent's metainfo.
     FetchingMetadata,
@@ -938,9 +924,38 @@ impl ActiveStatus {
             .find(|status| status.as_str() == value)
     }
 
+    // The history status of a job whose row stores this one, `None` while it
+    // is not over.
+    pub const fn ended(self) -> Option<HistoryStatus> {
+        match self {
+            Self::Complete => Some(HistoryStatus::Complete),
+            Self::Partial => Some(HistoryStatus::Partial),
+            Self::Failed => Some(HistoryStatus::Failed),
+            Self::Cancelled => Some(HistoryStatus::Cancelled),
+            Self::AwaitingQueueScripts
+            | Self::Queued
+            | Self::Downloading
+            | Self::Checking
+            | Self::Verifying
+            | Self::QueuedRepair
+            | Self::Repairing
+            | Self::QueuedExtract
+            | Self::Extracting
+            | Self::Moving
+            | Self::QueuedPostProcessing
+            | Self::PostProcessing
+            | Self::Sending
+            | Self::Paused
+            | Self::FetchingMetadata
+            | Self::CheckingFiles
+            | Self::Seeding
+            | Self::Stalled => None,
+        }
+    }
+
     // The status a job of a row that stores this one shows, with the row's
-    // `error`. A cancelled job shows as failed.
-    pub fn job_status(self, error: Option<&str>) -> JobStatus {
+    // `failure`. A cancelled job shows as failed.
+    pub fn job_status(self, failure: Option<JobFailure>) -> JobStatus {
         match self {
             Self::AwaitingQueueScripts => JobStatus::AwaitingQueueScripts,
             Self::Queued => JobStatus::Queued,
@@ -957,13 +972,13 @@ impl ActiveStatus {
             Self::Sending => JobStatus::Sending,
             Self::Complete => JobStatus::Complete,
             Self::Partial => JobStatus::Partial,
-            Self::Failed => HistoryStatus::Failed.job_status(error),
+            Self::Failed => HistoryStatus::Failed.job_status(failure),
             Self::Paused => JobStatus::Paused,
             Self::FetchingMetadata => JobStatus::FetchingMetadata,
             Self::CheckingFiles => JobStatus::CheckingFiles,
             Self::Seeding => JobStatus::Seeding,
             Self::Stalled => JobStatus::Stalled,
-            Self::Cancelled => HistoryStatus::Cancelled.job_status(error),
+            Self::Cancelled => HistoryStatus::Cancelled.job_status(failure),
         }
     }
 }
@@ -1004,17 +1019,17 @@ impl HistoryStatus {
         Self::parse(word).unwrap_or(Self::Failed)
     }
 
-    // The status a job in history shows, with the row's `error`. A cancelled
-    // job shows as failed.
-    pub fn job_status(self, error: Option<&str>) -> JobStatus {
-        let failed = |unsaid: &str| JobStatus::Failed {
-            error: error.unwrap_or(unsaid).to_string(),
+    // The status a job in history shows, with the row's `failure`. A
+    // cancelled job shows as failed.
+    pub fn job_status(self, failure: Option<JobFailure>) -> JobStatus {
+        let failed = |unsaid: JobFailure| JobStatus::Failed {
+            error: failure.unwrap_or(unsaid),
         };
         match self {
             Self::Complete => JobStatus::Complete,
             Self::Partial => JobStatus::Partial,
-            Self::Failed => failed("unknown error"),
-            Self::Cancelled => failed("cancelled"),
+            Self::Failed => failed(JobFailure::Unrecorded),
+            Self::Cancelled => failed(JobFailure::Cancelled),
         }
     }
 }
@@ -1134,7 +1149,7 @@ pub fn derive_legacy_job_status(
     download_state: DownloadState,
     post_state: PostState,
     run_state: RunState,
-    failure_error: Option<&str>,
+    failure: Option<&JobFailure>,
 ) -> JobStatus {
     if matches!(run_state, RunState::Paused) {
         return JobStatus::Paused;
@@ -1142,7 +1157,7 @@ pub fn derive_legacy_job_status(
 
     if matches!(download_state, DownloadState::Failed) || matches!(post_state, PostState::Failed) {
         return JobStatus::Failed {
-            error: failure_error.unwrap_or("unknown error").to_string(),
+            error: failure.cloned().unwrap_or(JobFailure::Unrecorded),
         };
     }
 
@@ -1176,17 +1191,74 @@ pub fn derive_legacy_job_status(
     }
 }
 
-// The error a job the operator cancelled carries in history.
-pub const OPERATOR_CANCELLED_ERROR: &str = "cancelled by operator";
+// The status word of a stored row: the status it names, or the word as it is
+// when no writer uses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredStatus {
+    Known(ActiveStatus),
+    Unknown(String),
+}
 
-// The status a stored row shows. A cancelled job's row, and one with a word
-// no writer uses, show as failed.
-pub fn job_status_from_persisted_str(status: &str, error: Option<&str>) -> JobStatus {
-    match ActiveStatus::parse(status) {
-        Some(stored) => stored.job_status(error),
-        None => JobStatus::Failed {
-            error: format!("unknown status: {status}"),
-        },
+impl StoredStatus {
+    pub fn read(word: String) -> Self {
+        match ActiveStatus::parse(&word) {
+            Some(status) => Self::Known(status),
+            None => Self::Unknown(word),
+        }
+    }
+
+    // The history status of a row whose job is over.
+    pub fn ended(&self) -> Option<HistoryStatus> {
+        match self {
+            Self::Known(status) => status.ended(),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    // The status the row shows, with its `failure`. A cancelled job's row,
+    // and one with an unknown word, show as failed.
+    pub fn job_status(&self, failure: Option<JobFailure>) -> JobStatus {
+        match self {
+            Self::Known(status) => status.job_status(failure),
+            Self::Unknown(word) => JobStatus::Failed {
+                error: JobFailure::unclassified(format_args!("unknown status: {word}")),
+            },
+        }
+    }
+}
+
+// A nullable state word of a stored row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredState<T> {
+    Unset,
+    Known(T),
+    // A word no writer uses: reads as unset, and is not what any value stores.
+    Unknown,
+}
+
+impl<T: Copy + PartialEq> StoredState<T> {
+    pub fn read(word: Option<&str>, parse: fn(&str) -> Option<T>) -> Self {
+        match word.map(parse) {
+            None => Self::Unset,
+            Some(Some(state)) => Self::Known(state),
+            Some(None) => Self::Unknown,
+        }
+    }
+
+    pub fn known(self) -> Option<T> {
+        match self {
+            Self::Known(state) => Some(state),
+            Self::Unset | Self::Unknown => None,
+        }
+    }
+
+    // Whether the row already holds `value`.
+    pub fn holds(self, value: Option<T>) -> bool {
+        match self {
+            Self::Known(state) => value == Some(state),
+            Self::Unset => value.is_none(),
+            Self::Unknown => false,
+        }
     }
 }
 

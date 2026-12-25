@@ -160,7 +160,7 @@ async fn twenty_four_providers_cannot_admit_more_than_ten_of_124_nzbs() {
         (2, weaver_nntp::NntpError::ConnectionClosed),
         (3, weaver_nntp::NntpError::ArticleNotFound),
     ] {
-        deliver_fetch_failure(&mut pipeline, JobId(id), &error).await;
+        deliver_fetch_failure(&mut pipeline, JobId(id), error).await;
         apply_intents(&mut pipeline).await;
         assert_eq!(admissions(&pipeline).len(), 10);
         assert!(!dispatch_eligible(&pipeline).contains(&JobId(11)));

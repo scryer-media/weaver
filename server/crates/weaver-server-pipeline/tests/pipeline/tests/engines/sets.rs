@@ -173,7 +173,7 @@ async fn a_member_its_first_set_cannot_rebuild_is_repaired_by_the_second() {
     let graph = run(&scenario).await;
     assert!(graph.refetched().is_empty());
     assert!(graph.completed(), "{:?}", graph.failure);
-    assert_eq!(graph.failure_kind, None);
+    assert_eq!(graph.failure_cause, None);
     assert!(claims_all(&graph.claims, Claim::Complete));
     assert!(claims_all(&graph.graph().claims, Claim::Complete));
     let ember = payload(3 * ARTICLE, 24);

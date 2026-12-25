@@ -20,6 +20,7 @@ fn database_with_history() -> Database {
         job_hash: None,
         name: "history fixture".into(),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 100,
         downloaded_bytes: 100,
@@ -185,7 +186,9 @@ fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
     let stored = |db: &Database, id| db.get_job_history(id).unwrap().unwrap().metadata.to_vec();
 
     let refusal = |error: crate::StateError| match error {
-        crate::StateError::Refused(refusal) => (refusal.code, refusal.params["reason"].clone()),
+        crate::StateError::Refused(refusal) => {
+            (refusal.code.as_str(), refusal.params["reason"].clone())
+        }
         other => panic!("not a refusal: {other}"),
     };
     let grow = JobUpdate {

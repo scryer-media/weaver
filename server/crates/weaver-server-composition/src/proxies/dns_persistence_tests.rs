@@ -9,7 +9,7 @@ use weaver_server_db::persistence::WriteLabel;
 
 fn refused<T: std::fmt::Debug>(result: Result<T, StateError>) -> &'static str {
     match result.unwrap_err() {
-        StateError::Refused(refusal) => refusal.code,
+        StateError::Refused(refusal) => refusal.code.as_str(),
         other => panic!("not a refusal: {other}"),
     }
 }
@@ -167,7 +167,7 @@ fn a_profile_in_use_names_every_stored_route_even_one_whose_key_cannot_be_read()
     let StateError::Refused(refusal) = db.delete_dns_profile(profile.id).unwrap_err() else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_IN_USE");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_IN_USE");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "routes": ["server:3", "server:x"], "proxies": [] })
@@ -322,7 +322,7 @@ fn the_proxy_answering_at_a_wireguard_proxy_with_no_dns_servers_is_refused_namin
     else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_NEEDS_TUNNEL_DNS");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_NEEDS_TUNNEL_DNS");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "proxies": [silent], "routes": ["server:1"] })
@@ -482,7 +482,7 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_KIND");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_KIND");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "expected": "ROUTE" })
@@ -495,7 +495,7 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     let StateError::Refused(refusal) = db.save_proxy_profile(&saved).unwrap_err() else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_KIND");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_KIND");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "expected": "PROXY_NAME" })
@@ -522,7 +522,7 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     let StateError::Refused(refusal) = db.delete_dns_profile(name_profile.id).unwrap_err() else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_IN_USE");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_IN_USE");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "routes": [], "proxies": [proxy] })
@@ -722,7 +722,7 @@ fn a_named_proxy_carried_by_a_wireguard_proxy_with_no_dns_is_refused_naming_the_
     else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_NEEDS_TUNNEL_DNS");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_NEEDS_TUNNEL_DNS");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "proxies": [carrier], "routes": ["server:1"] })

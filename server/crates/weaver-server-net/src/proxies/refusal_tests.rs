@@ -7,6 +7,7 @@ use super::EgressQuotaFault as Quota;
 use super::NetworkRefusal as R;
 use super::{Consumer, TorrentScope};
 use weaver_server_db::persistence::error::{Refusal, StateError};
+use weaver_server_db::persistence::refusal_code::RefusalCode;
 
 // Every refusal with the code and the sentence a client is promised. A code
 // is part of the API: renaming one, or rewording a sentence, fails here.
@@ -832,7 +833,8 @@ fn a_refusal_reaches_a_state_error_as_its_plain_sentence_and_code() {
         assert_eq!(error.to_string(), sentence);
         assert!(!sentence.contains("database error") && !sentence.contains("db error"));
         let carried = error.refusal().expect("a refusal");
-        assert_eq!(carried.code, code);
+        assert_eq!(carried.code, RefusalCode::Network(refusal.code()));
+        assert_eq!(carried.code.as_str(), code);
         assert_eq!(carried.message, sentence);
         assert_eq!(carried, &Refusal::from(refusal));
     }

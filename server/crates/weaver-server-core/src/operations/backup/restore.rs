@@ -331,7 +331,7 @@ pub(crate) fn rewrite_backup_db_for_restore(
         .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
     rewritten
         .validate()
-        .map_err(|errors| BackupServiceError::Validation(errors.join("; ")))?;
+        .map_err(BackupServiceError::config_refused)?;
 
     Ok(())
 }
@@ -857,7 +857,10 @@ mod tests {
             (crate::JobStatus::Moving, crate::PostState::Finalizing),
         ] {
             let word = status.persisted_status();
-            assert_eq!(crate::job_status_from_persisted_str(word, None), status);
+            assert_eq!(
+                crate::jobs::model::StoredStatus::read(word.into()).job_status(None),
+                status
+            );
             let (download_state, post_state, _) =
                 crate::runtime_lanes_from_status_snapshot(&status);
             assert_eq!(download_state, crate::DownloadState::Complete);

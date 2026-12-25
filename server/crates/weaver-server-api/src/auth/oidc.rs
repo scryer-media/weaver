@@ -14,7 +14,6 @@ use weaver_server_core::auth::{OidcProviderQueries, Secret, SignInMethod, Stored
 
 use crate::auth::{CallerIdentity, graphql_error, internal_error, not_found};
 use crate::observability::{spawn_blocking_with, state_code, state_error};
-use crate::refusal_code::RefusalCode;
 
 /// Signing in with an OpenID Connect provider.
 #[derive(Debug, Clone, SimpleObject)]
@@ -268,15 +267,13 @@ fn refusal(refusal: ProviderRefusal) -> Error {
     match refusal {
         ProviderRefusal::Storage(error) => graphql_error(state_code(&error), error.to_string()),
         ProviderRefusal::Stopped => internal_error(refusal.to_string()),
-        ProviderRefusal::Provider(_) => {
-            graphql_error(RefusalCode::Provider(refusal.code()), refusal.to_string())
-                .extend_with(|_, extensions| extensions.set("step", step(&refusal).to_value()))
-        }
+        ProviderRefusal::Provider(_) => graphql_error(refusal.code(), refusal.to_string())
+            .extend_with(|_, extensions| extensions.set("step", step(&refusal).to_value())),
         ProviderRefusal::NameInvalid
         | ProviderRefusal::TooLong(_)
         | ProviderRefusal::GateRequired
         | ProviderRefusal::ProviderSessionRequired => {
-            graphql_error(RefusalCode::Provider(refusal.code()), refusal.to_string())
+            graphql_error(refusal.code(), refusal.to_string())
         }
     }
 }

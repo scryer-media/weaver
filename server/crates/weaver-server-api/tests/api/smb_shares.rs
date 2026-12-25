@@ -298,6 +298,7 @@ fn history_row(job_id: u64, output_share: Option<OutputShare>) -> JobHistoryRow 
         job_hash: None,
         name: format!("Sent.{job_id}"),
         status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 100,
         downloaded_bytes: 100,

@@ -143,7 +143,9 @@ pub(crate) async fn save_general_settings(
             cfg.watch_folder.clone()
         };
         apply_watch_folder_update(&mut candidate, watch);
-        candidate.validate().map_err(invalid_input)?;
+        candidate
+            .validate()
+            .map_err(|fault| invalid_input(fault.to_string()))?;
     }
     let seeding_update = match input.seeding {
         MaybeUndefined::Undefined => None,
@@ -191,7 +193,7 @@ pub(crate) async fn save_general_settings(
             update.apply(&mut torrent);
             let torrent = torrent
                 .checked()
-                .map_err(|errors| invalid_input(errors.join("; ")))?;
+                .map_err(|faults| invalid_input(joined(&faults)))?;
             Some(torrent)
         }
         None => None,
@@ -823,7 +825,9 @@ impl SettingsMutation {
         // The rule's transports, resolved over the global ones, leave one
         // on; its preferences are kept as set.
         let global = ctx.data::<SharedConfig>()?.read().await.torrent.transports;
-        rule.transports.checked(global).map_err(invalid_input)?;
+        rule.transports
+            .checked(global)
+            .map_err(|fault| invalid_input(fault.to_string()))?;
         let (routed, rules) = spawn_blocking_with(
             move || {
                 let routed = previous_routes(&db)?;
@@ -875,12 +879,12 @@ impl SettingsMutation {
                 let read = tracker_file::read(&bytes, password.as_deref());
                 let file = match read {
                     Ok(file) => file,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(refusal.to_string())),
                 };
                 let rules = db.list_tracker_rules()?;
                 let rule = match file.rule_in(&rules) {
                     Ok(rule) => rule,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(refusal.to_string())),
                 };
                 let fingerprint = tracker_file::fingerprint(&bytes, rule);
                 Ok::<_, weaver_server_core::StateError>(Ok(file.preview(rule, fingerprint)))
@@ -909,12 +913,12 @@ impl SettingsMutation {
             move || {
                 let file = match tracker_file::read(&bytes, password.as_deref()) {
                     Ok(file) => file,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(refusal.to_string())),
                 };
                 let mut rules = db.list_tracker_rules()?;
                 let rule = match file.rule_in(&rules) {
                     Ok(rule) => rule,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(refusal.to_string())),
                 };
                 if tracker_file::fingerprint(&bytes, rule) != fingerprint {
                     return Ok(Err("stale preview".to_owned()));
@@ -1024,6 +1028,15 @@ async fn tracker_rules_saved(
         torrents.apply_tracker_rules(saved).await;
     }
     routes.map(|_| response)
+}
+
+// Every fault of the torrent settings, as one sentence.
+fn joined(faults: &[weaver_server_core::settings::faults::TorrentSettingsFault]) -> String {
+    faults
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 // The bytes of an uploaded tracker file, refused past the largest a tracker
@@ -1308,7 +1321,13 @@ mod tests {
     fn each_tracker_rule_refusal_carries_the_code_of_its_kind() {
         use weaver_server_core::settings::repository::TrackerRuleRefusal;
         let cases = [
-            (TrackerRuleRefusal::Locked("locked".into()), "CONFLICT"),
+            (
+                TrackerRuleRefusal::Locked(tracker_file::LockFault::Field {
+                    field: "pex".into(),
+                    tracker: "Example".into(),
+                }),
+                "CONFLICT",
+            ),
             (TrackerRuleRefusal::NameTaken("Linux".into()), "NAME_TAKEN"),
             (
                 TrackerRuleRefusal::Covered {

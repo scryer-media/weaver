@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::proxies::{Failover, ProxyKind};
+use crate::proxies::{Failover, LegDown, ProxyKind};
 
 fn leg(egress_id: u32, weight: u8, path: LegPath) -> RouteLeg {
     RouteLeg {
@@ -92,7 +92,7 @@ fn a_downed_leg_is_down_and_drafts_as_a_direct_leg_with_its_weight() {
     assert_eq!(
         tested.legs[1],
         TestedLeg::Down {
-            reason: "leg taken down".into()
+            reason: LegDown::TakenDown
         }
     );
     assert_eq!(
@@ -124,7 +124,7 @@ fn a_downed_egress_takes_down_every_leg_on_it() {
     assert_eq!(
         tested.legs[2],
         TestedLeg::Down {
-            reason: "egress 4 taken down".into()
+            reason: LegDown::EgressTakenDown(4)
         }
     );
 }
@@ -274,7 +274,7 @@ fn a_ladder_without_a_fallback_that_loses_every_rung_is_down() {
     assert_eq!(
         tested.legs[0],
         TestedLeg::Down {
-            reason: "every rung is down".into()
+            reason: LegDown::RungsTakenDown
         }
     );
     assert_eq!(tested.drafted().legs[0], leg(0, 50, LegPath::Direct));
@@ -315,7 +315,8 @@ fn positions_that_do_not_exist_are_refused_by_name() {
         ],
         Failover::Redistribute,
     );
-    let refused = |overrides: PathOverride| overrides.apply(&route, &pools()).unwrap_err();
+    let refused =
+        |overrides: PathOverride| overrides.apply(&route, &pools()).unwrap_err().to_string();
     assert_eq!(
         refused(PathOverride {
             down_legs: vec![2],

@@ -5,10 +5,12 @@ use async_graphql::{ComplexObject, Context, Enum, InputObject, Result, SimpleObj
 use chrono::{DateTime, Utc};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::posting::store::JobFailureReason;
+use weaver_server_core::posting::store::code::UploadErrorCode;
 use weaver_server_core::posting::store::{
-    BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostingProfile, PostingSettings,
-    RecoverySetting, ResolvedSettings, TorrentJobFormat, TorrentTexts, UploadJobRow, UploadKind,
-    UploadStatus, UploadTorrentRow,
+    BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostStage, PostingProfile,
+    PostingSettings, RecoverySetting, ResolvedSettings, TorrentJobFormat, TorrentTexts,
+    UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
 };
 use weaver_server_core::posting::{
     LeftOut, LiveProgress, PlanPreview, PostingService, RenameReason, Renames,
@@ -790,6 +792,45 @@ fn at(ms: i64) -> Option<DateTime<Utc>> {
     DateTime::<Utc>::from_timestamp_millis(ms)
 }
 
+/// The code of an upload job's row, given as the text it is stored as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadErrorCodeWord(UploadErrorCode);
+
+/// Why an upload job failed, given as its word.
+#[derive(Clone, Copy, Debug)]
+pub struct UploadFailureReasonWord(JobFailureReason);
+
+/// Where a part's last try stood, given as its word.
+#[derive(Clone, Copy, Debug)]
+pub struct UploadStageWord(PostStage);
+
+// A code whose released field is a `String`: its word, made as it is answered.
+macro_rules! answered_as_word {
+    ($word:ident, $said:ident) => {
+        impl async_graphql::OutputType for $word {
+            fn type_name() -> std::borrow::Cow<'static, str> {
+                <String as async_graphql::OutputType>::type_name()
+            }
+
+            fn create_type_info(registry: &mut async_graphql::registry::Registry) -> String {
+                <String as async_graphql::OutputType>::create_type_info(registry)
+            }
+
+            async fn resolve(
+                &self,
+                _: &async_graphql::ContextSelectionSet<'_>,
+                _: &async_graphql::Positioned<async_graphql::parser::types::Field>,
+            ) -> async_graphql::ServerResult<async_graphql::Value> {
+                Ok(self.0.$said().into())
+            }
+        }
+    };
+}
+
+answered_as_word!(UploadErrorCodeWord, as_str);
+answered_as_word!(UploadFailureReasonWord, code);
+answered_as_word!(UploadStageWord, code);
+
 /// An upload job. Its counts are as last saved; `progress` reads a running
 /// job's counts from memory.
 #[derive(Clone, Debug, SimpleObject)]
@@ -817,13 +858,13 @@ pub struct UploadJobGql {
     pub reposts: u64,
     pub elapsed_ms: u64,
     /// The stable code of the error it failed or was held with.
-    pub error_code: Option<String>,
+    pub error_code: Option<UploadErrorCodeWord>,
     pub error_text: Option<String>,
     /// Why it failed, beside `errorCode`, when it says: for
     /// `POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
     /// `SERVER_ERRORS_EXHAUSTED`, `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`,
     /// `INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
-    pub error_reason: Option<String>,
+    pub error_reason: Option<UploadFailureReasonWord>,
     /// The last try of the part that was not delivered, when the job failed
     /// on one; on a job held because every server refused it, the last
     /// refusal.
@@ -879,7 +920,7 @@ pub struct UploadFailedTryGql {
     pub message_id: Option<String>,
     /// Where it stood: `DIAL`, `LOGIN`, `AT_POST`, `SENDING`,
     /// `AWAITING_REPLY` or `CHECK`.
-    pub stage: String,
+    pub stage: UploadStageWord,
     /// The server's last reply code to it.
     pub reply_code: Option<u16>,
     /// The server's last reply text, control characters removed and cut
@@ -896,11 +937,11 @@ impl From<UploadJobRow> for UploadJobGql {
         let nzb_incomplete = row.nzb_incomplete();
         let (error_reason, failed_try) = match row.failure {
             Some(failure) => (
-                Some(failure.reason.code().to_owned()),
+                Some(UploadFailureReasonWord(failure.reason)),
                 failure.last_try.map(|last| UploadFailedTryGql {
                     server: last.server,
                     message_id: last.message_id,
-                    stage: last.stage.code().to_owned(),
+                    stage: UploadStageWord(last.stage),
                     reply_code: last.reply_code,
                     reply_text: last.reply_text,
                     sends: last.sends,
@@ -926,7 +967,7 @@ impl From<UploadJobRow> for UploadJobGql {
             failed_tries: row.counters.failed_tries,
             reposts: row.counters.reposts,
             elapsed_ms: row.counters.elapsed_ms,
-            error_code: row.error_code.map(|code| code.as_str().to_owned()),
+            error_code: row.error_code.map(UploadErrorCodeWord),
             error_text: row.error_text,
             error_reason,
             failed_try,

@@ -17,6 +17,13 @@ impl<E> From<E> for Shared<E> {
     }
 }
 
+// The error itself, for a reader that decides by it.
+impl<E> AsRef<E> for Shared<E> {
+    fn as_ref(&self) -> &E {
+        &self.0
+    }
+}
+
 impl<E> Clone for Shared<E> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))

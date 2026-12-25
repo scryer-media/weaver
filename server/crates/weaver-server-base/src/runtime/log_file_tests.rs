@@ -92,15 +92,22 @@ fn policy_defaults_and_strict_positive_overrides() {
         "1MB",
         "18446744073709551616",
     ] {
-        assert!(
+        let why = if value.len() == 20 {
+            "is out of range"
+        } else {
+            "must be a positive integer"
+        };
+        assert_eq!(
             LogFilePolicy::parse(Some(value), None)
                 .unwrap_err()
-                .contains("WEAVER_LOG_MAX_SIZE")
+                .to_string(),
+            format!("WEAVER_LOG_MAX_SIZE {why}")
         );
-        assert!(
+        assert_eq!(
             LogFilePolicy::parse(None, Some(value))
                 .unwrap_err()
-                .contains("WEAVER_LOG_MAX_FILES")
+                .to_string(),
+            format!("WEAVER_LOG_MAX_FILES {why}")
         );
     }
 }

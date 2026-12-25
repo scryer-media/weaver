@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::job_failure::JobFailure;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::facts::{DeliveredFiles, JobFinishedFacts};
 use crate::post_processing::handlers::RaisedEvent;
@@ -106,7 +107,7 @@ impl Pipeline {
         let graph_shortfall = matches!(state.status, JobStatus::Partial)
             .then(|| self.delivered_verdict(job_id))
             .flatten()
-            .map(|verdict| (verdict.shortfall_stage, verdict.shortfall_message));
+            .map(|verdict| (verdict.shortfall_stage, verdict.shortfall));
         let shortfall = graph_shortfall
             .as_ref()
             .map(|(stage, _)| *stage)
@@ -115,11 +116,12 @@ impl Pipeline {
         let Some(history_status) = state.status.history_status() else {
             return;
         };
-        let error_message = match &state.status {
-            JobStatus::Partial => graph_shortfall.and_then(|(_, message)| message),
+        let ended_for = match &state.status {
+            JobStatus::Partial => graph_shortfall.and_then(|(_, shortfall)| shortfall),
             JobStatus::Failed { error } => Some(error.clone()),
             _ => None,
         };
+        let failure_cause = ended_for.as_ref().map(JobFailure::code);
         let completed = matches!(state.status, JobStatus::Complete | JobStatus::Partial);
         // What a delivered graph job left in its output that is not whole,
         // under the names the final move gave it: every other file there is
@@ -190,7 +192,8 @@ impl Pipeline {
             job_hash: Some(state.job_hash.to_vec()),
             name: state.spec.name.clone(),
             status: history_status,
-            error_message,
+            failure_cause: failure_cause.map(Into::into),
+            error_message: ended_for.map(|failure| failure.to_string()),
             total_bytes: total,
             downloaded_bytes: Self::effective_downloaded_bytes(state),
             optional_recovery_bytes,
@@ -221,11 +224,8 @@ impl Pipeline {
             name: state.spec.name.clone(),
             // A failure's error, or what a partial delivery lacks, as its
             // history row says it.
-            error: match &state.status {
-                JobStatus::Failed { error } => Some(error.clone()),
-                JobStatus::Partial => row.error_message.clone(),
-                _ => None,
-            },
+            failure_cause,
+            error: row.error_message.clone(),
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
             status: state.status.clone(),
@@ -271,22 +271,12 @@ impl Pipeline {
         };
 
         let whole = completed && shortfall.is_none();
-        let typed_terminal_cause = if whole {
-            Some(crate::jobs::SemanticTerminalCause::Success)
+        let articles = if whole {
+            None
         } else {
             self.semantic_terminal_causes.remove(&job_id)
         };
         let failure_stage = self.pipeline_failure_stages.remove(&job_id).or(shortfall);
-        let failure_kind = (!whole).then(|| {
-            crate::history::HistoryFailureKind::derive(
-                row.failure.as_ref().map(|failure| failure.code),
-                failure_stage,
-                typed_terminal_cause,
-                row.error_message.as_deref(),
-                row.health,
-                row.failed_bytes,
-            )
-        });
 
         self.persist_download_summary_before_archive(job_id);
         self.persist_support_facts_before_archive(job_id);
@@ -323,8 +313,7 @@ impl Pipeline {
         let archived = match self.db.try_queue_delivered_archive(
             job_id,
             row,
-            typed_terminal_cause,
-            failure_kind,
+            articles,
             incomplete_files,
         ) {
             Ok(archived) => archived,

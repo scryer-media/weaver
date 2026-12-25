@@ -11,7 +11,7 @@ use super::harness::{
     ARTICLE, Claim, JOB, Outcome, Post, Scenario, assert_fetched_once, kinds, par2_set, payload,
     repair_and_terminal_events, run,
 };
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::graph::lines::Lines;
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_pipeline::jobs::model::JobStatus;
@@ -461,7 +461,7 @@ async fn an_xz_damaged_at_its_front_beside_a_par2_set_covering_nothing_ends_with
     );
     // The set's own file is short because the set could not rebuild it:
     // the repair is the stage that left the job short.
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     // A failed job ships nothing; the graph's own claim keeps the damage.
     assert_eq!(graph.claims.get("ember.bin.xz"), Some(&Claim::Missing));

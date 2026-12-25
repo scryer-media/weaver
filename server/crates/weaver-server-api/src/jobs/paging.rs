@@ -1168,6 +1168,7 @@ mod tests {
             metadata: Default::default(),
             output_dir: None,
             server_attribution: Vec::new(),
+            failure_cause: None,
             error: None,
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
@@ -1196,6 +1197,8 @@ mod tests {
     // queue items of every row would, in the same order.
     #[test]
     fn a_filtered_listing_matches_filtering_every_queue_item() {
+        use weaver_server_core::jobs::job_failure::JobFailure;
+
         use super::super::types::{
             AttributeInput, QueueFilterInput, matches_queue_filter_prepared, queue_item_from_job,
         };
@@ -1205,7 +1208,7 @@ mod tests {
             JobStatus::Paused,
             JobStatus::Extracting,
             JobStatus::Failed {
-                error: "invented".to_string(),
+                error: JobFailure::unclassified("invented"),
             },
         ];
         let categories = [None, Some("tv"), Some("movies")];
@@ -1690,7 +1693,9 @@ mod tests {
                     1_500 => JobStatus::Extracting,
                     1_600 => JobStatus::Paused,
                     1_700 => JobStatus::Failed {
-                        error: "lost".to_string(),
+                        error: weaver_server_core::jobs::job_failure::JobFailure::unclassified(
+                            "lost",
+                        ),
                     },
                     1_800 => JobStatus::Downloading,
                     _ => JobStatus::Queued,

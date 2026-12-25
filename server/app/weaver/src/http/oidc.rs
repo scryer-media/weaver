@@ -30,7 +30,6 @@ use super::auth::{
     LoginRateLimiter, NewSession, browser_cookie_secure, canonical_browser_origin, extract_cookie,
     hash_to_hex, login_client_id, open_browser_session, require_fresh_admin, same_origin_request,
 };
-use weaver_server_api::refusal_code::RefusalCode;
 
 const FLOW_COOKIE_NAME: &str = "weaver_oidc";
 const FLOW_PATH: &str = "/auth/oidc";
@@ -284,14 +283,14 @@ async fn logout_answer(
         Ok(()) => StatusCode::OK.into_response(),
         Err(LogoutRefusal::NotAvailable) => super::coded_error_response(
             StatusCode::NOT_FOUND,
-            RefusalCode::SignIn(SignInReason::NotAvailable),
+            SignInReason::NotAvailable.into(),
             "no sign-in provider is in use",
         ),
         Err(LogoutRefusal::Invalid(reason)) => {
             limiter.record_failure(&client, &client);
             super::coded_error_response(
                 StatusCode::BAD_REQUEST,
-                RefusalCode::SignIn(SignInReason::Protocol(reason)),
+                SignInReason::Protocol(reason).into(),
                 "the logout token was refused",
             )
         }

@@ -71,7 +71,7 @@ impl FailureClassification {
         Self(DownloadFailure::from_nntp(error))
     }
 
-    pub fn from_lane_acquire_failure(error: Option<&weaver_nntp::NntpError>) -> Self {
+    pub fn from_lane_acquire_failure(error: Option<weaver_nntp::NntpError>) -> Self {
         Self(DownloadFailure::from_lane_acquire_failure(error))
     }
 
@@ -202,7 +202,7 @@ impl DispatchFixture {
                 path_failure: false,
             }],
             result: Err(weaver_nntp::client::DecodedBodyError::Nntp(
-                weaver_nntp::NntpError::Io(std::io::Error::new(
+                weaver_nntp::NntpError::from(std::io::Error::new(
                     std::io::ErrorKind::ConnectionAborted,
                     "the tunnel stopped before this connection finished",
                 )),

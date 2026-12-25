@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::error::Refusal;
+use weaver_server_db::persistence::refusal_code::RefusalCode;
+pub use weaver_server_db::persistence::refusal_code::VpnProviderRefusalCode;
 
 // Why a VPN provider account request was refused. Each variant is one
 // sentence; `code` names the condition and is part of the API. No variant
@@ -67,80 +69,6 @@ pub enum VpnProviderRefusal {
     VerificationInvalid,
     ServerNotFound,
     ServerSelectionInvalid,
-}
-
-// The codes a refused VPN account call answers with. Stable, and part of the API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum VpnProviderRefusalCode {
-    AccountNotFound,
-    AccountLimitReached,
-    AccountLabelLength,
-    AccountNeedsSignIn,
-    SignInCredentialsMissing,
-    ProviderUnknown,
-    SignInNotSupported,
-    ServerFilterUnsupported,
-    ServerFilterLength,
-    SignInRefused,
-    TotpRefused,
-    TotpCodeInvalid,
-    Fido2Unsupported,
-    ScopeMissing,
-    ServerProofMismatch,
-    PasswordVersionUnsupported,
-    ClientOutdated,
-    SessionRejected,
-    ProviderUnreachable,
-    ProviderDnsFailed,
-    ProviderAddressRefused,
-    ProviderTlsFailed,
-    ProviderTimedOut,
-    ProviderConnectionRefused,
-    ProviderConnectionFailed,
-    ProviderRedirected,
-    ProviderBadResponse,
-    ProviderError,
-    VerificationInvalid,
-    ServerNotFound,
-    ServerSelectionInvalid,
-}
-
-impl VpnProviderRefusalCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::AccountNotFound => "VPN_ACCOUNT_NOT_FOUND",
-            Self::AccountLimitReached => "VPN_ACCOUNT_LIMIT_REACHED",
-            Self::AccountLabelLength => "VPN_ACCOUNT_LABEL_LENGTH",
-            Self::AccountNeedsSignIn => "VPN_ACCOUNT_NEEDS_SIGN_IN",
-            Self::SignInCredentialsMissing => "VPN_SIGN_IN_CREDENTIALS_MISSING",
-            Self::ProviderUnknown => "VPN_PROVIDER_UNKNOWN",
-            Self::SignInNotSupported => "VPN_SIGN_IN_NOT_SUPPORTED",
-            Self::ServerFilterUnsupported => "VPN_SERVER_FILTER_UNSUPPORTED",
-            Self::ServerFilterLength => "VPN_SERVER_FILTER_LENGTH",
-            Self::SignInRefused => "VPN_SIGN_IN_REFUSED",
-            Self::TotpRefused => "VPN_TOTP_REFUSED",
-            Self::TotpCodeInvalid => "VPN_TOTP_CODE_INVALID",
-            Self::Fido2Unsupported => "VPN_FIDO2_UNSUPPORTED",
-            Self::ScopeMissing => "VPN_SCOPE_MISSING",
-            Self::ServerProofMismatch => "VPN_SERVER_PROOF_MISMATCH",
-            Self::PasswordVersionUnsupported => "VPN_PASSWORD_VERSION_UNSUPPORTED",
-            Self::ClientOutdated => "VPN_CLIENT_OUTDATED",
-            Self::SessionRejected => "VPN_SESSION_REJECTED",
-            Self::ProviderUnreachable => "VPN_PROVIDER_UNREACHABLE",
-            Self::ProviderDnsFailed => "VPN_PROVIDER_DNS_FAILED",
-            Self::ProviderAddressRefused => "VPN_PROVIDER_ADDRESS_REFUSED",
-            Self::ProviderTlsFailed => "VPN_PROVIDER_TLS_FAILED",
-            Self::ProviderTimedOut => "VPN_PROVIDER_TIMED_OUT",
-            Self::ProviderConnectionRefused => "VPN_PROVIDER_CONNECTION_REFUSED",
-            Self::ProviderConnectionFailed => "VPN_PROVIDER_CONNECTION_FAILED",
-            Self::ProviderRedirected => "VPN_PROVIDER_REDIRECTED",
-            Self::ProviderBadResponse => "VPN_PROVIDER_BAD_RESPONSE",
-            Self::ProviderError => "VPN_PROVIDER_ERROR",
-            Self::VerificationInvalid => "VPN_VERIFICATION_INVALID",
-            Self::ServerNotFound => "VPN_SERVER_NOT_FOUND",
-            Self::ServerSelectionInvalid => "VPN_SERVER_SELECTION_INVALID",
-        }
-    }
 }
 
 impl VpnProviderRefusal {
@@ -306,7 +234,7 @@ impl std::fmt::Display for VpnProviderRefusal {
 impl From<&VpnProviderRefusal> for Refusal {
     fn from(refusal: &VpnProviderRefusal) -> Self {
         Self {
-            code: refusal.code().as_str(),
+            code: RefusalCode::Vpn(refusal.code()),
             reason: None,
             message: refusal.to_string(),
             params: refusal.params(),

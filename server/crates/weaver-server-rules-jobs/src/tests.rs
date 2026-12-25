@@ -52,7 +52,7 @@ fn post_processing_supervisor_child() {
 struct Offline;
 
 fn offline() -> RouteFailure {
-    RouteFailure::leg_down("offline".into())
+    RouteFailure::leg_down(weaver_server_composition::proxies::LegDown::said("offline"))
 }
 
 #[async_trait::async_trait]
@@ -78,7 +78,9 @@ impl Routes for Offline {
     }
 
     async fn open(&self, _: &RoutePlan, _: usize) -> Result<OpenLeg, LegFault> {
-        Err(LegFault::Route("offline".to_owned()))
+        Err(LegFault::Route(
+            weaver_server_composition::proxies::LegDown::said("offline").into(),
+        ))
     }
 
     async fn fetch_blocklist(&self, _: &url::Url) -> Result<IpRanges, BlocklistFetchFault> {
@@ -250,6 +252,7 @@ fn info(id: u64) -> JobInfo {
         job_id: JobId(id),
         job_hash: None,
         name: format!("job {id}"),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -303,6 +306,7 @@ fn known_to_tags(db: &Database, id: u64) {
         job_hash: None,
         name: format!("job {id}"),
         status: weaver_server_jobs::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,

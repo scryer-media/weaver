@@ -26,7 +26,7 @@ use std::{
 use tokio::sync::{Mutex, OwnedRwLockReadGuard, watch};
 
 use super::natpmp::{self, NATPMP_PORT};
-pub use super::natpmp::{PortMapping, gateway_of};
+pub use super::natpmp::{PortMapFault, PortMapping, gateway_of};
 use super::{
     ConnectionOutcome, DialError, Dialed, DialedStream, Dialer, OutcomeStream, SessionHop,
     SocketClass, datagram::take_bytes, listener_bytes, stream_bytes,

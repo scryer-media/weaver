@@ -2,6 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::StateError;
+use crate::jobs::handle::CancellationOrigin;
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
 use crate::post_processing::effects::PostProcessingEffectsInternalQueries;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
@@ -216,6 +219,26 @@ impl Pipeline {
     }
 }
 
+// Why a job cancelled from `origin` ended.
+fn cancel_cause(origin: CancellationOrigin) -> JobFailureCode {
+    match origin {
+        CancellationOrigin::User | CancellationOrigin::UserKeepingFiles => {
+            JobFailureCode::OperatorCancelled
+        }
+        CancellationOrigin::UserDuplicate => JobFailureCode::RemovedAsDuplicate,
+        CancellationOrigin::SemanticBad | CancellationOrigin::SemanticSuperseded => {
+            JobFailureCode::Cancelled
+        }
+    }
+}
+
+// What its history row says: an operator's cancel is named as one.
+fn cancel_message(origin: CancellationOrigin) -> Option<String> {
+    origin
+        .is_user()
+        .then(|| JobFailure::OperatorCancelled.to_string())
+}
+
 // What a cancelled job's directory cleanup waits for and removes, carried
 // from the turn that takes the cancel to the turn that handles its archive.
 pub struct CancelledJobCleanup {
@@ -233,13 +256,22 @@ pub struct CancelledJobCleanup {
     destination_unruled: bool,
 }
 
+// Why a cancelled job's history row was not written.
+#[derive(Debug, thiserror::Error)]
+enum CancelNotArchived {
+    #[error("{0}")]
+    Refused(StateError),
+    #[error("the history writer closed before answering")]
+    WriterClosed,
+}
+
 // A cancel batch's archive outcome, carried back to the actor once the
 // archive write has answered.
 pub struct CancelJobsDone {
     cleanups: Vec<CancelledJobCleanup>,
     // The ids whose archive failed and why; an error means the writer closed
     // before answering.
-    archived: Result<BTreeMap<JobId, String>, oneshot::error::RecvError>,
+    archived: Result<BTreeMap<JobId, StateError>, oneshot::error::RecvError>,
     keep_files: bool,
 }
 
@@ -270,9 +302,7 @@ impl Pipeline {
             return;
         }
         let ids: Vec<JobId> = cleanups.iter().map(|cleanup| cleanup.job_id).collect();
-        let failure_kind = (origin == crate::jobs::handle::CancellationOrigin::UserDuplicate)
-            .then_some(crate::history::HistoryFailureKind::Duplicate);
-        let committed = match self.db.try_queue_archive_jobs(archives, failure_kind) {
+        let committed = match self.db.try_queue_archive_jobs(archives) {
             Ok(committed) => committed,
             Err(error) => {
                 // Nothing was archived: every job stays live and recoverable,
@@ -317,16 +347,16 @@ impl Pipeline {
     pub fn handle_cancel_jobs_done(&mut self, done: CancelJobsDone) {
         let CancelJobsDone {
             cleanups,
-            archived,
+            mut archived,
             keep_files,
         } = done;
         let mut failed = Vec::new();
         let mut cancelled = Vec::new();
         for cleanup in cleanups {
             let job_id = cleanup.job_id;
-            let failure = match &archived {
-                Ok(errors) => errors.get(&job_id).cloned(),
-                Err(_) => Some("the history writer closed before answering".to_string()),
+            let failure = match &mut archived {
+                Ok(errors) => errors.remove(&job_id).map(CancelNotArchived::Refused),
+                Err(_) => Some(CancelNotArchived::WriterClosed),
             };
             if let Some(error) = failure {
                 tracing::error!(job_id = job_id.0, %error, "failed to durably archive cancelled job");
@@ -590,11 +620,9 @@ impl Pipeline {
             job_hash: Some(state.job_hash.to_vec()),
             name: state.spec.name.clone(),
             status: crate::jobs::model::HistoryStatus::Cancelled,
-            // History has no Cancelled state: the row reads Failed, so it
-            // names who ended it.
-            error_message: origin
-                .is_user()
-                .then(|| crate::jobs::model::OPERATOR_CANCELLED_ERROR.to_string()),
+            // The row names who ended it, when an operator did.
+            failure_cause: Some(cancel_cause(origin).into()),
+            error_message: cancel_message(origin),
             total_bytes: total,
             downloaded_bytes: Self::effective_downloaded_bytes(state),
             optional_recovery_bytes,
@@ -658,9 +686,8 @@ impl Pipeline {
             job_hash: info.job_hash.map(|hash| hash.to_vec()),
             name: info.name,
             status: crate::jobs::model::HistoryStatus::Cancelled,
-            error_message: origin
-                .is_user()
-                .then(|| crate::jobs::model::OPERATOR_CANCELLED_ERROR.to_string()),
+            failure_cause: Some(cancel_cause(origin).into()),
+            error_message: cancel_message(origin),
             total_bytes: info.total_bytes,
             downloaded_bytes: info.downloaded_bytes,
             optional_recovery_bytes: info.optional_recovery_bytes,
@@ -786,5 +813,23 @@ impl Pipeline {
             tracing::warn!(dir = %destination.display(), %error, "failed to clean up the part-filled destination of a cancelled job");
         }
         removed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancel_left_unarchived_says_why() {
+        assert_eq!(
+            CancelNotArchived::Refused(StateError::Conflict("the job is being moved".into()))
+                .to_string(),
+            StateError::Conflict("the job is being moved".into()).to_string()
+        );
+        assert_eq!(
+            CancelNotArchived::WriterClosed.to_string(),
+            "the history writer closed before answering"
+        );
     }
 }

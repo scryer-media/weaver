@@ -26,6 +26,11 @@ use weaver_torrent::storage::{
     BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage,
 };
 use weaver_torrent::{ManagedTorrentShared, SocketFactory, StreamListener, TorrentMetadata};
+use weaver_tunnel::pipe::DialError;
+use weaver_tunnel::resolution::Replicate as _;
+
+use crate::proxies::Held;
+use crate::torrents::net::NotDialed;
 
 // A peer that sent this much answered the handshake.
 const HANDSHAKE_LEN: u64 = 68;
@@ -35,11 +40,36 @@ const ERRORS_KEPT: usize = 8;
 // Why a peer the test dialled never answered the handshake.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(super) enum PeerFault {
-    // The dial's own error goes back to the session: its words are kept.
-    #[error("{peer}: {words}")]
-    NotReached { peer: SocketAddr, words: String },
+    #[error("{peer}: {fault}")]
+    NotReached {
+        peer: SocketAddr,
+        fault: PeerDialFault,
+    },
     #[error("{peer}: closed before the handshake ({read} bytes)")]
     Closed { peer: SocketAddr, read: u64 },
+}
+
+// Why a dial to a peer failed. The dial's own error goes back to the session.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum PeerDialFault {
+    // The route did not carry it.
+    #[error("{0}")]
+    Route(Held<DialError>),
+    // The socket failed under it.
+    #[error("{0}")]
+    Socket(Held<io::Error>),
+}
+
+impl PeerDialFault {
+    fn of(error: &io::Error) -> Self {
+        match error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<NotDialed>())
+        {
+            Some(NotDialed(route)) => Self::Route(route.clone()),
+            None => Self::Socket(Held::new(error.replicate())),
+        }
+    }
 }
 
 // What the session's sockets saw, read by the test as it decides.
@@ -141,7 +171,7 @@ impl SocketFactory for ProbeSockets {
                 Err(error) => {
                     self.watched.error(PeerFault::NotReached {
                         peer: addr,
-                        words: error.to_string(),
+                        fault: PeerDialFault::of(&error),
                     });
                     self.watched.settled.fetch_add(1, Ordering::AcqRel);
                     self.watched.wake();

@@ -13,7 +13,7 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use std::path::PathBuf;
 
 use super::retire::whole_files;
-use super::{Live, TorrentService, TorrentView};
+use super::{FailCause, Live, TorrentService, TorrentView};
 use crate::jobs::model::{HistoryStatus, Protocol};
 use crate::post_processing::events::EventContext;
 pub(super) use crate::post_processing::facts::StoppedSeeding;
@@ -133,9 +133,9 @@ pub(super) enum Ending {
 
 // How a torrent's job came out, as JOB_FINISHED tells it: complete once its
 // download is, whatever its unpacking did, whose outputs are more files of it.
-enum CameOut {
+enum CameOut<'a> {
     Complete,
-    Failed { why: String },
+    Failed(&'a FailCause),
 }
 
 impl TorrentService {
@@ -200,14 +200,14 @@ impl TorrentService {
     fn finished_event(
         &self,
         view: &TorrentView,
-        came: CameOut,
+        came: CameOut<'_>,
         files: Option<DeliveredFiles>,
     ) -> RaisedEvent {
         let (save, content) = view.paths();
         let folder = if view.is_one_file() { save } else { content };
         let (status, message) = match came {
             CameOut::Complete => (HistoryStatus::Complete, None),
-            CameOut::Failed { why } => (HistoryStatus::Failed, Some(why)),
+            CameOut::Failed(cause) => (HistoryStatus::Failed, Some(cause.to_string())),
         };
         let lived = self
             .inner
@@ -228,17 +228,14 @@ impl TorrentService {
         )
     }
 
-    // JOB_FINISHED for `torrent`, failed for `error` short of complete; none
+    // JOB_FINISHED for `torrent`, failed for `cause` short of complete; none
     // for one that was complete, whose end was told as its download ended.
-    pub(super) fn failed_event(&self, torrent: &Live, error: &str) -> Option<RaisedEvent> {
+    pub(super) fn failed_event(&self, torrent: &Live, cause: &FailCause) -> Option<RaisedEvent> {
         if torrent.complete() {
             return None;
         }
         let view = self.raising_view(torrent)?;
-        let came = CameOut::Failed {
-            why: error.to_owned(),
-        };
-        Some(self.finished_event(&view, came, None))
+        Some(self.finished_event(&view, CameOut::Failed(cause), None))
     }
 
     // SEEDING_STOPPED for `torrent`, ended for `reason` before its goals

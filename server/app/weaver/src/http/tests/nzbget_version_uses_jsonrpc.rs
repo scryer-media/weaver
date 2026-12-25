@@ -5,6 +5,7 @@
 
 use super::*;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
+use weaver_server_core::history::event_kind::EventKind;
 use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_core::history::queries::HistoryQueries;
@@ -1486,6 +1487,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
         job_hash: None,
         name: "Complete.Release".into(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -1511,6 +1513,9 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
         job_hash: None,
         name: "Failed.Release".into(),
         status: HistoryStatus::Failed,
+        failure_cause: Some(
+            weaver_server_core::jobs::job_failure::JobFailureCode::MissingArticles.into(),
+        ),
         error_message: Some("article failures".into()),
         total_bytes: 456,
         downloaded_bytes: 100,
@@ -1597,6 +1602,7 @@ async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
         job_hash: None,
         name: "Linked.Release".into(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -1688,6 +1694,7 @@ async fn nzbget_history_reports_the_folder_named_after_the_original_title() {
         job_hash: None,
         name: display.clone(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -1868,7 +1875,9 @@ async fn nzbget_history_maps_cancelled_db_rows_to_manual_delete() {
     let terminal = nzbget_test_job(
         301,
         JobStatus::Failed {
-            error: "runtime failure".to_string(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::unclassified(
+                "runtime failure",
+            ),
         },
         weaver_server_core::DownloadState::Failed,
         123,
@@ -3080,7 +3089,7 @@ async fn nzbget_history_reports_compound_status_history_time_and_stage_timings()
     .unwrap();
     // Stage boundaries in epoch milliseconds: 300s download, 40s repair.
     let stage_event =
-        |kind: &str, timestamp: i64| weaver_server_core::history::timeline::JobEvent {
+        |kind: EventKind, timestamp: i64| weaver_server_core::history::timeline::JobEvent {
             job_id: 400,
             timestamp,
             kind: kind.into(),
@@ -3088,10 +3097,10 @@ async fn nzbget_history_reports_compound_status_history_time_and_stage_timings()
             file_id: None,
         };
     db.insert_job_events(&[
-        stage_event("DownloadStarted", 1_700_000_000_000),
-        stage_event("DownloadFinished", 1_700_000_300_000),
-        stage_event("RepairStarted", 1_700_000_310_000),
-        stage_event("RepairComplete", 1_700_000_350_000),
+        stage_event(EventKind::DownloadStarted, 1_700_000_000_000),
+        stage_event(EventKind::DownloadFinished, 1_700_000_300_000),
+        stage_event(EventKind::RepairStarted, 1_700_000_310_000),
+        stage_event(EventKind::RepairComplete, 1_700_000_350_000),
     ])
     .unwrap();
     let app = nzbget_test_router(
@@ -3169,8 +3178,8 @@ async fn nzbget_history_repair_time_of_a_failed_job_is_the_repair_alone() {
         .collect();
     assert_eq!(rows.len(), recorded.len());
     assert_eq!(
-        rows.last().map(|row| (row.kind.as_str(), row.timestamp)),
-        Some(("RepairFailed", repair_ended)),
+        rows.last().map(|row| (row.kind.clone(), row.timestamp)),
+        Some((EventKind::RepairFailed.into(), repair_ended)),
         "the failure is recorded when its repair stopped"
     );
     db.insert_job_events(&rows).unwrap();
@@ -3309,7 +3318,7 @@ async fn nzbget_postqueue_and_group_post_fields_report_stage_progress() {
     db.insert_job_events(&[weaver_server_core::history::timeline::JobEvent {
         job_id: 60,
         timestamp: 1_699_999_990_000,
-        kind: "JobVerificationStarted".into(),
+        kind: EventKind::JobVerificationStarted.into(),
         message: String::new(),
         file_id: None,
     }])
@@ -3363,14 +3372,14 @@ async fn nzbget_log_and_loadlog_expose_job_events() {
         weaver_server_core::history::timeline::JobEvent {
             job_id: 42,
             timestamp: 1_700_000_100,
-            kind: "download-started".into(),
+            kind: EventKind::DownloadStarted.into(),
             message: "download started".into(),
             file_id: None,
         },
         weaver_server_core::history::timeline::JobEvent {
             job_id: 42,
             timestamp: 1_700_000_200,
-            kind: "repair-failed".into(),
+            kind: EventKind::RepairFailed.into(),
             message: "repair failed hard".into(),
             file_id: None,
         },
@@ -3441,7 +3450,7 @@ async fn nzbget_log_returns_at_most_its_cap_newest_entries() {
         .map(|n| weaver_server_core::JobEvent {
             job_id: 42,
             timestamp: 1_700_000_000 + n,
-            kind: "JobCreated".into(),
+            kind: EventKind::JobCreated.into(),
             message: format!("event {n}"),
             file_id: None,
         })
@@ -4796,6 +4805,7 @@ async fn job_nzb_download_handler_returns_uncompressed_history_nzb() {
             job_hash: None,
             name: "Silver Horizon".to_string(),
             status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 123,
             downloaded_bytes: 123,
@@ -4878,6 +4888,7 @@ async fn job_output_file_download_handler_streams_history_file() {
         job_hash: None,
         name: "Silver Horizon".to_string(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -5772,70 +5783,61 @@ async fn nzbget_history_delete_archives_a_batch_in_one_operation() {
 
 #[tokio::test]
 async fn nzbget_history_reports_each_failure_cause_in_its_own_status_field() {
-    use weaver_server_core::history::HistoryFailureKind;
+    use weaver_server_core::jobs::job_failure::JobFailureCode;
 
     let db = Database::open_in_memory().unwrap();
-    // (id, kind, field, value, compound status)
-    let cases = [
-        (
-            701,
-            HistoryFailureKind::Repair,
-            "ParStatus",
-            "FAILURE",
-            "FAILURE/PAR",
-        ),
-        (
-            702,
-            HistoryFailureKind::Password,
-            "UnpackStatus",
-            "PASSWORD",
-            "FAILURE/UNPACK",
-        ),
-        (
-            703,
-            HistoryFailureKind::DiskFull,
-            "UnpackStatus",
-            "SPACE",
-            "FAILURE/UNPACK",
-        ),
-        (
-            704,
-            HistoryFailureKind::Unpack,
-            "UnpackStatus",
-            "FAILURE",
-            "FAILURE/UNPACK",
-        ),
-        (
-            705,
-            HistoryFailureKind::Move,
-            "MoveStatus",
-            "FAILURE",
-            "FAILURE/MOVE",
-        ),
-        (
-            706,
-            HistoryFailureKind::Health,
-            "DeleteStatus",
-            "HEALTH",
-            "DELETED/HEALTH",
-        ),
-        (
-            707,
-            HistoryFailureKind::Duplicate,
-            "DeleteStatus",
-            "DUPE",
-            "DELETED/DUPE",
-        ),
-    ];
-    for (id, kind, _, _, _) in cases {
-        db.insert_job_history(&nzbget_history_row(
-            id,
-            HistoryStatus::Failed,
-            1_700_000_000 + id as i64,
-            None,
-        ))
-        .unwrap();
-        assert!(db.set_history_failure_kind(id, Some(kind)).unwrap());
+    // (field, value, compound status)
+    let answer = |cause| match cause {
+        JobFailureCode::RepairFailed => ("ParStatus", "FAILURE", "FAILURE/PAR"),
+        JobFailureCode::PasswordRequired => ("UnpackStatus", "PASSWORD", "FAILURE/UNPACK"),
+        JobFailureCode::DiskFull => ("UnpackStatus", "SPACE", "FAILURE/UNPACK"),
+        JobFailureCode::RemovedAsDuplicate => ("DeleteStatus", "DUPE", "DELETED/DUPE"),
+        JobFailureCode::ArchiveUnreadable
+        | JobFailureCode::FilesDamaged
+        | JobFailureCode::ExtractionLimit
+        | JobFailureCode::ExtractionDeadline
+        | JobFailureCode::MemoryLimit
+        | JobFailureCode::UnwantedContent
+        | JobFailureCode::DiskError
+        | JobFailureCode::Internal => ("UnpackStatus", "FAILURE", "FAILURE/UNPACK"),
+        JobFailureCode::MoveFailed
+        | JobFailureCode::UnsafeDelivery
+        | JobFailureCode::ShareSendFailed => ("MoveStatus", "FAILURE", "FAILURE/MOVE"),
+        JobFailureCode::MissingArticles
+        | JobFailureCode::CorruptArticles
+        | JobFailureCode::ServersUnavailable
+        | JobFailureCode::OutOfMemory
+        | JobFailureCode::Shutdown
+        | JobFailureCode::NzbUnreadable
+        | JobFailureCode::ScriptsFailed
+        | JobFailureCode::ScriptMarkedBad
+        | JobFailureCode::StoreUnavailable
+        | JobFailureCode::TorrentFailed
+        | JobFailureCode::TorrentMetadataMissing
+        | JobFailureCode::TorrentInvalid
+        | JobFailureCode::TorrentConflict
+        | JobFailureCode::TorrentFolderUnusable
+        | JobFailureCode::TorrentTrackerFailed
+        | JobFailureCode::TorrentNoRoute
+        | JobFailureCode::TorrentSessionFailed
+        | JobFailureCode::SecretUnreadable
+        | JobFailureCode::OperatorCancelled
+        | JobFailureCode::Cancelled
+        | JobFailureCode::Unrecorded
+        | JobFailureCode::Unclassified => ("DeleteStatus", "HEALTH", "DELETED/HEALTH"),
+    };
+    let cases: Vec<_> = (701..)
+        .zip(JobFailureCode::ALL)
+        .map(|(id, kind)| {
+            let (field, value, status) = answer(*kind);
+            (id, *kind, field, value, status)
+        })
+        .collect();
+    for (id, kind, _, _, _) in &cases {
+        let mut row =
+            nzbget_history_row(*id, HistoryStatus::Failed, 1_700_000_000 + *id as i64, None);
+        row.failure_cause = Some((*kind).into());
+        db.insert_job_history(&row).unwrap();
     }
     let app = nzbget_test_router(
         db,
@@ -5874,21 +5876,14 @@ async fn nzbget_history_reports_each_failure_cause_in_its_own_status_field() {
 // is still in memory or its history row has landed.
 #[tokio::test]
 async fn nzbget_history_reports_a_partial_job_as_an_unpack_failure() {
-    use weaver_server_core::history::HistoryFailureKind;
+    use weaver_server_core::jobs::job_failure::JobFailureCode;
 
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(
-        802,
-        HistoryStatus::Partial,
-        1_700_000_802,
-        None,
-    ))
-    .unwrap();
-    assert!(
-        db.set_history_failure_kind(802, Some(HistoryFailureKind::Unpack))
-            .unwrap()
-    );
+    let mut kept = nzbget_history_row(802, HistoryStatus::Partial, 1_700_000_802, None);
+    kept.failure_cause = Some(JobFailureCode::ArchiveUnreadable.into());
+    db.insert_job_history(&kept).unwrap();
     let mut live = sample_job(801, "partial-live", JobStatus::Partial);
+    live.failure_cause = Some(JobFailureCode::ArchiveUnreadable);
     (live.download_state, live.post_state, live.run_state) =
         weaver_server_core::runtime_lanes_from_status_snapshot(&live.status);
     let handle = scheduler_handle_with_jobs_and_db(vec![live], db.clone()).await;
@@ -5915,18 +5910,22 @@ async fn nzbget_history_reports_a_partial_job_as_an_unpack_failure() {
 }
 
 #[tokio::test]
-async fn nzbget_history_reads_the_failure_cause_from_text_when_none_was_kept() {
+async fn nzbget_history_reads_the_stored_cause_and_never_the_words() {
     let db = Database::open_in_memory().unwrap();
-    let mut password = nzbget_history_row(711, HistoryStatus::Failed, 1_700_000_100, None);
-    password.error_message = Some("set 'a': invalid password for encrypted archive".into());
-    password.health = 1000;
-    password.failed_bytes = 0;
-    db.insert_job_history(&password).unwrap();
-    let mut repair = nzbget_history_row(712, HistoryStatus::Failed, 1_700_000_200, None);
-    repair.error_message = Some("par2 repair failed".into());
-    repair.health = 1000;
-    repair.failed_bytes = 0;
-    db.insert_job_history(&repair).unwrap();
+    let mut repair_cause = nzbget_history_row(711, HistoryStatus::Failed, 1_700_000_100, None);
+    repair_cause.error_message = Some("set 'a': invalid password for encrypted archive".into());
+    repair_cause.failure_cause =
+        Some(weaver_server_core::jobs::job_failure::JobFailureCode::RepairFailed.into());
+    repair_cause.health = 1000;
+    repair_cause.failed_bytes = 0;
+    db.insert_job_history(&repair_cause).unwrap();
+    let mut password_cause = nzbget_history_row(712, HistoryStatus::Failed, 1_700_000_200, None);
+    password_cause.error_message = Some("par2 repair failed".into());
+    password_cause.failure_cause =
+        Some(weaver_server_core::jobs::job_failure::JobFailureCode::PasswordRequired.into());
+    password_cause.health = 1000;
+    password_cause.failed_bytes = 0;
+    db.insert_job_history(&password_cause).unwrap();
     let app = nzbget_test_router(
         db,
         test_scheduler_handle(),
@@ -5944,23 +5943,21 @@ async fn nzbget_history_reads_the_failure_cause_from_text_when_none_was_kept() {
             .unwrap()
             .clone()
     };
-    assert_eq!(by_id(711)["UnpackStatus"], "PASSWORD");
+    assert_eq!(by_id(711)["ParStatus"], "FAILURE");
+    assert_eq!(by_id(711)["UnpackStatus"], "NONE");
     assert_eq!(by_id(711)["DeleteStatus"], "NONE");
-    assert_eq!(by_id(712)["ParStatus"], "FAILURE");
+    assert_eq!(by_id(712)["UnpackStatus"], "PASSWORD");
+    assert_eq!(by_id(712)["ParStatus"], "NONE");
 }
 
 #[tokio::test]
 async fn nzbget_history_reports_a_job_removed_as_a_duplicate_as_dupe() {
-    use weaver_server_core::history::HistoryFailureKind;
+    use weaver_server_core::jobs::job_failure::JobFailureCode;
 
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(
-        721,
-        HistoryStatus::Cancelled,
-        1_700_000_100,
-        None,
-    ))
-    .unwrap();
+    let mut duplicate = nzbget_history_row(721, HistoryStatus::Cancelled, 1_700_000_100, None);
+    duplicate.failure_cause = Some(JobFailureCode::RemovedAsDuplicate.into());
+    db.insert_job_history(&duplicate).unwrap();
     db.insert_job_history(&nzbget_history_row(
         722,
         HistoryStatus::Cancelled,
@@ -5968,10 +5965,6 @@ async fn nzbget_history_reports_a_job_removed_as_a_duplicate_as_dupe() {
         None,
     ))
     .unwrap();
-    assert!(
-        db.set_history_failure_kind(721, Some(HistoryFailureKind::Duplicate))
-            .unwrap()
-    );
     let app = nzbget_test_router(
         db,
         test_scheduler_handle(),
@@ -6857,6 +6850,7 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
         job_hash: None,
         name: "Locked.Release".into(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,

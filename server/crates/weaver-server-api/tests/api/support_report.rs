@@ -84,6 +84,7 @@ fn seed_history_job_with_facts(h: &TestHarness, job_id: u64, facts: Option<Strin
             job_hash: None,
             name: SENTINEL.to_string(),
             status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 2_000,
             downloaded_bytes: 2_000,
@@ -390,6 +391,10 @@ async fn a_retired_torrent_job_reports_from_its_hash() {
             job_hash: Some(HASH.to_vec()),
             name: SENTINEL.to_string(),
             status: weaver_server_core::jobs::model::HistoryStatus::Failed,
+            failure_cause: Some(
+                weaver_server_core::jobs::job_failure::JobFailureCode::TorrentMetadataMissing
+                    .into(),
+            ),
             error_message: Some(format!("metadata for {SENTINEL} never arrived")),
             total_bytes: 0,
             downloaded_bytes: 0,

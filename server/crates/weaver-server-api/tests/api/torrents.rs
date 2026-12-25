@@ -56,7 +56,7 @@ impl Routes for Offline {
                 names: Some(ResolvedBy::Host),
                 down: Some(
                     weaver_server_core::torrents::sessions::RouteFailure::leg_down(
-                        "offline".into(),
+                        weaver_server_core::proxies::LegDown::said("offline"),
                     ),
                 ),
                 members: Vec::new(),
@@ -68,7 +68,11 @@ impl Routes for Offline {
         &self,
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
-        Some(weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into()))
+        Some(
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            ),
+        )
     }
 
     fn open<'life0, 'life1, 'async_trait>(
@@ -81,7 +85,11 @@ impl Routes for Offline {
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err(LegFault::Route("offline".to_owned())) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
@@ -2617,7 +2625,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
     use weaver_server_api::torrents::types::{TorrentPortMappingStateGql, TorrentRouteGql};
     use weaver_server_core::torrents::service::TorrentRoute;
     use weaver_server_core::torrents::sessions::{
-        PortMapped, PortmapProtocol, PortmapTransport, SessionView,
+        MappingRefused, PortMapped, PortmapProtocol, PortmapTransport, SessionView, Unmapped,
     };
 
     let key = RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct);
@@ -2638,7 +2646,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
                     local_port: 6881,
                     external_port: None,
                     external_ip: None,
-                    error: Some("ConflictInMappingEntry".into()),
+                    error: Some(Unmapped::Refused(MappingRefused::Upnp(718))),
                 },
                 PortMapped {
                     transport: PortmapTransport::NatPmp,
@@ -2683,10 +2691,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
         ]
     );
     assert_eq!(route.mappings[0].external_port, None);
-    assert_eq!(
-        route.mappings[0].error.as_deref(),
-        Some("ConflictInMappingEntry")
-    );
+    assert_eq!(route.mappings[0].error.as_deref(), Some("UPnP error 718"));
     assert_eq!(route.mappings[1].external_port, Some(40_001));
     assert_eq!(
         route.mappings[1].gateway_address.as_deref(),
@@ -2792,7 +2797,7 @@ fn a_down_route_overrides_its_previous_session_state() {
                 down: Some(RouteFailure {
                     reason,
                     detail: Some(weaver_server_core::torrents::sessions::RouteDetail::Down(
-                        "link lost".into(),
+                        weaver_server_core::proxies::LegDown::said("link lost"),
                     )),
                 }),
                 session: Some(SessionView {
@@ -2843,7 +2848,11 @@ impl Routes for Planned {
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err(LegFault::Route("never opened".to_owned())) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("never opened").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(

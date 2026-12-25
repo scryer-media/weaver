@@ -16,7 +16,7 @@ use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{Outcome, Post, Scenario, par2_doubling, payload, run};
 use super::rar::delivered;
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::scenarios::{HeaderCheck, header_encrypted_store_set};
 
 const MEMBER: &str = "fixture.mkv";
@@ -132,5 +132,5 @@ async fn a_withheld_volume_whose_recovery_volumes_never_come_fails_as_repair() {
     let graph = run(&withheld(posts, &largest)).await;
     assert!(!graph.completed(), "{:?}", graph.status);
     assert!(ruled_impossible(&graph), "{:?}", graph.graph().outcomes);
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
 }

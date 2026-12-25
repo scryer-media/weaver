@@ -10,7 +10,6 @@
 // or failed; a round that changes nothing ends it too, with the job's state
 // in the panic.
 
-use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::JobsArchivePasswordInternalQueries;
 use crate::jobs::JobsDownloadSummaryPersistenceInternalQueries;
@@ -27,7 +26,7 @@ use super::super::{
     checkpoint_plan, insert_active_job, job_status_for_assert, new_direct_pipeline_with_backlog,
     pump_pipeline_runtime_queues, retire_pipeline_database,
 };
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::jobs::model::{FileSpec, JobSpec, JobStatus, SegmentSpec};
 use crate::pipeline::download::DownloadWork;
 use crate::pipeline::extraction::ExtractionLimits;
@@ -1416,7 +1415,7 @@ impl GraphView {
 pub struct Outcome {
     pub status: Option<JobStatus>,
     pub failure: Option<String>,
-    pub failure_kind: Option<HistoryFailureKind>,
+    pub failure_cause: Option<JobFailureCode>,
     // The reason the job's history row keeps: a failed job's error, or why
     // a partial one is short.
     pub history_error: Option<String>,
@@ -1675,16 +1674,15 @@ async fn try_run_then(
     super::super::settle_failed_releases(&mut pipeline).await;
     let status = job_status_for_assert(&pipeline, JOB);
     let failure = match &status {
-        Some(JobStatus::Failed { error }) => Some(error.clone()),
+        Some(JobStatus::Failed { error }) => Some(error.to_string()),
         _ => None,
     };
     pipeline.db.flush_write_queue().await.unwrap();
-    let failure_kind = pipeline
+    let failure_cause = pipeline
         .db
-        .nzbget_history_states(&[JOB.0])
+        .get_job_history(JOB.0)
         .unwrap()
-        .get(&JOB.0)
-        .and_then(|state| state.failure_kind);
+        .and_then(|row| row.failure_code());
     let history_error = pipeline
         .db
         .get_job_history(JOB.0)
@@ -1736,7 +1734,7 @@ async fn try_run_then(
     Ok(Outcome {
         status,
         failure,
-        failure_kind,
+        failure_cause,
         history_error,
         files,
         retained_files,

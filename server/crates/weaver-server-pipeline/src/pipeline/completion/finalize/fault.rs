@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use tokio::task::JoinError;
 
 use crate::StateError;
+use crate::jobs::job_failure::JobFailure;
 use crate::persistence::error::WriteFailed;
 use crate::pipeline::graph::job::StorageInUse;
 use weaver_server_base::jobs::ids::JobId;
@@ -65,13 +66,29 @@ pub enum DeliverySourceFault {
     },
 }
 
+impl DeliverySourceFault {
+    fn failure(&self) -> JobFailure {
+        match self {
+            Self::NoSource(_) => JobFailure::move_failed(self),
+            Self::RootUnread { source, .. }
+            | Self::EntryUnread { source, .. }
+            | Self::DirectoryUnread { source, .. }
+            | Self::FileNotRemoved { source, .. }
+            | Self::FolderNotRemoved { source, .. } => JobFailure::of_move_io(source, self),
+            Self::UnsafeRoot(_) | Self::Link { .. } | Self::Unsupported { .. } => {
+                JobFailure::unsafe_delivery(self)
+            }
+            Self::UnwantedExtension(_) => JobFailure::unwanted_content(self),
+        }
+    }
+}
+
 // Why a delivery may not be published: what it holds, or where it goes, is
 // not safe.
 #[derive(Debug, thiserror::Error)]
 pub enum UnsafeDelivery {
-    // The post-processing check's words: it hands its cause over as text.
     #[error("{0}")]
-    ScriptDirectory(String),
+    ScriptDirectory(crate::post_processing::effects::ScriptDirectoryFault),
     #[error("script final directory changed after reservation")]
     ScriptDirectoryChanged,
     #[error(transparent)]
@@ -80,6 +97,18 @@ pub enum UnsafeDelivery {
     DestinationChanged(PathBuf),
     #[error("claimed complete directory was populated before publication: {}", .0.display())]
     DestinationFilled(PathBuf),
+}
+
+impl UnsafeDelivery {
+    pub fn failure(&self) -> JobFailure {
+        match self {
+            Self::Source(source) => source.failure(),
+            Self::ScriptDirectory(_)
+            | Self::ScriptDirectoryChanged
+            | Self::DestinationChanged(_)
+            | Self::DestinationFilled(_) => JobFailure::unsafe_delivery(self),
+        }
+    }
 }
 
 // Why one entry of a delivery did not reach the destination.
@@ -159,6 +188,26 @@ pub enum MoveFault {
     OwnershipEnded { path: PathBuf, error: JoinError },
 }
 
+impl MoveFault {
+    pub fn failure(&self) -> JobFailure {
+        match self {
+            Self::ScriptDirectoryMissing(_) => JobFailure::move_failed(self),
+            Self::DestinationUnread { source, .. } | Self::OwnershipNotSet { source, .. } => {
+                JobFailure::of_move_io(source, self)
+            }
+            Self::Entries(unmoved) => match &unmoved.first.fault {
+                EntryFault::Refused { copy, .. } => JobFailure::of_move_io(copy, self),
+                EntryFault::TaskEnded(_) => JobFailure::internal(self),
+            },
+            Self::NotRecorded(_) | Self::PolicyUnread(_) => JobFailure::store_unavailable(self),
+            Self::ScriptCheckEnded(_)
+            | Self::PolicyReadEnded(_)
+            | Self::ScanEnded(_)
+            | Self::OwnershipEnded { .. } => JobFailure::internal(self),
+        }
+    }
+}
+
 // What a move found no room for.
 #[derive(Debug, thiserror::Error)]
 pub enum MoveNoRoom {
@@ -172,11 +221,19 @@ pub enum MoveNoRoom {
 // Why no directory could be claimed for a delivery.
 #[derive(Debug, thiserror::Error)]
 pub enum ClaimFault {
-    // The category check's words: it hands its cause over as text.
     #[error("{0}")]
-    Category(String),
+    Category(weaver_server_settings::categories::CompletionParentError),
     #[error("failed to reserve a complete directory under {}: {source}", parent.display())]
     NotReserved { parent: PathBuf, source: io::Error },
+}
+
+impl ClaimFault {
+    pub fn failure(&self) -> JobFailure {
+        match self {
+            Self::Category(_) => JobFailure::move_failed(self),
+            Self::NotReserved { source, .. } => JobFailure::of_move_io(source, self),
+        }
+    }
 }
 
 // Payload files nothing delivered and nothing accounts for.
@@ -211,6 +268,20 @@ pub enum MoveNotStarted {
     NotClaimed(ClaimFault),
 }
 
+impl MoveNotStarted {
+    pub fn failure(&self) -> JobFailure {
+        match self {
+            Self::Undelivered(_) => JobFailure::missing_articles(self),
+            Self::StorageInUse(_) | Self::JobGone { .. } | Self::ScriptJobGone => {
+                JobFailure::internal(self)
+            }
+            Self::ScriptEffectsUnread(_) => JobFailure::store_unavailable(self),
+            Self::ScriptDirectoryTaken => JobFailure::move_failed(self),
+            Self::NotClaimed(fault) => fault.failure(),
+        }
+    }
+}
+
 // Why a move that had begun could not go on after a restart or a wait.
 #[derive(Debug, thiserror::Error)]
 pub enum MoveNotResumed {
@@ -222,4 +293,15 @@ pub enum MoveNotResumed {
     DestinationGone(PathBuf),
     #[error("could not make the destination {} again: {source}", path.display())]
     DestinationNotRemade { path: PathBuf, source: io::Error },
+}
+
+impl MoveNotResumed {
+    pub fn failure(&self) -> JobFailure {
+        match self {
+            Self::SourceUnread(source) | Self::DestinationNotRemade { source, .. } => {
+                JobFailure::of_move_io(source, self)
+            }
+            Self::BothGone(_) | Self::DestinationGone(_) => JobFailure::move_failed(self),
+        }
+    }
 }

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use weaver_server_core::history::event_kind::{EventKind, StoredEventKind};
 use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
@@ -31,7 +32,8 @@ use weaver_server_api::{
     queue_item_state_for_download_accounting, submit_metadata, submit_nzb_bytes_with_options,
 };
 use weaver_server_core::auth::{ApiKeyCache, CallerScope, LoginAuthCache};
-use weaver_server_core::history::{HistoryFailureKind, NzbgetMarkStatus};
+use weaver_server_core::history::NzbgetMarkStatus;
+use weaver_server_core::jobs::job_failure::JobFailureCode;
 use weaver_server_core::post_processing::hooks::UrlStatus;
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::model::SharedConfig;
@@ -44,9 +46,9 @@ use weaver_server_core::{
 use super::facade_shared::MAX_SUBMITTED_CATEGORY_BYTES;
 pub(crate) use super::facade_shared::ended_queue_jobs;
 use super::facade_shared::{
-    HISTORY_STAGE_KINDS, HistoryTimings, SUBMITTED_CATEGORY_FOR_KEY, SUBMITTED_CATEGORY_KEY,
-    append_rejection_kind, failure_kind_for, history_timings, implied_failure_kind,
-    record_submitted_category, release_name, reported_category,
+    AppendRejection, HISTORY_STAGE_KINDS, HistoryTimings, SUBMITTED_CATEGORY_FOR_KEY,
+    SUBMITTED_CATEGORY_KEY, history_timings, record_submitted_category, release_name,
+    reported_category,
 };
 
 #[derive(Clone)]
@@ -1087,7 +1089,7 @@ async fn append(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<Valu
     let (nzb_bytes, fetched_filename, header_passwords) = if is_http_url(&request.content_or_url) {
         let fetched = match ctx.handle.proxy_runtime() {
             Some(runtime) => fetch_nzb_from_url(&runtime, &request.content_or_url).await,
-            None => Err(SubmitNzbError::Fetch("NZB request has no route".into())),
+            None => Err(weaver_server_core::ingest::NzbFetchFault::NoRoute.into()),
         };
         match fetched {
             Ok(fetched) => (fetched.bytes, fetched.filename, fetched.header_passwords),
@@ -1294,7 +1296,7 @@ fn append_refused(release: &str, error: RpcError) -> RpcError {
     tracing::warn!(
         target: "weaver::nzbget_facade",
         release,
-        kind = "invalid request",
+        kind = AppendRejection::InvalidRequest.as_str(),
         error = %error.message,
         "rejected NZB append"
     );
@@ -1302,7 +1304,7 @@ fn append_refused(release: &str, error: RpcError) -> RpcError {
 }
 
 fn append_rejection_result(release: &str, error: SubmitNzbError) -> Result<Value, RpcError> {
-    let kind = append_rejection_kind(&error);
+    let kind = AppendRejection::of(&error).as_str();
     if matches!(error, SubmitNzbError::DuplicateBlocked { .. }) {
         tracing::info!(
             target: "weaver::nzbget_facade",
@@ -1406,22 +1408,31 @@ mod append_rejection_tests {
     #[test]
     fn each_rejection_is_named_by_its_kind() {
         let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(append_rejection_kind(&SubmitNzbError::Empty), "empty");
-        assert_eq!(append_rejection_kind(&SubmitNzbError::NotXml), "not xml");
         assert_eq!(
-            append_rejection_kind(&SubmitNzbError::Save(denied())),
+            AppendRejection::of(&SubmitNzbError::Empty).as_str(),
+            "empty"
+        );
+        assert_eq!(
+            AppendRejection::of(&SubmitNzbError::NotXml).as_str(),
+            "not xml"
+        );
+        assert_eq!(
+            AppendRejection::of(&SubmitNzbError::Save(denied())).as_str(),
             "save"
         );
         assert_eq!(
-            append_rejection_kind(&SubmitNzbError::Upload(denied())),
+            AppendRejection::of(&SubmitNzbError::Upload(denied())).as_str(),
             "upload"
         );
         assert_eq!(
-            append_rejection_kind(&SubmitNzbError::Fetch("HTTP 404".into())),
+            AppendRejection::of(
+                &weaver_server_core::ingest::NzbFetchFault::Status(StatusCode::NOT_FOUND).into()
+            )
+            .as_str(),
             "fetch"
         );
         assert_eq!(
-            append_rejection_kind(&SubmitNzbError::IdempotencyConflict { job_id: 7 }),
+            AppendRejection::of(&SubmitNzbError::IdempotencyConflict { job_id: 7 }).as_str(),
             "idempotency conflict"
         );
     }
@@ -1442,10 +1453,13 @@ mod append_rejection_tests {
             json!(0)
         );
 
-        let error =
-            append_rejection_result("", SubmitNzbError::Fetch("not allowed".into())).unwrap_err();
+        let error = append_rejection_result(
+            "",
+            weaver_server_core::ingest::NzbFetchFault::NoRoute.into(),
+        )
+        .unwrap_err();
         assert_eq!(error.code, 2);
-        assert!(error.message.contains("not allowed"));
+        assert!(error.message.contains("NZB request has no route"));
     }
 
     #[test]
@@ -1885,12 +1899,12 @@ async fn listgroups_response(ctx: &NzbgetFacadeContext, id: Value, scope: Caller
 }
 
 // Events that mark a job's post-processing under way.
-const POST_START_KINDS: &[&str] = &[
-    "JobVerificationStarted",
-    "VerificationStarted",
-    "RepairStarted",
-    "ExtractionReady",
-    "MoveToCompleteStarted",
+const POST_START_KINDS: &[EventKind] = &[
+    EventKind::JobVerificationStarted,
+    EventKind::VerificationStarted,
+    EventKind::RepairStarted,
+    EventKind::ExtractionReady,
+    EventKind::MoveToCompleteStarted,
 ];
 
 // When each of `ids` began post-processing, in epoch milliseconds: the
@@ -2230,7 +2244,7 @@ async fn history(
             (
                 queue_item_from_job(job),
                 reported_category(job.category.as_deref(), &job.metadata),
-                implied_failure_kind(job),
+                job.failure_cause,
             )
         })
         .filter(|(item, _, _)| {
@@ -2299,7 +2313,7 @@ async fn history(
         .filter(|(item, _, _)| {
             !persisted_ids.contains(&item.id) && seen_terminal_ids.insert(item.id)
         })
-        .map(|(item, category, kept)| {
+        .map(|(item, category, cause)| {
             let link = rss_link_parameters(ctx, scope, &item.rss_link);
             let shown;
             let item = if link.is_empty() {
@@ -2313,7 +2327,7 @@ async fn history(
             nzbget_history_queue_item(
                 item,
                 category,
-                *kept,
+                *cause,
                 history_timings(stage_bounds.get(&item.id)),
             )
         })
@@ -2349,9 +2363,7 @@ async fn history(
             let mut entry = nzbget_history_item(
                 &item,
                 &category,
-                facade_states
-                    .get(&row.job_id)
-                    .and_then(|state| state.failure_kind),
+                row.failure_code(),
                 history_timings(stage_bounds.get(&row.job_id)),
             );
             // NZBGet lists a history entry kept only for duplicate checks
@@ -2478,14 +2490,19 @@ const NO_STATUSES: HistoryStatuses = HistoryStatuses {
     status: HistoryStatusWord::None,
 };
 
-// `failure` is None for a job that succeeded. Each failure kind sets the one
+// The cause a failed job is answered for: one that kept none is unrecorded.
+fn failed_for(failed: bool, cause: Option<JobFailureCode>) -> Option<JobFailureCode> {
+    failed.then(|| cause.unwrap_or(JobFailureCode::Unrecorded))
+}
+
+// `failure` is None for a job that succeeded. Each cause sets the one
 // field NZBGet itself sets for that cause, so clients that judge history from
 // the per-stage fields (repair failures, bad passwords and unpack errors fail
 // the download; a full disk or a failed move only warns) read the same result.
-fn history_statuses(cancelled: bool, failure: Option<HistoryFailureKind>) -> HistoryStatuses {
+fn history_statuses(cancelled: bool, failure: Option<JobFailureCode>) -> HistoryStatuses {
     if cancelled {
         // A job removed as a duplicate reports DUPE, any other removal MANUAL.
-        if failure == Some(HistoryFailureKind::Duplicate) {
+        if failure == Some(JobFailureCode::RemovedAsDuplicate) {
             return HistoryStatuses {
                 delete: DeleteStatus::Dupe,
                 status: HistoryStatusWord::DeletedDupe,
@@ -2511,37 +2528,67 @@ fn history_statuses(cancelled: bool, failure: Option<HistoryFailureKind>) -> His
         };
     };
     match failure {
-        HistoryFailureKind::Repair => HistoryStatuses {
+        JobFailureCode::RepairFailed => HistoryStatuses {
             par: StageStatus::Failure,
             status: HistoryStatusWord::FailurePar,
             ..NO_STATUSES
         },
-        HistoryFailureKind::Password => HistoryStatuses {
+        JobFailureCode::PasswordRequired => HistoryStatuses {
             unpack: UnpackStatus::Password,
             status: HistoryStatusWord::FailureUnpack,
             ..NO_STATUSES
         },
-        HistoryFailureKind::DiskFull => HistoryStatuses {
+        JobFailureCode::DiskFull => HistoryStatuses {
             unpack: UnpackStatus::Space,
             status: HistoryStatusWord::FailureUnpack,
             ..NO_STATUSES
         },
-        HistoryFailureKind::Unpack => HistoryStatuses {
+        JobFailureCode::ArchiveUnreadable
+        | JobFailureCode::FilesDamaged
+        | JobFailureCode::ExtractionLimit
+        | JobFailureCode::ExtractionDeadline
+        | JobFailureCode::MemoryLimit
+        | JobFailureCode::UnwantedContent
+        | JobFailureCode::DiskError
+        | JobFailureCode::Internal => HistoryStatuses {
             unpack: UnpackStatus::Failure,
             status: HistoryStatusWord::FailureUnpack,
             ..NO_STATUSES
         },
-        HistoryFailureKind::Move => HistoryStatuses {
+        JobFailureCode::MoveFailed
+        | JobFailureCode::UnsafeDelivery
+        | JobFailureCode::ShareSendFailed => HistoryStatuses {
             mv: StageStatus::Failure,
             status: HistoryStatusWord::FailureMove,
             ..NO_STATUSES
         },
-        HistoryFailureKind::Health => HistoryStatuses {
+        JobFailureCode::Shutdown
+        | JobFailureCode::MissingArticles
+        | JobFailureCode::ServersUnavailable
+        | JobFailureCode::CorruptArticles
+        | JobFailureCode::OutOfMemory
+        | JobFailureCode::NzbUnreadable
+        | JobFailureCode::ScriptMarkedBad
+        | JobFailureCode::ScriptsFailed
+        | JobFailureCode::StoreUnavailable
+        | JobFailureCode::TorrentFailed
+        | JobFailureCode::TorrentMetadataMissing
+        | JobFailureCode::TorrentInvalid
+        | JobFailureCode::TorrentConflict
+        | JobFailureCode::TorrentFolderUnusable
+        | JobFailureCode::TorrentTrackerFailed
+        | JobFailureCode::TorrentNoRoute
+        | JobFailureCode::TorrentSessionFailed
+        | JobFailureCode::SecretUnreadable
+        | JobFailureCode::OperatorCancelled
+        | JobFailureCode::Cancelled
+        | JobFailureCode::Unrecorded
+        | JobFailureCode::Unclassified => HistoryStatuses {
             delete: DeleteStatus::Health,
             status: HistoryStatusWord::DeletedHealth,
             ..NO_STATUSES
         },
-        HistoryFailureKind::Duplicate => HistoryStatuses {
+        JobFailureCode::RemovedAsDuplicate => HistoryStatuses {
             delete: DeleteStatus::Dupe,
             status: HistoryStatusWord::DeletedDupe,
             ..NO_STATUSES
@@ -2616,7 +2663,7 @@ fn nzbget_history_entry(
 fn nzbget_history_item(
     item: &weaver_server_api::HistoryItem,
     category: &str,
-    failure_kind: Option<HistoryFailureKind>,
+    cause: Option<JobFailureCode>,
     timings: HistoryTimings,
 ) -> Value {
     let cancelled = item
@@ -2634,9 +2681,9 @@ fn nzbget_history_item(
         history_statuses(
             cancelled,
             if cancelled {
-                failure_kind
+                cause
             } else {
-                failure_kind_for(failed, failure_kind, item.error.as_deref(), item.health)
+                failed_for(failed, cause)
             },
         ),
         timings,
@@ -2655,7 +2702,7 @@ fn nzbget_history_item(
 fn nzbget_history_queue_item(
     item: &QueueItem,
     category: &str,
-    kept: Option<HistoryFailureKind>,
+    cause: Option<JobFailureCode>,
     timings: HistoryTimings,
 ) -> Value {
     let failed = item.state == QueueItemState::Failed;
@@ -2670,10 +2717,7 @@ fn nzbget_history_queue_item(
         // detection) and then jump backward once the row moved to DB history.
         // created_at is stable and never later than the eventual completed_at.
         item.created_at.timestamp(),
-        history_statuses(
-            false,
-            failure_kind_for(failed, kept, item.error.as_deref(), item.health),
-        ),
+        history_statuses(false, failed_for(failed, cause)),
         timings,
         nzbget_health_of(
             item.total_bytes,
@@ -3916,18 +3960,63 @@ fn server_volume_entry(
     })
 }
 
-fn log_entry_kind(kind: &str) -> &'static str {
-    let lowered = kind.to_ascii_lowercase();
-    if lowered.contains("fail") || lowered.contains("error") {
-        "ERROR"
-    } else if lowered.contains("warn") || lowered.contains("attention") {
-        "WARNING"
-    } else if lowered == "scriptdetail" {
-        "DETAIL"
-    } else if lowered == "scriptdebug" {
-        "DEBUG"
-    } else {
-        "INFO"
+// NZBGet's message kind for an event. One of a kind this version does not have
+// is told as information.
+fn log_entry_kind(kind: &StoredEventKind) -> &'static str {
+    let Some(kind) = kind.known() else {
+        return "INFO";
+    };
+    match kind {
+        EventKind::JobFailed
+        | EventKind::RepairFailed
+        | EventKind::ExtractionMemberFailed
+        | EventKind::ExtractionFailed
+        | EventKind::SegmentFailedPermanent
+        | EventKind::ScriptError => "ERROR",
+        EventKind::ScriptWarning => "WARNING",
+        EventKind::ScriptDetail => "DETAIL",
+        EventKind::ScriptDebug => "DEBUG",
+        EventKind::JobCreated
+        | EventKind::JobPaused
+        | EventKind::JobResumed
+        | EventKind::JobCancelled
+        | EventKind::JobCompleted
+        | EventKind::DownloadStarted
+        | EventKind::DownloadFinished
+        | EventKind::DownloadPipelineDrained
+        | EventKind::ServerAttempt
+        | EventKind::ArticleDownloaded
+        | EventKind::ArticleNotFound
+        | EventKind::SegmentDecoded
+        | EventKind::SegmentCommitted
+        | EventKind::FileComplete
+        | EventKind::FileMissing
+        | EventKind::VerificationStarted
+        | EventKind::VerificationComplete
+        | EventKind::JobVerificationStarted
+        | EventKind::JobVerificationComplete
+        | EventKind::RepairStarted
+        | EventKind::RepairComplete
+        | EventKind::ExtractionReady
+        | EventKind::ExtractionMemberStarted
+        | EventKind::ExtractionMemberWaitingStarted
+        | EventKind::ExtractionMemberWaitingFinished
+        | EventKind::ExtractionMemberAppendStarted
+        | EventKind::ExtractionMemberAppendFinished
+        | EventKind::ExtractionMemberFinished
+        | EventKind::ExtractionProgress
+        | EventKind::ExtractionComplete
+        | EventKind::ArchiveDemoted
+        | EventKind::RecoverySetUnused
+        | EventKind::SfvMismatch
+        | EventKind::MoveToCompleteStarted
+        | EventKind::MoveToCompleteFinished
+        | EventKind::SegmentRetryScheduled
+        | EventKind::GlobalPaused
+        | EventKind::GlobalResumed
+        | EventKind::PhaseProgressUpdated
+        | EventKind::PostProcessingScript
+        | EventKind::ScriptOutput => "INFO",
     }
 }
 

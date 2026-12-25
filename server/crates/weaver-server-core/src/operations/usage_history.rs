@@ -22,7 +22,7 @@ use weaver_server_db::persistence::WriteLabel;
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 
 use crate::StateError;
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::{JobFailureCode, StoredFailureCause};
 use crate::jobs::model::HistoryStatus;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
@@ -1077,7 +1077,7 @@ pub trait OperationsUsageHistoryQueries {
         &self,
         since_epoch_sec: Option<i64>,
         until_epoch_sec: i64,
-    ) -> Result<Vec<(Option<HistoryFailureKind>, u64)>, StateError>;
+    ) -> Result<Vec<(Option<FailureGroup>, u64)>, StateError>;
 }
 
 impl OperationsUsageHistoryQueries for Database {
@@ -1360,37 +1360,112 @@ impl OperationsUsageHistoryQueries for Database {
         })
     }
 
-    /// The NZB jobs that failed in `[since, until)`, by the cause their
-    /// history row keeps, in the order of the stored words: first the rows
-    /// that keep none, or one Weaver does not name.
+    /// The NZB jobs that failed in `[since, until)`, by the group of the
+    /// cause their history row keeps, in the order of the groups' words:
+    /// first the rows that keep none, or one Weaver does not name.
     fn count_failures_by_cause(
         &self,
         since_epoch_sec: Option<i64>,
         until_epoch_sec: i64,
-    ) -> Result<Vec<(Option<HistoryFailureKind>, u64)>, StateError> {
+    ) -> Result<Vec<(Option<FailureGroup>, u64)>, StateError> {
         let (mut sql, args) = finished_nzb_jobs(
-            "SELECT COALESCE(failure_kind, '') AS cause, COUNT(*) AS count
+            "SELECT COALESCE(failure_cause, '') AS cause, COUNT(*) AS count
                FROM job_history",
             since_epoch_sec,
             until_epoch_sec,
         );
-        sql.push_str(" AND status = 'failed' GROUP BY COALESCE(failure_kind, '') ORDER BY cause");
+        sql.push_str(" AND status = 'failed' GROUP BY COALESCE(failure_cause, '') ORDER BY cause");
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
-            let mut unnamed = 0u64;
-            let mut causes = Vec::with_capacity(rows.len());
+            let mut groups = std::collections::BTreeMap::<_, (_, u64)>::new();
             for row in &rows {
-                let count = to_u64(row.i64("count")?);
-                match HistoryFailureKind::from_persisted(&row.text("cause")?) {
-                    Some(kind) => causes.push((Some(kind), count)),
-                    None => unnamed = unnamed.saturating_add(count),
-                }
+                let group = match StoredFailureCause::of_stored(row.text("cause")?) {
+                    StoredFailureCause::Known(cause) => FailureGroup::of(cause),
+                    StoredFailureCause::Unknown(_) => None,
+                };
+                groups
+                    .entry(group.map(FailureGroup::as_str))
+                    .or_insert((group, 0))
+                    .1 += to_u64(row.i64("count")?);
             }
-            if unnamed > 0 {
-                causes.insert(0, (None, unnamed));
-            }
-            Ok(causes)
+            Ok(groups.into_values().collect())
+        })
+    }
+}
+
+/// What the usage figures count a failed job under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureGroup {
+    /// The recovery data could not restore the files.
+    Repair,
+    /// An archive password was wrong or missing.
+    Password,
+    /// The disk filled up.
+    DiskFull,
+    /// Any other failure between the download and the move.
+    Unpack,
+    /// Moving or sending the finished files failed.
+    Move,
+    /// The download could not finish.
+    Health,
+    /// Removed as a duplicate of another download.
+    Duplicate,
+}
+
+impl FailureGroup {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Repair => "repair",
+            Self::Password => "password",
+            Self::DiskFull => "disk_full",
+            Self::Unpack => "unpack",
+            Self::Move => "move",
+            Self::Health => "health",
+            Self::Duplicate => "duplicate",
+        }
+    }
+
+    /// The group of a cause; `None` for one that is no failure of an NZB.
+    pub const fn of(cause: JobFailureCode) -> Option<Self> {
+        Some(match cause {
+            JobFailureCode::OperatorCancelled
+            | JobFailureCode::Cancelled
+            | JobFailureCode::TorrentFailed
+            | JobFailureCode::TorrentMetadataMissing
+            | JobFailureCode::TorrentInvalid
+            | JobFailureCode::TorrentConflict
+            | JobFailureCode::TorrentFolderUnusable
+            | JobFailureCode::TorrentTrackerFailed
+            | JobFailureCode::TorrentNoRoute
+            | JobFailureCode::TorrentSessionFailed
+            | JobFailureCode::SecretUnreadable => return None,
+            JobFailureCode::RemovedAsDuplicate => Self::Duplicate,
+            JobFailureCode::RepairFailed => Self::Repair,
+            JobFailureCode::PasswordRequired => Self::Password,
+            JobFailureCode::DiskFull => Self::DiskFull,
+            JobFailureCode::ArchiveUnreadable
+            | JobFailureCode::FilesDamaged
+            | JobFailureCode::ExtractionLimit
+            | JobFailureCode::ExtractionDeadline
+            | JobFailureCode::MemoryLimit
+            | JobFailureCode::UnwantedContent
+            | JobFailureCode::DiskError
+            | JobFailureCode::Internal => Self::Unpack,
+            JobFailureCode::MoveFailed
+            | JobFailureCode::UnsafeDelivery
+            | JobFailureCode::ShareSendFailed => Self::Move,
+            JobFailureCode::ScriptMarkedBad
+            | JobFailureCode::ScriptsFailed
+            | JobFailureCode::Shutdown
+            | JobFailureCode::MissingArticles
+            | JobFailureCode::ServersUnavailable
+            | JobFailureCode::CorruptArticles
+            | JobFailureCode::OutOfMemory
+            | JobFailureCode::NzbUnreadable
+            | JobFailureCode::StoreUnavailable
+            | JobFailureCode::Unrecorded
+            | JobFailureCode::Unclassified => Self::Health,
         })
     }
 }

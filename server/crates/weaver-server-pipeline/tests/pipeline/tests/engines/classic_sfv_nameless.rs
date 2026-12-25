@@ -41,7 +41,7 @@ async fn a_nameless_sfv_with_comments_and_blank_lines_is_used() {
         "{:?}",
         graph.failure
     );
-    assert_eq!(graph.failure_kind, None);
+    assert_eq!(graph.failure_cause, None);
     let view = graph.graph();
     assert!(view.rulings.is_empty());
     assert_eq!(kinds(&graph), ["sfv"]);
@@ -78,7 +78,7 @@ async fn two_nameless_sfv_listings_are_both_used() {
         "{:?}",
         graph.failure
     );
-    assert_eq!(graph.failure_kind, None);
+    assert_eq!(graph.failure_cause, None);
     let view = graph.graph();
     assert!(view.rulings.is_empty());
     assert_eq!(kinds(&graph), ["sfv"]);

@@ -592,7 +592,10 @@ async fn a_failed_job_lets_its_parked_results_go() {
         pipeline.volume_writers.hold(&output),
     ];
     park_two_on_output(&mut pipeline, job_id, &posts, &working, &output).await;
-    pipeline.fail_job(job_id, "the lantern went out".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("the lantern went out"),
+    );
     parked_gone_with_job(&pipeline, job_id, &working, &output);
     for hold in &holds {
         hold.open();

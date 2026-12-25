@@ -4,6 +4,8 @@
 use serde_json::{Map, Value, json};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::error::Refusal;
+use weaver_server_db::persistence::refusal_code::RefusalCode;
+pub use weaver_server_db::persistence::refusal_code::WebhookRefusalCode;
 use weaver_server_postproc::post_processing::model::QueueEvent;
 use weaver_server_webhook_message::signature::{MAX_SECRET_BYTES, MIN_SECRET_BYTES};
 use weaver_server_webhook_message::{HeaderError, HeadersError, TemplateError};
@@ -251,48 +253,6 @@ impl From<HeadersError> for HeaderProblem {
     }
 }
 
-// The codes a refused webhook call answers with. Stable, and part of the API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WebhookRefusalCode {
-    NotFound,
-    LimitReached,
-    NameRequired,
-    NameLength,
-    NoEvents,
-    EventNotOffered,
-    RouteUnknown,
-    TemplateInvalid,
-    AddressInvalid,
-    HeaderInvalid,
-    UsernameInvalid,
-    BasicLength,
-    SecretLength,
-    SecretNotBase64,
-    KeyNotKept,
-}
-
-impl WebhookRefusalCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotFound => "WEBHOOK_NOT_FOUND",
-            Self::LimitReached => "WEBHOOK_LIMIT_REACHED",
-            Self::NameRequired => "WEBHOOK_NAME_REQUIRED",
-            Self::NameLength => "WEBHOOK_NAME_LENGTH",
-            Self::NoEvents => "WEBHOOK_NO_EVENTS",
-            Self::EventNotOffered => "WEBHOOK_EVENT_NOT_OFFERED",
-            Self::RouteUnknown => "WEBHOOK_ROUTE_UNKNOWN",
-            Self::TemplateInvalid => "WEBHOOK_TEMPLATE_INVALID",
-            Self::AddressInvalid => "WEBHOOK_ADDRESS_INVALID",
-            Self::HeaderInvalid => "WEBHOOK_HEADER_INVALID",
-            Self::UsernameInvalid => "WEBHOOK_USERNAME_INVALID",
-            Self::BasicLength => "WEBHOOK_BASIC_LENGTH",
-            Self::SecretLength => "WEBHOOK_SECRET_LENGTH",
-            Self::SecretNotBase64 => "WEBHOOK_SECRET_NOT_BASE64",
-            Self::KeyNotKept => "WEBHOOK_KEY_NOT_KEPT",
-        }
-    }
-}
-
 impl WebhookRefusal {
     pub fn code(&self) -> WebhookRefusalCode {
         match self {
@@ -402,7 +362,7 @@ impl std::fmt::Display for WebhookRefusal {
 impl From<&WebhookRefusal> for Refusal {
     fn from(refusal: &WebhookRefusal) -> Self {
         Self {
-            code: refusal.code().as_str(),
+            code: RefusalCode::Webhook(refusal.code()),
             reason: None,
             message: refusal.to_string(),
             params: refusal.params(),

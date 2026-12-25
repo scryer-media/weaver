@@ -114,7 +114,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
             weaver_server_core::DownloadState::Failed,
             weaver_server_core::PostState::Failed,
             weaver_server_core::RunState::Active,
-            Some(error.clone()),
+            Some(error.to_string()),
         ),
         JobStatus::Paused => (
             weaver_server_core::DownloadState::Downloading,
@@ -166,6 +166,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         ]
         .into(),
         output_dir: Some("/tmp/out".to_string()),
+        failure_cause: None,
         error,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -492,7 +493,7 @@ fn synthetic_download_flags_never_override_terminal_or_post_processing_states() 
         (JobStatus::Paused, QueueItemState::Paused),
         (
             JobStatus::Failed {
-                error: "failed".to_string(),
+                error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("failed"),
             },
             QueueItemState::Failed,
         ),
@@ -926,7 +927,9 @@ fn a_queue_item_says_why_its_send_failed() {
     use weaver_server_core::jobs::share_send::{ShareSendFailure, ShareSendFailureCode};
 
     let mut job = base_job(JobStatus::Failed {
-        error: "could not send".to_string(),
+        error: weaver_server_core::jobs::job_failure::JobFailure::share_send_failed(
+            "could not send",
+        ),
     });
     assert_eq!(queue_item_from_job(&job).failure, None);
     let mut codes = std::collections::HashSet::new();

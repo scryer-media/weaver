@@ -98,7 +98,7 @@ fn refused(code: RefusalCode, message: String) -> StateError {
     params.insert("maxIdChars".into(), json!(MAX_ID_CHARS));
     params.insert("maxDismissed".into(), json!(MAX_DISMISSED));
     StateError::Refused(Refusal {
-        code: code.as_str(),
+        code,
         reason: None,
         message,
         params,

@@ -276,6 +276,7 @@ fn history(db: &Database, job_id: u64) {
         job_hash: None,
         name: "script-history".into(),
         status: crate::jobs::model::HistoryStatus::Cancelled,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -1009,7 +1010,7 @@ async fn the_queue_runs_a_route_down_that_belongs_to_no_job() {
         egress_id: 2,
         kind: crate::proxies::RouteKind::WireGuard,
         name: "Home VPN".into(),
-        reason: "the handshake timed out".into(),
+        reason: Some(crate::proxies::LegDown::InterfaceDown),
     };
     let context = super::super::route_events::route_event(&down, &dirs);
     db.enqueue_script_event(&context, 1).unwrap().unwrap();
@@ -1054,7 +1055,7 @@ async fn a_queue_script_gets_route_up_with_its_route() {
         egress_id: 2,
         kind: crate::proxies::RouteKind::Pool,
         name: "Exits".into(),
-        reason: String::new(),
+        reason: None,
     };
     let context = super::super::route_events::route_event(&up, &dirs);
     db.enqueue_script_event(&context, 1).unwrap().unwrap();
@@ -1163,6 +1164,7 @@ async fn a_mark_raises_the_marked_event_of_its_jobs_kind() {
             job_hash: None,
             name: format!("marked-{job_id}"),
             status: crate::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,

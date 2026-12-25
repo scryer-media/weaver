@@ -11,7 +11,7 @@ use std::time::Duration;
 use weaver_server_composition::operations::recover_server_state;
 use weaver_server_composition::{JobId, JobSpec, JobStatus, MessageIds, QueueMoveTarget, RunState};
 use weaver_server_pipeline::history::queries::HistoryQueries;
-use weaver_server_pipeline::jobs::model::FileSummary;
+use weaver_server_pipeline::jobs::model::{ActiveStatus, FileSummary, StoredStatus};
 use weaver_server_pipeline::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
 use weaver_server_pipeline::jobs::{
@@ -795,7 +795,10 @@ async fn a_failed_file_row_read_blocks_the_job_and_resume_reads_again() {
         Some(&JobStatus::Paused)
     );
     let stored = database(&pipeline).load_active_job_rows().unwrap();
-    assert_eq!(stored[&DOWNLOADING].status, "paused");
+    assert_eq!(
+        stored[&DOWNLOADING].status,
+        StoredStatus::Known(ActiveStatus::Paused)
+    );
 
     sql_blocking(
         database(&pipeline),

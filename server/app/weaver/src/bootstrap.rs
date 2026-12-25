@@ -13,6 +13,7 @@ use tracing::{error, info, warn};
 use weaver_server_core::persistence::setup::default_data_dir_for_config_path;
 use weaver_server_core::settings::Config;
 use weaver_server_core::settings::env_seed::{EnvSeedConfig, EnvSeedError};
+use weaver_server_core::settings::faults::ConfigFault;
 use weaver_server_core::{Database, StateError};
 
 pub(crate) const ENV_BOOTSTRAP_LOGIN_USERNAME: &str = "WEAVER_BOOTSTRAP_LOGIN_USERNAME";
@@ -272,6 +273,37 @@ pub(crate) fn apply_core_env_seed(
     Ok(seeded)
 }
 
+// Why the servers of the environment were not seeded.
+#[derive(Debug)]
+pub(crate) enum ServerSeedFault {
+    Store(StateError),
+    // The network routes a seeded server is asked over did not come up.
+    Routes(weaver_server_core::proxies::ReloadError),
+}
+
+impl fmt::Display for ServerSeedFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(error) => write!(f, "{error}"),
+            Self::Routes(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ServerSeedFault {}
+
+impl From<StateError> for ServerSeedFault {
+    fn from(error: StateError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<weaver_server_core::proxies::ReloadError> for ServerSeedFault {
+    fn from(error: weaver_server_core::proxies::ReloadError) -> Self {
+        Self::Routes(error)
+    }
+}
+
 // Seed the servers from the environment, and return the distance each
 // reachable seeded server answered from, which the download runtime wants
 // before its lanes pick a first pipelining depth.
@@ -279,7 +311,7 @@ pub(crate) async fn apply_server_env_seed(
     db: &Database,
     config: &mut Config,
     seed: &mut EnvSeedConfig,
-) -> Result<Vec<(u32, Duration)>, StateError> {
+) -> Result<Vec<(u32, Duration)>, ServerSeedFault> {
     let mut probe_latencies = Vec::new();
     // A server saved through the server form is asked for its capabilities
     // before it is stored. A seeded server is asked the same question here,
@@ -293,8 +325,7 @@ pub(crate) async fn apply_server_env_seed(
             weaver_server_core::proxies::ProxyRuntime::new(proxy_db, runtime_handle)
         })
         .await
-        .map_err(|error| StateError::Database(error.to_string()))?
-        .map_err(|error| StateError::Database(error.to_string()))?;
+        .map_err(StateError::TaskEnded)??;
         let outcomes =
             weaver_server_core::settings::env_seed::probe_seeded_server_pipelining(
                 seed,
@@ -345,7 +376,7 @@ pub(crate) fn default_data_dir_from_config_path(config_path: &Path, config: &mut
     }
 }
 
-pub(crate) fn validate_config(config: &Config) -> Result<(), Vec<String>> {
+pub(crate) fn validate_config(config: &Config) -> Result<(), Vec<ConfigFault>> {
     config.validate()
 }
 

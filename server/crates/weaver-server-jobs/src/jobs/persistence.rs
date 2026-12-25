@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::database::{JobsDatabase, ScriptEffectsParameters};
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::{ActiveStatus, DownloadState, PostState, RunState};
 use crate::jobs::model::{FieldUpdate, JobUpdate};
 use crate::jobs::record::{ActiveFileIdentity, ActiveJob};
@@ -295,7 +296,7 @@ pub trait JobsPersistenceQueries {
         &self,
         job_id: JobId,
         status: ActiveStatus,
-        error: Option<&str>,
+        failure: Option<&JobFailure>,
     ) -> Result<(), StateError>;
     #[expect(
         clippy::too_many_arguments,
@@ -308,7 +309,7 @@ pub trait JobsPersistenceQueries {
         download_state: Option<DownloadState>,
         post_state: Option<PostState>,
         run_state: Option<RunState>,
-        error: Option<&str>,
+        failure: Option<&JobFailure>,
         queued_repair_at_epoch_ms: Option<f64>,
         queued_extract_at_epoch_ms: Option<f64>,
         paused_resume_status: Option<ActiveStatus>,
@@ -328,7 +329,7 @@ pub trait JobsPersistenceQueries {
         download_state: Option<DownloadState>,
         post_state: Option<PostState>,
         run_state: Option<RunState>,
-        error: Option<&str>,
+        failure: Option<&JobFailure>,
         queued_repair_at_epoch_ms: Option<f64>,
         queued_extract_at_epoch_ms: Option<f64>,
         paused_resume_status: Option<ActiveStatus>,
@@ -706,10 +707,10 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         &self,
         job_id: JobId,
         status: ActiveStatus,
-        error: Option<&str>,
+        failure: Option<&JobFailure>,
     ) -> Result<(), StateError> {
         self.set_active_job_runtime(
-            job_id, status, None, None, None, error, None, None, None, None, None,
+            job_id, status, None, None, None, failure, None, None, None, None, None,
         )
     }
 
@@ -720,7 +721,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         download_state: Option<DownloadState>,
         post_state: Option<PostState>,
         run_state: Option<RunState>,
-        error: Option<&str>,
+        failure: Option<&JobFailure>,
         queued_repair_at_epoch_ms: Option<f64>,
         queued_extract_at_epoch_ms: Option<f64>,
         paused_resume_status: Option<ActiveStatus>,
@@ -735,7 +736,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             download_state,
             post_state,
             run_state,
-            error,
+            failure,
             queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms,
             paused_resume_status,
@@ -759,7 +760,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         download_state: Option<DownloadState>,
         post_state: Option<PostState>,
         run_state: Option<RunState>,
-        error: Option<&str>,
+        failure: Option<&JobFailure>,
         queued_repair_at_epoch_ms: Option<f64>,
         queued_extract_at_epoch_ms: Option<f64>,
         paused_resume_status: Option<ActiveStatus>,
@@ -774,7 +775,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             SqlArg::OptText(download_state.map(|state| state.as_str().to_string())),
             SqlArg::OptText(post_state.map(|state| state.as_str().to_string())),
             SqlArg::OptText(run_state.map(|state| state.as_str().to_string())),
-            SqlArg::OptText(error.map(str::to_string)),
+            SqlArg::OptText(failure.map(ToString::to_string)),
+            SqlArg::OptText(failure.map(|failure| failure.code().as_str().to_string())),
             SqlArg::OptF64(queued_repair_at_epoch_ms),
             SqlArg::OptF64(queued_extract_at_epoch_ms),
             SqlArg::OptText(paused_resume_status.map(|state| state.as_str().to_string())),
@@ -797,6 +799,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                                      post_state = {},
                                      run_state = {},
                                      error = {},
+                                     failure_cause = {},
                                      queued_repair_at_epoch_ms = {},
                                      queued_extract_at_epoch_ms = {},
                                      paused_resume_status = {},
@@ -822,6 +825,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                              post_state = {},
                              run_state = {},
                              error = {},
+                             failure_cause = {},
                              queued_repair_at_epoch_ms = {},
                              queued_extract_at_epoch_ms = {},
                              paused_resume_status = {},
@@ -935,8 +939,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                     .await
                     .map(|_| ());
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "complete_file",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::CompleteFile.as_str(),
                         started.elapsed(),
                     );
                     result
@@ -1032,8 +1036,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                         SqlRuntime::execute(datastore.write_exec(), &sql, &args).await?;
                     }
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "complete_files",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::CompleteFiles.as_str(),
                         started.elapsed(),
                     );
                     Ok(())
@@ -1173,8 +1177,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                     .await
                     .map(|_| ());
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "save_file_identity",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::SaveFileIdentity.as_str(),
                         started.elapsed(),
                     );
                     result

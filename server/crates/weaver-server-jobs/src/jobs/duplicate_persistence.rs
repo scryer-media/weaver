@@ -36,14 +36,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use weaver_server_db::persistence::WriteLabel;
 
+use super::job_failure::JobFailureCode;
 use super::job_id_reservation::reserve_next_job_id_tx;
 use super::model::HistoryStatus;
 use crate::jobs::duplicate::{
     CallerScopedIdempotency, DuplicateAction, DuplicateDecision, DuplicateJobLifecycle,
     DuplicateJobSnapshot, DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence,
     FingerprintKind, JobFingerprint, SemanticDuplicate, SemanticDuplicateLifecycleEvent,
-    SemanticTerminalCause, SubmissionOrigin, classify_semantic_terminal_cause,
-    record_semantic_duplicate_lifecycle_metric,
+    SemanticTerminalCause, SubmissionOrigin, record_semantic_duplicate_lifecycle_metric,
 };
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
@@ -1375,7 +1375,7 @@ async fn backfill_duplicate_evidence_tx(
         match HistoryStatus::parse(&row.text("status")?) {
             Some(status) => history_lifecycle(status),
             // A word no writer uses reads as failed, as every reader of a
-            // history row takes it (`job_status_from_persisted_str`).
+            // history row takes it (`StoredStatus::job_status`).
             None => DuplicateJobLifecycle::Failed,
         }
     } else if tx
@@ -1550,10 +1550,8 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
     tx: &mut SqlTx<'_>,
     job_id: JobId,
     history_status: HistoryStatus,
-    raw_error: Option<&str>,
-    typed_terminal_cause: Option<SemanticTerminalCause>,
-    health: u32,
-    failed_bytes: u64,
+    failure: Option<JobFailureCode>,
+    articles: Option<SemanticTerminalCause>,
     now: i64,
 ) -> Result<(), StateError> {
     let lifecycle = history_lifecycle(history_status);
@@ -1584,9 +1582,7 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
         )
         .await?;
     } else {
-        let cause = typed_terminal_cause.unwrap_or_else(|| {
-            classify_semantic_terminal_cause(history_status, raw_error, health, failed_bytes)
-        });
+        let cause = SemanticTerminalCause::of_ended(history_status, failure, articles);
         let promotion_state = if cause.is_promotable() {
             SemanticPromotionState::Pending
         } else {
@@ -1614,13 +1610,11 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
 /// One job's move to history, as `transition_duplicate_snapshot_for_history_tx`
 /// takes it, for a batch of them.
 #[derive(Clone, Copy, Debug)]
-pub struct HistoryTransition<'a> {
+pub struct HistoryTransition {
     pub job_id: JobId,
     pub history_status: HistoryStatus,
-    pub raw_error: Option<&'a str>,
-    pub typed_terminal_cause: Option<SemanticTerminalCause>,
-    pub health: u32,
-    pub failed_bytes: u64,
+    pub failure: Option<JobFailureCode>,
+    pub articles: Option<SemanticTerminalCause>,
     pub now: i64,
 }
 
@@ -1629,7 +1623,7 @@ pub struct HistoryTransition<'a> {
 /// bind-sized chunks, each its own `updated_at`. A job appears once.
 pub async fn transition_duplicate_snapshots_for_history_tx(
     tx: &mut SqlTx<'_>,
-    moves: &[HistoryTransition<'_>],
+    moves: &[HistoryTransition],
 ) -> Result<(), StateError> {
     // (job id, now) of each job by lifecycle, and of the failed or
     // cancelled ones by their cause and promotion.
@@ -1643,14 +1637,8 @@ pub async fn transition_duplicate_snapshots_for_history_tx(
         if matches!(lifecycle, DuplicateJobLifecycle::Succeeded) {
             succeeded.push(row);
         } else {
-            let cause = one.typed_terminal_cause.unwrap_or_else(|| {
-                classify_semantic_terminal_cause(
-                    one.history_status,
-                    one.raw_error,
-                    one.health,
-                    one.failed_bytes,
-                )
-            });
+            let cause =
+                SemanticTerminalCause::of_ended(one.history_status, one.failure, one.articles);
             let promotion_state = if cause.is_promotable() {
                 SemanticPromotionState::Pending
             } else {

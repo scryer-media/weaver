@@ -108,6 +108,7 @@ fn history_args(history: &history::record::JobHistoryRow, job_id: JobId) -> Vec<
         SqlArg::Text(history.name.clone()),
         SqlArg::Text(history.status.as_str().to_string()),
         SqlArg::OptText(history.error_message.clone()),
+        history::persistence::failure_cause_arg(history.failure_cause.as_ref()),
         SqlArg::I64(history.total_bytes as i64),
         SqlArg::I64(history.downloaded_bytes as i64),
         SqlArg::I64(history.optional_recovery_bytes as i64),
@@ -151,14 +152,13 @@ pub async fn archive_job_sql(
     datastore: StoreDatastore,
     job_id: JobId,
     history: history::record::JobHistoryRow,
-    typed_terminal_cause: Option<weaver_server_jobs::jobs::duplicate::SemanticTerminalCause>,
-    failure_kind: Option<history::failure_kind::HistoryFailureKind>,
+    // What the download counted against the articles the job lost.
+    articles: Option<weaver_server_jobs::jobs::duplicate::SemanticTerminalCause>,
     // The files the job left in its output that are not whole, relative to
     // the output folder; `None` when nothing could say which.
     incomplete_files: Option<std::sync::Arc<[String]>>,
 ) -> Result<Option<history::record::JobHistoryRow>, StateError> {
     let status = history.status;
-    let typed_terminal_cause = history.typed_terminal_cause().or(typed_terminal_cause);
     let archived = SqlRuntime::run_in_transaction(&datastore, WriteLabel::ArchiveJob, |tx| {
         let mut history = history.clone();
         let incomplete_files = incomplete_files.clone();
@@ -190,7 +190,7 @@ pub async fn archive_job_sql(
             let archived = tx
                 .fetch_optional(
                 "INSERT INTO job_history
-                 (job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
+                 (job_id, job_hash, name, status, error_message, failure_cause, total_bytes, downloaded_bytes,
                   optional_recovery_bytes, optional_recovery_downloaded_bytes,
                   failed_bytes, health, category, output_dir, nzb_path,
                   created_at, completed_at, release_name, search_key,
@@ -199,7 +199,7 @@ pub async fn archive_job_sql(
                   output_share_id, output_share_host, output_share_name, output_share_path,
                   failure_code, failure_file)
                  VALUES ({}, COALESCE({}, (SELECT nzb_hash FROM active_jobs WHERE job_id = {})),
-                         {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+                         {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
                          COALESCE({}, (SELECT nzb_path FROM active_jobs WHERE job_id = {})),
                          {}, {}, {}, {},
                          COALESCE((SELECT post_processing_summary FROM active_jobs WHERE job_id = {}), 'not_run'),
@@ -215,6 +215,7 @@ pub async fn archive_job_sql(
                     name = excluded.name,
                     status = excluded.status,
                     error_message = excluded.error_message,
+                    failure_cause = excluded.failure_cause,
                     total_bytes = excluded.total_bytes,
                     downloaded_bytes = excluded.downloaded_bytes,
                     optional_recovery_bytes = excluded.optional_recovery_bytes,
@@ -250,7 +251,7 @@ pub async fn archive_job_sql(
                     files_swept_at = NULL,
                     -- Built afresh each time the job finishes.
                     download_summary = excluded.download_summary
-                 RETURNING job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
+                 RETURNING job_id, job_hash, name, status, error_message, failure_cause, total_bytes, downloaded_bytes,
                     optional_recovery_bytes, optional_recovery_downloaded_bytes,
                     failed_bytes, health, category, output_dir, nzb_path,
                     created_at, completed_at, server_attribution, protocol, archived_at,
@@ -275,25 +276,13 @@ pub async fn archive_job_sql(
                     incomplete_files.as_deref(),
                 )
                 .await?;
-                // Set each time the job moves into history, so a job that
-                // finishes again never keeps the kind of an earlier failure.
-                tx.execute(
-                    "UPDATE job_history SET failure_kind = {} WHERE job_id = {}",
-                    &[
-                        SqlArg::OptText(failure_kind.map(|kind| kind.as_str().to_string())),
-                        SqlArg::I64(job_id.0 as i64),
-                    ],
-                )
-                .await?;
                 replace_job_history_attributes_tx(tx, row).await?;
                 weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshot_for_history_tx(
                     tx,
                     job_id,
                     status,
-                    row.error_message.as_deref(),
-                    typed_terminal_cause,
-                    row.health,
-                    row.failed_bytes,
+                    row.failure_code(),
+                    articles,
                     row.completed_at,
                 )
                 .await?;
@@ -336,7 +325,6 @@ impl<D: PostprocDatabase> JobsRepositoryQueries for D {
             datastore,
             job_id,
             history,
-            None,
             None,
             Default::default(),
         ));

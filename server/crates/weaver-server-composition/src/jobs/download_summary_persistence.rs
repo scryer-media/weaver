@@ -59,6 +59,7 @@ mod tests {
             job_hash: None,
             name: "lantern".to_string(),
             status: crate::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,

@@ -11,7 +11,7 @@
 use super::harness::*;
 use super::recovery_fixtures::dead_posts::files;
 use super::restart::run_restarting;
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use weaver_server_pipeline::jobs::model::JobStatus;
 
 #[tokio::test]
@@ -109,10 +109,13 @@ async fn a_first_article_lost_before_a_restart_still_counts_toward_the_sample() 
         panic!("{:?}", restarted.status);
     };
     assert!(
-        error.starts_with("aborted: ") && error.contains(" of 10 first articles are missing"),
+        error.to_string().starts_with("aborted: ")
+            && error
+                .to_string()
+                .contains(" of 10 first articles are missing"),
         "{error}"
     );
-    assert!(!error.contains("health"), "{error}");
+    assert!(!error.to_string().contains("health"), "{error}");
 }
 
 #[tokio::test]
@@ -227,7 +230,7 @@ async fn losses_past_every_reachable_recovery_block_fail_before_the_payload_is_f
     );
     // A set that cannot rebuild what it covers is a repair failure, as it
     // is when it rules once the post is in.
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     // The losses end the job while the payload's last thirty articles are
     // still to fetch, and none of them was asked for.
     let asked: Vec<(u32, u32)> = graph.requests.keys().copied().collect();
@@ -278,7 +281,7 @@ async fn a_post_whose_every_article_is_gone_fails_below_critical() {
     let failure = graph.failure.as_deref().unwrap_or_default();
     assert!(failure.starts_with("health "), "{failure}");
     assert!(failure.contains("below critical"), "{failure}");
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Health));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::MissingArticles));
 }
 
 #[tokio::test]
@@ -302,7 +305,7 @@ async fn a_release_posted_as_its_first_articles_alone_fails_on_its_probe_before_
         "{failure}"
     );
     assert!(failure.contains("below critical"), "{failure}");
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Health));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::MissingArticles));
     // The probe asked by STAT alone: of the hundred and twenty articles, the
     // download asked for no more than it had when the probe was armed.
     assert!(graph.order.len() < 40, "{:?}", graph.order);
@@ -327,7 +330,7 @@ async fn a_post_with_no_recovery_fails_at_critical_before_the_rest_is_fetched() 
     assert!(failure.contains("below critical 85.0%"), "{failure}");
     // The losses rule it, not a probe's projection.
     assert!(!failure.starts_with("health probe"), "{failure}");
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Health));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::MissingArticles));
     assert!(
         !graph.requests.contains_key(&(0, 59)),
         "{failure} {:?}",
@@ -383,7 +386,7 @@ async fn a_post_taken_down_fails_on_the_feeds_health_before_the_graph_rules() {
     let graph = run(&scenario).await;
     let failure = graph.failure.as_deref().unwrap_or_default();
     assert!(failure.contains("below critical 85.0%"), "{failure}");
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Health));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::MissingArticles));
     // No recovery object ruled: the feed gave the post up.
     assert!(
         graph.graph().outcomes.is_empty(),
@@ -416,7 +419,7 @@ async fn a_par2_set_refused_one_range_past_its_blocks_fails_in_its_own_words() {
              41 damaged slices, only 40 recovery blocks reachable"
         )
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert!(!graph.requests.contains_key(&(0, 199)), "{:?}", graph.order);
 }
 
@@ -440,7 +443,7 @@ async fn a_rev_set_refused_three_volumes_with_one_rev_rules_impossible() {
         failure.contains("not repairable: 3 damaged slices, only 1 recovery blocks reachable"),
         "{failure}"
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
 }
 
 // No recovery at all, every payload article refused: nothing can rebuild
@@ -581,7 +584,7 @@ async fn a_post_dead_on_its_health_is_dead_after_a_restart() {
     let whole = run(&scenario).await;
     let failure = whole.failure.as_deref().unwrap_or_default();
     assert!(failure.contains("below critical"), "{failure}");
-    assert_eq!(whole.failure_kind, Some(HistoryFailureKind::Health));
+    assert_eq!(whole.failure_cause, Some(JobFailureCode::MissingArticles));
     let restarted = run_restarting(&scenario).await;
     assert!(restarted.restarts > 1, "the run restarted");
     assert_eq!(restarted.status, whole.status);
@@ -619,7 +622,7 @@ async fn a_set_starved_of_its_volumes_is_starved_after_a_restart() {
         "{:?}",
         whole.status
     );
-    assert_eq!(whole.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(whole.failure_cause, Some(JobFailureCode::RepairFailed));
     let restarted = run_restarting(&scenario).await;
     assert!(restarted.restarts > 1, "the run restarted");
     assert_eq!(restarted.status, whole.status);
@@ -703,7 +706,7 @@ async fn a_post_given_up_under_a_listing_read_from_its_archive_fails() {
     );
     let failure = graph.failure.as_deref().unwrap_or_default();
     assert!(failure.contains("below critical"), "{failure}");
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Health));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::MissingArticles));
 }
 
 // The same beside a PAR2 set over the volumes that lost every article: no
@@ -817,5 +820,5 @@ async fn a_failed_posts_failed_bytes_are_the_articles_it_asked_for() {
         (report.failed_bytes, report.health),
         (row.failed_bytes, 750)
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Health));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::MissingArticles));
 }

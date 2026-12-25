@@ -15,7 +15,7 @@ use weaver_nntp::transfer::{ServerTransferControl, StableServerId};
 
 use super::bandwidth::{self, BandwidthLeg, BandwidthPlan};
 use super::cause::{FastComFault, PathFault, RunFault, RunInvalid, ServeFault, ServerListFault};
-use super::failure::SpeedTestFailure;
+use super::failure::{Cause, SpeedTestFailure};
 use super::http::{HttpLeg, HttpOptions, fetch_test_nzb, read_capped, routed_get};
 use super::model::*;
 use super::nearest::{Nearest, nearest};
@@ -31,8 +31,8 @@ use super::usenet::{self, UsenetLeg, UsenetPlan};
 use crate::jobs::HeldSpeedTest;
 use crate::jobs::{Hold, HoldOrigin, HoldOwner, HoldScope};
 use crate::proxies::{
-    Consumer, DraftNetworkRoute, LegPath, NetworkRefusal, ProxyPool, ProxyProfile, ProxyRuntime,
-    RoutingPolicy, Rung, SpeedTestQuotaHolder, TorrentScope,
+    Consumer, DraftNetworkRoute, Held, LegPath, NetworkRefusal, ProxyPool, ProxyProfile,
+    ProxyRuntime, RoutingPolicy, Rung, SpeedTestQuotaHolder, TorrentScope,
 };
 use crate::settings::SharedConfig;
 use crate::{Database, SchedulerHandle};
@@ -488,7 +488,7 @@ impl SpeedTestService {
                 }
                 let targets = tested
                     .connection_targets(connections)
-                    .map_err(RunInvalid::Overrides)?;
+                    .map_err(RunInvalid::Split)?;
                 if targets.iter().all(|target| *target == 0) {
                     return Err(RunInvalid::NoLegConnection.into());
                 }
@@ -988,7 +988,8 @@ impl ServiceInner {
         let body = read_capped(routed, 4 * 1024 * 1024)
             .await
             .map_err(ServerListFault::Read)?;
-        let servers = providers::parse_librespeed_servers(&body).map_err(ServerListFault::Parse)?;
+        let servers = providers::parse_librespeed_servers(&body)
+            .map_err(|error| ServerListFault::Parse(Held::new(error)))?;
         lists.insert(provider_id.to_owned(), (Instant::now(), servers.clone()));
         Ok(servers)
     }
@@ -1126,7 +1127,7 @@ impl ServiceInner {
                 .rungs
                 .into_iter()
                 .find_map(|rung| match rung.outcome {
-                    P2pOutcome::Failed(error) => Some(PeerUpload::Failed(error)),
+                    P2pOutcome::Failed(cause) => Some(PeerUpload::Failed(cause)),
                     P2pOutcome::Passed(_) | P2pOutcome::NotReached => None,
                 })
                 .unwrap_or_else(|| ServeFault::NotRun.told())
@@ -1241,7 +1242,7 @@ async fn finish(inner: Arc<ServiceInner>, cell: Arc<RunCell>, gate: Arc<Gate>, o
         Outcome::Cancelled => (SpeedTestStatus::Cancelled, None),
         Outcome::Failed(fault) => (
             SpeedTestStatus::Failed,
-            Some(SpeedTestFailure::Other(fault.to_string())),
+            Some(SpeedTestFailure::other(fault)),
         ),
         Outcome::FailedWith(failure) => (SpeedTestStatus::Failed, Some(failure)),
     };
@@ -1677,13 +1678,13 @@ async fn execute(
         }
         // What ended the first connection is why nothing came; a cause of its
         // own stands as the run's, any other is told as the empty run's.
-        return Outcome::FailedWith(match cell.progress.first_failure() {
-            Some(SpeedTestFailure::Other(error)) => {
-                SpeedTestFailure::Other(format!("no bytes were received: {error}"))
+        return match cell.progress.first_failure() {
+            Some(SpeedTestFailure::Other(cause)) => {
+                Outcome::Failed(RunFault::NothingReceived(cause))
             }
-            Some(failure) => failure,
-            None => SpeedTestFailure::NoBytes,
-        });
+            Some(failure) => Outcome::FailedWith(failure),
+            None => Outcome::FailedWith(SpeedTestFailure::NoBytes),
+        };
     }
     if let (SpeedTestKind::Bandwidth { provider, upload }, Some(endpoints)) =
         (&cell.request.kind, &endpoints)
@@ -1723,7 +1724,7 @@ async fn execute(
             };
             let peers = match opened {
                 Ok(path) => inner.serve_test_torrent(path, &mut stop).await,
-                Err(fault) => PeerUpload::Failed(fault.to_string()),
+                Err(fault) => PeerUpload::Failed(Cause::new(fault)),
             };
             if stop.cancelled() {
                 return Outcome::Cancelled;

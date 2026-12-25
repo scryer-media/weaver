@@ -31,6 +31,7 @@ use crate::activity::UploadActivity;
 use crate::clock::{Parking, PostingClock, TimeSource};
 use crate::nzb_path;
 use crate::retention::prune_settled;
+use crate::runner::StateUnreadable;
 use crate::service::{
     CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingRefusalCode, PostingService,
     RunMemory,
@@ -2957,7 +2958,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     };
     let end = RunEnd {
         outcome: Err(Failure::Job(JobError::Post(PostJobError::StateSaveFailed(
-            "the state could not be written".to_owned(),
+            weaver_posting::SaveFault::Write,
         )))),
         failed_nzb: None,
         failed_articles: 0,
@@ -2994,7 +2995,7 @@ async fn an_ended_run_stores_its_real_totals_and_accepted_articles() {
         (
             || {
                 Failure::Job(JobError::Post(PostJobError::StateSaveFailed(
-                    "the state could not be written".to_owned(),
+                    weaver_posting::SaveFault::Write,
                 )))
             },
             UploadStatus::Paused,
@@ -3057,6 +3058,30 @@ async fn an_ended_run_stores_its_real_totals_and_accepted_articles() {
         assert!(service.inner.control().running.is_none());
     }
     service.shutdown().await;
+}
+
+// What a job says of a saved state it cannot resume from.
+#[test]
+fn an_unreadable_saved_state_reads_as_its_cause_says() {
+    use weaver_posting::ResumeError;
+    for (why, text) in [
+        (StateUnreadable::Missing, "the job has no saved state"),
+        (StateUnreadable::PlanFormat(9), "the saved plan is format 9"),
+        (
+            StateUnreadable::Plan(ResumeError::Magic("plan")),
+            "the saved plan: the value is not a posting job's plan",
+        ),
+        (
+            StateUnreadable::CheckpointFormat(7),
+            "the saved checkpoint is format 7",
+        ),
+        (
+            StateUnreadable::Checkpoint(ResumeError::Magic("checkpoint")),
+            "the saved checkpoint: the value is not a posting job's checkpoint",
+        ),
+    ] {
+        assert_eq!(why.to_string(), text);
+    }
 }
 
 // A saved plan or checkpoint that does not decode fails its job with
@@ -3175,7 +3200,7 @@ async fn a_cancel_after_the_pick_is_not_overwritten_as_unreadable() {
     let inner = Arc::clone(&service.inner);
     blocking(move || {
         for id in [cancelled, queued] {
-            crate::runner::settle_unreadable(&inner, id, "unreadable".to_owned()).unwrap();
+            crate::runner::settle_unreadable(&inner, id, &StateUnreadable::Missing).unwrap();
         }
     })
     .await;

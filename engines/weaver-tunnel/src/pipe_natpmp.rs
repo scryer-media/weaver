@@ -39,8 +39,46 @@ pub struct PortMapping {
     /// The gateway's public address, when it gave one.
     pub external_ip: Option<IpAddr>,
     /// Why the last request failed.
-    pub error: Option<String>,
+    pub error: Option<PortMapFault>,
 }
+
+/// Why a gateway forwarded no port. An error of the socket is shared, so the
+/// fault copies; two are the same when they say the same.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum PortMapFault {
+    /// No socket opened inside the tunnel.
+    #[error("could not open a socket inside the tunnel")]
+    NoSocket,
+    /// The request did not go out.
+    #[error("could not ask the gateway: {0}")]
+    Unasked(Arc<std::io::Error>),
+    /// The socket failed while the answer was awaited.
+    #[error("could not hear the gateway: {0}")]
+    Unheard(Arc<std::io::Error>),
+    /// Every attempt went unanswered.
+    #[error("the gateway did not answer NAT-PMP")]
+    NoAnswer,
+    /// The gateway answered with this NAT-PMP result code.
+    #[error("the gateway refused with result code {0}")]
+    Refused(u16),
+    #[error("the gateway's address answer is short")]
+    ShortAddress,
+    #[error("the gateway's mapping answer is short")]
+    ShortMapping,
+    /// The gateway named port 0, or a lifetime of none.
+    #[error("the gateway forwarded no port")]
+    NoPort,
+    #[error("the gateway forwarded TCP port {tcp} and UDP port {udp}")]
+    PortsDiffer { tcp: u16, udp: u16 },
+}
+
+impl PartialEq for PortMapFault {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for PortMapFault {}
 
 /// The gateway at the far end of a tunnel whose first IPv4 address is
 /// `address`: the same network, host 1.
@@ -61,14 +99,14 @@ async fn transact(
     gateway: SocketAddr,
     request: &[u8],
     answer: &mut [u8; 16],
-) -> Result<usize, String> {
+) -> Result<usize, PortMapFault> {
     let opcode = request[1] | 0x80;
     let mut wait = FIRST_WAIT;
     for _ in 0..ATTEMPTS {
         socket
             .send_to(request, gateway)
             .await
-            .map_err(|error| format!("could not ask the gateway: {error}"))?;
+            .map_err(|error| PortMapFault::Unasked(Arc::new(error)))?;
         let heard = tokio::time::timeout(wait, async {
             loop {
                 let (len, from) = socket.recv_from(answer).await?;
@@ -82,26 +120,26 @@ async fn transact(
             Ok(Ok(len)) => {
                 let result = u16::from_be_bytes([answer[2], answer[3]]);
                 if result != 0 {
-                    return Err(format!("the gateway refused with result code {result}"));
+                    return Err(PortMapFault::Refused(result));
                 }
                 return Ok(len);
             }
-            Ok(Err(error)) => return Err(format!("could not hear the gateway: {error}")),
+            Ok(Err(error)) => return Err(PortMapFault::Unheard(Arc::new(error))),
             Err(_) => wait *= 2,
         }
     }
-    Err("the gateway did not answer NAT-PMP".into())
+    Err(PortMapFault::NoAnswer)
 }
 
 // The gateway's public address.
 async fn public_address(
     socket: &dyn DatagramSocket,
     gateway: SocketAddr,
-) -> Result<Ipv4Addr, String> {
+) -> Result<Ipv4Addr, PortMapFault> {
     let mut answer = [0u8; 16];
     let len = transact(socket, gateway, &[0, 0], &mut answer).await?;
     if len < 12 {
-        return Err("the gateway's address answer is short".into());
+        return Err(PortMapFault::ShortAddress);
     }
     Ok(Ipv4Addr::new(answer[8], answer[9], answer[10], answer[11]))
 }
@@ -113,7 +151,7 @@ async fn map_one(
     opcode: u8,
     internal: u16,
     external: u16,
-) -> Result<Lease, String> {
+) -> Result<Lease, PortMapFault> {
     let mut request = [0u8; 12];
     request[1] = opcode;
     request[4..6].copy_from_slice(&internal.to_be_bytes());
@@ -122,12 +160,12 @@ async fn map_one(
     let mut answer = [0u8; 16];
     let len = transact(socket, gateway, &request, &mut answer).await?;
     if len < 16 {
-        return Err("the gateway's mapping answer is short".into());
+        return Err(PortMapFault::ShortMapping);
     }
     let port = u16::from_be_bytes([answer[10], answer[11]]);
     let lifetime = u32::from_be_bytes([answer[12], answer[13], answer[14], answer[15]]);
     if port == 0 || lifetime == 0 {
-        return Err("the gateway forwarded no port".into());
+        return Err(PortMapFault::NoPort);
     }
     Ok(Lease {
         port,
@@ -141,16 +179,16 @@ pub(super) async fn map(
     socket: &dyn DatagramSocket,
     gateway: SocketAddr,
     held: Option<u16>,
-) -> Result<(Lease, Ipv4Addr), String> {
+) -> Result<(Lease, Ipv4Addr), PortMapFault> {
     let address = public_address(socket, gateway).await?;
     let (internal, external) = held.map_or((0, 1), |port| (port, port));
     let udp = map_one(socket, gateway, 1, internal, external).await?;
     let tcp = map_one(socket, gateway, 2, internal, external).await?;
     if udp.port != tcp.port {
-        return Err(format!(
-            "the gateway forwarded TCP port {} and UDP port {}",
-            tcp.port, udp.port
-        ));
+        return Err(PortMapFault::PortsDiffer {
+            tcp: tcp.port,
+            udp: udp.port,
+        });
     }
     Ok((
         Lease {
@@ -266,7 +304,7 @@ pub(super) async fn keep(
                     }
                 }
             }
-            None => Err("could not open a socket inside the tunnel".into()),
+            None => Err(PortMapFault::NoSocket),
         };
         match outcome {
             Ok((lease, address)) => {
@@ -572,6 +610,49 @@ mod tests {
         assert_eq!(*mapping.borrow_and_update(), mapped(52000));
     }
 
+    // Each cause reads as the port report always read.
+    #[test]
+    fn a_failed_mapping_reads_as_its_cause_says() {
+        let io = || Arc::new(std::io::Error::other("gone"));
+        for (fault, words) in [
+            (
+                PortMapFault::NoSocket,
+                "could not open a socket inside the tunnel",
+            ),
+            (
+                PortMapFault::Unasked(io()),
+                "could not ask the gateway: gone",
+            ),
+            (
+                PortMapFault::Unheard(io()),
+                "could not hear the gateway: gone",
+            ),
+            (PortMapFault::NoAnswer, "the gateway did not answer NAT-PMP"),
+            (
+                PortMapFault::Refused(2),
+                "the gateway refused with result code 2",
+            ),
+            (
+                PortMapFault::ShortAddress,
+                "the gateway's address answer is short",
+            ),
+            (
+                PortMapFault::ShortMapping,
+                "the gateway's mapping answer is short",
+            ),
+            (PortMapFault::NoPort, "the gateway forwarded no port"),
+            (
+                PortMapFault::PortsDiffer {
+                    tcp: 41234,
+                    udp: 41235,
+                },
+                "the gateway forwarded TCP port 41234 and UDP port 41235",
+            ),
+        ] {
+            assert_eq!(fault.to_string(), words);
+        }
+    }
+
     // A refusal is published, and the keeper asks again after five seconds,
     // on a socket opened again, for any port while it holds none.
     #[tokio::test(start_paused = true)]
@@ -584,10 +665,7 @@ mod tests {
         mapping.changed().await.unwrap();
         let refused = mapping.borrow_and_update().clone();
         assert_eq!(refused.external_port, None);
-        assert_eq!(
-            refused.error.as_deref(),
-            Some("the gateway refused with result code 2")
-        );
+        assert_eq!(refused.error, Some(PortMapFault::Refused(2)));
 
         gateway.script(|script| script.result = 0);
         mapping.changed().await.unwrap();
@@ -678,15 +756,15 @@ mod tests {
         mapping.changed().await.unwrap();
         assert_eq!(*mapping.borrow_and_update(), mapped(41234));
 
-        let refused = Some("the gateway refused with result code 2");
+        let refused = Some(PortMapFault::Refused(2));
         let standing = PortMapping {
-            error: refused.map(str::to_owned),
+            error: refused.clone(),
             ..mapped(41234)
         };
         let lapsed = PortMapping {
             external_port: None,
             external_ip: None,
-            error: refused.map(str::to_owned),
+            error: refused.clone(),
         };
         // The next mapping published.
         async fn next(mapping: &mut watch::Receiver<PortMapping>) -> PortMapping {
@@ -736,9 +814,9 @@ mod tests {
         mapping.changed().await.unwrap();
         assert_eq!(*mapping.borrow_and_update(), mapped(41234));
 
-        let refused = Some("the gateway refused with result code 2");
+        let refused = Some(PortMapFault::Refused(2));
         let standing = PortMapping {
-            error: refused.map(str::to_owned),
+            error: refused.clone(),
             ..mapped(41234)
         };
         async fn next(mapping: &mut watch::Receiver<PortMapping>) -> PortMapping {
@@ -763,7 +841,7 @@ mod tests {
             PortMapping {
                 external_port: None,
                 external_ip: None,
-                error: refused.map(str::to_owned),
+                error: refused.clone(),
             }
         );
         assert_eq!(started.elapsed(), Duration::from_secs(100));
@@ -788,12 +866,12 @@ mod tests {
             mapping.changed().await.unwrap();
             mapping.borrow_and_update().clone()
         }
-        let refused = Some("the gateway refused with result code 2");
-        let unanswered = Some("the gateway did not answer NAT-PMP");
-        let none = |error: Option<&str>| PortMapping {
+        let refused = Some(PortMapFault::Refused(2));
+        let unanswered = Some(PortMapFault::NoAnswer);
+        let none = |error: Option<PortMapFault>| PortMapping {
             external_port: None,
             external_ip: None,
-            error: error.map(str::to_owned),
+            error,
         };
         // How long a request to a silent gateway waits.
         let silence = Duration::from_millis(250 * 511);
@@ -805,7 +883,7 @@ mod tests {
         assert_eq!(next(&mut mapping).await, mapped(41234));
         gateway.script(|script| script.result = 2);
         let standing = PortMapping {
-            error: refused.map(str::to_owned),
+            error: refused.clone(),
             ..mapped(41234)
         };
         assert_eq!(next(&mut mapping).await, standing);
@@ -813,7 +891,7 @@ mod tests {
         gateway.script(|script| script.silent = true);
         assert_eq!(next(&mut mapping).await, none(refused));
         assert_eq!(started.elapsed(), Duration::from_secs(60));
-        assert_eq!(next(&mut mapping).await, none(unanswered));
+        assert_eq!(next(&mut mapping).await, none(unanswered.clone()));
         assert_eq!(started.elapsed(), Duration::from_secs(50) + silence);
 
         // The first renewal, at 45 s, is never answered.
@@ -838,8 +916,11 @@ mod tests {
         let mismatch = mapping.borrow_and_update().clone();
         assert_eq!(mismatch.external_port, None);
         assert_eq!(
-            mismatch.error.as_deref(),
-            Some("the gateway forwarded TCP port 41234 and UDP port 41235")
+            mismatch.error,
+            Some(PortMapFault::PortsDiffer {
+                tcp: 41234,
+                udp: 41235
+            })
         );
     }
 
@@ -853,8 +934,8 @@ mod tests {
         let (_task, mut mapping) = keeper(&gateway);
         mapping.changed().await.unwrap();
         assert_eq!(
-            mapping.borrow_and_update().error.as_deref(),
-            Some("the gateway did not answer NAT-PMP")
+            mapping.borrow_and_update().error,
+            Some(PortMapFault::NoAnswer)
         );
         assert_eq!(gateway.heard(), vec![vec![0, 0]; 9]);
         assert_eq!(started.elapsed(), Duration::from_millis(250 * 511));

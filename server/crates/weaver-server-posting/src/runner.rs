@@ -16,8 +16,8 @@ use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
     ArchivePassword, CHECKPOINT_FORMAT_VERSION, CHECKPOINT_FORMATS_READ, JobContext, JobError,
-    JobPlan, PLAN_FORMATS_READ, PostCheckpoint, PostJobError, PostingBuffer, ResumeSink,
-    RunOptions, decode_plan, run_job,
+    JobPlan, PLAN_FORMATS_READ, PostCheckpoint, PostJobError, PostingBuffer, ResumeError,
+    ResumeSink, RunOptions, SaveFault, decode_plan, run_job,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{OnDemandSpace, StorageCapacity, StorageRoot};
@@ -903,12 +903,12 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
     };
     let state = match inner.store.load_state(id)? {
         Some(saved) => decode_saved(saved),
-        None => Err("the job has no saved state".to_owned()),
+        None => Err(StateUnreadable::Missing),
     };
     let (plan, checkpoint) = match state {
         Ok(state) => state,
-        Err(text) => {
-            settle_unreadable(inner, id, text)?;
+        Err(why) => {
+            settle_unreadable(inner, id, &why)?;
             return Ok(Pick::Again);
         }
     };
@@ -958,7 +958,11 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
 // Job `id`, picked, has a saved state that does not decode: it fails as
 // POSTING_STATE_UNREADABLE. A job cancelled, paused or removed since it
 // was picked is no longer the pick's to settle, and is left as it is.
-pub(crate) fn settle_unreadable(inner: &Inner, id: u64, text: String) -> Result<(), StateError> {
+pub(crate) fn settle_unreadable(
+    inner: &Inner,
+    id: u64,
+    why: &StateUnreadable,
+) -> Result<(), StateError> {
     let control = inner.control();
     let row = inner.store.job(id)?;
     let Some(row) = row.filter(|row| row.status == UploadStatus::Queued) else {
@@ -976,7 +980,7 @@ pub(crate) fn settle_unreadable(inner: &Inner, id: u64, text: String) -> Result<
             settled_at: inner.env.clock.unix_ms(),
             counters: row.counters,
             totals: None,
-            error: Some((PostingCode::StateUnreadable.into(), text)),
+            error: Some((PostingCode::StateUnreadable.into(), why.to_string())),
             failure: None,
             nzb: None,
         },
@@ -986,18 +990,33 @@ pub(crate) fn settle_unreadable(inner: &Inner, id: u64, text: String) -> Result<
     Ok(())
 }
 
+// Why a job's saved state cannot be resumed from.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum StateUnreadable {
+    #[error("the job has no saved state")]
+    Missing,
+    #[error("the saved plan is format {0}")]
+    PlanFormat(i64),
+    #[error("the saved plan: {0}")]
+    Plan(#[source] ResumeError),
+    #[error("the saved checkpoint is format {0}")]
+    CheckpointFormat(i64),
+    #[error("the saved checkpoint: {0}")]
+    Checkpoint(#[source] ResumeError),
+}
+
 // A job's saved plan and checkpoint, each decoded under its own format
 // version. Either one unreadable leaves the job unable to resume.
 fn decode_saved(
     saved: weaver_server_posting_store::SavedState,
-) -> Result<(JobPlan, Option<PostCheckpoint>), String> {
+) -> Result<(JobPlan, Option<PostCheckpoint>), StateUnreadable> {
     if !PLAN_FORMATS_READ
         .iter()
         .any(|&format| i64::from(format) == saved.plan_format)
     {
-        return Err(format!("the saved plan is format {}", saved.plan_format));
+        return Err(StateUnreadable::PlanFormat(saved.plan_format));
     }
-    let plan = decode_plan(&saved.plan).map_err(|error| format!("the saved plan: {error}"))?;
+    let plan = decode_plan(&saved.plan).map_err(StateUnreadable::Plan)?;
     let checkpoint = match saved.checkpoint {
         None => None,
         Some((format, _))
@@ -1005,12 +1024,11 @@ fn decode_saved(
                 .iter()
                 .any(|&read| i64::from(read) == format) =>
         {
-            return Err(format!("the saved checkpoint is format {format}"));
+            return Err(StateUnreadable::CheckpointFormat(format));
         }
-        Some((_, bytes)) => Some(
-            PostCheckpoint::decode(&bytes, &plan)
-                .map_err(|error| format!("the saved checkpoint: {error}"))?,
-        ),
+        Some((_, bytes)) => {
+            Some(PostCheckpoint::decode(&bytes, &plan).map_err(StateUnreadable::Checkpoint)?)
+        }
     };
     Ok((plan, checkpoint))
 }
@@ -1027,7 +1045,7 @@ fn sink(inner: Arc<Inner>, live: Arc<LiveJob>) -> ResumeSink {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
-                return Err("the state could not be encoded".to_owned());
+                return Err(SaveFault::Encode);
             }
         };
         let counters = live.counters(&inner.env.clock);
@@ -1040,7 +1058,7 @@ fn sink(inner: Arc<Inner>, live: Arc<LiveJob>) -> ResumeSink {
         }
         saved.map_err(|error| {
             tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
-            "the state could not be written".to_owned()
+            SaveFault::Write
         })
     })
 }

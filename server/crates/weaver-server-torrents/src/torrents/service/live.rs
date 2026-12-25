@@ -256,7 +256,7 @@ pub struct Live {
     pub leveling: Option<Leveling>,
     // Why its files' bytes did not copy out of its side store, until it is
     // started again: the words beside its stop, which its kept intent holds.
-    pub(super) copy_error: Option<Arc<std::io::Error>>,
+    pub(super) copy_error: Option<super::fault::Shared<std::io::Error>>,
     // Why the move to its save folder, owed since it completed, failed: it
     // seeds from where it is, and the next start moves it.
     pub move_failed: Option<super::ActionError>,

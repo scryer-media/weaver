@@ -583,6 +583,7 @@ pub(crate) fn of_state(error: &StateError) -> ActionResult {
         | StateError::I2p(_)
         | StateError::Network(_)
         | StateError::Torrent(_)
+        | StateError::TorrentRow(_)
         | StateError::ApiKey(_)
         | StateError::Server(_)
         | StateError::Schedule(_)
@@ -592,6 +593,8 @@ pub(crate) fn of_state(error: &StateError) -> ActionResult {
         | StateError::Share(_)
         | StateError::Setting(_)
         | StateError::Seal(_)
+        | StateError::FeedVerdict(_)
+        | StateError::Script(_)
         | StateError::TaskEnded(_)
         | StateError::NoRandomBytes(_) => ActionResult::Failed,
     }

@@ -323,7 +323,10 @@ fn migrate_journal_to_sqlite() {
     assert_eq!(jobs.len(), 1);
     let job = &jobs[&JobId(1)];
     assert_eq!(job.nzb_path, nzb_path);
-    assert_eq!(job.status, "verifying");
+    assert_eq!(
+        job.status,
+        crate::jobs::model::StoredStatus::Known(crate::jobs::model::ActiveStatus::Verifying)
+    );
     assert_eq!(job.complete_files.len(), 1);
     assert_eq!(job.category, Some("movies".to_string()));
 

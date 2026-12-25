@@ -33,7 +33,7 @@ use weaver_tunnel::pipe::{
 };
 
 use super::{
-    Consumer, Failover, LegPath, ProxyKind, ProxyPool, ProxyProfile, Route, Rung,
+    Consumer, Failover, LegPath, ProxyKind, ProxyPool, ProxyProfile, Route, Rung, TunnelOverBudget,
     WIREGUARD_INSTANCE_BYTES,
 };
 
@@ -295,19 +295,17 @@ impl TunnelSockets {
     }
 
     // What a leg over the tunnel says while usenet asks more of it than it
-    // holds: the totals, and what usenet is held to as its sockets open.
-    pub fn over_budget_warning(&self) -> String {
-        const MIB: u64 = 1024 * 1024;
-        format!(
-            "Usenet servers ask {} connections of WireGuard proxy {} on egress {}, {} MiB, and the tunnel keeps {} MiB for itself, over the {} MiB it holds; usenet is held to {}.",
-            self.nntp,
-            self.proxy,
-            self.egress,
-            self.nntp_bytes().div_ceil(MIB),
-            self.kept().div_ceil(MIB),
-            WIREGUARD_INSTANCE_BYTES / MIB,
-            self.nntp_held(),
-        )
+    // holds.
+    pub fn over_budget_warning(&self) -> TunnelOverBudget {
+        TunnelOverBudget {
+            egress: self.egress,
+            proxy: self.proxy,
+            connections: self.nntp,
+            asked_bytes: self.nntp_bytes(),
+            kept_bytes: self.kept(),
+            held_bytes: WIREGUARD_INSTANCE_BYTES,
+            held_connections: self.nntp_held(),
+        }
     }
 }
 

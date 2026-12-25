@@ -332,7 +332,7 @@ async fn cancellation_does_not_allow_a_late_retry_to_write() {
     fail_job(
         &mut pipeline,
         file_id.job_id,
-        "cancelled fixture".to_string(),
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("cancelled fixture"),
     );
     settle_failed_releases(&mut pipeline).await;
     // Whatever the failed job left on disk is all there ever is.

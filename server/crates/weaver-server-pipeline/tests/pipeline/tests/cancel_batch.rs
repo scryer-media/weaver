@@ -55,17 +55,11 @@ async fn an_operator_cancel_is_recorded_as_cancelled_by_the_operator() {
         .unwrap()
         .expect("archived");
     assert_eq!(row.status, HistoryStatus::Cancelled);
+    assert_eq!(row.error_message.as_deref(), Some("cancelled by operator"));
     assert_eq!(
-        row.error_message.as_deref(),
-        Some(weaver_server_pipeline::jobs::model::OPERATOR_CANCELLED_ERROR)
-    );
-    assert_eq!(
-        weaver_server_pipeline::jobs::model::job_status_from_persisted_str(
-            row.status.as_str(),
-            row.error_message.as_deref()
-        ),
+        row.status.job_status(row.kept_failure()),
         JobStatus::Failed {
-            error: "cancelled by operator".to_string()
+            error: weaver_server_pipeline::jobs::job_failure::JobFailure::OperatorCancelled
         }
     );
 }
@@ -235,10 +229,16 @@ async fn a_cancelled_job_restored_under_its_id_carries_no_refusal_from_the_earli
 
     insert_queued_jobs(&mut pipeline, &[job_id]).await;
     assert_eq!(login_refusal_words(&pipeline, job_id), None);
-    fail_on_health(&mut pipeline, job_id, "the post cannot complete".into());
+    fail_on_health(
+        &mut pipeline,
+        job_id,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles(
+            "the post cannot complete",
+        ),
+    );
     assert!(matches!(
         installed_status(&pipeline, job_id),
-        Some(JobStatus::Failed { error }) if error == "the post cannot complete"
+        Some(JobStatus::Failed { error }) if error == &weaver_server_pipeline::jobs::job_failure::JobFailure::missing_articles("the post cannot complete")
     ));
     assert!(!has_terminal_cause(&pipeline, job_id));
 }

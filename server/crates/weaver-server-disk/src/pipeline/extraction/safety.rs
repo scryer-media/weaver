@@ -310,7 +310,7 @@ impl ProcessMemoryBudget {
     pub fn try_reserve_retained(
         self: &Arc<Self>,
         bytes: u64,
-    ) -> Result<ProcessMemoryPermit, String> {
+    ) -> Result<ProcessMemoryPermit, MemoryLimitReached> {
         let _guard = self
             .admission
             .lock()
@@ -321,11 +321,9 @@ impl ProcessMemoryBudget {
                 let requested = current.saturating_add(bytes);
                 (requested <= limit).then_some(requested)
             })
-            .map_err(|current| {
-                let requested = current.saturating_add(bytes);
-                format!(
-                    "WEAVER_RESOURCE_LIMIT[memory]: reservation would reach {requested} bytes; process limit is {limit}"
-                )
+            .map_err(|current| MemoryLimitReached {
+                requested: current.saturating_add(bytes),
+                limit,
             })?;
         Ok(ProcessMemoryPermit {
             budget: Arc::clone(self),
@@ -358,6 +356,17 @@ impl ProcessMemoryBudget {
     pub fn limit(&self) -> u64 {
         self.limit
     }
+}
+
+// A reservation the process's memory limit has no room for: what it would
+// bring the total to, and the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "WEAVER_RESOURCE_LIMIT[memory]: reservation would reach {requested} bytes; process limit is {limit}"
+)]
+pub struct MemoryLimitReached {
+    pub requested: u64,
+    pub limit: u64,
 }
 
 #[derive(Debug)]
@@ -460,7 +469,17 @@ mod tests {
         let error = narrow
             .try_reserve_retained(400)
             .expect_err("the new limit applies once reservations fit it");
-        assert!(error.contains("process limit is 512"), "{error}");
+        assert_eq!(
+            error,
+            MemoryLimitReached {
+                requested: 600,
+                limit: 512
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "WEAVER_RESOURCE_LIMIT[memory]: reservation would reach 600 bytes; process limit is 512"
+        );
         let fits = narrow.try_reserve_retained(312).unwrap();
         assert_eq!(narrow.reserved_bytes(), 512);
         drop(fits);

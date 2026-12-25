@@ -42,6 +42,6 @@ pub use service::{
     speed_test_metrics_snapshot,
 };
 pub use torrent::{
-    DEBIAN_TORRENTS, P2pOutcome, P2pReport, P2pRung, P2pStep, P2pTest, PeerUpload,
+    DEBIAN_TORRENTS, P2pFinding, P2pOutcome, P2pReport, P2pRung, P2pStep, P2pTest, PeerUpload,
     TestTorrentSource,
 };

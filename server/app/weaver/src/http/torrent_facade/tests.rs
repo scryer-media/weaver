@@ -80,7 +80,9 @@ impl Routes for Offline {
                 key: RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct),
                 names: Some(ResolvedBy::Host),
                 down: (!self.up).then(|| {
-                    weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
+                    weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                        weaver_server_core::proxies::LegDown::said("offline"),
+                    )
                 }),
                 members: Vec::new(),
             }],
@@ -92,7 +94,9 @@ impl Routes for Offline {
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
         (!self.up).then(|| {
-            weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            )
         })
     }
 
@@ -106,7 +110,11 @@ impl Routes for Offline {
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err(LegFault::Route("offline".to_owned())) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
@@ -793,7 +801,7 @@ fn every_weaver_state_maps_to_one_client_state() {
         ),
         (
             TorrentView {
-                detail: Some("disk failed".into()),
+                detail: Some(status::TorrentDetail::said("disk failed")),
                 stop_cause: Some(status::StopCause::Error),
                 ..view(TorrentState::Stopped)
             },
@@ -7401,6 +7409,23 @@ async fn preferences_and_bans_keep_config_readable_while_persisting() {
     assert!(disk.banned_ips.contains(&ips[0].to_string()));
     assert!(disk.stun_server.is_empty());
     assert_eq!(rig.config.read().await.torrent.banned_ips, disk.banned_ips);
+}
+
+// A refused seeding policy answers in the settings' own words.
+#[test]
+fn a_refused_seeding_policy_keeps_its_released_words() {
+    for (fault, words) in [
+        (
+            SeedingPolicyFault::NeverOff,
+            "a seeding mode, action and seed-time counting are set or inherited, never off",
+        ),
+        (
+            SeedingPolicyFault::Ratio,
+            "a ratio goal must be zero or more",
+        ),
+    ] {
+        assert_eq!(PreferenceRefused::Seeding(fault).to_string(), words);
+    }
 }
 
 // The global share limits are written as qBittorrent's `setPreferences`

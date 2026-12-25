@@ -33,7 +33,7 @@ use types::TorrentGql;
 fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentService> {
     ctx.data_opt::<TorrentService>().ok_or_else(|| {
         graphql_error(
-            RefusalCode::Disabled(Protocol::Torrent),
+            RefusalCode::Disabled(Protocol::Torrent.names().disabled_code),
             "the torrent client is not running",
         )
     })

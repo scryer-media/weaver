@@ -209,7 +209,7 @@ impl IntoResponse for ImportError {
 // Why a torrent is not brought over. One that is here already is answered
 // for, not refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RefusalCode {
+enum NotImportedCode {
     StillRemoving,
     NotMapped,
     FinalNotMapped,
@@ -230,7 +230,7 @@ enum RefusalCode {
     Failed,
 }
 
-impl RefusalCode {
+impl NotImportedCode {
     const fn as_str(self) -> &'static str {
         match self {
             Self::StillRemoving => "STILL_REMOVING",
@@ -255,7 +255,7 @@ impl RefusalCode {
     }
 }
 
-impl Serialize for RefusalCode {
+impl Serialize for NotImportedCode {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
     }
@@ -267,31 +267,31 @@ enum Verdict {
     Clear,
     Added(JobId),
     AlreadyHere(JobId),
-    Refused(RefusalCode),
+    Refused(NotImportedCode),
 }
 
 impl From<ImportRefusal> for Verdict {
     fn from(refusal: ImportRefusal) -> Self {
         Self::Refused(match refusal {
             ImportRefusal::AlreadyHere(job_id) => return Self::AlreadyHere(job_id),
-            ImportRefusal::Removing(_) => RefusalCode::StillRemoving,
-            ImportRefusal::NotMapped => RefusalCode::NotMapped,
-            ImportRefusal::FinalNotMapped => RefusalCode::FinalNotMapped,
-            ImportRefusal::FolderMissing => RefusalCode::FolderMissing,
-            ImportRefusal::NotAFolder => RefusalCode::NotAFolder,
-            ImportRefusal::UnknownFilePriority => RefusalCode::UnknownFilePriority,
-            ImportRefusal::InvalidName => RefusalCode::InvalidName,
-            ImportRefusal::NameTaken => RefusalCode::NameTaken,
-            ImportRefusal::LinkedPath => RefusalCode::LinkedPath,
-            ImportRefusal::SharedFile => RefusalCode::SharedFile,
-            ImportRefusal::RenameFailed => RefusalCode::RenameFailed,
-            ImportRefusal::Executable => RefusalCode::ExecutableFile,
-            ImportRefusal::Unnamed => RefusalCode::Unnamed,
-            ImportRefusal::FilesLeaving(_) => RefusalCode::FilesLeaving,
-            ImportRefusal::TorrentsOff => RefusalCode::TorrentsDisabled,
-            ImportRefusal::InvalidTorrent => RefusalCode::InvalidTorrent,
-            ImportRefusal::Stopping => RefusalCode::Stopping,
-            ImportRefusal::Failed => RefusalCode::Failed,
+            ImportRefusal::Removing(_) => NotImportedCode::StillRemoving,
+            ImportRefusal::NotMapped => NotImportedCode::NotMapped,
+            ImportRefusal::FinalNotMapped => NotImportedCode::FinalNotMapped,
+            ImportRefusal::FolderMissing => NotImportedCode::FolderMissing,
+            ImportRefusal::NotAFolder => NotImportedCode::NotAFolder,
+            ImportRefusal::UnknownFilePriority => NotImportedCode::UnknownFilePriority,
+            ImportRefusal::InvalidName => NotImportedCode::InvalidName,
+            ImportRefusal::NameTaken => NotImportedCode::NameTaken,
+            ImportRefusal::LinkedPath => NotImportedCode::LinkedPath,
+            ImportRefusal::SharedFile => NotImportedCode::SharedFile,
+            ImportRefusal::RenameFailed => NotImportedCode::RenameFailed,
+            ImportRefusal::Executable => NotImportedCode::ExecutableFile,
+            ImportRefusal::Unnamed => NotImportedCode::Unnamed,
+            ImportRefusal::FilesLeaving(_) => NotImportedCode::FilesLeaving,
+            ImportRefusal::TorrentsOff => NotImportedCode::TorrentsDisabled,
+            ImportRefusal::InvalidTorrent => NotImportedCode::InvalidTorrent,
+            ImportRefusal::Stopping => NotImportedCode::Stopping,
+            ImportRefusal::Failed => NotImportedCode::Failed,
         })
     }
 }
@@ -415,7 +415,7 @@ struct ImportAnswer {
     already_here: bool,
     goal: Option<GoalAnswer>,
     outcome: Option<Outcome>,
-    refusal: Option<RefusalCode>,
+    refusal: Option<NotImportedCode>,
     job_id: Option<u64>,
 }
 

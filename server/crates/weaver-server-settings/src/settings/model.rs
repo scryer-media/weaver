@@ -2,6 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 mod config;
+use crate::settings::faults::{
+    ArchivePasswordsFault, PatternFault, RuleNameFault, RuleTransportsOff, TorrentSettingsFault,
+    TrackerRuleFault, Typed,
+};
 pub use crate::settings::levels::{Leaf, Level, Levels};
 use crate::torrents::identity::{ClientIdentity, IDENTITY};
 pub use config::*;
@@ -190,24 +194,43 @@ impl SeedingPolicy {
 
     /// A mode, action or seed-time counting is set or inherited; none is
     /// ever off.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), SeedingPolicyFault> {
         if matches!(self.mode, Leaf::Off)
             || matches!(self.action, Leaf::Off)
             || matches!(self.seed_time_counting, Leaf::Off)
         {
-            return Err(
-                "a seeding mode, action and seed-time counting are set or inherited, never off"
-                    .to_owned(),
-            );
+            return Err(SeedingPolicyFault::NeverOff);
         }
         if let Leaf::Set(ratio) = self.ratio_goal
             && (!ratio.is_finite() || ratio < 0.0)
         {
-            return Err("a ratio goal must be zero or more".to_owned());
+            return Err(SeedingPolicyFault::Ratio);
         }
         Ok(())
     }
 }
+
+/// Why a seeding policy cannot be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedingPolicyFault {
+    /// Its mode, action or seed-time counting is off.
+    NeverOff,
+    /// Its ratio goal is negative, or no number.
+    Ratio,
+}
+
+impl std::fmt::Display for SeedingPolicyFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NeverOff => {
+                "a seeding mode, action and seed-time counting are set or inherited, never off"
+            }
+            Self::Ratio => "a ratio goal must be zero or more",
+        })
+    }
+}
+
+impl std::error::Error for SeedingPolicyFault {}
 
 /// The seeding terms a torrent is held to, each resolved over its levels.
 /// A goal that is `None` is not one.
@@ -395,7 +418,7 @@ impl ArchivePasswords {
     pub const MAX_BYTES: usize = 64 * 1024;
 
     // The list `values` makes; an error past either bound, saying which.
-    pub fn new(values: impl IntoIterator<Item = String>) -> Result<Self, String> {
+    pub fn new(values: impl IntoIterator<Item = String>) -> Result<Self, ArchivePasswordsFault> {
         let mut kept: Vec<String> = Vec::new();
         for value in values {
             if !value.trim().is_empty() && !kept.contains(&value) {
@@ -403,10 +426,10 @@ impl ArchivePasswords {
             }
         }
         if kept.len() > Self::MAX {
-            return Err(format!("holds more than {} passwords.", Self::MAX));
+            return Err(ArchivePasswordsFault::TooMany);
         }
         if kept.iter().map(String::len).sum::<usize>() > Self::MAX_BYTES {
-            return Err(format!("is larger than {} KiB.", Self::MAX_BYTES / 1024));
+            return Err(ArchivePasswordsFault::TooLarge);
         }
         Ok(Self(kept))
     }
@@ -443,13 +466,14 @@ impl std::fmt::Debug for TrackerCertificate {
 impl TrackerCertificate {
     // The identity its torrents present; an error when either PEM does not
     // parse or the key is not the certificate's.
-    pub fn identity(&self) -> Result<weaver_torrent::SslIdentity, String> {
+    pub fn identity(
+        &self,
+    ) -> Result<weaver_torrent::SslIdentity, weaver_torrent::SslIdentityFault> {
         let identity = weaver_torrent::SslIdentity::from_pem(
             self.certificate_pem.as_bytes(),
             self.private_key_pem.as_bytes(),
-        )
-        .map_err(|error| format!("{error:#}"))?;
-        identity.check().map_err(|error| format!("{error:#}"))?;
+        )?;
+        identity.check()?;
         Ok(identity)
     }
 
@@ -496,12 +520,7 @@ impl Client {
         }
     }
 
-    // A kept `transmission` names no client a torrent may go as, and reads
-    // as Weaver.
     pub fn parse(value: &str) -> Option<Self> {
-        if value == "transmission" {
-            return Some(Self::Weaver);
-        }
         Self::ALL
             .into_iter()
             .find(|client| client.as_str() == value)
@@ -532,7 +551,7 @@ impl TrackerRule {
     // keeps them, repeats dropped and the first kept. An error for a name
     // that is blank, too long or holds a control character, for a pattern
     // that names no host, and for none or too many patterns.
-    pub fn checked(mut self) -> Result<Self, String> {
+    pub fn checked(mut self) -> Result<Self, TrackerRuleFault> {
         self.name = Self::name(&self.name)?;
         let mut patterns: Vec<String> = Vec::with_capacity(self.host_patterns.len());
         for pattern in &self.host_patterns {
@@ -542,37 +561,30 @@ impl TrackerRule {
             }
         }
         if patterns.is_empty() {
-            return Err("a tracker rule needs a host".to_owned());
+            return Err(TrackerRuleFault::NoHost);
         }
         if patterns.len() > Self::MAX_PATTERNS {
-            return Err(format!(
-                "a tracker rule names {} hosts at most",
-                Self::MAX_PATTERNS
-            ));
+            return Err(TrackerRuleFault::TooManyHosts);
         }
         self.host_patterns = patterns;
         if let Some(ssl) = &self.ssl {
-            ssl.identity()
-                .map_err(|error| format!("the SSL certificate is refused: {error}"))?;
+            ssl.identity()?;
         }
         Ok(self)
     }
 
     // The name as a rule keeps it: trimmed. An error when it is blank, longer
     // than `MAX_NAME` characters or holds a control character.
-    pub fn name(name: &str) -> Result<String, String> {
+    pub fn name(name: &str) -> Result<String, RuleNameFault> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("a tracker rule needs a name".to_owned());
+            return Err(RuleNameFault::Blank);
         }
         if name.chars().count() > Self::MAX_NAME {
-            return Err(format!(
-                "a tracker rule's name is {} characters at most",
-                Self::MAX_NAME
-            ));
+            return Err(RuleNameFault::TooLong);
         }
         if name.chars().any(char::is_control) {
-            return Err("a tracker rule's name holds a control character".to_owned());
+            return Err(RuleNameFault::ControlCharacter);
         }
         Ok(name.to_owned())
     }
@@ -589,17 +601,15 @@ impl TrackerRule {
     // single label or a public suffix, which would cover hosts of many
     // owners. `*.i2p` is a pattern: it names the network, whose torrents one
     // route carries.
-    pub fn pattern(pattern: &str) -> Result<String, String> {
+    pub fn pattern(pattern: &str) -> Result<String, PatternFault> {
         let typed = pattern.trim();
-        let refused = || format!("{typed} is not a host, nor *. and a domain");
+        let refused = || PatternFault::NoHost(Typed::of(typed));
         let (wildcard, host) = match typed.strip_prefix("*.") {
             Some(host) => (true, host),
             None => (false, typed),
         };
         if host.contains('[') || host.matches(':').count() > 1 {
-            return Err(format!(
-                "{typed} is an IPv6 address; name the tracker's host"
-            ));
+            return Err(PatternFault::Ipv6(Typed::of(typed)));
         }
         let host = match host.rsplit_once(':') {
             Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
@@ -613,16 +623,8 @@ impl TrackerRule {
         let host = match url::Host::parse(host).map_err(|_| refused())? {
             url::Host::Domain(domain) => domain,
             url::Host::Ipv4(address) if !wildcard => return Ok(address.to_string()),
-            url::Host::Ipv4(_) => {
-                return Err(format!(
-                    "{typed} puts *. before an address; name the address"
-                ));
-            }
-            url::Host::Ipv6(_) => {
-                return Err(format!(
-                    "{typed} is an IPv6 address; name the tracker's host"
-                ));
-            }
+            url::Host::Ipv4(_) => return Err(PatternFault::WildcardAddress(Typed::of(typed))),
+            url::Host::Ipv6(_) => return Err(PatternFault::Ipv6(Typed::of(typed))),
         };
         let named = host.split('.').all(|label| {
             !label.is_empty()
@@ -634,9 +636,10 @@ impl TrackerRule {
             return Err(refused());
         }
         if wildcard && host != "i2p" && shared_suffix(&host) {
-            return Err(format!(
-                "{typed} covers every site under {host}; name the tracker's own domain"
-            ));
+            return Err(PatternFault::SharedSuffix {
+                typed: Typed::of(typed),
+                suffix: host,
+            });
         }
         Ok(if wildcard { format!("*.{host}") } else { host })
     }
@@ -1027,7 +1030,7 @@ impl TorrentConfig {
     // blank blocklist as none and each banned entry in one form, sorted and
     // once (qBittorrent `SessionImpl::setBannedIPs`); or what is wrong with
     // them.
-    pub fn checked(mut self) -> Result<Self, Vec<String>> {
+    pub fn checked(mut self) -> Result<Self, Vec<TorrentSettingsFault>> {
         let mut banned: Vec<(Option<(IpAddr, IpAddr)>, String)> = self
             .banned_ips
             .iter()
@@ -1056,22 +1059,16 @@ impl TorrentConfig {
     }
 
     // What is wrong with the session settings, if anything.
-    pub fn validate(&self) -> Result<(), Vec<String>> {
+    pub fn validate(&self) -> Result<(), Vec<TorrentSettingsFault>> {
         let mut errors = Vec::new();
         if let Err(error) = self.transports.checked() {
             errors.push(error);
         }
         if !self.stun_server.is_empty() && !valid_stun_servers(&self.stun_server) {
-            errors.push(
-                "torrent.stun_server must be empty or up to 4 host:port entries separated by commas"
-                    .to_owned(),
-            );
+            errors.push(TorrentSettingsFault::StunServer);
         }
         if i32::try_from(self.tcp_send_buffer_bytes).is_err() {
-            errors.push(format!(
-                "torrent.tcp_send_buffer_bytes must be at most {}",
-                i32::MAX
-            ));
+            errors.push(TorrentSettingsFault::SendBuffer);
         }
         for node in self.dht_bootstrap_nodes() {
             let port = node
@@ -1079,9 +1076,7 @@ impl TorrentConfig {
                 .filter(|(host, _)| !host.is_empty())
                 .and_then(|(_, port)| port.parse::<u16>().ok());
             if port.is_none() {
-                errors.push(format!(
-                    "torrent.dht_bootstrap_nodes: {node} is not host:port"
-                ));
+                errors.push(TorrentSettingsFault::BootstrapNode(node.to_owned()));
             }
         }
         if self
@@ -1089,13 +1084,11 @@ impl TorrentConfig {
             .as_ref()
             .is_some_and(|dir| !dir.is_absolute())
         {
-            errors.push("torrent.incomplete_dir must be an absolute path".to_owned());
+            errors.push(TorrentSettingsFault::IncompleteDir);
         }
         for entry in &self.banned_ips {
             if banned_range(entry).is_none() {
-                errors.push(format!(
-                    "torrent.banned_ips: {entry} is not an address, a range or a subnet"
-                ));
+                errors.push(TorrentSettingsFault::BannedEntry(entry.clone()));
             }
         }
         if errors.is_empty() {
@@ -1386,11 +1379,11 @@ impl Default for PeerTransports {
 impl PeerTransports {
     // The transports as they are kept, preferences as set; an error when
     // both are off.
-    pub fn checked(self) -> Result<Self, String> {
+    pub fn checked(self) -> Result<Self, TorrentSettingsFault> {
         if self.tcp || self.utp {
             Ok(self)
         } else {
-            Err("torrent.transports: TCP and uTP cannot both be off".to_owned())
+            Err(TorrentSettingsFault::TransportsOff)
         }
     }
 
@@ -1472,10 +1465,11 @@ impl TransportRule {
 
     // The rule as it is kept against `global`, preferences as set: an
     // error when it leaves both transports off.
-    pub fn checked(self, global: PeerTransports) -> Result<Self, String> {
-        global.under(&self).checked().map_err(|_| {
-            "transports: TCP and uTP cannot both be off, with the global transports".to_owned()
-        })?;
+    pub fn checked(self, global: PeerTransports) -> Result<Self, RuleTransportsOff> {
+        global
+            .under(&self)
+            .checked()
+            .map_err(|_| RuleTransportsOff)?;
         Ok(self)
     }
 }

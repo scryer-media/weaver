@@ -433,20 +433,6 @@ async fn write_posting_route(
     }
 }
 
-// The code a refused news server answers with. Stable, and part of the API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServerRefusalCode {
-    Limit,
-}
-
-impl ServerRefusalCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Limit => "SERVER_LIMIT",
-        }
-    }
-}
-
 // Weaver takes at most `MAX_PROVIDERS` news servers, counted active or not:
 // enabling one is an edit, never an insert, so the cap holds there too.
 async fn refuse_past_server_limit(
@@ -465,7 +451,7 @@ async fn refuse_past_server_limit(
         params.insert("max".to_string(), serde_json::Value::from(max));
         return Err(StateError::Refused(
             weaver_server_db::persistence::error::Refusal {
-                code: ServerRefusalCode::Limit.as_str(),
+                code: weaver_server_db::persistence::refusal_code::RefusalCode::ServerLimit,
                 reason: None,
                 message: format!("Weaver takes at most {max} servers"),
                 params,

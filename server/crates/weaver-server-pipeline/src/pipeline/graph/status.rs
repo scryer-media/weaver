@@ -30,8 +30,10 @@ use weaver_graph::{Kind, MemberId, Namespace, NodeId, ObjectId, Tree};
 use super::job::GraphJob;
 use super::root::phase::RootPhase;
 use crate::jobs::feed_verdict::FeedStop;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::jobs::model::JobStatus;
 use crate::pipeline::extraction::ExtractionFailure;
+use crate::pipeline::extraction::error::refusal_code;
 
 pub use crate::pipeline::completion::finalize::check::configured_par2_ignore_extensions;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -262,6 +264,14 @@ impl Failure {
         Self {
             objects: Vec::new(),
             cause: FailureCause::PostGivenUp(stop.clone()),
+        }
+    }
+
+    pub fn code(&self) -> JobFailureCode {
+        match &self.cause {
+            FailureCause::PostGivenUp(_) => JobFailureCode::MissingArticles,
+            FailureCause::Refused(refusal) => refusal_code(refusal.reason()),
+            FailureCause::Unrepairable(_) => JobFailureCode::RepairFailed,
         }
     }
 

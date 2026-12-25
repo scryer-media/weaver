@@ -3,7 +3,6 @@
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
-use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 use weaver_server_core::servers::persistence::ServersPersistenceQueries;
@@ -226,6 +225,7 @@ fn finished_row(id: u64, status: HistoryStatus, at: i64) -> weaver_server_core::
         job_hash: None,
         name: format!("job-{id}"),
         status,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -374,15 +374,10 @@ async fn integrity_reads_the_job_ledger_and_the_history() {
         let mut row = finished_row(id, status, at);
         row.optional_recovery_bytes = available;
         row.optional_recovery_downloaded_bytes = fetched;
+        row.failure_cause = (id == 2)
+            .then(|| weaver_server_core::jobs::job_failure::JobFailureCode::RepairFailed.into());
         harness.insert_history_row(&row);
     }
-    harness
-        .db
-        .set_history_failure_kind(
-            2,
-            Some(weaver_server_core::history::HistoryFailureKind::Repair),
-        )
-        .unwrap();
     let response = harness
         .execute_with_variables(
             INTEGRITY,

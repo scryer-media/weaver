@@ -1305,7 +1305,7 @@ fn history_state_key(state: QueueItemState) -> &'static str {
 pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
     let metadata = std::sync::Arc::clone(&row.metadata);
     let error = row.error_message.clone();
-    let status = row.status.job_status(row.error_message.as_deref());
+    let status = row.status.job_status(row.kept_failure());
     let (download_state, post_state, run_state) =
         weaver_server_core::runtime_lanes_from_status_snapshot(&status);
     let progress = if row.total_bytes == 0 {
@@ -1356,6 +1356,7 @@ pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
         category: row.category.clone(),
         metadata,
         output_dir: row.output_dir.clone(),
+        failure_cause: row.failure_code(),
         error,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -1386,6 +1387,7 @@ mod tests {
             job_hash: None,
             name: format!("Release.{job_id}.1080p.WEB"),
             status,
+            failure_cause: None,
             error_message: (status != HistoryStatus::Complete).then(|| "boom".to_string()),
             total_bytes: 1_000 + job_id,
             downloaded_bytes: 1_000,
@@ -2364,6 +2366,7 @@ mod tests {
     // An archived job with more events than the page's window, and more
     // than one kind, so the timeline has stages to build.
     fn seed_job_with_events(db: &Database, job_id: u64) {
+        use weaver_server_core::history::event_kind::EventKind;
         use weaver_server_core::history::timeline::HistoryTimelineQueries;
         db.insert_job_history(&history_row(job_id, HistoryStatus::Complete, 5_000))
             .unwrap();
@@ -2372,11 +2375,11 @@ mod tests {
                 job_id,
                 timestamp: 4_000 + index,
                 kind: match index {
-                    0 => "JobCreated",
-                    149 => "JobCompleted",
-                    _ => "ExtractionMemberFinished",
+                    0 => EventKind::JobCreated,
+                    149 => EventKind::JobCompleted,
+                    _ => EventKind::ExtractionMemberFinished,
                 }
-                .to_string(),
+                .into(),
                 message: format!("fixture event {index}"),
                 file_id: None,
             })

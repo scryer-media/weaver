@@ -963,7 +963,9 @@ impl LoginRefusal {
             Self::PasswordLoginDisabled => RefusalCode::PasswordLoginDisabled,
             Self::InvalidPassword => RefusalCode::InvalidPassword,
             Self::OneTimeCodeRequired => RefusalCode::OneTimeCodeRequired,
-            Self::OneTimeCodeInvalid => RefusalCode::OneTimeCode(OneTimeCodeRefusal::CodeInvalid),
+            Self::OneTimeCodeInvalid => {
+                RefusalCode::OneTimeCodes(OneTimeCodeRefusal::CodeInvalid.code())
+            }
         }
     }
 

@@ -33,6 +33,7 @@ use crate::settings::service::SettingsServiceQueries;
 use weaver_server_auth::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_base::security::CallerScope;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_history::history::event_kind::StoredEventKind;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,6 +123,7 @@ fn postgres_sample_history(job_id: weaver_server_base::jobs::ids::JobId) -> JobH
         job_hash: Some(vec![0xA5; 32]),
         name: format!("postgres-{}", job_id.0),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -1241,10 +1243,10 @@ async fn writer_queue_write_and_events_execute_in_enqueue_order() {
 
     // Enqueue: Write(0), InsertJobEvents(1), Write(2), InsertJobEvents(3), Write(4).
     for i in 0..5u64 {
-        let kind = format!("K{i}");
+        let kind = StoredEventKind::of_stored(format!("K{i}"));
         if i.is_multiple_of(2) {
             db.try_queue_write(WriteLabel::Test, move |db| {
-                db.insert_job_event(job_id, i as i64, &kind, "w", None)
+                db.insert_job_event(job_id, i as i64, kind, "w", None)
             })
             .unwrap();
         } else {
@@ -1266,7 +1268,7 @@ async fn writer_queue_write_and_events_execute_in_enqueue_order() {
         .get_job_events(job_id)
         .unwrap()
         .into_iter()
-        .map(|event| event.kind)
+        .map(|event| event.kind.as_str().to_string())
         .collect();
     assert_eq!(
         kinds,
@@ -1325,9 +1327,9 @@ async fn try_queue_write_full_queue_resend_is_covered_by_flush() {
     // through the Full re-send path while the consumer is gated.
     let total = 400usize;
     for i in 0..total {
-        let kind = format!("R{i:04}");
+        let kind = StoredEventKind::of_stored(format!("R{i:04}"));
         db.try_queue_write(WriteLabel::Test, move |db| {
-            db.insert_job_event(job_id, i as i64, &kind, "r", None)
+            db.insert_job_event(job_id, i as i64, kind, "r", None)
         })
         .unwrap();
     }
@@ -1406,7 +1408,7 @@ async fn a_write_never_overtakes_the_writes_waiting_for_room_in_a_full_queue() {
     db.queue_job_events(vec![JobEvent {
         job_id: job_id.0,
         timestamp: 1,
-        kind: "late".to_string(),
+        kind: StoredEventKind::of_stored("late"),
         message: "queued behind the waiting writes".to_string(),
         file_id: None,
     }])
@@ -1619,7 +1621,6 @@ async fn postgres_lanes_commit_an_archive_after_its_jobs_earlier_writes() {
             job_id,
             history: Box::new(postgres_sample_history(job_id)),
             typed_terminal_cause: None,
-            failure_kind: None,
             committed: Some(committed_tx),
         },
     })
@@ -1963,7 +1964,6 @@ async fn postgres_lanes_run_attribution_alongside_job_writes_but_before_the_arch
             job_id,
             history: Box::new(postgres_sample_history(job_id)),
             typed_terminal_cause: None,
-            failure_kind: None,
             committed: Some(committed_tx),
         },
     })
@@ -2120,7 +2120,7 @@ async fn postgres_bulk_hot_paths_when_configured() {
         .map(|index| JobEvent {
             job_id: job_id.0,
             timestamp: 1000 + index,
-            kind: format!("EVENT_{index:03}"),
+            kind: StoredEventKind::of_stored(format!("EVENT_{index:03}")),
             message: format!("message {index}"),
             file_id: Some(format!("{}:{index}", job_id.0)),
         })
@@ -2463,19 +2463,22 @@ async fn postgres_job_lane_writes_keep_order_and_archive_last_when_configured() 
             db.try_queue_job_write(
                 weaver_server_base::jobs::ids::JobId(job_id),
                 WriteLabel::Test,
-                move |db| db.insert_job_event(job_id, step, &format!("S{step:02}"), "lane", None),
+                move |db| {
+                    db.insert_job_event(
+                        job_id,
+                        step,
+                        StoredEventKind::of_stored(format!("S{step:02}")),
+                        "lane",
+                        None,
+                    )
+                },
             )
             .unwrap();
         }
     }
     let job_id = weaver_server_base::jobs::ids::JobId(jobs[0]);
     let committed = db
-        .try_queue_archive_job_with_terminal_cause(
-            job_id,
-            postgres_sample_history(job_id),
-            None,
-            None,
-        )
+        .try_queue_archive_job_with_terminal_cause(job_id, postgres_sample_history(job_id), None)
         .unwrap();
     committed.await.unwrap();
     assert!(db.get_job_history(job_id.0).unwrap().is_some());
@@ -2492,7 +2495,7 @@ async fn postgres_job_lane_writes_keep_order_and_archive_last_when_configured() 
             .get_job_events(job_id)
             .unwrap()
             .into_iter()
-            .map(|event| event.kind)
+            .map(|event| event.kind.as_str().to_string())
             .collect();
         assert_eq!(kinds, expected, "job {job_id} writes applied out of order");
     }
@@ -2533,7 +2536,6 @@ async fn kept_archives_are_tried_again_in_order_a_capped_pass_at_a_time() {
             db.try_queue_archive_job_with_terminal_cause(
                 job_id,
                 postgres_sample_history(job_id),
-                None,
                 None,
             )
             .unwrap(),
@@ -3056,6 +3058,7 @@ async fn postgres_runtime_smoke_when_configured() {
             job_hash: Some(vec![0xA5; 32]),
             name: "postgres-smoke".to_string(),
             status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 123,
             downloaded_bytes: 123,
@@ -3477,6 +3480,7 @@ async fn postgres_post_processing_roundtrip_when_configured() {
         job_hash: None,
         name: "postgres roundtrip".into(),
         status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -3598,7 +3602,7 @@ async fn a_torrent_history_row_is_kept_and_written_as_an_nzb_archive_is() {
     db.create_active_job(&postgres_sample_job(nzb)).unwrap();
     refuse(no_room());
     let mut nzb_written = db
-        .try_queue_archive_job_with_terminal_cause(nzb, postgres_sample_history(nzb), None, None)
+        .try_queue_archive_job_with_terminal_cause(nzb, postgres_sample_history(nzb), None)
         .unwrap();
     refuse(no_room());
     let mut row = postgres_sample_history(torrent);
@@ -3653,7 +3657,7 @@ async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
     db.create_active_job(&postgres_sample_job(nzb)).unwrap();
     refuse(no_room());
     let _nzb_written = db
-        .try_queue_archive_job_with_terminal_cause(nzb, postgres_sample_history(nzb), None, None)
+        .try_queue_archive_job_with_terminal_cause(nzb, postgres_sample_history(nzb), None)
         .unwrap();
     let mut first = postgres_sample_history(torrent);
     first.protocol = crate::jobs::Protocol::Torrent;

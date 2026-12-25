@@ -55,17 +55,34 @@ pub const POSTING_ENABLED_KEY: &str = "posting.enabled";
 /// for it.
 pub const TORRENT_PORT_ENV: &str = "WEAVER_TORRENT_PORT";
 
+/// A value of [`TORRENT_PORT_ENV`] that names no port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentPortInvalid {
+    pub value: String,
+}
+
+impl std::fmt::Display for TorrentPortInvalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{TORRENT_PORT_ENV} must be a port from 0 to 65535, not {:?}",
+            self.value
+        )
+    }
+}
+
+impl std::error::Error for TorrentPortInvalid {}
+
 /// The torrent listen port `value`, the value of [`TORRENT_PORT_ENV`], pins:
 /// none when it is unset or blank, else the port it names, valid as the
 /// stored port is. Anything else is refused.
-pub fn torrent_port_pin(value: Option<&str>) -> Result<Option<u16>, String> {
+pub fn torrent_port_pin(value: Option<&str>) -> Result<Option<u16>, TorrentPortInvalid> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    value
-        .parse()
-        .map(Some)
-        .map_err(|_| format!("{TORRENT_PORT_ENV} must be a port from 0 to 65535, not {value:?}"))
+    value.parse().map(Some).map_err(|_| TorrentPortInvalid {
+        value: value.to_owned(),
+    })
 }
 
 pub trait SettingsServiceInternalQueries {
@@ -964,9 +981,9 @@ mod tests {
     fn a_torrent_port_that_is_not_a_port_is_refused() {
         for value in ["65536", "-1", "port", "6881a", "1.5"] {
             let error = torrent_port_pin(Some(value)).unwrap_err();
-            assert!(
-                error.starts_with("WEAVER_TORRENT_PORT must be a port"),
-                "{error}"
+            assert_eq!(
+                error.to_string(),
+                format!("WEAVER_TORRENT_PORT must be a port from 0 to 65535, not {value:?}")
             );
         }
     }

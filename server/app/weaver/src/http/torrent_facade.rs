@@ -49,10 +49,11 @@ use weaver_server_core::proxies::{Bandwidth, ResolvedBy, TorrentScope};
 use weaver_server_core::proxies::{DiscoveredInterface, InterfaceSource, SystemInterfaceSource};
 use weaver_server_core::rss::RssService;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::settings::faults::TorrentSettingsFault;
 use weaver_server_core::settings::model::{Config, SharedConfig};
 use weaver_server_core::settings::{
     BlocklistSource, Leaf, Level, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
-    TorrentConfig, TorrentEncryption, TorrentLimit,
+    SeedingPolicyFault, TorrentConfig, TorrentEncryption, TorrentLimit,
 };
 use weaver_server_core::tags::split_tags;
 use weaver_server_core::torrent_create::TorrentCreateService;
@@ -4093,7 +4094,7 @@ async fn made_tags(
     let db = ctx.inner.db.clone();
     tokio::task::spawn_blocking(move || db.made_tags())
         .await
-        .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
+        .map_err(weaver_server_core::StateError::TaskEnded)?
 }
 
 // One change to the tags, run off the async workers. The torrents' rows
@@ -4730,15 +4731,24 @@ fn torrent_preferences(
     torrent.checked().map_err(PreferenceRefused::Torrent)
 }
 
+// Each fault of the torrent settings on its own line.
+fn one_per_line(faults: &[TorrentSettingsFault]) -> String {
+    faults
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // Why a preferences change is refused, and with it the whole request.
 #[derive(Clone, Debug, PartialEq)]
 enum PreferenceRefused {
     // By the name of its field.
     OutOfRange(&'static str),
     // What the settings say is wrong with the torrent settings.
-    Torrent(Vec<String>),
+    Torrent(Vec<TorrentSettingsFault>),
     // What the settings say is wrong with the seeding terms.
-    Seeding(String),
+    Seeding(SeedingPolicyFault),
     LimitTooLarge,
 }
 
@@ -4746,8 +4756,8 @@ impl std::fmt::Display for PreferenceRefused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::OutOfRange(name) => write!(formatter, "{name} is out of range"),
-            Self::Torrent(errors) => formatter.write_str(&errors.join("\n")),
-            Self::Seeding(error) => formatter.write_str(error),
+            Self::Torrent(errors) => formatter.write_str(&one_per_line(errors)),
+            Self::Seeding(fault) => write!(formatter, "{fault}"),
             Self::LimitTooLarge => formatter.write_str("limit too large"),
         }
     }
@@ -4939,7 +4949,7 @@ async fn set_preferences(
 #[derive(Debug)]
 enum BanNotSaved {
     // What the settings say is wrong with them.
-    Settings(Vec<String>),
+    Settings(Vec<TorrentSettingsFault>),
     Task(tokio::task::JoinError),
     Store(weaver_server_core::StateError),
 }
@@ -4947,7 +4957,7 @@ enum BanNotSaved {
 impl std::fmt::Display for BanNotSaved {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Settings(errors) => formatter.write_str(&errors.join("\n")),
+            Self::Settings(errors) => formatter.write_str(&one_per_line(errors)),
             Self::Task(error) => error.fmt(formatter),
             Self::Store(error) => error.fmt(formatter),
         }

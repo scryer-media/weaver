@@ -6,6 +6,52 @@ use crate::persistence::Database;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 pub use weaver_server_composition::servers::service_queries::*;
 
+use crate::jobs::SchedulerError;
+use crate::proxies::ReloadError;
+
+/// Why a change to a server or an egress was not put in force.
+#[derive(Debug, thiserror::Error)]
+pub enum ServerChangeFault {
+    #[error("server {0} is missing from the runtime configuration")]
+    Missing(u32),
+    #[error("networking is not available")]
+    NoNetwork,
+    /// The task that saves it ended before it answered.
+    #[error("{0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error("{0}")]
+    Store(#[from] StateError),
+    #[error("{0}")]
+    Reload(#[from] ReloadError),
+    /// The NNTP runtime was not built again.
+    #[error("{0}")]
+    Rebuild(#[from] SchedulerError),
+    /// It failed, and what was saved was not put back.
+    #[error("{error}; {saved} failed: {rollback:?}")]
+    NotRestored {
+        error: Box<ServerChangeFault>,
+        saved: Restoring,
+        rollback: Result<Result<(), StateError>, tokio::task::JoinError>,
+    },
+    /// It failed, and the tunnels stay budgeted for it.
+    #[error("{error}; re-budgeting the tunnels for the restored server failed: {reload}")]
+    NotRebudgeted {
+        error: Box<ServerChangeFault>,
+        reload: ReloadError,
+    },
+}
+
+/// What is put back as it was saved after a change failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Restoring {
+    #[error("restoring server activation")]
+    Activation,
+    #[error("restoring the server's speed limit")]
+    ServerLimit,
+    #[error("restoring the egress's speed limit")]
+    EgressLimit,
+}
+
 // Shared serialization for server mutations and whole-generation reloads.
 pub static SERVER_MUTATION_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -27,7 +73,7 @@ impl ServersService {
 
     // Persist operator intent even when the provider is offline. Scheduled
     // activation deliberately performs no connection probe.
-    pub async fn set_active(&self, server_id: u32, active: bool) -> Result<(), String> {
+    pub async fn set_active(&self, server_id: u32, active: bool) -> Result<(), ServerChangeFault> {
         let _guard = SERVER_MUTATION_GUARD.lock().await;
         let previous_active = self
             .config
@@ -36,7 +82,7 @@ impl ServersService {
             .servers
             .iter()
             .find(|server| server.id == server_id)
-            .ok_or_else(|| format!("server {server_id} is missing from the runtime configuration"))?
+            .ok_or(ServerChangeFault::Missing(server_id))?
             .active;
         if previous_active == active {
             return Ok(());
@@ -47,19 +93,14 @@ impl ServersService {
             None => None,
         };
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.set_server_active(server_id, active))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+        tokio::task::spawn_blocking(move || db.set_server_active(server_id, active)).await??;
         {
             let mut config = self.config.write().await;
             let server = config
                 .servers
                 .iter_mut()
                 .find(|server| server.id == server_id)
-                .ok_or_else(|| {
-                    format!("server {server_id} is missing from the runtime configuration")
-                })?;
+                .ok_or(ServerChangeFault::Missing(server_id))?;
             server.active = active;
         }
         // The network runtime re-budgets its tunnels for the server's
@@ -73,8 +114,8 @@ impl ServersService {
             Ok(()) => crate::runtime::reload::rebuild_nntp_from_config(&self.config, &self.handle)
                 .await
                 .map(|_| ())
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
+                .map_err(ServerChangeFault::from),
+            Err(error) => Err(ServerChangeFault::from(error)),
         };
         if let Err(error) = rebuilt {
             // Failed activations must leave persistence and runtime in agreement,
@@ -96,9 +137,11 @@ impl ServersService {
             })
             .await;
             if !matches!(rollback, Ok(Ok(()))) {
-                return Err(format!(
-                    "{error}; restoring server activation failed: {rollback:?}"
-                ));
+                return Err(ServerChangeFault::NotRestored {
+                    error: Box::new(error),
+                    saved: Restoring::Activation,
+                    rollback,
+                });
             }
             // The tunnels were re-budgeted for the change; budget them again
             // for the server as it is restored.
@@ -106,11 +149,12 @@ impl ServersService {
                 && let Some(runtime) = &proxy_runtime
                 && let Err(reload) = runtime.reload().await
             {
-                return Err(format!(
-                    "{error}; re-budgeting the tunnels for the restored server failed: {reload}"
-                ));
+                return Err(ServerChangeFault::NotRebudgeted {
+                    error: Box::new(error),
+                    reload,
+                });
             }
-            return Err(error.to_string());
+            return Err(error);
         }
         Ok(())
     }
@@ -121,7 +165,7 @@ impl ServersService {
         &self,
         server_id: u32,
         bytes_per_sec: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), ServerChangeFault> {
         let _guard = SERVER_MUTATION_GUARD.lock().await;
         let previous = self
             .config
@@ -130,7 +174,7 @@ impl ServersService {
             .servers
             .iter()
             .find(|server| server.id == server_id)
-            .ok_or_else(|| format!("server {server_id} is missing from the runtime configuration"))?
+            .ok_or(ServerChangeFault::Missing(server_id))?
             .max_download_speed;
         if previous == bytes_per_sec {
             return Ok(());
@@ -144,9 +188,7 @@ impl ServersService {
         tokio::task::spawn_blocking(move || {
             db.set_server_max_download_speed(server_id, bytes_per_sec)
         })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+        .await??;
         let set = |speed| {
             let config = self.config.clone();
             async move {
@@ -172,11 +214,13 @@ impl ServersService {
             })
             .await;
             if !matches!(rollback, Ok(Ok(()))) {
-                return Err(format!(
-                    "{error}; restoring the server's speed limit failed: {rollback:?}"
-                ));
+                return Err(ServerChangeFault::NotRestored {
+                    error: Box::new(error.into()),
+                    saved: Restoring::ServerLimit,
+                    rollback,
+                });
             }
-            return Err(error.to_string());
+            return Err(error.into());
         }
         Ok(())
     }
@@ -187,11 +231,11 @@ impl ServersService {
         &self,
         egress_id: u32,
         bytes_per_sec: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ServerChangeFault> {
         let runtime = self
             .handle
             .proxy_runtime()
-            .ok_or("networking is not available")?;
+            .ok_or(ServerChangeFault::NoNetwork)?;
         let _guard = runtime.mutations.lock().await;
         let db = self.db.clone();
         let previous = tokio::task::spawn_blocking(move || {
@@ -213,9 +257,7 @@ impl ServersService {
             db.update_egress_interface(&egress)?;
             Ok::<_, StateError>(Some(previous))
         })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+        .await??;
         let Some(previous) = previous else {
             return Ok(());
         };
@@ -234,12 +276,57 @@ impl ServersService {
             })
             .await;
             if !matches!(rollback, Ok(Ok(()))) {
-                return Err(format!(
-                    "{error}; restoring the egress's speed limit failed: {rollback:?}"
-                ));
+                return Err(ServerChangeFault::NotRestored {
+                    error: Box::new(error.into()),
+                    saved: Restoring::EgressLimit,
+                    rollback,
+                });
             }
-            return Err(error.to_string());
+            return Err(error.into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // What a schedule says of a server change that failed.
+    #[test]
+    fn a_failed_server_change_reads_as_its_cause_says() {
+        let missing = || Box::new(ServerChangeFault::Missing(7));
+        let first = "server 7 is missing from the runtime configuration";
+        assert_eq!(missing().to_string(), first);
+        assert_eq!(
+            ServerChangeFault::NoNetwork.to_string(),
+            "networking is not available"
+        );
+        for (saved, what) in [
+            (Restoring::Activation, "restoring server activation"),
+            (Restoring::ServerLimit, "restoring the server's speed limit"),
+            (Restoring::EgressLimit, "restoring the egress's speed limit"),
+        ] {
+            let gone = || StateError::Network(crate::NetworkStoreFault::EgressGone);
+            let not_restored = ServerChangeFault::NotRestored {
+                error: missing(),
+                saved,
+                rollback: Ok(Err(gone())),
+            };
+            let rollback: Result<Result<(), StateError>, tokio::task::JoinError> = Ok(Err(gone()));
+            assert_eq!(
+                not_restored.to_string(),
+                format!("{first}; {what} failed: {rollback:?}")
+            );
+        }
+        let reload = ReloadError::Interrupted;
+        assert_eq!(
+            ServerChangeFault::NotRebudgeted {
+                error: missing(),
+                reload: reload.clone(),
+            }
+            .to_string(),
+            format!("{first}; re-budgeting the tunnels for the restored server failed: {reload}")
+        );
     }
 }

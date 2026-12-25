@@ -377,7 +377,7 @@ fn heap_of(view: &TorrentView) -> usize {
     text(&view.name)
         + text(&view.infohash)
         + text(&view.magnet)
-        + some(&view.detail)
+        + (view.detail.as_ref()).map_or(0, |detail| std::mem::size_of_val(&**detail))
         + some(&view.category)
         + some(&view.created_by)
         + some(&view.comment)
@@ -778,7 +778,7 @@ async fn a_torrent_that_seeds_moves_its_page_and_its_row() {
                 .map(|job| job.status.clone())
         };
         let cancelled = JobStatus::Failed {
-            error: "cancelled".into(),
+            error: crate::jobs::job_failure::JobFailure::Cancelled,
         };
         if status(other) == Some(cancelled) && status(added) == Some(JobStatus::Paused) {
             break;

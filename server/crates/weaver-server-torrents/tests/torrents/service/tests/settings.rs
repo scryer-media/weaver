@@ -27,7 +27,7 @@ async fn torrents_turn_off_and_on_while_running() {
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stopped);
     assert_eq!(
-        (view.detail.as_deref(), view.route_reason),
+        (view.detail_words().as_deref(), view.route_reason),
         (None, Some(TorrentRouteReason::TorrentsDisabled))
     );
     assert_eq!(job_status(&view), JobStatus::Queued);
@@ -78,7 +78,7 @@ async fn shown_off(
 ) {
     let view = service.torrent(job_id).await.unwrap();
     let status = job_status(&view);
-    (view.state, view.detail, view.route_reason, status)
+    (view.state, view.detail_words(), view.route_reason, status)
 }
 
 // A restart with torrents off restores no job: from the moment it is read a
@@ -110,6 +110,12 @@ async fn an_unfinished_torrent_restarted_with_torrents_off_reads_as_queued() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_completed_torrent_restarted_with_torrents_off_reads_as_complete() {
     let seeded = seeded().await;
+    // Its session seeds before its completion is recorded, and a stop
+    // between the two leaves the completion to a start with torrents on.
+    view_once(&seeded.rig.service, seeded.job_id, |view| {
+        view.completed_at_ms.is_some()
+    })
+    .await;
     let again = restarted_off(&seeded.rig).await;
     assert_eq!(
         shown_off(&again, seeded.job_id).await,

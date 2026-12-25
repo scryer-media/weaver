@@ -432,7 +432,7 @@ pub async fn hear_closed_lane_and_refill(
                 segment_id,
                 data: Err(DownloadError::Fetch(
                     DownloadFailure::from_lane_acquire_failure(Some(
-                        &weaver_nntp::NntpError::ConnectionClosed,
+                        weaver_nntp::NntpError::ConnectionClosed,
                     )),
                 )),
                 attempts: Vec::new(),

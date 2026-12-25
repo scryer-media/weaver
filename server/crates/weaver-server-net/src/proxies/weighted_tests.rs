@@ -515,7 +515,7 @@ async fn restating_unchanged_egress_health_publishes_nothing() {
     updates.borrow_and_update();
     weighted.set_egress_health(0, EgressHealth::Up);
     assert!(!updates.has_changed().unwrap());
-    weighted.set_egress_health(0, EgressHealth::Down("link down".into()));
+    weighted.set_egress_health(0, EgressHealth::Down(LegDown::said("link down")));
     assert!(updates.has_changed().unwrap());
     assert!(matches!(
         updates.borrow_and_update()[0].health,

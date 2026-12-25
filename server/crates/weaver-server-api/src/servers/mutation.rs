@@ -657,7 +657,8 @@ impl NormalizedServerInput {
         let download_quota = input
             .download_quota
             .map(weaver_server_core::servers::ServerDownloadQuotaConfig::try_from)
-            .transpose()?
+            .transpose()
+            .map_err(|fault| fault.to_string())?
             .or_else(|| fallback.map(|server| server.download_quota.clone()))
             .unwrap_or_default();
         let tls_name_mismatch_certificate_der =
@@ -895,22 +896,22 @@ fn probe_through_route<'a>(
     Box::pin(async move {
         let mut results = weaver_server_core::servers::probe_server_route(server, route)
             .await
-            .map_err(|message| graphql_error(RefusalCode::ServerTestFailed, message))?;
+            .map_err(|error| graphql_error(RefusalCode::ServerTestFailed, error.to_string()))?;
         let legs = results
             .iter()
             .enumerate()
             .map(
                 |(position, result)| crate::servers::types::LegConnectionTest {
                     position,
-                    success: result.success,
-                    message: result.message.clone(),
+                    success: result.success(),
+                    message: result.message(),
                     latency_ms: result.latency_ms,
                 },
             )
             .collect();
         let selected = results
             .iter()
-            .position(|result| result.success)
+            .position(ServerConnectivityResult::success)
             .unwrap_or(0);
         if results.is_empty() {
             return Err(graphql_error(
@@ -940,7 +941,7 @@ async fn validate_server_before_save(
     }
 
     let result = probe_through_route(&input.as_runtime_server_config(0), route).await?;
-    if result.success {
+    if result.success() {
         Ok(Some(result.summary))
     } else {
         Err(probe_failed_error(&result))
@@ -958,7 +959,7 @@ fn probe_failed_error(result: &ServerConnectivityResult) -> async_graphql::Error
     };
     graphql_error(
         code,
-        format!("server connection test failed: {}", result.message),
+        format!("server connection test failed: {}", result.message()),
     )
 }
 
@@ -1057,6 +1058,7 @@ mod tests {
     use crate::observability::{persist_then_update_config, with_timed_config_read};
 
     use super::*;
+    use weaver_server_core::servers::ConnectionFault;
 
     fn test_config() -> SharedConfig {
         Arc::new(RwLock::new(weaver_server_core::settings::Config {
@@ -1257,24 +1259,22 @@ mod tests {
             )
         };
 
-        let refused = ServerConnectivityResult::failed("authentication failed".into());
+        let refused = ServerConnectivityResult::failed(ConnectionFault::NoLegs);
         assert_eq!(
             code_and_message(&refused),
             (
                 "SERVER_TEST_FAILED".to_string(),
-                "server connection test failed: authentication failed".to_string()
+                "server connection test failed: route has no legs to test".to_string()
             )
         );
 
-        let mut mismatch = ServerConnectivityResult::failed(
-            "its certificate belongs to a different hostname".into(),
-        );
+        let mut mismatch = ServerConnectivityResult::failed(ConnectionFault::NamesAnotherHost);
         mismatch.adoptable_tls_name_mismatch_certificate_der = Some(vec![1, 2, 3]);
         assert_eq!(
             code_and_message(&mismatch),
             (
                 "TLS_NAME_MISMATCH".to_string(),
-                "server connection test failed: its certificate belongs to a different hostname"
+                "server connection test failed: We reached the server securely, but its certificate belongs to a different hostname. Review the certificate below only if you recognise this provider."
                     .to_string()
             )
         );

@@ -119,8 +119,8 @@ pub(crate) async fn run(
                 PipelineEvent::JobCompleted { job_id, .. } => {
                     info!(job_id = job_id.0, "job completed");
                 }
-                PipelineEvent::JobFailed { job_id, error, .. } => {
-                    error!(job_id = job_id.0, error, "job failed");
+                PipelineEvent::JobFailed { job_id, failure } => {
+                    error!(job_id = job_id.0, error = %failure, "job failed");
                 }
                 _ => {}
             }
@@ -397,7 +397,7 @@ async fn wait_for_job_terminal(
                         return Ok(ended);
                     }
                 }
-                Ok(PipelineEvent::JobFailed { job_id: failed, error }) if failed == job_id => return Err(error),
+                Ok(PipelineEvent::JobFailed { job_id: failed, failure }) if failed == job_id => return Err(failure.to_string()),
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(count)) => {
                     tracing::warn!(job_id = job_id.0, count, "standalone download event receiver lagged; checking job status");
@@ -406,7 +406,7 @@ async fn wait_for_job_terminal(
             },
             _ = status_tick.tick() => match handle.get_job(job_id) {
                 Ok(job) => match &job.status {
-                    JobStatus::Failed { error } => return Err(error.clone()),
+                    JobStatus::Failed { error } => return Err(error.to_string()),
                     status => if let Some(ended) = Ended::of(status) {
                         return Ok(ended);
                     },

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_jobs::jobs::database::JobsDatabase;
-use weaver_server_jobs::jobs::error::{InternalFault, SchedulerError};
+use weaver_server_jobs::jobs::error::{InternalFault, SchedulerError, WorkingDirRenameFault};
 use weaver_server_jobs::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_jobs::jobs::working_dir::{
     MarkerMatch, marker_job_id, match_marker, open_working_directory, owned_working_directory,
@@ -20,6 +20,10 @@ use crate::settings::queries::SettingsQueries;
 
 pub fn rename_journal_key(id: JobId) -> String {
     format!("working_dir_rename:{}", id.0)
+}
+
+fn refused(fault: WorkingDirRenameFault) -> SchedulerError {
+    SchedulerError::Internal(InternalFault::WorkingDirRename(fault))
 }
 
 pub fn rename_job_working_dir<D: JobsDatabase>(
@@ -34,9 +38,7 @@ pub fn rename_job_working_dir<D: JobsDatabase>(
     {
         let dir = owned_working_directory(root, old)?;
         if marker_job_id(&read_working_marker(&dir)?) != Some(id) || new.parent() != Some(root) {
-            return Err(
-                std::io::Error::other("rename directory belongs to another job or root").into(),
-            );
+            return Err(refused(WorkingDirRenameFault::ForeignDirectory));
         }
     }
     let journal = serde_json::to_string(&(old, new))
@@ -76,17 +78,14 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
         || new.parent() != Some(root)
         || (current != old && current != new)
     {
-        return Err(std::io::Error::other(
-            "rename journal does not belong to this working directory",
-        )
-        .into());
+        return Err(refused(WorkingDirRenameFault::ForeignJournal));
     }
     if old != new && old.try_exists()? {
         // The handle on the source closes before the move, as above.
         {
             let dir = owned_working_directory(root, &old)?;
             if marker_job_id(&read_working_marker(&dir)?) != Some(id) {
-                return Err(std::io::Error::other("rename source belongs to another job").into());
+                return Err(refused(WorkingDirRenameFault::ForeignSource));
             }
         }
         if let Err(error) = weaver_server_disk::runtime::fs::rename_path_exclusive(&old, &new) {
@@ -105,9 +104,7 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
             MarkerMatch::Mismatch
         ))
     {
-        return Err(
-            std::io::Error::other("rename destination has a foreign ownership marker").into(),
-        );
+        return Err(refused(WorkingDirRenameFault::ForeignDestination));
     }
     // Once the move succeeds the runtime must use its new path, even if a
     // later persistence write fails. Keep the journal until every step commits.

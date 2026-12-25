@@ -7,7 +7,7 @@ use super::{TorrentService, files_dir, locked};
 use crate::jobs::JobId;
 use crate::torrents::intake::Intake;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity, StorageRoot};
@@ -1222,11 +1222,16 @@ impl TorrentService {
     }
 }
 
-/// The warning a full disk raises.
-pub fn disk_warning(volume: &Path, waiting: &[&str]) -> String {
-    format!(
-        "Disk full on {}: waiting {}",
-        volume.display(),
-        waiting.join(", ")
-    )
+/// A warning that stands until what raised it ends.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum StandingWarning {
+    /// The stored torrents are not all loaded.
+    #[error(transparent)]
+    NotLoaded(super::NotReady),
+    /// The disk is full under the torrents named.
+    #[error("Disk full on {}: waiting {}", .volume.display(), .waiting.join(", "))]
+    DiskFull {
+        volume: PathBuf,
+        waiting: Vec<String>,
+    },
 }

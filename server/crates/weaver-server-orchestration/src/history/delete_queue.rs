@@ -8,6 +8,17 @@ use crate::operations::async_ops::OperationsAsyncOpsInternalQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::{Database, HistoryDeleteOperationInsertError};
 
+/// Why a prune of the history was not all queued.
+#[derive(Debug, thiserror::Error)]
+pub enum PruneFault {
+    /// Its task ended before it answered.
+    #[error("{0}")]
+    Task(#[from] tokio::task::JoinError),
+    /// What the store said of each part it did not queue.
+    #[error("{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+    Store(Vec<crate::StateError>),
+}
+
 pub trait HistoryDeleteQueueQueries {
     fn history_delete_notification(&self) -> std::sync::Arc<tokio::sync::Notify>;
     fn accept_history_delete_ids(
@@ -26,7 +37,7 @@ pub trait HistoryDeleteQueueQueries {
         failed: Option<PruneFiles>,
         completed: Option<PruneFiles>,
         cancelled: Option<PruneFiles>,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+    ) -> impl std::future::Future<Output = Result<(), PruneFault>> + Send;
     fn prune_history_by_age(&self, days: u32, now: i64) -> Result<usize, crate::StateError>;
 }
 
@@ -63,7 +74,7 @@ impl HistoryDeleteQueueQueries for Database {
         failed: Option<PruneFiles>,
         completed: Option<PruneFiles>,
         cancelled: Option<PruneFiles>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PruneFault> {
         let db = self.clone();
         tokio::task::spawn_blocking(move || {
             let mut errors = Vec::new();
@@ -88,17 +99,16 @@ impl HistoryDeleteQueueQueries for Database {
                 if let Err(error) =
                     db.prune_history_statuses_paged(&statuses, delete_files, HISTORY_RETENTION_PAGE)
                 {
-                    errors.push(error.to_string());
+                    errors.push(error);
                 }
             }
             if errors.is_empty() {
                 Ok(())
             } else {
-                Err(errors.join("; "))
+                Err(PruneFault::Store(errors))
             }
         })
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
     }
 
     // Age retention: every history entry, of any status and hidden ones too,
@@ -226,6 +236,7 @@ mod tests {
             job_hash: None,
             name: format!("retention-{job_id}"),
             status,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,

@@ -429,9 +429,13 @@ async fn a_checksum_listing_is_not_counted_as_recovery() {
         (
             graph.status.clone(),
             graph.failure.clone(),
-            graph.failure_kind
+            graph.failure_cause
         ),
-        (twin.status.clone(), twin.failure.clone(), twin.failure_kind),
+        (
+            twin.status.clone(),
+            twin.failure.clone(),
+            twin.failure_cause
+        ),
         "{case} | {}",
         summary(&twin)
     );

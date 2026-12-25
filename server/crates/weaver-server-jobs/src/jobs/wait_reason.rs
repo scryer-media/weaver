@@ -105,6 +105,42 @@ impl fmt::Display for RefusingServer {
     }
 }
 
+// The torrent service's own typed detail, held by a crate below it that does
+// not know the type. Two are the same when they say the same.
+#[derive(Clone)]
+pub struct TorrentSays(std::sync::Arc<dyn std::error::Error + Send + Sync>);
+
+impl TorrentSays {
+    pub fn new(detail: std::sync::Arc<impl std::error::Error + Send + Sync + 'static>) -> Self {
+        Self(detail)
+    }
+
+    // The detail itself, for a crate that knows its type.
+    pub fn detail<E: std::error::Error + 'static>(&self) -> Option<&E> {
+        self.0.downcast_ref()
+    }
+}
+
+impl fmt::Display for TorrentSays {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Debug for TorrentSays {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.0.to_string())
+    }
+}
+
+impl PartialEq for TorrentSays {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for TorrentSays {}
+
 // What a queue row says its job waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitReason {
@@ -112,9 +148,9 @@ pub enum WaitReason {
     // Fill servers refusing the login, until the refusal is the verdict, in
     // pool order. Reads `login_refused:` and the servers, joined by ", ".
     LoginRefused(Vec<RefusingServer>),
-    // What a torrent says of itself in words: an engine's error, its route's
+    // What a torrent says of itself: an engine's error, its route's
     // diagnostic, a linked file's fault. Shown, never read.
-    TorrentDetail(String),
+    TorrentDetail(TorrentSays),
 }
 
 impl WaitReason {
@@ -144,7 +180,7 @@ impl fmt::Display for WaitReason {
                 }
                 Ok(())
             }
-            Self::TorrentDetail(words) => f.write_str(words),
+            Self::TorrentDetail(says) => says.fmt(f),
         }
     }
 }

@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, HashSet};
 use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::EncryptionKey;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine, max_rows_for_tx,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 
 use super::model::CrossSeedOrigin;
 use super::persistence::stored;
@@ -224,19 +224,19 @@ const INDEXERS_SQL: &str =
 const STATE_SQL: &str = "SELECT indexer_id, snoozed_until, swept_at, caps_at, searches \
       FROM cross_seed_indexer_state";
 
-fn id_of(row: &SqlRow, column: &str) -> Result<u32, StateError> {
-    let id = row.i64(column)?;
+fn id_of(row: &SqlRow, column: TorrentColumn) -> Result<u32, StateError> {
+    let id = row.i64(column.as_str())?;
     u32::try_from(id).map_err(|_| corrupt(column, id))
 }
 
 fn searchee_from_row(row: &SqlRow) -> Result<Searchee, StateError> {
     Ok(Searchee {
-        job_id: JobId(count(row, "job_id")?),
+        job_id: JobId(count(row, TorrentColumn::JobId)?),
         name: searched_name(
             &row.text("name")?,
             row.opt_bytes("title_key_bare")?.as_deref(),
         ),
-        total: count(row, "total_length")?,
+        total: count(row, TorrentColumn::TotalLength)?,
     })
 }
 
@@ -420,13 +420,13 @@ fn read_indexers<T: TorrentDatabase + ?Sized>(
         .await?
         {
             categories
-                .entry(id_of(&row, "indexer_id")?)
+                .entry(id_of(&row, TorrentColumn::IndexerId)?)
                 .or_default()
-                .push(id_of(&row, "category")?);
+                .push(id_of(&row, TorrentColumn::Category)?);
         }
         rows.iter()
             .map(|row| {
-                let id = id_of(row, "id")?;
+                let id = id_of(row, TorrentColumn::Id)?;
                 Ok(Indexer {
                     id,
                     generation: row.i64("generation")?,
@@ -481,12 +481,15 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
                         .await?
                         .map(|row| {
                             let value = row.text("value")?;
-                            value.parse().map_err(|_| corrupt(LAST_ID_KEY, value))
+                            value
+                                .parse()
+                                .map_err(|_| corrupt(TorrentColumn::LastIndexerIdSetting, value))
                         })
                         .transpose()?
                         .unwrap_or(0);
                     let id = last.max(given).saturating_add(1);
-                    let id = u32::try_from(id).map_err(|_| corrupt("indexer id", id))?;
+                    let id =
+                        u32::try_from(id).map_err(|_| corrupt(TorrentColumn::NewIndexerId, id))?;
                     tx.execute(
                         "INSERT INTO settings (key, value) VALUES ({}, {}) \
                          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -610,7 +613,7 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
             SqlRuntime::fetch_all(datastore.read_exec(), STATE_SQL, &[])
                 .await?
                 .iter()
-                .map(|row| Ok((id_of(row, "indexer_id")?, state_from_row(row)?)))
+                .map(|row| Ok((id_of(row, TorrentColumn::IndexerId)?, state_from_row(row)?)))
                 .collect()
         })
     }
@@ -833,7 +836,7 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
                     vec!["{}"; hashes.len()].join(", ")
                 );
                 for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
-                    held.extend(hash::<20>(&row, "infohash_v1")?);
+                    held.extend(hash::<20>(&row, TorrentColumn::InfohashV1)?);
                 }
             }
             Ok(held)

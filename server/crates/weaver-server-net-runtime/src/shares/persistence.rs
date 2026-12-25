@@ -367,7 +367,7 @@ impl SharesPersistenceQueries for SqlDatabase {
 
     fn delete_share(&self, id: u32) -> Result<bool, ShareStoreError> {
         let datastore = self.datastore();
-        let deleted: Result<bool, String> = self.run_sql_blocking(async move {
+        let deleted: Result<bool, ShareStoreError> = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteSmbShare, |tx| {
                 Box::pin(async move {
                     crate::proxies::lock_network(tx).await?;
@@ -378,7 +378,9 @@ impl SharesPersistenceQueries for SqlDatabase {
                         )
                         .await?
                     {
-                        return Ok(Err(row.text("name")?));
+                        return Ok(Err(ShareStoreError::InUse {
+                            category: row.text("name")?,
+                        }));
                     }
                     let deleted = tx
                         .execute(
@@ -396,6 +398,6 @@ impl SharesPersistenceQueries for SqlDatabase {
             })
             .await
         })?;
-        deleted.map_err(|category| ShareStoreError::InUse { category })
+        deleted
     }
 }

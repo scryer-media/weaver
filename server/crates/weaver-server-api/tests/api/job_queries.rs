@@ -26,6 +26,7 @@ fn sample_history_row(
         job_hash: None,
         name: name.to_string(),
         status,
+        failure_cause: None,
         error_message: (status == HistoryStatus::Failed).then(|| "simulated failure".to_string()),
         total_bytes: 1_000_000 + job_id,
         downloaded_bytes: 900_000 + job_id,
@@ -753,7 +754,9 @@ async fn queue_facades_hold_a_terminal_job_until_history_shows_it() {
     for status in [
         JobStatus::Complete,
         JobStatus::Failed {
-            error: "fixture failure".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::unclassified(
+                "fixture failure",
+            ),
         },
         JobStatus::Queued,
     ] {

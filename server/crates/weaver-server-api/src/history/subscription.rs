@@ -293,6 +293,7 @@ mod tests {
             job_hash: None,
             name: format!("job-{job_id}"),
             status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1_000,
             downloaded_bytes: 1_000,

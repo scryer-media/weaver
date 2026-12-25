@@ -19,6 +19,7 @@
 // wait to be placed.
 
 use super::*;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::{ActiveArticles, FileSummaries, FileSummary, JobArticles, SegmentSpec};
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
@@ -26,6 +27,7 @@ use crate::jobs::queries::JobsQueries;
 use crate::jobs::unread::StoredNzbUnread;
 use crate::pipeline::download::queue::DownloadQueue;
 use crate::pipeline::download::repeated::{ArticleCacheUnbuilt, RepeatedArticles};
+use crate::pipeline::graph::leaf::LeafError;
 use crate::pipeline::graph::restore::{GraphRestore, GraphRestoreError, RestoreSeat, root_files};
 use crate::pipeline::held::HeldPart;
 use weaver_server_db::persistence::WriteLabel;
@@ -104,6 +106,41 @@ pub(crate) enum ArticlesUnread {
 #[derive(Debug, thiserror::Error)]
 #[error("job articles could not be read: {0}")]
 pub(crate) struct NotActivated(ArticlesUnread);
+
+impl NotActivated {
+    fn failure(&self) -> JobFailure {
+        match &self.0 {
+            ArticlesUnread::StoredNzb(unread) => match unread {
+                StoredNzbUnread::Load(_) | StoredNzbUnread::NoRow | StoredNzbUnread::NoNzb => {
+                    JobFailure::store_unavailable(self)
+                }
+                StoredNzbUnread::Parse(_) => JobFailure::nzb_unreadable(self),
+            },
+            ArticlesUnread::FilesChanged => JobFailure::nzb_unreadable(self),
+            ArticlesUnread::Cache(unbuilt) => match unbuilt {
+                ArticleCacheUnbuilt::ScratchNotDirectory => JobFailure::disk_error(self),
+                ArticleCacheUnbuilt::ScratchUnread(error)
+                | ArticleCacheUnbuilt::ScratchNotCreated(error)
+                | ArticleCacheUnbuilt::DirectoryNotCreated(error) => JobFailure::of_io(error, self),
+            },
+            ArticlesUnread::Graph(unrestored) => match unrestored {
+                GraphRestoreError::NoCheckpoint(_)
+                | GraphRestoreError::Load(_)
+                | GraphRestoreError::Rows(_)
+                | GraphRestoreError::Checkpoint(_) => JobFailure::store_unavailable(self),
+                GraphRestoreError::Storage(LeafError::Io { source, .. }) => {
+                    JobFailure::of_io(source, self)
+                }
+                GraphRestoreError::Rebuild(_) | GraphRestoreError::Join(_) => {
+                    JobFailure::internal(self)
+                }
+            },
+            ArticlesUnread::ReadEnded(_) | ArticlesUnread::StagingEnded(_) => {
+                JobFailure::internal(self)
+            }
+        }
+    }
+}
 
 // What the read of one job's stored NZB produced.
 pub(crate) struct JobActivated {
@@ -806,7 +843,7 @@ impl Pipeline {
                 self.download_dispatch_wake = true;
             }
             Err(error) => {
-                self.fail_job(job_id, NotActivated(error).to_string());
+                self.fail_job(job_id, NotActivated(error).failure());
             }
         }
     }

@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 
 use weaver_server_core::JobInfo;
+use weaver_server_core::history::event_kind::EventKind;
 use weaver_server_core::{JobEvent as StoredJobEvent, JobHistoryRow};
 
 use crate::history::types::{
-    EventKind, ExtractionMemberSpanKind, ExtractionMemberState, ExtractionMemberTimeline,
+    ExtractionMemberSpanKind, ExtractionMemberState, ExtractionMemberTimeline,
     ExtractionMemberTimelineSpan, ExtractionTimelineGroup, JobTimeline, JobTimelineLane,
     JobTimelineSpan, TimelineSpanState, TimelineStage, decode_timeline_member_subject,
     marks_download_finalization,
@@ -31,31 +32,31 @@ struct MemberAccumulator {
 // changes nothing: the only arm that sees them, in `collect_pause_spans`,
 // clears a pause boundary that a later pause could match only if its
 // timestamp went backwards. A new arm on another kind adds that kind here.
-pub(crate) const TIMELINE_EVENT_KINDS: &[&str] = &[
-    "JobCreated",
-    "JobPaused",
-    "JobResumed",
-    "JobCancelled",
-    "JobCompleted",
-    "JobFailed",
-    "DownloadStarted",
-    "DownloadFinished",
-    "DownloadPipelineDrained",
-    "JobVerificationStarted",
-    "RepairStarted",
-    "RepairComplete",
-    "ExtractionReady",
-    "ExtractionMemberStarted",
-    "ExtractionMemberWaitingStarted",
-    "ExtractionMemberWaitingFinished",
-    "ExtractionMemberAppendStarted",
-    "ExtractionMemberAppendFinished",
-    "ExtractionMemberFinished",
-    "ExtractionMemberFailed",
-    "ExtractionComplete",
-    "ExtractionFailed",
-    "MoveToCompleteStarted",
-    "MoveToCompleteFinished",
+pub(crate) const TIMELINE_EVENT_KINDS: &[EventKind] = &[
+    EventKind::JobCreated,
+    EventKind::JobPaused,
+    EventKind::JobResumed,
+    EventKind::JobCancelled,
+    EventKind::JobCompleted,
+    EventKind::JobFailed,
+    EventKind::DownloadStarted,
+    EventKind::DownloadFinished,
+    EventKind::DownloadPipelineDrained,
+    EventKind::JobVerificationStarted,
+    EventKind::RepairStarted,
+    EventKind::RepairComplete,
+    EventKind::ExtractionReady,
+    EventKind::ExtractionMemberStarted,
+    EventKind::ExtractionMemberWaitingStarted,
+    EventKind::ExtractionMemberWaitingFinished,
+    EventKind::ExtractionMemberAppendStarted,
+    EventKind::ExtractionMemberAppendFinished,
+    EventKind::ExtractionMemberFinished,
+    EventKind::ExtractionMemberFailed,
+    EventKind::ExtractionComplete,
+    EventKind::ExtractionFailed,
+    EventKind::MoveToCompleteStarted,
+    EventKind::MoveToCompleteFinished,
 ];
 
 pub(crate) fn build_job_timeline(
@@ -83,16 +84,61 @@ pub(crate) fn build_job_timeline(
         JobStatusGql::from(&job.status)
     };
     let now = epoch_ms_now();
-    let terminal_event_at =
-        events
-            .iter()
-            .rev()
-            .find_map(|event| match event.kind.parse::<EventKind>().ok()? {
-                EventKind::JobCompleted | EventKind::JobFailed | EventKind::JobCancelled => {
-                    Some(event.timestamp as f64)
-                }
-                _ => None,
-            });
+    let terminal_event_at = events
+        .iter()
+        .rev()
+        .find_map(|event| match event.kind.known()? {
+            EventKind::JobCompleted | EventKind::JobFailed | EventKind::JobCancelled => {
+                Some(event.timestamp as f64)
+            }
+            EventKind::JobCreated
+            | EventKind::JobPaused
+            | EventKind::JobResumed
+            | EventKind::DownloadStarted
+            | EventKind::DownloadFinished
+            | EventKind::DownloadPipelineDrained
+            | EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::FileMissing
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationStarted
+            | EventKind::JobVerificationComplete
+            | EventKind::RepairStarted
+            | EventKind::RepairComplete
+            | EventKind::RepairFailed
+            | EventKind::ExtractionReady
+            | EventKind::ExtractionMemberStarted
+            | EventKind::ExtractionMemberWaitingStarted
+            | EventKind::ExtractionMemberWaitingFinished
+            | EventKind::ExtractionMemberAppendStarted
+            | EventKind::ExtractionMemberAppendFinished
+            | EventKind::ExtractionMemberFinished
+            | EventKind::ExtractionMemberFailed
+            | EventKind::ExtractionProgress
+            | EventKind::ExtractionComplete
+            | EventKind::ExtractionFailed
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::MoveToCompleteStarted
+            | EventKind::MoveToCompleteFinished
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => None,
+        });
     let ended_at = terminal_event_at.or_else(|| {
         history.and_then(|row| {
             matches!(outcome, JobStatusGql::Complete | JobStatusGql::Failed)
@@ -208,7 +254,7 @@ fn events_for_current_attempt(
     let mut terminal_seen = false;
 
     for (index, event) in events.iter().enumerate() {
-        let Ok(kind) = event.kind.parse::<EventKind>() else {
+        let Some(kind) = event.kind.known() else {
             continue;
         };
 
@@ -225,7 +271,51 @@ fn events_for_current_attempt(
             EventKind::JobFailed | EventKind::JobCancelled | EventKind::JobCompleted => {
                 terminal_seen = true;
             }
-            _ => {}
+            EventKind::JobPaused
+            | EventKind::DownloadStarted
+            | EventKind::DownloadFinished
+            | EventKind::DownloadPipelineDrained
+            | EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::FileMissing
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationStarted
+            | EventKind::JobVerificationComplete
+            | EventKind::RepairStarted
+            | EventKind::RepairComplete
+            | EventKind::RepairFailed
+            | EventKind::ExtractionReady
+            | EventKind::ExtractionMemberStarted
+            | EventKind::ExtractionMemberWaitingStarted
+            | EventKind::ExtractionMemberWaitingFinished
+            | EventKind::ExtractionMemberAppendStarted
+            | EventKind::ExtractionMemberAppendFinished
+            | EventKind::ExtractionMemberFinished
+            | EventKind::ExtractionMemberFailed
+            | EventKind::ExtractionProgress
+            | EventKind::ExtractionComplete
+            | EventKind::ExtractionFailed
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::MoveToCompleteStarted
+            | EventKind::MoveToCompleteFinished
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => {}
         }
     }
 
@@ -242,7 +332,7 @@ fn collect_job_spans(
     let mut open: Option<usize> = None;
 
     for event in events {
-        let Ok(kind) = event.kind.parse::<EventKind>() else {
+        let Some(kind) = event.kind.known() else {
             continue;
         };
         if kind == start_kind {
@@ -280,7 +370,7 @@ fn collect_verify_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
     let mut open: Option<usize> = None;
 
     for event in events {
-        let Ok(kind) = event.kind.parse::<EventKind>() else {
+        let Some(kind) = event.kind.known() else {
             continue;
         };
         let at = event.timestamp as f64;
@@ -306,7 +396,48 @@ fn collect_verify_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
             EventKind::JobFailed | EventKind::JobCancelled => {
                 close_open_job_span(&mut spans, &mut open, at, TimelineSpanState::Failed);
             }
-            _ => {}
+            EventKind::JobPaused
+            | EventKind::JobResumed
+            | EventKind::DownloadFinished
+            | EventKind::DownloadPipelineDrained
+            | EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::FileMissing
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationStarted
+            | EventKind::JobVerificationComplete
+            | EventKind::RepairComplete
+            | EventKind::RepairFailed
+            | EventKind::ExtractionMemberStarted
+            | EventKind::ExtractionMemberWaitingStarted
+            | EventKind::ExtractionMemberWaitingFinished
+            | EventKind::ExtractionMemberAppendStarted
+            | EventKind::ExtractionMemberAppendFinished
+            | EventKind::ExtractionMemberFinished
+            | EventKind::ExtractionMemberFailed
+            | EventKind::ExtractionProgress
+            | EventKind::ExtractionComplete
+            | EventKind::ExtractionFailed
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::MoveToCompleteFinished
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => {}
         }
     }
 
@@ -319,7 +450,7 @@ fn collect_download_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
     let mut reopen_after_pause = false;
 
     for event in events {
-        let Ok(kind) = event.kind.parse::<EventKind>() else {
+        let Some(kind) = event.kind.known() else {
             continue;
         };
         let at = event.timestamp as f64;
@@ -366,7 +497,48 @@ fn collect_download_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
                 close_open_job_span(&mut spans, &mut open, at, TimelineSpanState::Failed);
                 reopen_after_pause = false;
             }
-            _ => {}
+            EventKind::DownloadPipelineDrained
+            | EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::FileMissing
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationStarted
+            | EventKind::JobVerificationComplete
+            | EventKind::RepairStarted
+            | EventKind::RepairComplete
+            | EventKind::RepairFailed
+            | EventKind::ExtractionReady
+            | EventKind::ExtractionMemberStarted
+            | EventKind::ExtractionMemberWaitingStarted
+            | EventKind::ExtractionMemberWaitingFinished
+            | EventKind::ExtractionMemberAppendStarted
+            | EventKind::ExtractionMemberAppendFinished
+            | EventKind::ExtractionMemberFinished
+            | EventKind::ExtractionMemberFailed
+            | EventKind::ExtractionProgress
+            | EventKind::ExtractionComplete
+            | EventKind::ExtractionFailed
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::MoveToCompleteStarted
+            | EventKind::MoveToCompleteFinished
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => {}
         }
     }
 
@@ -379,7 +551,7 @@ fn collect_finalizing_download_spans(events: &[StoredJobEvent]) -> Vec<JobTimeli
     let mut finalization_pending = false;
 
     for event in events {
-        let Ok(kind) = event.kind.parse::<EventKind>() else {
+        let Some(kind) = event.kind.known() else {
             continue;
         };
         let at = event.timestamp as f64;
@@ -435,7 +607,44 @@ fn collect_finalizing_download_spans(events: &[StoredJobEvent]) -> Vec<JobTimeli
                 close_open_job_span(&mut spans, &mut open, at, TimelineSpanState::Failed);
                 finalization_pending = false;
             }
-            _ => {}
+            EventKind::DownloadFinished
+            | EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::FileMissing
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationComplete
+            | EventKind::RepairComplete
+            | EventKind::RepairFailed
+            | EventKind::ExtractionMemberStarted
+            | EventKind::ExtractionMemberWaitingStarted
+            | EventKind::ExtractionMemberWaitingFinished
+            | EventKind::ExtractionMemberAppendStarted
+            | EventKind::ExtractionMemberAppendFinished
+            | EventKind::ExtractionMemberFinished
+            | EventKind::ExtractionMemberFailed
+            | EventKind::ExtractionProgress
+            | EventKind::ExtractionComplete
+            | EventKind::ExtractionFailed
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::MoveToCompleteFinished
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => {}
         }
     }
 
@@ -450,7 +659,7 @@ fn collect_pause_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
     let mut pause_boundary_at: Option<f64> = None;
 
     for event in events {
-        let Ok(kind) = event.kind.parse::<EventKind>() else {
+        let Some(kind) = event.kind.known() else {
             continue;
         };
         let at = event.timestamp as f64;
@@ -511,7 +720,43 @@ fn collect_pause_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
                 close_open_job_span(&mut spans, &mut open, at, TimelineSpanState::Complete);
                 pause_boundary_at = None;
             }
-            _ => {
+            EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::FileMissing
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationComplete
+            | EventKind::RepairComplete
+            | EventKind::RepairFailed
+            | EventKind::ExtractionMemberStarted
+            | EventKind::ExtractionMemberWaitingStarted
+            | EventKind::ExtractionMemberWaitingFinished
+            | EventKind::ExtractionMemberAppendStarted
+            | EventKind::ExtractionMemberAppendFinished
+            | EventKind::ExtractionMemberFinished
+            | EventKind::ExtractionMemberFailed
+            | EventKind::ExtractionProgress
+            | EventKind::ExtractionComplete
+            | EventKind::ExtractionFailed
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::MoveToCompleteFinished
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => {
                 if pause_boundary_at.is_some() && pause_boundary_at != Some(at) {
                     pause_boundary_at = None;
                 }
@@ -538,7 +783,52 @@ fn stage_boundary_state(kind: EventKind) -> Option<TimelineSpanState> {
     match kind {
         EventKind::JobCreated | EventKind::JobCompleted => Some(TimelineSpanState::Complete),
         EventKind::JobFailed | EventKind::JobCancelled => Some(TimelineSpanState::Failed),
-        _ => None,
+        EventKind::JobPaused
+        | EventKind::JobResumed
+        | EventKind::DownloadStarted
+        | EventKind::DownloadFinished
+        | EventKind::DownloadPipelineDrained
+        | EventKind::ServerAttempt
+        | EventKind::ArticleDownloaded
+        | EventKind::ArticleNotFound
+        | EventKind::SegmentDecoded
+        | EventKind::SegmentCommitted
+        | EventKind::FileComplete
+        | EventKind::FileMissing
+        | EventKind::VerificationStarted
+        | EventKind::VerificationComplete
+        | EventKind::JobVerificationStarted
+        | EventKind::JobVerificationComplete
+        | EventKind::RepairStarted
+        | EventKind::RepairComplete
+        | EventKind::RepairFailed
+        | EventKind::ExtractionReady
+        | EventKind::ExtractionMemberStarted
+        | EventKind::ExtractionMemberWaitingStarted
+        | EventKind::ExtractionMemberWaitingFinished
+        | EventKind::ExtractionMemberAppendStarted
+        | EventKind::ExtractionMemberAppendFinished
+        | EventKind::ExtractionMemberFinished
+        | EventKind::ExtractionMemberFailed
+        | EventKind::ExtractionProgress
+        | EventKind::ExtractionComplete
+        | EventKind::ExtractionFailed
+        | EventKind::ArchiveDemoted
+        | EventKind::RecoverySetUnused
+        | EventKind::SfvMismatch
+        | EventKind::MoveToCompleteStarted
+        | EventKind::MoveToCompleteFinished
+        | EventKind::SegmentRetryScheduled
+        | EventKind::SegmentFailedPermanent
+        | EventKind::GlobalPaused
+        | EventKind::GlobalResumed
+        | EventKind::PhaseProgressUpdated
+        | EventKind::PostProcessingScript
+        | EventKind::ScriptError
+        | EventKind::ScriptWarning
+        | EventKind::ScriptOutput
+        | EventKind::ScriptDetail
+        | EventKind::ScriptDebug => None,
     }
 }
 
@@ -547,7 +837,7 @@ fn collect_interruption_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan>
     let mut pending_gap: Option<(f64, TimelineSpanState, &'static str)> = None;
 
     for event in events {
-        let Ok(kind) = event.kind.parse::<EventKind>() else {
+        let Some(kind) = event.kind.known() else {
             continue;
         };
         let at = event.timestamp as f64;
@@ -568,7 +858,52 @@ fn collect_interruption_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan>
                     });
                 }
             }
-            _ => {}
+            EventKind::JobPaused
+            | EventKind::JobCompleted
+            | EventKind::DownloadStarted
+            | EventKind::DownloadFinished
+            | EventKind::DownloadPipelineDrained
+            | EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::FileMissing
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationStarted
+            | EventKind::JobVerificationComplete
+            | EventKind::RepairStarted
+            | EventKind::RepairComplete
+            | EventKind::RepairFailed
+            | EventKind::ExtractionReady
+            | EventKind::ExtractionMemberStarted
+            | EventKind::ExtractionMemberWaitingStarted
+            | EventKind::ExtractionMemberWaitingFinished
+            | EventKind::ExtractionMemberAppendStarted
+            | EventKind::ExtractionMemberAppendFinished
+            | EventKind::ExtractionMemberFinished
+            | EventKind::ExtractionMemberFailed
+            | EventKind::ExtractionProgress
+            | EventKind::ExtractionComplete
+            | EventKind::ExtractionFailed
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::MoveToCompleteStarted
+            | EventKind::MoveToCompleteFinished
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => {}
         }
     }
 
@@ -635,7 +970,7 @@ fn build_extraction_groups(
     let mut groups: BTreeMap<String, BTreeMap<String, MemberAccumulator>> = BTreeMap::new();
 
     for event in events {
-        let Ok(kind) = event.kind.parse::<EventKind>() else {
+        let Some(kind) = event.kind.known() else {
             continue;
         };
         let at = event.timestamp as f64;
@@ -743,7 +1078,49 @@ fn build_extraction_groups(
                 member.interrupted = false;
                 member.last_error = Some(event.message.clone());
             }
-            _ => {}
+            EventKind::JobCreated
+            | EventKind::JobPaused
+            | EventKind::JobResumed
+            | EventKind::JobCancelled
+            | EventKind::JobCompleted
+            | EventKind::JobFailed
+            | EventKind::DownloadStarted
+            | EventKind::DownloadFinished
+            | EventKind::DownloadPipelineDrained
+            | EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::FileMissing
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationStarted
+            | EventKind::JobVerificationComplete
+            | EventKind::RepairStarted
+            | EventKind::RepairComplete
+            | EventKind::RepairFailed
+            | EventKind::ExtractionReady
+            | EventKind::ExtractionProgress
+            | EventKind::ExtractionComplete
+            | EventKind::ExtractionFailed
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::MoveToCompleteStarted
+            | EventKind::MoveToCompleteFinished
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => {}
         }
     }
 
@@ -836,7 +1213,48 @@ fn extraction_stage_boundary_state(kind: EventKind) -> Option<TimelineSpanState>
         | EventKind::MoveToCompleteStarted
         | EventKind::JobCreated
         | EventKind::JobCompleted => Some(TimelineSpanState::Complete),
-        _ => None,
+        EventKind::JobPaused
+        | EventKind::JobResumed
+        | EventKind::DownloadFinished
+        | EventKind::DownloadPipelineDrained
+        | EventKind::ServerAttempt
+        | EventKind::ArticleDownloaded
+        | EventKind::ArticleNotFound
+        | EventKind::SegmentDecoded
+        | EventKind::SegmentCommitted
+        | EventKind::FileComplete
+        | EventKind::FileMissing
+        | EventKind::VerificationStarted
+        | EventKind::VerificationComplete
+        | EventKind::JobVerificationStarted
+        | EventKind::JobVerificationComplete
+        | EventKind::RepairComplete
+        | EventKind::RepairFailed
+        | EventKind::ExtractionReady
+        | EventKind::ExtractionMemberStarted
+        | EventKind::ExtractionMemberWaitingStarted
+        | EventKind::ExtractionMemberWaitingFinished
+        | EventKind::ExtractionMemberAppendStarted
+        | EventKind::ExtractionMemberAppendFinished
+        | EventKind::ExtractionMemberFinished
+        | EventKind::ExtractionMemberFailed
+        | EventKind::ExtractionProgress
+        | EventKind::ExtractionComplete
+        | EventKind::ArchiveDemoted
+        | EventKind::RecoverySetUnused
+        | EventKind::SfvMismatch
+        | EventKind::MoveToCompleteFinished
+        | EventKind::SegmentRetryScheduled
+        | EventKind::SegmentFailedPermanent
+        | EventKind::GlobalPaused
+        | EventKind::GlobalResumed
+        | EventKind::PhaseProgressUpdated
+        | EventKind::PostProcessingScript
+        | EventKind::ScriptError
+        | EventKind::ScriptWarning
+        | EventKind::ScriptOutput
+        | EventKind::ScriptDetail
+        | EventKind::ScriptDebug => None,
     }
 }
 
@@ -844,7 +1262,53 @@ fn extraction_boundary_state(kind: EventKind) -> Option<TimelineSpanState> {
     match kind {
         EventKind::JobCreated | EventKind::JobCompleted => Some(TimelineSpanState::Complete),
         EventKind::JobFailed => Some(TimelineSpanState::Failed),
-        _ => None,
+        EventKind::JobPaused
+        | EventKind::JobResumed
+        | EventKind::JobCancelled
+        | EventKind::DownloadStarted
+        | EventKind::DownloadFinished
+        | EventKind::DownloadPipelineDrained
+        | EventKind::ServerAttempt
+        | EventKind::ArticleDownloaded
+        | EventKind::ArticleNotFound
+        | EventKind::SegmentDecoded
+        | EventKind::SegmentCommitted
+        | EventKind::FileComplete
+        | EventKind::FileMissing
+        | EventKind::VerificationStarted
+        | EventKind::VerificationComplete
+        | EventKind::JobVerificationStarted
+        | EventKind::JobVerificationComplete
+        | EventKind::RepairStarted
+        | EventKind::RepairComplete
+        | EventKind::RepairFailed
+        | EventKind::ExtractionReady
+        | EventKind::ExtractionMemberStarted
+        | EventKind::ExtractionMemberWaitingStarted
+        | EventKind::ExtractionMemberWaitingFinished
+        | EventKind::ExtractionMemberAppendStarted
+        | EventKind::ExtractionMemberAppendFinished
+        | EventKind::ExtractionMemberFinished
+        | EventKind::ExtractionMemberFailed
+        | EventKind::ExtractionProgress
+        | EventKind::ExtractionComplete
+        | EventKind::ExtractionFailed
+        | EventKind::ArchiveDemoted
+        | EventKind::RecoverySetUnused
+        | EventKind::SfvMismatch
+        | EventKind::MoveToCompleteStarted
+        | EventKind::MoveToCompleteFinished
+        | EventKind::SegmentRetryScheduled
+        | EventKind::SegmentFailedPermanent
+        | EventKind::GlobalPaused
+        | EventKind::GlobalResumed
+        | EventKind::PhaseProgressUpdated
+        | EventKind::PostProcessingScript
+        | EventKind::ScriptError
+        | EventKind::ScriptWarning
+        | EventKind::ScriptOutput
+        | EventKind::ScriptDetail
+        | EventKind::ScriptDebug => None,
     }
 }
 

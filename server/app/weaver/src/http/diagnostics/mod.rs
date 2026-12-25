@@ -895,7 +895,8 @@ fn collect_host_facts(
                 entry.used_bytes = Some(space.used_bytes());
                 entry.free_bytes = Some(space.available_bytes);
             }
-            OnDemandSpace::Failed(error) | OnDemandSpace::Lost(error) => entry.error = Some(error),
+            OnDemandSpace::Failed(error) => entry.error = Some(error.to_string()),
+            OnDemandSpace::Lost(lost) => entry.error = Some(lost.to_string()),
             OnDemandSpace::TimedOut => {
                 entry.error = Some("filesystem capacity did not answer in time".to_string());
             }

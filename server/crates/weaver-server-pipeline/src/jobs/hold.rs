@@ -8,19 +8,21 @@
 use std::sync::Arc;
 
 use crate::SchedulerError;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::unread::{NotRestored, RowsUnread, restore_blocked};
 use crate::pipeline::graph::engine::CheckpointFault;
 use crate::pipeline::graph::limits::PolicyUnread;
+use weaver_server_base::runtime::panic_trap::Crash;
 use weaver_server_torrent_store::torrents::fault::Shared;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum JobFault {
     // The job failed: the reason its status carries.
     #[error("{0}")]
-    Failed(String),
-    // Its work crashed the daemon, in the words its crash marker keeps.
+    Failed(JobFailure),
+    // Its work crashed the daemon, as its crash marker keeps it.
     #[error("{0}")]
-    Crashed(String),
+    Crashed(Crash),
     // What its restore needed was not read.
     #[error("{0}")]
     NotRestored(Arc<NotRestored>),
@@ -38,4 +40,19 @@ pub enum JobFault {
     // The policy its names are judged by was not read.
     #[error("{0}. Resolve the database error and resume to retry; files are retained.")]
     PolicyUnread(PolicyUnread),
+}
+
+impl JobFault {
+    // The fault as the job's row keeps it.
+    pub(crate) fn failure(&self) -> JobFailure {
+        match self {
+            Self::Failed(failure) => failure.clone(),
+            Self::Crashed(_) | Self::NotRestored(_) | Self::NotInstalled(_) => {
+                JobFailure::internal(self)
+            }
+            Self::RowsUnread(_) | Self::CheckpointUnwritten(_) | Self::PolicyUnread(_) => {
+                JobFailure::store_unavailable(self)
+            }
+        }
+    }
 }

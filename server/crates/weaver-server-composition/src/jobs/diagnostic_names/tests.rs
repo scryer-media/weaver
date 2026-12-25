@@ -192,6 +192,7 @@ fn every_name_table_reaches_its_job() {
             job_hash: None,
             name: "History.Name".to_string(),
             status: crate::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,

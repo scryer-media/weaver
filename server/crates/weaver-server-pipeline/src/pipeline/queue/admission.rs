@@ -317,6 +317,7 @@ pub fn initial_info(
         metadata: spec.metadata.clone(),
         output_dir: Some(working_dir.display().to_string()),
         server_attribution: Vec::new(),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

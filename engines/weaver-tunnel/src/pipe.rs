@@ -20,7 +20,7 @@ pub(crate) use keepers::{ActivityHold, Held, Reservation};
 pub use keepers::{Keeper, KeeperRef};
 #[path = "pipe_names.rs"]
 mod names;
-pub use names::{DnsChoice, DnsTransit, Names, NamesSlot};
+pub use names::{DnsChoice, DnsTransit, Names, NamesRefused, NamesSlot, StoredFault};
 #[path = "pipe_natpmp.rs"]
 mod natpmp;
 #[path = "pipe_sockets.rs"]
@@ -29,7 +29,8 @@ mod sockets;
 mod socks5_udp;
 pub use buffers::{USENET_SEND_BYTES, set_usenet_receive_bytes, socket_buffers};
 pub use inbound::{
-    Inbound, InboundListener, LISTEN_BACKLOG, PeerIdentity, PortForwarding, PortMapping, gateway_of,
+    Inbound, InboundListener, LISTEN_BACKLOG, PeerIdentity, PortForwarding, PortMapFault,
+    PortMapping, gateway_of,
 };
 pub use sockets::{
     Demand, Refused, SIDE_CLASSES, SIDES, SessionSockets, SocketBudget, SocketClass, SocketDivider,
@@ -198,7 +199,7 @@ pub enum Naming {
         sessions: Arc<crate::dns::DnsSessions>,
     },
     // Nothing may answer: every lookup fails, saying why.
-    Refused(String),
+    Refused(NamesRefused),
     // The proxy is handed every name, whatever the names of the route
     // dialling it say, and only names ending in `suffix`. An address, or any
     // other name, is refused before anything is sent or asked.
@@ -761,19 +762,29 @@ pub enum DialError {
     Fatal(TunnelError),
 }
 
-// What ran out of time: a stage of the path, as it describes itself, a pool
-// member's session preparation ahead of a dial, or a dial through a member
-// whose session was up.
+// What ran out of time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimedOut {
+    // A route's whole dial, over every leg it may try.
+    NetworkRoute,
+    // The dial of one leg of a weighted route.
+    RouteLeg,
+    // An attempt of the fetch with this label, before its dial went through.
+    Fetch { label: &'static str },
+    // A stage of the path, by the name it describes itself with.
     Stage(String),
+    // A pool member's session preparation ahead of a dial.
     Preparation { member: u32 },
+    // A dial through a pool member whose session was up.
     Member { member: u32 },
 }
 
 impl std::fmt::Display for TimedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NetworkRoute => f.write_str("network route"),
+            Self::RouteLeg => f.write_str("route leg"),
+            Self::Fetch { label } => write!(f, "{label} route"),
             Self::Stage(stage) => f.write_str(stage),
             Self::Preparation { member } => write!(f, "pool member {member} preparation"),
             Self::Member { member } => write!(f, "pool member {member}"),
@@ -785,6 +796,26 @@ impl std::fmt::Display for TimedOut {
 // left for it: what `DialError::SessionBudget` says.
 pub const SESSION_BUDGET_EXHAUSTED: &str =
     "WireGuard session budget is exhausted; retry after an idle session retires";
+
+// The stage a tunnel was to ride on, which carries no datagrams.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NoCarrier {
+    // It dials nothing itself, for this reason.
+    #[error("{0}")]
+    Unavailable(Box<Skip>),
+    // It dials, by the name it describes itself with.
+    #[error("{0}")]
+    Stage(String),
+}
+
+impl NoCarrier {
+    pub fn of(stage: &dyn Dialer) -> Self {
+        match stage.unavailable() {
+            Some(skip) => Self::Unavailable(Box::new(skip.clone())),
+            None => Self::Stage(stage.describe()),
+        }
+    }
+}
 
 // Why a dial was not attempted: nothing was sent, and it is no evidence
 // about the path.
@@ -839,7 +870,7 @@ pub enum Skip {
     CannotCarry {
         beneath: u32,
         proxy: u32,
-        carrier: String,
+        carrier: NoCarrier,
     },
     #[error("egress {0} is missing")]
     EgressMissing(u32),
@@ -900,7 +931,11 @@ impl DialError {
             ) => true,
             Self::Timeout { stage } => match stage {
                 TimedOut::Member { .. } => true,
-                TimedOut::Stage(_) | TimedOut::Preparation { .. } => false,
+                TimedOut::NetworkRoute
+                | TimedOut::RouteLeg
+                | TimedOut::Fetch { .. }
+                | TimedOut::Stage(_)
+                | TimedOut::Preparation { .. } => false,
             },
             Self::Skipped(_)
             | Self::AtCapacity(_)
@@ -1293,6 +1328,11 @@ pub trait Dialer: Send + Sync {
     fn budget(&self) -> Duration;
     async fn shutdown(&self) {}
     fn describe(&self) -> String;
+    // Why this stage dials nothing, when it stands for a path that cannot be
+    // built.
+    fn unavailable(&self) -> Option<&Skip> {
+        None
+    }
 }
 
 pub struct Egress {

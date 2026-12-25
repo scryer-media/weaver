@@ -21,7 +21,7 @@ use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
 };
 use weaver_server_db::persistence::{NetworkStoreFault, RoutingStoreFault, StateError};
-use weaver_tunnel::pipe::DnsChoice;
+use weaver_tunnel::pipe::{DnsChoice, NamesRefused, StoredFault};
 
 fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
     fault.into().into()
@@ -57,9 +57,10 @@ impl StoredDns {
             && let Some(list) = profile.server_list_id
             && let Some(fault) = self.unreadable.get(&list)
         {
-            return Some(DnsChoice::Refused(format!(
-                "the stored servers of DNS server list {list} cannot be read ({fault})"
-            )));
+            return Some(DnsChoice::Refused(NamesRefused::ListUnreadable {
+                list,
+                fault: StoredFault::new(fault.clone()),
+            }));
         }
         Some(profile.choice(&self.lists))
     }

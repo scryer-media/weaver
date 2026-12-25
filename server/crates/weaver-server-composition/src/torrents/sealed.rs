@@ -16,7 +16,7 @@ use crate::settings::queries::SettingsQueries;
 use weaver_server_db::persistence::WriteLabel;
 
 pub use weaver_server_torrent_store::torrents::sealed::{
-    is_sealed, open_metainfo, seal_metainfo, seal_url, url_key,
+    Unopened, is_sealed, open_metainfo, seal_metainfo, seal_url, url_key,
 };
 
 pub use weaver_server_torrent_store::torrents::sealed::SEAL_PAGE;

@@ -189,14 +189,23 @@ pub fn is_weaver_owned_working_dir(dir: &Path) -> bool {
         .is_some_and(|root| owned_working_directory(root, dir).is_ok())
 }
 
-pub fn check_script_directory_owner(path: &Path, job_id: JobId) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("directory has no parent"))?;
+// Why a directory does not stand as a job's own by its ownership marker.
+#[derive(Debug, thiserror::Error)]
+pub enum DirectoryOwnerFault {
+    #[error("directory has no parent")]
+    NoParent,
+    #[error("script directory has a foreign ownership marker")]
+    Foreign,
+    #[error("{0}")]
+    Unread(#[from] std::io::Error),
+}
+
+pub fn check_script_directory_owner(path: &Path, job_id: JobId) -> Result<(), DirectoryOwnerFault> {
+    let parent = path.parent().ok_or(DirectoryOwnerFault::NoParent)?;
     let dir = open_working_directory(parent, path)?;
     match read_working_marker(&dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
         Ok(stored)
             if marker_job_id(&stored) == Some(job_id)
                 && !matches!(
@@ -206,9 +215,7 @@ pub fn check_script_directory_owner(path: &Path, job_id: JobId) -> std::io::Resu
         {
             Ok(())
         }
-        Ok(_) => Err(std::io::Error::other(
-            "script directory has a foreign ownership marker",
-        )),
+        Ok(_) => Err(DirectoryOwnerFault::Foreign),
     }
 }
 

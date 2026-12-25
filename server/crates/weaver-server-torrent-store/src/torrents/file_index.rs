@@ -22,10 +22,10 @@ use std::sync::Arc;
 use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_tx,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_torrent::torrent_from_bytes;
 
 use super::persistence::{stored, update_column_tx};
@@ -308,8 +308,8 @@ async fn files_page(
 fn indexed_file(row: &SqlRow) -> Result<IndexedFile, StateError> {
     let file = row.i64("file_index")?;
     Ok(IndexedFile {
-        job_id: JobId(count(row, "job_id")?),
-        file: u32::try_from(file).map_err(|_| corrupt("file index", file))?,
+        job_id: JobId(count(row, TorrentColumn::JobId)?),
+        file: u32::try_from(file).map_err(|_| corrupt(TorrentColumn::FileIndex, file))?,
     })
 }
 
@@ -478,7 +478,7 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
             let mut ids = Vec::with_capacity(page.len());
             let mut bytes = 0u64;
             for row in &page {
-                bytes = bytes.saturating_add(count(row, "bytes")?);
+                bytes = bytes.saturating_add(count(row, TorrentColumn::Bytes)?);
                 if !ids.is_empty() && bytes > BACKFILL_BYTES {
                     break;
                 }

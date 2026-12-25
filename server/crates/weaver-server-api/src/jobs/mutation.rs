@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
-use crate::refusal_code::RefusalCode;
+use crate::refusal_code::{RefusalCode, RefusalWord};
 
 use std::collections::{HashMap, HashSet};
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
@@ -468,7 +468,8 @@ impl JobsMutation {
                             result.message.unwrap_or_else(|| {
                                 result
                                     .error_code
-                                    .unwrap_or_else(|| "submission rejected".to_string())
+                                    .map_or("submission rejected", |word| word.0.as_str())
+                                    .to_string()
                             }),
                         ),
                         Err(error) => (None, None, error.to_string()),
@@ -560,7 +561,7 @@ impl JobsMutation {
                 Err(error) => CancelJobResult {
                     id: job_id.0,
                     cancelled: false,
-                    error_code: Some(crate::jobs::batch::queue_code(&error).as_str().to_string()),
+                    error_code: Some(RefusalWord(crate::jobs::batch::queue_code(&error))),
                     message: Some(error.to_string()),
                 },
             })
@@ -1670,7 +1671,7 @@ fn submission_result_from_error(
             item: None,
             duplicate_decision: Some(DuplicateDecisionInfo::from(&decision)),
             semantic_duplicate: None,
-            error_code: Some(RefusalCode::DuplicateBlocked.as_str().to_string()),
+            error_code: Some(RefusalWord(RefusalCode::DuplicateBlocked)),
             message: Some("duplicate submission blocked".to_string()),
         }),
         SubmitNzbError::IdempotencyConflict { job_id } => Ok(SubmissionResult {
@@ -1681,7 +1682,7 @@ fn submission_result_from_error(
             item: None,
             duplicate_decision: None,
             semantic_duplicate: None,
-            error_code: Some(RefusalCode::IdempotencyConflict.as_str().to_string()),
+            error_code: Some(RefusalWord(RefusalCode::IdempotencyConflict)),
             message: Some(format!("idempotency key is already bound to job {job_id}")),
         }),
         other => Err(other),
@@ -1970,7 +1971,7 @@ async fn submit_nzb_source(ctx: &Context<'_>, nzb: NzbSubmission) -> Result<Subm
 async fn fetch_url(ctx: &Context<'_>, url: &str, category: Option<&str>) -> Result<FetchedNzb> {
     let fetched = match ctx.data::<SchedulerHandle>()?.proxy_runtime() {
         Some(runtime) => fetch_nzb_from_url(&runtime, url).await,
-        None => Err(SubmitNzbError::Fetch("NZB request has no route".into())),
+        None => Err(weaver_server_core::ingest::NzbFetchFault::NoRoute.into()),
     };
     if fetched.is_err() {
         raise_url_completed(ctx.data::<Database>()?, url, category, UrlStatus::Failure).await;
@@ -2046,7 +2047,7 @@ pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> asyn
         RefusalReason::NoNetwork => RefusalCode::NoNetwork,
         RefusalReason::State => RefusalCode::Internal,
         RefusalReason::Off | RefusalReason::Unavailable | RefusalReason::NotRunning => {
-            RefusalCode::Disabled(protocol)
+            RefusalCode::Disabled(protocol.names().disabled_code)
         }
     };
     graphql_error(code, refusal.text)
@@ -2134,6 +2135,7 @@ mod tests {
             job_hash: None,
             name: format!("job-{job_id}"),
             status: weaver_server_core::jobs::model::HistoryStatus::Failed,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,

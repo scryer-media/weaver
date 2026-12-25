@@ -13,7 +13,7 @@ use weaver_torrent::StreamListener;
 use weaver_torrent::network::{BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket};
 
 use super::*;
-use crate::proxies::{EgressBinding, LegPath, SYSTEM_EGRESS_ID};
+use crate::proxies::{EgressBinding, LegDown, LegPath, SYSTEM_EGRESS_ID};
 use crate::proxies::{RouteLeg, Rung, TorrentScope};
 use crate::torrents::net::NoDatagrams;
 
@@ -233,14 +233,14 @@ impl FakeRoutes {
     // Why pool member `member` of `pool`, on `key`, carries nothing, when it
     // does not: set down here, or down in the network's pool when a network
     // is set.
-    pub fn member_down(&self, pool: u32, member: u32, key: &RouteKey) -> Option<String> {
+    pub fn member_down(&self, pool: u32, member: u32, key: &RouteKey) -> Option<LegDown> {
         self.key_down(key)
             .or_else(|| {
                 self.members_down
                     .lock()
                     .unwrap()
                     .contains(&member)
-                    .then(|| format!("proxy {member} failed"))
+                    .then(|| LegDown::said(format!("proxy {member} failed")))
             })
             .or_else(|| {
                 let network = self.network.lock().unwrap().clone()?;
@@ -260,24 +260,25 @@ impl FakeRoutes {
     }
 
     // Why the leg of `key` may carry nothing, when it may not.
-    pub fn key_down(&self, key: &RouteKey) -> Option<String> {
+    pub fn key_down(&self, key: &RouteKey) -> Option<LegDown> {
         self.down
             .lock()
             .unwrap()
             .clone()
+            .map(LegDown::said)
             .or_else(|| {
                 self.spent
                     .lock()
                     .unwrap()
                     .contains(key)
-                    .then(|| "quota reached".to_owned())
+                    .then(|| LegDown::said("quota reached"))
             })
             .or_else(|| {
                 self.keys_down
                     .lock()
                     .unwrap()
                     .contains(key)
-                    .then(|| "the exit's proxy failed".to_owned())
+                    .then(|| LegDown::said("the exit's proxy failed"))
             })
     }
 
@@ -332,7 +333,7 @@ impl Routes for FakeRoutes {
             members
                 .iter()
                 .all(|member| member.down.is_some())
-                .then(|| "every member is down".to_owned())
+                .then(|| LegDown::said("every member is down"))
         };
         let kind = self
             .leg
@@ -379,10 +380,9 @@ impl Routes for FakeRoutes {
                                 &EgressBinding::System,
                                 &pool_ladder(pool),
                             ),
-                            down: members
-                                .iter()
-                                .all(|member| member.down.is_some())
-                                .then(|| RouteFailure::leg_down("every member is down".into())),
+                            down: members.iter().all(|member| member.down.is_some()).then(|| {
+                                RouteFailure::leg_down(LegDown::said("every member is down"))
+                            }),
                             names: None,
                             members,
                         }
@@ -428,7 +428,7 @@ impl Routes for FakeRoutes {
         self.opened.fetch_add(1, Ordering::SeqCst);
         self.peers.lock().unwrap().push(peers);
         if let Some(error) = self.refuse.lock().unwrap().clone() {
-            return Err(LegFault::Route(error));
+            return Err(LegFault::Route(LegDown::said(error).into()));
         }
         let factory = self.leg.lock().unwrap().as_ref().map_or_else(
             || Arc::new(Nowhere) as Arc<dyn SocketFactory>,

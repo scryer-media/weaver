@@ -73,7 +73,7 @@ async fn a_set_waiting_inside_an_archive_short_of_its_volumes_ends() {
     // The quiet ends it under the status rules: the file in the archive
     // lost an article its set cannot rebuild, so nothing was delivered.
     assert!(
-        matches!(&outcome.status, Some(JobStatus::Failed { error }) if error.starts_with("no file was delivered whole")),
+        matches!(&outcome.status, Some(JobStatus::Failed { error }) if error.to_string().starts_with("no file was delivered whole")),
         "{:?}",
         outcome.status
     );

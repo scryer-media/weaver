@@ -396,6 +396,7 @@ fn recorded_job_ids_among_matches_the_full_read() {
         job_hash: None,
         name: "Kept".to_string(),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

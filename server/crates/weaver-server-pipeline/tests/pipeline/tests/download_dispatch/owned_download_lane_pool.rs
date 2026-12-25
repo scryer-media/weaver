@@ -328,7 +328,9 @@ async fn terminal_accounting_is_idempotent() {
     {
         let state = pipeline.job_mut(job_id);
         state.status = JobStatus::Failed {
-            error: "retry requested".to_string(),
+            error: weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified(
+                "retry requested",
+            ),
         };
     }
     pipeline.reprocess_and_activate(job_id).await;
@@ -1482,35 +1484,34 @@ fn lane_acquire_failure_preserves_retry_semantics() {
     assert_eq!(unavailable.kind(), FailureKind::LANE_UNAVAILABLE);
 
     let pool_miss = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::PoolExhausted,
+        weaver_nntp::NntpError::PoolExhausted,
     ));
     assert_eq!(pool_miss.kind(), FailureKind::CAPACITY_UNAVAILABLE);
 
     let timeout = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::SoftTimeout(15),
+        weaver_nntp::NntpError::SoftTimeout(15),
     ));
     assert_eq!(timeout.kind(), FailureKind::CONNECTION_ESTABLISHMENT);
 
     let io_failure =
-        FailureClassification::from_lane_acquire_failure(Some(&weaver_nntp::NntpError::Io(
+        FailureClassification::from_lane_acquire_failure(Some(weaver_nntp::NntpError::from(
             std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connection refused"),
         )));
     assert_eq!(io_failure.kind(), FailureKind::CONNECTION_ESTABLISHMENT);
 
     let auth_failure = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::AuthenticationFailed,
+        weaver_nntp::NntpError::AuthenticationFailed,
     ));
     assert_eq!(auth_failure.kind(), FailureKind::AUTH);
 
     // Every group refused: the named server does not carry the post.
-    let not_carried = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::NoSuchGroup,
-    ));
+    let not_carried =
+        FailureClassification::from_lane_acquire_failure(Some(weaver_nntp::NntpError::NoSuchGroup));
     assert_eq!(not_carried.kind(), FailureKind::ARTICLE_NOT_FOUND);
 
     // An odd answer before the lane opened is the server's, not the article's.
     let odd_greeting = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::unexpected(weaver_nntp::StatusCode::new(500), "maintenance"),
+        weaver_nntp::NntpError::unexpected(weaver_nntp::StatusCode::new(500), "maintenance"),
     ));
     assert_eq!(odd_greeting.kind(), FailureKind::CONNECTION_ESTABLISHMENT);
     assert!(odd_greeting.preserves_article_retry_budget());
@@ -1565,7 +1566,7 @@ async fn group_discovery_at_retry_limit_preserves_the_article_for_a_grouped_retr
     );
 
     let setup = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::NoGroupSelected,
+        weaver_nntp::NntpError::NoGroupSelected,
     ));
     assert!(setup.kind().preserves_article_retry_budget());
 }
@@ -1855,7 +1856,7 @@ async fn server_quota_lane_failure_parks_until_retry_at_without_lane_spin() {
         .err()
         .expect("quota must reject the next reservation");
     let failure = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::quota_blocked(rejection),
+        weaver_nntp::NntpError::quota_blocked(rejection),
     ));
     assert_eq!(failure.kind(), FailureKind::SERVER_QUOTA);
     assert!(
@@ -1974,7 +1975,7 @@ async fn quota_acquire_failure_requeues_smaller_tail_for_independent_selection()
         .await;
     assert!(blocked.eligible.is_empty());
     let failure = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::quota_blocked(
+        weaver_nntp::NntpError::quota_blocked(
             blocked
                 .quota_blocked
                 .expect("large first work must be blocked"),
@@ -2072,7 +2073,7 @@ async fn server_quota_reservation_refund_wakes_parked_work() {
         .err()
         .expect("quota must reject while the estimate is reserved");
     let failure = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::quota_blocked(rejection),
+        weaver_nntp::NntpError::quota_blocked(rejection),
     ));
 
     pipeline
@@ -2130,7 +2131,7 @@ async fn server_quota_source_failure_keeps_backfill_locked_and_fails_over_to_fil
         .err()
         .expect("quota must reject the next reservation");
     let failure = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::quota_blocked(rejection),
+        weaver_nntp::NntpError::quota_blocked(rejection),
     ));
 
     let selection_server = |stable_id: u32,
@@ -2288,7 +2289,7 @@ async fn server_quota_source_failure_parks_while_only_backfill_remains() {
         soft_timeout: Duration::from_secs(1),
     }));
     let failure = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::quota_blocked(rejection),
+        weaver_nntp::NntpError::quota_blocked(rejection),
     ));
 
     pipeline
@@ -2417,7 +2418,7 @@ async fn other_fill_refund_wakes_manual_quota_park_without_unlocking_backfill() 
             )
         };
     let failure = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::quota_blocked(rejection),
+        weaver_nntp::NntpError::quota_blocked(rejection),
     ));
 
     pipeline
@@ -2742,7 +2743,7 @@ async fn egress_quota_refusal_parks_when_no_server_has_a_leg_in_quota() {
         soft_timeout: Duration::from_secs(1),
     }));
     let failure = FailureClassification::from_lane_acquire_failure(Some(
-        &weaver_nntp::NntpError::quota_blocked(rejection),
+        weaver_nntp::NntpError::quota_blocked(rejection),
     ));
 
     pipeline

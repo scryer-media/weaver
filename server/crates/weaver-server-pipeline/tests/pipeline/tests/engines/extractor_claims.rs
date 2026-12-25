@@ -55,7 +55,7 @@ fn said(case: &str, outcome: &Outcome) {
     eprintln!(
         "CASE {case}: status {:?} kind {:?} failure {:?} files {:?} outcomes {:?} reads {} refetched {:?}",
         outcome.status,
-        outcome.failure_kind,
+        outcome.failure_cause,
         outcome.failure,
         outcome.files.keys().collect::<Vec<_>>(),
         outcome.graph().outcomes,

@@ -357,7 +357,7 @@ async fn a_job_ending_partial_delivers_the_ledger_names() {
 async fn a_job_ruled_failed_keeps_its_files_at_the_ledger_names() {
     let (outcome, names) = short_end("data0.bin", &[2]).await;
     assert!(
-        matches!(&outcome.status, Some(JobStatus::Failed { error }) if error.starts_with("no usable file")),
+        matches!(&outcome.status, Some(JobStatus::Failed { error }) if error.to_string().starts_with("no usable file")),
         "{:?}",
         outcome.status
     );
@@ -370,7 +370,7 @@ async fn a_job_ruled_failed_keeps_its_files_at_the_ledger_names() {
 async fn a_job_failed_for_its_health_keeps_the_zips_as_posted() {
     let (outcome, names) = short_end("clip.mkv", &[0, 1, 2]).await;
     assert!(
-        matches!(&outcome.status, Some(JobStatus::Failed { error }) if error.starts_with("health")),
+        matches!(&outcome.status, Some(JobStatus::Failed { error }) if error.to_string().starts_with("health")),
         "{:?}",
         outcome.status
     );

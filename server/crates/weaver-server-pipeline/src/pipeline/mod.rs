@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
@@ -745,20 +746,52 @@ pub enum GroupRefusal {
     Settled,
 }
 
+// Why an article was not fetched: what the server or its connection said, or
+// what the lane decided before asking.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum FetchFault {
+    #[error("{0}")]
+    Nntp(Arc<weaver_nntp::NntpError>),
+    #[error("failed to acquire BODY lane")]
+    NoLane,
+    #[error("BODY not requested because the lease's first work exceeded server quota")]
+    LeaseOverQuota,
+    #[error("lane pipeline faulted before this article's response")]
+    LaneFaulted,
+    // What a test stages.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    #[error("{0}")]
+    Staged(String),
+}
+
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+impl From<&str> for FetchFault {
+    fn from(said: &str) -> Self {
+        Self::Staged(said.to_owned())
+    }
+}
+
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+impl From<String> for FetchFault {
+    fn from(said: String) -> Self {
+        Self::Staged(said)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DownloadFailure {
     pub kind: DownloadFailureKind,
-    pub(super) message: String,
+    pub(super) fault: FetchFault,
     pub(super) retry_after: Option<Duration>,
     pub(super) quota_rejection: Option<weaver_nntp::transfer::QuotaRejection>,
     pub group_refusal: GroupRefusal,
 }
 
 impl DownloadFailure {
-    pub fn new(kind: DownloadFailureKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: DownloadFailureKind, fault: impl Into<FetchFault>) -> Self {
         Self {
             kind,
-            message: message.into(),
+            fault: fault.into(),
             retry_after: None,
             quota_rejection: None,
             group_refusal: GroupRefusal::None,
@@ -779,16 +812,13 @@ impl DownloadFailure {
         }
     }
 
-    pub(super) fn server_quota(
-        message: impl Into<String>,
-        rejection: weaver_nntp::transfer::QuotaRejection,
-    ) -> Self {
+    fn server_quota(fault: FetchFault, rejection: weaver_nntp::transfer::QuotaRejection) -> Self {
         let retry_after = rejection
             .retry_at
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         Self {
             kind: DownloadFailureKind::ServerQuota,
-            message: message.into(),
+            fault,
             retry_after,
             quota_rejection: Some(rejection),
             group_refusal: GroupRefusal::None,
@@ -839,20 +869,21 @@ impl DownloadFailure {
         }
     }
 
-    pub(super) fn from_lane_acquire_failure(error: Option<&weaver_nntp::NntpError>) -> Self {
+    pub(super) fn from_lane_acquire_failure(error: Option<weaver_nntp::NntpError>) -> Self {
         use weaver_nntp::NntpError;
 
         let Some(error) = error else {
-            return Self::new(
-                DownloadFailureKind::LaneUnavailable,
-                "failed to acquire BODY lane",
-            );
+            return Self::new(DownloadFailureKind::LaneUnavailable, FetchFault::NoLane);
         };
-        if let NntpError::QuotaBlocked(rejection) = error {
-            return Self::server_quota(error.to_string(), rejection.as_ref().clone());
+        if let NntpError::QuotaBlocked(rejection) = &error {
+            let rejection = rejection.as_ref().clone();
+            return Self::server_quota(FetchFault::Nntp(Arc::new(error)), rejection);
         }
         if error.is_route_capacity() {
-            return Self::new(DownloadFailureKind::RouteCapacity, error.to_string());
+            return Self::new(
+                DownloadFailureKind::RouteCapacity,
+                FetchFault::Nntp(Arc::new(error)),
+            );
         }
 
         // Nothing read before a lane is open is an answer about an article.
@@ -862,8 +893,8 @@ impl DownloadFailure {
         // odd greeting, a 483, an unknown AUTHINFO reply, a line that does not
         // parse) is the server refusing the connection: the dial has cooled
         // it, and the articles wait like any refused connect.
-        let kind = Self::infrastructure_kind(error, DownloadFailureKind::ConnectionEstablishment)
-            .unwrap_or(match error {
+        let kind = Self::infrastructure_kind(&error, DownloadFailureKind::ConnectionEstablishment)
+            .unwrap_or(match &error {
                 NntpError::NoSuchGroup => DownloadFailureKind::ArticleNotFound,
                 error if error.is_unclassed_setup_answer() => {
                     DownloadFailureKind::ConnectionEstablishment
@@ -871,17 +902,21 @@ impl DownloadFailure {
                 _ => DownloadFailureKind::LaneUnavailable,
             });
 
-        Self::new(kind, error.to_string())
+        Self::new(kind, FetchFault::Nntp(Arc::new(error)))
     }
 
     pub fn from_nntp(error: weaver_nntp::NntpError) -> Self {
         use weaver_nntp::NntpError;
 
         if let NntpError::QuotaBlocked(rejection) = &error {
-            return Self::server_quota(error.to_string(), rejection.as_ref().clone());
+            let rejection = rejection.as_ref().clone();
+            return Self::server_quota(FetchFault::Nntp(Arc::new(error)), rejection);
         }
         if matches!(&error, NntpError::BodyNotRequestedDueToQuota { .. }) {
-            return Self::new(DownloadFailureKind::Unrequested, error.to_string());
+            return Self::new(
+                DownloadFailureKind::Unrequested,
+                FetchFault::Nntp(Arc::new(error)),
+            );
         }
 
         let kind = match &error {
@@ -892,8 +927,9 @@ impl DownloadFailure {
                 .unwrap_or(DownloadFailureKind::ContentOrProtocol),
         };
 
-        let mut failure = Self::new(kind, error.to_string());
-        if matches!(error, NntpError::NoGroupSelected) {
+        let no_group = matches!(error, NntpError::NoGroupSelected);
+        let mut failure = Self::new(kind, FetchFault::Nntp(Arc::new(error)));
+        if no_group {
             failure.group_refusal = GroupRefusal::Learning;
         }
         failure
@@ -910,7 +946,7 @@ pub enum DownloadError {
     },
     Decode {
         raw_size: u64,
-        error: String,
+        error: Arc<weaver_yenc::YencError>,
     },
 }
 
@@ -920,7 +956,7 @@ impl DownloadError {
     }
 
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(super) fn fetch(kind: DownloadFailureKind, message: impl Into<String>) -> Self {
+    pub(super) fn fetch(kind: DownloadFailureKind, message: impl Into<FetchFault>) -> Self {
         Self::Fetch(DownloadFailure::new(kind, message))
     }
 
@@ -1035,7 +1071,7 @@ impl std::fmt::Display for MoveToCompleteFailure {
 // is recorded once this comes back.
 pub struct FailedJobReleased {
     pub(super) job_id: JobId,
-    pub(super) error: String,
+    pub(super) failure: JobFailure,
 }
 
 pub struct MoveToCompleteDone {
@@ -1059,7 +1095,7 @@ pub enum TerminalPostProcessingEvent {
 pub struct TerminalScriptsAdmitted {
     pub(super) job_id: JobId,
     pub(super) facts: crate::post_processing::model::PostProcessingFacts,
-    pub(super) primary_failure: Option<String>,
+    pub(super) primary_failure: Option<JobFailure>,
     pub(super) admission: Result<
         Option<crate::post_processing::executor::PostProcessingJobAdmission>,
         crate::StateError,
@@ -1071,7 +1107,7 @@ pub struct TerminalScriptsAdmitted {
 
 pub struct TerminalPostProcessingDone {
     pub(super) job_id: JobId,
-    pub(super) primary_failure: Option<String>,
+    pub(super) primary_failure: Option<JobFailure>,
     pub(super) result: Result<
         crate::post_processing::executor::JobPostProcessingReport,
         crate::post_processing::executor::PostProcessingExecutorError,

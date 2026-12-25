@@ -103,7 +103,7 @@ where
 pub(crate) fn refusal_error(refusal: impl Into<Refusal>) -> Error {
     let refusal = refusal.into();
     Error::new(refusal.message).extend_with(|_, extensions| {
-        extensions.set("code", refusal.code);
+        extensions.set("code", refusal.code.as_str());
         if !refusal.params.is_empty()
             && let Ok(params) = async_graphql::Value::from_json(refusal.params.into())
         {
@@ -139,7 +139,7 @@ impl DbTaskError for StateError {
 // faults inside Weaver.
 pub(crate) fn state_code(error: &StateError) -> RefusalCode {
     match error {
-        StateError::Refused(refusal) => refusal.into(),
+        StateError::Refused(refusal) => refusal.code,
         StateError::Conflict(_) => RefusalCode::Conflict,
         StateError::OutOfSpace(_) => RefusalCode::StorageFull,
         StateError::Database(_)
@@ -147,6 +147,7 @@ pub(crate) fn state_code(error: &StateError) -> RefusalCode {
         | StateError::I2p(_)
         | StateError::Network(_)
         | StateError::Torrent(_)
+        | StateError::TorrentRow(_)
         | StateError::ApiKey(_)
         | StateError::Server(_)
         | StateError::Schedule(_)
@@ -156,6 +157,8 @@ pub(crate) fn state_code(error: &StateError) -> RefusalCode {
         | StateError::Share(_)
         | StateError::Setting(_)
         | StateError::Seal(_)
+        | StateError::FeedVerdict(_)
+        | StateError::Script(_)
         | StateError::TaskEnded(_)
         | StateError::NoRandomBytes(_) => RefusalCode::Internal,
     }

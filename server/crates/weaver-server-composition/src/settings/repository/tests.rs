@@ -797,9 +797,10 @@ fn tracker_rules_crud() {
     assert_eq!(db.list_tracker_rules().unwrap(), [changed]);
 }
 
-// A rule kept naming `transmission` reads as one naming Weaver.
+// A rule kept naming a client no torrent may go as is damaged, not read as
+// one naming Weaver.
 #[test]
-fn a_kept_transmission_client_reads_as_weaver() {
+fn a_kept_client_that_is_none_of_ours_is_refused() {
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
     use crate::settings::model::TrackerRule;
 
@@ -843,11 +844,8 @@ fn a_kept_transmission_client_reads_as_weaver() {
     })
     .unwrap();
     assert_eq!(
-        db.list_tracker_rules().unwrap(),
-        [TrackerRule {
-            client: Some(Client::Weaver),
-            ..kept
-        }]
+        db.list_tracker_rules().unwrap_err().to_string(),
+        "database error: tracker rule client transmission is not known"
     );
 }
 

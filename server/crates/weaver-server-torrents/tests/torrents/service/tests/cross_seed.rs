@@ -811,7 +811,7 @@ async fn a_linked_file_that_changed_stops_its_cross_seed_and_is_not_written() {
     let stopped = |view: &TorrentView| {
         view.state == TorrentState::Stopped
             && view.stated == Some(Stated::Linked(LinkedFault::Changed { piece: 0 }))
-            && view.detail.as_deref() == Some(&*changed)
+            && view.detail_words().as_deref() == Some(&*changed)
     };
     view_once(service, job_id, stopped).await;
     let source_file = held.dir.join("sub/b.bin");

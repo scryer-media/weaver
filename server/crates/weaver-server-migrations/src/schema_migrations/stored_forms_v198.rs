@@ -19,12 +19,24 @@
 // the first two for a database it upgraded; a restored bundle from before it
 // still holds them.
 //
+// A tracker rule's client `transmission`, which no torrent may go as, becomes
+// `weaver`, which is what it read as.
+//
+// Why a job failed becomes a code: see `failure_causes_v198`. Why the feed
+// gave a post up becomes its kind and figures: see `feed_verdicts_v198`. The
+// older word for a script's output in a job's events becomes the present one:
+// see `event_kinds_v198`.
+//
 // A restore of an older bundle runs the same step. The keys and the values
 // are spelled out here as they stood at schema 198, so later changes to the
 // code do not change what this step does.
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
+
+use super::event_kinds_v198::rename_kinds;
+use super::failure_causes_v198::{store_history_causes, store_queue_causes};
+use super::feed_verdicts_v198::store_feed_verdicts;
 
 pub const HOOK_ID: &str = "one_form_per_stored_value_v198";
 // The schema from which these values have one form. A backup taken below it
@@ -101,6 +113,18 @@ async fn rewrite_setting(
 // Run the step on a connection that is already inside the transaction it
 // belongs to. `now` is in epoch seconds.
 pub async fn store_one_form(conn: &mut SqlConn<'_>, now: i64) -> Result<(), StateError> {
+    store_history_causes(conn).await?;
+    rename_kinds(conn).await?;
+    store_one_form_past_history(conn, now).await
+}
+
+// The step without the history rows and their events, which
+// `CommittedBatches::FailureCauses` and `CommittedBatches::EventKinds` did
+// before the transaction began.
+pub async fn store_one_form_past_history(
+    conn: &mut SqlConn<'_>,
+    now: i64,
+) -> Result<(), StateError> {
     conn.execute(
         "UPDATE api_keys SET scope = 'control' WHERE scope = 'integration'",
         &[],
@@ -119,5 +143,11 @@ pub async fn store_one_form(conn: &mut SqlConn<'_>, now: i64) -> Result<(), Stat
     for statement in ENCRYPTIONS {
         conn.execute(statement, &[]).await?;
     }
-    Ok(())
+    conn.execute(
+        "UPDATE tracker_rules SET client = 'weaver' WHERE client = 'transmission'",
+        &[],
+    )
+    .await?;
+    store_queue_causes(conn).await?;
+    store_feed_verdicts(conn).await
 }

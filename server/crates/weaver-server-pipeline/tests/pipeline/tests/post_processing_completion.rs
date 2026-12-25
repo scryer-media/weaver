@@ -227,7 +227,7 @@ exit {exit_code}
         assert_eq!(finished.status, JobStatus::Complete);
     } else {
         assert!(
-            matches!(&finished.status, JobStatus::Failed { error } if error.contains("post-processing"))
+            matches!(&finished.status, JobStatus::Failed { error } if error.to_string().contains("post-processing"))
         );
     }
     assert_eq!(finished.output_dir.as_deref(), destination.to_str());
@@ -788,7 +788,9 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
     fail_job(
         &mut pipeline,
         job_id,
-        "could not move the output".to_string(),
+        weaver_server_pipeline::jobs::job_failure::JobFailure::move_failed(
+            "could not move the output",
+        ),
     );
     settle_failed_releases(&mut pipeline).await;
     settle_terminal_scripts(&mut pipeline).await;
@@ -796,7 +798,9 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
         installed_status(&pipeline, job_id),
         Some(&JobStatus::QueuedPostProcessing)
     );
-    let failure = "could not move the output".to_string();
+    let failure = weaver_server_pipeline::jobs::job_failure::JobFailure::move_failed(
+        "could not move the output",
+    );
 
     // What the pass told its scripts is kept on the job.
     database(&pipeline).flush_write_queue().await.unwrap();
@@ -809,8 +813,7 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
         PostProcessingFacts {
             outcome: PipelineOutcome::Failed {
                 stage: PipelineFailureStage::Move,
-                code: "PIPELINE_FAILURE".into(),
-                message: failure.clone(),
+                failure: failure.clone(),
             },
             par_status: 0,
             unpack_status: 0,
@@ -890,7 +893,7 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
             }
             TerminalEvent::Done(done) => {
                 assert_eq!(done.job_id(), job_id);
-                assert_eq!(done.primary_failure(), Some(failure.as_str()));
+                assert_eq!(done.primary_failure(), Some(&failure));
                 let report = done.report().unwrap();
                 assert_eq!(
                     report

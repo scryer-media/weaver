@@ -13,7 +13,7 @@ use bytes::Bytes;
 use crate::persistence::{Database, StateError};
 use crate::proxies::{
     BodyError, Consumer, FetchFailure, FetchFailureKind, FetchOptions, ProxyRuntime, RoutedBody,
-    read_bounded_body, routed_fetch,
+    read_body, routed_fetch,
 };
 use crate::script_runtimes::{Archive, FetchError, Platform, ScriptRuntimes, Source};
 
@@ -105,7 +105,7 @@ impl Source for RoutedSource {
         let response = self
             .get(url, "script toolchain listing", LISTING_TIMEOUT)
             .await?;
-        read_bounded_body(response, limit)
+        read_body(response, limit)
             .await
             .map_err(|error| match error {
                 BodyError::TooLarge { limit } => FetchError::TooLarge { limit },

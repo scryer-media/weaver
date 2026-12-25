@@ -1384,7 +1384,10 @@ async fn failed_job_retains_released_result_ledgers_until_terminal_processing() 
     let payload = Bytes::from_static(b"failed-result");
     pipeline.note_result_pending(job_id, payload.len() as u64);
 
-    pipeline.fail_job(job_id, "expected failure".to_string());
+    pipeline.fail_job(
+        job_id,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("expected failure"),
+    );
 
     pipeline.settle_failed_releases().await;
 

@@ -159,6 +159,7 @@ async fn export_and_import_stable_state_roundtrip() {
         job_hash: None,
         name: "test".into(),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -185,7 +186,7 @@ async fn export_and_import_stable_state_roundtrip() {
     src.insert_job_events(&[JobEvent {
         job_id: 77,
         timestamp: 2,
-        kind: "JOB_COMPLETED".into(),
+        kind: crate::history::event_kind::EventKind::JobCompleted.into(),
         message: "done".into(),
         file_id: None,
     }])
@@ -339,6 +340,7 @@ fn restore_target_is_not_pristine_with_history() {
         job_hash: None,
         name: "x".into(),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -586,6 +588,7 @@ async fn a_legacy_bundles_history_attribute_lists_come_back_as_rows() {
         job_hash: None,
         name: format!("job {job_id}"),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

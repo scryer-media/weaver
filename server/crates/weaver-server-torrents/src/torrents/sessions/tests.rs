@@ -547,7 +547,7 @@ async fn a_route_shows_where_it_listens_and_how_its_ports_are_mapped() {
         local_port: listen.port(),
         external_port: None,
         external_ip: None,
-        error: Some("ConflictInMappingEntry".into()),
+        error: Some(Unmapped::Refused(MappingRefused::Upnp(718))),
     };
     let mapped = PortMapped {
         transport: PortmapTransport::NatPmp,
@@ -2659,7 +2659,10 @@ async fn a_route_that_goes_down_holds_closed_until_it_is_back() {
     let before = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
 
     sessions
-        .hold(&plan.key, RouteFailure::leg_down("link down".into()))
+        .hold(
+            &plan.key,
+            RouteFailure::leg_down(crate::proxies::LegDown::said("link down")),
+        )
         .await;
     before.cancellation_token().cancelled().await;
     let view = sessions.view(&plan.key).await.unwrap();
@@ -2674,7 +2677,7 @@ async fn a_route_that_goes_down_holds_closed_until_it_is_back() {
     assert_eq!(
         sessions.session(&down, &IDENTITY.identity()).await.err(),
         Some(SessionError::RouteDown(RouteFailure::leg_down(
-            "link down".into()
+            crate::proxies::LegDown::said("link down")
         )))
     );
 
@@ -3349,7 +3352,10 @@ async fn a_session_sends_stopped_only_while_its_leg_stands_and_its_route_is_up()
     // the next session's `started`.
     announced().await;
     sessions
-        .hold(&plan.key, RouteFailure::leg_down("down".into()))
+        .hold(
+            &plan.key,
+            RouteFailure::leg_down(crate::proxies::LegDown::said("down")),
+        )
         .await;
     sessions.closing.all_stopped().await;
 

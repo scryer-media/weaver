@@ -80,7 +80,7 @@ async fn run<T: Send + 'static>(
 fn refusal(error: OneTimeCodeError) -> Error {
     match error {
         OneTimeCodeError::Refused(refusal) => {
-            graphql_error(RefusalCode::OneTimeCode(refusal), refusal.message())
+            graphql_error(RefusalCode::OneTimeCodes(refusal.code()), refusal.message())
         }
         OneTimeCodeError::Storage(error) => state_error(error),
         OneTimeCodeError::Random | OneTimeCodeError::SecretUnreadable => {

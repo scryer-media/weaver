@@ -23,8 +23,8 @@ use weaver_server_core::{
     DuplicatePolicy, FileSpec, FingerprintEvidence, FingerprintKind, JobHistoryRow, JobId, JobSpec,
     SegmentSpec, SemanticCandidateSource, SemanticCandidateState, SemanticDuplicate,
     SemanticDuplicateLifecycleEvent, SemanticPromotionState, SemanticTerminalCause,
-    SubmissionOrigin, classify_semantic_terminal_cause, normalize_semantic_duplicate_key,
-    record_semantic_duplicate_lifecycle_metric, semantic_duplicate_lifecycle_metrics_snapshot,
+    SubmissionOrigin, normalize_semantic_duplicate_key, record_semantic_duplicate_lifecycle_metric,
+    semantic_duplicate_lifecycle_metrics_snapshot,
 };
 
 fn spec(files: Vec<Vec<(&str, u32)>>) -> JobSpec {
@@ -108,6 +108,7 @@ fn history(job_id: u64, status: weaver_server_core::jobs::model::HistoryStatus) 
         job_hash: None,
         name: "The.Release-Name".to_string(),
         status,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -1060,66 +1061,139 @@ fn semantic_keys_use_nfkc_and_full_case_folding() {
     assert_eq!(normalize_semantic_duplicate_key(" \u{3000} "), None);
 }
 
+// What an ended job is to the duplicates held in reserve for it: decided by
+// how it ended and by its cause, and by what the download counted against
+// its articles only where lost articles are behind the failure.
 #[test]
-fn semantic_terminal_causes_are_typed_and_deterministic() {
+fn an_ended_job_is_judged_by_its_cause() {
+    use weaver_server_core::jobs::job_failure::JobFailureCode;
     use weaver_server_core::jobs::model::HistoryStatus;
-    assert_eq!(
-        classify_semantic_terminal_cause(
-            HistoryStatus::Failed,
-            Some("PAR2 repair failed"),
-            1_000,
-            0
+    let outage = Some(SemanticTerminalCause::ServerAuthQuotaOrOutage);
+    for (failure, articles, expected) in [
+        (
+            JobFailureCode::RepairFailed,
+            None,
+            SemanticTerminalCause::RepairFailure,
         ),
-        SemanticTerminalCause::RepairFailure
-    );
-    assert_eq!(
-        classify_semantic_terminal_cause(
-            HistoryStatus::Failed,
-            Some("disk full while moving"),
-            1_000,
-            0
+        (
+            JobFailureCode::RepairFailed,
+            outage,
+            SemanticTerminalCause::ServerAuthQuotaOrOutage,
         ),
-        SemanticTerminalCause::DiskOrPermissionFailure
-    );
-    assert_eq!(
-        classify_semantic_terminal_cause(HistoryStatus::Cancelled, Some("missing article"), 0, 100),
-        SemanticTerminalCause::UserCancelled
-    );
-    assert_eq!(
-        classify_semantic_terminal_cause(
-            HistoryStatus::Failed,
-            Some("NNTP connection timed out"),
-            0,
-            100
+        (
+            JobFailureCode::MissingArticles,
+            None,
+            SemanticTerminalCause::MissingArticlesOrLowHealth,
         ),
-        SemanticTerminalCause::ServerAuthQuotaOrOutage
-    );
-    assert_eq!(
-        classify_semantic_terminal_cause(HistoryStatus::Failed, Some("NNTP access denied"), 0, 100),
-        SemanticTerminalCause::ServerAuthQuotaOrOutage
-    );
-    // A partial delivery is classified by what went wrong, as a failure is;
-    // a complete one is a success whatever its text says.
-    assert_eq!(
-        classify_semantic_terminal_cause(
-            HistoryStatus::Partial,
-            Some("PAR2 repair failed"),
-            1_000,
-            0
+        (
+            JobFailureCode::MissingArticles,
+            outage,
+            SemanticTerminalCause::ServerAuthQuotaOrOutage,
         ),
-        SemanticTerminalCause::RepairFailure
-    );
-    assert_eq!(
-        classify_semantic_terminal_cause(
-            HistoryStatus::Complete,
-            Some("PAR2 repair failed"),
-            1_000,
-            0
+        (
+            JobFailureCode::ServersUnavailable,
+            None,
+            SemanticTerminalCause::ServerAuthQuotaOrOutage,
         ),
-        SemanticTerminalCause::Success
-    );
-    assert!(SemanticTerminalCause::PasswordFailure.is_promotable());
-    assert!(!SemanticTerminalCause::Shutdown.is_promotable());
+        (
+            JobFailureCode::PasswordRequired,
+            outage,
+            SemanticTerminalCause::PasswordFailure,
+        ),
+        (
+            JobFailureCode::ArchiveUnreadable,
+            Some(SemanticTerminalCause::MissingArticlesOrLowHealth),
+            SemanticTerminalCause::ArchiveOrUnpackFailure,
+        ),
+        (
+            JobFailureCode::DiskFull,
+            Some(SemanticTerminalCause::MissingArticlesOrLowHealth),
+            SemanticTerminalCause::DiskOrPermissionFailure,
+        ),
+        (
+            JobFailureCode::Shutdown,
+            None,
+            SemanticTerminalCause::Shutdown,
+        ),
+    ] {
+        for status in [HistoryStatus::Failed, HistoryStatus::Partial] {
+            assert_eq!(
+                SemanticTerminalCause::of_ended(status, Some(failure), articles),
+                expected,
+                "{status:?} {failure:?} {articles:?}"
+            );
+        }
+        assert_eq!(
+            SemanticTerminalCause::of_ended(HistoryStatus::Complete, Some(failure), articles),
+            SemanticTerminalCause::Success
+        );
+        assert_eq!(
+            SemanticTerminalCause::of_ended(HistoryStatus::Cancelled, Some(failure), articles),
+            SemanticTerminalCause::UserCancelled
+        );
+    }
+    // Weaver stopping, or a disk or server of the operator's, costs a job no
+    // other copy of it would survive.
+    for code in JobFailureCode::ALL {
+        let promoted = SemanticTerminalCause::of_ended(HistoryStatus::Failed, Some(*code), None)
+            .is_promotable();
+        let another_copy_may_do = matches!(
+            code,
+            JobFailureCode::MissingArticles
+                | JobFailureCode::CorruptArticles
+                | JobFailureCode::FilesDamaged
+                | JobFailureCode::RepairFailed
+                | JobFailureCode::PasswordRequired
+                | JobFailureCode::ArchiveUnreadable
+                | JobFailureCode::ExtractionLimit
+                | JobFailureCode::ExtractionDeadline
+                | JobFailureCode::MemoryLimit
+                | JobFailureCode::UnwantedContent
+        );
+        assert_eq!(promoted, another_copy_may_do, "{code:?}");
+    }
+}
+
+// The words of a failure decide nothing: a row whose text names a password
+// and whose cause is the disk promotes no other copy, and one whose text
+// says nothing and whose cause is a password does.
+#[test]
+fn a_reserve_is_promoted_by_the_stored_cause_and_never_by_the_words() {
+    use weaver_server_core::jobs::job_failure::JobFailureCode;
+    for (id, cause, words, promotion) in [
+        (
+            201,
+            JobFailureCode::DiskFull,
+            "invalid password for encrypted archive",
+            SemanticPromotionState::None,
+        ),
+        (
+            203,
+            JobFailureCode::PasswordRequired,
+            "no space left on device",
+            SemanticPromotionState::Pending,
+        ),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        let first = spec(vec![vec![("cause-first@example", 10)]]);
+        let second = spec(vec![vec![("cause-second@example", 10)]]);
+        let job = accepted(
+            db.admit_duplicate_submission(&score_request(&first, id, "by-cause", 100))
+                .unwrap(),
+        )
+        .0;
+        db.admit_duplicate_submission(&score_request(&second, id + 1, "by-cause", 90))
+            .unwrap();
+        let mut row = history(
+            job.0,
+            weaver_server_core::jobs::model::HistoryStatus::Failed,
+        );
+        row.failure_cause = Some(cause.into());
+        row.error_message = Some(words.to_string());
+        db.insert_job_history(&row).unwrap();
+        let snapshot = db.semantic_candidate_snapshot(job).unwrap().unwrap();
+        assert_eq!(snapshot.promotion_state, promotion, "{cause:?}");
+    }
 }
 
 // Each status a history row is written with moves the job's identity to one
@@ -1260,6 +1334,8 @@ fn promotable_failure_claims_and_releases_best_parked_candidate() {
         failed_job.0,
         weaver_server_core::jobs::model::HistoryStatus::Failed,
     );
+    failed_history.failure_cause =
+        Some(weaver_server_core::jobs::job_failure::JobFailureCode::RepairFailed.into());
     failed_history.error_message = Some("PAR2 repair failed".to_string());
     db.insert_job_history(&failed_history).unwrap();
     let failed_snapshot = db.semantic_candidate_snapshot(failed_job).unwrap().unwrap();
@@ -1305,7 +1381,7 @@ fn promotable_failure_claims_and_releases_best_parked_candidate() {
 }
 
 #[test]
-fn typed_terminal_cause_overrides_legacy_error_in_durable_promotion_policy() {
+fn a_cause_the_pipeline_names_overrides_the_rows_own() {
     let db = Database::open_in_memory().unwrap();
     let winner = spec(vec![vec![("typed-winner@example", 10)]]);
     let fallback = spec(vec![vec![("typed-fallback@example", 10)]]);
@@ -1321,10 +1397,11 @@ fn typed_terminal_cause_overrides_legacy_error_in_durable_promotion_policy() {
         winner_job.0,
         weaver_server_core::jobs::model::HistoryStatus::Failed,
     );
+    history.failure_cause =
+        Some(weaver_server_core::jobs::job_failure::JobFailureCode::RepairFailed.into());
     history.error_message = Some("PAR2 repair failed".to_string());
     db.insert_job_history(&history).unwrap();
 
-    // Pipeline provenance takes precedence over the legacy raw-error fallback.
     db.apply_semantic_terminal_cause(winner_job, SemanticTerminalCause::ServerAuthQuotaOrOutage)
         .unwrap();
     let snapshot = db.semantic_candidate_snapshot(winner_job).unwrap().unwrap();
@@ -1357,6 +1434,8 @@ fn a_failed_share_send_promotes_nothing_whatever_its_text_says() {
         sent_job.0,
         weaver_server_core::jobs::model::HistoryStatus::Failed,
     );
+    history.failure_cause =
+        Some(weaver_server_core::jobs::job_failure::JobFailureCode::ShareSendFailed.into());
     history.error_message = Some(
         "could not send the files to the share: the server refused the user name or password"
             .to_string(),
@@ -1401,6 +1480,8 @@ fn a_stored_server_cause_still_decodes_and_promotes_nothing() {
         stored_job.0,
         weaver_server_core::jobs::model::HistoryStatus::Failed,
     );
+    history.failure_cause =
+        Some(weaver_server_core::jobs::job_failure::JobFailureCode::ServersUnavailable.into());
     history.error_message = Some("NNTP access denied".to_string());
     db.insert_job_history(&history).unwrap();
     let snapshot = db.semantic_candidate_snapshot(stored_job).unwrap().unwrap();
@@ -1572,7 +1653,8 @@ fn higher_score_supersession_preserves_reserved_lower_candidate_for_promotion() 
         higher_job.0,
         weaver_server_core::jobs::model::HistoryStatus::Failed,
     );
-    failed_higher.error_message = Some("decode corrupt data".to_string());
+    failed_higher.failure_cause =
+        Some(weaver_server_core::jobs::job_failure::JobFailureCode::CorruptArticles.into());
     db.insert_job_history(&failed_higher).unwrap();
     let claim = db
         .claim_semantic_promotion(higher_job)

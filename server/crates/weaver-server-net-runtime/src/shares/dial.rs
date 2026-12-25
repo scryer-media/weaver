@@ -74,7 +74,7 @@ impl ShareDial for ShareRouteDial {
         .await
         .unwrap_or_else(|_| {
             Err(DialError::Timeout {
-                stage: TimedOut::Stage("network route".into()),
+                stage: TimedOut::NetworkRoute,
             })
         })
         .map_err(|error| refused(&error))?;

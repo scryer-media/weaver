@@ -9,7 +9,9 @@ use super::fault::Shared;
 use super::intake::OUTSIDE_SAVE_FOLDERS;
 use super::restore::RestoreFault;
 use super::trackers::{PRIVATE_TAKES_NO_PEERS, UNKNOWN_TRACKERS, WEB_SEED_SCHEMES};
-use weaver_server_settings::categories::model::IncompleteFolderError;
+use weaver_server_base::runtime::panic_trap::Crash;
+use weaver_server_settings::categories::model::{CompletionParentError, IncompleteFolderError};
+use weaver_server_settings::settings::SeedingPolicyFault;
 use weaver_server_torrent_store::torrents::metainfo::MetainfoFault;
 use weaver_server_torrent_store::torrents::model::{
     MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS,
@@ -71,9 +73,8 @@ pub enum InvalidCause {
     NoCategory(String),
     #[error("file {index} is out of range: the torrent has {count} files")]
     FileOutOfRange { index: u32, count: usize },
-    // What the settings say is wrong with the policy.
     #[error("{0}")]
-    SeedingPolicy(String),
+    SeedingPolicy(SeedingPolicyFault),
     #[error("the torrent is already stopped")]
     AlreadyStopped,
     #[error("the torrent's files are being checked")]
@@ -158,7 +159,7 @@ pub enum AddInvalid {
     Unread(Shared<weaver_server_cross_seed::torrent::Unreadable>),
     // Why its category gives no save folder, as the settings say it.
     #[error("{0}")]
-    SaveFolder(String),
+    SaveFolder(CompletionParentError),
     #[error("{0}")]
     IncompleteFolder(IncompleteFolderError),
     #[error("no category {0}")]
@@ -236,9 +237,9 @@ pub enum RestoreHeld {
     // It is tried again.
     #[error("its restore is held: {0}")]
     Waits(Shared<RestoreFault>),
-    // It crashed the daemon, as its marker says it.
+    // It crashed the daemon.
     #[error("{0}")]
-    Crashed(String),
+    Crashed(Crash),
     #[error("{0}")]
     Sealed(Sealed),
 }

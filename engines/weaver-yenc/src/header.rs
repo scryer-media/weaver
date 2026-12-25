@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::decode::DecodeOptions;
-use crate::error::YencError;
+use crate::error::{ControlLine, HeaderFault, YencError};
 use crate::types::{YencHeaderDefects, YencMetadata};
 
 // Parsed =yend trailer fields.
@@ -39,10 +39,8 @@ pub fn is_control_line(line: &[u8], keyword: &[u8]) -> bool {
 }
 
 pub fn parse_ybegin_line(line: &[u8]) -> Result<YencMetadata, YencError> {
-    let content = strip_keyword(line, b"=ybegin").ok_or_else(|| YencError::InvalidHeader {
-        field: "=ybegin".to_string(),
-        reason: "missing =ybegin prefix".to_string(),
-    })?;
+    let content = strip_keyword(line, b"=ybegin")
+        .ok_or_else(|| YencError::InvalidHeader(HeaderFault::MissingPrefix(ControlLine::Begin)))?;
     let mut fields = YbeginFieldRefs::default();
     visit_fields(content, |key, value| {
         if key_eq_ascii_ignore_case(key, b"name") {
@@ -91,10 +89,8 @@ pub fn parse_ybegin_line(line: &[u8]) -> Result<YencMetadata, YencError> {
 }
 
 pub fn apply_ypart_line(line: &[u8], metadata: &mut YencMetadata) -> Result<(), YencError> {
-    let content = strip_keyword(line, b"=ypart").ok_or_else(|| YencError::InvalidHeader {
-        field: "=ypart".to_string(),
-        reason: "missing =ypart prefix".to_string(),
-    })?;
+    let content = strip_keyword(line, b"=ypart")
+        .ok_or_else(|| YencError::InvalidHeader(HeaderFault::MissingPrefix(ControlLine::Part)))?;
     let mut fields = YpartFieldRefs::default();
     visit_fields(content, |key, value| {
         if key_eq_ascii_ignore_case(key, b"begin") {
@@ -135,10 +131,8 @@ pub fn apply_ypart_line(line: &[u8], metadata: &mut YencMetadata) -> Result<(), 
 }
 
 pub fn parse_yend_line(line: &[u8]) -> Result<YendFields, YencError> {
-    let content = strip_keyword(line, b"=yend").ok_or_else(|| YencError::InvalidHeader {
-        field: "=yend".to_string(),
-        reason: "missing =yend prefix".to_string(),
-    })?;
+    let content = strip_keyword(line, b"=yend")
+        .ok_or_else(|| YencError::InvalidHeader(HeaderFault::MissingPrefix(ControlLine::End)))?;
     let mut fields = YendFieldRefs::default();
     visit_fields(content, |key, value| {
         if key_eq_ascii_ignore_case(key, b"size") {
@@ -554,7 +548,7 @@ pub(crate) fn parse_leading_headers(input: &[u8]) -> Result<(YencMetadata, usize
             crate::decode::MAX_HEADER_SCAN_BYTES,
         )
         .map(|off| off + after_ybegin)
-        .ok_or(YencError::MissingField("=ypart".to_string()))?;
+        .ok_or(YencError::MissingField(ControlLine::Part))?;
         let (ypart_line_end, after_ypart) = line_end(input, ypart_start);
 
         apply_ypart_line(&input[ypart_start..ypart_line_end], &mut metadata)?;
@@ -579,10 +573,7 @@ pub(crate) fn parse_trailer_at(
         // The kernel already stopped here, so there is no reading of this
         // article that keeps decoding. The streaming and fused decoders reject
         // it with this exact error.
-        return Err(YencError::InvalidHeader {
-            field: "=yend".to_string(),
-            reason: "unexpected trailing line after yEnc body".to_string(),
-        });
+        return Err(YencError::InvalidHeader(HeaderFault::TrailingLine));
     }
 
     parse_yend_line(line)
@@ -707,7 +698,10 @@ mod tests {
     #[test]
     fn parse_yend_line_rejects_non_yend_line() {
         let err = parse_yend_line(b"=ypart begin=1 end=10\r\n").unwrap_err();
-        assert!(matches!(err, YencError::InvalidHeader { field, .. } if field == "=yend"));
+        assert!(matches!(
+            err,
+            YencError::InvalidHeader(HeaderFault::MissingPrefix(ControlLine::End))
+        ));
     }
 
     #[test]

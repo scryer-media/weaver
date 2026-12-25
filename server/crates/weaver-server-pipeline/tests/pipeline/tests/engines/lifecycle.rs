@@ -12,6 +12,7 @@ use weaver_server_composition::{
 use weaver_server_pipeline::history::{
     nzbget_state::HistoryNzbgetStateQueries, queries::HistoryQueries,
 };
+use weaver_server_pipeline::jobs::job_failure::JobFailure;
 use weaver_server_pipeline::jobs::model::HistoryStatus;
 use weaver_server_pipeline::pipeline::tests::{
     control_fixture::{move_deferred, move_in_flight},
@@ -35,8 +36,8 @@ use weaver_server_composition::{
     FingerprintEvidence, JobSpec, MessageIds, SemanticCandidateSource, SemanticDuplicate,
     SemanticPromotionState, SemanticTerminalCause, SubmissionOrigin,
 };
-use weaver_server_pipeline::history::HistoryFailureKind;
 use weaver_server_pipeline::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
+use weaver_server_pipeline::jobs::job_failure::JobFailureCode;
 use weaver_server_pipeline::jobs::wait_reason::WaitCode;
 use weaver_server_pipeline::pipeline::tests::{
     dispatch_order_fixture::eligible,
@@ -58,8 +59,12 @@ async fn history(pipeline: &mut Pipeline, job: JobId) -> JobHistoryRow {
 }
 
 // Why the job's history row says it failed, `None` for a job that did not.
-fn failure_kind(pipeline: &Pipeline, job: JobId) -> Option<HistoryFailureKind> {
-    database(pipeline).nzbget_history_states(&[job.0]).unwrap()[&job.0].failure_kind
+fn failure_cause(pipeline: &Pipeline, job: JobId) -> Option<JobFailureCode> {
+    database(pipeline)
+        .get_job_history(job.0)
+        .unwrap()
+        .unwrap()
+        .failure_code()
 }
 
 // A second copy of the post `spec` names, posted again under other article
@@ -158,8 +163,8 @@ async fn the_last_server_refusing_credentials_fails_the_job(servers: &[u32], nam
     assert_eq!(row.status, HistoryStatus::Failed);
     let error = row.error_message.unwrap_or_default();
     assert_eq!(
-        failure_kind(&pipeline, job),
-        Some(HistoryFailureKind::Health),
+        failure_cause(&pipeline, job),
+        Some(JobFailureCode::MissingArticles),
         "{error}"
     );
     assert!(!error.starts_with("no file was delivered whole"), "{error}");
@@ -366,8 +371,8 @@ async fn a_lone_server_refusing_the_login_past_its_give_up_time_fails_the_job_fo
     let row = history(&mut pipeline, job).await;
     assert_eq!(row.status, HistoryStatus::Failed);
     assert_eq!(
-        failure_kind(&pipeline, job),
-        Some(HistoryFailureKind::Health)
+        failure_cause(&pipeline, job),
+        Some(JobFailureCode::MissingArticles)
     );
     let claims = database(&pipeline)
         .reconcile_semantic_promotion_claims(8)
@@ -443,8 +448,8 @@ async fn a_series_of_refused_probes_reaches_the_verdict_at_the_give_up_time() {
     let row = history(&mut pipeline, job).await;
     assert_eq!(row.status, HistoryStatus::Failed);
     assert_eq!(
-        failure_kind(&pipeline, job),
-        Some(HistoryFailureKind::Health)
+        failure_cause(&pipeline, job),
+        Some(JobFailureCode::MissingArticles)
     );
 }
 
@@ -515,8 +520,8 @@ async fn a_lone_anonymous_server_refusing_at_body_is_waited_for_then_fails_the_j
     assert_eq!(row.status, HistoryStatus::Failed);
     let error = row.error_message.unwrap_or_default();
     assert_eq!(
-        failure_kind(&pipeline, job),
-        Some(HistoryFailureKind::Health),
+        failure_cause(&pipeline, job),
+        Some(JobFailureCode::MissingArticles),
         "{error}"
     );
     assert!(
@@ -738,9 +743,11 @@ async fn a_password_failure_after_an_article_served_past_a_server_failure_promot
         )
         .await;
 
-        let reason = format!("{}the password is wrong", PASSWORD_MARKER);
+        let failure = JobFailure::password_needed("the password is wrong");
+        let reason = failure.to_string();
+        assert!(reason.starts_with(PASSWORD_MARKER));
         set_installed_status(&mut pipeline, job, JobStatus::Extracting);
-        fail_job(&mut pipeline, job, reason.clone());
+        fail_job(&mut pipeline, job, failure);
         let (error, cause, promotion) = failed_record(&mut pipeline, job).await;
         assert_eq!(error.as_deref(), Some(reason.as_str()), "{kind:?}");
         assert_eq!(
@@ -805,9 +812,11 @@ async fn a_password_failure_after_an_article_moved_past_a_refusing_server_promot
     )
     .await;
 
-    let reason = format!("{}the password is wrong", PASSWORD_MARKER);
+    let failure = JobFailure::password_needed("the password is wrong");
+    let reason = failure.to_string();
+    assert!(reason.starts_with(PASSWORD_MARKER));
     set_installed_status(&mut pipeline, job, JobStatus::Extracting);
-    fail_job(&mut pipeline, job, reason.clone());
+    fail_job(&mut pipeline, job, failure);
     let (error, cause, promotion) = failed_record(&mut pipeline, job).await;
     assert_eq!(error.as_deref(), Some(reason.as_str()));
     assert_eq!(cause, Some(SemanticTerminalCause::PasswordFailure));
@@ -848,11 +857,11 @@ async fn failed_record(
 }
 
 // A job with an article a refusing server was never asked for, failed in
-// `stage` for `reason`, against the same job with no server refusing. With
+// `stage` for `failure`, against the same job with no server refusing. With
 // `at_once` the refused article is booked the moment no server may serve it.
 async fn failed_past_a_refusal_and_without(
     stage: JobStatus,
-    reason: &str,
+    failure: &JobFailure,
     at_once: bool,
 ) -> [(
     Option<String>,
@@ -865,41 +874,37 @@ async fn failed_past_a_refusal_and_without(
             with_an_article_lost_by(refusing, at_once && refusing).await;
         assert_eq!(login_refusal_words(&pipeline, job).is_some(), refusing);
         set_installed_status(&mut pipeline, job, stage.clone());
-        fail_job(&mut pipeline, job, reason.to_string());
+        fail_job(&mut pipeline, job, failure.clone());
         records.push(failed_record(&mut pipeline, job).await);
     }
     records.try_into().unwrap()
 }
 
-// A failure in `stage` for `reason` past a refusing server, the article
+// A failure in `stage` for `failure` past a refusing server, the article
 // booked either way, ends as it does with no server refusing: the same
-// reason with nothing added, the same cause, and a duplicate promoted. The
-// typed cause is the last one an article's failure recorded, the missing
-// article, as it is on a job no server refuses; the history row reads a
-// password failure from the reason.
+// reason with nothing added, the same `cause`, and a duplicate promoted.
+// The cause is the failure's own, not that of the article that was lost.
 async fn a_failure_past_a_refusing_server_keeps_its_own_cause_and_promotion(
     stage: JobStatus,
-    reason: &str,
+    failure: JobFailure,
+    cause: SemanticTerminalCause,
 ) {
     for at_once in [false, true] {
         let [refused, plain] =
-            failed_past_a_refusal_and_without(stage.clone(), reason, at_once).await;
+            failed_past_a_refusal_and_without(stage.clone(), &failure, at_once).await;
         assert_eq!(refused, plain, "at once: {at_once}");
-        assert_eq!(refused.0.as_deref(), Some(reason));
-        assert_eq!(
-            refused.1,
-            Some(SemanticTerminalCause::MissingArticlesOrLowHealth)
-        );
+        assert_eq!(refused.0, Some(failure.to_string()));
+        assert_eq!(refused.1, Some(cause));
         assert_eq!(refused.2, SemanticPromotionState::Pending);
     }
 }
 
 #[tokio::test]
 async fn a_wrong_password_past_a_refusing_server_keeps_its_own_cause_and_promotion() {
-    let reason = format!("{}the password is wrong", PASSWORD_MARKER);
     a_failure_past_a_refusing_server_keeps_its_own_cause_and_promotion(
         JobStatus::Extracting,
-        &reason,
+        JobFailure::password_needed("the password is wrong"),
+        SemanticTerminalCause::PasswordFailure,
     )
     .await;
 }
@@ -908,7 +913,8 @@ async fn a_wrong_password_past_a_refusing_server_keeps_its_own_cause_and_promoti
 async fn a_failed_repair_past_a_refusing_server_keeps_its_own_cause_and_promotion() {
     a_failure_past_a_refusing_server_keeps_its_own_cause_and_promotion(
         JobStatus::Repairing,
-        "repair failed: not enough recovery blocks",
+        JobFailure::repair_failed("repair failed: not enough recovery blocks"),
+        SemanticTerminalCause::RepairFailure,
     )
     .await;
 }
@@ -917,7 +923,8 @@ async fn a_failed_repair_past_a_refusing_server_keeps_its_own_cause_and_promotio
 async fn a_failed_unpack_past_a_refusing_server_keeps_its_own_cause_and_promotion() {
     a_failure_past_a_refusing_server_keeps_its_own_cause_and_promotion(
         JobStatus::Extracting,
-        "extraction failed: the archive is damaged",
+        JobFailure::archive_unreadable("extraction failed: the archive is damaged"),
+        SemanticTerminalCause::ArchiveOrUnpackFailure,
     )
     .await;
 }
@@ -930,7 +937,11 @@ async fn a_failure_for_want_of_articles_past_a_refusing_server_names_it() {
     let mut records = Vec::new();
     for refusing in [true, false] {
         let (_temp_dir, mut pipeline, _, job, _) = with_an_article_lost(refusing).await;
-        fail_on_health(&mut pipeline, job, "the post cannot complete".to_string());
+        fail_on_health(
+            &mut pipeline,
+            job,
+            JobFailure::missing_articles("the post cannot complete"),
+        );
         records.push(failed_record(&mut pipeline, job).await);
     }
     assert_eq!(
@@ -973,7 +984,7 @@ async fn a_job_its_recovery_covers_completes_past_an_article_a_refusing_server_n
         let row = history(&mut pipeline, job).await;
         assert_eq!(row.status, HistoryStatus::Complete);
         assert_eq!(row.error_message, None);
-        assert_eq!(failure_kind(&pipeline, job), None);
+        assert_eq!(failure_cause(&pipeline, job), None);
         assert!(!has_login_refusals(&pipeline, job));
         assert_eq!(
             database(&pipeline)
@@ -987,9 +998,11 @@ async fn a_job_its_recovery_covers_completes_past_an_article_a_refusing_server_n
         // its own.
         assert!(!has_terminal_cause(&pipeline, job));
         insert_active_job(&mut pipeline, job, scenario.spec()).await;
-        let reason = format!("{}the password is wrong", PASSWORD_MARKER);
+        let failure = JobFailure::password_needed("the password is wrong");
+        let reason = failure.to_string();
+        assert!(reason.starts_with(PASSWORD_MARKER));
         set_installed_status(&mut pipeline, job, JobStatus::Extracting);
-        fail_job(&mut pipeline, job, reason.clone());
+        fail_job(&mut pipeline, job, failure);
         let (error, cause, _) = failed_record(&mut pipeline, job).await;
         assert_eq!(error.as_deref(), Some(reason.as_str()));
         assert_eq!(cause, Some(SemanticTerminalCause::PasswordFailure));
@@ -1279,7 +1292,9 @@ async fn a_final_move_that_fails_fails_the_job() {
 
     match job_status(&pipeline, JOB) {
         Some(JobStatus::Failed { error }) => assert!(
-            error.contains("failed to reserve a complete directory"),
+            error
+                .to_string()
+                .contains("failed to reserve a complete directory"),
             "unexpected failure: {error}"
         ),
         other => panic!("the job did not fail: {other:?}"),
@@ -1559,9 +1574,10 @@ async fn a_job_ruled_failed_after_post_processing_is_announced_failed() {
     let row = history(&mut pipeline, job).await;
     assert_eq!(row.status, HistoryStatus::Failed);
     match terminal {
-        PipelineEvent::JobFailed { job_id, error } => {
+        PipelineEvent::JobFailed { job_id, failure } => {
             assert_eq!(job_id, job);
-            assert_eq!(Some(error), row.error_message);
+            assert_eq!(Some(failure.code()), row.failure_code());
+            assert_eq!(Some(failure.to_string()), row.error_message);
         }
         other => panic!("a failed job was announced as {other:?}"),
     }

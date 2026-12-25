@@ -13,7 +13,7 @@ use std::{
 use crate::dht::Dht;
 use crate::natpmp::{GatewayRoute, NatPmpMapper};
 use crate::port_mapper::{PortMapper, TRANSPORT_COUNT, TRANSPORTS};
-use crate::route_interface::{RouteInterface, ipv6_route_interfaces, route_interface};
+use crate::route_interface::{RouteFault, RouteInterface, ipv6_route_interfaces, route_interface};
 use crate::torrent_state::live::{
     peers::connect_order::{ConnectOrder, OurEndpoints},
     peers::holepunch::is_local,
@@ -218,17 +218,17 @@ pub(super) struct Planned {
 /// leaves through, and a mapper of each kind on one of them.
 pub(super) trait MapperSource {
     /// The IPv4 interface the session's traffic leaves through.
-    fn ipv4_interface(&self) -> Result<RouteInterface, String>;
+    fn ipv4_interface(&self) -> Result<RouteInterface, RouteFault>;
 
     /// The global IPv6 addresses the session maps from over PCP, the one
     /// it announces first (see [`ipv6_route_interfaces`]).
-    fn ipv6_interfaces(&self, listen: Ipv6Addr) -> Result<Vec<RouteInterface>, String>;
+    fn ipv6_interfaces(&self, listen: Ipv6Addr) -> Result<Vec<RouteInterface>, RouteFault>;
 
     /// A UPnP mapper searching from `interface`.
     fn upnp(
         &self,
         requests: Vec<PortMapRequest>,
-        interface: Result<RouteInterface, String>,
+        interface: Result<RouteInterface, RouteFault>,
     ) -> anyhow::Result<Box<dyn PortMapper>>;
 
     /// A NAT-PMP / PCP mapper asking `interface`'s gateway, or for an IPv6
@@ -236,7 +236,7 @@ pub(super) trait MapperSource {
     fn natpmp(
         &self,
         requests: Vec<PortMapRequest>,
-        interface: Result<RouteInterface, String>,
+        interface: Result<RouteInterface, RouteFault>,
         ipv6: bool,
     ) -> Box<dyn PortMapper>;
 }
@@ -337,7 +337,7 @@ fn ipv6_mappers(
     requests: &[PortMapRequest],
     source: &dyn MapperSource,
 ) -> Vec<Planned> {
-    let interfaces: Vec<Result<RouteInterface, String>> = match source.ipv6_interfaces(listen) {
+    let interfaces: Vec<Result<RouteInterface, RouteFault>> = match source.ipv6_interfaces(listen) {
         Ok(each) => each.into_iter().map(Ok).collect(),
         Err(e) => vec![Err(e)],
     };
@@ -366,20 +366,18 @@ struct SessionMappers<'a> {
 }
 
 impl MapperSource for SessionMappers<'_> {
-    fn ipv4_interface(&self) -> Result<RouteInterface, String> {
+    fn ipv4_interface(&self) -> Result<RouteInterface, RouteFault> {
         route_interface(self.device, self.session.http_clients.as_ref())
-            .map_err(|e| format!("{e:#}"))
     }
 
-    fn ipv6_interfaces(&self, listen: Ipv6Addr) -> Result<Vec<RouteInterface>, String> {
+    fn ipv6_interfaces(&self, listen: Ipv6Addr) -> Result<Vec<RouteInterface>, RouteFault> {
         ipv6_route_interfaces(listen, self.device, self.session.http_clients.as_ref())
-            .map_err(|e| format!("{e:#}"))
     }
 
     fn upnp(
         &self,
         requests: Vec<PortMapRequest>,
-        interface: Result<RouteInterface, String>,
+        interface: Result<RouteInterface, RouteFault>,
     ) -> anyhow::Result<Box<dyn PortMapper>> {
         let opts = UpnpPortForwarderOptions {
             description: self.session.identity.user_agent.clone(),
@@ -397,10 +395,10 @@ impl MapperSource for SessionMappers<'_> {
     fn natpmp(
         &self,
         requests: Vec<PortMapRequest>,
-        interface: Result<RouteInterface, String>,
+        interface: Result<RouteInterface, RouteFault>,
         ipv6: bool,
     ) -> Box<dyn PortMapper> {
-        let route = interface.and_then(|i| GatewayRoute::of(&i).map_err(|e| format!("{e:#}")));
+        let route = interface.and_then(|i| GatewayRoute::of(&i));
         let mapper = NatPmpMapper::new(route, requests, None, self.session.http_clients.clone());
         Box::new(if ipv6 { mapper.ipv6() } else { mapper })
     }
@@ -654,7 +652,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use std::{
-        net::{IpAddr, Ipv6Addr},
+        net::{IpAddr, Ipv4Addr, Ipv6Addr},
         sync::{Arc, Mutex},
     };
 
@@ -664,7 +662,7 @@ mod tests {
 
     use super::{MapperSource, Planned, Reports, port_mappers};
     use crate::port_mapper::PortMapper;
-    use crate::route_interface::RouteInterface;
+    use crate::route_interface::{RouteFault, RouteInterface};
     use crate::session::{Session, SessionOptions};
     use crate::session_stats::network::{PortMapResult, PortMapper as MapperStat};
     use crate::tracker::ToldPorts;
@@ -768,11 +766,11 @@ mod tests {
     /// `local_port`, granted 50000 plus the number made before it, and is
     /// noted with the address of the interface it was made on.
     struct Scripted {
-        ipv4: Result<RouteInterface, String>,
-        ipv6: Result<Vec<RouteInterface>, String>,
+        ipv4: Result<RouteInterface, RouteFault>,
+        ipv6: Result<Vec<RouteInterface>, RouteFault>,
         upnp_fails: bool,
         local_port: u16,
-        made: Mutex<Vec<(&'static str, Result<IpAddr, String>)>>,
+        made: Mutex<Vec<(&'static str, Result<IpAddr, RouteFault>)>>,
     }
 
     impl Scripted {
@@ -780,7 +778,7 @@ mod tests {
             &self,
             transport: PortmapTransport,
             name: &'static str,
-            interface: Result<RouteInterface, String>,
+            interface: Result<RouteInterface, RouteFault>,
         ) -> Box<dyn PortMapper> {
             let mut made = self.made.lock().unwrap();
             let external_port = 50000 + u16::try_from(made.len()).unwrap();
@@ -795,18 +793,18 @@ mod tests {
     }
 
     impl MapperSource for Scripted {
-        fn ipv4_interface(&self) -> Result<RouteInterface, String> {
+        fn ipv4_interface(&self) -> Result<RouteInterface, RouteFault> {
             self.ipv4.clone()
         }
 
-        fn ipv6_interfaces(&self, _listen: Ipv6Addr) -> Result<Vec<RouteInterface>, String> {
+        fn ipv6_interfaces(&self, _listen: Ipv6Addr) -> Result<Vec<RouteInterface>, RouteFault> {
             self.ipv6.clone()
         }
 
         fn upnp(
             &self,
             _requests: Vec<PortMapRequest>,
-            interface: Result<RouteInterface, String>,
+            interface: Result<RouteInterface, RouteFault>,
         ) -> anyhow::Result<Box<dyn PortMapper>> {
             if self.upnp_fails {
                 anyhow::bail!("no client");
@@ -817,7 +815,7 @@ mod tests {
         fn natpmp(
             &self,
             _requests: Vec<PortMapRequest>,
-            interface: Result<RouteInterface, String>,
+            interface: Result<RouteInterface, RouteFault>,
             ipv6: bool,
         ) -> Box<dyn PortMapper> {
             if ipv6 {
@@ -825,6 +823,23 @@ mod tests {
             } else {
                 self.fake(PortmapTransport::NatPmp, "natpmp_forward", interface)
             }
+        }
+    }
+
+    fn no_route() -> RouteFault {
+        RouteFault::NoRoute {
+            to: (Ipv4Addr::new(192, 0, 2, 1), 9).into(),
+        }
+    }
+
+    fn no_list() -> RouteFault {
+        RouteFault::Interfaces(Arc::new(std::io::Error::other("no list")))
+    }
+
+    // What a shape says of a family it never asks for.
+    fn unused() -> RouteFault {
+        RouteFault::NoIpv4 {
+            device: "unused".into(),
         }
     }
 
@@ -838,7 +853,7 @@ mod tests {
 
     /// A mapper that starts: its task, the address of its interface or why
     /// there is none, and whether its reports are announced.
-    type Started = (&'static str, Result<&'static str, &'static str>, bool);
+    type Started = (&'static str, Result<&'static str, RouteFault>, bool);
 
     /// One session shape: where it listens, what the system shows, the
     /// mappers that start (task, interface address, announced) and the
@@ -847,8 +862,8 @@ mod tests {
         name: &'static str,
         listen: &'static str,
         ipv4_only: bool,
-        ipv4: Result<RouteInterface, String>,
-        ipv6: Result<Vec<RouteInterface>, String>,
+        ipv4: Result<RouteInterface, RouteFault>,
+        ipv6: Result<Vec<RouteInterface>, RouteFault>,
         upnp_fails: bool,
         started: Option<Vec<Started>>,
         told: (Option<u16>, Option<u16>),
@@ -868,7 +883,7 @@ mod tests {
                 listen: "0.0.0.0",
                 ipv4_only: false,
                 ipv4: en0(),
-                ipv6: Err("unused".into()),
+                ipv6: Err(unused()),
                 upnp_fails: false,
                 started: Some(vec![
                     ("upnp_forward", Ok("192.168.1.10"), true),
@@ -881,7 +896,7 @@ mod tests {
                 listen: "0.0.0.0",
                 ipv4_only: false,
                 ipv4: en0(),
-                ipv6: Err("unused".into()),
+                ipv6: Err(unused()),
                 upnp_fails: true,
                 started: Some(vec![("natpmp_forward", Ok("192.168.1.10"), true)]),
                 told: (Some(50000), None),
@@ -891,7 +906,7 @@ mod tests {
                 listen: "0.0.0.0",
                 ipv4_only: false,
                 ipv4: Ok(interface("lo0", "127.0.0.1")),
-                ipv6: Err("unused".into()),
+                ipv6: Err(unused()),
                 upnp_fails: false,
                 started: Some(vec![]),
                 told: (None, None),
@@ -900,12 +915,12 @@ mod tests {
                 name: "IPv4 any with no interface found",
                 listen: "0.0.0.0",
                 ipv4_only: false,
-                ipv4: Err("no route".into()),
-                ipv6: Err("unused".into()),
+                ipv4: Err(no_route()),
+                ipv6: Err(unused()),
                 upnp_fails: false,
                 started: Some(vec![
-                    ("upnp_forward", Err("no route"), true),
-                    ("natpmp_forward", Err("no route"), true),
+                    ("upnp_forward", Err(no_route()), true),
+                    ("natpmp_forward", Err(no_route()), true),
                 ]),
                 told: (Some(50001), None),
             },
@@ -914,7 +929,7 @@ mod tests {
                 listen: "127.0.0.1",
                 ipv4_only: false,
                 ipv4: en0(),
-                ipv6: Err("unused".into()),
+                ipv6: Err(unused()),
                 upnp_fails: false,
                 started: None,
                 told: (None, None),
@@ -975,12 +990,12 @@ mod tests {
                 listen: "::",
                 ipv4_only: false,
                 ipv4: en0(),
-                ipv6: Err("no list".into()),
+                ipv6: Err(no_list()),
                 upnp_fails: false,
                 started: Some(vec![
                     ("upnp_forward", Ok("192.168.1.10"), true),
                     ("natpmp_forward", Ok("192.168.1.10"), true),
-                    ("pcp_ipv6_forward", Err("no list"), true),
+                    ("pcp_ipv6_forward", Err(no_list()), true),
                 ]),
                 told: (Some(50001), Some(50002)),
             },
@@ -1032,7 +1047,7 @@ mod tests {
                 started
                     .into_iter()
                     .map(|(name, at, announced)| {
-                        let at = at.map(|ip| ip.parse().unwrap()).map_err(str::to_owned);
+                        let at = at.map(|ip| ip.parse().unwrap());
                         (name, at, announced)
                     })
                     .collect::<Vec<_>>()
@@ -1078,7 +1093,7 @@ mod tests {
             })
         };
         assert_eq!(
-            named(&natpmp(Err("none".into()))),
+            named(&natpmp(Err(no_route()))),
             (PortmapTransport::NatPmp, "natpmp_forward")
         );
         assert_eq!(
@@ -1086,16 +1101,15 @@ mod tests {
             (PortmapTransport::PcpIpv6, "natpmp_forward")
         );
         assert_eq!(
-            named(&natpmp(Err("none".into())).ipv6()),
+            named(&natpmp(Err(no_route())).ipv6()),
             (PortmapTransport::PcpIpv6, "pcp_ipv6_forward")
         );
         assert_eq!(
             named(&natpmp(v6_route()).ipv6()),
             (PortmapTransport::PcpIpv6, "pcp_ipv6_forward")
         );
-        let upnp =
-            UpnpPortForwarder::new(requests.clone(), None, Err("none".into()), clients.clone())
-                .unwrap();
+        let upnp = UpnpPortForwarder::new(requests.clone(), None, Err(no_route()), clients.clone())
+            .unwrap();
         assert_eq!(named(&upnp), (PortmapTransport::Upnp, "upnp_forward"));
     }
 

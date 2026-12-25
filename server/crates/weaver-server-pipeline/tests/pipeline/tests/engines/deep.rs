@@ -29,7 +29,7 @@ use super::restart::{
 use super::sevenz::{SECRET, container, members as sevenz_members};
 use super::streams::{tar, xz};
 use super::zip::{archive as zip_archive, members as zip_members, stored as zip_stored};
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::scenarios::encrypted_store_set;
 use crate::pipeline::tests::direct_store::{
     obfuscate_volumes, protected_store_set, single_member_store_set,
@@ -181,8 +181,8 @@ async fn two_sets_two_deep_one_short_of_blocks_end_partial_with_the_other_sets_f
         graph.failure
     );
     assert_eq!(
-        graph.failure_kind,
-        Some(HistoryFailureKind::Repair),
+        graph.failure_cause,
+        Some(JobFailureCode::RepairFailed),
         "{:?}",
         graph.graph().delivery
     );
@@ -553,7 +553,7 @@ async fn a_compressed_rar_two_deep_whose_password_never_comes_ends_partial_with_
         graph.status,
         graph.failure
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Password));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
     assert_eq!(
         graph.files.keys().cloned().collect::<Vec<_>>(),
         ["beacon.bin", "candle.mkv", "cinder.rar"].map(delivered)
@@ -719,7 +719,10 @@ async fn a_compressed_aes_7z_two_deep_whose_password_never_comes_ends_as_at_the_
             outcome.status,
             outcome.failure
         );
-        assert_eq!(outcome.failure_kind, Some(HistoryFailureKind::Password));
+        assert_eq!(
+            outcome.failure_cause,
+            Some(JobFailureCode::PasswordRequired)
+        );
         assert_eq!(
             outcome.graph().delivery.withheld,
             vec![("cinder.7z".to_owned(), Why::EncryptedHeader)]

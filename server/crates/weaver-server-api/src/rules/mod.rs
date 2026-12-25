@@ -17,79 +17,26 @@ use weaver_server_rules_store::RulesStoreError;
 use crate::auth::graphql_error;
 use crate::observability::{join_error, state_error};
 use crate::refusal_code::RefusalCode;
+pub use crate::refusal_code::RuleErrorCode;
 
-/// Why the API of rules refuses a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleErrorCode {
-    Unavailable,
-    Refused,
-    FormRefused,
-    FormTooLarge,
-    FieldUnknown,
-    RevisionMoved,
-    MatchesMoved,
-    NameTaken,
-    NameInvalid,
-    LimitReached,
-    TextTooLarge,
-    RevisionsExhausted,
-    PositionInvalid,
-}
-
-impl RuleErrorCode {
-    #[cfg(test)]
-    pub(crate) const ALL: &'static [Self] = &[
-        Self::Unavailable,
-        Self::Refused,
-        Self::FormRefused,
-        Self::FormTooLarge,
-        Self::FieldUnknown,
-        Self::RevisionMoved,
-        Self::MatchesMoved,
-        Self::NameTaken,
-        Self::NameInvalid,
-        Self::LimitReached,
-        Self::TextTooLarge,
-        Self::RevisionsExhausted,
-        Self::PositionInvalid,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Unavailable => "RULES_UNAVAILABLE",
-            Self::Refused => "RULE_REFUSED",
-            Self::FormRefused => "RULE_FORM_REFUSED",
-            Self::FormTooLarge => "RULE_FORM_TOO_LARGE",
-            Self::FieldUnknown => "RULE_FIELD_UNKNOWN",
-            Self::RevisionMoved => "RULE_REVISION_MOVED",
-            Self::MatchesMoved => "RULE_MATCHES_MOVED",
-            Self::NameTaken => "RULE_NAME_TAKEN",
-            Self::NameInvalid => "RULE_NAME_INVALID",
-            Self::LimitReached => "RULE_LIMIT_REACHED",
-            Self::TextTooLarge => "RULE_TEXT_TOO_LARGE",
-            Self::RevisionsExhausted => "RULE_REVISIONS_EXHAUSTED",
-            Self::PositionInvalid => "RULE_POSITION_INVALID",
-        }
-    }
-
-    pub(crate) fn error(self, message: impl Into<String>) -> Error {
-        graphql_error(RefusalCode::Rule(self), message)
-    }
+// A refusal under a code of the rules' own.
+pub(crate) fn refused(code: RuleErrorCode, message: impl Into<String>) -> Error {
+    graphql_error(RefusalCode::Rule(code), message)
 }
 
 pub(crate) fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a Arc<Rules>> {
     ctx.data_opt::<Arc<Rules>>()
-        .ok_or_else(|| RuleErrorCode::Unavailable.error("this server has no rules"))
+        .ok_or_else(|| refused(RuleErrorCode::Unavailable, "this server has no rules"))
 }
 
 pub(crate) fn rules_error(error: RulesError) -> Error {
     let message = error.to_string();
     match error {
         RulesError::Store(error) => store_error(error),
-        RulesError::Refused(_) => RuleErrorCode::Refused.error(message),
-        RulesError::Form(_) => RuleErrorCode::FormRefused.error(message),
+        RulesError::Refused(_) => refused(RuleErrorCode::Refused, message),
+        RulesError::Form(_) => refused(RuleErrorCode::FormRefused, message),
         RulesError::FormTooLarge(EncodeError::TooLarge) => {
-            RuleErrorCode::FormTooLarge.error(message)
+            refused(RuleErrorCode::FormTooLarge, message)
         }
         RulesError::RevisionMoved { given, found } => {
             moved(RuleErrorCode::RevisionMoved, message, given.0, found.0)
@@ -135,7 +82,7 @@ pub(crate) fn store_error(error: RulesStoreError) -> Error {
 
 // What the caller saw is no longer so: `params` has both numbers.
 fn moved(code: RuleErrorCode, message: String, given: u32, found: u32) -> Error {
-    code.error(message).extend_with(|_, extensions| {
+    refused(code, message).extend_with(|_, extensions| {
         extensions.set(
             "params",
             async_graphql::value!({ "given": given, "found": found }),

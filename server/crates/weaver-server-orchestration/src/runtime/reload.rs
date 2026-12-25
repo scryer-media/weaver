@@ -13,9 +13,9 @@ pub enum NntpRuntimeFault {
         stored - max
     )]
     ServersPastLimit { stored: usize, max: usize },
-    // A server's route, in the words the network layer gives.
+    // Why the network layer built no route for a server.
     #[error("{0}")]
-    Route(String),
+    Route(crate::proxies::RouteError),
     #[error("{0}")]
     PoolTooLarge(weaver_nntp::pool::PoolTooLarge),
 }

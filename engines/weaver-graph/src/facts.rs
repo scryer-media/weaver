@@ -19,7 +19,8 @@ mod sealed;
 #[cfg(any(test, feature = "test-support"))]
 pub use sealed::sealed_encodes;
 pub use sealed::{
-    Change, Give, Part, Sealed, Shelf, Take, Taken, decode_parts, encode_parts, encode_since,
+    Change, Give, Part, PartsFault, Sealed, Shelf, Take, Taken, decode_parts, encode_parts,
+    encode_since,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +76,7 @@ impl Facts {
             _ => {}
         }
         let state: T = decode_parts(&self.bytes, &self.parts)
-            .map_err(|reason| RestoreError::Decode { kind, reason })?;
+            .map_err(|fault| RestoreError::Decode { kind, fault })?;
         match state.impossible() {
             Some(reason) => Err(RestoreError::Impossible { kind, reason }),
             None => Ok(state),
@@ -90,12 +91,12 @@ pub trait Durable: Serialize + DeserializeOwned {
 
     // Each sealed value the state holds, in the order its encoding meets
     // them.
-    fn parts(&self, _take: &mut Take) -> Result<(), String> {
+    fn parts(&self, _take: &mut Take) -> Result<(), PartsFault> {
         Ok(())
     }
 
     // Each sealed value of a decoded state its parts, in the same order.
-    fn restore_parts(&mut self, _give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, _give: &mut Give) -> Result<(), PartsFault> {
         Ok(())
     }
 
@@ -120,8 +121,8 @@ pub enum RestoreError {
     Version { kind: Kind, version: u16 },
     #[error("facts of {found} offered as {expected}")]
     Kind { expected: Kind, found: Kind },
-    #[error("{kind} facts do not decode: {reason}")]
-    Decode { kind: Kind, reason: String },
+    #[error("{kind} facts do not decode: {fault}")]
+    Decode { kind: Kind, fault: PartsFault },
     #[error("{kind} facts describe an impossible state: {reason}")]
     Impossible { kind: Kind, reason: &'static str },
     #[error("tree record node {}: {reason}", node.0)]

@@ -462,11 +462,11 @@ mod tests {
         let cases = [
             (RssServiceError::FeedNotFound(4), "NOT_FOUND"),
             (
-                RssServiceError::Parse("no channel".into()),
+                RssServiceError::Parse(crate::rss::FeedUnread::Script("no channel".into())),
                 "FEED_UNREADABLE",
             ),
             (
-                RssServiceError::Http("status 503".into()),
+                RssServiceError::Http(crate::rss::FeedUnfetched::NoRoute),
                 "FEED_UNREADABLE",
             ),
             (RssServiceError::RoutesChanging, "CONFLICT"),

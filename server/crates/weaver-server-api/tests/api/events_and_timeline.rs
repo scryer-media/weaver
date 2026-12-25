@@ -3,6 +3,7 @@
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
+use weaver_server_core::history::event_kind::{EventKind, StoredEventKind};
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
@@ -162,6 +163,7 @@ async fn job_detail_snapshot_names_the_servers_that_served_an_archived_job() {
         job_hash: None,
         name: "attributed-job".to_string(),
         status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 4_096,
         downloaded_bytes: 4_096,
@@ -209,12 +211,11 @@ async fn job_detail_snapshot_names_the_servers_that_served_an_archived_job() {
 #[tokio::test]
 async fn script_job_events_keep_their_own_kind() {
     use weaver_server_core::post_processing::directives::ScriptLogLevel;
-    use weaver_server_core::post_processing::executor::SCRIPT_EVENT_KIND;
 
     let h = TestHarness::new().await;
     let job_id = 424_242;
     let stored = [
-        (SCRIPT_EVENT_KIND, "POST_PROCESSING_SCRIPT"),
+        (EventKind::PostProcessingScript, "POST_PROCESSING_SCRIPT"),
         (ScriptLogLevel::Error.event_kind(), "SCRIPT_ERROR"),
         (ScriptLogLevel::Warning.event_kind(), "SCRIPT_WARNING"),
         (ScriptLogLevel::Info.event_kind(), "SCRIPT_OUTPUT"),
@@ -224,11 +225,17 @@ async fn script_job_events_keep_their_own_kind() {
     let db = h.db.clone();
     tokio::task::spawn_blocking(move || {
         for (index, (kind, _)) in stored.iter().enumerate() {
-            db.insert_job_event(job_id, 1_000 + index as i64, kind, kind, None)
+            db.insert_job_event(job_id, 1_000 + index as i64, *kind, kind.as_str(), None)
                 .unwrap();
         }
-        db.insert_job_event(job_id, 2_000, "NotAKindTheApiNames", "unnamed", None)
-            .unwrap();
+        db.insert_job_event(
+            job_id,
+            2_000,
+            StoredEventKind::of_stored("NotAKindTheApiNames"),
+            "unnamed",
+            None,
+        )
+        .unwrap();
     })
     .await
     .unwrap();
@@ -253,7 +260,11 @@ async fn script_job_events_keep_their_own_kind() {
                 )
             })
             .collect();
-        assert_eq!(kinds, stored.to_vec(), "{query}");
+        assert_eq!(
+            kinds,
+            stored.map(|(kind, word)| (kind.as_str(), word)),
+            "{query}"
+        );
     }
 }
 
@@ -265,7 +276,7 @@ async fn job_events_return_the_newest_window_and_page_back_from_it() {
         .map(|n| weaver_server_core::JobEvent {
             job_id,
             timestamp: 1_000 + n,
-            kind: "JobCreated".to_string(),
+            kind: EventKind::JobCreated.into(),
             message: format!("event {n}"),
             file_id: None,
         })
@@ -321,7 +332,7 @@ fn stored_events(job_id: u64, range: std::ops::Range<i64>) -> Vec<weaver_server_
         .map(|n| weaver_server_core::JobEvent {
             job_id,
             timestamp: 1_000 + n,
-            kind: "JobCreated".to_string(),
+            kind: EventKind::JobCreated.into(),
             message: format!("event {n}"),
             file_id: None,
         })
@@ -409,6 +420,7 @@ async fn job_detail_snapshot_carries_the_newest_100_events_and_the_count() {
         job_hash: None,
         name: "Windowed".to_string(),
         status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

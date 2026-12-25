@@ -164,7 +164,7 @@ pub(crate) fn job_event_row(
     Some(weaver_server_core::JobEvent {
         job_id,
         timestamp,
-        kind: format!("{:?}", gql.kind),
+        kind: weaver_server_core::history::event_kind::EventKind::from(gql.kind).into(),
         message: gql.message,
         file_id: gql.file_id,
     })
@@ -309,6 +309,7 @@ async fn flush_job_event_batch(db: &Database, batch: &mut Vec<weaver_server_core
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weaver_server_core::history::event_kind::{EventKind, StoredEventKind};
     use weaver_server_core::history::queries::HistoryQueries;
     use weaver_server_core::history::timeline::HistoryTimelineQueries;
     use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
@@ -511,7 +512,7 @@ mod tests {
 
         let events = db.get_job_events(7).unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, "ArchiveDemoted");
+        assert_eq!(events[0].kind, EventKind::ArchiveDemoted.into());
         assert_eq!(
             events[0].message,
             "lantern.tar: tar archive given up because its damage could not be repaired (unrepairable)"
@@ -542,7 +543,7 @@ mod tests {
 
         let events = db.get_job_events(7).unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, "SfvMismatch");
+        assert_eq!(events[0].kind, EventKind::SfvMismatch.into());
         assert_eq!(
             events[0].message,
             "lantern.mkv does not match its CRC32 in lantern.sfv"
@@ -579,14 +580,14 @@ mod tests {
         let reopened = Database::open(&path).unwrap();
         let events = reopened.get_job_events(7).unwrap();
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].kind, "RepairComplete");
+        assert_eq!(events[0].kind, EventKind::RepairComplete.into());
         assert!(events[0].message.starts_with("3 blocks repaired."));
         assert!(
             events[0]
                 .message
                 .contains("original carrier could not be restored byte for byte")
         );
-        assert_eq!(events[1].kind, "JobCompleted");
+        assert_eq!(events[1].kind, EventKind::JobCompleted.into());
         assert!(events[0].file_id.is_none());
     }
 
@@ -649,7 +650,7 @@ mod tests {
         for id in [7, 8] {
             let events = db.get_job_events(id).unwrap();
             assert_eq!(events.len(), 2);
-            assert_eq!(events[1].kind, "RepairComplete");
+            assert_eq!(events[1].kind, EventKind::RepairComplete.into());
         }
         shutdown.notify_one();
         task.await.unwrap();
@@ -701,7 +702,9 @@ mod tests {
             &tx,
             PipelineEvent::JobFailed {
                 job_id: JobId(7),
-                error: "no file was delivered whole".to_string(),
+                failure: weaver_server_core::jobs::job_failure::JobFailure::files_damaged(
+                    "no file was delivered whole",
+                ),
             },
         );
 
@@ -711,7 +714,7 @@ mod tests {
                 break;
             }
         }
-        let kinds = |db: &Database| -> Vec<String> {
+        let kinds = |db: &Database| -> Vec<StoredEventKind> {
             db.get_job_events(7)
                 .unwrap()
                 .into_iter()
@@ -721,7 +724,13 @@ mod tests {
         let heard = kinds(&db);
         assert_eq!(
             heard,
-            ["JobPaused", "JobResumed", "DownloadStarted", "JobFailed"],
+            [
+                EventKind::JobPaused,
+                EventKind::JobResumed,
+                EventKind::DownloadStarted,
+                EventKind::JobFailed,
+            ]
+            .map(StoredEventKind::from),
             "the job's event list when its terminal event is heard"
         );
         sent.await.unwrap();

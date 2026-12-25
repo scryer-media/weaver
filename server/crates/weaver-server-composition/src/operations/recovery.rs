@@ -21,12 +21,10 @@ use crate::Database;
 use crate::history::HistoryFilter;
 use crate::ingest;
 use crate::jobs::FINISHED_JOBS_RUNTIME_CAP;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::HistoryStatus;
 use crate::runtime::load_holds_from_db;
-use crate::{
-    DownloadState, JobInfo, JobStatus, PostState, RestoreJobRequest, RunState,
-    job_status_from_persisted_str, runtime_lanes_from_status_snapshot,
-};
+use crate::{JobInfo, JobStatus, RestoreJobRequest, runtime_lanes_from_status_snapshot};
 
 pub struct RecoveredServerState {
     pub initial_history: Vec<JobInfo>,
@@ -295,25 +293,11 @@ pub fn restore_request(
 ) -> RestoreJobRequest {
     let runtime = crate::jobs::control::StoredRuntimeValues::of(&recovered);
     apply_password_override(&mut spec, recovered.password_override.as_deref());
-    let status = job_status_from_persisted_str(&recovered.status, recovered.error.as_deref());
-    let download_state = recovered
-        .download_state
-        .as_deref()
-        .and_then(DownloadState::parse);
-    let post_state = recovered.post_state.as_deref().and_then(PostState::parse);
-    let run_state = recovered.run_state.as_deref().and_then(RunState::parse);
+    let status = recovered.status.job_status(recovered.failure());
     let paused_resume_status = recovered
         .paused_resume_status
-        .as_deref()
-        .map(|status| job_status_from_persisted_str(status, None));
-    let paused_resume_download_state = recovered
-        .paused_resume_download_state
-        .as_deref()
-        .and_then(DownloadState::parse);
-    let paused_resume_post_state = recovered
-        .paused_resume_post_state
-        .as_deref()
-        .and_then(PostState::parse);
+        .as_ref()
+        .map(|status| status.job_status(None));
     RestoreJobRequest {
         job_id,
         job_hash: recovered.nzb_hash,
@@ -321,14 +305,14 @@ pub fn restore_request(
         detected_archives: recovered.detected_archives,
         file_identities: recovered.file_identities,
         status,
-        download_state,
-        post_state,
-        run_state,
+        download_state: recovered.download_state.known(),
+        post_state: recovered.post_state.known(),
+        run_state: recovered.run_state.known(),
         queued_repair_at_epoch_ms: recovered.queued_repair_at_epoch_ms,
         queued_extract_at_epoch_ms: recovered.queued_extract_at_epoch_ms,
         paused_resume_status,
-        paused_resume_download_state,
-        paused_resume_post_state,
+        paused_resume_download_state: recovered.paused_resume_download_state.known(),
+        paused_resume_post_state: recovered.paused_resume_post_state.known(),
         working_dir: recovered.output_dir,
         restart: Some(crate::RestartRead {
             runtime,
@@ -408,12 +392,12 @@ pub async fn recover_server_state_with(
     let mut initial_history = Vec::new();
     let mut to_restore = Vec::new();
 
-    // A row whose status parses as a history status is finished, and is
-    // archived with that status.
+    // A row whose status is over is finished, and is archived with its history
+    // status.
     let mut finished = Vec::new();
     let mut in_progress = Vec::new();
     for (job_id, recovered) in active_jobs {
-        match HistoryStatus::parse(&recovered.status) {
+        match recovered.status.ended() {
             Some(history_status) => finished.push((job_id, recovered, history_status)),
             None => in_progress.push((job_id, recovered)),
         }
@@ -426,7 +410,7 @@ pub async fn recover_server_state_with(
             .and_then(|s| s.to_str())
             .unwrap_or("Unknown")
             .to_string();
-        let status = history_status.job_status(recovered.error.as_deref());
+        let status = history_status.job_status(recovered.failure());
         let (download_state, post_state, run_state) = runtime_lanes_from_status_snapshot(&status);
         archive_unfinished_terminal_job(db, job_id, &recovered, &name, history_status, &status);
         initial_history.push(JobInfo {
@@ -437,11 +421,8 @@ pub async fn recover_server_state_with(
             job_id,
             job_hash: Some(recovered.nzb_hash),
             name,
-            error: if let JobStatus::Failed { error } = &status {
-                Some(error.clone())
-            } else {
-                None
-            },
+            failure_cause: failure_of(&status).map(JobFailure::code),
+            error: failure_of(&status).map(ToString::to_string),
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
             status,
@@ -629,12 +610,9 @@ pub async fn recover_server_state_with(
                 if !held.insert(job_id) {
                     continue;
                 }
-                let status = row.status.job_status(row.error_message.as_deref());
-                let history_error = if let JobStatus::Failed { error } = &status {
-                    Some(error.clone())
-                } else {
-                    None
-                };
+                let failure_cause = row.failure_code();
+                let status = row.status.job_status(row.kept_failure());
+                let history_error = failure_of(&status).map(ToString::to_string);
                 let (download_state, post_state, run_state) =
                     runtime_lanes_from_status_snapshot(&status);
                 initial_history.push(JobInfo {
@@ -651,6 +629,7 @@ pub async fn recover_server_state_with(
                         })
                     }),
                     name: row.name,
+                    failure_cause,
                     error: history_error,
                     download_wait_reason: None,
                     download_retry_at_epoch_ms: None,
@@ -795,6 +774,14 @@ fn archive_unfinished_terminal_job(
     }
 }
 
+// The failure a job's status shows, when it shows one.
+fn failure_of(status: &JobStatus) -> Option<&JobFailure> {
+    match status {
+        JobStatus::Failed { error } => Some(error),
+        _ => None,
+    }
+}
+
 fn try_archive_unfinished_terminal_job(
     db: &Database,
     job_id: weaver_server_base::jobs::ids::JobId,
@@ -810,11 +797,8 @@ fn try_archive_unfinished_terminal_job(
     }
 
     // The row is archived with the status its active row stores; `status`,
-    // the runtime's reading of it, gives only the error.
-    let error_message = match status {
-        JobStatus::Failed { error } => Some(error.clone()),
-        _ => None,
-    };
+    // the runtime's reading of it, gives only the failure.
+    let failure = failure_of(status);
     let completed_at = (crate::jobs::epoch_ms_now() / 1_000.0) as i64;
     let row = crate::JobHistoryRow {
         output_share: None,
@@ -824,7 +808,11 @@ fn try_archive_unfinished_terminal_job(
         job_hash: Some(recovered.nzb_hash.to_vec()),
         name: name.to_string(),
         status: history_status,
-        error_message,
+        failure_cause: recovered
+            .failure_cause
+            .clone()
+            .or_else(|| failure.map(|failure| failure.code().into())),
+        error_message: failure.map(ToString::to_string),
         total_bytes: 0,
         downloaded_bytes: 0,
         optional_recovery_bytes: 0,
@@ -893,6 +881,7 @@ mod tests {
     use super::recover_server_state;
     use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
     use crate::history::queries::HistoryQueries;
+    use crate::jobs::job_failure::JobFailure;
     use crate::jobs::model::{ActiveStatus, DownloadState, HistoryStatus, PostState, RunState};
     use crate::jobs::outline_persistence::JobsOutlinePersistenceInternalQueries;
     use crate::jobs::persistence::JobsPersistenceInternalQueries;
@@ -1186,6 +1175,7 @@ mod tests {
             job_hash: None,
             name: "failed-history".to_string(),
             status: HistoryStatus::Failed,
+            failure_cause: None,
             error_message: Some("boom".to_string()),
             total_bytes: 10,
             downloaded_bytes: 5,
@@ -1239,6 +1229,7 @@ mod tests {
             job_hash: None,
             name: "job-2".into(),
             status: HistoryStatus::Failed,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 0,
@@ -1465,15 +1456,20 @@ mod tests {
         let cases = [
             (21, ActiveStatus::Complete, None, "succeeded"),
             (22, ActiveStatus::Partial, None, "failed"),
-            (23, ActiveStatus::Failed, Some("broken"), "failed"),
+            (
+                23,
+                ActiveStatus::Failed,
+                Some(JobFailure::disk_error("broken")),
+                "failed",
+            ),
             (
                 24,
                 ActiveStatus::Cancelled,
-                Some("cancelled by operator"),
+                Some(JobFailure::OperatorCancelled),
                 "cancelled",
             ),
         ];
-        for (id, status, error, _) in cases {
+        for (id, status, failure, _) in cases.clone() {
             let output_dir = intermediate_dir.join(format!("job-{id}"));
             std::fs::create_dir_all(&output_dir).unwrap();
             let nzb_path = data_dir.join(format!("job-{id}.nzb"));
@@ -1487,17 +1483,18 @@ mod tests {
                  VALUES ({}, 'active', 'name', 'admit', 'test', 0, 0)",
                 vec![SqlArg::I64(id as i64)],
             );
-            db.set_active_job_status(JobId(id), status, error).unwrap();
+            db.set_active_job_status(JobId(id), status, failure.as_ref())
+                .unwrap();
         }
 
         recover_server_state(&db, &data_dir, &intermediate_dir)
             .await
             .unwrap();
 
-        for (id, status, error, lifecycle) in cases {
+        for (id, status, failure, lifecycle) in cases {
             let archived = db.get_job_history(id).unwrap().expect("archived");
             assert_eq!(archived.status.as_str(), status.as_str(), "job {id}");
-            assert_eq!(archived.error_message.as_deref(), error, "job {id}");
+            assert_eq!(archived.kept_failure(), failure, "job {id}");
             assert_eq!(count_rows(&db, "active_jobs", id), 0, "job {id}");
             let datastore = db.datastore();
             let stored = db
@@ -1535,8 +1532,12 @@ mod tests {
 
         db.create_active_job(&sample_active_job(12, nzb_path, output_dir))
             .unwrap();
-        db.set_active_job_status(JobId(12), ActiveStatus::Failed, Some("boom"))
-            .unwrap();
+        db.set_active_job_status(
+            JobId(12),
+            ActiveStatus::Failed,
+            Some(&JobFailure::unclassified("boom")),
+        )
+        .unwrap();
         db.set_nzb_admitted(JobId(12), true).unwrap();
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
@@ -1546,6 +1547,7 @@ mod tests {
             job_hash: None,
             name: "already-archived".to_string(),
             status: HistoryStatus::Failed,
+            failure_cause: None,
             error_message: Some("boom".to_string()),
             total_bytes: 4096,
             downloaded_bytes: 2048,

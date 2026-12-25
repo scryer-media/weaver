@@ -21,7 +21,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use weaver_server_core::auth::{RandomSource, hash_api_key};
-use weaver_server_core::jobs::model::{HistoryStatus, OPERATOR_CANCELLED_ERROR};
+#[cfg(test)]
+use weaver_server_core::jobs::job_failure::JobFailure;
+#[cfg(test)]
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::jobs::{JobStatus, Protocol};
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
@@ -101,9 +104,7 @@ fn finished_status(protocol: Protocol, status: &JobStatus) -> Option<FinishedSta
         JobStatus::Complete if protocol != Protocol::Torrent => Some(FinishedStatus::Complete),
         JobStatus::Partial if protocol != Protocol::Torrent => Some(FinishedStatus::Partial),
         JobStatus::Failed { error } => {
-            let cancelled = error == OPERATOR_CANCELLED_ERROR
-                || *status == HistoryStatus::Cancelled.job_status(None);
-            (!cancelled).then_some(FinishedStatus::Failed)
+            (!error.code().is_cancel()).then_some(FinishedStatus::Failed)
         }
         _ => None,
     }
@@ -1293,11 +1294,11 @@ mod tests {
     #[test]
     fn a_failure_is_reported_and_a_cancelled_download_is_not() {
         let failed = JobStatus::Failed {
-            error: "too many articles missing".into(),
+            error: JobFailure::missing_articles("too many articles missing"),
         };
         let cancelled = [
             HistoryStatus::Cancelled.job_status(None),
-            HistoryStatus::Cancelled.job_status(Some(OPERATOR_CANCELLED_ERROR)),
+            HistoryStatus::Cancelled.job_status(Some(JobFailure::OperatorCancelled)),
         ];
         for protocol in [Protocol::Nzb, Protocol::Torrent] {
             assert_eq!(

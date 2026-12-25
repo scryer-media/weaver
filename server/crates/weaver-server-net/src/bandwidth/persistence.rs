@@ -122,8 +122,8 @@ impl BandwidthPersistenceInternalQueries for Database {
                     .await
                     .map(|_| ());
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "add_bandwidth_usage_minutes",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::AddBandwidthUsageMinutes.as_str(),
                         started.elapsed(),
                     );
                     result

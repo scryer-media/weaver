@@ -12,7 +12,8 @@
 
 use std::io;
 
-use super::safety::ExtractionFailure;
+use super::safety::{ExtractionFailure, ExtractionRejectionReason};
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
 use crate::pipeline::graph::job::GraphError;
 use crate::pipeline::graph::leaf::LeafError;
 use crate::pipeline::graph::namespace::WriteError;
@@ -45,10 +46,6 @@ pub enum ExtractionErrorClass {
     // Anything else. No repair or retry is known to change it.
     Terminal,
 }
-
-// What a job's failure reason opens with when no supplied password opened the
-// archive. Integrations read it to tell a password failure from any other.
-pub(crate) const PASSWORD_REQUIRED_MARKER: &str = "WEAVER_PASSWORD_REQUIRED: ";
 
 // Why the graph engine failed a job: its own fault, or a refusal.
 #[derive(Debug)]
@@ -90,18 +87,58 @@ impl ExtractionError {
         }
     }
 
-    // The reason a job keeps when it fails on this. A content-policy refusal
-    // keeps its own sentence, which the Jobs screen shows as it stands. A
-    // password failure carries the marker an integration reads it by, which
-    // is the one piece of the reason a consumer is promised.
-    pub(crate) fn job_failure_reason(&self) -> String {
-        if let Some(refusal) = self.rejection() {
-            return refusal.job_failure_reason();
+    // The failure a job keeps when it fails on this. A content-policy
+    // refusal keeps its own sentence, which the Jobs screen shows as it
+    // stands.
+    pub(crate) fn job_failure(&self) -> JobFailure {
+        match self {
+            Self::Refused(refusal)
+            | Self::Graph(GraphError::Write(WriteError::Refused(refusal))) => {
+                JobFailure::of(refusal_code(refusal.reason()), refusal.job_failure_reason())
+            }
+            Self::Graph(GraphError::Write(WriteError::Leaf(LeafError::Io { source, .. }))) => {
+                self.of_leaf(source)
+            }
+            Self::Graph(GraphError::Write(WriteError::LeftAtStop)) => JobFailure::shutdown(self),
+            Self::Graph(GraphError::Write(WriteError::ProofUnreadable { .. })) => {
+                JobFailure::disk_error(self)
+            }
+            Self::Graph(
+                GraphError::Inconsistent(_)
+                | GraphError::Write(
+                    WriteError::UnknownMember { .. } | WriteError::StaleRecovery { .. },
+                ),
+            ) => JobFailure::internal(self),
         }
-        if self.class() == ExtractionErrorClass::PasswordRequired {
-            return format!("{PASSWORD_REQUIRED_MARKER}{self}");
+    }
+
+    fn of_leaf(&self, source: &io::Error) -> JobFailure {
+        if crate::operations::is_out_of_space(source) {
+            return JobFailure::disk_full(self);
         }
-        self.to_string()
+        match io_error_class(source) {
+            ExtractionErrorClass::PasswordRequired => JobFailure::password_needed(self),
+            ExtractionErrorClass::Rejected => JobFailure::extraction_limit(self),
+            ExtractionErrorClass::StaleTopology | ExtractionErrorClass::Recoverable => {
+                JobFailure::archive_unreadable(self)
+            }
+            ExtractionErrorClass::CapacityPressure | ExtractionErrorClass::Terminal => {
+                JobFailure::of_io(source, self)
+            }
+        }
+    }
+}
+
+// What a job the extraction budget or the content policy refused failed for.
+pub(crate) const fn refusal_code(reason: ExtractionRejectionReason) -> JobFailureCode {
+    match reason {
+        ExtractionRejectionReason::MemberBytes
+        | ExtractionRejectionReason::JobBytes
+        | ExtractionRejectionReason::Ratio
+        | ExtractionRejectionReason::Entries => JobFailureCode::ExtractionLimit,
+        ExtractionRejectionReason::Deadline => JobFailureCode::ExtractionDeadline,
+        ExtractionRejectionReason::Memory => JobFailureCode::MemoryLimit,
+        ExtractionRejectionReason::ContentPolicy => JobFailureCode::UnwantedContent,
     }
 }
 

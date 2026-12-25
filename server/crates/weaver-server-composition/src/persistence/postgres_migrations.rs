@@ -564,6 +564,99 @@ mod tests {
         .await;
     }
 
+    // 0198: a tracker rule's client is one a torrent may go as.
+    #[tokio::test]
+    async fn postgres_0198_rewrites_a_rules_client_when_configured() {
+        use crate::schema_migrations::stored_forms_v198::tests::{PRESENT_CLIENTS, RULE_CLIENTS};
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 197, |pool| async move {
+                sqlx::raw_sql(RULE_CLIENTS).execute(&pool).await.unwrap();
+            })
+            .await;
+            let clients: Vec<Option<String>> =
+                sqlx::query_scalar("SELECT client FROM tracker_rules ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            let clients: Vec<_> = clients.iter().map(Option::as_deref).collect();
+            assert_eq!(clients, PRESENT_CLIENTS);
+        })
+        .await;
+    }
+
+    // 0198: each failed job is given the code of its cause.
+    #[tokio::test]
+    async fn postgres_0198_codes_each_failure_when_configured() {
+        use crate::schema_migrations::stored_forms_v198::tests::{
+            HISTORY_CAUSES, OLDER_FAILURES, QUEUE_CAUSES, assert_coded_facts,
+        };
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 197, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    OLDER_FAILURES.replace("X'00'", "'\\x00'::bytea"),
+                ))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            for (table, expected) in [
+                ("job_history", HISTORY_CAUSES.as_slice()),
+                ("active_jobs", QUEUE_CAUSES.as_slice()),
+            ] {
+                let stored: Vec<(i64, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(
+                    format!("SELECT job_id, failure_cause FROM {table} ORDER BY job_id"),
+                ))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(
+                    stored
+                        .iter()
+                        .map(|(id, code)| (*id, code.as_deref()))
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{table}"
+                );
+            }
+            let facts: String = sqlx::query_scalar(
+                "SELECT post_processing_outcome FROM active_jobs WHERE job_id = 104",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_coded_facts(&facts);
+        })
+        .await;
+    }
+
+    // 0198: why the feed gave a post up is kept as its kind and figures.
+    #[tokio::test]
+    async fn postgres_0198_rewrites_each_feed_verdict_when_configured() {
+        use crate::schema_migrations::stored_forms_v198::tests::{
+            OLDER_VERDICTS, assert_present_verdicts,
+        };
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 197, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    OLDER_VERDICTS.replace("X'00'", "'\\x00'::bytea"),
+                ))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let stored: Vec<(i64, Option<String>)> =
+                sqlx::query_as("SELECT job_id, feed_verdict FROM active_jobs ORDER BY job_id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_present_verdicts(&stored);
+        })
+        .await;
+    }
+
     // 0121: a torrent row carries its removal, NULL unless one is under
     // way, and the torrents being removed are found by a partial index.
     #[tokio::test]

@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::engines::harness::{
     ARTICLE, Outcome, Post, Scenario, par2_volumes, payload, run,
 };
@@ -29,7 +29,7 @@ pub(super) enum Expect<'a> {
     // Partial, each named file delivered with these bytes.
     Partial(&'a [(&'a str, &'a [u8])]),
     // Failed under this kind, with nothing delivered.
-    Failed(HistoryFailureKind),
+    Failed(JobFailureCode),
 }
 
 // The delivered file that carries `name`, wherever the job put it.
@@ -79,7 +79,7 @@ pub(super) fn check(outcome: &Outcome, expect: &Expect<'_>, context: &str) {
                 outcome.status
             );
             assert_eq!(
-                outcome.failure_kind,
+                outcome.failure_cause,
                 Some(*kind),
                 "{context}: {:?}",
                 outcome.failure

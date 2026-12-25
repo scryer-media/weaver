@@ -377,11 +377,11 @@ async fn queue_event_records_from_pipeline_event(
                         global_state: None,
                     });
                 }
-                PipelineEvent::JobFailed { error, .. } => {
+                PipelineEvent::JobFailed { failure, .. } => {
                     let previous_state = previous_item.state;
                     previous_item.state = QueueItemState::Failed;
                     previous_item.delivery_stage = None;
-                    previous_item.error = Some(error.clone());
+                    previous_item.error = Some(failure.to_string());
                     queue_events.push(PersistedQueueEvent {
                         occurred_at_ms,
                         kind: QueueEventKind::ItemStateChanged,
@@ -631,6 +631,7 @@ mod tests {
             job_id: JobId(PURGED_JOB_ID),
             job_hash: None,
             name: "Purged Completion".to_string(),
+            failure_cause: None,
             error: None,
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
@@ -844,7 +845,7 @@ mod tests {
         let records = queue_event_records_from_pipeline_event(
             &PipelineEvent::JobFailed {
                 job_id: JobId(PURGED_JOB_ID),
-                error: "boom".to_string(),
+                failure: weaver_server_core::jobs::job_failure::JobFailure::unclassified("boom"),
             },
             &handle,
             &config,

@@ -120,6 +120,7 @@ fn fault_of(error: StateError) -> I2pFault {
         | StateError::Refused(_)
         | StateError::Network(_)
         | StateError::Torrent(_)
+        | StateError::TorrentRow(_)
         | StateError::ApiKey(_)
         | StateError::Server(_)
         | StateError::Schedule(_)
@@ -129,6 +130,8 @@ fn fault_of(error: StateError) -> I2pFault {
         | StateError::Share(_)
         | StateError::Setting(_)
         | StateError::Seal(_)
+        | StateError::FeedVerdict(_)
+        | StateError::Script(_)
         | StateError::TaskEnded(_)
         | StateError::NoRandomBytes(_) => I2pFault::Storage,
     }

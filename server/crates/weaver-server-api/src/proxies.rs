@@ -450,10 +450,15 @@ pub(crate) fn route_error(error: proxies::RouteError) -> async_graphql::Error {
         RouteError::Missing(_) | RouteError::ConsumerGone => {
             crate::auth::graphql_error(RefusalCode::NotFound, message)
         }
-        RouteError::Invalid(_) => crate::auth::graphql_error(RefusalCode::InvalidInput, message),
-        RouteError::Changing | RouteError::Stopped | RouteError::Full => {
-            crate::auth::graphql_error(RefusalCode::Conflict, message)
+        RouteError::Invalid(_) | RouteError::NoFetches(_) => {
+            crate::auth::graphql_error(RefusalCode::InvalidInput, message)
         }
+        RouteError::Changing
+        | RouteError::Stopped
+        | RouteError::Full
+        | RouteError::Allocation(_)
+        | RouteError::MemberUnusable { .. }
+        | RouteError::LegDown(_) => crate::auth::graphql_error(RefusalCode::Conflict, message),
         RouteError::Fault(_) => crate::auth::graphql_error(RefusalCode::Internal, message),
     }
 }
@@ -472,13 +477,33 @@ mod route_error_tests {
         assert_eq!(refused.message, direct.message);
         assert_eq!(refused.extensions, direct.extensions);
         let cases = [
-            (RouteError::Missing("proxy does not exist"), "NOT_FOUND"),
+            (
+                RouteError::Missing(proxies::MissingPart::Proxy),
+                "NOT_FOUND",
+            ),
             (RouteError::ConsumerGone, "NOT_FOUND"),
-            (RouteError::Invalid("bad hop".into()), "INVALID_INPUT"),
+            (
+                RouteError::Invalid(proxies::HopInvalid::Http3NotFirst),
+                "INVALID_INPUT",
+            ),
             (RouteError::Changing, "CONFLICT"),
             (RouteError::Stopped, "CONFLICT"),
             (RouteError::Full, "CONFLICT"),
-            (RouteError::Fault("boom".into()), "INTERNAL"),
+            (RouteError::MemberUnusable { proxy: 4, pool: 2 }, "CONFLICT"),
+            (
+                RouteError::LegDown(proxies::LegDown::QuotaReached),
+                "CONFLICT",
+            ),
+            (
+                RouteError::NoFetches(proxies::FetchlessRoute::Share),
+                "INVALID_INPUT",
+            ),
+            (
+                RouteError::Fault(proxies::RouteFault::Bridge(
+                    proxies::BridgeFault::Credentials,
+                )),
+                "INTERNAL",
+            ),
         ];
         for (error, code) in cases {
             let message = error.to_string();

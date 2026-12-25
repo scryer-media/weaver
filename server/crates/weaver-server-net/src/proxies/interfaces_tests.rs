@@ -54,12 +54,12 @@ fn health_distinguishes_missing_down_family_and_address_lifetime() {
     sample.interfaces[0].up = false;
     assert_eq!(
         sample.health(&route, None),
-        EgressHealth::Down("Interface is down".into())
+        EgressHealth::Down(LegDown::InterfaceDown)
     );
     sample.interfaces.clear();
     assert_eq!(
         sample.health(&route, None),
-        EgressHealth::Down("Interface is missing".into())
+        EgressHealth::Down(LegDown::InterfaceMissing)
     );
 }
 
@@ -74,7 +74,9 @@ fn source_must_be_present_and_usable_and_system_survives_enumeration_failure() {
         sample.health(&route, Some(true)),
         EgressHealth::Down(_)
     ));
-    sample.error = Some("enumeration failed".into());
+    sample.error = Some(crate::proxies::Held::new(std::io::Error::other(
+        "enumeration failed",
+    )));
     assert_eq!(sample.health(&route, None), EgressHealth::Unknown);
     assert_eq!(
         sample.health(&EgressInterface::system(), None),

@@ -359,15 +359,14 @@ impl JobState {
             self.run_state,
             self.failure_error
                 .as_ref()
-                .map(ToString::to_string)
-                .as_deref(),
+                .map(crate::jobs::hold::JobFault::failure)
+                .as_ref(),
         );
     }
 
-    pub fn set_failure(&mut self, error: impl Into<String>) {
-        let error = error.into();
-        self.failure_error = Some(crate::jobs::hold::JobFault::Failed(error.clone()));
-        self.status = JobStatus::Failed { error };
+    pub fn set_failure(&mut self, failure: crate::jobs::job_failure::JobFailure) {
+        self.failure_error = Some(crate::jobs::hold::JobFault::Failed(failure.clone()));
+        self.status = JobStatus::Failed { error: failure };
         self.refresh_runtime_lanes_from_status();
     }
 }

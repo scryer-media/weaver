@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use weaver_server_composition::{JobId, JobStatus};
 use weaver_server_db::persistence::executor::blocking_call_probe;
 use weaver_server_pipeline::Pipeline;
+use weaver_server_pipeline::jobs::model::{ActiveStatus, StoredStatus};
 use weaver_server_pipeline::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
 use weaver_server_pipeline::jobs::working_dir::{sanitize_dirname, stamp_working_dir};
@@ -52,7 +53,7 @@ async fn moving_row_commits_before_the_first_file_moves() {
     let (status, output_dir, payload_unmoved) = seen_rx
         .try_recv()
         .expect("the move started without its moving row committed");
-    assert_eq!(status, "moving");
+    assert_eq!(status, StoredStatus::Known(ActiveStatus::Moving));
     assert_eq!(output_dir, destination);
     assert!(payload_unmoved);
     done.deliver(&mut pipeline).await;

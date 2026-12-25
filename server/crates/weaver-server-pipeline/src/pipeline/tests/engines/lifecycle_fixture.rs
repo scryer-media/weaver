@@ -643,7 +643,7 @@ pub fn booked_as_unservable(pipeline: &Pipeline, id: SegmentId, not_found: bool)
     pipeline.segment_terminal_states.get(&id).copied() == Some(expected)
 }
 
-pub const PASSWORD_MARKER: &str = crate::pipeline::extraction::error::PASSWORD_REQUIRED_MARKER;
+pub const PASSWORD_MARKER: &str = crate::jobs::job_failure::PASSWORD_REQUIRED_MARKER;
 
 pub struct HeldAuthWork(Vec<crate::pipeline::download::queue::QueueItem>);
 

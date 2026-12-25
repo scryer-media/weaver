@@ -371,12 +371,16 @@ mod tests {
         DnsServer::plain("192.0.2.53".parse().unwrap())
     }
 
+    fn stage_said(error: crate::pipe::DialError) -> TunnelError {
+        crate::HopFault::StageSaid(Box::new(error)).engine()
+    }
+
     // Every kind of failure, one of each.
     fn every() -> Vec<Failed> {
         vec![
-            Exchanged::Unreached(
-                crate::HopFault::StageSaid("egress connection failed: no route".into()).engine(),
-            )
+            Exchanged::Unreached(stage_said(crate::pipe::DialError::Egress(
+                std::io::Error::other("no route"),
+            )))
             .into(),
             Exchanged::Closed.into(),
             Exchanged::Io("connection reset").into(),
@@ -610,11 +614,14 @@ mod tests {
     fn the_server_is_kept_only_where_the_words_name_it() {
         let server = server();
         let unreached = Failure::new(
-            Exchanged::Unreached(crate::HopFault::StageSaid("no route".into()).engine()).into(),
+            Exchanged::Unreached(stage_said(crate::pipe::DialError::SessionBudget)).into(),
             &server,
         );
         assert_eq!(unreached.server, None);
-        assert_eq!(unreached.detail(), "no route");
+        assert_eq!(
+            unreached.detail(),
+            crate::pipe::DialError::SessionBudget.to_string()
+        );
         let closed = Failure::new(Exchanged::Closed.into(), &server);
         assert_eq!(closed.server, Some(server));
         assert_eq!(Failure::no_servers().server, None);
@@ -642,7 +649,7 @@ mod tests {
         worst.consider(Exchanged::Http(500).into(), &server);
         worst.consider(Exchanged::Tls("unknown issuer").into(), &other);
         worst.consider(
-            Exchanged::Unreached(crate::HopFault::StageSaid("x".into()).engine()).into(),
+            Exchanged::Unreached(stage_said(crate::pipe::DialError::SessionBudget)).into(),
             &server,
         );
         assert_eq!(

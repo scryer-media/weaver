@@ -14,7 +14,7 @@ use weaver_server_db::persistence::WriteLabel;
 // none, so a refusal that degrades into one fails here.
 fn refused<T: std::fmt::Debug>(result: Result<T, StateError>) -> &'static str {
     match result.unwrap_err() {
-        StateError::Refused(refusal) => refusal.code,
+        StateError::Refused(refusal) => refusal.code.as_str(),
         other => panic!("not a refusal: {other}"),
     }
 }
@@ -478,7 +478,7 @@ async fn restored_missing_egress_stays_down_until_explicitly_repaired() {
         {
             let legs = route.legs.read().unwrap();
             assert_eq!(legs[0].definition.egress_id, 91);
-            assert!(legs[0].warning.as_ref().unwrap().contains("91"));
+            assert!(legs[0].warning.as_ref().unwrap().to_string().contains("91"));
             assert_eq!(route.weighted.allocations()[0].target, 0);
             assert!(matches!(
                 route.weighted.allocations()[0].health,
@@ -709,7 +709,7 @@ fn a_wireguard_proxy_is_saved_on_only_one_path_per_egress() {
         "{error}"
     );
     let refusal = error.refusal().expect("a refusal").clone();
-    assert_eq!(refusal.code, "WIREGUARD_PROXY_PATH_CONFLICT");
+    assert_eq!(refusal.code.as_str(), "WIREGUARD_PROXY_PATH_CONFLICT");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "proxyId": 3, "egressId": 0, "paths": [[2, 3], [3]] })

@@ -16,6 +16,7 @@ use weaver_server_composition::proxies::ProxyRuntime;
 use weaver_server_composition::sign_in::{RoutedOidcHttp, UnreadableCertificates};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
+use weaver_server_db::persistence::refusal_code::{ProviderRefusalCode, RefusalCode};
 use weaver_server_oidc::claims::{GroupsClaim, GroupsClaimName, MAX_GROUP_LEN};
 use weaver_server_oidc::pkce::random_urlsafe;
 use weaver_server_oidc::{
@@ -23,7 +24,7 @@ use weaver_server_oidc::{
     ProviderSettings, RandomSource, Reason, Secret,
 };
 
-use super::oidc_reason::SignInReason;
+use super::oidc_reason::{SignInReason, oidc_code};
 use super::repository::AuthRepositoryQueries;
 use super::{
     MAX_CA_PEM_BYTES, OidcProviderQueries, SignInMethod, StoredOidcProvider, hash_api_key,
@@ -228,40 +229,17 @@ impl DraftField {
     }
 }
 
-// The code refused provider settings answer with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderRefusalCode {
-    NameInvalid,
-    SettingTooLong,
-    GateRequired,
-    SessionRequired,
-    // The provider's own reason, under its code.
-    Provider(Reason),
-    Internal,
-}
-
-impl ProviderRefusalCode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NameInvalid => "OIDC_NAME_INVALID",
-            Self::SettingTooLong => "OIDC_SETTING_TOO_LONG",
-            Self::GateRequired => "OIDC_GATE_REQUIRED",
-            Self::SessionRequired => "OIDC_SESSION_REQUIRED",
-            Self::Provider(reason) => reason.code(),
-            Self::Internal => "INTERNAL",
-        }
-    }
-}
-
 impl ProviderRefusal {
-    pub fn code(&self) -> ProviderRefusalCode {
+    pub fn code(&self) -> RefusalCode {
         match self {
-            Self::NameInvalid => ProviderRefusalCode::NameInvalid,
-            Self::TooLong(_) => ProviderRefusalCode::SettingTooLong,
-            Self::GateRequired => ProviderRefusalCode::GateRequired,
-            Self::ProviderSessionRequired => ProviderRefusalCode::SessionRequired,
-            Self::Provider(error) => ProviderRefusalCode::Provider(error.reason()),
-            Self::Storage(_) | Self::Stopped => ProviderRefusalCode::Internal,
+            Self::NameInvalid => RefusalCode::Provider(ProviderRefusalCode::NameInvalid),
+            Self::TooLong(_) => RefusalCode::Provider(ProviderRefusalCode::SettingTooLong),
+            Self::GateRequired => RefusalCode::Provider(ProviderRefusalCode::GateRequired),
+            Self::ProviderSessionRequired => {
+                RefusalCode::Provider(ProviderRefusalCode::SessionRequired)
+            }
+            Self::Provider(error) => RefusalCode::Oidc(oidc_code(error.reason())),
+            Self::Storage(_) | Self::Stopped => RefusalCode::Internal,
         }
     }
 }

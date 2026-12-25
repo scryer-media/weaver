@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{self, Read};
 
 use super::*;
+use crate::jobs::job_failure::JobFailure;
 use tempfile::Builder;
 
 // Where a uuencode part can go right now.
@@ -633,7 +634,7 @@ impl Pipeline {
             let expected_layout = match expected_layout {
                 Ok(layout) => layout,
                 Err(error) => {
-                    self.fail_job(job_id, error.to_string());
+                    self.fail_job(job_id, JobFailure::nzb_unreadable(error));
                     return;
                 }
             };
@@ -1852,6 +1853,7 @@ impl Pipeline {
             context,
             "disk write failed; failing job"
         );
-        self.fail_job(job_id, SpoolFault { step, error }.to_string());
+        let fault = SpoolFault { step, error };
+        self.fail_job(job_id, JobFailure::of_io(&fault.error.source, &fault));
     }
 }

@@ -15,6 +15,7 @@ fn history(created_at: i64, completed_at: i64) -> JobHistoryRow {
         job_hash: None,
         name: "job".into(),
         status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -141,7 +142,7 @@ fn job(status: JobStatus) -> JobInfo {
             weaver_server_core::DownloadState::Failed,
             weaver_server_core::PostState::Failed,
             weaver_server_core::RunState::Active,
-            Some(error.clone()),
+            Some(error.to_string()),
         ),
         JobStatus::Paused => (
             weaver_server_core::DownloadState::Downloading,
@@ -186,6 +187,7 @@ fn job(status: JobStatus) -> JobInfo {
         category: None,
         metadata: Default::default(),
         output_dir: None,
+        failure_cause: None,
         error,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -196,11 +198,16 @@ fn job(status: JobStatus) -> JobInfo {
     }
 }
 
-fn event(kind: &str, timestamp: i64, file_id: Option<String>, message: &str) -> StoredJobEvent {
+fn event(
+    kind: EventKind,
+    timestamp: i64,
+    file_id: Option<String>,
+    message: &str,
+) -> StoredJobEvent {
     StoredJobEvent {
         job_id: 42,
         timestamp,
-        kind: kind.to_string(),
+        kind: kind.into(),
         message: message.to_string(),
         file_id,
     }
@@ -214,15 +221,30 @@ fn builds_overlapping_member_timeline() {
         &job(JobStatus::Complete),
         None,
         &[
-            event("DownloadStarted", 2_000, None, ""),
-            event("ExtractionMemberStarted", 2_500, member.clone(), ""),
-            event("ExtractionMemberAppendStarted", 2_800, member.clone(), ""),
-            event("ExtractionMemberAppendFinished", 3_000, member.clone(), ""),
-            event("DownloadFinished", 3_200, None, ""),
-            event("ExtractionMemberFinished", 3_300, member, ""),
-            event("MoveToCompleteStarted", 3_400, None, ""),
-            event("MoveToCompleteFinished", 3_500, None, ""),
-            event("JobCompleted", 3_600, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(
+                EventKind::ExtractionMemberStarted,
+                2_500,
+                member.clone(),
+                "",
+            ),
+            event(
+                EventKind::ExtractionMemberAppendStarted,
+                2_800,
+                member.clone(),
+                "",
+            ),
+            event(
+                EventKind::ExtractionMemberAppendFinished,
+                3_000,
+                member.clone(),
+                "",
+            ),
+            event(EventKind::DownloadFinished, 3_200, None, ""),
+            event(EventKind::ExtractionMemberFinished, 3_300, member, ""),
+            event(EventKind::MoveToCompleteStarted, 3_400, None, ""),
+            event(EventKind::MoveToCompleteFinished, 3_500, None, ""),
+            event(EventKind::JobCompleted, 3_600, None, ""),
         ],
     );
 
@@ -240,9 +262,19 @@ fn marks_failed_member_as_awaiting_repair_when_job_survives() {
         &job(JobStatus::Repairing),
         None,
         &[
-            event("ExtractionMemberStarted", 2_000, member.clone(), ""),
-            event("ExtractionMemberFailed", 2_500, member, "crc failed"),
-            event("RepairStarted", 3_000, None, ""),
+            event(
+                EventKind::ExtractionMemberStarted,
+                2_000,
+                member.clone(),
+                "",
+            ),
+            event(
+                EventKind::ExtractionMemberFailed,
+                2_500,
+                member,
+                "crc failed",
+            ),
+            event(EventKind::RepairStarted, 3_000, None, ""),
         ],
     );
 
@@ -260,16 +292,26 @@ fn preserves_pre_restart_history_and_marks_recovery_gap() {
         &job(JobStatus::Complete),
         Some(&history(9, 12)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("ExtractionMemberStarted", 2_500, member.clone(), ""),
-            event("JobCreated", 8_000, None, ""),
-            event("DownloadStarted", 8_000, None, ""),
-            event("JobFailed", 8_500, None, "restart"),
-            event("JobResumed", 9_000, None, "resumed"),
-            event("ExtractionMemberStarted", 9_200, member.clone(), ""),
-            event("ExtractionMemberFinished", 9_600, member, ""),
-            event("JobCompleted", 12_000, None, "completed"),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(
+                EventKind::ExtractionMemberStarted,
+                2_500,
+                member.clone(),
+                "",
+            ),
+            event(EventKind::JobCreated, 8_000, None, ""),
+            event(EventKind::DownloadStarted, 8_000, None, ""),
+            event(EventKind::JobFailed, 8_500, None, "restart"),
+            event(EventKind::JobResumed, 9_000, None, "resumed"),
+            event(
+                EventKind::ExtractionMemberStarted,
+                9_200,
+                member.clone(),
+                "",
+            ),
+            event(EventKind::ExtractionMemberFinished, 9_600, member, ""),
+            event(EventKind::JobCompleted, 12_000, None, "completed"),
         ],
     );
 
@@ -335,22 +377,37 @@ fn reused_job_id_timeline_starts_at_current_attempt() {
         &job(JobStatus::Complete),
         Some(&history(10, 13)),
         &[
-            event("JobCreated", 1_000, None, "old attempt"),
-            event("DownloadStarted", 1_500, None, ""),
-            event("ExtractionMemberStarted", 2_000, failed_member.clone(), ""),
-            event("ExtractionMemberFailed", 2_500, failed_member, "crc failed"),
-            event("JobFailed", 3_000, None, "old failure"),
-            event("JobCreated", 10_000, None, "current attempt"),
-            event("DownloadStarted", 10_500, None, ""),
+            event(EventKind::JobCreated, 1_000, None, "old attempt"),
+            event(EventKind::DownloadStarted, 1_500, None, ""),
             event(
-                "ExtractionMemberStarted",
+                EventKind::ExtractionMemberStarted,
+                2_000,
+                failed_member.clone(),
+                "",
+            ),
+            event(
+                EventKind::ExtractionMemberFailed,
+                2_500,
+                failed_member,
+                "crc failed",
+            ),
+            event(EventKind::JobFailed, 3_000, None, "old failure"),
+            event(EventKind::JobCreated, 10_000, None, "current attempt"),
+            event(EventKind::DownloadStarted, 10_500, None, ""),
+            event(
+                EventKind::ExtractionMemberStarted,
                 11_000,
                 current_member.clone(),
                 "",
             ),
-            event("ExtractionMemberFinished", 12_000, current_member, ""),
-            event("DownloadFinished", 12_500, None, ""),
-            event("JobCompleted", 13_000, None, "done"),
+            event(
+                EventKind::ExtractionMemberFinished,
+                12_000,
+                current_member,
+                "",
+            ),
+            event(EventKind::DownloadFinished, 12_500, None, ""),
+            event(EventKind::JobCompleted, 13_000, None, "done"),
         ],
     );
 
@@ -380,14 +437,19 @@ fn tracks_pause_only_when_downloading() {
         &job(JobStatus::Complete),
         Some(&history(1, 10)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("JobPaused", 1_500, None, "paused while queued"),
-            event("JobResumed", 2_000, None, "resumed while queued"),
-            event("DownloadStarted", 3_000, None, ""),
-            event("JobPaused", 4_000, None, "paused while downloading"),
-            event("JobResumed", 6_000, None, "resumed"),
-            event("DownloadStarted", 6_500, None, ""),
-            event("JobCompleted", 10_000, None, "done"),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::JobPaused, 1_500, None, "paused while queued"),
+            event(EventKind::JobResumed, 2_000, None, "resumed while queued"),
+            event(EventKind::DownloadStarted, 3_000, None, ""),
+            event(
+                EventKind::JobPaused,
+                4_000,
+                None,
+                "paused while downloading",
+            ),
+            event(EventKind::JobResumed, 6_000, None, "resumed"),
+            event(EventKind::DownloadStarted, 6_500, None, ""),
+            event(EventKind::JobCompleted, 10_000, None, "done"),
         ],
     );
 
@@ -416,13 +478,13 @@ fn tracks_pause_when_pause_follows_download_finish_at_same_timestamp() {
         &job(JobStatus::Complete),
         Some(&history(1, 12)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("DownloadFinished", 5_000, None, ""),
-            event("JobPaused", 5_000, None, "paused"),
-            event("JobResumed", 9_000, None, "resumed"),
-            event("DownloadStarted", 9_000, None, ""),
-            event("JobCompleted", 12_000, None, "done"),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(EventKind::DownloadFinished, 5_000, None, ""),
+            event(EventKind::JobPaused, 5_000, None, "paused"),
+            event(EventKind::JobResumed, 9_000, None, "resumed"),
+            event(EventKind::DownloadStarted, 9_000, None, ""),
+            event(EventKind::JobCompleted, 12_000, None, "done"),
         ],
     );
 
@@ -443,10 +505,10 @@ fn keeps_pause_lane_open_for_currently_paused_job() {
         &job(JobStatus::Paused),
         None,
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("DownloadFinished", 4_000, None, ""),
-            event("JobPaused", 4_000, None, "paused"),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(EventKind::DownloadFinished, 4_000, None, ""),
+            event(EventKind::JobPaused, 4_000, None, "paused"),
         ],
     );
 
@@ -469,13 +531,18 @@ fn pause_does_not_split_extraction_spans() {
         &job(JobStatus::Complete),
         Some(&history(1, 8)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("ExtractionMemberStarted", 3_000, member.clone(), ""),
-            event("JobPaused", 4_000, None, "paused"),
-            event("JobResumed", 6_000, None, "resumed"),
-            event("ExtractionMemberFinished", 7_000, member, ""),
-            event("JobCompleted", 8_000, None, "done"),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(
+                EventKind::ExtractionMemberStarted,
+                3_000,
+                member.clone(),
+                "",
+            ),
+            event(EventKind::JobPaused, 4_000, None, "paused"),
+            event(EventKind::JobResumed, 6_000, None, "resumed"),
+            event(EventKind::ExtractionMemberFinished, 7_000, member, ""),
+            event(EventKind::JobCompleted, 8_000, None, "done"),
         ],
     );
 
@@ -507,11 +574,11 @@ fn download_resumes_after_pause_without_explicit_second_start() {
         &job(JobStatus::Complete),
         Some(&history(1, 10)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("JobPaused", 4_000, None, "paused"),
-            event("JobResumed", 6_000, None, "resumed"),
-            event("JobCompleted", 10_000, None, "done"),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(EventKind::JobPaused, 4_000, None, "paused"),
+            event(EventKind::JobResumed, 6_000, None, "resumed"),
+            event(EventKind::JobCompleted, 10_000, None, "done"),
         ],
     );
 
@@ -534,7 +601,7 @@ fn propagation_wait_is_pending_until_the_actual_download_start() {
     held.download_wait_reason =
         Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into());
     held.download_retry_at_epoch_ms = Some(301_000.0);
-    let created = event("JobCreated", 1_000, None, "");
+    let created = event(EventKind::JobCreated, 1_000, None, "");
     let waiting = build_job_timeline(&held, None, std::slice::from_ref(&created));
     assert_eq!(waiting.outcome, JobStatusGql::Queued);
     assert_eq!(waiting.lanes.len(), 1);
@@ -552,7 +619,10 @@ fn propagation_wait_is_pending_until_the_actual_download_start() {
     let running = build_job_timeline(
         &job(JobStatus::Downloading),
         None,
-        &[created, event("DownloadStarted", 301_000, None, "")],
+        &[
+            created,
+            event(EventKind::DownloadStarted, 301_000, None, ""),
+        ],
     );
     assert_eq!(running.outcome, JobStatusGql::Downloading);
     let pending = running
@@ -574,7 +644,7 @@ fn synthesizes_running_download_lane_for_active_job_without_persisted_start_even
     let timeline = build_job_timeline(
         &job(JobStatus::Downloading),
         None,
-        &[event("JobCreated", 1_000, None, "")],
+        &[event(EventKind::JobCreated, 1_000, None, "")],
     );
 
     let download_lane = timeline
@@ -598,25 +668,40 @@ fn tracks_waiting_for_volume_as_distinct_member_span() {
         &job(JobStatus::Complete),
         Some(&history(1, 9)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("ExtractionMemberStarted", 3_000, member.clone(), ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
             event(
-                "ExtractionMemberWaitingStarted",
+                EventKind::ExtractionMemberStarted,
+                3_000,
+                member.clone(),
+                "",
+            ),
+            event(
+                EventKind::ExtractionMemberWaitingStarted,
                 3_500,
                 waiting_subject.clone(),
                 "waiting",
             ),
             event(
-                "ExtractionMemberWaitingFinished",
+                EventKind::ExtractionMemberWaitingFinished,
                 5_000,
                 waiting_subject,
                 "resumed",
             ),
-            event("ExtractionMemberAppendStarted", 5_500, member.clone(), ""),
-            event("ExtractionMemberAppendFinished", 5_800, member.clone(), ""),
-            event("ExtractionMemberFinished", 5_800, member, ""),
-            event("JobCompleted", 9_000, None, ""),
+            event(
+                EventKind::ExtractionMemberAppendStarted,
+                5_500,
+                member.clone(),
+                "",
+            ),
+            event(
+                EventKind::ExtractionMemberAppendFinished,
+                5_800,
+                member.clone(),
+                "",
+            ),
+            event(EventKind::ExtractionMemberFinished, 5_800, member, ""),
+            event(EventKind::JobCompleted, 9_000, None, ""),
         ],
     );
 
@@ -642,16 +727,16 @@ fn builds_finalizing_download_lane_from_drain_event() {
         &job(JobStatus::Verifying),
         Some(&history(1, 8)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
             event(
-                "DownloadFinished",
+                EventKind::DownloadFinished,
                 5_000,
                 Some(crate::history::types::DOWNLOAD_FINALIZATION_MARKER.to_string()),
                 "",
             ),
-            event("DownloadPipelineDrained", 7_000, None, ""),
-            event("JobVerificationStarted", 7_050, None, ""),
+            event(EventKind::DownloadPipelineDrained, 7_000, None, ""),
+            event(EventKind::JobVerificationStarted, 7_050, None, ""),
         ],
     );
 
@@ -686,19 +771,21 @@ fn builds_finalizing_download_lane_from_drain_event() {
 fn finalizing_download_lane_closes_on_terminal_boundary_without_drain_event() {
     let timeline = build_job_timeline(
         &job(JobStatus::Failed {
-            error: "disk write failed".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::disk_error(
+                "disk write failed",
+            ),
         }),
         Some(&history(1, 8)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
             event(
-                "DownloadFinished",
+                EventKind::DownloadFinished,
                 5_000,
                 Some(crate::history::types::DOWNLOAD_FINALIZATION_MARKER.to_string()),
                 "",
             ),
-            event("JobFailed", 6_500, None, "disk write failed"),
+            event(EventKind::JobFailed, 6_500, None, "disk write failed"),
         ],
     );
 
@@ -719,23 +806,23 @@ fn finalizing_download_lane_closes_when_download_restarts_before_drain() {
         &job(JobStatus::Verifying),
         Some(&history(1, 11)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
             event(
-                "DownloadFinished",
+                EventKind::DownloadFinished,
                 5_000,
                 Some(crate::history::types::DOWNLOAD_FINALIZATION_MARKER.to_string()),
                 "",
             ),
-            event("DownloadStarted", 6_000, None, ""),
+            event(EventKind::DownloadStarted, 6_000, None, ""),
             event(
-                "DownloadFinished",
+                EventKind::DownloadFinished,
                 9_000,
                 Some(crate::history::types::DOWNLOAD_FINALIZATION_MARKER.to_string()),
                 "",
             ),
-            event("DownloadPipelineDrained", 10_000, None, ""),
-            event("JobVerificationStarted", 10_100, None, ""),
+            event(EventKind::DownloadPipelineDrained, 10_000, None, ""),
+            event(EventKind::JobVerificationStarted, 10_100, None, ""),
         ],
     );
 
@@ -764,15 +851,15 @@ fn finalizing_download_lane_closes_when_download_restarts_before_drain() {
 fn cancelled_job_uses_cancellation_time_as_timeline_end_without_history_row() {
     let timeline = build_job_timeline(
         &job(JobStatus::Failed {
-            error: "cancelled".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::Cancelled,
         }),
         None,
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("DownloadFinished", 3_000, None, ""),
-            event("JobPaused", 4_000, None, "paused"),
-            event("JobCancelled", 5_000, None, "cancelled"),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(EventKind::DownloadFinished, 3_000, None, ""),
+            event(EventKind::JobPaused, 4_000, None, "paused"),
+            event(EventKind::JobCancelled, 5_000, None, "cancelled"),
         ],
     );
 
@@ -786,18 +873,18 @@ fn pause_during_finalizing_download_creates_pause_lane() {
         &job(JobStatus::Verifying),
         Some(&history(1, 9)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
             event(
-                "DownloadFinished",
+                EventKind::DownloadFinished,
                 5_000,
                 Some(crate::history::types::DOWNLOAD_FINALIZATION_MARKER.to_string()),
                 "",
             ),
-            event("JobPaused", 6_000, None, "paused"),
-            event("JobResumed", 7_000, None, "resumed"),
-            event("DownloadPipelineDrained", 8_000, None, ""),
-            event("JobVerificationStarted", 8_100, None, ""),
+            event(EventKind::JobPaused, 6_000, None, "paused"),
+            event(EventKind::JobResumed, 7_000, None, "resumed"),
+            event(EventKind::DownloadPipelineDrained, 8_000, None, ""),
+            event(EventKind::JobVerificationStarted, 8_100, None, ""),
         ],
     );
 
@@ -828,15 +915,15 @@ fn finalizing_download_lane_closes_on_next_stage_boundary_without_drain_event() 
         &job(JobStatus::Verifying),
         Some(&history(1, 8)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
             event(
-                "DownloadFinished",
+                EventKind::DownloadFinished,
                 5_000,
                 Some(crate::history::types::DOWNLOAD_FINALIZATION_MARKER.to_string()),
                 "",
             ),
-            event("JobVerificationStarted", 6_500, None, ""),
+            event(EventKind::JobVerificationStarted, 6_500, None, ""),
         ],
     );
 
@@ -857,10 +944,10 @@ fn legacy_download_finished_event_does_not_backfill_finalizing_lane() {
         &job(JobStatus::Verifying),
         Some(&history(1, 8)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("DownloadFinished", 5_000, None, ""),
-            event("JobVerificationStarted", 6_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(EventKind::DownloadFinished, 5_000, None, ""),
+            event(EventKind::JobVerificationStarted, 6_000, None, ""),
         ],
     );
 
@@ -878,11 +965,11 @@ fn verifying_lane_stays_open_until_repair_starts() {
         &job(JobStatus::Repairing),
         None,
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("JobVerificationStarted", 2_000, None, ""),
-            event("JobVerificationComplete", 3_000, None, ""),
-            event("RepairStarted", 4_000, None, ""),
-            event("RepairComplete", 5_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::JobVerificationStarted, 2_000, None, ""),
+            event(EventKind::JobVerificationComplete, 3_000, None, ""),
+            event(EventKind::RepairStarted, 4_000, None, ""),
+            event(EventKind::RepairComplete, 5_000, None, ""),
         ],
     );
 
@@ -903,14 +990,14 @@ fn verifying_lane_splits_when_targeted_recovery_download_restarts() {
         &job(JobStatus::Extracting),
         None,
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("JobVerificationStarted", 2_000, None, ""),
-            event("JobVerificationComplete", 3_000, None, ""),
-            event("DownloadStarted", 4_000, None, ""),
-            event("DownloadFinished", 5_000, None, ""),
-            event("JobVerificationStarted", 6_000, None, ""),
-            event("JobVerificationComplete", 7_000, None, ""),
-            event("ExtractionReady", 8_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::JobVerificationStarted, 2_000, None, ""),
+            event(EventKind::JobVerificationComplete, 3_000, None, ""),
+            event(EventKind::DownloadStarted, 4_000, None, ""),
+            event(EventKind::DownloadFinished, 5_000, None, ""),
+            event(EventKind::JobVerificationStarted, 6_000, None, ""),
+            event(EventKind::JobVerificationComplete, 7_000, None, ""),
+            event(EventKind::ExtractionReady, 8_000, None, ""),
         ],
     );
 
@@ -949,15 +1036,15 @@ fn extracting_lane_covers_extraction_that_reports_no_members() {
         &job(JobStatus::Complete),
         Some(&history(1, 10)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("DownloadFinished", 5_000, None, ""),
-            event("DownloadPipelineDrained", 5_000, None, ""),
-            event("ExtractionReady", 5_010, None, ""),
-            event("ExtractionComplete", 9_000, None, ""),
-            event("MoveToCompleteStarted", 9_005, None, ""),
-            event("MoveToCompleteFinished", 9_008, None, ""),
-            event("JobCompleted", 9_010, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(EventKind::DownloadFinished, 5_000, None, ""),
+            event(EventKind::DownloadPipelineDrained, 5_000, None, ""),
+            event(EventKind::ExtractionReady, 5_010, None, ""),
+            event(EventKind::ExtractionComplete, 9_000, None, ""),
+            event(EventKind::MoveToCompleteStarted, 9_005, None, ""),
+            event(EventKind::MoveToCompleteFinished, 9_008, None, ""),
+            event(EventKind::JobCompleted, 9_010, None, ""),
         ],
     );
 
@@ -975,10 +1062,10 @@ fn extracting_lane_runs_while_the_job_is_extracting_without_members() {
         &job(JobStatus::Extracting),
         None,
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("DownloadFinished", 5_000, None, ""),
-            event("ExtractionReady", 5_010, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(EventKind::DownloadFinished, 5_000, None, ""),
+            event(EventKind::ExtractionReady, 5_010, None, ""),
         ],
     );
 
@@ -994,11 +1081,11 @@ fn extracting_lane_ends_at_the_final_move_without_a_completion_event() {
         &job(JobStatus::Complete),
         Some(&history(1, 10)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("ExtractionReady", 5_000, None, ""),
-            event("MoveToCompleteStarted", 7_000, None, ""),
-            event("MoveToCompleteFinished", 7_500, None, ""),
-            event("JobCompleted", 8_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::ExtractionReady, 5_000, None, ""),
+            event(EventKind::MoveToCompleteStarted, 7_000, None, ""),
+            event(EventKind::MoveToCompleteFinished, 7_500, None, ""),
+            event(EventKind::JobCompleted, 8_000, None, ""),
         ],
     );
 
@@ -1015,14 +1102,19 @@ fn extracting_lane_joins_member_activity_and_the_extracting_status() {
         &job(JobStatus::Complete),
         Some(&history(1, 10)),
         &[
-            event("JobCreated", 1_000, None, ""),
-            event("DownloadStarted", 2_000, None, ""),
-            event("ExtractionMemberStarted", 3_000, member.clone(), ""),
-            event("ExtractionMemberFinished", 4_000, member, ""),
-            event("DownloadFinished", 5_000, None, ""),
-            event("ExtractionReady", 6_000, None, ""),
-            event("ExtractionFailed", 8_000, None, "crc failed"),
-            event("JobCompleted", 9_000, None, ""),
+            event(EventKind::JobCreated, 1_000, None, ""),
+            event(EventKind::DownloadStarted, 2_000, None, ""),
+            event(
+                EventKind::ExtractionMemberStarted,
+                3_000,
+                member.clone(),
+                "",
+            ),
+            event(EventKind::ExtractionMemberFinished, 4_000, member, ""),
+            event(EventKind::DownloadFinished, 5_000, None, ""),
+            event(EventKind::ExtractionReady, 6_000, None, ""),
+            event(EventKind::ExtractionFailed, 8_000, None, "crc failed"),
+            event(EventKind::JobCompleted, 9_000, None, ""),
         ],
     );
 
@@ -1043,27 +1135,27 @@ fn extracting_lane_joins_member_activity_and_the_extracting_status() {
 fn timeline_from_its_kinds_equals_the_full_log_timeline() {
     let mut log = Vec::new();
     let mut at = 1_000;
-    let mut push = |kind: &str, file_id: Option<String>, log: &mut Vec<StoredJobEvent>| {
+    let mut push = |kind: EventKind, file_id: Option<String>, log: &mut Vec<StoredJobEvent>| {
         at += 10;
-        log.push(event(kind, at, file_id, kind));
+        log.push(event(kind, at, file_id, kind.as_str()));
     };
-    push("JobCreated", None, &mut log);
-    push("DownloadStarted", None, &mut log);
-    push("JobPaused", None, &mut log);
-    push("ScriptOutput", None, &mut log);
-    push("JobResumed", None, &mut log);
+    push(EventKind::JobCreated, None, &mut log);
+    push(EventKind::DownloadStarted, None, &mut log);
+    push(EventKind::JobPaused, None, &mut log);
+    push(EventKind::ScriptOutput, None, &mut log);
+    push(EventKind::JobResumed, None, &mut log);
     push(
-        "DownloadFinished",
+        EventKind::DownloadFinished,
         Some(crate::history::types::DOWNLOAD_FINALIZATION_MARKER.to_string()),
         &mut log,
     );
-    push("DownloadPipelineDrained", None, &mut log);
-    push("JobVerificationStarted", None, &mut log);
-    push("JobVerificationComplete", None, &mut log);
-    push("RepairStarted", None, &mut log);
-    push("RepairFailed", None, &mut log);
-    push("RepairComplete", None, &mut log);
-    push("ExtractionReady", None, &mut log);
+    push(EventKind::DownloadPipelineDrained, None, &mut log);
+    push(EventKind::JobVerificationStarted, None, &mut log);
+    push(EventKind::JobVerificationComplete, None, &mut log);
+    push(EventKind::RepairStarted, None, &mut log);
+    push(EventKind::RepairFailed, None, &mut log);
+    push(EventKind::RepairComplete, None, &mut log);
+    push(EventKind::ExtractionReady, None, &mut log);
     for index in 0..800 {
         let member = crate::history::types::encode_timeline_member_subject(
             "set",
@@ -1075,21 +1167,29 @@ fn timeline_from_its_kinds_equals_the_full_log_timeline() {
             &format!("member{index:04}.bin"),
             Some(index % 7),
         );
-        push("ExtractionMemberStarted", member.clone(), &mut log);
-        push("ScriptDetail", None, &mut log);
-        push("ExtractionMemberWaitingStarted", waiting.clone(), &mut log);
-        push("ExtractionMemberWaitingFinished", waiting, &mut log);
-        push("PostProcessingScript", None, &mut log);
+        push(EventKind::ExtractionMemberStarted, member.clone(), &mut log);
+        push(EventKind::ScriptDetail, None, &mut log);
+        push(
+            EventKind::ExtractionMemberWaitingStarted,
+            waiting.clone(),
+            &mut log,
+        );
+        push(
+            EventKind::ExtractionMemberWaitingFinished,
+            waiting,
+            &mut log,
+        );
+        push(EventKind::PostProcessingScript, None, &mut log);
         if index % 50 == 49 {
-            push("ExtractionMemberFailed", member, &mut log);
+            push(EventKind::ExtractionMemberFailed, member, &mut log);
         } else {
-            push("ExtractionMemberFinished", member, &mut log);
+            push(EventKind::ExtractionMemberFinished, member, &mut log);
         }
     }
-    push("ExtractionComplete", None, &mut log);
-    push("MoveToCompleteStarted", None, &mut log);
-    push("MoveToCompleteFinished", None, &mut log);
-    push("JobCompleted", None, &mut log);
+    push(EventKind::ExtractionComplete, None, &mut log);
+    push(EventKind::MoveToCompleteStarted, None, &mut log);
+    push(EventKind::MoveToCompleteFinished, None, &mut log);
+    push(EventKind::JobCompleted, None, &mut log);
     assert!(log.len() > 2 * 2000);
 
     let job = job(JobStatus::Complete);
@@ -1097,7 +1197,12 @@ fn timeline_from_its_kinds_equals_the_full_log_timeline() {
     let full = build_job_timeline(&job, Some(&history), &log);
     let kinds: Vec<StoredJobEvent> = log
         .iter()
-        .filter(|event| TIMELINE_EVENT_KINDS.contains(&event.kind.as_str()))
+        .filter(|event| {
+            event
+                .kind
+                .known()
+                .is_some_and(|kind| TIMELINE_EVENT_KINDS.contains(&kind))
+        })
         .cloned()
         .collect();
     assert!(kinds.len() < log.len());
@@ -1114,12 +1219,4 @@ fn timeline_from_its_kinds_equals_the_full_log_timeline() {
         serde_json::to_value(&full).unwrap()
     );
     assert_eq!(full.extraction_groups[0].members.len(), 800);
-}
-
-// Every kind a timeline arm names is read for the timeline.
-#[test]
-fn timeline_kinds_name_real_event_kinds() {
-    for kind in TIMELINE_EVENT_KINDS {
-        assert!(kind.parse::<EventKind>().is_ok(), "{kind}");
-    }
 }

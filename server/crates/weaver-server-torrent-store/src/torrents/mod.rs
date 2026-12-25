@@ -25,6 +25,7 @@ pub mod queries;
 pub mod rate;
 pub mod relocate;
 pub mod rename;
+pub mod row_fault;
 pub mod saved_peers;
 pub mod sealed;
 pub mod service;

@@ -2,17 +2,26 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Why a speed test cannot be run as asked, and why one that started failed.
-// A cause met in another component is kept in that component's words.
+// A cause met in another component is kept as that component's own fault.
 
+use weaver_torrent::AnnounceError;
 use weaver_torrent::core::Error as MetainfoError;
 
+use super::failure::{Cause, SpeedTestFailure};
+use super::http::{CappedFault, TestNzbFault};
 use super::model::{MAX_DURATION, MAX_UPLOAD_BYTES};
+use super::overrides::OverrideFault;
+use super::providers::{DiscoverFault, EndpointFault};
 use super::service::SpeedTestError;
 use super::torrent::{P2pOutcome, PeerUpload};
 use super::torrent_net::PeerFault;
 use crate::SchedulerError;
-use crate::proxies::{BodyError, FetchFailure, RouteError};
+use crate::proxies::weighted::AllocationError;
+use crate::proxies::{
+    BodyError, BridgeFault, FetchFailure, Held, RedirectFault, RequestFault, RouteError,
+};
 use crate::torrents::leg_fault::LegFault;
+use crate::torrents::service::cause::ShownTracker;
 use crate::torrents::sessions::{BlocklistFault, SessionError};
 use std::sync::Arc;
 use weaver_tunnel::pipe::DialError;
@@ -48,24 +57,21 @@ pub enum RunInvalid {
     NoProxyRuntime,
     /// The route's overrides do not apply to it.
     #[error("{0}")]
-    Overrides(String),
+    Overrides(OverrideFault),
+    /// The legs that are up cannot share the connections.
+    #[error("{0}")]
+    Split(AllocationError),
     #[error("{0}")]
     Route(RouteError),
     /// The drafted leg did not open.
     #[error("{0}")]
-    Leg(String),
+    Leg(RouteError),
     #[error("{0}")]
-    Endpoints(String),
+    Endpoints(EndpointFault),
     #[error("{0}")]
-    NzbSource(String),
+    NzbSource(UrlError),
     #[error("{0}")]
     ServerList(ServerListFault),
-}
-
-impl From<RunInvalid> for String {
-    fn from(invalid: RunInvalid) -> Self {
-        invalid.to_string()
-    }
 }
 
 /// Why a provider's server list was not read.
@@ -74,11 +80,11 @@ pub enum ServerListFault {
     #[error("{0}")]
     Url(UrlError),
     #[error("fetching the server list failed: {0}")]
-    Fetch(String),
+    Fetch(SpeedTestFailure),
     #[error("{0}")]
-    Read(String),
-    #[error("{0}")]
-    Parse(String),
+    Read(CappedFault),
+    #[error("LibreSpeed server list is not readable: {0}")]
+    Parse(Held<serde_json::Error>),
 }
 
 // Why fast.com named no server to pull from.
@@ -87,7 +93,7 @@ pub(super) enum FastComFault {
     #[error("{0}")]
     Url(UrlError),
     #[error("{0}")]
-    Discover(String),
+    Discover(DiscoverFault),
 }
 
 // Why a run that started failed, where its failure has no variant of its
@@ -96,9 +102,9 @@ pub(super) enum FastComFault {
 pub(super) enum RunFault {
     // The leg under test did not open.
     #[error("{0}")]
-    Leg(String),
+    Leg(RouteError),
     #[error("{0}")]
-    Nzb(String),
+    Nzb(TestNzbFault),
     #[error("{0}")]
     ServerList(ServerListFault),
     #[error("{provider} lists no server {server}")]
@@ -109,7 +115,7 @@ pub(super) enum RunFault {
     #[error("no {0} server answered")]
     NoServerAnswered(&'static str),
     #[error("{0}")]
-    Endpoints(String),
+    Endpoints(EndpointFault),
     #[error("{0}")]
     FastCom(FastComFault),
     #[error("the bandwidth run has no URL")]
@@ -126,6 +132,9 @@ pub(super) enum RunFault {
     NoRuntime(SpeedTestError),
     #[error("no peer sent a piece")]
     NoPiece,
+    // What ended the first connection, when nothing was received at all.
+    #[error("no bytes were received: {0}")]
+    NothingReceived(Cause),
 }
 
 // Why the test torrent's path did not open.
@@ -133,10 +142,10 @@ pub(super) enum RunFault {
 pub(crate) enum PathFault {
     // The route under test did not hand over its leg.
     #[error("{0}")]
-    Route(String),
+    Route(RouteError),
     // The leg's bridge did not start.
     #[error("{0}")]
-    Bridge(String),
+    Bridge(BridgeFault),
     #[error("{0}")]
     Leg(LegFault),
     #[error("{0}")]
@@ -155,7 +164,10 @@ pub(crate) enum GetFault {
     // The request was handed over and failed before its response: by the
     // path or the destination, which this path cannot tell apart.
     #[error("GET {url} failed: {cause}")]
-    Cut { url: reqwest::Url, cause: String },
+    Cut {
+        url: reqwest::Url,
+        cause: RequestFault,
+    },
     #[error("GET {url} failed: {cause}")]
     Dial {
         url: reqwest::Url,
@@ -168,7 +180,10 @@ pub(crate) enum GetFault {
     },
     // A response the fetch does not go on from.
     #[error("GET {url} failed: {cause}")]
-    Answered { url: reqwest::Url, cause: String },
+    Answered {
+        url: reqwest::Url,
+        cause: RedirectFault,
+    },
     #[error("GET {url} answered {status}")]
     Status {
         url: reqwest::Url,
@@ -220,8 +235,7 @@ impl From<BlocklistFault> for JoinFault {
     }
 }
 
-// Why a step of the test torrent failed. What its trackers said names their
-// URLs, so those words are made in the report alone.
+// Why a step of the test torrent failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(super) enum StepFault {
     // The session announces no port.
@@ -233,6 +247,9 @@ pub(super) enum StepFault {
     NoTracker,
     #[error("no tracker answered")]
     NoAnswer,
+    // What each tracker that refused the announce, or gave none, failed with.
+    #[error("{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+    Trackers(Vec<TrackerFault>),
     #[error("the tracker returned no peer to dial")]
     NoPeer,
     // What each peer dialled failed with.
@@ -243,8 +260,27 @@ pub(super) enum StepFault {
 }
 
 impl StepFault {
-    pub(super) fn told(&self) -> P2pOutcome {
-        P2pOutcome::Failed(self.to_string())
+    pub(super) fn told(self) -> P2pOutcome {
+        P2pOutcome::Failed(Cause::new(self))
+    }
+}
+
+// Why one of the test torrent's trackers took no announce, beside the tracker
+// as it is shown: its scheme, host and port. Its debug output names the kind
+// and leaves the tracker's own words out.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{tracker}: {error}")]
+pub(super) struct TrackerFault {
+    pub(super) tracker: ShownTracker,
+    pub(super) error: AnnounceError,
+}
+
+impl std::fmt::Debug for TrackerFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackerFault")
+            .field("tracker", &self.tracker)
+            .field("kind", &self.error.kind)
+            .finish_non_exhaustive()
     }
 }
 
@@ -265,7 +301,7 @@ pub(super) enum ServeFault {
 }
 
 impl ServeFault {
-    pub(super) fn told(&self) -> PeerUpload {
-        PeerUpload::Failed(self.to_string())
+    pub(super) fn told(self) -> PeerUpload {
+        PeerUpload::Failed(Cause::new(self))
     }
 }

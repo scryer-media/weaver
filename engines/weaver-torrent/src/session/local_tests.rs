@@ -1165,10 +1165,10 @@ fn a_websocket_tracker_settles_a_fetch_as_any_tracker_does() {
         url: "http://tracker.example/announce".into(),
         last: Some(LastAnnounce {
             at: std::time::SystemTime::UNIX_EPOCH,
-            result: Err(AnnounceError {
-                kind: AnnounceErrorKind::Failed,
-                message: "refused".to_owned(),
-            }),
+            result: Err(AnnounceError::new(
+                AnnounceErrorKind::Failed,
+                anyhow::Error::msg("refused"),
+            )),
         }),
         ..Default::default()
     };
@@ -1240,10 +1240,10 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
     let failed = || TrackerAnnounce {
         last: Some(LastAnnounce {
             at: std::time::SystemTime::UNIX_EPOCH,
-            result: Err(AnnounceError {
-                kind: AnnounceErrorKind::Failed,
-                message: "refused".to_owned(),
-            }),
+            result: Err(AnnounceError::new(
+                AnnounceErrorKind::Failed,
+                anyhow::Error::msg("refused"),
+            )),
         }),
         ..Default::default()
     };
@@ -1251,10 +1251,10 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
     let awaiting = || TrackerAnnounce {
         last: Some(LastAnnounce {
             at: std::time::SystemTime::UNIX_EPOCH,
-            result: Err(AnnounceError {
-                kind: AnnounceErrorKind::AwaitsDestination,
-                message: "waiting".to_owned(),
-            }),
+            result: Err(AnnounceError::new(
+                AnnounceErrorKind::AwaitsDestination,
+                anyhow::Error::msg("waiting"),
+            )),
         }),
         ..Default::default()
     };

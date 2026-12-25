@@ -20,8 +20,8 @@
 use super::super::super::graph::{Answers, Turns, fingerprint, restore};
 use super::post::{Post, Role};
 use super::*;
-use crate::history::HistoryFailureKind;
 use crate::history::nzbget_state::HistoryNzbgetStateQueries;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::engines::harness::{JOB, finished};
 
 // The most disk one run may hold, counted as allocated blocks under its
@@ -105,7 +105,7 @@ fn allocated(path: &std::path::Path) -> u64 {
 pub(in super::super) struct Ran {
     pub status: Option<JobStatus>,
     // What the history row says failed the job, when it failed.
-    pub failure_kind: Option<HistoryFailureKind>,
+    pub failure_cause: Option<JobFailureCode>,
     // Each expected path, as the output directory holds it.
     pub files: BTreeMap<String, Option<Vec<u8>>>,
     pub published: BTreeSet<String>,
@@ -226,7 +226,7 @@ async fn deliver(pipeline: &mut Pipeline, turns: &mut Turns, post: &Post, file: 
                         result,
                         source: source(),
                     },
-                    Err(DownloadError::Decode { error, .. }) => failed(error),
+                    Err(DownloadError::Decode { error, .. }) => failed(error.to_string()),
                     _ => panic!("a fused decode yields a decoded payload or a decode error"),
                 }
             }
@@ -476,16 +476,15 @@ async fn drive(
     scratch.check("once the job settled", &trace);
     eprintln!("scratch peak {} bytes", scratch.peak.get());
     pipeline.db.flush_write_queue().await.unwrap();
-    let failure_kind = pipeline
+    let failure_cause = pipeline
         .db
-        .nzbget_history_states(&[JOB.0])
+        .get_job_history(JOB.0)
         .unwrap()
-        .get(&JOB.0)
-        .and_then(|state| state.failure_kind);
+        .and_then(|row| row.failure_code());
     retire_pipeline_database(pipeline).await;
     Ran {
         status,
-        failure_kind,
+        failure_cause,
         files,
         published,
         leftovers,
@@ -619,8 +618,8 @@ impl Ran {
                 );
                 if starved_recovery {
                     assert_eq!(
-                        self.failure_kind,
-                        Some(HistoryFailureKind::Repair),
+                        self.failure_cause,
+                        Some(JobFailureCode::RepairFailed),
                         "{context}: the starved set fails the job as a repair: {trace:?}"
                     );
                 }

@@ -349,8 +349,8 @@ pub async fn offer_i2p_tracker_rule(
 // plain sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackerRuleRefusal {
-    // A field or host the rule's tracker file locked, worded by the lock.
-    Locked(String),
+    // A field or host the rule's tracker file locked.
+    Locked(super::tracker_file::LockFault),
     // Another rule has the name, whatever the case.
     NameTaken(String),
     // Another rule covers one of the rule's hosts.
@@ -362,7 +362,7 @@ pub enum TrackerRuleRefusal {
 impl std::fmt::Display for TrackerRuleRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Locked(sentence) => f.write_str(sentence),
+            Self::Locked(fault) => fault.fmt(f),
             Self::NameTaken(name) => write!(f, "a rule named {name} exists"),
             Self::Covered { pattern, by } => write!(f, "{pattern} is covered by {by}"),
             Self::NotFound(id) => write!(f, "no tracker rule {id}"),
@@ -737,7 +737,9 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         now_ms: i64,
         rules: &mut Vec<TrackerRule>,
     ) -> Result<TrackerRule, StateError> {
-        let existing = file.rule_in(rules).map_err(StateError::Conflict)?;
+        let existing = file
+            .rule_in(rules)
+            .map_err(|fault| StateError::Conflict(fault.to_string()))?;
         let mut rule = file.apply(existing, now_ms);
         if let Some(refusal) = collision(rules, existing.map(|rule| rule.id), &rule) {
             return Err(StateError::Conflict(refusal.to_string()));
@@ -779,14 +781,25 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
 #[cfg(test)]
 mod tracker_rule_refusal_tests {
     use super::TrackerRuleRefusal;
+    use crate::settings::tracker_file::LockFault;
 
     // Each kind words itself as the sentence it replaced.
     #[test]
     fn each_kind_words_itself_as_the_sentence_it_replaced() {
         let cases = [
             (
-                TrackerRuleRefusal::Locked("the tracker file locks the name".into()),
-                "the tracker file locks the name",
+                TrackerRuleRefusal::Locked(LockFault::Field {
+                    field: "pex".into(),
+                    tracker: "Example".into(),
+                }),
+                "pex is locked by Example's tracker file; unbind the rule to change it.",
+            ),
+            (
+                TrackerRuleRefusal::Locked(LockFault::Host {
+                    pattern: "*.example.org".into(),
+                    tracker: "Example".into(),
+                }),
+                "*.example.org is locked by Example's tracker file; unbind the rule to remove it.",
             ),
             (
                 TrackerRuleRefusal::NameTaken("Linux".into()),

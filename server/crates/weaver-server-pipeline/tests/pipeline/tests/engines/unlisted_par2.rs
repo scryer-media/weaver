@@ -13,7 +13,7 @@ use weaver_graph::recovery::RepairOutcome;
 use super::harness::{
     ARTICLE, Post, Scenario, par2_set, par2_volumes, payload, recovery_blocks, run,
 };
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use weaver_server_pipeline::jobs::model::JobStatus;
 
 // One file of eight articles under a set of `blocks` blocks in one volume:
@@ -200,7 +200,7 @@ async fn holes_that_leave_too_few_blocks_still_fail_the_repair() {
         scenario = scenario.unlisted(2, *hole);
     }
     let graph = run(&damaged(scenario, 3)).await;
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     assert_eq!(graph.graph().blocks_reachable, reachable);
     assert_eq!(

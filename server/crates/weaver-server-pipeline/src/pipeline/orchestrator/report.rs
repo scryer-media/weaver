@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::hold::JobFault;
+use crate::jobs::job_failure::JobFailure;
 use crate::pipeline::queue::Change;
 
 impl Pipeline {
@@ -51,7 +53,9 @@ impl Pipeline {
         } else {
             &state.status
         };
-        let error = self.reported_error(state);
+        let failure = self.reported_failure(state);
+        let cause = failure.as_ref().map(JobFailure::code);
+        let error = failure.map(|failure| failure.to_string());
         let retry_at = self
             .download_wait_by_job
             .get(&job_id)
@@ -87,7 +91,8 @@ impl Pipeline {
             let report = &row.report;
             let job = &report.job;
             job.status == *status
-                && job.error.as_deref() == error.as_deref()
+                && job.failure_cause == cause
+                && job.error == error
                 && job.download_state == download_state
                 && job.download_wait_reason == reason
                 && job.download_retry_at_epoch_ms == retry_at
@@ -117,23 +122,19 @@ impl Pipeline {
         self.awaiting_queue_script_barrier(state.job_id) && state.status == JobStatus::Downloading
     }
 
-    fn reported_error<'a>(&self, state: &'a JobState) -> Option<std::borrow::Cow<'a, str>> {
-        if let JobStatus::Failed { error } = &state.status {
-            Some(error.as_str().into())
-        } else if state.status == JobStatus::Partial {
-            // What a partial delivery lacks, as its verdict words it.
-            state
+    // Why a job that has ended ended, what a partial delivery lacks, or what
+    // holds a job whose restore is blocked.
+    fn reported_failure(&self, state: &JobState) -> Option<JobFailure> {
+        match &state.status {
+            JobStatus::Failed { error } => Some(error.clone()),
+            JobStatus::Partial => state
                 .delivered
                 .as_ref()
-                .and_then(|verdict| verdict.shortfall_message.as_deref())
-                .map(Into::into)
-        } else if self.blocked_restores.contains_key(&state.job_id) {
-            state
-                .failure_error
-                .as_ref()
-                .map(|fault| fault.to_string().into())
-        } else {
-            None
+                .and_then(|verdict| verdict.shortfall.clone()),
+            _ if self.blocked_restores.contains_key(&state.job_id) => {
+                state.failure_error.as_ref().map(JobFault::failure)
+            }
+            _ => None,
         }
     }
 
@@ -313,6 +314,7 @@ impl Pipeline {
         };
         let download_wait = self.download_wait_by_job.get(&state.job_id);
         let (disk_need_bytes, disk_free_bytes) = self.disk_figures(state.job_id);
+        let failure = self.reported_failure(state);
         Some(JobInfo {
             send_wait: self.share_sends.wait_of(job_id),
             output_share: self.share_sends.output_of(job_id),
@@ -321,7 +323,8 @@ impl Pipeline {
             protocol: crate::jobs::model::Protocol::Nzb,
             job_hash: Some(state.job_hash),
             name: state.spec.name.clone(),
-            error: self.reported_error(state).map(std::borrow::Cow::into_owned),
+            failure_cause: failure.as_ref().map(JobFailure::code),
+            error: failure.map(|failure| failure.to_string()),
             download_wait_reason: self
                 .dispatch_wait_reason(state.job_id, self.login_refusal_view()),
             download_retry_at_epoch_ms: download_wait.and_then(|wait| wait.retry_at_epoch_ms),

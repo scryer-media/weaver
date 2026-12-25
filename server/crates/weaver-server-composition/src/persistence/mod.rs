@@ -11,6 +11,7 @@ use weaver_server_db::persistence::executor;
 pub(crate) mod maintenance;
 pub mod migrations;
 pub(crate) mod postgres_migrations;
+pub use weaver_server_db::persistence::refusal_code;
 pub mod setup;
 pub use weaver_server_db::persistence::sql_runtime;
 pub(crate) mod sql_services;

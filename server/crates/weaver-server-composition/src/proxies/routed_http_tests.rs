@@ -238,7 +238,7 @@ async fn a_redirect_to_a_private_address_is_refused_before_it_is_dialed() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, AttemptError::Destination(failure) if failure.message == "TEST destination address is not allowed" && failure.kind == FetchFailureKind::AddressRefused),
+        matches!(&error, AttemptError::Destination(failure) if failure.to_string() == "TEST destination address is not allowed" && failure.kind == FetchFailureKind::AddressRefused),
         "{error:?}"
     );
     assert_eq!(path.dials(), [("first.test".to_owned(), Vec::new())]);
@@ -316,7 +316,10 @@ async fn the_outbound_route_fails_closed_when_its_proxies_fail() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.message, "TEST request failed on all permitted routes");
+    assert_eq!(
+        error.to_string(),
+        "TEST request failed on all permitted routes"
+    );
     assert_eq!(
         proxy.targets.lock().unwrap().clone(),
         [("localhost".to_owned(), addr.port())]
@@ -930,7 +933,12 @@ fn assert_pool_uncharged(runtime: &ProxyRuntime) {
     assert_eq!(plan.races_failed, 0);
     for candidate in &plan.candidates {
         assert_eq!(candidate.failures, 0, "member {}", candidate.candidate);
-        assert_ne!(candidate.state, "SUSPECT", "member {}", candidate.candidate);
+        assert_ne!(
+            candidate.state,
+            weaver_nntp::candidate_plan::CandidateState::Suspect,
+            "member {}",
+            candidate.candidate
+        );
     }
 }
 
@@ -1109,7 +1117,10 @@ async fn a_fetch_dials_no_more_of_a_leg_changed_under_it() {
         let url: reqwest::Url = "http://origin.test/start".parse().unwrap();
         let response =
             routed_fetch(runtime, TV, &url, &options(true), |request, _, _| request).await?;
-        Ok(String::from_utf8(read_body(response, 1024).await?).unwrap())
+        let body = read_body(response, 1024)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(String::from_utf8(body).unwrap())
     })
     .await;
 }
@@ -1151,7 +1162,7 @@ fn running_out_of_time_is_the_paths_until_its_dial_went_through() {
     let verdict = judge(timed_out(), None, true, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Carried(error) if error.message == "TEST request timed out after its route connected" && error.kind == FetchFailureKind::TimedOut),
+        matches!(&verdict.report, Report::Carried(error) if error.to_string() == "TEST request timed out after its route connected" && error.kind == FetchFailureKind::TimedOut),
         "{:?}",
         verdict.report
     );
@@ -1172,7 +1183,7 @@ fn a_request_sent_without_a_dial_through_is_the_paths() {
     let sent = || {
         Err(AttemptError::Sent {
             destination: "http://dropping.test:80".into(),
-            cause: "connection reset".into(),
+            cause: RequestFault::unsaid(),
         })
     };
     let verdict = judge(sent(), None, false, "TEST");
@@ -1185,7 +1196,7 @@ fn a_request_sent_without_a_dial_through_is_the_paths() {
     let verdict = judge(sent(), None, true, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Carried(error) if error.message == "TEST request failed after its route connected" && error.kind == FetchFailureKind::Connection),
+        matches!(&verdict.report, Report::Carried(error) if error.to_string() == "TEST request failed after its route connected" && error.kind == FetchFailureKind::Connection),
         "{:?}",
         verdict.report
     );
@@ -1657,7 +1668,10 @@ async fn a_routed_client_fails_closed_when_its_proxies_fail() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.message, "TEST request failed on all permitted routes");
+    assert_eq!(
+        error.to_string(),
+        "TEST request failed on all permitted routes"
+    );
     assert_eq!(
         proxy.targets.lock().unwrap().clone(),
         [("localhost".to_owned(), addr.port())]
@@ -1749,7 +1763,9 @@ async fn lookup(
     position: usize,
 ) -> Result<PublicAddress, String> {
     let url = "http://lookup.test/cdn-cgi/trace".parse().unwrap();
-    leg_public_address(runtime, consumer, position, &url, &options(true)).await
+    leg_public_address(runtime, consumer, position, &url, &options(true))
+        .await
+        .map_err(|fault| fault.to_string())
 }
 
 // A server's running leg carries the lookup, and the address on the
@@ -1914,7 +1930,7 @@ fn a_failed_lookup_and_a_refused_redirect_keep_their_kinds() {
         verdict.report
     );
     let verdict = judge(
-        Err(AttemptError::Answered("too many redirects".into())),
+        Err(AttemptError::Answered(RedirectFault::TooMany)),
         None,
         true,
         "TEST",
@@ -1923,7 +1939,7 @@ fn a_failed_lookup_and_a_refused_redirect_keep_their_kinds() {
         panic!("a refused redirect ends the fetch");
     };
     assert_eq!(failure.kind, FetchFailureKind::Redirect);
-    assert_eq!(failure.message, "too many redirects");
+    assert_eq!(failure.to_string(), "too many redirects");
 }
 
 fn provider_request(

@@ -6,7 +6,7 @@
 // files, never by a count of what went missing.
 
 use super::{Expect, covered, lose_all, row};
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::single_member_store_set;
 use crate::pipeline::tests::engines::harness::{ARTICLE, Post, Scenario, par2_volumes, payload};
 
@@ -36,7 +36,7 @@ async fn a_repair_fails_when_recovery_is_insufficient() {
             .damaged(0, 0)
             .damaged(0, 2)
             .damaged(0, 4),
-        Expect::Failed(HistoryFailureKind::Repair),
+        Expect::Failed(JobFailureCode::RepairFailed),
         "three damaged against two blocks",
     )
     .await;
@@ -77,7 +77,7 @@ async fn most_articles_missing_without_par2_fails_with_no_file_whole() {
     }
     row(
         &scenario,
-        Expect::Failed(HistoryFailureKind::Health),
+        Expect::Failed(JobFailureCode::MissingArticles),
         "six of ten missing",
     )
     .await;
@@ -111,7 +111,7 @@ async fn most_articles_missing_without_obtainable_recovery_fails_as_repair() {
     }
     row(
         &lose_all(lose_all(scenario, 2), 3),
-        Expect::Failed(HistoryFailureKind::Repair),
+        Expect::Failed(JobFailureCode::RepairFailed),
         "six of ten missing, no volume",
     )
     .await;

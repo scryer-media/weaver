@@ -183,6 +183,13 @@ async fn run_committed_prework(
                     nzb_tables_v85::CommittedBatches::CandidateAttributes,
                 )
                 .await?;
+            } else if hook_id.as_str() == stored_forms_v198::HOOK_ID {
+                for batches in [
+                    nzb_tables_v85::CommittedBatches::FailureCauses,
+                    nzb_tables_v85::CommittedBatches::EventKinds,
+                ] {
+                    nzb_tables_v85::run_committed_batches(pool, batches).await?;
+                }
             }
         }
     }
@@ -262,7 +269,7 @@ async fn run_rust_hook(
             rss_attributes_v158::move_rss_attributes(&mut SqlConn::Sqlite(tx)).await
         }
         stored_forms_v198::HOOK_ID => {
-            stored_forms_v198::store_one_form(
+            stored_forms_v198::store_one_form_past_history(
                 &mut SqlConn::Sqlite(tx),
                 chrono::Utc::now().timestamp(),
             )

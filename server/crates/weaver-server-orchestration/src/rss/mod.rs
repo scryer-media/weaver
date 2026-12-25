@@ -13,4 +13,6 @@ pub mod service;
 
 pub use announcing::{AnnounceRefusal, Announced, Announcement};
 pub use searching::IndexerFault;
-pub use service::{RssFeedSyncReport, RssService, RssServiceError, RssSyncReport};
+pub use service::{
+    FeedUnfetched, FeedUnread, RssFeedSyncReport, RssService, RssServiceError, RssSyncReport,
+};

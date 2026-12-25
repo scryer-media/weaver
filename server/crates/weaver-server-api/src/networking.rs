@@ -45,6 +45,40 @@ crate::wire_word::wire_words! {
     }
 }
 
+// What a pool makes of one of its members.
+crate::wire_word::wire_words! {
+    PoolMemberState {
+        Blocked => "BLOCKED",
+        Disabled => "DISABLED",
+        Holdoff => "HOLDOFF",
+        Suspect => "SUSPECT",
+        Probing => "PROBING",
+        Pinned => "PINNED",
+        Leader => "LEADER",
+        Challenger => "CHALLENGER",
+        Failing => "FAILING",
+        Unmeasured => "UNMEASURED",
+        Healthy => "HEALTHY",
+    }
+}
+
+impl From<weaver_nntp::candidate_plan::CandidateState> for PoolMemberState {
+    fn from(state: weaver_nntp::candidate_plan::CandidateState) -> Self {
+        use weaver_nntp::candidate_plan::CandidateState;
+        match state {
+            CandidateState::Holdoff => Self::Holdoff,
+            CandidateState::Suspect => Self::Suspect,
+            CandidateState::Probing => Self::Probing,
+            CandidateState::Pinned => Self::Pinned,
+            CandidateState::Leader => Self::Leader,
+            CandidateState::Challenger => Self::Challenger,
+            CandidateState::Failing => Self::Failing,
+            CandidateState::Unmeasured => Self::Unmeasured,
+            CandidateState::Healthy => Self::Healthy,
+        }
+    }
+}
+
 // What a leg's ladder makes of one of its rungs.
 crate::wire_word::wire_words! {
     RungStateWord {
@@ -389,12 +423,16 @@ fn egress_gql(
 ) -> EgressInterfaceGql {
     let usage = network.egress_quota_usage(e.id);
     let (health, reason) = match interfaces.health(&e, None) {
-        core::EgressHealth::Down(reason) => (EgressHealthWord::Down, Some(reason)),
-        _ if usage.as_ref().is_some_and(|usage| usage.blocked) => {
-            (EgressHealthWord::Down, Some(core::QUOTA_REACHED.to_owned()))
-        }
+        core::EgressHealth::Down(reason) => (EgressHealthWord::Down, Some(reason.to_string())),
+        _ if usage.as_ref().is_some_and(|usage| usage.blocked) => (
+            EgressHealthWord::Down,
+            Some(core::LegDown::QuotaReached.to_string()),
+        ),
         core::EgressHealth::Up => (EgressHealthWord::Up, None),
-        core::EgressHealth::Unknown => (EgressHealthWord::Unknown, interfaces.error.clone()),
+        core::EgressHealth::Unknown => (
+            EgressHealthWord::Unknown,
+            interfaces.error.as_ref().map(ToString::to_string),
+        ),
     };
     let quota_usage = network.egress_usage(e.id).map(Into::into);
     let addresses = interfaces
@@ -810,11 +848,11 @@ impl From<weaver_server_core::speed_test::P2pReport> for P2pTestResult {
                 .into_iter()
                 .map(|rung| {
                     let (outcome, message) = match rung.outcome {
-                        speed::P2pOutcome::Passed(message) => {
-                            (P2pRungOutcome::Passed, Some(message))
+                        speed::P2pOutcome::Passed(finding) => {
+                            (P2pRungOutcome::Passed, Some(finding.to_string()))
                         }
-                        speed::P2pOutcome::Failed(message) => {
-                            (P2pRungOutcome::Failed, Some(message))
+                        speed::P2pOutcome::Failed(cause) => {
+                            (P2pRungOutcome::Failed, Some(cause.to_string()))
                         }
                         speed::P2pOutcome::NotReached => (P2pRungOutcome::NotReached, None),
                     };
@@ -1277,7 +1315,7 @@ pub struct NetworkPoolFlow {
 #[derive(Clone, PartialEq, SimpleObject)]
 pub struct NetworkPoolMemberFlow {
     pub id: u32,
-    pub state: String,
+    pub state: PoolMemberState,
     pub open: u32,
     pub opening: u32,
     pub warmed: bool,
@@ -1398,13 +1436,14 @@ fn pool_flow(
                 NetworkPoolMemberFlow {
                     id: m.id,
                     state: if m.blocked.is_some() {
-                        "BLOCKED"
+                        PoolMemberState::Blocked
                     } else if m.opening > 0 {
-                        "PROBING"
+                        PoolMemberState::Probing
                     } else {
-                        evidence.map_or("UNMEASURED", |candidate| candidate.state)
-                    }
-                    .into(),
+                        evidence.map_or(PoolMemberState::Unmeasured, |candidate| {
+                            candidate.state.into()
+                        })
+                    },
                     open: m.open,
                     opening: m.opening,
                     warmed: m.warmed,
@@ -1442,7 +1481,12 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             .collect();
         let unusable: Vec<_> = paths
             .iter()
-            .map(|path| runtime.network.path_unusable(path))
+            .map(|path| {
+                runtime
+                    .network
+                    .path_unusable(path)
+                    .map(|down| down.to_string())
+            })
             .collect();
         let definitions = route.legs.read().expect("route legs");
         for allocation in route.weighted.allocations() {
@@ -1474,8 +1518,10 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                 ),
                 core::LegHealthState::Up => (LegState::Up, None),
                 core::LegHealthState::Probing => (LegState::Probing, None),
-                core::LegHealthState::Down(reason) => (LegState::Down, Some(reason)),
-                core::LegHealthState::Blocked(reason) => (LegState::Blocked, Some(reason)),
+                core::LegHealthState::Down(reason) => (LegState::Down, Some(reason.to_string())),
+                core::LegHealthState::Blocked(reason) => {
+                    (LegState::Blocked, Some(reason.to_string()))
+                }
             };
             legs.push(NetworkLegFlow {
                 consumer: route.consumer.key(),
@@ -1486,7 +1532,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                 open: allocation.open,
                 opening: allocation.opening,
                 state,
-                reason: reason.or_else(|| leg.warning.clone()),
+                reason: reason.or_else(|| leg.warning.as_ref().map(ToString::to_string)),
                 path: RouteLegGql::from(leg.definition.clone()).path,
                 pinned_address: leg
                     .address_plan
@@ -1523,14 +1569,17 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
     // inactive server, are part of the picture too: the operator configured
     // them, and an egress they depend on may already be missing.
     for leg in runtime.network.dormant_legs() {
-        let unusable = runtime.network.path_unusable(&leg.definition.path);
+        let unusable = runtime
+            .network
+            .path_unusable(&leg.definition.path)
+            .map(|down| down.to_string());
         let (state, reason) = match leg.health {
             core::LegHealthState::Up | core::LegHealthState::Probing if unusable.is_some() => {
                 (LegState::Down, unusable)
             }
             core::LegHealthState::Up | core::LegHealthState::Probing => (LegState::Up, None),
-            core::LegHealthState::Down(reason) => (LegState::Down, Some(reason)),
-            core::LegHealthState::Blocked(reason) => (LegState::Blocked, Some(reason)),
+            core::LegHealthState::Down(reason) => (LegState::Down, Some(reason.to_string())),
+            core::LegHealthState::Blocked(reason) => (LegState::Blocked, Some(reason.to_string())),
         };
         legs.push(NetworkLegFlow {
             consumer: leg.consumer.key(),
@@ -1610,11 +1659,10 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                     pool.members.push(NetworkPoolMemberFlow {
                         id: *id,
                         state: if profiles.iter().any(|p| p.id == *id && p.enabled) {
-                            "UNMEASURED"
+                            PoolMemberState::Unmeasured
                         } else {
-                            "DISABLED"
-                        }
-                        .into(),
+                            PoolMemberState::Disabled
+                        },
                         open: 0,
                         opening: 0,
                         warmed: false,
@@ -2108,7 +2156,7 @@ impl NetworkingMutation {
         let runtime = runtime(ctx)?;
         let answer = core::public_address(&runtime, consumer, position)
             .await
-            .map_err(async_graphql::Error::new)?;
+            .map_err(|fault| async_graphql::Error::new(fault.to_string()))?;
         Ok(LegPublicAddressGql {
             address: answer.address.to_string(),
             proxy_id: answer.proxy_id,

@@ -389,8 +389,9 @@ async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
         UnpackEnd::whole()
     );
     let (failure, delivery) = (
-        Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::Recorded {
-            reason: "in part".to_owned(),
+        Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::FirstArticles {
+            missing: 9,
+            total: 10,
         }),
         Delivery::default(),
     );
@@ -1791,7 +1792,7 @@ async fn ignored_volume_fails(ignored: usize) {
     rig.service.pause(job_id).await.unwrap();
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.detail.clone()),
+        (view.state, view.detail_words()),
         (TorrentState::Paused, None)
     );
     assert_eq!(job_status(&view), JobStatus::Paused);

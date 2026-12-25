@@ -3,11 +3,12 @@
 
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::{
-    StateError, TorrentStoreFault,
+    StateError, TorrentColumn, TorrentStoreFault,
     sql_runtime::{Commit, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_engine},
 };
 use weaver_server_settings::settings::model::tracker_host;
 
+use super::fault::Shared;
 use super::file_index::FileRows;
 use super::file_paths::{
     PathChange, PathRows, PathsWritten, TorrentFilePathsQueries, hold_paths_tx, leaving_tx,
@@ -24,6 +25,7 @@ use super::queries::{
     outputs_among, torrent_by_infohash_tx,
 };
 use super::relocate::Carried;
+use super::row_fault::TorrentRowFault;
 use super::saved_peers::{PeersDelta, PeersSaved};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -264,7 +266,7 @@ impl RetiringMark {
 
 /// One torrent's `torrent_outputs`, as
 /// [`TorrentsPersistenceInsertPlacedTorrentInternalQueries::torrents_made`] reads them for many.
-pub type MadeRead = Result<Vec<String>, StateError>;
+pub type MadeRead = Result<Vec<String>, Shared<StateError>>;
 
 /// Seed mode as a pass over the torrents found it, written together by
 /// [`TorrentsPersistenceInsertPlacedTorrentInternalQueries::write_torrent_seed_modes`].
@@ -643,8 +645,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceLiveHeldPathsInternalQueries for T {
                 )
                 .await?;
                 for row in rows {
-                    let id = u64::try_from(row.i64("job_id")?)
-                        .map_err(|error| StateError::Database(error.to_string()))?;
+                    let id = u64::try_from(row.i64("job_id")?).map_err(TorrentRowFault::JobId)?;
                     held.push((JobId(id), row.text("path")?));
                 }
             }
@@ -789,17 +790,13 @@ async fn insert_pending_web_seeds_tx(
 // no URL longer than the bound.
 fn check_pending_web_seeds(pending: &[PendingWebSeed]) -> Result<(), StateError> {
     if pending.len() > MAX_ADDED_WEB_SEEDS {
-        return Err(StateError::Database(format!(
-            "a magnet holds at most {MAX_ADDED_WEB_SEEDS} web seeds before its metainfo"
-        )));
+        return Err(TorrentRowFault::TooManyPendingWebSeeds.into());
     }
     if pending
         .iter()
         .any(|seed| seed.url.len() > MAX_ADDED_WEB_SEED_URL_BYTES)
     {
-        return Err(StateError::Database(format!(
-            "a web seed URL is at most {MAX_ADDED_WEB_SEED_URL_BYTES} bytes"
-        )));
+        return Err(TorrentRowFault::WebSeedTooLong.into());
     }
     Ok(())
 }
@@ -1147,8 +1144,7 @@ async fn update_by_job_tx(
 }
 
 pub fn stored(value: u64) -> Result<i64, StateError> {
-    i64::try_from(value)
-        .map_err(|_| StateError::Database(format!("{value} exceeds the database range")))
+    i64::try_from(value).map_err(|_| TorrentRowFault::PastRange(value).into())
 }
 
 // What was on disk before a torrent's files, as JSON; NULL when nothing.
@@ -1242,7 +1238,7 @@ fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
     let policy_override = SeedingPolicy::kept(torrent.policy_override)
         .map(|policy| serde_json::to_string(&policy))
         .transpose()
-        .map_err(|error| StateError::Database(error.to_string()))?;
+        .map_err(TorrentRowFault::PolicyUnwritable)?;
     Ok(vec![
         SqlArg::I64(stored(torrent.job_id.0)?),
         SqlArg::OptBytes(torrent.infohash_v1.map(|hash| hash.to_vec())),
@@ -1652,7 +1648,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         let policy_override = SeedingPolicy::kept(policy_override)
             .map(|policy| serde_json::to_string(&policy))
             .transpose()
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(TorrentRowFault::PolicyUnwritable)?;
         let args = vec![
             SqlArg::OptText(policy_override),
             SqlArg::I64(stored(job_id.0)?),
@@ -2414,9 +2410,7 @@ async fn carried_tx(tx: &mut SqlTx<'_>, id: i64, carried: Carried) -> Result<(),
 // another's files, as its row takes them. Only what this build knows is written.
 fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 5], StateError> {
     let (Some(link), Some(origin)) = (placed.link, placed.origin) else {
-        return Err(StateError::Database(
-            "a torrent placed from another's files needs its link and its origin".to_string(),
-        ));
+        return Err(TorrentRowFault::CrossSeedUnplaced.into());
     };
     Ok([
         SqlArg::OptI64(placed.source.map(|source| stored(source.0)).transpose()?),
@@ -2473,9 +2467,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         };
         let infohashes = torrent.infohashes();
         if infohashes.is_empty() {
-            return Err(StateError::Database(
-                "a torrent needs a v1 or a v2 infohash".to_string(),
-            ));
+            return Err(TorrentRowFault::NoInfohash.into());
         }
         let mut hashes = weaver_torrent::core::hash_id::InfoHashes { v1: None, v2: None };
         for infohash in &infohashes {
@@ -3013,9 +3005,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         )
                         .await?;
                     if changed == 0 {
-                        return Err(StateError::Database(
-                            "the torrent has no row to record its move on".to_owned(),
-                        ));
+                        return Err(TorrentRowFault::NoRowForMove.into());
                     }
                     carried_tx(tx, id, carried).await?;
                     replace_tx(tx, id, &paths).await?;
@@ -3187,7 +3177,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             match stored(job_id.0) {
                 Ok(id) => ids.push((job_id, id)),
                 Err(error) => {
-                    made.insert(job_id, Err(error));
+                    made.insert(job_id, Err(error.into()));
                 }
             }
         }
@@ -3204,8 +3194,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             let placed = match placed {
                 Ok(placed) => placed,
                 Err(error) => {
+                    let error = Shared::from(error);
                     for (job_id, _) in ids {
-                        made.insert(*job_id, Err(StateError::Database(error.to_string())));
+                        made.insert(*job_id, Err(error.clone()));
                     }
                     continue;
                 }
@@ -3447,7 +3438,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         .map(|policy| serde_json::to_string(&policy))
                         .transpose()
                         .map(SqlArg::OptText)
-                        .map_err(|error| StateError::Database(error.to_string()))
+                        .map_err(|error| TorrentRowFault::PolicyUnwritable(error).into())
                 })?,
             ),
         ];
@@ -3517,7 +3508,7 @@ pub async fn counters_among(
     let mut saved = super::saved_peers::peers_among(datastore, among, args).await?;
     rows.iter()
         .map(|row| {
-            let job_id = JobId(count(row, "job_id")?);
+            let job_id = JobId(count(row, TorrentColumn::JobId)?);
             let kept = row.opt_bytes("pieces").and_then(|bits| {
                 bits.map(|bits| {
                     Ok(Kept {

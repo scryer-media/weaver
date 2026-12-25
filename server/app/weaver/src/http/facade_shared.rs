@@ -6,7 +6,7 @@
 //! failed, and why an NZB was refused.
 
 use weaver_server_api::{QueueItemState, QueueStateFacts, SubmitNzbError, queue_item_state};
-use weaver_server_core::history::HistoryFailureKind;
+use weaver_server_core::history::event_kind::EventKind;
 
 // The category string a facade's client submitted, kept beside the canonical
 // category it resolved to. NZBGet clients match their downloads by exact,
@@ -102,21 +102,21 @@ pub(crate) fn ended_queue_jobs(
 }
 
 // Stage-boundary event kinds consulted for history duration fields.
-pub(super) const HISTORY_STAGE_KINDS: &[&str] = &[
-    "DownloadStarted",
-    "DownloadFinished",
-    "JobVerificationStarted",
-    "JobVerificationComplete",
-    "VerificationStarted",
-    "VerificationComplete",
-    "RepairStarted",
-    "RepairComplete",
-    "RepairFailed",
-    "ExtractionReady",
-    "ExtractionComplete",
-    "ExtractionFailed",
-    "MoveToCompleteStarted",
-    "MoveToCompleteFinished",
+pub(super) const HISTORY_STAGE_KINDS: &[EventKind] = &[
+    EventKind::DownloadStarted,
+    EventKind::DownloadFinished,
+    EventKind::JobVerificationStarted,
+    EventKind::JobVerificationComplete,
+    EventKind::VerificationStarted,
+    EventKind::VerificationComplete,
+    EventKind::RepairStarted,
+    EventKind::RepairComplete,
+    EventKind::RepairFailed,
+    EventKind::ExtractionReady,
+    EventKind::ExtractionComplete,
+    EventKind::ExtractionFailed,
+    EventKind::MoveToCompleteStarted,
+    EventKind::MoveToCompleteFinished,
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -130,41 +130,56 @@ pub(super) struct HistoryTimings {
 
 // Derive NZBGet-style stage durations from per-kind (min,max) event
 // timestamp bounds. Bounds are epoch milliseconds; results are seconds.
-pub(super) fn history_timings(bounds: Option<&Vec<(String, i64, i64)>>) -> HistoryTimings {
+pub(super) fn history_timings(bounds: Option<&Vec<(EventKind, i64, i64)>>) -> HistoryTimings {
     let Some(bounds) = bounds else {
         return HistoryTimings::default();
     };
-    let first = |kinds: &[&str]| {
+    let first = |kinds: &[EventKind]| {
         bounds
             .iter()
-            .filter(|(kind, _, _)| kinds.contains(&kind.as_str()))
+            .filter(|(kind, _, _)| kinds.contains(kind))
             .map(|(_, first_ts, _)| *first_ts)
             .min()
     };
-    let last = |kinds: &[&str]| {
+    let last = |kinds: &[EventKind]| {
         bounds
             .iter()
-            .filter(|(kind, _, _)| kinds.contains(&kind.as_str()))
+            .filter(|(kind, _, _)| kinds.contains(kind))
             .map(|(_, _, last_ts)| *last_ts)
             .max()
     };
-    let span = |starts: &[&str], ends: &[&str]| -> u64 {
+    let span = |starts: &[EventKind], ends: &[EventKind]| -> u64 {
         match (first(starts), last(ends)) {
             (Some(start), Some(end)) if end > start => (end - start) as u64 / 1000,
             _ => 0,
         }
     };
-    let download_sec = span(&["DownloadStarted"], &["DownloadFinished"]);
+    let download_sec = span(
+        &[EventKind::DownloadStarted],
+        &[EventKind::DownloadFinished],
+    );
     let par_sec = span(
-        &["JobVerificationStarted", "VerificationStarted"],
-        &["JobVerificationComplete", "VerificationComplete"],
+        &[
+            EventKind::JobVerificationStarted,
+            EventKind::VerificationStarted,
+        ],
+        &[
+            EventKind::JobVerificationComplete,
+            EventKind::VerificationComplete,
+        ],
     );
-    let repair_sec = span(&["RepairStarted"], &["RepairComplete", "RepairFailed"]);
+    let repair_sec = span(
+        &[EventKind::RepairStarted],
+        &[EventKind::RepairComplete, EventKind::RepairFailed],
+    );
     let unpack_sec = span(
-        &["ExtractionReady"],
-        &["ExtractionComplete", "ExtractionFailed"],
+        &[EventKind::ExtractionReady],
+        &[EventKind::ExtractionComplete, EventKind::ExtractionFailed],
     );
-    let move_sec = span(&["MoveToCompleteStarted"], &["MoveToCompleteFinished"]);
+    let move_sec = span(
+        &[EventKind::MoveToCompleteStarted],
+        &[EventKind::MoveToCompleteFinished],
+    );
     HistoryTimings {
         download_sec,
         par_sec,
@@ -172,32 +187,6 @@ pub(super) fn history_timings(bounds: Option<&Vec<(String, i64, i64)>>) -> Histo
         unpack_sec,
         post_total_sec: par_sec + repair_sec + unpack_sec + move_sec,
     }
-}
-
-// The failure kind for a failed job: the kept kind when there is one,
-// otherwise read from the error text (jobs that failed before weaver kept the
-// kind, and terminal jobs whose history row is not written yet).
-pub(super) fn failure_kind_for(
-    failed: bool,
-    kept: Option<HistoryFailureKind>,
-    error: Option<&str>,
-    health: u32,
-) -> Option<HistoryFailureKind> {
-    failed.then(|| {
-        kept.unwrap_or_else(|| HistoryFailureKind::derive(None, None, None, error, health, 0))
-    })
-}
-
-// The kind a terminal job's own report names before its history row holds
-// one: a failed send's is the move, and a partial delivery's the unpack it
-// fell short in.
-pub(super) fn implied_failure_kind(
-    job: &weaver_server_core::JobInfo,
-) -> Option<HistoryFailureKind> {
-    let send = job.failure.as_ref().map(|failure| failure.code);
-    let stage = job.status.shortfall_stage();
-    (send.is_some() || stage.is_some())
-        .then(|| HistoryFailureKind::derive(send, stage, None, job.error.as_deref(), job.health, 0))
 }
 
 // The release name a job shows: its original title, else its own name.
@@ -210,20 +199,59 @@ pub(super) fn release_name<'a>(original_title: &'a str, fallback_name: &'a str) 
     }
 }
 
-// The word a refused NZB is logged under.
-pub(super) fn append_rejection_kind(error: &SubmitNzbError) -> &'static str {
-    match error {
-        SubmitNzbError::Parse(_) => "parse",
-        SubmitNzbError::Empty => "empty",
-        SubmitNzbError::Save(_) => "save",
-        SubmitNzbError::Upload(_) => "upload",
-        SubmitNzbError::Scheduler(_) => "scheduler",
-        SubmitNzbError::State(_) => "state",
-        SubmitNzbError::Fetch(_) => "fetch",
-        SubmitNzbError::NotXml => "not xml",
-        SubmitNzbError::Invalid(_) => "invalid",
-        SubmitNzbError::InvalidCategory(_) => "invalid category",
-        SubmitNzbError::DuplicateBlocked { .. } => "duplicate",
-        SubmitNzbError::IdempotencyConflict { .. } => "idempotency conflict",
+// Why an NZB was refused, as the facades' logs name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppendRejection {
+    Parse,
+    Empty,
+    Save,
+    Upload,
+    Scheduler,
+    State,
+    Fetch,
+    NotXml,
+    Invalid,
+    InvalidCategory,
+    Duplicate,
+    IdempotencyConflict,
+    // The call itself did not read as an add.
+    InvalidRequest,
+}
+
+impl AppendRejection {
+    pub(super) const fn of(error: &SubmitNzbError) -> Self {
+        match error {
+            SubmitNzbError::Parse(_) => Self::Parse,
+            SubmitNzbError::Empty => Self::Empty,
+            SubmitNzbError::Save(_) => Self::Save,
+            SubmitNzbError::Upload(_) => Self::Upload,
+            SubmitNzbError::Scheduler(_) => Self::Scheduler,
+            SubmitNzbError::State(_) => Self::State,
+            SubmitNzbError::Fetch(_) => Self::Fetch,
+            SubmitNzbError::NotXml => Self::NotXml,
+            SubmitNzbError::Invalid(_) => Self::Invalid,
+            SubmitNzbError::InvalidCategory(_) => Self::InvalidCategory,
+            SubmitNzbError::DuplicateBlocked { .. } => Self::Duplicate,
+            SubmitNzbError::IdempotencyConflict { .. } => Self::IdempotencyConflict,
+        }
+    }
+
+    // The word it is logged under.
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Parse => "parse",
+            Self::Empty => "empty",
+            Self::Save => "save",
+            Self::Upload => "upload",
+            Self::Scheduler => "scheduler",
+            Self::State => "state",
+            Self::Fetch => "fetch",
+            Self::NotXml => "not xml",
+            Self::Invalid => "invalid",
+            Self::InvalidCategory => "invalid category",
+            Self::Duplicate => "duplicate",
+            Self::IdempotencyConflict => "idempotency conflict",
+            Self::InvalidRequest => "invalid request",
+        }
     }
 }

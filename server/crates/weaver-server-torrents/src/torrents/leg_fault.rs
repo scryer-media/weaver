@@ -4,7 +4,7 @@
 //! Why a leg's sockets, clients or names could not be had, and why a
 //! blocklist's URL gave none.
 
-use crate::proxies::{BodyError, FetchFailure};
+use crate::proxies::{BodyError, FetchFailure, RouteError};
 use crate::torrents::service::fault::Shared;
 
 /// Why a leg, or a part of one, did not open.
@@ -24,9 +24,9 @@ pub enum LegFault {
     /// The leg's HTTP client could not be built.
     #[error("{0:#}")]
     Client(Shared<anyhow::Error>),
-    /// The route did not hand over its dialer, leg or bridge, in its words.
+    /// The route did not hand over its dialer, leg or bridge.
     #[error("{0}")]
-    Route(String),
+    Route(RouteError),
 }
 
 /// Why a blocklist's URL gave no list.

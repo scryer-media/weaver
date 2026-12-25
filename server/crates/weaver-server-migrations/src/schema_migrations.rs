@@ -4,6 +4,9 @@
 pub mod attribute_lists;
 pub mod candidate_attributes_v160;
 pub mod egress_quotas_v53;
+pub mod event_kinds_v198;
+pub mod failure_causes_v198;
+pub mod feed_verdicts_v198;
 pub mod history_attributes_v159;
 pub mod history_release_name_v87;
 pub mod history_retention_v89;

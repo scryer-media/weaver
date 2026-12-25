@@ -18,8 +18,8 @@ use weaver_server_cross_seed::prover::{
     Checked, Proof, ReadCause, SearcheeFiles, SearcheeState, prove,
 };
 use weaver_server_cross_seed::torrent::Torrent;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_server_disk::operations::disk::beneath::BeneathError;
 use weaver_server_disk::operations::disk::reader::TurnStop;
 use weaver_torrent::core::Id32;
@@ -89,8 +89,8 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
                 .await?;
                 for row in &rows {
                     sources.insert(
-                        JobId(count(row, "job_id")?),
-                        JobId(count(row, "source_job_id")?),
+                        JobId(count(row, TorrentColumn::JobId)?),
+                        JobId(count(row, TorrentColumn::SourceJobId)?),
                     );
                 }
             }
@@ -114,7 +114,7 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
             SqlRuntime::fetch_all(datastore.read_exec(), MADE_FROM_SQL, &args)
                 .await?
                 .iter()
-                .map(|row| count(row, "job_id").map(JobId))
+                .map(|row| count(row, TorrentColumn::JobId).map(JobId))
                 .collect()
         })
     }
@@ -125,7 +125,7 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
         self.borrow().run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(datastore.read_exec(), COUNT_MADE_FROM_SQL, &args)
                 .await?
-                .map_or(Ok(0), |row| count(&row, "made"))
+                .map_or(Ok(0), |row| count(&row, TorrentColumn::Made))
         })
     }
 }

@@ -4,7 +4,7 @@
 //! The torrent client: torrents become graph jobs fed by a session on their
 //! route, are read back as one state with its reason, and leave as history.
 
-use crate::jobs::wait_reason::WaitReason;
+use crate::jobs::wait_reason::{TorrentSays, WaitReason};
 #[cfg(any(test, feature = "test-support"))]
 use crate::persistence::sql_runtime::Commit;
 #[cfg(any(test, feature = "test-support"))]
@@ -100,7 +100,7 @@ pub use crate::torrents::admission::Refusal as AddRefused;
 pub use batch::TorrentSetting;
 use cause::{ConflictCause, ForbiddenCause, InvalidCause};
 use checkpoints::Landing;
-pub use disk_room::disk_warning;
+pub use disk_room::StandingWarning;
 use disk_room::{DiskWait, NoRoom, Relook, RunMark};
 pub use fault::{FailCause, StateFault};
 use intake::client_of;
@@ -1304,13 +1304,13 @@ impl TorrentService {
     }
 
     // Why the torrent is kept paused, while its work crashed the daemon.
-    fn crashed(&self, job_id: JobId) -> Option<String> {
+    fn crashed(&self, job_id: JobId) -> Option<weaver_server_base::runtime::panic_trap::Crash> {
         self.inner
             .crash_marks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(job_id)
-            .map(|mark| mark.reason())
+            .map(|mark| mark.crash())
     }
 
     // A resume is the go-ahead to restore a torrent that crashed the daemon:
@@ -2310,7 +2310,7 @@ pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
         // by its key, a code the downloads list puts in words.
         wait_reason: view
             .detail
-            .map(WaitReason::TorrentDetail)
+            .map(|detail| WaitReason::TorrentDetail(TorrentSays::new(detail)))
             .or_else(|| view.stated.map(|stated| stated.wait().into())),
         created_at_ms: view.added_at_ms,
         metadata: metadata.unwrap_or(view.metadata),

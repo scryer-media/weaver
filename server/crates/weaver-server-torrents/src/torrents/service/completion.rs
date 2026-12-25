@@ -1182,7 +1182,7 @@ enum NothingDelivered<'a> {
     Short(Shortfall<'a>),
     // Nothing says why: the delivery's own words that nothing was whole.
     #[error("{0}")]
-    NoneWhole(String),
+    NoneWhole(crate::jobs::job_failure::JobFailure),
 }
 
 // Why a torrent's unpacked files are not all beside its own, and where

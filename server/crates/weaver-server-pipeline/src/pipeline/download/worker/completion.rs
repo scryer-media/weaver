@@ -1196,7 +1196,7 @@ impl Pipeline {
                 debug!(segment = %result.segment_id, error = %error, "streamed yEnc decode failed");
                 self.handle_decode_failure(
                     result.segment_id,
-                    &error,
+                    &error.to_string(),
                     PoolServers::stamped(
                         result.runtime_generation,
                         source_server_idx,
@@ -1209,7 +1209,7 @@ impl Pipeline {
                     .bytes_downloaded
                     .fetch_add(raw_size, Ordering::Relaxed);
                 self.note_job_wire_bytes(result.segment_id, raw_size, attributed_server_idx);
-                self.fail_job(job_id, error.to_string());
+                self.fail_job(job_id, error.failure());
             }
             Err(DownloadError::Fetch(failure)) => {
                 if matches!(
@@ -1233,7 +1233,7 @@ impl Pipeline {
                         attempt_count = result.attempts.len(),
                         source_server_idx = ?source_server_idx,
                         suppressed_since_last,
-                        error = %failure.message,
+                        error = %failure.fault,
                         "NNTP BODY fetch failed"
                     );
                     self.dump_job_debug_ring(job_id, "NNTP BODY fetch failed");
@@ -1369,7 +1369,7 @@ impl Pipeline {
                     ) {
                         debug!(
                             segment = %result.segment_id,
-                            error = %failure.message,
+                            error = %failure.fault,
                             "restored unrequested download work without consuming retry budget"
                         );
                     }
@@ -1447,7 +1447,7 @@ impl Pipeline {
                                 retry_delay_ms = BODY_LANE_UNAVAILABLE_RETRY_DELAY.as_millis() as u64,
                                 failure_kind = ?failure.kind,
                                 suppressed_since_last,
-                                error = %failure.message,
+                                error = %failure.fault,
                                 "downloads waiting: the news server's network route is full; the work retries as the route frees"
                             );
                             self.dump_job_debug_ring(
@@ -1468,7 +1468,7 @@ impl Pipeline {
                                 retry_delay_ms = BODY_LANE_UNAVAILABLE_RETRY_DELAY.as_millis() as u64,
                                 failure_kind = ?failure.kind,
                                 suppressed_since_last,
-                                error = %failure.message,
+                                error = %failure.fault,
                                 "downloads waiting: local BODY lane capacity is saturated; a server is eligible and the work retries as lanes free"
                             );
                             self.dump_job_debug_ring(
@@ -1488,7 +1488,7 @@ impl Pipeline {
                             availability = ?availability,
                             failure_kind = ?failure.kind,
                             suppressed_since_last,
-                            error = %failure.message,
+                            error = %failure.fault,
                             "downloads waiting: no eligible news server (cooling down, disabled, or outside retention); check server health and credentials"
                         );
                         self.dump_job_debug_ring(
@@ -1511,14 +1511,14 @@ impl Pipeline {
                             segment = %result.segment_id,
                             retry_count = result.retry_count,
                             retry_delay_ms = ?retry_delay.map(|delay| delay.as_millis() as u64),
-                            error = %failure.message,
+                            error = %failure.fault,
                             "body lane unavailable; requeued without consuming article retry budget"
                         );
                     } else {
                         warn!(
                             job_id = job_id.0,
                             segment = %result.segment_id,
-                            error = %failure.message,
+                            error = %failure.fault,
                             "body lane unavailable (job gone, not retrying)"
                         );
                     }
@@ -1682,7 +1682,7 @@ impl Pipeline {
                             key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::Missing),
                             job_id = job_id.0,
                             segment = %result.segment_id,
-                            error = %failure.message,
+                            error = %failure.fault,
                             "article missing on every server; segment lost"
                         );
                         self.semantic_terminal_causes.insert(job_id, terminal_cause);
@@ -1769,7 +1769,7 @@ impl Pipeline {
                     if let Some(excludes) = next_server_excludes {
                         debug!(
                             segment = %seg_id,
-                            error = %failure.message,
+                            error = %failure.fault,
                             server = ?source_server_idx,
                             "article's tries spent on one server; asking the next server"
                         );
@@ -1786,7 +1786,7 @@ impl Pipeline {
                             key = self.article_warning_log_throttle => (seg_id.file_id.job_id, download::ArticleWarning::RetriesSpent),
                             job_id = (seg_id.file_id.job_id).0,
                             segment = %seg_id,
-                            error = %failure.message,
+                            error = %failure.fault,
                             retries = MAX_SEGMENT_RETRIES,
                             "segment failed permanently after max retries"
                         );
@@ -1856,7 +1856,7 @@ impl Pipeline {
                                     key = self.article_warning_log_throttle => (seg_id.file_id.job_id, download::ArticleWarning::RetryHeld),
                                     job_id = (seg_id.file_id.job_id).0,
                                     segment = %seg_id,
-                                    error = %failure.message,
+                                    error = %failure.fault,
                                     hold_secs = SEGMENT_TRANSPORT_HOLD_DELAY.as_secs(),
                                     "segment keeps failing on an established connection to a \
                                      quarantined server; holding its retry so other work \
@@ -1881,7 +1881,7 @@ impl Pipeline {
                             }
                             debug!(
                                 segment = %seg_id,
-                                error = %failure.message,
+                                error = %failure.fault,
                                 retry = next_retry,
                                 delay_secs = delay.as_secs(),
                                 "download failed, scheduling retry"
@@ -1917,7 +1917,7 @@ impl Pipeline {
                             key = self.article_warning_log_throttle => (seg_id.file_id.job_id, download::ArticleWarning::JobGone),
                             job_id = (seg_id.file_id.job_id).0,
                             segment = %seg_id,
-                            error = %failure.message,
+                            error = %failure.fault,
                             "download failed (job gone, not retrying)"
                         );
                     }

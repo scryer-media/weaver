@@ -91,7 +91,10 @@ pub async fn fail_mid_give_up() -> FailedMidGiveUp {
     let graph = &pipeline.graph_jobs[&JOB];
     let giving_up_at_failure = graph.giving_up();
     let kept_unstopped = !graph.holds_retirement();
-    pipeline.fail_job(JOB, "PAR2 recovery failed".to_string());
+    pipeline.fail_job(
+        JOB,
+        crate::jobs::job_failure::JobFailure::repair_failed("PAR2 recovery failed"),
+    );
     let graph = pipeline.graph_jobs.get(&JOB);
     let giving_up_after = graph.is_some_and(|graph| graph.giving_up());
     let held_after = graph.is_some_and(|graph| graph.held_by_work());

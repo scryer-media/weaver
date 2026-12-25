@@ -106,7 +106,6 @@ enum DbWriteCommand {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: Box<crate::history::JobHistoryRow>,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
         // The files the job left in its output that are not whole, relative
         // to the output folder; `None` when nothing could say which.
         incomplete_files: Option<Arc<[String]>>,
@@ -123,8 +122,7 @@ enum DbWriteCommand {
             weaver_server_base::jobs::ids::JobId,
             crate::history::JobHistoryRow,
         )>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
-        committed: oneshot::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>,
+        committed: oneshot::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, StateError>>,
     },
     // A torrent's job's history row, kept and tried again for want of room
     // as an NZB job's archive is. `retires` removes the torrent in the same
@@ -234,7 +232,6 @@ struct KeptArchive {
     job_id: weaver_server_base::jobs::ids::JobId,
     history: Box<crate::history::JobHistoryRow>,
     typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-    failure_kind: Option<crate::history::HistoryFailureKind>,
     committed: Option<oneshot::Sender<()>>,
     of: ArchiveOf,
 }
@@ -344,7 +341,6 @@ fn archive_one(
         job_id,
         history,
         typed_terminal_cause,
-        failure_kind,
         of,
         ..
     } = archive;
@@ -362,7 +358,6 @@ fn archive_one(
             job_id,
             history,
             *typed_terminal_cause,
-            *failure_kind,
             incomplete_files.clone(),
         ),
         ArchiveOf::Torrent {
@@ -536,7 +531,6 @@ async fn execute_write_command(
             job_id,
             history,
             typed_terminal_cause,
-            failure_kind,
             incomplete_files,
             committed,
         } => {
@@ -547,7 +541,6 @@ async fn execute_write_command(
                     job_id,
                     history,
                     typed_terminal_cause,
-                    failure_kind,
                     committed,
                     of: ArchiveOf::ActiveJob { incomplete_files },
                 };
@@ -613,11 +606,7 @@ async fn execute_write_command(
         DbWriteCommand::RetryKeptArchives { from } => {
             retry_kept_archives(from, writer, writer_db).await;
         }
-        DbWriteCommand::ArchiveJobs {
-            jobs,
-            failure_kind,
-            committed,
-        } => {
+        DbWriteCommand::ArchiveJobs { jobs, committed } => {
             let writer = writer.clone();
             let archived_jobs: Vec<_> = jobs.iter().map(|(job_id, _)| *job_id).collect();
             let failed = tokio::task::spawn_blocking(move || {
@@ -629,7 +618,6 @@ async fn execute_write_command(
                         job_id,
                         &history,
                         None,
-                        failure_kind,
                         Default::default(),
                     ) {
                         Ok(Some(row)) => writer.cache_job_history_at(row, observed_generation),
@@ -640,7 +628,7 @@ async fn execute_write_command(
                                 error = %error,
                                 "failed to archive job on database writer path"
                             );
-                            failed.insert(job_id, error.to_string());
+                            failed.insert(job_id, error);
                         }
                     }
                 }
@@ -801,7 +789,7 @@ async fn run_ordered_write(
     tokio::task::spawn_blocking(move || {
         // The waiter is told the kind with the message: a write the
         // disk had no room for is not a write that went wrong.
-        let outcome = op(&writer_db).map_err(|error| super::error::WriteFailed::from(&error));
+        let outcome = op(&writer_db).map_err(super::error::WriteFailed::from);
         if let Err(error) = &outcome {
             tracing::warn!(label = label.as_str(), error = %error, "failed to run ordered database write");
         }
@@ -858,7 +846,6 @@ async fn archive_torrent(
             job_id,
             history,
             typed_terminal_cause: None,
-            failure_kind: None,
             committed: Some(committed),
             of: ArchiveOf::Torrent {
                 status,
@@ -1925,7 +1912,6 @@ impl Database {
             job_id,
             history: Box::new(history),
             typed_terminal_cause: None,
-            failure_kind: None,
             incomplete_files: None,
             committed: None,
         };
@@ -1941,9 +1927,8 @@ impl Database {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: crate::history::JobHistoryRow,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
     ) -> Result<oneshot::Receiver<()>, StateError> {
-        self.try_queue_delivered_archive(job_id, history, typed_terminal_cause, failure_kind, None)
+        self.try_queue_delivered_archive(job_id, history, typed_terminal_cause, None)
     }
 
     // As `try_queue_archive_job_with_terminal_cause`, with the files the job
@@ -1954,7 +1939,6 @@ impl Database {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: crate::history::JobHistoryRow,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
         incomplete_files: Option<Arc<[String]>>,
     ) -> Result<oneshot::Receiver<()>, StateError> {
         let (committed_tx, committed_rx) = oneshot::channel();
@@ -1963,7 +1947,6 @@ impl Database {
                 job_id,
                 history: Box::new(history),
                 typed_terminal_cause,
-                failure_kind,
                 incomplete_files,
                 committed: Some(committed_tx),
             },
@@ -2076,14 +2059,14 @@ impl Database {
             weaver_server_base::jobs::ids::JobId,
             crate::history::JobHistoryRow,
         )>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
-    ) -> Result<oneshot::Receiver<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>, StateError>
-    {
+    ) -> Result<
+        oneshot::Receiver<BTreeMap<weaver_server_base::jobs::ids::JobId, StateError>>,
+        StateError,
+    > {
         let (committed_tx, committed_rx) = oneshot::channel();
         self.try_send_with_retry(
             DbWriteCommand::ArchiveJobs {
                 jobs,
-                failure_kind,
                 committed: committed_tx,
             },
             WriteLabel::Archive,

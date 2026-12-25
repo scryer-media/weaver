@@ -152,6 +152,8 @@ pub enum InternalFault {
     /// The journal of a working directory's rename.
     #[error("{0}")]
     RenameJournal(serde_json::Error),
+    #[error("I/O error: {0}")]
+    WorkingDirRename(WorkingDirRenameFault),
     #[error("server transfer policy registry unavailable")]
     TransferPolicyMissing,
     #[error("proxy runtime unavailable")]
@@ -166,6 +168,24 @@ pub enum InternalFault {
     NntpClientForeign,
     #[error("{0}")]
     Torrent(Outer),
+}
+
+/// Why a job's working directory is not renamed, or its rename not finished,
+/// with nothing wrong on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WorkingDirRenameFault {
+    /// What is to be renamed is not this job's, or would leave its root.
+    #[error("rename directory belongs to another job or root")]
+    ForeignDirectory,
+    /// The journal names directories other than the job's.
+    #[error("rename journal does not belong to this working directory")]
+    ForeignJournal,
+    /// The directory the journal moves is another job's.
+    #[error("rename source belongs to another job")]
+    ForeignSource,
+    /// What is at the new name does not carry this job's marker.
+    #[error("rename destination has a foreign ownership marker")]
+    ForeignDestination,
 }
 
 /// Why it is not known which of a job's files a torrent has too.

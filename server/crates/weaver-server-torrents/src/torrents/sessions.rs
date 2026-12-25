@@ -20,7 +20,9 @@ use weaver_torrent::SessionLimits;
 use weaver_torrent::dht::DhtPersistenceConfig;
 use weaver_torrent::network::{KernelSockets, Resolver};
 use weaver_torrent::upnp::PortMapEvents;
-pub use weaver_torrent::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+pub use weaver_torrent::upnp::{
+    PortMapped, PortmapProtocol, PortmapTransport, Refused as MappingRefused, Unmapped,
+};
 use weaver_torrent::{
     ConnectionOptions, DhtSessionConfig, HttpClients, Identity, IpFilter, ListenFailed,
     ListenerMode, ListenerOptions, PeerConnectionOptions, Session, SessionOptions, SharedLimits,
@@ -479,10 +481,7 @@ impl NetworkRoutes {
                                 .first()
                                 .and_then(|member| member.down.clone())
                                 .unwrap_or_else(|| {
-                                    RouteFailure::with_detail(
-                                        TorrentRouteReason::LegDown,
-                                        RouteDetail::PoolEmpty(pool),
-                                    )
+                                    RouteFailure::leg_down(crate::proxies::LegDown::PoolEmpty(pool))
                                 })
                         })
                     }
@@ -600,7 +599,7 @@ impl Routes for NetworkRoutes {
         {
             tracing::debug!(
                 route = plan.key.as_str(),
-                error,
+                %error,
                 "a joining scope's route did not start"
             );
         }
@@ -661,7 +660,7 @@ impl Routes for NetworkRoutes {
         let limit =
             weaver_server_base::security::RuntimeSecurityConfig::from_env_or_default_for_tests()
                 .nzb_decompressed_limit_bytes;
-        let body = crate::proxies::read_bounded_body(response, limit)
+        let body = crate::proxies::read_body(response, limit)
             .await
             .map_err(BlocklistFetchFault::Body)?;
         IpRanges::create_from_stream(&mut std::io::Cursor::new(body))
@@ -1021,7 +1020,7 @@ enum Slot {
 
 // Why a build ended unfinished: its leg was revoked under it, with why
 // when its pool member went from under it.
-fn abandoned(detail: Option<String>) -> RouteFailure {
+fn abandoned(detail: Option<crate::proxies::LegDown>) -> RouteFailure {
     detail.map_or(REVOKED, |detail| {
         RouteFailure::with_detail(TorrentRouteReason::LegRevoked, RouteDetail::Down(detail))
     })

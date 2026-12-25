@@ -173,6 +173,8 @@ fn nzbget_history_row(
         job_hash: None,
         name: format!("History.Release.{job_id}"),
         status,
+        failure_cause: (status == HistoryStatus::Failed)
+            .then(|| weaver_server_core::jobs::job_failure::JobFailureCode::MissingArticles.into()),
         error_message: (status == HistoryStatus::Failed).then(|| "article failures".to_string()),
         total_bytes: 456,
         downloaded_bytes: if status == HistoryStatus::Complete {
@@ -481,6 +483,7 @@ fn nzbget_test_job(
         category: Some("tv".into()),
         metadata: metadata.into(),
         output_dir: Some("/downloads/tv/Silver.Horizon".into()),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -952,6 +955,7 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
         category: Some("tv".into()),
         metadata: Default::default(),
         output_dir: None,
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

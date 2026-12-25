@@ -5,7 +5,10 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::types::StatusCode;
+use crate::{
+    response_fault::{ResponseFault, TlsFault},
+    types::StatusCode,
+};
 
 // Render [`NntpError::AcquireTimeout`], whose zero case is not a duration at
 // all but the statement that we declined to wait.
@@ -25,7 +28,7 @@ pub enum NntpError {
     // --- Transport errors ---
     // An I/O error occurred on the underlying transport.
     #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[source] std::sync::Arc<std::io::Error>),
 
     // A TLS error occurred during handshake or encrypted communication.
     #[error("TLS error: {0}")]
@@ -46,7 +49,7 @@ pub enum NntpError {
 
     // The server sent a response that could not be parsed.
     #[error("malformed response: {0}")]
-    MalformedResponse(String),
+    MalformedResponse(ResponseFault),
 
     // The server disconnected while a multi-line article body was still in flight.
     #[error("server disconnected mid-body")]
@@ -206,6 +209,24 @@ pub enum NntpError {
         preceding_rejection: Box<crate::transfer::QuotaRejection>,
         requested_body_bytes: u64,
     },
+}
+
+impl From<std::io::Error> for NntpError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(std::sync::Arc::new(error))
+    }
+}
+
+impl From<ResponseFault> for NntpError {
+    fn from(fault: ResponseFault) -> Self {
+        Self::MalformedResponse(fault)
+    }
+}
+
+impl From<TlsFault> for NntpError {
+    fn from(fault: TlsFault) -> Self {
+        Self::MalformedResponse(ResponseFault::Tls(fault))
+    }
 }
 
 // Convenience type alias.
@@ -781,7 +802,7 @@ mod tests {
         let sc = |raw| StatusCode::new(raw);
         for error in [
             NntpError::unexpected(sc(500), "maintenance"),
-            NntpError::MalformedResponse("garbage".into()),
+            NntpError::MalformedResponse(ResponseFault::NoBodyLine),
             NntpError::CommandNotRecognized,
             NntpError::TlsRequired,
         ] {

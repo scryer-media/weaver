@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::error::{Refusal, RefusalReason};
+use weaver_server_db::persistence::refusal_code::RefusalCode;
 
 pub const CLIENT_REQUEST_ID_ATTRIBUTE_KEY: &str = "__weaver_client_request_id";
 pub const VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY: &str = "__weaver_validated_archive_password";
@@ -185,23 +186,9 @@ impl AttributeLimit {
     }
 
     // Every bound refuses under the one code; the reason tells them apart.
-    pub const fn code(self) -> AttributeRefusalCode {
+    pub const fn code(self) -> RefusalCode {
         match self {
-            Self::Count | Self::KeyBytes | Self::TotalBytes => AttributeRefusalCode::InvalidInput,
-        }
-    }
-}
-
-// The code a refused attribute list answers with. Stable, and part of the API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttributeRefusalCode {
-    InvalidInput,
-}
-
-impl AttributeRefusalCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidInput => "INVALID_INPUT",
+            Self::Count | Self::KeyBytes | Self::TotalBytes => RefusalCode::InvalidInput,
         }
     }
 }
@@ -230,7 +217,7 @@ impl From<AttributeLimit> for Refusal {
         let mut params = serde_json::Map::new();
         params.insert("reason".into(), limit.reason().as_str().into());
         Self {
-            code: limit.code().as_str(),
+            code: limit.code(),
             reason: Some(limit.reason()),
             message: limit.to_string(),
             params,

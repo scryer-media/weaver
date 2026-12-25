@@ -20,10 +20,12 @@ use weaver_server_jobs::jobs::error::{ConflictCause, InputFault, InternalFault};
 
 use tracing::{debug, error, info, warn};
 
+use crate::history::event_kind::EventKind;
 use crate::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
 use crate::jobs::JobsShareSendPersistenceQueries as _;
 use crate::jobs::assembly::{DetectedArchiveIdentity, JobAssembly};
 use crate::jobs::hold::JobFault;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::{FileSummaries, FileSummary, JobArticles, JobSpec, JobState, JobStatus};
 use crate::jobs::record::{ActiveFileIdentity, FileIdentitySource};
 use crate::jobs::unread::{NotRestored, RestoreFault, RowsUnread, UnreadOutline};
@@ -52,13 +54,13 @@ fn delivering(status: &JobStatus, paused_resume_status: Option<&JobStatus>) -> b
 impl Pipeline {
     // The kinds that open or close a job's download finalization. Only the
     // newest of them decides it, so a restore reads that one event.
-    pub const DOWNLOAD_FINALIZATION_KINDS: &'static [&'static str] = &[
-        "JobCreated",
-        "JobCompleted",
-        "JobFailed",
-        "JobCancelled",
-        "DownloadFinished",
-        "DownloadPipelineDrained",
+    pub const DOWNLOAD_FINALIZATION_KINDS: &'static [EventKind] = &[
+        EventKind::JobCreated,
+        EventKind::JobCompleted,
+        EventKind::JobFailed,
+        EventKind::JobCancelled,
+        EventKind::DownloadFinished,
+        EventKind::DownloadPipelineDrained,
     ];
 
     // Whether the job's events leave its download finalization open.
@@ -80,19 +82,71 @@ impl Pipeline {
 
         let mut finalization_open = false;
         for event in events {
-            match event.kind.as_str() {
-                "JobCreated" | "JobCompleted" | "JobFailed" | "JobCancelled" => {
+            match event.kind.known() {
+                Some(
+                    EventKind::JobCreated
+                    | EventKind::JobCompleted
+                    | EventKind::JobFailed
+                    | EventKind::JobCancelled,
+                ) => {
                     finalization_open = false;
                 }
-                "DownloadFinished"
+                Some(EventKind::DownloadFinished)
                     if event.file_id.as_deref() == Some(JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER) =>
                 {
                     finalization_open = true;
                 }
-                "DownloadPipelineDrained" => {
+                Some(EventKind::DownloadPipelineDrained) => {
                     finalization_open = false;
                 }
-                _ => {}
+                None
+                | Some(
+                    EventKind::JobPaused
+                    | EventKind::JobResumed
+                    | EventKind::DownloadStarted
+                    | EventKind::DownloadFinished
+                    | EventKind::ServerAttempt
+                    | EventKind::ArticleDownloaded
+                    | EventKind::ArticleNotFound
+                    | EventKind::SegmentDecoded
+                    | EventKind::SegmentCommitted
+                    | EventKind::FileComplete
+                    | EventKind::FileMissing
+                    | EventKind::VerificationStarted
+                    | EventKind::VerificationComplete
+                    | EventKind::JobVerificationStarted
+                    | EventKind::JobVerificationComplete
+                    | EventKind::RepairStarted
+                    | EventKind::RepairComplete
+                    | EventKind::RepairFailed
+                    | EventKind::ExtractionReady
+                    | EventKind::ExtractionMemberStarted
+                    | EventKind::ExtractionMemberWaitingStarted
+                    | EventKind::ExtractionMemberWaitingFinished
+                    | EventKind::ExtractionMemberAppendStarted
+                    | EventKind::ExtractionMemberAppendFinished
+                    | EventKind::ExtractionMemberFinished
+                    | EventKind::ExtractionMemberFailed
+                    | EventKind::ExtractionProgress
+                    | EventKind::ExtractionComplete
+                    | EventKind::ExtractionFailed
+                    | EventKind::ArchiveDemoted
+                    | EventKind::RecoverySetUnused
+                    | EventKind::SfvMismatch
+                    | EventKind::MoveToCompleteStarted
+                    | EventKind::MoveToCompleteFinished
+                    | EventKind::SegmentRetryScheduled
+                    | EventKind::SegmentFailedPermanent
+                    | EventKind::GlobalPaused
+                    | EventKind::GlobalResumed
+                    | EventKind::PhaseProgressUpdated
+                    | EventKind::PostProcessingScript
+                    | EventKind::ScriptError
+                    | EventKind::ScriptWarning
+                    | EventKind::ScriptOutput
+                    | EventKind::ScriptDetail
+                    | EventKind::ScriptDebug,
+                ) => {}
             }
         }
 
@@ -900,14 +954,14 @@ impl Pipeline {
         // paused before any of it is restored, its checkpoint left as it is.
         // Its marker stays until a resume takes it, so every start before
         // then parks it again.
-        if let Some(reason) = self
+        if let Some(crash) = self
             .crash_marks
             .get(request.job_id)
-            .map(|mark| mark.reason())
+            .map(|mark| mark.crash())
         {
             self.install_blocked_restore(
                 request,
-                JobFault::Crashed(reason),
+                JobFault::Crashed(crash),
                 server_attribution,
                 support_facts,
             );
@@ -920,14 +974,14 @@ impl Pipeline {
             // go.
             Err(NotRestored::Outline(error @ UnreadOutline::Nzb(_))) => {
                 let job_id = request.job_id;
-                let error = error.to_string();
+                let failure = JobFailure::nzb_unreadable(error);
                 self.place_held_job(
                     &request,
-                    JobFault::Failed(error.clone()),
+                    JobFault::Failed(failure.clone()),
                     server_attribution,
                     support_facts,
                 );
-                self.fail_job(job_id, error);
+                self.fail_job(job_id, failure);
                 return Ok(());
             }
             Err(
@@ -1015,7 +1069,7 @@ impl Pipeline {
         support_facts: Result<crate::jobs::support_facts::JobSupportFacts, RowsUnread>,
     ) {
         let job_id = request.job_id;
-        let message = self.place_held_job(&request, cause, server_attribution, support_facts);
+        let failure = self.place_held_job(&request, cause, server_attribution, support_facts);
         let state = &self.jobs[&job_id];
         let queued_repair = state.queued_repair_at_epoch_ms;
         let queued_extract = state.queued_extract_at_epoch_ms;
@@ -1025,7 +1079,7 @@ impl Pipeline {
         self.blocked_restores.insert(job_id, request);
         self.remove_pending_completion_check(job_id);
         self.update_queue_metrics();
-        tracing::warn!(job_id = job_id.0, reason = %message, "placement recovery blocked; job retained paused");
+        tracing::warn!(job_id = job_id.0, reason = %failure, "placement recovery blocked; job retained paused");
         // The next startup must retain the pause even if filesystem recovery
         // succeeds by then: the write goes on the job's lane, ahead of any
         // the job makes later.
@@ -1038,7 +1092,7 @@ impl Pipeline {
                         Some(DownloadState::Queued),
                         Some(PostState::Idle),
                         Some(RunState::Paused),
-                        Some(&message),
+                        Some(&failure),
                         queued_repair,
                         queued_extract,
                         resume_status,
@@ -1062,7 +1116,7 @@ impl Pipeline {
             RowsUnread,
         >,
         support_facts: Result<crate::jobs::support_facts::JobSupportFacts, RowsUnread>,
-    ) -> String {
+    ) -> JobFailure {
         let job_id = request.job_id;
         let server_attribution = server_attribution.unwrap_or_else(|error| {
             tracing::warn!(error = %format_args!("database error: {error}"), job_id = job_id.0, "could not load blocked job attribution");
@@ -1079,7 +1133,7 @@ impl Pipeline {
         };
         let mut spec = request.spec.clone();
         let summaries = spec.drop_article_lists();
-        let message = cause.to_string();
+        let failure = cause.failure();
         let state = JobState {
             job_id,
             job_hash: request.job_hash,
@@ -1121,7 +1175,7 @@ impl Pipeline {
         if !self.job_order.contains(&job_id) {
             self.job_order.push(job_id);
         }
-        message
+        failure
     }
 
     pub(crate) async fn resume_restored_job(

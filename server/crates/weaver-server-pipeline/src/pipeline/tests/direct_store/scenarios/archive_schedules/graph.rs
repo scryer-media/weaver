@@ -6,12 +6,12 @@
 // schedule orders, moved as the orchestrator moves it, and judged by one
 // rule set read off the schedule and the post.
 
-use crate::history::nzbget_state::HistoryNzbgetStateQueries;
+use crate::history::queries::HistoryQueries as _;
 use crate::jobs::queries::JobsQueries;
 use weaver_graph::recovery::RepairOutcome;
 
 use super::*;
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::graph::engine::{Heard, Said};
 use crate::pipeline::tests::engines::harness::{JOB, finished};
 
@@ -23,7 +23,7 @@ pub mod two_sets;
 pub(in super::super) struct GraphOutcome {
     pub(in super::super) status: Option<JobStatus>,
     // What the history row says failed the job, when it failed.
-    pub(in super::super) failure_kind: Option<HistoryFailureKind>,
+    pub(in super::super) failure_cause: Option<JobFailureCode>,
     // Each wanted member, read from the job's output directory.
     pub(in super::super) files: BTreeMap<String, Option<Vec<u8>>>,
     // Every file under the job's output directory, by relative path.
@@ -49,7 +49,7 @@ pub(in super::super) struct GraphOutcome {
     pub(in super::super) bound: BTreeSet<String>,
     // Every recovery outcome a set of the job showed when the driver looked
     // between steps. The completion gate rules and ends a job inside one
-    // step, so the ruling a job ends on may be missing; `failure_kind`
+    // step, so the ruling a job ends on may be missing; `failure_cause`
     // carries it.
     pub(in super::super) recovery: Vec<RepairOutcome>,
 }
@@ -316,11 +316,11 @@ pub(in super::super) fn graph_disagreements(
     if interruption.fails()
         && options.recovery != RecoveryFormat::Absent
         && whole.is_empty()
-        && outcome.failure_kind != Some(HistoryFailureKind::Repair)
+        && outcome.failure_cause != Some(JobFailureCode::RepairFailed)
     {
         said.push(format!(
             "the starved set fails the job as {:?}, not as a repair; recovery seen {:?}",
-            outcome.failure_kind, outcome.recovery
+            outcome.failure_cause, outcome.recovery
         ));
     }
     if !said.is_empty() {
@@ -664,7 +664,7 @@ pub(super) async fn restore(
     spec: &JobSpec,
     trace: &mut Vec<String>,
 ) -> (Pipeline, bool) {
-    use crate::jobs::model::{DownloadState, PostState, RunState};
+    use crate::jobs::model::HistoryStatus;
     let (mut pipeline, _, _) = new_direct_pipeline(root).await;
     let recovered = pipeline
         .db
@@ -673,8 +673,8 @@ pub(super) async fn restore(
         .remove(&JOB)
         .filter(|recovered| {
             !matches!(
-                recovered.status.as_str(),
-                "complete" | "failed" | "cancelled"
+                recovered.status.ended(),
+                Some(HistoryStatus::Complete | HistoryStatus::Failed | HistoryStatus::Cancelled)
             )
         });
     trace.push(format!(
@@ -687,20 +687,14 @@ pub(super) async fn restore(
     pipeline
         .restore_job(RestoreJobRequest {
             job_id: JOB,
+            status: recovered.status.job_status(recovered.failure()),
             job_hash: recovered.nzb_hash,
             spec: spec.clone(),
             detected_archives: recovered.detected_archives,
             file_identities: recovered.file_identities,
-            status: crate::jobs::model::job_status_from_persisted_str(
-                &recovered.status,
-                recovered.error.as_deref(),
-            ),
-            download_state: recovered
-                .download_state
-                .as_deref()
-                .and_then(DownloadState::parse),
-            post_state: recovered.post_state.as_deref().and_then(PostState::parse),
-            run_state: recovered.run_state.as_deref().and_then(RunState::parse),
+            download_state: recovered.download_state.known(),
+            post_state: recovered.post_state.known(),
+            run_state: recovered.run_state.known(),
             queued_repair_at_epoch_ms: recovered.queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms: recovered.queued_extract_at_epoch_ms,
             paused_resume_status: None,
@@ -1292,16 +1286,15 @@ async fn drive_graph_schedule(
             .map(|path| format!("staging/{path}")),
     );
     pipeline.db.flush_write_queue().await.unwrap();
-    let failure_kind = pipeline
+    let failure_cause = pipeline
         .db
-        .nzbget_history_states(&[JOB.0])
+        .get_job_history(JOB.0)
         .unwrap()
-        .get(&JOB.0)
-        .and_then(|state| state.failure_kind);
+        .and_then(|row| row.failure_code());
     retire_pipeline_database(pipeline).await;
     GraphOutcome {
         status,
-        failure_kind,
+        failure_cause,
         files,
         published,
         leftovers,

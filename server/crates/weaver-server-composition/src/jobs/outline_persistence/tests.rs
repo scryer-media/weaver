@@ -135,6 +135,7 @@ fn an_outline_leaves_with_its_job() {
             job_hash: None,
             name: "job-2".into(),
             status: crate::jobs::model::HistoryStatus::Failed,
+            failure_cause: None,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,

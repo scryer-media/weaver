@@ -1794,11 +1794,11 @@ fn torrent_intents_past_the_bind_limit_are_written_together() {
 // and reads back from history as the status it ended with.
 #[test]
 fn a_torrents_history_end_is_the_jobs_stored_status() {
-    use crate::jobs::model::{JobStatus, job_status_from_persisted_str};
+    use crate::jobs::model::{JobStatus, StoredStatus};
     use crate::torrents::model::HistoryEnd;
 
     let failed = JobStatus::Failed {
-        error: "why".to_owned(),
+        error: crate::jobs::job_failure::JobFailure::torrent_failed("why"),
     };
     for (status, end) in [
         (JobStatus::Complete, HistoryEnd::Complete),
@@ -1806,14 +1806,16 @@ fn a_torrents_history_end_is_the_jobs_stored_status() {
     ] {
         assert_eq!(end.as_str(), status.persisted_status());
         assert_eq!(
-            job_status_from_persisted_str(end.as_str(), Some("why")),
+            StoredStatus::read(end.as_str().into()).job_status(Some(
+                crate::jobs::job_failure::JobFailure::torrent_failed("why")
+            )),
             status
         );
     }
     assert_eq!(
-        job_status_from_persisted_str(HistoryEnd::Cancelled.as_str(), None),
+        StoredStatus::read(HistoryEnd::Cancelled.as_str().into()).job_status(None),
         JobStatus::Failed {
-            error: "cancelled".to_owned()
+            error: crate::jobs::job_failure::JobFailure::Cancelled
         }
     );
 }
@@ -2264,6 +2266,7 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
         job_hash: None,
         name: format!("job {job_id}"),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -2437,6 +2440,7 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
         job_hash: None,
         name: format!("job {job_id}"),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -2800,6 +2804,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
                 job_hash: Some(n.to_be_bytes().to_vec()),
                 name: format!("torrent {n}"),
                 status: status.recorded(),
+                failure_cause: None,
                 error_message: n
                     .is_multiple_of(3)
                     .then(|| "no space left on device".to_owned()),
@@ -2989,6 +2994,7 @@ fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
             job_hash: None,
             name: "torrent 7".to_owned(),
             status: crate::jobs::model::HistoryStatus::Failed,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 5,

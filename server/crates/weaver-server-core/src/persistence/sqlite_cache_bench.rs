@@ -28,6 +28,7 @@
 // separated) replace the sizes, WEAVER_BENCH_SQLITE_REPEATS the processes
 // per configuration, WEAVER_SQLITE_MAX_CONNECTIONS the pool.
 
+use crate::history::event_kind::EventKind;
 use crate::jobs::model::HistoryStatus;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -86,25 +87,25 @@ const FIRST_HISTORY: u64 = 1_000_000;
 const NOW: i64 = 1_797_000_000;
 const RUNS: usize = 64;
 
-const STAGE_KINDS: &[&str] = &[
-    "DownloadStarted",
-    "DownloadFinished",
-    "JobVerificationStarted",
-    "JobVerificationComplete",
-    "RepairStarted",
-    "RepairComplete",
+const STAGE_KINDS: &[EventKind] = &[
+    EventKind::DownloadStarted,
+    EventKind::DownloadFinished,
+    EventKind::JobVerificationStarted,
+    EventKind::JobVerificationComplete,
+    EventKind::RepairStarted,
+    EventKind::RepairComplete,
 ];
-const KINDS: &[&str] = &[
-    "JobCreated",
-    "DownloadStarted",
-    "DownloadFinished",
-    "JobVerificationStarted",
-    "JobVerificationComplete",
-    "FileComplete",
-    "ExtractionMemberStarted",
-    "ExtractionMemberFinished",
-    "ExtractionComplete",
-    "JobCompleted",
+const KINDS: &[EventKind] = &[
+    EventKind::JobCreated,
+    EventKind::DownloadStarted,
+    EventKind::DownloadFinished,
+    EventKind::JobVerificationStarted,
+    EventKind::JobVerificationComplete,
+    EventKind::FileComplete,
+    EventKind::ExtractionMemberStarted,
+    EventKind::ExtractionMemberFinished,
+    EventKind::ExtractionComplete,
+    EventKind::JobCompleted,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -207,6 +208,7 @@ fn history_row(index: u64) -> JobHistoryRow {
         job_hash: Some(random(32)),
         name: format!("Release.{scattered:07}.A.Descriptive.Name.With.Several.Words.x64-GROUP"),
         status,
+        failure_cause: None,
         error_message: (status == HistoryStatus::Failed)
             .then(|| "repair failed: not enough recovery blocks".to_string()),
         total_bytes: total,
@@ -237,7 +239,7 @@ fn event(job_id: u64, index: u64) -> JobEvent {
     JobEvent {
         job_id,
         timestamp: NOW - 1_000_000 + index as i64,
-        kind: KINDS[(index % KINDS.len() as u64) as usize].to_string(),
+        kind: KINDS[(index % KINDS.len() as u64) as usize].into(),
         message: format!("job {job_id}: step {index} of the job finished for its member file"),
         file_id: index.is_multiple_of(3).then(|| format!("{job_id}:{index}")),
     }

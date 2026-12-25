@@ -55,6 +55,7 @@ fn downloading(id: u64) -> JobInfo {
         category: None,
         metadata: Default::default(),
         output_dir: None,
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

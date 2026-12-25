@@ -301,7 +301,7 @@ async fn redownload_failed_job() {
         .unwrap();
     let state = pipeline.jobs.get_mut(&JobId(1)).unwrap();
     state.status = JobStatus::Failed {
-        error: "fixture failure".into(),
+        error: crate::jobs::job_failure::JobFailure::unclassified("fixture failure"),
     };
     state.refresh_runtime_lanes_from_status();
     pipeline.report_all_for_test();
@@ -589,6 +589,7 @@ fn job_download_rates_report_only_transferring_download_phases() {
             category: None,
             metadata: Default::default(),
             output_dir: None,
+            failure_cause: None,
             error: None,
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
@@ -679,6 +680,7 @@ fn owned_job(job_id: JobId, created_at_epoch_ms: f64) -> JobInfo {
         job_id,
         job_hash: None,
         name: format!("job {}", job_id.0),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -1216,6 +1218,7 @@ fn a_job_s_debug_text_never_shows_its_password() {
         ]
         .into(),
         output_dir: None,
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

@@ -9,6 +9,7 @@
 // Complete when nothing is short, Partial when some file is whole, else
 // Failed. `Why::TooDeep` has its rows in `caps.rs`.
 
+use crate::jobs::job_failure::JobFailureCode;
 use std::io::Cursor;
 
 use sevenz_turbo::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
@@ -283,7 +284,7 @@ enum Status {
 // refusal is the defect: the status follows from the refusal the fix gives.
 struct Graph {
     status: Option<Status>,
-    kind: Option<&'static str>,
+    kind: Option<JobFailureCode>,
     // Every file under the complete directory, with its bytes when they are
     // known; None for a file delivered damaged.
     files: Vec<(String, Option<Vec<u8>>)>,
@@ -383,19 +384,17 @@ async fn run_expecting(scenario: &Scenario, expect: Graph) -> Outcome {
         Some(Status::Failed(error)) => assert_eq!(
             outcome.status,
             Some(JobStatus::Failed {
-                error: error.to_string()
+                error: crate::jobs::job_failure::JobFailure::of(
+                    expect.kind.expect("a failed job has a cause"),
+                    error
+                )
             })
         ),
     }
     if expect.status.is_some() {
         assert_eq!(
-            outcome
-                .failure_kind
-                .as_ref()
-                .map(|kind| format!("{kind:?}"))
-                .as_deref(),
-            expect.kind,
-            "graph: the failure kind"
+            outcome.failure_cause, expect.kind,
+            "graph: the failure cause"
         );
     }
     let names: Vec<String> = outcome.files.keys().cloned().collect();
@@ -447,7 +446,7 @@ async fn an_encrypted_rar_with_no_password_beside_a_plain_file_ends_partial_with
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -474,7 +473,7 @@ async fn an_encrypted_rar_inside_a_stored_rar_ends_partial_with_its_volume_withh
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -497,7 +496,7 @@ async fn an_encrypted_two_volume_rar_inside_a_stored_rar_withholds_both_volumes_
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -526,7 +525,7 @@ async fn a_header_encrypted_rar_with_no_password_ends_partial_with_the_archive_w
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -553,7 +552,7 @@ async fn a_header_encrypted_rar_inside_a_stored_rar_ends_partial_with_its_volume
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -646,7 +645,7 @@ async fn a_rar_whose_member_names_a_method_its_bytes_do_not_decode_is_delivered_
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::FilesDamaged),
             files: with_quill(vec![file("silver.horizon.rar", None)]),
             whole: &["quill.mkv"],
             damaged: &["silver.horizon.rar"],
@@ -673,7 +672,7 @@ async fn a_rar_inside_a_stored_rar_whose_member_names_a_method_its_bytes_do_not_
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::FilesDamaged),
             files: with_quill(vec![file("silver.horizon.rar", None)]),
             whole: &["quill.mkv"],
             damaged: &["silver.horizon.rar"],
@@ -859,7 +858,7 @@ async fn a_rar_whose_first_volume_never_arrives_delivers_the_tail_volumes_first_
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::FilesDamaged),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &["silver.horizon.part02.rar", "silver.horizon.part03.rar"],
@@ -889,7 +888,7 @@ async fn a_rar_inside_a_stored_rar_whose_first_volume_never_arrives_delivers_the
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::FilesDamaged),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &["silver.horizon.part02.rar", "silver.horizon.part03.rar"],
@@ -925,7 +924,7 @@ async fn a_rar_whose_first_volumes_main_header_article_never_arrives_delivers_it
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::MissingArticles),
             files: vec![
                 file("quill.mkv", Some(quill())),
                 file("silver.horizon.part01.rar", None),
@@ -966,7 +965,7 @@ async fn a_rar_volume_whose_middle_article_never_arrives_is_delivered_damaged_un
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::MissingArticles),
             files: with_quill(vec![file("silver.horizon.part01.rar", None)]),
             whole: &["quill.mkv"],
             damaged: &["silver.horizon.part01.rar"],
@@ -994,7 +993,7 @@ async fn a_rar_inside_a_stored_rar_whose_middle_article_never_arrives_delivers_t
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::MissingArticles),
             files: with_quill(vec![file("silver.horizon.part01.rar", None)]),
             whole: &["quill.mkv"],
             damaged: &["silver.horizon.part01.rar"],
@@ -1099,7 +1098,7 @@ async fn a_gzip_whose_contents_come_out_damaged_fails_with_the_posted_file_damag
             status: Some(Status::Failed(
                 "no file was delivered whole; 1 short: lantern.mkv.gz",
             )),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::FilesDamaged),
             files: vec![],
             whole: &[],
             damaged: &["lantern.mkv.gz"],
@@ -1124,7 +1123,7 @@ async fn a_gzip_inside_a_stored_rar_whose_contents_come_out_damaged_fails_with_t
             status: Some(Status::Failed(
                 "no file was delivered whole; 1 short: lantern.mkv.gz",
             )),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::FilesDamaged),
             files: vec![],
             whole: &[],
             damaged: &["lantern.mkv.gz"],
@@ -1208,7 +1207,7 @@ async fn a_rar_whose_last_volume_never_arrives_withholds_its_volumes_unmapped() 
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::ArchiveUnreadable),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -1241,7 +1240,7 @@ async fn a_rar_whose_last_volume_never_arrives_fails_naming_it() {
     assert_eq!(
         outcome.status,
         Some(JobStatus::Failed {
-            error: error.to_string()
+            error: crate::jobs::job_failure::JobFailure::archive_unreadable(error)
         }),
         "{:?}",
         outcome.failure
@@ -1290,7 +1289,7 @@ async fn a_rar_inside_a_stored_rar_whose_last_volume_never_arrives_withholds_its
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::ArchiveUnreadable),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -1328,7 +1327,7 @@ async fn a_7z_whose_last_part_never_arrives_withholds_its_parts_unmapped() {
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::ArchiveUnreadable),
             files: with_quill(vec![file("lantern.7z", Some(joined))]),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -1355,7 +1354,7 @@ async fn a_7z_inside_a_stored_rar_whose_last_part_never_arrives_withholds_its_pa
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::ArchiveUnreadable),
             files: with_quill(vec![file("lantern.7z", Some(joined))]),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -1391,7 +1390,7 @@ async fn a_member_a_set_covers_but_cannot_rebuild_is_listed_unrepaired_and_the_j
             status: Some(Status::Failed(
                 "PAR2 recovery failed for 1 set(s): ember.par2 (ember.bin): not repairable: 2 damaged slices, only 1 recovery blocks reachable",
             )),
-            kind: Some("Repair"),
+            kind: Some(JobFailureCode::RepairFailed),
             files: vec![],
             whole: &[],
             damaged: &[],
@@ -1416,7 +1415,7 @@ async fn a_stored_rar_a_set_covers_but_cannot_rebuild_is_listed_unrepaired_and_t
             status: Some(Status::Failed(
                 "PAR2 recovery failed for 1 set(s): lantern.par2 (lantern.rar): not repairable: 2 damaged slices, only 1 recovery blocks reachable",
             )),
-            kind: Some("Repair"),
+            kind: Some(JobFailureCode::RepairFailed),
             files: vec![],
             whole: &[],
             damaged: &[],
@@ -1446,7 +1445,7 @@ async fn a_stored_7z_with_a_damaged_member_and_no_par2_refuses_itself_unrepairab
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::MissingArticles),
             files: with_quill(vec![
                 file("ember.bin", Some(ember())),
                 file("lantern.7z", None),
@@ -1555,7 +1554,7 @@ async fn a_header_encrypted_rar_with_no_check_and_no_password_refuses_itself_enc
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -1584,7 +1583,7 @@ async fn a_rar_that_announced_a_member_it_never_placed_refuses_itself_unmapped()
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::ArchiveUnreadable),
             files: with_quill(raw(&volumes)),
             whole: &["quill.mkv"],
             damaged: &[],
@@ -1613,7 +1612,7 @@ async fn a_job_of_three_members_one_withheld_ends_partial_with_two_delivered() {
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: vec![
                 file("ember.bin", Some(ember())),
                 file("lantern.rar", Some(encrypted(1, 5).remove(0).1)),
@@ -1643,7 +1642,7 @@ async fn a_job_of_three_members_all_withheld_fails() {
             status: Some(Status::Failed(
                 "WEAVER_PASSWORD_REQUIRED: ember.rar, lantern.rar, quill.rar needs a password and none was given",
             )),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: vec![],
             whole: &[],
             damaged: &[],
@@ -1677,7 +1676,7 @@ async fn a_job_whose_only_whole_file_is_a_withheld_archives_sibling_ends_partial
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Password"),
+            kind: Some(JobFailureCode::PasswordRequired),
             files: vec![
                 file("lantern.rar", Some(locked)),
                 file("quill.mkv", Some(quill())),
@@ -1718,7 +1717,7 @@ async fn two_sets_one_short_of_blocks_end_partial_with_the_other_sets_files_whol
         &scenario,
         Graph {
             status: Some(Status::Partial),
-            kind: Some("Repair"),
+            kind: Some(JobFailureCode::RepairFailed),
             files: vec![file("ember.bin", None), file("quill.mkv", Some(whole))],
             whole: &["quill.mkv"],
             damaged: &[],
@@ -1799,7 +1798,7 @@ async fn a_uuencoded_file_whose_middle_article_never_arrives_is_damaged_to_its_e
             status: Some(Status::Failed(
                 "no file was delivered whole; 1 short: ember.bin",
             )),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::MissingArticles),
             files: vec![],
             whole: &[],
             damaged: &["ember.bin"],
@@ -1828,7 +1827,7 @@ async fn a_uuencoded_file_whose_middle_article_is_lost_behind_parts_already_in_i
             status: Some(Status::Failed(
                 "no file was delivered whole; 1 short: ember.bin",
             )),
-            kind: Some("Unpack"),
+            kind: Some(JobFailureCode::MissingArticles),
             files: vec![],
             whole: &[],
             damaged: &["ember.bin"],
@@ -1901,8 +1900,8 @@ async fn run_partial_with_whole(scenario: &Scenario, whole: &[&str]) -> Outcome 
         outcome.failure
     );
     assert_eq!(
-        outcome.failure_kind,
-        Some(crate::history::HistoryFailureKind::Repair),
+        outcome.failure_cause,
+        Some(JobFailureCode::RepairFailed),
         "{:?}",
         outcome.failure
     );

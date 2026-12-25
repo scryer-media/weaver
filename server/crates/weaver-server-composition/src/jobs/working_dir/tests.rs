@@ -445,6 +445,75 @@ fn rename_journal_recovers_before_and_after_the_directory_move() {
     }
 }
 
+// Each way a rename finds something that is not the job's, by its cause and
+// in its words.
+#[test]
+fn a_rename_that_meets_what_is_not_the_jobs_says_which() {
+    use weaver_server_jobs::jobs::error::{InternalFault, SchedulerError, WorkingDirRenameFault};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (id, other) = (JobId(9011), JobId(9012));
+    let db = crate::Database::open_in_memory().unwrap();
+    let owned = |name: &str, id| {
+        let dir = root.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        mark_weaver_owned_working_dir(root, &dir, id).unwrap();
+        dir
+    };
+    let journal = |old: &Path, new: &Path| {
+        let journal = serde_json::to_string(&(old, new)).unwrap();
+        db.set_setting(&rename_journal_key(id), &journal).unwrap();
+    };
+    let (mine, theirs, gone, new) = (
+        owned("mine", id),
+        owned("theirs", other),
+        root.join("gone"),
+        root.join("new"),
+    );
+
+    let directory = rename_job_working_dir(&db, root, &theirs, &new, id);
+    journal(&mine, &new);
+    let stray = recover_working_dir_rename(&db, root, &gone, id);
+    journal(&theirs, &new);
+    let source = recover_working_dir_rename(&db, root, &theirs, id);
+    journal(&gone, &theirs);
+    let destination = recover_working_dir_rename(&db, root, &gone, id);
+
+    for (met, fault, words) in [
+        (
+            directory,
+            WorkingDirRenameFault::ForeignDirectory,
+            "I/O error: rename directory belongs to another job or root",
+        ),
+        (
+            stray,
+            WorkingDirRenameFault::ForeignJournal,
+            "I/O error: rename journal does not belong to this working directory",
+        ),
+        (
+            source,
+            WorkingDirRenameFault::ForeignSource,
+            "I/O error: rename source belongs to another job",
+        ),
+        (
+            destination,
+            WorkingDirRenameFault::ForeignDestination,
+            "I/O error: rename destination has a foreign ownership marker",
+        ),
+    ] {
+        let error = met.unwrap_err();
+        assert_eq!(error.to_string(), words);
+        assert!(
+            matches!(
+                error,
+                SchedulerError::Internal(InternalFault::WorkingDirRename(met)) if met == fault
+            ),
+            "{fault:?}"
+        );
+    }
+}
+
 // A missing directory under a root that is not there, as under a mount
 // that is not up yet, is not claimed again: nothing makes the root.
 // With the root there, it is.

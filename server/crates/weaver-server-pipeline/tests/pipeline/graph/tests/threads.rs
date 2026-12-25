@@ -110,7 +110,7 @@ async fn a_write_that_fails_on_a_volumes_thread_fails_the_job() {
     }
     let status = job_status_for_assert(&pipeline, job_id).unwrap();
     assert!(
-        matches!(&status, JobStatus::Failed { error } if error.contains("the disk said no")),
+        matches!(&status, JobStatus::Failed { error } if error.to_string().contains("the disk said no")),
         "{status:?}"
     );
     settle_failed_releases(&mut pipeline).await;
@@ -147,7 +147,7 @@ async fn a_delivery_that_waited_for_a_failed_write_fails_the_job_once() {
     }
     let status = job_status_for_assert(&pipeline, job_id).unwrap();
     assert!(
-        matches!(&status, JobStatus::Failed { error } if error.contains("the disk said no")),
+        matches!(&status, JobStatus::Failed { error } if error.to_string().contains("the disk said no")),
         "{status:?}"
     );
     settle_failed_releases(&mut pipeline).await;
@@ -643,7 +643,7 @@ async fn a_write_that_fails_after_its_job_stopped_fails_the_job() {
     hear_retirement(&mut pipeline, job_id).await;
     let status = job_status_for_assert(&pipeline, job_id).unwrap();
     assert!(
-        matches!(&status, JobStatus::Failed { error } if error.contains("the disk said no")),
+        matches!(&status, JobStatus::Failed { error } if error.to_string().contains("the disk said no")),
         "{status:?}"
     );
     retire_pipeline_database(pipeline).await;
@@ -724,7 +724,10 @@ async fn a_job_failed_with_operations_queued_runs_them_before_its_release() {
             std::fs::remove_file(&removed)
         });
     hold.wait_held();
-    pipeline.fail_job(job_id, "no file was delivered whole".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::files_damaged("no file was delivered whole"),
+    );
     assert!(pipeline.retiring_graph_jobs.contains_key(&job_id));
     // Asked while the volume stands still: a wait of the loop would not
     // have come back.
@@ -788,7 +791,10 @@ async fn a_job_failed_with_a_commit_owed_behind_its_writer_still_settles() {
         );
         graph.owe_mail(pending.stamp());
     }
-    pipeline.fail_job(job_id, "no file was delivered whole".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::files_damaged("no file was delivered whole"),
+    );
     assert!(pipeline.retiring_graph_jobs.contains_key(&job_id));
     no_loop_waits(&volume);
     hold.open();
@@ -871,7 +877,10 @@ async fn a_job_whose_writer_returns_as_it_fails_still_settles() {
         hold.open();
         disk.barrier().wait_returned();
     });
-    pipeline.fail_job(job_id, "no file was delivered whole".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::files_damaged("no file was delivered whole"),
+    );
     assert!(!pipeline.retiring_graph_jobs.contains_key(&job_id));
     assert!(
         pipeline.releasing_failed_jobs.contains(&job_id),
@@ -905,7 +914,10 @@ async fn a_failed_job_stopped_later_still_runs_what_was_queued_for_it() {
     let disk = pipeline.graph_jobs[&job_id].disk().unwrap().clone();
     disk.barrier().wait_returned();
     let (volume, hold) = held(&pipeline, job_id);
-    pipeline.fail_job(job_id, "no file was delivered whole".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::files_damaged("no file was delivered whole"),
+    );
     // Nothing held the graph, so the failure went straight to its release,
     // which waits for the writer to let the job's handles go.
     assert!(!pipeline.retiring_graph_jobs.contains_key(&job_id));

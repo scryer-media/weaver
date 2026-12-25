@@ -653,6 +653,7 @@ fn history(db: &Database, job_id: u64, name: &str) {
         job_hash: None,
         name: name.into(),
         status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,

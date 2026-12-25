@@ -193,6 +193,14 @@ pub enum BackupServiceError {
     Io(String),
 }
 
+impl BackupServiceError {
+    // The settings the archive holds do not stand.
+    pub(super) fn config_refused(faults: Vec<crate::settings::faults::ConfigFault>) -> Self {
+        let said: Vec<String> = faults.iter().map(ToString::to_string).collect();
+        Self::Validation(said.join("; "))
+    }
+}
+
 pub(crate) fn build_bundle_manifest(
     source_paths: BackupSourcePaths,
     export: &LogicalBackupExport,

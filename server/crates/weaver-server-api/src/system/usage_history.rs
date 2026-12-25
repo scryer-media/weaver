@@ -8,13 +8,12 @@
 use async_graphql::{Enum, InputObject, SimpleObject};
 use chrono::{Days, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
-use weaver_server_core::history::HistoryFailureKind;
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 
 use weaver_server_core::operations::{
-    FinishedJobCounts, REMOVED_SERVER_ID_PREFIX, RecoveryBytes, UsageConsumerKind as CoreKind,
-    UsageConsumerSummary, UsageCounts, UsagePeriod, UsageStart, UsageSummary, period_bounds,
-    summarize_usage, summary_read_from,
+    FailureGroup, FinishedJobCounts, REMOVED_SERVER_ID_PREFIX, RecoveryBytes,
+    UsageConsumerKind as CoreKind, UsageConsumerSummary, UsageCounts, UsagePeriod, UsageStart,
+    UsageSummary, period_bounds, summarize_usage, summary_read_from,
 };
 use weaver_server_core::settings::model::{TrackerRule, TrackerRules};
 use weaver_server_core::settings::repository::SettingsRepositoryQueries;
@@ -461,7 +460,7 @@ pub fn load_integrity_history(
         failures: failures
             .into_iter()
             .map(|(cause, count)| FailureCount {
-                cause: cause.map_or("", HistoryFailureKind::as_str).to_owned(),
+                cause: cause.map_or("", FailureGroup::as_str).to_owned(),
                 count,
             })
             .collect(),

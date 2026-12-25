@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::history::event_kind::StoredEventKind;
 use crate::history::timeline::HistoryTimelineQueries;
 use crate::jobs::JobsServerAttributionPersistenceInternalQueries;
 use crate::jobs::JobsSupportFactsPersistenceQueries;
@@ -124,8 +125,14 @@ fn a_batch_reads_each_install_what_the_per_job_reads_did() {
             ],
         };
         for (n, (kind, file_id)) in events.iter().enumerate() {
-            db.insert_job_event(id.0, n as i64, kind, &format!("{n}"), *file_id)
-                .unwrap();
+            db.insert_job_event(
+                id.0,
+                n as i64,
+                StoredEventKind::of_stored(*kind),
+                &format!("{n}"),
+                *file_id,
+            )
+            .unwrap();
         }
     }
 

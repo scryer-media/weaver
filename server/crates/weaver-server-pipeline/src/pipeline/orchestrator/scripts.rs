@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::job_failure::JobFailure;
 use crate::pipeline::graph::root::phase::RootPhase;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
@@ -17,15 +18,6 @@ use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) static ADDED_SCRIPT_RAISES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
-
-// Why a job failed at its queue scripts.
-#[derive(Debug, thiserror::Error)]
-enum ScriptFault {
-    #[error("FAILURE/BAD: marked bad by script")]
-    MarkedBad,
-    #[error("queue script directives could not be restored: {0}")]
-    DirectivesUnread(crate::StateError),
-}
 
 // What a script is told of a queue job, whoever holds the job.
 struct ScriptJob<'a> {
@@ -472,12 +464,17 @@ impl Pipeline {
                 {
                     // No NZB_DELETED event: a job a script marked bad runs no
                     // further queue scripts except NZB_MARKED.
-                    self.fail_job(job_id, ScriptFault::MarkedBad.to_string());
+                    self.fail_job(job_id, JobFailure::ScriptMarkedBad);
                     return true;
                 }
             }
             Err(error) => {
-                self.fail_job(job_id, ScriptFault::DirectivesUnread(error).to_string());
+                self.fail_job(
+                    job_id,
+                    JobFailure::store_unavailable(format_args!(
+                        "queue script directives could not be restored: {error}"
+                    )),
+                );
                 return true;
             }
         }

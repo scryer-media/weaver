@@ -300,7 +300,7 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             Some(Unannounced::UnsupportedProtocol) | None => {
                 last.and_then(|last| match &last.result {
                     Ok(accepted) => accepted.warning.clone(),
-                    Err(error) => Some(error.message.clone()),
+                    Err(error) => Some(error.to_string()),
                 })
             }
         },
@@ -961,10 +961,7 @@ mod tests {
     }
 
     fn refused(kind: AnnounceErrorKind) -> AnnounceError {
-        AnnounceError {
-            kind,
-            message: "refused".into(),
-        }
+        AnnounceError::new(kind, anyhow::Error::msg("refused"))
     }
 
     #[test]

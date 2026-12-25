@@ -16,6 +16,7 @@ use weaver_server_core::{Database, SchedulerHandle};
 
 use crate::auth::AdminGuard;
 use crate::observability::{refusal_error, spawn_blocking_db};
+use crate::refusal_code::{RefusalCode, ShareRefusalCode};
 
 /// Why a share, or a category's folder on one, was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,52 +31,12 @@ pub(crate) enum ShareRefusal {
     HostAmbiguous,
 }
 
-// The codes a refused share answers with. Stable, and part of the API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ShareRefusalCode {
-    NameRequired,
-    NameTaken,
-    HostRequired,
-    HostInvalid,
-    PortInvalid,
-    ShareRequired,
-    ShareInvalid,
-    UsernameRequired,
-    NotFound,
-    InUse,
-    PasswordNotSaved,
-    PasswordUnreadable,
-    FolderInvalid,
-    HostAmbiguous,
-}
-
-impl ShareRefusalCode {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::NameRequired => "SMB_SHARE_NAME_REQUIRED",
-            Self::NameTaken => "NAME_TAKEN",
-            Self::HostRequired => "SMB_SHARE_HOST_REQUIRED",
-            Self::HostInvalid => "SMB_SHARE_HOST_INVALID",
-            Self::PortInvalid => "SMB_SHARE_PORT_INVALID",
-            Self::ShareRequired => "SMB_SHARE_SHARE_REQUIRED",
-            Self::ShareInvalid => "SMB_SHARE_SHARE_INVALID",
-            Self::UsernameRequired => "SMB_SHARE_USERNAME_REQUIRED",
-            Self::NotFound => "SMB_SHARE_NOT_FOUND",
-            Self::InUse => "SMB_SHARE_IN_USE",
-            Self::PasswordNotSaved => "SMB_SHARE_PASSWORD_NOT_SAVED",
-            Self::PasswordUnreadable => "SMB_SHARE_PASSWORD_UNREADABLE",
-            Self::FolderInvalid => "SMB_SHARE_FOLDER_INVALID",
-            Self::HostAmbiguous => "SMB_SHARE_HOST_AMBIGUOUS",
-        }
-    }
-}
-
 impl ShareRefusal {
-    const fn code(&self) -> ShareRefusalCode {
-        match self {
+    const fn code(&self) -> RefusalCode {
+        RefusalCode::Share(match self {
             Self::Invalid(why) => match why {
                 ShareInvalid::NameEmpty => ShareRefusalCode::NameRequired,
-                ShareInvalid::NameTaken => ShareRefusalCode::NameTaken,
+                ShareInvalid::NameTaken => return RefusalCode::NameTaken,
                 ShareInvalid::HostEmpty => ShareRefusalCode::HostRequired,
                 ShareInvalid::HostHasScheme
                 | ShareInvalid::HostHasPath
@@ -91,7 +52,7 @@ impl ShareRefusal {
             Self::PasswordUnreadable => ShareRefusalCode::PasswordUnreadable,
             Self::FolderInvalid(_) => ShareRefusalCode::FolderInvalid,
             Self::HostAmbiguous => ShareRefusalCode::HostAmbiguous,
-        }
+        })
     }
 }
 
@@ -123,7 +84,7 @@ impl From<ShareRefusal> for Refusal {
             params.insert("category".to_string(), category.clone().into());
         }
         Self {
-            code: refusal.code().as_str(),
+            code: refusal.code(),
             reason: None,
             message: refusal.to_string(),
             params,

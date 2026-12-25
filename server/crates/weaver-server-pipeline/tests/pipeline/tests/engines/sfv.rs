@@ -94,7 +94,7 @@ async fn an_sfv_mismatch_leaves_the_job_as_without_the_listing() {
         "{:?}",
         graph.failure
     );
-    assert_eq!(graph.failure_kind, None);
+    assert_eq!(graph.failure_cause, None);
     assert_eq!(graph.files.len(), 3, "{:?}", graph.files.keys());
     let view = graph.graph();
     assert_eq!(view.claims["lantern.mkv"], Claim::Complete);

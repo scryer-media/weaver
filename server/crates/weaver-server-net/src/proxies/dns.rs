@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::SocketAddr};
 use weaver_tunnel::{
     dns::{DnsServer, Trust, Wire},
-    pipe::{DnsChoice, DnsTransit as Transit},
+    pipe::{DnsChoice, DnsTransit as Transit, NamesRefused},
 };
 
 use super::NetworkRefusal as Refusal;
@@ -197,10 +197,7 @@ impl DnsProfile {
             },
             DnsWho::Weaver => {
                 let Some(list) = self.server_list_id.and_then(|id| lists.get(&id)) else {
-                    return DnsChoice::Refused(format!(
-                        "DNS profile {} names a server list that does not exist",
-                        self.name
-                    ));
+                    return DnsChoice::Refused(NamesRefused::ListMissing(self.name.clone()));
                 };
                 DnsChoice::Weaver {
                     servers: list.servers.iter().map(ListedServer::engine).collect(),
@@ -409,6 +406,8 @@ impl std::fmt::Display for StoredServersFault {
         }
     }
 }
+
+impl std::error::Error for StoredServersFault {}
 
 // The servers a stored list holds, or why they cannot be read.
 pub fn read_servers(stored: &str) -> Result<Vec<ListedServer>, StoredServersFault> {

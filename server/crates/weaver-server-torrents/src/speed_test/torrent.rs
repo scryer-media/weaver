@@ -28,18 +28,21 @@ use weaver_torrent::{
 };
 use weaver_tunnel::pipe::Dialer;
 
-use super::cause::{GetFault, JoinFault, PathFault, ServeFault, StepFault, TestTorrentFault};
-use super::failure::SpeedTestFailure;
+use super::cause::{
+    GetFault, JoinFault, PathFault, ServeFault, StepFault, TestTorrentFault, TrackerFault,
+};
+use super::failure::{Cause, SpeedTestFailure};
 use super::progress::StreamProvider;
 use super::runner::RunClock;
 use super::torrent_net::{PieceStore, ProbeSockets, Watched};
 use crate::proxies::{
-    AttemptError, FetchOptions, FetchPath, PathBridge, ResolvedBy, fetch_on, read_bounded_body,
+    AttemptError, FetchOptions, FetchPath, PathBridge, ResolvedBy, fetch_on, read_body,
 };
 use crate::proxies::{ProbeLeg, TorrentProbe};
 use crate::settings::TorrentConfig;
 use crate::torrents::identity::IDENTITY;
 use crate::torrents::net::{Exposure, LegKind};
+use crate::torrents::service::cause::ShownTracker;
 use crate::torrents::sessions::{BlocklistFault, OpenLeg, SessionError, session_options};
 pub use weaver_server_composition::speed_test::torrent::*;
 
@@ -190,7 +193,7 @@ impl TorrentProbe for P2pTest {
                     };
                     probe(path, &plan, stop).await
                 }
-                Err(error) => P2pReport::failed(error.to_string()),
+                Err(error) => P2pReport::failed(Cause::new(error)),
             }
         })
     }
@@ -218,7 +221,7 @@ pub(crate) async fn probe(
     };
     let report = match fetched {
         Ok(torrent) => run(&path, plan, &torrent, stop).await,
-        Err(error) => failed_at(P2pStep::Torrent, error.to_string()),
+        Err(error) => failed_at(P2pStep::Torrent, Cause::new(error)),
     };
     path.close().await;
     report
@@ -277,7 +280,7 @@ async fn get_capped(path: &P2pPath, url: &reqwest::Url) -> Result<Vec<u8>, GetFa
             status: response.status(),
         });
     }
-    read_bounded_body(response, FETCH_LIMIT)
+    read_body(response, FETCH_LIMIT)
         .await
         .map_err(|cause| GetFault::Unread {
             url: url.clone(),
@@ -468,7 +471,7 @@ async fn run(
     let store = PieceStore::new(vec![piece]);
     let joined = match Joined::open(torrent, path, &store, &[], watched.clone()).await {
         Ok(joined) => joined,
-        Err(error) => return failed_at(P2pStep::Announce, error.to_string()),
+        Err(error) => return failed_at(P2pStep::Announce, Cause::new(error)),
     };
     run_joined(path, plan, torrent, store, watched, joined, stop).await
 }
@@ -549,7 +552,7 @@ pub(crate) async fn pull(
         Err(error) => {
             return Pulled {
                 store,
-                failure: Some(SpeedTestFailure::Other(error.to_string())),
+                failure: Some(SpeedTestFailure::other(error)),
             };
         }
     };
@@ -577,8 +580,8 @@ pub(crate) async fn pull(
         .rungs
         .into_iter()
         .find_map(|rung| match rung.outcome {
-            P2pOutcome::Failed(error) => Some(SpeedTestFailure::Other(error)),
-            _ => None,
+            P2pOutcome::Failed(cause) => Some(SpeedTestFailure::Other(cause)),
+            P2pOutcome::Passed(_) | P2pOutcome::NotReached => None,
         });
     Pulled { store, failure }
 }
@@ -746,7 +749,7 @@ fn inbound(exposure: &Exposure, watched: &Watched) -> P2pOutcome {
     }
     match watched.inbound() {
         0 => StepFault::NoneConnected.told(),
-        peers => P2pOutcome::Passed(format!("{peers} connected in")),
+        peers => P2pOutcome::Passed(P2pFinding::ConnectedIn { peers }),
     }
 }
 
@@ -764,39 +767,37 @@ fn rungs(
     upload: Option<PeerUpload>,
 ) -> P2pReport {
     let announce = match announced(announces) {
-        Some(ok) => P2pOutcome::Passed(match (ok.seeders, ok.leechers) {
-            (Some(seeders), Some(leechers)) => {
-                format!("{seeders} seeders, {leechers} leechers")
-            }
-            _ => "announced".into(),
+        Some(ok) => P2pOutcome::Passed(P2pFinding::Announced {
+            swarm: ok
+                .seeders
+                .zip(ok.leechers)
+                .map(|(seeders, leechers)| Swarm { seeders, leechers }),
         }),
         None => {
-            // What each tracker said, beside its URL: worded here alone.
-            let errors: Vec<String> = announces
+            let faults: Vec<TrackerFault> = announces
                 .iter()
                 .filter_map(|tracker| {
                     let last = tracker.last.as_ref()?;
-                    last.result
-                        .as_ref()
-                        .err()
-                        .map(|error| format!("{}: {error}", tracker.url))
+                    last.result.as_ref().err().map(|error| TrackerFault {
+                        tracker: ShownTracker::of(&tracker.url),
+                        error: error.clone(),
+                    })
                 })
                 .collect();
             match ended {
                 Ended::Stopped => P2pOutcome::NotReached,
-                _ if errors.is_empty() && announces.is_empty() => StepFault::NoTracker.told(),
-                _ if errors.is_empty() => StepFault::NoAnswer.told(),
-                _ => P2pOutcome::Failed(errors.join("; ")),
+                _ if faults.is_empty() && announces.is_empty() => StepFault::NoTracker.told(),
+                _ if faults.is_empty() => StepFault::NoAnswer.told(),
+                _ => StepFault::Trackers(faults).told(),
             }
         }
     };
     let announced_ok = matches!(announce, P2pOutcome::Passed(_));
     let handshake = if watched.answered() > 0 {
-        P2pOutcome::Passed(format!(
-            "{} of {} peers answered",
-            watched.answered(),
-            watched.dials()
-        ))
+        P2pOutcome::Passed(P2pFinding::Answered {
+            peers: watched.answered(),
+            dials: watched.dials(),
+        })
     } else if !announced_ok {
         P2pOutcome::NotReached
     } else {
@@ -808,9 +809,10 @@ fn rungs(
         }
     };
     let piece_outcome = match ended {
-        Ended::Verified => {
-            P2pOutcome::Passed(format!("piece {piece} ({piece_len} bytes) verified"))
-        }
+        Ended::Verified => P2pOutcome::Passed(P2pFinding::Piece {
+            index: piece,
+            bytes: piece_len,
+        }),
         _ if matches!(handshake, P2pOutcome::Passed(_)) => StepFault::NoPiece.told(),
         _ => P2pOutcome::NotReached,
     };
@@ -818,7 +820,7 @@ fn rungs(
         rungs: vec![
             P2pRung {
                 step: P2pStep::Torrent,
-                outcome: P2pOutcome::Passed(name),
+                outcome: P2pOutcome::Passed(P2pFinding::Torrent(name)),
             },
             P2pRung {
                 step: P2pStep::Announce,
