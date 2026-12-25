@@ -147,8 +147,8 @@ fn rebind_listener<F: Future<Output = ()> + Send + 'static>(
         let mut delay = Duration::from_secs(1);
         loop {
             wait_retry(delay).await;
-            if let Ok(incoming) = tcp.listen().await {
-                return Arc::from(incoming.listener);
+            if let Ok(listener) = tcp.listen().await {
+                return Arc::from(listener);
             }
             delay = (delay * 2).min(Duration::from_secs(30));
         }
@@ -559,7 +559,7 @@ impl Active<'_> {
             state.turn.spend(env, 1).await;
             if !self
                 .relay
-                .send_lane(env, &mut port, Some(priority))
+                .send_lane(env, &mut port, priority)
                 .unwrap_or(false)
             {
                 break;

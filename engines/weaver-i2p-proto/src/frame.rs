@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 pub use blocks::{Block, Blocks, Opened, decode_confirmed, encode_confirmed, wire_len};
 
 const TAG: usize = 16;
+const PREFIX: usize = 2;
 const MAX_PLAIN: usize = u16::MAX as usize - TAG;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,35 +84,18 @@ impl Sender {
         })
     }
 
-    /// Replace out with ciphertext and tag. Send the returned prefix and
-    /// out together. Never reuse this sender after a partial write.
-    pub fn seal(&mut self, blocks: &[Block<'_>], out: &mut Vec<u8>) -> Result<[u8; 2], Error> {
-        self.seal_at(blocks, out, 0)
-    }
-
-    /// Write the masked length, ciphertext and tag in one contiguous buffer.
+    /// Replace `out` with the masked length, ciphertext and tag in one contiguous buffer.
     /// Charge wire_len(blocks) + 2 bytes before calling. Flush together and
     /// discard this sender on a partial write.
     pub fn seal_prefixed(&mut self, blocks: &[Block<'_>], out: &mut Vec<u8>) -> Result<(), Error> {
-        let prefix = self.seal_at(blocks, out, 2)?;
-        out[..2].copy_from_slice(&prefix);
-        Ok(())
-    }
-
-    fn seal_at(
-        &mut self,
-        blocks: &[Block<'_>],
-        out: &mut Vec<u8>,
-        offset: usize,
-    ) -> Result<[u8; 2], Error> {
         if self.closed {
             return Err(Error::InvalidState);
         }
         let len = wire_len(blocks)?;
         out.clear();
-        out.try_reserve_exact(offset + len)
+        out.try_reserve_exact(PREFIX + len)
             .map_err(|_| Error::Allocation)?;
-        out.resize(offset, 0);
+        out.resize(PREFIX, 0);
         for block in blocks {
             block.write(out);
         }
@@ -120,12 +104,14 @@ impl Sender {
         let tag = self
             .direction
             .cipher
-            .seal_detached(nonce, &[], &mut out[offset..])
+            .seal_detached(nonce, &[], &mut out[PREFIX..])
             .map_err(|_| Error::Crypto)?;
         out.extend_from_slice(tag.as_ref());
         self.direction.sequence += 1;
         self.closed = blocks.iter().any(Block::terminates);
-        Ok(((len as u16) ^ self.direction.mask()).to_be_bytes())
+        let prefix = (len as u16) ^ self.direction.mask();
+        out[..PREFIX].copy_from_slice(&prefix.to_be_bytes());
+        Ok(())
     }
 }
 
@@ -192,10 +178,5 @@ impl Receiver {
             body,
             terminated: matches!(self.expect, Expect::Closed),
         })
-    }
-
-    /// For the count in an outgoing termination block.
-    pub fn received(&self) -> u64 {
-        self.direction.sequence
     }
 }

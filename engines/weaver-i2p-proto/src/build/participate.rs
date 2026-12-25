@@ -11,11 +11,12 @@ pub use options::Bandwidth;
 use records::{Layout, Onion};
 
 use super::{
-    ChaChaPoly, Error, Garlic, Layer, MAX, Message, MessageType, NOISE_N, Pending, RouterHash,
+    ChaChaPoly, Error, Garlic, Layer, MAX, Message, MessageType, Pending, RouterHash,
     SymmetricState, WIDTH, X25519, derive,
 };
-use crate::i2np::{self, Header};
-use crate::ratchet::payload::single_local;
+use crate::i2np;
+use crate::noise::NOISE_N;
+use crate::ratchet::payload::{local_clove, single_local};
 use aws_lc_rs::digest::{SHA256, digest};
 use zeroize::Zeroizing;
 
@@ -211,17 +212,8 @@ impl Request {
     }
 
     /// `Agree` requests acceptance, `Bandwidth` refuses. Supply fresh
-    /// random padding. Without a capacity estimate, refuse a required
-    /// bandwidth minimum.
-    pub fn respond(
-        self,
-        code: super::Code,
-        padding: &[u8; 199],
-        now_ms: u64,
-    ) -> Result<Forward, Error> {
-        self.respond_with_bandwidth(code, padding, now_ms, 0)
-    }
-
+    /// random padding. A required bandwidth minimum above `available_kbps`
+    /// is refused; pass 0 without a capacity estimate.
     pub fn respond_with_bandwidth(
         mut self,
         code: super::Code,
@@ -239,11 +231,11 @@ impl Request {
             && self.supported
             && self.bandwidth.minimum.unwrap_or(0) <= available_kbps;
         let mut reply = Zeroizing::new(Vec::with_capacity(self.onion.width()));
-        if accept && let Some(offer) = self.bandwidth.offer(available_kbps).filter(|&v| v > 0) {
-            options::encode(&mut reply, &[(b'b', offer)]);
-        } else {
-            options::encode(&mut reply, &[]);
-        }
+        let offer = self.bandwidth.offer(available_kbps);
+        options::encode(
+            &mut reply,
+            offer.filter(|&kbps| accept && kbps > 0).map(|n| (b'b', n)),
+        );
         self.onion.seal(
             &self.pending,
             &mut self.payload,
@@ -305,12 +297,10 @@ fn wrap(garlic: Garlic, id: u32, payload: &[u8], now_ms: u64) -> Result<Vec<u8>,
         expiration_ms: now_ms.checked_add(60_000).ok_or(Error::Expired)?,
         payload,
     };
-    let short = message.encode(Header::Short, Header::Short.size() + 1 + MAX * WIDTH)?;
-    let mut data = Zeroizing::new(Vec::with_capacity(short.len() + 20));
-    data.push(11);
-    data.extend_from_slice(&((short.len() + 1) as u16).to_be_bytes());
-    data.push(0);
-    data.extend_from_slice(&short);
+    if payload.len() > 1 + MAX * WIDTH {
+        return Err(Error::InvalidReply);
+    }
+    let mut data = local_clove(None, message, None).map_err(|_| Error::InvalidReply)?;
     ChaChaPoly::new(&garlic.key)?.seal([0; 12], &garlic.tag[..], &mut data)?;
     let mut wire = Vec::with_capacity(12 + data.len());
     wire.extend_from_slice(&((8 + data.len()) as u32).to_be_bytes());

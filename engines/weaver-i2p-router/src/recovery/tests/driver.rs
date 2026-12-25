@@ -9,7 +9,6 @@ use crate::{
     },
     budget::Budget,
     driver::{Error, Router, Seed},
-    recovery::Clear,
     tcp::Limits,
 };
 use std::{sync::Arc, time::Duration};
@@ -203,7 +202,7 @@ async fn a_directory_of_only_twenty_day_old_records_still_asks_a_source() {
 }
 
 #[tokio::test]
-async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
+async fn signed_bootstrap_to_clean_restart_and_an_identity_reset_that_keeps_the_routers() {
     let mut lab = Lab::new();
     lab.sim
         .advance(Duration::from_millis(NOW - super::NOW * 1000));
@@ -233,13 +232,11 @@ async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
         crate::driver::Shutdown::Stopped
     ));
     assert_eq!(lab.db.0.lock().unwrap().routers.len(), 2);
-    let mut second = router
+    let second = router
         .start(&mut lab.env, Limits::default(), false)
         .await
         .unwrap();
     assert_eq!(second.hash(), hash);
-    assert_eq!(second.known(), 2);
-    second.clear(Clear::History).await.unwrap();
     assert_eq!(second.known(), 2);
     assert!(matches!(
         second.shutdown(&lab.env).await.unwrap(),
@@ -251,9 +248,6 @@ async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
         .unwrap();
     assert_ne!(reset.hash(), hash);
     assert_eq!(reset.known(), 2);
-    reset.clear(Clear::Routers).await.unwrap();
-    assert_eq!(reset.known(), 0);
-    assert!(lab.db.0.lock().unwrap().routers.is_empty());
     lab.net.change(None);
     assert!(matches!(
         reset.seed(&lab.env, &[signer()]).await,

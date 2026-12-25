@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use crate::RouterHash;
 use crate::cipher::{self, CipherError};
 use crate::i2np::{self, Message, MessageType};
-use crate::noise::{ChaChaPoly, CryptoError, SymmetricState, X25519, hkdf_sha256};
+use crate::noise::{ChaChaPoly, CryptoError, SymmetricState, X25519, hkdf_sha256, seal_n};
 
 mod garlic;
 pub mod participate;
@@ -19,7 +19,6 @@ pub use garlic::wrap_inbound;
 const WIDTH: usize = 218;
 /// The most hops one build names.
 pub const MAX: usize = 8;
-const NOISE_N: &[u8] = b"Noise_N_25519_ChaChaPoly_SHA256";
 
 /// One independent seed or cover record per position plus shuffle draws.
 /// The caller must erase this buffer after use.
@@ -83,6 +82,7 @@ pub struct Replies {
 
 impl Replies {
     /// The codes of the first [`MAX`] hops, in path order.
+    #[cfg(feature = "test-support")]
     pub fn from_codes(codes: &[Code]) -> Self {
         let mut replies = Self::default();
         for (slot, &code) in replies.codes.iter_mut().zip(codes) {
@@ -255,7 +255,7 @@ impl Request {
             clear.extend_from_slice(&seed[36..36 + padding]);
 
             let ephemeral = seed.first_chunk().ok_or(Error::Crypto)?;
-            let (public, state) = encrypt(&hop.public_key, ephemeral, &mut clear)?;
+            let (public, state) = seal(&hop.public_key, ephemeral, &mut clear)?;
             record[..16].copy_from_slice(prefix);
             record[16..48].copy_from_slice(&public);
             record[48..].copy_from_slice(&clear);
@@ -274,21 +274,17 @@ impl Request {
     }
 
     /// Outbound builds only. For matching the eight bytes immediately after
-    /// the garlic length field. Authentication still requires finish().
+    /// the garlic length field. Authentication still requires
+    /// [`Self::finish_with_replies`].
     pub fn garlic_tag(&self) -> Option<[u8; 8]> {
         self.garlic.as_ref().map(|g| *g.tag)
     }
 
     /// Inbound replies use type 25. Outbound replies use type 26, optionally
     /// in a type 11 one-time garlic message. The inner ID names the request.
-    /// Return authenticated AES keys in the original path order.
-    pub fn finish(self, reply: &Message<'_>, now_ms: u64) -> Result<Vec<Layer>, Error> {
-        self.finish_with_replies(reply, now_ms, &mut Replies::default())
-    }
-
-    /// As [`Self::finish`], and on [`Error::Rejected`] fill
-    /// `replies` with every hop's code, refusing or not. Nothing is written
-    /// unless every slot authenticated.
+    /// Return authenticated AES keys in the original path order. On
+    /// [`Error::Rejected`] fill `replies` with every hop's code, refusing or
+    /// not. Nothing is written unless every slot authenticated.
     pub fn finish_with_replies(
         self,
         reply: &Message<'_>,
@@ -372,7 +368,8 @@ impl Request {
     }
 }
 
-fn encrypt(
+/// [`seal_n`] to a hop or gateway. A key with its top bit set is refused.
+fn seal(
     recipient: &[u8; 32],
     ephemeral: &[u8; 32],
     payload: &mut Vec<u8>,
@@ -380,14 +377,7 @@ fn encrypt(
     if recipient[31] & 0x80 != 0 {
         return Err(Error::InvalidPath);
     }
-    let secret = X25519::new(ephemeral)?;
-    let public = secret.public_key()?;
-    let mut state = SymmetricState::new(NOISE_N);
-    state.mix_hash(recipient);
-    state.mix_hash(&public);
-    state.mix_key(&secret.agree(recipient)?[..])?;
-    state.encrypt_and_hash(payload)?;
-    Ok((public, state))
+    Ok(seal_n(recipient, ephemeral, payload)?)
 }
 
 /// Seal `plain` to `recipient` as a build record's Noise N body: the
@@ -400,7 +390,7 @@ pub fn seal_record(
     plain: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let mut clear = plain.to_vec();
-    let (public, _) = encrypt(recipient, ephemeral, &mut clear)?;
+    let (public, _) = seal(recipient, ephemeral, &mut clear)?;
     let mut body = Vec::with_capacity(public.len() + clear.len());
     body.extend_from_slice(&public);
     body.extend_from_slice(&clear);

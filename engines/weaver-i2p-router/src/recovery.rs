@@ -30,38 +30,6 @@ use crate::{
 mod history;
 mod identity;
 #[cfg(test)]
-pub(crate) fn relay_identity(env: &mut impl Env, caps: &Capabilities) -> (Bytes, X25519, X25519) {
-    let ms = wall(env).unwrap();
-    let addr = caps.ipv4.as_ref().unwrap().inbound.unwrap().0;
-    let id = identity::prepare(
-        None,
-        env,
-        caps.route.unwrap(),
-        Some(addr),
-        UnixSeconds(ms / 1000),
-    )
-    .unwrap();
-    (
-        identity::reachable(&id, ms, caps, b'O').unwrap(),
-        identity::static_key(&id).unwrap(),
-        identity::encryption_key(&id).unwrap(),
-    )
-}
-#[cfg(test)]
-pub(crate) fn test_identity(
-    env: &mut impl Env,
-    caps: &Capabilities,
-) -> (Bytes, X25519, (X25519, [u8; 32])) {
-    let ms = wall(env).unwrap();
-    let id =
-        identity::prepare(None, env, caps.route.unwrap(), None, UnixSeconds(ms / 1000)).unwrap();
-    (
-        identity::sign(&id, ms, b"4", Some(caps)).unwrap(),
-        identity::static_key(&id).unwrap(),
-        identity::udp_keys(&id).unwrap(),
-    )
-}
-#[cfg(test)]
 pub(crate) mod tests;
 pub use history::{Decline, Outcome, Profile, Replies, Standing, UNIT};
 pub(crate) use history::{ENTRY_BYTES, History};
@@ -102,12 +70,9 @@ pub(crate) const ROUTER_BYTES: usize = 96;
 /// the route changes and so is charged at its largest.
 pub(crate) const IDENTITY_BYTES: usize = identity::KEYS + ROUTER_INFO_MAX;
 
-const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize, sql: bool) -> usize {
+const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize) -> usize {
     // Two row vectors, retry keys, pinned directory wires and encoded history.
     let snapshot = 512 + writes * 240 + deletes * 96 + slots * (ROUTER_INFO_MAX + 32);
-    if !sql {
-        return snapshot;
-    }
     // One live deduplication set and one bounded statement, including
     // argument storage, encoded binds, driver copies and query text.
     let rows = if writes + deletes < crate::CHECKPOINT_BATCH {
@@ -121,7 +86,6 @@ pub(crate) const CHECKPOINT_BYTES: usize = checkpoint_bytes(
     crate::directory::CHECKPOINT_ROUTERS + history::LIMIT,
     2 * (crate::directory::CHECKPOINT_ROUTERS + history::LIMIT),
     crate::driver::MIN_KNOWN,
-    true,
 );
 
 #[derive(Clone, Copy)]
@@ -186,7 +150,6 @@ pub struct Running {
     generation: Generation,
     identity: Identity,
     local: Bytes,
-    stopped_at: UnixSeconds,
     last_save: Instant,
     pending: Option<Box<Pending>>,
     invalid: BTreeSet<RouterHash>,
@@ -219,11 +182,8 @@ fn families(caps: &Capabilities) -> Result<&'static [u8]> {
     }
 }
 
-#[cfg(test)]
-use std::time::UNIX_EPOCH;
-
 fn check(caps: &watch::Receiver<Capabilities>, generation: Generation) -> Result<()> {
-    if caps.has_changed().is_err() || caps.borrow().generation != generation {
+    if !Capabilities::current(caps, generation, None) {
         return Err(Error::Stale);
     }
     Ok(())
@@ -285,7 +245,6 @@ impl Recovery {
         let same = saved.as_ref().filter(|id| {
             id.route == route && id.published.map(|a| a.ip()) == published.map(|a| a.ip())
         });
-        let stopped_at = same.and_then(|id| id.last_shutdown_at).unwrap_or(now);
         let unchanged =
             same.is_some_and(|id| id.published == published && id.last_shutdown_at.is_none());
         let identity = identity::prepare(saved, env, route, published, now)?;
@@ -314,7 +273,6 @@ impl Recovery {
             generation,
             identity,
             local,
-            stopped_at,
             last_save: env.now(),
             pending: None,
             invalid: BTreeSet::new(),
@@ -461,11 +419,6 @@ impl Running {
         self.identity.listen_port
     }
 
-    /// A crash counts as a stop at startup. No keys are rotated on a timer.
-    pub fn last_stopped_at(&self) -> UnixSeconds {
-        self.stopped_at
-    }
-
     /// Leave a router that refused a build out of selection for a while,
     /// by the refusal's class. Call after [`Self::observe`] records it.
     /// True when the router went on leave.
@@ -591,46 +544,6 @@ impl Running {
         Ok(())
     }
 
-    /// Clear one class, including unsaved changes. No new delta can be
-    /// assembled during the clear. A failed clear can be repeated safely.
-    pub async fn clear(&mut self, dir: &mut Directory, scope: Clear) -> Result<()> {
-        let shared = self.shared.clone();
-        let _writer = shared.writer.lock().await;
-        self.check()?;
-        self.revision = shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        // We own the writer gate, so the old task has either committed or
-        // cannot be inside a transaction. Recover the unaffected class
-        // before clearing the selected one, including any newer edits.
-        if let Some(pending) = &self.pending {
-            pending.task.abort();
-            self.drain_pending(dir).await;
-            self.check()?;
-        }
-        let mut prune = Prune {
-            routers_before: UnixSeconds(0),
-            routers_kept: self.shared.routers,
-            history_before: UnixSeconds(0),
-            history_kept: history::LIMIT,
-        };
-        match scope {
-            Clear::Routers => {
-                self.clear_invalid();
-                // A router's profile leaves with it.
-                dir.clear();
-                prune.routers_kept = 0;
-                prune.history_kept = 0;
-            }
-            Clear::History => {
-                dir.clear_profiles();
-                prune.history_kept = 0;
-            }
-        }
-        while shared.store.prune(prune).await? {
-            self.check()?;
-        }
-        self.check()
-    }
-
     pub(crate) fn next_save(&self) -> Instant {
         self.last_save + SAVE_INTERVAL
     }
@@ -643,20 +556,6 @@ impl Running {
             || dir.change_counts() != (0, 0)
             || dir.profile_counts() != (0, 0);
         Ok((dirty && self.pending.is_none()).then(|| self.next_save()))
-    }
-
-    pub async fn save_due(&mut self, dir: &mut Directory, env: &impl Env) -> Result<()> {
-        self.check()?;
-        let now = env.now();
-        if now.saturating_duration_since(self.last_save) < SAVE_INTERVAL {
-            return Ok(());
-        }
-        self.drain_pending(dir).await;
-        let shared = self.shared.clone();
-        let _writer = shared.writer.lock().await;
-        self.check()?;
-        self.last_save = now;
-        self.save(dir, wall(env)?).await
     }
 
     pub async fn shutdown(&mut self, dir: &mut Directory, env: &impl Env) -> Result<()> {
@@ -685,15 +584,9 @@ impl Running {
         }
         // Two row vectors plus retry keys and encoded profiles. Allow for
         // replacements of every slot-backed wire during the transaction.
-        let budget = &self.shared.budget;
-        let configured = budget.has_reseed_reserve();
-        let slots = if configured {
-            routers.min(crate::driver::MIN_KNOWN)
-        } else {
-            0
-        };
-        let bytes = checkpoint_bytes(writes, deletes, slots, configured);
-        let charge = budget.charge(Class::Control, bytes)?;
+        let slots = routers.min(crate::driver::MIN_KNOWN);
+        let bytes = checkpoint_bytes(writes, deletes, slots);
+        let charge = self.shared.budget.charge(Class::Control, bytes)?;
         let mut delta = dir.changes();
         delta.routers_removed.extend(&self.invalid);
         dir.profile_changes(&mut delta);

@@ -6,6 +6,7 @@
 //! absent from the wire and enforces freshness and endpoint policy.
 
 use super::Error;
+use crate::reader::{Reader, Short};
 use crate::{RouterHash, signature};
 use aws_lc_rs::signature::Ed25519KeyPair;
 use std::net::{IpAddr, SocketAddr};
@@ -32,46 +33,33 @@ pub(super) fn address(bytes: &[u8]) -> Result<SocketAddr, Error> {
     Ok(SocketAddr::new(ip, port))
 }
 
-struct Reader<'a>(&'a [u8]);
-
-impl Reader<'_> {
-    fn fixed<const N: usize>(&mut self) -> Result<[u8; N], Error> {
-        self.0
-            .split_off(..N)
-            .and_then(|s| s.try_into().ok())
-            .ok_or(Error::Block)
+impl From<Short> for Error {
+    fn from(_: Short) -> Self {
+        Self::Block
     }
+}
 
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.fixed::<1>()?[0])
+fn version(input: &mut Reader<'_>) -> Result<u8, Error> {
+    let version = input.byte()?;
+    if !(2..=4).contains(&version) {
+        return Err(Error::Block);
     }
+    Ok(version)
+}
 
-    fn word(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_be_bytes(self.fixed()?))
+fn endpoint(input: &mut Reader<'_>) -> Result<Option<SocketAddr>, Error> {
+    let size = usize::from(input.byte()?);
+    if size == 0 {
+        return Ok(None);
     }
+    address(input.take(size).map_err(|_| Error::Address)?).map(Some)
+}
 
-    fn version(&mut self) -> Result<u8, Error> {
-        let version = self.byte()?;
-        if !(2..=4).contains(&version) {
-            return Err(Error::Block);
-        }
-        Ok(version)
-    }
-
-    fn endpoint(&mut self) -> Result<Option<SocketAddr>, Error> {
-        let size = usize::from(self.byte()?);
-        if size == 0 {
-            return Ok(None);
-        }
-        address(self.0.split_off(..size).ok_or(Error::Address)?).map(Some)
-    }
-
-    fn end(self) -> Result<(), Error> {
-        if self.0.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::Block)
-        }
+fn end(input: Reader<'_>) -> Result<(), Error> {
+    if input.0.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Block)
     }
 }
 
@@ -117,11 +105,11 @@ impl RelayRequest {
             nonce: input.word()?,
             tag: input.word()?,
             timestamp: input.word()?,
-            version: input.version()?,
-            address: input.endpoint()?.ok_or(Error::Address)?,
-            signature: input.fixed()?,
+            version: version(&mut input)?,
+            address: endpoint(&mut input)?.ok_or(Error::Address)?,
+            signature: *input.fixed()?,
         };
-        input.end()?;
+        end(input)?;
         Ok(request)
     }
 
@@ -380,18 +368,18 @@ impl RelayResponse {
         let code = RelayCode::from_wire(input.byte()?);
         let nonce = input.word()?;
         let timestamp = input.word()?;
-        let version = input.version()?;
-        let address = input.endpoint()?;
-        let signature = input.fixed()?;
+        let version = version(&mut input)?;
+        let address = endpoint(&mut input)?;
+        let signature = *input.fixed()?;
         let token = if code == RelayCode::Accept {
             if address.is_none() {
                 return Err(Error::Address);
             }
-            Some(u64::from_be_bytes(input.fixed()?))
+            Some(u64::from_be_bytes(*input.fixed()?))
         } else {
             None
         };
-        input.end()?;
+        end(input)?;
         Ok(Self {
             code,
             nonce,
@@ -475,7 +463,7 @@ impl PeerTest {
             return Err(Error::Block);
         }
         let router = if matches!(message, PeerTestMessage::Forward | PeerTestMessage::Answer) {
-            Some(RouterHash::new(input.fixed()?))
+            Some(RouterHash::new(*input.fixed()?))
         } else {
             None
         };
@@ -484,13 +472,13 @@ impl PeerTest {
         }
         let nonce = input.word()?;
         let timestamp = input.word()?;
-        let address = input.endpoint()?.ok_or(Error::Address)?;
+        let address = endpoint(&mut input)?.ok_or(Error::Address)?;
         let signature = if message.out_of_session() && input.0.is_empty() {
             None
         } else {
-            Some(input.fixed()?)
+            Some(*input.fixed()?)
         };
-        input.end()?;
+        end(input)?;
         Ok(Self {
             message,
             code,

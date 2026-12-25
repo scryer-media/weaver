@@ -11,7 +11,9 @@ mod session;
 
 use crate::{
     elligator,
-    noise::{ChaChaPoly, CryptoError, MlKem, MlKemKey, SymmetricState, X25519, hkdf_sha256},
+    noise::{
+        ChaChaPoly, CryptoError, MlKem, MlKemKey, SectionError, SymmetricState, X25519, hkdf_sha256,
+    },
 };
 pub use chain::{Growth, LOSS_SECONDS};
 use payload::Stage;
@@ -57,6 +59,15 @@ pub enum Error {
 impl From<CryptoError> for Error {
     fn from(_: CryptoError) -> Self {
         Self::Crypto
+    }
+}
+
+impl From<SectionError> for Error {
+    fn from(error: SectionError) -> Self {
+        match error {
+            SectionError::Length => Self::Length,
+            SectionError::Crypto => Self::Crypto,
+        }
     }
 }
 
@@ -181,22 +192,6 @@ fn initial(
     Ok(state)
 }
 
-fn append(state: &mut SymmetricState, wire: &mut Vec<u8>, clear: &[u8]) -> Result<()> {
-    let mut section = Zeroizing::new(Vec::with_capacity(clear.len() + 16));
-    section.extend_from_slice(clear);
-    state.encrypt_and_hash(&mut section)?;
-    wire.extend_from_slice(&section);
-    Ok(())
-}
-
-fn read(state: &mut SymmetricState, wire: &mut &[u8], size: usize) -> Result<Plain> {
-    let (section, remaining) = wire.split_at_checked(size).ok_or(Error::Length)?;
-    let mut clear = Zeroizing::new(section.to_vec());
-    state.decrypt_and_hash(&mut clear)?;
-    *wire = remaining;
-    Ok(clear)
-}
-
 type Replies = Zeroizing<[Tag; REPLY_TAGS]>;
 
 fn replies(state: &SymmetricState) -> Result<Replies> {
@@ -244,14 +239,14 @@ impl Initiator {
         wire.extend_from_slice(&e.representative);
         let kem = if let Some((algorithm, _, _)) = suite.kem() {
             let key = algorithm.generate()?;
-            append(&mut state, &mut wire, key.public_key()?.as_ref())?;
+            state.seal_section(&mut wire, key.public_key()?.as_ref())?;
             Some(key)
         } else {
             None
         };
-        append(&mut state, &mut wire, &local.public_key()?)?;
+        state.seal_section(&mut wire, &local.public_key()?)?;
         state.mix_key(&local.agree(peer)?[..])?;
-        append(&mut state, &mut wire, payload)?;
+        state.seal_section(&mut wire, payload)?;
         let tags = replies(&state)?;
         let pending = Self {
             state: state.ratchet_reply(),
@@ -292,11 +287,11 @@ impl Initiator {
         let mut rest = &wire[40..];
         if let Some(key) = &self.kem {
             let (_, _, size) = self.suite.kem().ok_or(Error::Suite)?;
-            let ciphertext = read(&mut state, &mut rest, size + 16)?;
+            let ciphertext = state.open_section(&mut rest, size + 16)?;
             state.mix_key(key.decapsulate(&ciphertext)?.as_ref())?;
         }
         state.mix_key(&local.agree(&epk)?[..])?;
-        read(&mut state, &mut rest, 16)?;
+        state.open_section(&mut rest, 16)?;
         let (materials, attach) = split(&state)?;
         let mut clear = Zeroizing::new(rest.to_vec());
         attach.open([0; 12], state.handshake_hash(), &mut clear)?;
@@ -391,8 +386,7 @@ pub struct Responder {
     peer: [u8; 32],
     remote_ephemeral: [u8; 32],
     kem: Option<(MlKem, Plain)>,
-    tags: Replies,
-    next: usize,
+    tag: Zeroizing<Tag>,
     suite: Suite,
 }
 
@@ -425,11 +419,11 @@ impl Responder {
         let mut state = initial(suite, &shared.public, &remote_ephemeral, shared.dh.clone())?;
         let mut rest = &wire[32..];
         let kem = if let Some((algorithm, size, _)) = suite.kem() {
-            Some((algorithm, read(&mut state, &mut rest, size + 16)?))
+            Some((algorithm, state.open_section(&mut rest, size + 16)?))
         } else {
             None
         };
-        let peer: [u8; 32] = read(&mut state, &mut rest, 48)?[..]
+        let peer: [u8; 32] = state.open_section(&mut rest, 48)?[..]
             .try_into()
             .map_err(|_| Error::Key)?;
         if peer[31] & 128 != 0 {
@@ -437,19 +431,18 @@ impl Responder {
         }
         state.mix_key(&local.agree(&peer)?[..])?;
         let size = rest.len();
-        let clear = read(&mut state, &mut rest, size)?;
+        let clear = state.open_section(&mut rest, size)?;
         let sent = u64::from(payload::check(&clear, Stage::New)?.ok_or(Error::Time)?);
         if sent.saturating_add(300) < now_secs || sent > now_secs.saturating_add(120) {
             return Err(Error::Time);
         }
-        let tags = replies(&state)?;
+        let tag = Zeroizing::new(replies(&state)?[0]);
         let pending = Self {
             state: state.ratchet_reply(),
             peer,
             remote_ephemeral,
             kem,
-            tags,
-            next: 0,
+            tag,
             suite,
         };
         Ok((pending, clear))
@@ -460,20 +453,22 @@ impl Responder {
         self.peer
     }
 
-    pub fn reply(mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
-        self.reply_next(e, payload)
+    pub fn reply(self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
+        payload::check(payload, Stage::Reply)?;
+        self.seal_reply(&self.tag, e, payload)
     }
 
-    /// Additional replies must use fresh ephemeral material. Retain each
-    /// candidate session only until the initiator confirms one with an ES.
-    pub fn reply_next(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
+    /// The reply under the handshake's tag `n`, for a far end that answers
+    /// one handshake more than once. Each needs a fresh ephemeral.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reply_at(&self, n: usize, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
         payload::check(payload, Stage::Reply)?;
-        self.seal_reply(e, payload)
+        let tags = replies(&self.state)?;
+        self.seal_reply(tags.get(n).ok_or(Error::Tag)?, e, payload)
     }
 
     /// Seal a reply payload the caller has already checked.
-    fn seal_reply(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
-        let tag = self.tags.get(self.next).ok_or(Error::Exhausted)?;
+    fn seal_reply(&self, tag: &Tag, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
         let overhead = self.suite.reply_overhead();
         if payload.len() > MAX_WIRE - overhead {
             return Err(Error::Length);
@@ -487,18 +482,17 @@ impl Responder {
         state.mix_key(&e.secret.agree(&self.remote_ephemeral)?[..])?;
         if let Some((algorithm, key)) = &self.kem {
             let (ct, secret) = algorithm.encapsulate(key)?;
-            append(&mut state, &mut wire, ct.as_ref())?;
+            state.seal_section(&mut wire, ct.as_ref())?;
             state.mix_key(secret.as_ref())?;
         }
         state.mix_key(&e.secret.agree(&self.peer)?[..])?;
-        append(&mut state, &mut wire, &[])?;
+        state.seal_section(&mut wire, &[])?;
         let (materials, attach) = split(&state)?;
         let mut data = Zeroizing::new(Vec::with_capacity(payload.len() + 16));
         data.extend_from_slice(payload);
         attach.seal([0; 12], state.handshake_hash(), &mut data)?;
         wire.extend_from_slice(&data);
         let session = Session::new(materials, false)?;
-        self.next += 1;
         Ok((session, wire))
     }
 }

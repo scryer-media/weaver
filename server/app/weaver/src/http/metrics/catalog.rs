@@ -1049,7 +1049,7 @@ metric_families! {
     I2P_FRAGMENT_EXPIRIES_BY_TUNNEL = ("weaver_i2p_router_fragment_expiries_by_tunnel_total", Counter, ["tunnel"],
         "Partial I2P messages that expired, by inbound tunnel index.");
     I2P_SSU2_FRAGMENT_DISCARDS = ("weaver_i2p_router_ssu2_fragment_discards_total", Counter, ["reason"],
-        "SSU2 messages dropped before all their fragments arrived, by reason.");
+        "SSU2 messages dropped before all their fragments arrived, and fragments dropped before they were acknowledged, by reason.");
     I2P_DIALS_STARTED = ("weaver_i2p_router_dials_started_total", Counter, ["router", "transport", "attempt"],
         "I2P router dials started, by transport and first or fallback attempt.");
     I2P_DIALS = ("weaver_i2p_router_dials_total", Counter, ["router", "transport", "attempt", "result"],

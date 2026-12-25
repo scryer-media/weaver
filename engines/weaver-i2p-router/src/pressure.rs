@@ -10,7 +10,7 @@ use crate::{
     RouteFault, RouteKey, Routed, RouterNet, RouterStore, Stream,
     bootstrap::tests::{Files, NOW, signer},
     budget::{Budget, Class, Error, Snapshot},
-    driver::{Configured, Demand, Seed, Settings, Shutdown},
+    driver::{Configured, Demand, Seed, Settings, Shutdown, metrics::Ssu2Discard},
     recovery::tests::Fake,
     sim::{SimNet, Simulation},
     streaming::Streams,
@@ -80,8 +80,9 @@ fn authenticated_delivery_profile() {
     let now = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW))
         .env(1)
         .now();
-    let mut sender = Data::new(budget.clone(), 1232, 1, 1).unwrap();
-    let mut receiver = Data::new(budget, 1232, 1, 1).unwrap();
+    let fragments = data::Fragments::default();
+    let mut sender = Data::new(budget.clone(), 1232, 1, &fragments).unwrap();
+    let mut receiver = Data::new(budget, 1232, 1, &fragments).unwrap();
     let forward = packet::Data::new(&[1; 32], &[2; 32], &[3; 32]).unwrap();
     let reverse = packet::Data::new(&[4; 32], &[5; 32], &[6; 32]).unwrap();
     let deliver = |target: &mut Data, key: &packet::Data, out: data::Output| {
@@ -108,7 +109,7 @@ fn authenticated_delivery_profile() {
         assert!(deliver(&mut sender, &reverse, ack).is_empty());
     }
     assert!(sender.next_deadline().is_none());
-    assert_eq!(sender.discarded() + receiver.discarded(), 0);
+    assert_eq!(fragments.discards(), Default::default());
     eprintln!("verified={MESSAGES} payload_bytes_per_message={PAYLOAD}");
 }
 
@@ -144,7 +145,8 @@ fn three_hop_layer_profile() {
 // Enqueue complete messages, then exercise ordinary refusal and reclamation
 // across links. Each full message occupies 55 of a link's 256 packet slots.
 fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> Snapshot {
-    let new_link = || Data::new(budget.clone(), 1232, 1, 1).unwrap();
+    let fragments = data::Fragments::default();
+    let new_link = || Data::new(budget.clone(), 1232, 1, &fragments).unwrap();
     // Exercise both per-peer admission and the shared hub's oldest-first
     // eviction. One peer alone is capped well below the reassembly pool.
     const PEERS: usize = 8;
@@ -152,17 +154,10 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
     let _queued_packets: Vec<_> = (0..64)
         .map(|_| budget.address_packet(16 * 1024).unwrap())
         .collect();
-    let fragments = data::Fragments::shared(budget).unwrap();
     let _scratch = budget
         .charge(Class::Control, packet::MAX_PACKET + 128)
         .unwrap();
-    let mut receivers: Vec<_> = (0..PEERS)
-        .map(|_| {
-            let mut link = new_link();
-            link.bind(&fragments);
-            link
-        })
-        .collect();
+    let mut receivers: Vec<_> = (0..PEERS).map(|_| new_link()).collect();
     let mut links: Vec<_> = (0..64).map(|_| new_link()).collect();
     let mut queued = 0;
     let empty = budget.used(Class::Links);
@@ -262,7 +257,7 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
     for usage in [frames, reassembly] {
         assert!(usage.refusals > 0);
     }
-    let evictions: u64 = receivers.iter().map(Data::discarded).sum();
+    let evictions = fragments.discards().get(Ssu2Discard::Memory);
     assert!(evictions > 0);
     eprintln!(
         "queued={accepted} frames={} evictions={} peak_sample_bytes={max_sample} {measured:?}",

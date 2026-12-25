@@ -34,9 +34,9 @@ impl Created {
         let second = self.state.ssu2_header(b"SessionConfirmed")?;
         self.state.mix_hash(&header);
         let mut body = Vec::with_capacity(total);
-        append(&mut self.state, &mut body, &local.public_key()?)?;
+        self.state.seal_section(&mut body, &local.public_key()?)?;
         self.state.mix_key(&local.agree(&self.ephemeral)?[..])?;
-        append(&mut self.state, &mut body, payload)?;
+        self.state.seal_section(&mut body, payload)?;
 
         let mut datagrams = Vec::with_capacity(count);
         let mut remaining = body.as_slice();
@@ -146,13 +146,13 @@ impl Confirming {
         }
         state.mix_hash(&self.header);
         let mut rest = &full[..];
-        let peer_static: [u8; 32] = decrypt(&mut state, &mut rest, STATIC)?[..]
+        let peer_static: [u8; 32] = state.open_section(&mut rest, STATIC)?[..]
             .try_into()
             .map_err(|_| Error::Key)?;
         public(&peer_static)?;
         state.mix_key(&secret.agree(&peer_static)?[..])?;
         let n = rest.len();
-        let payload = decrypt(&mut state, &mut rest, n)?;
+        let payload = open(&mut state, &mut rest, n)?;
         validate(CONFIRMED, &payload, None)?;
         Ok(Some(Confirmed {
             secrets: Secrets::derive(state, false)?,

@@ -127,7 +127,7 @@ fn router(net: &SimNet) -> Router {
 // handshake also checks that this really is the listening identity.
 fn published(sim: &Simulation, net: &SimNet, seed: u64) -> Verified {
     let mut env = sim.env(seed);
-    let (wire, _, _) = recovery::relay_identity(&mut env, &net.capabilities().borrow());
+    let (wire, _, _) = recovery::tests::relay_identity(&mut env, &net.capabilities().borrow());
     Verified::parse(wire, tcp::wall(&env).unwrap()).unwrap()
 }
 
@@ -156,7 +156,7 @@ async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagr
         assert_eq!(sink.bindings(), BOTH);
         let peer = published(&sim, &sink, i as u64 + 10);
         let hash = peer.hash();
-        hub.connect(&mut env, &peer, None).await.unwrap();
+        hub.start_connect(&mut env, &peer, None).unwrap();
         client.directory().restore(peer).unwrap();
         let entropy = Entropy::draw(&mut env);
         assert!(matches!(
@@ -182,15 +182,15 @@ async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagr
     let to = addr(6);
     let sink = route(&sim, to);
     let _packets = sink.udp(Family::V4).await.unwrap().unwrap();
-    let (wire, _, _) = recovery::test_identity(&mut env, &sink.capabilities().borrow());
+    let (wire, _, _) = recovery::tests::test_identity(&mut env, &sink.capabilities().borrow());
     let peer = Verified::parse(wire, tcp::wall(&env).unwrap()).unwrap();
     let invalid = SocketAddr::new(to.ip(), 0);
     assert!(matches!(
-        hub.connect(&mut env, &peer, Some((invalid, 77))).await,
+        hub.start_connect(&mut env, &peer, Some((invalid, 77))),
         Err(udp::Error::Endpoint(udp::Unusable::Absent))
     ));
     let before = net.refused().udp;
-    hub.connect(&mut env, &peer, Some((to, 77))).await.unwrap();
+    hub.start_connect(&mut env, &peer, Some((to, 77))).unwrap();
     hub.flush(&mut env).await.unwrap();
     assert_eq!(net.refused().udp, before + 1);
     assert_eq!(sink.queued().udp, 0);
@@ -346,7 +346,7 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     assert_eq!(peer.hash(), server.hash());
     assert_eq!(right.bindings(), BOTH);
     let mut hub = client.udp(Family::V4, 8).await.unwrap().unwrap();
-    let id = hub.connect(&mut a, &peer, None).await.unwrap();
+    let id = hub.start_connect(&mut a, &peer, None).unwrap();
     client.directory().restore(peer).unwrap();
     let first = Entropy::draw(&mut a);
     let reply = Entropy::draw(&mut b);

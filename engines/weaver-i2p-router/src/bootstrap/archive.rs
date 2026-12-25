@@ -95,9 +95,7 @@ impl Import {
     /// usable record for any other mix of reasons is empty.
     pub(super) fn finish(self) -> (Result<Vec<Verified>, Failure>, Skipped) {
         let skipped = self.skipped;
-        let rows = if self.pending() {
-            Err(Failure::Empty)
-        } else if !self.verified.is_empty() {
+        let rows = if !self.verified.is_empty() {
             Ok(self.verified)
         } else if skipped.total() != 0 && skipped.age == skipped.total() {
             Err(Failure::Stale)

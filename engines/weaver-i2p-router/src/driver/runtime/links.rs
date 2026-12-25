@@ -297,7 +297,7 @@ impl Socket {
                     if paused {
                         self.link.flush(env).await.map(|()| None)
                     } else {
-                        self.link.progress_frame(env, true).await
+                        self.link.progress_frame(env).await
                     }
                 }, if !paused || writing => {
                     let frame = result.map_err(|e| LinkError::of_tcp(&e))?;
@@ -889,7 +889,7 @@ impl Links {
 
 #[test]
 fn udp_handoff_under_pressure_keeps_local_data_until_ack() {
-    use udp::data::Data;
+    use udp::data::{Data, Fragments};
     use weaver_i2p_proto::ssu2::packet;
 
     let now = Instant::now();
@@ -916,8 +916,9 @@ fn udp_handoff_under_pressure_keeps_local_data_until_ack() {
             udp: Some((Family::V4, 1)),
             ready: None,
         };
-        let mut tx = Data::new(budget.clone(), 1232, 0, 0).unwrap();
-        let mut rx = Data::new(Budget::new(64).unwrap(), 1232, 0, 0).unwrap();
+        let fragments = Fragments::default();
+        let mut tx = Data::new(budget.clone(), 1232, 0, &fragments).unwrap();
+        let mut rx = Data::new(Budget::new(64).unwrap(), 1232, 0, &fragments).unwrap();
         port.push(wire.len(), wire.clone()).unwrap();
         let full = budget.general_limit(class);
         let pressure = budget.charge(class, full - budget.used(class)).unwrap();

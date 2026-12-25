@@ -14,6 +14,7 @@ pub use garlic::{Lookup, open_reply, wrap};
 pub use local::{DESTINATION_BYTES, Local, destination};
 
 use crate::noise::MlKem;
+use crate::reader::{Reader, Short};
 use crate::record::{Destination, SigningKey};
 use crate::{DestHash, RouterHash};
 
@@ -75,91 +76,66 @@ impl Key {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        self.0.split_off(..n).ok_or(Error::Truncated)
+impl From<Short> for Error {
+    fn from(_: Short) -> Self {
+        Self::Truncated
     }
+}
 
-    fn array<const N: usize>(&mut self) -> Result<&'a [u8; N], Error> {
-        self.take(N)?.try_into().map_err(|_| Error::Truncated)
-    }
-
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.array::<1>()?[0])
-    }
-
-    fn short(&mut self) -> Result<u16, Error> {
-        Ok(u16::from_be_bytes(*self.array()?))
-    }
-
-    fn integer(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_be_bytes(*self.array()?))
-    }
-
-    fn section(&mut self) -> Result<&'a [u8], Error> {
-        let size = self.short()?;
-        self.take(usize::from(size))
-    }
-
-    fn options(&mut self) -> Result<(), Error> {
-        let mut options = Reader(self.section()?);
-        let mut previous = None;
-        while !options.0.is_empty() {
-            let len = options.byte()?;
-            let name = options.take(usize::from(len))?;
-            if previous.is_some_and(|prev| prev >= name) || options.byte()? != b'=' {
-                return Err(Error::Options);
-            }
-            previous = Some(name);
-            let len = options.byte()?;
-            options.take(usize::from(len))?;
-            if options.byte()? != b';' {
-                return Err(Error::Options);
-            }
+fn options(input: &mut Reader<'_>) -> Result<(), Error> {
+    let mut options = Reader(input.section()?);
+    let mut previous = None;
+    while !options.0.is_empty() {
+        let name = options.string()?;
+        if previous.is_some_and(|prev| prev >= name) || options.byte()? != b'=' {
+            return Err(Error::Options);
         }
-        Ok(())
+        previous = Some(name);
+        options.string()?;
+        if options.byte()? != b';' {
+            return Err(Error::Options);
+        }
     }
+    Ok(())
+}
 
-    fn keys(&mut self) -> Result<([Option<Key>; 4], Key), Error> {
-        let count = self.byte()?;
-        if !(1..=MAX_KEYS).contains(&count) {
+fn keys(input: &mut Reader<'_>) -> Result<([Option<Key>; 4], Key), Error> {
+    let count = input.byte()?;
+    if !(1..=MAX_KEYS).contains(&count) {
+        return Err(Error::Keys);
+    }
+    let mut keys = [None; 4];
+    let mut seen = 0_u8;
+    let mut next = 0;
+    for _ in 0..count {
+        let code = input.short()?;
+        let bytes = input.section()?;
+        let kem = match code {
+            4 => None,
+            5 => Some(MlKem::MlKem512),
+            6 => Some(MlKem::MlKem768),
+            7 => Some(MlKem::MlKem1024),
+            0 if bytes.len() != 256 => return Err(Error::Keys),
+            _ if bytes.is_empty() => return Err(Error::Keys),
+            _ => continue,
+        };
+        let public = bytes.try_into().map_err(|_| Error::Keys)?;
+        if public == [0; 32] || seen & (1 << code) != 0 {
             return Err(Error::Keys);
         }
-        let mut keys = [None; 4];
-        let mut seen = 0_u8;
-        let mut next = 0;
-        for _ in 0..count {
-            let code = self.short()?;
-            let bytes = self.section()?;
-            let kem = match code {
-                4 => None,
-                5 => Some(MlKem::MlKem512),
-                6 => Some(MlKem::MlKem768),
-                7 => Some(MlKem::MlKem1024),
-                0 if bytes.len() != 256 => return Err(Error::Keys),
-                _ if bytes.is_empty() => return Err(Error::Keys),
-                _ => continue,
-            };
-            let public = bytes.try_into().map_err(|_| Error::Keys)?;
-            if public == [0; 32] || seen & (1 << code) != 0 {
-                return Err(Error::Keys);
-            }
-            seen |= 1 << code;
-            keys[next] = Some(Key { kem, public });
-            next += 1;
-        }
-        // Prefer hybrid, preserving the peer's order between hybrid options.
-        let preferred = keys
-            .iter()
-            .flatten()
-            .find(|k| k.kem.is_some())
-            .copied()
-            .or(keys[0])
-            .ok_or(Error::Keys)?;
-        Ok((keys, preferred))
+        seen |= 1 << code;
+        keys[next] = Some(Key { kem, public });
+        next += 1;
     }
+    // Prefer hybrid, preserving the peer's order between hybrid options.
+    let preferred = keys
+        .iter()
+        .flatten()
+        .find(|k| k.kem.is_some())
+        .copied()
+        .or(keys[0])
+        .ok_or(Error::Keys)?;
+    Ok((keys, preferred))
 }
 
 fn signature_size(key: SigningKey<'_>) -> usize {
@@ -179,10 +155,10 @@ struct Delegation<'a> {
 impl<'a> Delegation<'a> {
     fn read(input: &mut Reader<'a>, primary: SigningKey<'_>) -> Result<Self, Error> {
         let start = input.0;
-        let expires = input.integer()?;
+        let expires = input.word()?;
         let key = match input.short()? {
-            0 => SigningKey::Dsa(input.array()?),
-            7 => SigningKey::Ed25519(input.array()?),
+            0 => SigningKey::Dsa(input.fixed()?),
+            7 => SigningKey::Ed25519(input.fixed()?),
             _ => return Err(Error::Signature),
         };
         let signed = &start[..start.len() - input.0.len()];
@@ -236,7 +212,7 @@ impl<'a> LeaseSet<'a> {
         let destination =
             Destination::parse(identity, MAX_BYTES).map_err(|_| Error::Destination)?;
         let primary = destination.signing_key();
-        let published = input.integer()?;
+        let published = input.word()?;
         let delta = u32::from(input.short()?);
         let declared = published.checked_add(delta).ok_or(Error::Time)?;
         let flags = input.short()?;
@@ -248,8 +224,8 @@ impl<'a> LeaseSet<'a> {
         } else {
             None
         };
-        input.options()?;
-        let (keys, preferred) = input.keys()?;
+        options(&mut input)?;
+        let (keys, preferred) = keys(&mut input)?;
         let count = usize::from(input.byte()?);
         if !(1..=MAX_LEASES).contains(&count) {
             return Err(Error::Leases);

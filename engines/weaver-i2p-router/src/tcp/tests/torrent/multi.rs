@@ -223,7 +223,7 @@ fn observe_routes<F: Future<Output = ()>>(
                 net,
                 Arc::new(crate::acceptance::Empty::default()),
                 Arc::new(crate::recovery::tests::Fake::default()),
-                Budget::new(64).unwrap(),
+                Budget::configured(64).unwrap(),
             )
             .unwrap();
             let mut active = router

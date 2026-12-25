@@ -193,20 +193,6 @@ impl Data {
         })
     }
 
-    pub fn seal(
-        &self,
-        dest: u64,
-        number: u32,
-        immediate: bool,
-        blocks: &[Block<'_>],
-    ) -> Result<Vec<u8>, Error> {
-        let len = block::size(blocks, MAX_DATA)?;
-        let mut packet = Vec::with_capacity(SHORT + len.max(10) + TAG);
-        packet.extend_from_slice(&short_header(dest, number, DATA, u8::from(immediate)));
-        block::write(blocks, &mut packet)?;
-        self.finish(number, packet, blocks.last())
-    }
-
     pub fn seal_payload(
         &self,
         dest: u64,

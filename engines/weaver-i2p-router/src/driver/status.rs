@@ -236,7 +236,8 @@ pub struct Diagnostics {
     pub drops: metrics::Drops,
     /// Partial inbound messages that expired, by first fragment and tunnel index.
     pub fragment_expiries: metrics::FragmentExpiries,
-    /// SSU2 messages dropped before they were whole, by reason.
+    /// SSU2 messages dropped before they were whole, and fragments dropped
+    /// before they were acknowledged, by reason.
     pub ssu2_discards: metrics::Ssu2Discards,
     pub bootstrap: BootstrapTotals,
     pub source_issues: Arc<[SourceIssue]>,

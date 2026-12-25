@@ -468,7 +468,7 @@ pub enum Inbound {
     },
     /// Partial tunnel messages that expired, by first fragment.
     FragmentExpired { first: FirstFragment, count: u32 },
-    /// Partial SSU2 messages dropped.
+    /// Partial SSU2 messages, or fragments to send, dropped.
     Ssu2Dropped { reason: Ssu2Discard, count: u32 },
     /// Bytes that arrived on inbound tunnels kept only to drain after
     /// their replacement.
@@ -971,7 +971,9 @@ fieldless! {
         Missing, Garlic, Data, DeliveryStatus, DatabaseStore, DatabaseLookup,
         DatabaseSearchReply, TunnelBuild, TunnelData, TunnelGateway, Other,
     ];
-    Ssu2Discard => [Expired, Displaced, Memory, Invalid];
+    Ssu2Discard => [
+        Expired, Displaced, Memory, Invalid, SendShed, SendExpired, RetryExpired, RetriesExhausted,
+    ];
     OpenFailure => [TimedOut, Reset, Abandoned, Invalid];
     DialEnd => [Opened, Full, Sessions, Lease, Refused, NoReply, Unanswered, Left];
     ResetCause => [Refused, Abandoned, Unaccepted, ListenerClosed];

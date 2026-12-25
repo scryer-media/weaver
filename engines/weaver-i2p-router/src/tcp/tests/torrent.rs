@@ -261,7 +261,7 @@ async fn network(
     let mut addr = requests.next(Lab).await.unwrap();
     let owner = addr.owner();
     let caps = net.capabilities().borrow().clone();
-    let (local, key, keys) = crate::recovery::test_identity(&mut env, &caps);
+    let (local, key, keys) = crate::recovery::tests::test_identity(&mut env, &caps);
     let tcp = Tcp::new(
         net,
         ROUTE,

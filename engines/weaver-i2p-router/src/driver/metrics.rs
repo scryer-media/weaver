@@ -355,7 +355,8 @@ impl Drops {
 }
 
 /// Why an SSU2 message that arrived in fragments was dropped before it was
-/// whole.
+/// whole, or a fragment of one to send before it was acknowledged. Those
+/// to send are counted a fragment at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ssu2Discard {
     /// Its fragments did not all arrive within the reassembly age.
@@ -367,13 +368,30 @@ pub enum Ssu2Discard {
     /// A fragment conflicted with the others, or the joined message was
     /// not a valid one.
     Invalid,
+    /// Relayed traffic queued to send, given up for want of relay share.
+    SendShed,
+    /// Its message expired while it waited to be sent.
+    SendExpired,
+    /// It was lost, and its message had expired by then.
+    RetryExpired,
+    /// It was lost as often as one is sent.
+    RetriesExhausted,
 }
 
 impl Ssu2Discard {
-    pub const ALL: [Self; 4] = [Self::Expired, Self::Displaced, Self::Memory, Self::Invalid];
+    pub const ALL: [Self; 8] = [
+        Self::Expired,
+        Self::Displaced,
+        Self::Memory,
+        Self::Invalid,
+        Self::SendShed,
+        Self::SendExpired,
+        Self::RetryExpired,
+        Self::RetriesExhausted,
+    ];
 }
 
-/// Dropped SSU2 fragmented messages, by reason.
+/// Dropped SSU2 messages and fragments, by [`Ssu2Discard`].
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Ssu2Discards([u64; Ssu2Discard::ALL.len()]);
 

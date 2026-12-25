@@ -59,6 +59,13 @@ impl tunnels::Transport for Batch<'_> {
         self.packets.push(wire);
         Ok(())
     }
+    fn enqueue_shared(
+        &mut self,
+        env: &impl Env,
+        wire: &Bytes,
+    ) -> std::result::Result<(), tunnels::Error> {
+        self.enqueue(env, wire.to_vec())
+    }
 }
 
 fn sampler() -> Command {
@@ -79,7 +86,8 @@ pub(super) async fn idle(net: Arc<dyn RouterNet>) {
     // Empty directory, no accepted seed sources and no address requests.
     let empty = Arc::new(crate::acceptance::Empty::default());
     let mut router =
-        crate::driver::Router::new(net, empty.clone(), empty, Budget::new(64).unwrap()).unwrap();
+        crate::driver::Router::new(net, empty.clone(), empty, Budget::configured(64).unwrap())
+            .unwrap();
     let mut env = Lab;
     let mut active = router
         .start(&mut env, Limits::default(), false)

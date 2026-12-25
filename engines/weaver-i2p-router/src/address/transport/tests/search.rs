@@ -32,6 +32,13 @@ impl tunnels::Transport for Hop {
         self.request = data;
         Ok(())
     }
+    fn enqueue_shared(
+        &mut self,
+        env: &impl Env,
+        wire: &bytes::Bytes,
+    ) -> std::result::Result<(), tunnels::Error> {
+        self.enqueue(env, wire.to_vec())
+    }
 }
 
 impl Hop {
@@ -91,7 +98,7 @@ impl Hop {
         let request = Message::parse(Header::Short, &self.request, 4096).unwrap();
         let result = participate::Request::open(&request, record.hash(), &self.key, now)
             .unwrap()
-            .respond(weaver_i2p_proto::build::Code::Agree, &[11; 199], now)
+            .respond_with_bandwidth(weaver_i2p_proto::build::Code::Agree, &[11; 199], now, 0)
             .unwrap();
         let reply = Message {
             kind: result.kind,

@@ -24,7 +24,7 @@ mod tests;
 
 use ack::Receiver;
 use assemble::Assembler;
-pub(crate) use assemble::Fragments;
+pub use assemble::Fragments;
 use send::Sender;
 pub(crate) use send::send_bytes;
 
@@ -63,7 +63,6 @@ pub struct Output {
     pub number: u32,
     pub immediate: bool,
     pub payload: Vec<u8>,
-    _charge: Option<Charge>,
 }
 
 pub struct Inbound {
@@ -110,16 +109,17 @@ pub struct Data {
     receive: Receiver,
     send: Sender,
     assembly: Assembler,
-    hub_scratch: bool,
     _charge: Charge,
 }
 
 impl Data {
+    /// `fragments` is the reassembly store every session of the route
+    /// shares, and where this one counts what it drops.
     pub fn new(
         budget: Budget,
         udp_limit: usize,
         first_send: u32,
-        first_receive: u32,
+        fragments: &Fragments,
     ) -> Result<Self> {
         if udp_limit < MIN_UDP {
             return Err(Error::Limit);
@@ -130,26 +130,11 @@ impl Data {
         Ok(Self {
             budget,
             limit: udp_limit.min(MAX_UDP),
-            receive: Receiver::new(first_receive),
-            send: Sender::new(first_send),
-            assembly: Assembler::default(),
-            hub_scratch: false,
+            receive: Receiver::new(),
+            send: Sender::new(first_send, fragments.counts()),
+            assembly: Assembler::new(fragments),
             _charge: charge,
         })
-    }
-
-    /// A Hub seals one packet at a time into its precharged batch.
-    /// Standalone callers can retain output, so each needs a permit.
-    pub(crate) fn bind(&mut self, fragments: &Fragments) {
-        self.assembly.shared(fragments);
-        self.hub_scratch = true;
-    }
-
-    fn scratch(&self) -> Result<Option<Charge>> {
-        if self.hub_scratch {
-            return Ok(None);
-        }
-        Ok(Some(self.budget.charge(Class::Control, MAX_UDP + 128)?))
     }
 
     pub fn reduce_limit(&mut self, udp_limit: usize) -> Result<()> {
@@ -180,20 +165,6 @@ impl Data {
 
     pub(super) fn changed_ip(&mut self) {
         self.send.reset_rtt();
-    }
-
-    pub fn queue(&mut self, bytes: Bytes, now: Instant, wall_ms: u64) -> Result<()> {
-        self.enqueue(&bytes, Priority::Own, now, wall_ms)
-    }
-
-    pub(super) fn enqueue(
-        &mut self,
-        bytes: &[u8],
-        priority: Priority,
-        now: Instant,
-        wall_ms: u64,
-    ) -> Result<()> {
-        self.queue_frame(bytes, priority, now, wall_ms, None)
     }
 
     pub(crate) fn queue_frame(
@@ -288,10 +259,6 @@ impl Data {
         self.receive.confirmed(now);
     }
 
-    pub fn discarded(&self) -> u64 {
-        self.assembly.discarded().saturating_add(self.send.dropped)
-    }
-
     /// For owner-managed blocks such as path validation and peer tests.
     /// Their response timers and retransmission policy belong to the owner.
     pub fn control(&mut self, blocks: &[Block<'_>], now: Instant) -> Result<Output> {
@@ -300,7 +267,6 @@ impl Data {
         {
             return Err(Error::Limit);
         }
-        let charge = self.scratch()?;
         let payload = packet::encode(blocks).map_err(|_| Error::Block)?;
         let immediate = blocks.iter().any(Block::ack_eliciting);
         let number = self.send.issue(now)?;
@@ -309,7 +275,6 @@ impl Data {
             number,
             immediate,
             payload,
-            _charge: charge,
         })
     }
 
@@ -320,7 +285,6 @@ impl Data {
         reason: weaver_i2p_proto::termination::Termination,
         now: Instant,
     ) -> Result<Output> {
-        let charge = self.scratch()?;
         let received = self.receive.received();
         let end = packet::encode(&[Block::Termination {
             received,
@@ -340,15 +304,12 @@ impl Data {
             number,
             immediate: false,
             payload,
-            _charge: charge,
         })
     }
 
-    /// Drain until None after input, local sends and timer expiry.
-    pub fn output(&mut self, now: Instant, wall_ms: u64) -> Result<Option<Output>> {
-        self.output_with(now, wall_ms, |_, _| true)
-    }
-
+    /// Drain until None after input, local sends and timer expiry. The
+    /// hub seals each packet into its precharged batch, so a full links
+    /// pool still sends ACKs and flushes queued data.
     pub(super) fn output_with(
         &mut self,
         now: Instant,
@@ -366,8 +327,6 @@ impl Data {
         if piece.is_none() && !urgent {
             return Ok(None);
         }
-        // A full links pool still has to send ACKs and flush queued data.
-        let charge = self.scratch()?;
         let mut payload = Vec::with_capacity(self.limit - OVERHEAD);
         if let Some((bytes, _)) = piece {
             payload.extend_from_slice(bytes);
@@ -403,7 +362,6 @@ impl Data {
             number,
             immediate,
             payload,
-            _charge: charge,
         }))
     }
 

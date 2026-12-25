@@ -6,9 +6,12 @@ use crate::{
     AddressSource, Family, FamilyCaps, ROUTER_INFO_MAX, RouteKey, RouterNet,
     budget::Budget,
     directory::Verified,
-    recovery::test_identity,
+    recovery::tests::test_identity,
     sim::{SimEnv, SimNet, Simulation},
-    udp::{Event, data::Data},
+    udp::{
+        Event,
+        data::{Data, Fragments},
+    },
 };
 use std::{
     net::SocketAddr,
@@ -216,7 +219,7 @@ fn incompressible_record_crosses_the_smallest_link_before_control() {
     let hash = RouterHash::new([6; 32]);
     let gzip = packet::gzip_record(&input).unwrap();
     let message = store(&mut env, hash, &gzip).unwrap();
-    let mut data = Data::new(Budget::new(64).unwrap(), 1232, 1, 1).unwrap();
+    let mut data = Data::new(Budget::new(64).unwrap(), 1232, 1, &Fragments::default()).unwrap();
     let mut assembled = Vec::new();
     let mut seen = false;
     let mut number = 0;

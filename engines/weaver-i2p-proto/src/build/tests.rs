@@ -3,6 +3,14 @@
 
 use super::*;
 use crate::i2np::Header;
+use crate::noise::NOISE_N;
+
+impl Request {
+    /// `finish_with_replies`, for a test that reads no codes.
+    pub(super) fn finish(self, reply: &Message<'_>, now_ms: u64) -> Result<Vec<Layer>, Error> {
+        self.finish_with_replies(reply, now_ms, &mut Replies::default())
+    }
+}
 
 const NOW: u64 = 1_800_000_012;
 const REPLY: u32 = 0x2345_6789;
@@ -340,6 +348,22 @@ fn authenticates_outer_garlic_and_checks_inner_id_kind_and_expiration() {
         let result = request.finish(&outer, NOW * 1000);
         assert_eq!(result.is_ok(), matches!(case, 0 | 8));
     }
+}
+
+#[test]
+fn a_build_refuses_a_hop_or_gateway_key_with_its_top_bit_set() {
+    let mut path = path(3);
+    let (_, payload) = Request::create(&path, IN, NOW, REPLY, 4, &entropy()).unwrap();
+    path[1].public_key[31] |= 0x80;
+    assert!(matches!(
+        Request::create(&path, IN, NOW, REPLY, 4, &entropy()),
+        Err(Error::InvalidPath)
+    ));
+    let inner = message(MessageType::ShortTunnelBuild, &payload);
+    assert!(matches!(
+        wrap_inbound(&inner, &path[1].public_key, &[98; 32], NOW),
+        Err(Error::InvalidPath)
+    ));
 }
 
 #[test]

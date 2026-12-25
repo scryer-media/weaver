@@ -7,6 +7,10 @@
 mod encode;
 pub use encode::{LocalAddress, LocalRouterInfo};
 
+#[cfg(test)]
+mod tests;
+
+use crate::reader::{Reader, Short};
 use crate::{DestHash, ROUTER_INFO_MAX, RouterHash, signature};
 use aws_lc_rs::digest::{SHA256, digest};
 
@@ -36,32 +40,17 @@ pub enum Error {
     Signature,
 }
 
-#[derive(Clone, Copy)]
-struct Reader<'a>(&'a [u8]);
+impl From<Short> for Error {
+    fn from(_: Short) -> Self {
+        Self::Truncated
+    }
+}
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Result<&'a [u8], Error> {
-        self.0.split_off(..len).ok_or(Error::Truncated)
-    }
-    fn fixed<const N: usize>(&mut self) -> Result<&'a [u8; N], Error> {
-        self.take(N)?.try_into().map_err(|_| Error::Truncated)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.fixed::<1>()?[0])
-    }
-    fn short(&mut self) -> Result<u16, Error> {
-        Ok(u16::from_be_bytes(*self.fixed()?))
-    }
-    fn string(&mut self) -> Result<&'a [u8], Error> {
-        let len = self.byte()?;
-        self.take(len.into())
-    }
-    fn end(self) -> Result<(), Error> {
-        if self.0.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::TrailingData)
-        }
+fn end(input: Reader<'_>) -> Result<(), Error> {
+    if input.0.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::TrailingData)
     }
 }
 
@@ -135,7 +124,7 @@ impl<'a> Destination<'a> {
         }
         let mut input = Reader(wire);
         let id = Identity::read(&mut input)?;
-        input.end()?;
+        end(input)?;
         Ok(Self(id))
     }
 
@@ -164,8 +153,7 @@ impl<'a> Mapping<'a> {
     }
 
     fn read(input: &mut Reader<'a>) -> Result<Self, Error> {
-        let len = input.short()?;
-        Self::parse(input.take(len.into())?)
+        Self::parse(input.section()?)
     }
 
     pub(crate) fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
@@ -179,11 +167,6 @@ impl<'a> Mapping<'a> {
             previous = Some(key);
         }
         Ok(Self(bytes))
-    }
-
-    /// The pairs as they appear on the wire, without the length prefix.
-    pub(crate) fn wire(&self) -> &'a [u8] {
-        self.0
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&'a [u8], &'a [u8])> + use<'a> {
@@ -208,8 +191,7 @@ impl<'a> Address<'a> {
         let cost = input.byte()?;
         let expiration = input.fixed::<8>()?;
         let transport = input.string()?;
-        let len = input.short()?;
-        let raw = input.take(len.into())?;
+        let raw = input.section()?;
         if *expiration != [0; 8] || transport.is_empty() {
             return Ok(None);
         }
@@ -260,7 +242,7 @@ impl<'a> RouterInfo<'a> {
         }
         let options = Mapping::read(&mut input)?;
         let signature = input.fixed()?;
-        input.end()?;
+        end(input)?;
         Ok(Self {
             identity: id.wire,
             signing,
@@ -329,44 +311,4 @@ impl<'a> VerifiedRouterInfo<'a> {
         let mut addresses = Reader(self.0.addresses);
         std::iter::from_fn(move || Address::read(&mut addresses).ok()).flatten()
     }
-}
-
-#[test]
-fn skip_only_bad_addresses_with_a_known_end_inside_the_signed_record() {
-    let mut buf = [0; ROUTER_INFO_MAX];
-    let mut wire = LocalRouterInfo {
-        encryption_key: &[5; 32],
-        padding: &[6; 32],
-        published_ms: 12,
-        addresses: &[
-            LocalAddress {
-                cost: 1,
-                transport: b"SSU2",
-                options: &[(b"bad", b"x")],
-            },
-            LocalAddress {
-                cost: 2,
-                transport: b"NTCP2",
-                options: &[(b"v", b"2")],
-            },
-        ],
-        options: &[(b"netId", b"77")],
-    }
-    .sign(&[7; 32], &mut buf)
-    .unwrap()
-    .to_vec();
-    let offset = wire.windows(4).position(|v| v == b"bad=").unwrap();
-    wire[offset + 3] = b'?';
-    let parse = |data: &[u8]| {
-        RouterInfo::parse(data, ROUTER_INFO_MAX)
-            .and_then(RouterInfo::verify)
-            .map(|ri| ri.addresses().map(|a| a.cost).collect::<Vec<_>>())
-    };
-    assert!(matches!(parse(&wire), Err(Error::Signature)));
-    let (body, sig) = wire.split_last_chunk_mut::<64>().unwrap();
-    let key = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
-    sig.copy_from_slice(key.try_sign(body).unwrap().as_ref());
-    assert_eq!(parse(&wire).unwrap(), [2]);
-    wire[offset - 3..offset - 1].copy_from_slice(&u16::MAX.to_be_bytes());
-    assert!(matches!(parse(&wire), Err(Error::Truncated)));
 }

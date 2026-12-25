@@ -3,6 +3,16 @@
 
 use super::*;
 
+impl Sender {
+    /// The masked length, with only the ciphertext and tag left in `out`.
+    fn seal(&mut self, blocks: &[Block<'_>], out: &mut Vec<u8>) -> Result<[u8; 2], Error> {
+        self.seal_prefixed(blocks, out)?;
+        let prefix = [out[0], out[1]];
+        out.drain(..2);
+        Ok(prefix)
+    }
+}
+
 fn pair() -> (Sender, Receiver) {
     let key = std::array::from_fn(|i| i as u8);
     let sip = std::array::from_fn(|i| (i % 16) as u8);
@@ -17,8 +27,6 @@ fn two_consecutive_openssl_frames() {
     // OpenSSL SIPHASH with 8-byte output, ChaCha20 (block 0 for
     // Poly1305, block 1 for the message), and POLY1305 over RFC 8439 input.
     let (mut tx, mut rx) = pair();
-    let (mut contiguous, _) = pair();
-    let mut buf = Vec::new();
     let first = [Block::DateTime(0x65012345), Block::Padding(&[0xaa, 0xbb])];
     for (blocks, prefix, ciphertext) in [
         (
@@ -28,18 +36,17 @@ fn two_consecutive_openssl_frames() {
         ),
         (&[], [0x8f, 0x4e], "a8d30d2553bfe08494e6aa8fd5b07296"),
     ] {
-        assert_eq!(tx.seal(blocks, &mut buf), Ok(prefix));
-        assert_eq!(buf, hex::decode(ciphertext).unwrap());
         let mut wire = Vec::with_capacity(wire_len(blocks).unwrap() + 2);
         let allocation = wire.as_ptr();
-        contiguous.seal_prefixed(blocks, &mut wire).unwrap();
+        tx.seal_prefixed(blocks, &mut wire).unwrap();
         assert_eq!(allocation, wire.as_ptr());
         assert_eq!(&wire[..2], &prefix);
-        assert_eq!(&wire[2..], buf);
+        let mut buf = wire.split_off(2);
+        assert_eq!(buf, hex::decode(ciphertext).unwrap());
         assert_eq!(rx.length(prefix), Ok(buf.len()));
         assert!(rx.open(&mut buf).unwrap().eq(blocks.iter().copied()));
     }
-    assert_eq!(rx.received(), 2);
+    assert_eq!(rx.direction.sequence, 2);
 }
 
 #[test]
@@ -69,14 +76,21 @@ fn owned_handoff_reuses_the_receive_allocation_for_every_payload() {
 fn confirmed_requires_one_record_then_optional_options_and_padding() {
     let mut buf = Vec::new();
     let ri = [0xa2; crate::ROUTER_INFO_MAX];
-    let options = [0; 12];
     let pad = [0xf5; 5];
-    for opt in [None, Some(options.as_slice())] {
-        for padding in [&[][..], pad.as_slice()] {
-            encode_confirmed(&ri, opt, padding, &mut buf).unwrap();
-            assert_eq!(&buf[..4], &[2, 12, 1, 0]);
-            assert_eq!(decode_confirmed(&buf), Ok(ri.as_slice()));
+    for padding in [&[][..], pad.as_slice()] {
+        encode_confirmed(&ri, padding, &mut buf).unwrap();
+        assert_eq!(&buf[..4], &[2, 12, 1, 0]);
+        assert_eq!(decode_confirmed(&buf), Ok(ri.as_slice()));
+
+        // Options come between the record and the padding.
+        encode_confirmed(&ri, &[], &mut buf).unwrap();
+        buf.extend_from_slice(&[1, 0, 12]);
+        buf.extend_from_slice(&[0; 12]);
+        if !padding.is_empty() {
+            buf.extend_from_slice(&[254, 0, padding.len() as u8]);
+            buf.extend_from_slice(padding);
         }
+        assert_eq!(decode_confirmed(&buf), Ok(ri.as_slice()));
     }
     for suffix in [
         &[2, 0, 2, 0, 0][..],
@@ -87,13 +101,13 @@ fn confirmed_requires_one_record_then_optional_options_and_padding() {
         &[1, 0, 0],
         &[1, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
     ] {
-        encode_confirmed(&ri, None, &[], &mut buf).unwrap();
+        encode_confirmed(&ri, &[], &mut buf).unwrap();
         buf.extend_from_slice(suffix);
         assert!(decode_confirmed(&buf).is_err());
     }
     assert!(decode_confirmed(&[]).is_err());
     assert!(decode_confirmed(&[254, 0, 0]).is_err());
-    assert!(encode_confirmed(&ri, None, &[0; MAX_PLAIN], &mut buf).is_err());
+    assert!(encode_confirmed(&ri, &[0; MAX_PLAIN], &mut buf).is_err());
 }
 
 #[test]
@@ -171,7 +185,7 @@ fn short_length_or_bad_tag_is_fatal() {
     buf[0] ^= 1;
     assert!(matches!(rx.open(&mut buf), Err(Error::Crypto)));
     assert!(buf.is_empty());
-    assert_eq!(rx.received(), 0);
+    assert_eq!(rx.direction.sequence, 0);
     assert_eq!(rx.length(prefix), Err(Error::InvalidState));
 }
 
@@ -185,5 +199,5 @@ fn counters_never_wrap() {
     rx.length(prefix).unwrap();
     rx.open(&mut buf).unwrap();
     assert_eq!(tx.seal(&[], &mut buf), Err(Error::Exhausted));
-    assert_eq!(rx.received(), u64::MAX);
+    assert_eq!(rx.direction.sequence, u64::MAX);
 }

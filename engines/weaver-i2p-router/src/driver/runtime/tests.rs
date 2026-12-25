@@ -810,7 +810,7 @@ async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() 
         },
     ));
     let (signed, key, _) =
-        crate::recovery::relay_identity(&mut clock, &net.capabilities().borrow());
+        crate::recovery::tests::relay_identity(&mut clock, &net.capabilities().borrow());
     let other = Tcp::new(
         net,
         route,
@@ -827,8 +827,8 @@ async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() 
     let response = Entropy::draw(&mut clock);
     let (mut outbound, mut inbound) =
         tokio::try_join!(active.tcp.connect(&clock, signed, start), async {
-            listener
-                .accept(&clock)
+            other
+                .accept_on(&clock, listener.as_ref())
                 .await?
                 .establish(&clock, response)
                 .await
@@ -1684,7 +1684,8 @@ async fn two_transport_peer(sim: &Simulation, clock: &mut Clock, host: u8, ssu2:
             ..Default::default()
         },
     ));
-    let (signed, key, _) = crate::recovery::relay_identity(clock, &net.capabilities().borrow());
+    let (signed, key, _) =
+        crate::recovery::tests::relay_identity(clock, &net.capabilities().borrow());
     let udp = if ssu2 {
         Some(net.udp(Family::V4).await.unwrap().unwrap().value)
     } else {
@@ -1821,8 +1822,8 @@ async fn a_router_with_dead_ssu2_is_reached_over_ntcp2_on_fallback_and_then_dire
     state.dial(&active, &mut clock, &mut hubs, Vec::new());
     let response = Entropy::draw(&mut clock);
     let (opened, accepted) = tokio::join!(state.links.jobs.next(), async {
-        listener
-            .accept(&clock)
+        peer.tcp
+            .accept_on(&clock, listener.as_ref())
             .await?
             .establish(&clock, response)
             .await

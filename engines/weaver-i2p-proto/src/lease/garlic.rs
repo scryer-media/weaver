@@ -6,13 +6,10 @@
 
 use super::{Error, Reader, SKEW, database, decode_store};
 use crate::i2np::{Header, Message, MessageType};
-use crate::noise::{ChaChaPoly, CryptoError, SymmetricState, X25519};
+use crate::noise::{ChaChaPoly, CryptoError, seal_n};
+use crate::ratchet::payload::{local_clove, single_local};
 use zeroize::Zeroizing;
 
-const NOISE_N: &[u8] = b"Noise_N_25519_ChaChaPoly_SHA256";
-const DATETIME: u8 = 0;
-const CLOVE: u8 = 11;
-const PADDING: u8 = 254;
 const MAX_PADDING: usize = 255;
 // Accommodate even a full search reply (255 hashes) plus framing and padding.
 const REPLY_LIMIT: usize = 9 * 1024;
@@ -78,30 +75,8 @@ pub fn wrap(
                 .is_some() => {}
         _ => return Err(Error::Message),
     }
-    let short = Zeroizing::new(
-        message
-            .encode(Header::Short, limit)
-            .map_err(|_| Error::Message)?,
-    );
-    let mut blocks = Zeroizing::new(Vec::with_capacity(
-        7 + 4 + short.len() + 3 + padding.len() + 16,
-    ));
-    blocks.extend_from_slice(&[DATETIME, 0, 4]);
-    blocks.extend_from_slice(&now.to_be_bytes());
-    blocks.push(CLOVE);
-    blocks.extend_from_slice(&((short.len() + 1) as u16).to_be_bytes());
-    blocks.push(0); // Deliver locally at the floodfill.
-    blocks.extend_from_slice(&short);
-    blocks.extend_from_slice(&[PADDING, 0, padding.len() as u8]);
-    blocks.extend_from_slice(padding);
-
-    let sender = X25519::new(ephemeral)?;
-    let public = sender.public_key()?;
-    let mut state = SymmetricState::new(NOISE_N);
-    state.mix_hash(router_key);
-    state.mix_hash(&public);
-    state.mix_key(&sender.agree(router_key)?[..])?;
-    state.encrypt_and_hash(&mut blocks)?;
+    let mut blocks = local_clove(Some(now), message, Some(padding)).map_err(|_| Error::Message)?;
+    let (public, _) = seal_n(router_key, ephemeral, &mut blocks)?;
 
     let mut body = Vec::with_capacity(4 + 32 + blocks.len());
     body.extend_from_slice(&((32 + blocks.len()) as u32).to_be_bytes());
@@ -134,13 +109,13 @@ pub fn open_reply(
         return Err(Error::Expired);
     }
     let mut input = Reader(msg.payload);
-    if input.integer()? as usize != input.0.len() || input.array::<8>()? != tag {
+    if input.word()? as usize != input.0.len() || input.fixed::<8>()? != tag {
         return Err(Error::Reply);
     }
     let mut blocks = Zeroizing::new(input.0.to_vec());
     ChaChaPoly::new(key)?.open([0; 12], tag, &mut blocks)?;
 
-    let (date, clove) = crate::ratchet::payload::single_local(&blocks).map_err(|_| Error::Reply)?;
+    let (date, clove) = single_local(&blocks).map_err(|_| Error::Reply)?;
     if date.is_some_and(|sent| sent.abs_diff(now) > SKEW) {
         return Err(Error::Time);
     }

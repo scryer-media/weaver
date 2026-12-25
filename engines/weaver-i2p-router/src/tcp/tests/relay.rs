@@ -69,7 +69,7 @@ async fn exercise() -> std::result::Result<(), Box<dyn std::error::Error>> {
             store.clone(),
             budget.clone(),
             workers,
-            crate::directory::DEFAULT_ROUTERS as usize,
+            crate::directory::tests::DEFAULT_ROUTERS,
         );
         let (_tx, rx) = watch::channel(caps.clone());
         let mut run = recovery

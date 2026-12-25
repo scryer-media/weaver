@@ -133,11 +133,11 @@ impl Outgoing {
                 &signed[..]
             }
             Sender::Signed => {
-                signed = Datagram2::encode(local, self.peer, None, &self.payload)?;
+                signed = Datagram2::encode(local, self.peer, &self.payload)?;
                 &signed[..]
             }
             Sender::Hashed => {
-                signed = Datagram3::encode(local.hash(), None, &self.payload)?;
+                signed = Datagram3::encode(local.hash(), &self.payload)?;
                 &signed[..]
             }
         };
@@ -394,7 +394,7 @@ impl Ports {
             events.emit(RouterEvent::Datagram(Event::Unbound));
             return self.lost(DatagramLoss::Unbound);
         }
-        let kind = opened.kind.seam();
+        let kind = opened.kind;
         if !self.bound[at].takes.has(kind) {
             return self.lost(DatagramLoss::Unexpected);
         }

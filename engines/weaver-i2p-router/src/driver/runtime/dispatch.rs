@@ -21,9 +21,7 @@ fn endpoint_discard(error: &tunnels::Error) -> Discard {
         | tunnels::Error::TooLong
         | tunnels::Error::Message
         | tunnels::Error::Build(_)
-        | tunnels::Error::Codec(_)
-        | tunnels::Error::Link(_)
-        | tunnels::Error::Datagram(_) => Discard::Malformed,
+        | tunnels::Error::Codec(_) => Discard::Malformed,
     }
 }
 

@@ -310,6 +310,37 @@ fn lookup_uses_one_time_tag_and_local_noise_n_clove() {
     assert_eq!(&blocks[167..], &[84; 7]);
 }
 
+#[test]
+fn lookups_and_stores_are_sealed_to_a_router_key_with_its_top_bit_set() {
+    let recipient = X25519::new(&[6; 32]).unwrap();
+    let mut key = recipient.public_key().unwrap();
+    key[31] |= 0x80;
+    let reply = LookupReply {
+        gateway: GATEWAY,
+        tunnel: 1,
+        key: [3; 32],
+        tag: [5; 8],
+    };
+    for inner in [
+        lookup(DestHash::new([1; 32]), reply, &[], 10, EXP).unwrap(),
+        store(&record(false), None, 98, EXP).unwrap(),
+    ] {
+        let sealed = wrap(&inner, &key, &[7; 32], NOW, 55, EXP, &[]).unwrap();
+        let outer = standard(&sealed);
+        let ephemeral: &[u8; 32] = outer.payload[4..36].try_into().unwrap();
+        // The recipient hashes its key as it published it.
+        let mut state = SymmetricState::new(crate::noise::NOISE_N);
+        state.mix_hash(&key);
+        state.mix_hash(ephemeral);
+        state
+            .mix_key(&recipient.agree(ephemeral).unwrap()[..])
+            .unwrap();
+        state
+            .decrypt_and_hash(&mut outer.payload[36..].to_vec())
+            .unwrap();
+    }
+}
+
 fn sealed_reply(blocks: &[u8]) -> Vec<u8> {
     let mut data = blocks.to_vec();
     ChaChaPoly::new(&[3; 32])

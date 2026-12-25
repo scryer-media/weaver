@@ -266,7 +266,7 @@ impl Router {
         let relay =
             crate::relay::Relay::new(&tcp, run.encryption_key()?, policy, limits, env.now())?;
         let (listener, incoming_udp) = if let Some(p) = policy.filter(|_| !needs_sources) {
-            let listener = tcp.listen().await?.listener;
+            let listener = tcp.listen().await?;
             let mut udp =
                 crate::udp::Hub::open(&tcp, p.family, udp_links, hidden.clone(), run.udp_keys()?)
                     .await?
@@ -466,17 +466,6 @@ impl<'a> Active<'a> {
     #[cfg(test)]
     pub fn directory(&mut self) -> &mut Directory {
         &mut self.directory
-    }
-
-    #[cfg(test)]
-    pub async fn clear(&mut self, scope: recovery::Clear) -> Result<()> {
-        check(&self.caps, self.generation)?;
-        self.run.clear(&mut self.directory, scope).await?;
-        if matches!(scope, recovery::Clear::Routers) {
-            self.retry = Retry::default();
-            self.progress.blocked = None;
-        }
-        Ok(())
     }
 
     fn seed_due(&mut self, now: Instant, stalled: bool) -> bool {

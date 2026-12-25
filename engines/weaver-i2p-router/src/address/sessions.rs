@@ -3703,12 +3703,13 @@ mod tests {
         assert!(b.receive(parse(&open), now).is_ok());
     }
 
-    // The far end of `open`, as one that reads nothing after it.
-    fn answerer(b: &Crypto, open: &Delivery) -> Responder {
+    // The far end of `open`, as one that reads nothing after it, and how
+    // many replies it has sent.
+    fn answerer(b: &Crypto, open: &Delivery) -> (Responder, usize) {
         let wire = &parse(open).payload[4..];
         let suite = suite(Some(MlKem::MlKem768));
         let accepted = Responder::accept(suite, &b.keys.hybrid, wire, NOW.into());
-        accepted.unwrap().0
+        (accepted.unwrap().0, 0)
     }
 
     // What the garlic `wire` is sent as.
@@ -3732,13 +3733,14 @@ mod tests {
     // The next reply `far` sends `to` with `data`, and its session.
     fn answer(
         env: &mut impl Env,
-        far: &mut Responder,
+        (far, sent): &mut (Responder, usize),
         to: DestHash,
         data: &[u8],
         now: u32,
     ) -> (Session, Vec<u8>) {
         let ephemeral = Ephemeral::generate(|b| env.fill(b)).unwrap();
-        let reply = far.reply_next(ephemeral, &message(to, data, now));
+        let reply = far.reply_at(*sent, ephemeral, &message(to, data, now));
+        *sent += 1;
         let (session, wire) = reply.unwrap();
         (session, body(&wire))
     }

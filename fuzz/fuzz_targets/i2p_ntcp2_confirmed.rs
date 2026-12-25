@@ -9,7 +9,7 @@ use weaver_i2p_proto::frame::{decode_confirmed, encode_confirmed};
 fuzz_target!(|data: &[u8]| {
     let _ = decode_confirmed(data);
     let mut encoded = Vec::new();
-    if encode_confirmed(data, None, &[], &mut encoded).is_ok() {
+    if encode_confirmed(data, &[], &mut encoded).is_ok() {
         assert_eq!(decode_confirmed(&encoded).unwrap(), data);
     }
 });

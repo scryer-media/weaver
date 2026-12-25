@@ -61,7 +61,7 @@ async fn lab<'a>(sim: Simulation, mut clock: Clock, configured: &'a mut Configur
             },
         );
         let caps = crate::RouterNet::capabilities(&net).borrow().clone();
-        let (signed, _, key) = crate::recovery::relay_identity(&mut clock, &caps);
+        let (signed, _, key) = crate::recovery::tests::relay_identity(&mut clock, &caps);
         let record = Verified::parse(signed, tcp::wall(&clock).unwrap()).unwrap();
         hops.push(Hop {
             hash: record.hash(),
@@ -163,7 +163,7 @@ impl Lab<'_> {
             let hop = self.hops.iter().find(|h| h.hash == at).unwrap();
             let forward = participate::Request::open(&message, at, &hop.key, ms)
                 .unwrap()
-                .respond(Code::Agree, &[7; 199], ms)
+                .respond_with_bandwidth(Code::Agree, &[7; 199], ms, 0)
                 .unwrap();
             if forward.next == self.active.hash() || forward.tunnel.is_some() {
                 return (at, forward);

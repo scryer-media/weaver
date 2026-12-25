@@ -5,7 +5,7 @@
 
 use std::io::Read;
 
-use crate::i2np::{Header, Message, MessageType};
+use crate::i2np::{self, Header, Message, MessageType};
 use crate::record::RouterInfo;
 use crate::{ROUTER_INFO_MAX, RouterHash};
 use flate2::bufread::GzDecoder;
@@ -88,7 +88,15 @@ fn request(
         payload,
     }
     .encode(Header::Short, Header::Short.size() + payload.len())
-    .map_err(|_| Error::Expiration)
+    .map_err(|error| match error {
+        i2np::Error::ExpirationOutOfRange => Error::Expiration,
+        i2np::Error::TooLong => Error::TooLong,
+        i2np::Error::Truncated
+        | i2np::Error::UnknownType
+        | i2np::Error::InvalidLength
+        | i2np::Error::InvalidPayload
+        | i2np::Error::InvalidChecksum => Error::InvalidLength,
+    })
 }
 
 /// Run on the verification worker. This binds the DatabaseStore key to the

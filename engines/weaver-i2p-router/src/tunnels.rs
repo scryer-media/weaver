@@ -19,7 +19,6 @@ use crate::{
     directory::{Verified, version},
     recovery,
     relay::data::replay::Allowance,
-    tcp::Link,
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -28,7 +27,6 @@ use std::{
 };
 use weaver_i2p_proto::{
     build::{self, Direction, Hop, Request},
-    frame::Block,
     i2np::{Header, Message, MessageType},
     tunnel::{self, Delivery, Layer},
 };
@@ -83,10 +81,6 @@ pub enum Error {
     Codec(#[from] tunnel::Error),
     #[error(transparent)]
     Budget(#[from] crate::budget::Error),
-    #[error(transparent)]
-    Link(#[from] crate::tcp::Error),
-    #[error(transparent)]
-    Datagram(#[from] crate::udp::Error),
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -105,9 +99,7 @@ pub trait Transport: sealed::Authenticated {
     fn peer(&self) -> RouterHash;
     fn enqueue(&mut self, env: &impl Env, wire: Vec<u8>) -> Result<()>;
     /// A retryable relay item remains owned by the queue until admission.
-    fn enqueue_shared(&mut self, env: &impl Env, wire: &bytes::Bytes) -> Result<()> {
-        self.enqueue(env, wire.to_vec())
-    }
+    fn enqueue_shared(&mut self, env: &impl Env, wire: &bytes::Bytes) -> Result<()>;
     fn enqueue_tunneled(&mut self, env: &mut impl Env, packets: &mut Packets<'_>) -> Result<()>
     where
         Self: Sized,
@@ -118,45 +110,11 @@ pub trait Transport: sealed::Authenticated {
         Ok(())
     }
 }
-impl sealed::Authenticated for Link {}
-impl Transport for Link {
-    fn generation(&self) -> Generation {
-        self.generation()
-    }
-    fn peer(&self) -> RouterHash {
-        self.peer()
-    }
-    fn enqueue(&mut self, _: &impl Env, wire: Vec<u8>) -> Result<()> {
-        Ok(self.queue(&[Block::I2np(&wire)])?)
-    }
-    fn enqueue_shared(&mut self, _: &impl Env, wire: &bytes::Bytes) -> Result<()> {
-        Ok(self.queue(&[Block::I2np(wire)])?)
-    }
-}
-impl sealed::Authenticated for crate::udp::Link {}
-impl Transport for crate::udp::Link {
-    fn generation(&self) -> Generation {
-        self.generation()
-    }
-    fn peer(&self) -> RouterHash {
-        self.peer()
-    }
-    fn enqueue(&mut self, env: &impl Env, wire: Vec<u8>) -> Result<()> {
-        Ok(self.queue(env, wire.into())?)
-    }
-    fn enqueue_shared(&mut self, env: &impl Env, wire: &bytes::Bytes) -> Result<()> {
-        Ok(self.queue(env, wire.clone())?)
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TunnelId(NonZeroU32);
 
 impl TunnelId {
-    #[cfg(test)]
-    pub(crate) fn fixture(id: u32) -> Self {
-        Self(NonZeroU32::new(id).unwrap())
-    }
     pub fn get(self) -> NonZeroU32 {
         self.0
     }
@@ -254,9 +212,7 @@ impl Snapshot {
             | Error::Replay
             | Error::Random
             | Error::Codec(_)
-            | Error::Budget(_)
-            | Error::Link(_)
-            | Error::Datagram(_) => {
+            | Error::Budget(_) => {
                 self.other_errors = self.other_errors.saturating_add(1);
                 return;
             }
@@ -302,9 +258,6 @@ pub struct Pool {
 fn wall(env: &impl Env) -> Result<u64> {
     env.wall_millis().ok_or(Error::Clock)
 }
-
-#[cfg(test)]
-use std::time::UNIX_EPOCH;
 
 fn random(env: &mut impl Env, free: impl Fn(u32) -> bool) -> Result<NonZeroU32> {
     for _ in 0..16 {
@@ -376,10 +329,6 @@ impl Pool {
         }
     }
 
-    pub fn active_count(&self) -> usize {
-        self.active.len()
-    }
-
     pub(crate) fn pending(&self, id: TunnelId) -> bool {
         self.pending.contains_key(&id)
     }
@@ -390,16 +339,13 @@ impl Pool {
     }
 
     /// Both directions must be active for the same owner. As with the
-    /// snapshot, run expire at the driver's current time before reading.
+    /// snapshot, expire at the driver's current time before reading.
     pub fn ready(&self, owner: Owner) -> bool {
         self.owners
             .get(&owner)
             .is_some_and(|counts| counts.inbound != 0 && counts.outbound != 0)
     }
 
-    pub fn dropped_messages(&self) -> u64 {
-        self.drops().total()
-    }
     /// Messages dropped inbound and outbound, by reason.
     pub fn drops(&self) -> crate::driver::metrics::Drops {
         self.fragments.drops.merged(&self.output_drops)
@@ -420,10 +366,6 @@ impl Pool {
             .chain(self.fragments.next_expiry())
             .min()
     }
-    pub fn expire(&mut self, now: Instant) {
-        self.expire_observed(now, |_| {}, |_| {});
-    }
-
     /// `ended` hears of each built tunnel that reached its end, by
     /// whether it was inbound.
     pub(crate) fn expire_observed(
@@ -610,20 +552,6 @@ impl Pool {
     ) -> Result<(Gateway, Instant, usize)> {
         let path = self.path(id, owner, inbound, now)?;
         Ok((path.gateway, path.until, path.layers.len()))
-    }
-
-    // Single-link fixtures establish their tunnels without a router driver.
-    #[cfg(test)]
-    pub(crate) fn build(
-        &mut self,
-        env: &mut impl Env,
-        owner: Owner,
-        peers: &[&Verified],
-        via: Option<TunnelId>,
-        link: &mut impl Transport,
-    ) -> Result<TunnelId> {
-        let route = via.map_or(BuildRoute::Fixture, BuildRoute::Outbound);
-        self.build_routed(env, owner, peers, route, link)
     }
 
     pub(crate) fn build_routed(
@@ -816,16 +744,6 @@ impl Pool {
         );
         self.stats.pending = self.pending.len();
         Ok(id)
-    }
-
-    pub fn finish(
-        &mut self,
-        env: &impl Env,
-        link: &impl Transport,
-        via: Option<TunnelId>,
-        reply: &Message<'_>,
-    ) -> Result<TunnelId> {
-        self.finish_observed(env, link, via, reply, |_, _, _| {})
     }
 
     pub(crate) fn finish_observed(

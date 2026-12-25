@@ -36,11 +36,6 @@ const REISSUE: Duration = Duration::from_secs(25 * 60);
 fn wall(env: &impl Env) -> Result<u64> {
     env.wall_millis().ok_or(Error::Expired)
 }
-fn random<const N: usize>(env: &mut impl Env) -> [u8; N] {
-    let mut v = [0; N];
-    env.fill(&mut v);
-    v
-}
 fn packet_error(_: packet::Error) -> Error {
     Error::Packet
 }
@@ -100,14 +95,8 @@ impl Link {
     pub fn observed(&self) -> Option<SocketAddr> {
         self.observed
     }
-    pub fn version(&self) -> u8 {
-        self.endpoint.target.version
-    }
     pub fn limit(&self) -> Limit {
         self.endpoint.limit
-    }
-    pub fn queue(&mut self, env: &impl Env, bytes: Bytes) -> Result<()> {
-        self.queue_frame(env, &bytes, crate::relay::Priority::Own, None)
     }
     pub(crate) fn queue_frame(
         &mut self,
@@ -255,7 +244,7 @@ struct Flight {
     deadline: Instant,
     due: Instant,
     backoff: Duration,
-    _charge: (Charge, Slot),
+    charge: (Charge, Slot),
 }
 
 impl Flight {
@@ -446,9 +435,6 @@ impl Hub {
         self.core.shared.route.check()?;
         self.socket.socket.as_ref().map(|_| ()).ok_or(Error::Socket)
     }
-    pub fn discarded_bytes(&self) -> u64 {
-        self.socket.discarded_bytes()
-    }
     pub(crate) fn refresh(&mut self, signed: Bytes) {
         self.local.signed = signed;
     }
@@ -481,22 +467,6 @@ impl Hub {
     }
     /// Our published endpoint changed. Tokens peers issued to the old
     /// one are no longer valid.
-    #[cfg(test)]
-    pub(super) fn grants(&self) -> usize {
-        self.core.admission.grants()
-    }
-    /// Moves due output into the queue and lists, per queued datagram,
-    /// its address and the link it names.
-    #[cfg(test)]
-    pub(super) fn queued(&mut self, env: &mut impl Env) -> Vec<(SocketAddr, Option<u64>)> {
-        self.core.drain(env).unwrap();
-        self.core.out.iter().map(|d| (d.to, d.link)).collect()
-    }
-    /// New Tokens this router holds for its next sessions.
-    #[cfg(test)]
-    pub(super) fn held(&self) -> usize {
-        self.core.held.len()
-    }
     pub(crate) fn address_changed(&mut self) {
         self.core.held.clear();
     }
@@ -636,45 +606,6 @@ impl Hub {
         }
         self.core.out.push_back(Datagram::handshake(to, wire));
         Ok(())
-    }
-
-    pub async fn flush(&mut self, env: &mut impl Env) -> Result<()> {
-        self.check_route()?;
-        loop {
-            self.core.drain(env)?;
-            self.jobs
-                .retain(|addr, _| self.core.flights.contains_key(addr));
-            if self.core.out.is_empty() {
-                // An introduced dial's first datagram is produced by a
-                // worker. An explicit flush includes that write, but never
-                // waits for an inbound handshake or for a peer response.
-                if let Some(deadline) = self
-                    .core
-                    .flights
-                    .values()
-                    .filter(|f| f._charge.1.inbound.is_none() && f.wire.is_empty())
-                    .map(|f| f.deadline)
-                    .min()
-                {
-                    tokio::select! {
-                        (addr,result)=establish::completion(&mut self.jobs)=>self.complete(env,addr,result)?,
-                        _=tokio::time::sleep(deadline.saturating_duration_since(env.now()))=>{}
-                    }
-                    continue;
-                }
-                return Ok(());
-            }
-            let batch: Vec<_> = self
-                .core
-                .out
-                .iter()
-                .take(BATCH)
-                .map(Datagram::outgoing)
-                .collect();
-            let n = self.socket.send(env, &batch).await?;
-            self.lower_oversized();
-            self.core.out.drain(..n);
-        }
     }
 
     /// A link whose datagram the OS refused as too large for its path
@@ -896,18 +827,6 @@ impl ReadyLinks {
         self.cursor = self.rounds.first()?;
         Some(self.cursor.1)
     }
-}
-
-#[cfg(test)]
-fn next_ready(ready: &mut BTreeSet<u64>, last: &mut u64) -> Option<u64> {
-    use std::ops::Bound::{Excluded, Unbounded};
-    let id = *ready
-        .range((Excluded(*last), Unbounded))
-        .next()
-        .or_else(|| ready.first())?;
-    ready.remove(&id);
-    *last = id;
-    Some(id)
 }
 
 impl Core {
@@ -1160,128 +1079,43 @@ fn retained_udp_indices_fit_inside_the_control_reservation() {
 
 #[test]
 fn a_busy_session_cannot_take_the_next_sessions_turn() {
-    let mut ready = BTreeSet::from([0, 1, 42, u64::MAX]);
-    let mut last = u64::MAX;
+    let ids = [0, 1, 42, u64::MAX];
     let mut slots = HashMap::new();
-    let mut queue = ReadyLinks::new(4);
-    queue.cursor.1 = last;
-    for &id in &ready {
+    let mut queue = ReadyLinks::new(ids.len());
+    queue.cursor.1 = u64::MAX;
+    for id in ids {
         queue.insert(slots.entry(id).or_default(), id);
     }
-    for expected in [0, 1, 42, u64::MAX, 0, 1, 42, u64::MAX] {
-        assert_eq!(next_ready(&mut ready, &mut last), Some(expected));
+    for expected in ids.into_iter().chain(ids) {
         assert_eq!(queue.next(), Some(expected));
         queue.rounds.release(slots.remove(&expected).unwrap());
         queue.insert(slots.entry(expected).or_default(), expected);
-        assert!(ready.insert(expected));
     }
 }
 
 #[test]
 fn ready_rounds_preserve_order_under_interleaved_wakes_and_removals() {
-    let mut ready = BTreeSet::new();
-    let mut last = 0;
     let mut slots = [None; 256];
     let mut queue = ReadyLinks::new(slots.len());
+    let mut last = 0;
     let mut seed = 42u64;
-    for _ in 0..65_536 {
+    for _ in 0..16_384 {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let id = (seed >> 32) & 255;
+        let id = ((seed >> 32) & 255) as usize;
         match seed >> 61 {
             0 | 1 => {
-                let next = next_ready(&mut ready, &mut last);
-                assert_eq!(queue.next(), next);
-                if let Some(id) = next {
-                    queue.rounds.release(slots[id as usize].take());
+                // The next ready ID past the last one served, wrapping.
+                let expected = (last + 1..slots.len())
+                    .chain(0..=last)
+                    .find(|&id| slots[id].is_some());
+                assert_eq!(queue.next(), expected.map(|id| id as u64));
+                if let Some(id) = expected {
+                    queue.rounds.release(slots[id].take());
+                    last = id;
                 }
             }
-            2 => {
-                ready.remove(&id);
-                queue.rounds.release(slots[id as usize].take());
-            }
-            _ => {
-                ready.insert(id);
-                queue.insert(&mut slots[id as usize], id);
-            }
-        }
-    }
-}
-
-#[test]
-#[ignore = "manual deadline index measurement"]
-fn deadline_index_profile() {
-    // Mirror Core's exact (deadline, session) index and rotating ready set.
-    // The seeded trace cancels half the entries and fires every remaining
-    // deadline, including simultaneous expirations.
-    let origin = Instant::now();
-    for (links, ordered) in [(128u64, true), (128, false), (4000, true), (4000, false)] {
-        let mut timers = timers::Timers::new(links as usize);
-        let mut slots = vec![None; links as usize];
-        let mut reference = BTreeSet::new();
-        let mut ready = BTreeSet::new();
-        let mut queue = ReadyLinks::new(links as usize);
-        let mut handles = vec![None; links as usize];
-        let now = origin + Duration::from_secs(1);
-        let mut cursor = 0;
-        let mut actions = 0;
-        let mut fired = 0;
-        let start = Instant::now();
-        for round in 0..(262_144 / links) {
-            let due = |id: u64| {
-                let slot = (id.wrapping_mul(31) + round) % 64;
-                origin + Duration::from_millis(10 + slot)
-            };
-            for id in 0..links {
-                if ordered {
-                    assert!(reference.insert((due(id), id)));
-                } else {
-                    timers.set(&mut slots[id as usize], due(id), id);
-                }
-                actions += 1;
-            }
-            for id in (0..links).step_by(2) {
-                if ordered {
-                    assert!(reference.remove(&(due(id), id)));
-                } else {
-                    timers.cancel(slots[id as usize]);
-                }
-                actions += 1;
-            }
-            while let Some(id) = if ordered {
-                reference.pop_first().map(|(_, id)| id)
-            } else {
-                timers.fire(now)
-            } {
-                if ordered {
-                    assert!(ready.insert(id));
-                } else {
-                    queue.insert(&mut handles[id as usize], id);
-                }
-                actions += 1;
-            }
-            while let Some(id) = if ordered {
-                next_ready(&mut ready, &mut cursor)
-            } else {
-                queue.next()
-            } {
-                if !ordered {
-                    queue.rounds.release(handles[id as usize].take());
-                }
-                assert_eq!(id % 2, 1);
-                fired += 1;
-            }
-        }
-        let elapsed = start.elapsed();
-        assert_eq!(actions, fired * 4);
-        let index = if ordered { "ordered" } else { "slots" };
-        eprintln!(
-            "index={index} links={links} timer_operations={actions} ready_turns={fired} elapsed={elapsed:?}"
-        );
-        if !ordered {
-            eprintln!(
-                "slot_index_bytes={}",
-                timers.heap_bytes() + queue.rounds.heap_bytes()
-            );
+            2 => queue.rounds.release(slots[id].take()),
+            _ => queue.insert(&mut slots[id], id as u64),
         }
     }
 }

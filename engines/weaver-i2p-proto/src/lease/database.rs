@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::garlic::Lookup;
 use super::{Error, LeaseSet, MAX_BYTES, Reader, TYPE};
 use crate::i2np::{Header, Message, MessageType};
 use crate::{DestHash, RouterHash};
@@ -59,11 +60,11 @@ pub fn decode_store<'a>(msg: &Message<'a>) -> Result<LeaseSet<'a>, Error> {
         return Err(Error::Message);
     }
     let mut input = Reader(msg.payload);
-    let hash = DestHash::new(*input.array()?);
+    let hash = DestHash::new(*input.fixed()?);
     if input.byte()? & 0x0f != TYPE {
         return Err(Error::Message);
     }
-    if input.integer()? != 0 {
+    if input.word()? != 0 {
         input.take(36)?;
     }
     let record = LeaseSet::parse(input.0)?;
@@ -105,7 +106,7 @@ pub fn lookup(
     let mut body = Zeroizing::new(Vec::with_capacity(112 + excluded.len() * 32));
     body.extend_from_slice(target.as_bytes());
     body.extend_from_slice(reply.gateway.as_bytes());
-    body.push(0x15); // Tunnel, LeaseSet only, ECIES reply.
+    body.push(Lookup::LeaseSet.flag());
     body.extend_from_slice(&reply.tunnel.to_be_bytes());
     body.extend_from_slice(&(excluded.len() as u16).to_be_bytes());
     for hash in excluded {

@@ -4,6 +4,72 @@
 use super::*;
 use weaver_i2p_proto::record::{LocalAddress, LocalRouterInfo};
 
+pub(crate) const DEFAULT_ROUTERS: usize = 5_000;
+
+impl AddressDirectory {
+    pub(super) fn source(&self, hash: &RouterHash) -> Option<Source> {
+        self.records.source(hash)
+    }
+    pub(super) fn expire_lookups(&mut self, now_ms: u64) {
+        self.records.lookup.expire(now_ms);
+    }
+}
+
+impl Directory {
+    /// A directory for no route.
+    pub(crate) fn new(budget: Budget) -> Result<Self> {
+        Self::with_limit(budget, DEFAULT_ROUTERS)
+    }
+    pub(crate) fn with_limit(budget: Budget, limit: usize) -> Result<Self> {
+        Ok(Self(Records::new(budget, limit, None, None)?))
+    }
+    pub(crate) fn routed(budget: Budget, caps: crate::Capabilities) -> Result<Self> {
+        Self::for_route(budget, caps, DEFAULT_ROUTERS)
+    }
+    /// The records in memory. Evicted ones are not asked back.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Verified> {
+        self.0
+            .live
+            .iter()
+            .filter_map(|&s| self.0.columns.held(s).map(|h| &h.record))
+    }
+    pub(crate) fn source(&self, hash: &RouterHash) -> Option<Source> {
+        self.0.source(hash)
+    }
+    /// Puts a hop-capable router in `tier` until its profile next changes.
+    pub(crate) fn put_in_tier(&mut self, hash: &RouterHash, tier: Tier) {
+        let slot = self.0.slots[hash];
+        self.0.set_tier(slot, Some(tier));
+    }
+    /// The slots the columns hold room for.
+    pub(crate) fn row_capacity(&self) -> usize {
+        self.0.columns.hash.capacity()
+    }
+    pub(crate) fn slot_of(&self, hash: &RouterHash) -> Option<u32> {
+        self.0.slots.get(hash).copied()
+    }
+    /// The bytes charged for rows past the reseed's.
+    pub(crate) fn row_bytes(&self) -> usize {
+        self.0.rows.as_ref().map_or(0, Charge::bytes)
+    }
+    /// The full records held in memory.
+    pub(crate) fn cached(&self) -> usize {
+        self.0.columns.cache.len()
+    }
+    /// The bytes charged for the full records held in memory, and the
+    /// most held before evicting.
+    pub(crate) fn cached_bytes(&self) -> (usize, usize) {
+        (self.0.columns.cached_bytes, self.0.cache_bytes)
+    }
+    pub(crate) fn set_cache_limit(&mut self, limit: usize) {
+        self.0.cache_limit = limit;
+        self.0.evict();
+    }
+    pub(crate) fn silence_held(&self) -> (usize, usize) {
+        self.0.silence.held()
+    }
+}
+
 pub(super) fn peer(seed: u8, ms: u64, caps: &[u8]) -> Verified {
     signed(seed, ms, caps, &[])
 }
