@@ -22,6 +22,7 @@ pub use weaver_server_torrent_store::torrents::shared;
 pub use weaver_server_torrent_store::torrents::snatches;
 pub use weaver_server_torrent_store::torrents::status;
 pub use weaver_server_torrent_store::torrents::title_key;
+pub use weaver_server_torrent_store::torrents::usenet_sources;
 
 pub use availability::{
     SeatUnavailableTorrents, TORRENT_ADD_UNAVAILABLE, TORRENTS_ENV, TORRENTS_UNAVAILABLE,

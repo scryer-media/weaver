@@ -3030,6 +3030,7 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.attempts": "Pokusy",
   "next.crossSeed.route": "Vyhledávání cross-seedů",
   "next.crossSeed.fullCheck": "Kontrolovat každou část",
+  "next.crossSeed.usenetJobs": "Cross-seed z dokončených úloh Usenetu",
   "next.crossSeed.search": "Hledat cross-seedy",
   "next.crossSeed.searchSources": "Zdroje hledání",
   "next.crossSeed.searchSource": "Zdroj hledání",

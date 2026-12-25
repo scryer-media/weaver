@@ -3,10 +3,13 @@
 
 use super::*;
 use crate::jobs::job_failure::JobFailure;
+use crate::pipeline::graph::status::claims::usable_output;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::facts::{DeliveredFiles, JobFinishedFacts};
 use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::model::QueueEvent;
+use weaver_server_history::history::cross_seed_sources::SourceFile;
+use weaver_server_postproc::post_processing::job_repository::LeftFiles;
 
 impl Pipeline {
     pub fn purge_terminal_job_runtime(&mut self, job_id: JobId) {
@@ -86,6 +89,10 @@ impl Pipeline {
             None => {}
         }
         self.apply_pending_job_update(job_id);
+        // While the settings are being written, what they said before stands.
+        if let Ok(config) = self.config.try_read() {
+            self.lists_cross_seed_sources = config.torrent.cross_seeds_usenet_jobs();
+        }
         // Taken before the long immutable borrow below, and before the runtime
         // that produced them is purged. A completed job carries the claim
         // census's verdict; a failed one falls through to its own counters,
@@ -182,6 +189,20 @@ impl Pipeline {
         let output_share = completed
             .then(|| self.share_sends.output_of(job_id))
             .flatten();
+        // A cross-seed is made only of files on a disk here.
+        let sources = self.lists_cross_seed_sources.then(|| {
+            (completed && output_share.is_none())
+                .then(|| self.graph_delivery(job_id))
+                .flatten()
+                .map(|delivery| {
+                    let renames = self
+                        .delivery_renames
+                        .get(&job_id)
+                        .map_or(&[][..], Vec::as_slice);
+                    cross_seed_sources(&delivery, renames, self.undelivered.get(&job_id))
+                })
+                .unwrap_or_default()
+        });
         let failure = matches!(state.status, JobStatus::Failed { .. })
             .then(|| self.share_sends.failure_of(job_id))
             .flatten();
@@ -315,7 +336,10 @@ impl Pipeline {
             job_id,
             row,
             articles,
-            incomplete_files,
+            LeftFiles {
+                incomplete: incomplete_files,
+                sources: sources.map(Into::into),
+            },
         ) {
             Ok(archived) => archived,
             Err(e) => {
@@ -464,6 +488,32 @@ fn whole_output_files(
     )
 }
 
+// The files a delivery left in its output that a cross-seed may be made of,
+// under the names `renames` gave them: whole ones someone can use, each of a
+// known length. `undelivered` are those a failed move did not put there.
+fn cross_seed_sources(
+    delivery: &crate::pipeline::graph::status::Delivery,
+    renames: &[crate::ingest::FileRename],
+    undelivered: Option<&HashSet<String>>,
+) -> Vec<SourceFile> {
+    let final_name = final_names(renames);
+    delivery
+        .files
+        .iter()
+        .filter(|file| {
+            file.whole
+                && usable_output(&file.name)
+                && undelivered.is_none_or(|missing| !missing.contains(&file.name))
+        })
+        .filter_map(|file| {
+            Some(SourceFile {
+                path: final_name(&file.name),
+                length: file.length?,
+            })
+        })
+        .collect()
+}
+
 // The files a delivery left in its output that are not whole, relative to the
 // output folder, under the names `renames` gave them, in order: damaged,
 // unrepaired, unchecked and withheld files, and any other file it delivered
@@ -507,6 +557,7 @@ mod incomplete_output_files_tests {
             from: name.to_string(),
             depth: 0,
             whole,
+            length: Some(7),
             crc32: None,
         }
     }

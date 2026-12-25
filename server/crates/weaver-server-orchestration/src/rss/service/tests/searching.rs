@@ -32,7 +32,7 @@ use crate::rss::searching::{
     SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, SearchSourceFault, Step, TEST_WORDS, Turn,
 };
 use crate::torrents::cross_seed::Reached;
-use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::search_sources::{
     AddedSource, AskedSource, CrossSeedSearchSources, EditedSource, LastFault, SearchFault,
     SearchHeader, SearchMethod, SearchSourceEdit, SearchSourceState, Searchee, SecretEdit,
@@ -502,6 +502,7 @@ impl Searched {
     async fn search(&self) -> Result<usize, SearchSourceFault> {
         let source = self.db.cross_seed_search_source(1).unwrap().unwrap();
         let searchee = Searchee {
+            kind: CrossSeedSourceKind::Torrent,
             job_id: JobId(7),
             name: NAME.to_owned(),
             total: SIZE,
@@ -772,6 +773,94 @@ async fn a_torrent_that_ends_is_searched_for_at_once() {
     assert_eq!(noted, [1, i64::from(second)]);
     assert_eq!(searched.served.searches(), 2);
     running.abort();
+}
+
+impl Searched {
+    // What the source was asked for, past the first `past` searches.
+    fn words(&self, past: usize) -> Vec<String> {
+        let asked = self.served.asked.lock().unwrap();
+        asked[past..].iter().map(Asked::words).collect()
+    }
+}
+
+// Finished Usenet jobs are searched for by name with the torrents, in one
+// order and as often: those never searched for by when they came, then
+// whichever was searched for longest ago.
+#[tokio::test]
+async fn finished_jobs_and_torrents_are_searched_for_in_one_order() {
+    let searched = Searched::new().await;
+    with_finished_jobs(&searched.service, true).await;
+    searched.holds(1, "One");
+    finished_job(&searched.db, 2, "tool-1.2", SIZE);
+    searched.holds(3, "Three");
+    finished_job(&searched.db, 4, "Four", SIZE);
+    // A torrent whose id has a row in the history too is one of its own.
+    finished_job(&searched.db, 3, "Third", SIZE);
+    let began = searched.service.now();
+    let mut asked = Vec::new();
+    while asked.len() < 5 {
+        if let Step::Wait(until) = searched.step().await {
+            pass(until.unwrap() - searched.service.now()).await;
+            continue;
+        }
+        asked.push(searched.service.now() - began);
+    }
+    assert!(
+        asked
+            .windows(2)
+            .all(|two| two[1] - two[0] >= SEARCH_SPACING_SECS),
+        "{asked:?}"
+    );
+    let mut first = searched.words(0);
+    first[2..4].sort();
+    assert_eq!(first, ["One", "tool 1 2", "Third", "Three", "Four"]);
+    assert_eq!(count(&searched.db, "cross_seed_searches"), 5);
+    // Each once in a while, and no sooner.
+    searched.run(SWEEP_EVERY_SECS).await;
+    assert_eq!(searched.served.searches(), 5);
+
+    // The order they were last searched for in, longest ago first.
+    let due = searched.service.now() - SEARCH_AGAIN_SECS;
+    for (age, id, subject) in [
+        (5, 4, "usenet"),
+        (4, 3, "torrent"),
+        (3, 2, "usenet"),
+        (2, 1, "torrent"),
+        (1, 3, "usenet"),
+    ] {
+        execute(
+            &searched.db,
+            "UPDATE cross_seed_searches SET last_at = {} WHERE job_id = {} AND subject = {}",
+            vec![
+                SqlArg::I64(due - age),
+                SqlArg::I64(id),
+                SqlArg::Text(subject.to_owned()),
+            ],
+        );
+    }
+    searched.run(SWEEP_EVERY_SECS).await;
+    assert_eq!(
+        searched.words(5),
+        ["Four", "Three", "tool 1 2", "One", "Third"]
+    );
+}
+
+// Off, or with torrents off, no finished job is searched for and none is
+// looked for: with nothing to read, nothing fails.
+#[tokio::test]
+async fn finished_jobs_are_searched_for_only_while_that_is_on() {
+    for (there, torrents) in [(true, true), (false, true), (true, false)] {
+        let searched = Searched::new().await;
+        with_finished_jobs(&searched.service, !torrents).await;
+        searched.service.inner.config.write().await.torrent.enabled = torrents;
+        searched.holds(1, "One");
+        finished_job(&searched.db, 2, "tool-1.2", SIZE);
+        if !there {
+            no_finished_jobs(&searched.db);
+        }
+        searched.run(2 * SWEEP_EVERY_SECS).await;
+        assert_eq!(searched.words(0), ["One"], "{there}, {torrents}");
+    }
 }
 
 // Whatever a source is asked for, it is asked thirty seconds after the

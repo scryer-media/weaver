@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The search sources, asked for cross-seeds of the torrents held here: for
-// each once its download ends, and once a day for those due again. What a search finds goes
-// where a feed's matched items go. Everything is asked on the cross-seed
-// search route.
+// The search sources, asked for cross-seeds of the torrents held here, for
+// each once its download ends, and once a day of the torrents and the finished
+// Usenet jobs that are due. What a search finds goes where a feed's matched
+// items go. Everything is asked on the cross-seed search route.
 //
-// A request may hold the source's secret in any part of it and names a
-// torrent, and a result's link or guid may hold a passkey: no text here
+// A request may hold the source's secret in any part of it and names what is
+// searched for, and a result's link or guid may hold a passkey: no text here
 // carries any of them, nor anything a source or a transport says of one.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -35,7 +35,7 @@ use crate::rss::search_request::{
     FillFault, RequestTemplate, SearchRequest, headers_hold_key, search_words,
 };
 use crate::torrents::file_index::is_about;
-use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::search_sources::{
     AskedSource, CrossSeedSearchSources, SearchAgain, SearchFault, SearchParts, SearchSource,
     SearchSourceState, SearchedPlace, Searchee, SourceSecret,
@@ -48,7 +48,7 @@ use crate::{Database, StateError};
 const DAY_SECS: i64 = 24 * 60 * 60;
 /// Between two requests to one source, whatever they are for.
 pub(super) const SEARCH_SPACING_SECS: i64 = 30;
-/// The most torrents one sweep searches for.
+/// The most one sweep searches for, torrents and Usenet jobs together.
 pub(super) const SWEEP_SEARCHEES: usize = 400;
 /// Between the starts of two sweeps.
 pub(super) const SWEEP_EVERY_SECS: i64 = DAY_SECS;
@@ -530,7 +530,7 @@ struct Sweep {
 // Where the next page of a sweep begins.
 #[derive(Clone, Copy)]
 enum Phase {
-    // With the torrents never searched for, past this one.
+    // With those never searched for, past this one.
     Never(Option<JobId>),
     // With those searched for before, past this row.
     Again(Option<SearchedPlace>),
@@ -837,11 +837,17 @@ impl RssService {
             Ok(turn) => turn,
             Err(until) => return Step::Wait(Some(until)),
         };
-        if let Some(under) = searching.lane(id, |lane| lane.under.take()).flatten() {
+        // One that is of no use now is dropped, and is searched for again.
+        let usenet = self.seeds_usenet_jobs().await;
+        if let Some(under) = searching
+            .lane(id, |lane| lane.under.take())
+            .flatten()
+            .filter(|under| usenet || under.searchee.kind == CrossSeedSourceKind::Torrent)
+        {
             let failed = self.fetch_next(source, under, &mut turn).await;
             return self.stepped(&turn, failed);
         }
-        let (searchee, from) = match self.next_searchee(source, now, sweep_at).await {
+        let (searchee, from) = match self.next_searchee(source, usenet, now, sweep_at).await {
             Ok(Some(next)) => next,
             Ok(None) => {
                 return Step::Wait(Some(if now < sweep_at {
@@ -923,11 +929,13 @@ impl RssService {
         }
     }
 
-    // The next torrent to search for on source `id`: one whose download
-    // ended, then one of the sweep, which begins once it is due.
+    // The next to search for on source `id`: a torrent whose download ended,
+    // then one of the sweep, which begins once it is due and is of finished
+    // Usenet jobs too with `usenet`.
     async fn next_searchee(
         &self,
         source: &SearchSource,
+        usenet: bool,
         now: i64,
         sweep_at: i64,
     ) -> Result<Option<(Searchee, Of)>, SearchSourceFault> {
@@ -938,7 +946,9 @@ impl RssService {
             .flatten()
         {
             // Taken off once it is read: a read that fails loses none.
-            let searchee = self.searchee(id, job_id, now).await?;
+            let searchee = self
+                .searchee(id, CrossSeedSourceKind::Torrent, job_id, now)
+                .await?;
             searching.lane(id, |lane| lane.finished.pop_front());
             if let Some(searchee) = searchee {
                 return Ok(Some((searchee, Of::Finished)));
@@ -965,12 +975,19 @@ impl RssService {
                 if sweep.left == 0 {
                     return None;
                 }
-                Some((sweep.page.front().map(|next| next.job_id), sweep.phase))
+                Some((
+                    sweep.page.front().map(|next| (next.kind, next.job_id)),
+                    sweep.phase,
+                ))
             });
             match next.flatten() {
-                Some((Some(job_id), _)) => {
+                Some((Some((kind, job_id)), _)) => {
                     // The page may be hours old.
-                    let searchee = self.searchee(id, job_id, now).await?;
+                    let searchee = if usenet || kind == CrossSeedSourceKind::Torrent {
+                        self.searchee(id, kind, job_id, now).await?
+                    } else {
+                        None
+                    };
                     searching.lane(id, |lane| {
                         if let Some(sweep) = &mut lane.sweep {
                             sweep.page.pop_front();
@@ -986,7 +1003,7 @@ impl RssService {
                     return Ok(None);
                 }
                 Some((None, phase)) => {
-                    let (page, phase) = self.page(id, phase, now).await?;
+                    let (page, phase) = self.page(id, usenet, phase, now).await?;
                     searching.lane(id, |lane| {
                         if let Some(sweep) = &mut lane.sweep {
                             (sweep.page, sweep.phase) = (page, phase);
@@ -1000,11 +1017,12 @@ impl RssService {
     async fn searchee(
         &self,
         id: u32,
+        kind: CrossSeedSourceKind,
         job_id: JobId,
         now: i64,
     ) -> Result<Option<Searchee>, SearchSourceFault> {
         Ok(self
-            .ask(move |db| db.cross_seed_searchee(id, job_id, again(now)))
+            .ask(move |db| db.cross_seed_searchee(id, kind, job_id, again(now)))
             .await?)
     }
 
@@ -1012,13 +1030,14 @@ impl RssService {
     async fn page(
         &self,
         id: u32,
+        usenet: bool,
         phase: Phase,
         now: i64,
     ) -> Result<(VecDeque<Searchee>, Phase), SearchSourceFault> {
         Ok(match phase {
             Phase::Never(after) => {
                 let page = self
-                    .ask(move |db| db.cross_seed_never_searched(id, after, PAGE))
+                    .ask(move |db| db.cross_seed_never_searched(id, usenet, after, PAGE))
                     .await?;
                 let next = match page.last() {
                     Some(last) if page.len() == PAGE => Phase::Never(Some(last.job_id)),
@@ -1028,7 +1047,7 @@ impl RssService {
             }
             Phase::Again(after) => {
                 let page = self
-                    .ask(move |db| db.cross_seed_search_again(id, again(now), after, PAGE))
+                    .ask(move |db| db.cross_seed_search_again(id, usenet, again(now), after, PAGE))
                     .await?;
                 let next = match page.last() {
                     Some((place, _)) if page.len() == PAGE => Phase::Again(Some(*place)),
@@ -1055,7 +1074,7 @@ impl RssService {
     ) -> bool {
         let (id, asked) = (source.id, source.asked());
         let now = self.now();
-        let job_id = searchee.job_id;
+        let (kind, job_id) = (searchee.kind, searchee.job_id);
         let noted = match &came {
             Ok(All::Taken) => true,
             Ok(All::Left) => false,
@@ -1067,7 +1086,7 @@ impl RssService {
         }
         if noted
             && let Err(error) = self
-                .ask(move |db| db.note_cross_seed_search(asked, job_id, now))
+                .ask(move |db| db.note_cross_seed_search(asked, kind, job_id, now))
                 .await
         {
             came = Err(error.into());

@@ -2947,6 +2947,7 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.attempts": "시도 횟수",
   "next.crossSeed.route": "크로스 시드 검색",
   "next.crossSeed.fullCheck": "모든 조각 확인",
+  "next.crossSeed.usenetJobs": "완료된 Usenet 작업에서 크로스 시드",
   "next.crossSeed.search": "크로스 시드 검색",
   "next.crossSeed.searchSources": "검색 소스",
   "next.crossSeed.searchSource": "검색 소스",

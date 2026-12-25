@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::torrents::TorrentRecord;
-use weaver_server_core::torrents::model::{CrossSeed, CrossSeedOrigin, LinkKind};
+use weaver_server_core::torrents::model::{
+    CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, LinkKind,
+};
 
 use super::*;
 
@@ -94,7 +96,9 @@ fn place(rig: &Rig, origin: CrossSeedOrigin, prefix: &str) {
             name: format!("{prefix} {}", of.name),
             queue_position: job_id.0 as i64,
             cross_seed: Some(CrossSeed {
+                source_kind: Some(CrossSeedSourceKind::Torrent),
                 source: Some(of.job_id),
+                usenet_source: None,
                 link: Some(LinkKind::Cloned),
                 origin: Some(origin),
                 origin_id: None,

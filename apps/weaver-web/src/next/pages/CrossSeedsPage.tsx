@@ -8,6 +8,7 @@ import { CROSS_SEED_SNATCHES_QUERY } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   crossSeedOriginKey,
+  crossSeedSourceKindKey,
   snatchDecisionKey,
   snatchStateKey,
   type CrossSeedSnatchPage,
@@ -145,6 +146,23 @@ function CrossSeedActivity() {
                       </Link>
                     )}
                   </span>
+                  {item.sourceKind === null ? null : (
+                    <span className="flex min-w-0 items-baseline gap-1 text-[11.5px] text-wv-muted">
+                      <span className="truncate">
+                        {t("next.crossSeed.source")} ·{" "}
+                        {t(crossSeedSourceKindKey(item.sourceKind))}
+                      </span>
+                      {item.sourceJobId === null ? null : (
+                        <Link
+                          to={`/jobs/${item.sourceJobId}`}
+                          aria-label={`${t(crossSeedSourceKindKey(item.sourceKind))} #${item.sourceJobId}`}
+                          className="flex-none text-wv-accent hover:underline"
+                        >
+                          #{item.sourceJobId}
+                        </Link>
+                      )}
+                    </span>
+                  )}
                   {item.nextAttemptAt === null ? null : (
                     <span className="truncate text-[11.5px] text-wv-muted">
                       {t("next.crossSeed.nextAttempt", {

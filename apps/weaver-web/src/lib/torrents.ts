@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import type { CrossSeedLink, CrossSeedOrigin } from "./cross-seeds.ts";
+import type {
+  CrossSeedLink,
+  CrossSeedOrigin,
+  CrossSeedSourceKind,
+} from "./cross-seeds.ts";
 import type { Translate } from "@/lib/context/translate-context";
 import type { ResolvedBy } from "./test-via.ts";
 
@@ -433,7 +437,9 @@ export interface TorrentData
   firstLastPieceFirst: boolean;
   /** The torrent its files were made from; null for one that is no cross-seed. */
   crossSeedOf: number | null;
+  crossSeedUsenetJobId: number | null;
   crossSeedOrigin: CrossSeedOrigin | null;
+  crossSeedSourceKind: CrossSeedSourceKind | null;
   crossSeedLink: CrossSeedLink | null;
   trackers: TorrentTrackerData[];
 }

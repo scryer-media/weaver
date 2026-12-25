@@ -301,6 +301,8 @@ pub struct Delivered {
     pub from: String,
     pub depth: u32,
     pub whole: bool,
+    // How many bytes it is, when that is known.
+    pub length: Option<u64>,
     // The CRC32 its object's headers state for its bytes, when they do.
     pub crc32: Option<u32>,
 }
@@ -787,6 +789,7 @@ impl<F: Fn(&str) -> bool, R: Fn(NodeId, MemberId) -> Described> Walk<'_, F, R> {
                 from: member.name.clone(),
                 depth: self.tree.member_depth(node, member.id),
                 whole,
+                length: member.length,
                 crc32: member.crc32,
             },
             unarrived,

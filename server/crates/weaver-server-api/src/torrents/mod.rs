@@ -19,6 +19,7 @@ use std::sync::{Arc, OnceLock};
 use async_graphql::{Context, Lookahead, Result};
 use weaver_server_core::Protocol;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::torrents::model::CrossSeedSourceKind;
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::snapshot::TorrentRow;
 use weaver_server_core::torrents::service::{ListError, NotReady, TorrentService, TorrentSettings};
@@ -58,6 +59,7 @@ crate::selected_field::selected_fields! {
         MagnetLink => "magnetLink",
         WebSeeds => "webSeeds",
         CrossSeedOf => "crossSeedOf",
+        CrossSeedUsenetJobId => "crossSeedUsenetJobId",
     }
 }
 
@@ -104,8 +106,9 @@ struct SharedRows {
 
 /// The magnet links, web seeds and cross-seed sources a list of torrents
 /// shares: each read in one load for every torrent of the list, and only
-/// when one of them asks for its `magnetLink`, its `webSeeds` or its
-/// `crossSeedOf`. A torrent read alone has none, and loads its own.
+/// when one of them asks for its `magnetLink`, its `webSeeds`, its
+/// `crossSeedOf` or its `crossSeedUsenetJobId`. A torrent read alone has
+/// none, and loads its own.
 #[derive(Clone, Default)]
 pub struct MagnetShare(Option<Arc<SharedMagnets>>);
 
@@ -113,7 +116,7 @@ struct SharedMagnets {
     ids: Vec<JobId>,
     links: tokio::sync::OnceCell<HashMap<JobId, String>>,
     web_seeds: tokio::sync::OnceCell<HashMap<JobId, Vec<String>>>,
-    sources: tokio::sync::OnceCell<HashMap<JobId, JobId>>,
+    sources: tokio::sync::OnceCell<HashMap<JobId, (CrossSeedSourceKind, JobId)>>,
 }
 
 impl std::fmt::Debug for MagnetShare {
@@ -181,10 +184,15 @@ impl MagnetShare {
         found.ok_or_else(|| not_found(format!("torrent {id} left before its web seeds were read")))
     }
 
-    /// The torrent the torrent `id` was made from, while that one is here:
-    /// from the share's one load when there is a share, else from a load of
-    /// its own.
-    pub(crate) async fn source(&self, ctx: &Context<'_>, id: u64) -> Result<Option<u64>> {
+    /// The job the torrent `id` was made from, when that is of `kind` and
+    /// while it is here: from the share's one load when there is a share,
+    /// else from a load of its own.
+    pub(crate) async fn source(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        kind: CrossSeedSourceKind,
+    ) -> Result<Option<u64>> {
         let service = service(ctx)?;
         let job_id = JobId(id);
         let source = match &self.0 {
@@ -198,7 +206,8 @@ impl MagnetShare {
                 .await
                 .map(|mut sources| sources.remove(&job_id)),
         };
-        Ok(source.map_err(state_error)?.map(|source| source.0))
+        let source = source.map_err(state_error)?;
+        Ok(source.and_then(|(of, source)| (of == kind).then_some(source.0)))
     }
 }
 

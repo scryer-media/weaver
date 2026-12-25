@@ -1,5 +1,6 @@
 # Write. Adds a .torrent as a cross-seed of a complete torrent held here.
-# Its files are linked from that torrent's. Only matchMode PARTIAL downloads
+# Or of a finished Usenet job, with crossSeedUsenetJobs on: sourceKind USENET.
+# Its files are linked from that one's. Only matchMode PARTIAL downloads
 # any: bytesLeft, by itself (start DOWNLOADS) or once resumed (WAITS). Left
 # out, matchMode is the setting's. Start CHECKS seeds once checked. Needs the operator's yes. Scope: CONTROL.
 # Variables: {"input": {"source": {"metainfoBase64": "<base64>"}, "matchMode": "STRICT"}}
@@ -10,6 +11,7 @@ mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
   submitCrossSeed(input: $input) {
     added {
       id
+      sourceKind
       sourceId
       proof
       link

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Cross-seeds: torrents seeded from links to another torrent's files. What
+// Cross-seeds: torrents seeded from links to another torrent's files, or to
+// those a finished Usenet job delivered. What
 // was made from what, what was asked for, and the operator's own add.
 
 use async_graphql::{
@@ -13,11 +14,11 @@ use chrono::{DateTime, Utc};
 use weaver_server_core::jobs::class::CrossSeedAsker;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::settings::model::CrossSeedMatch;
-use weaver_server_core::torrents::model::{CrossSeedOrigin, LinkKind};
+use weaver_server_core::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind, LinkKind};
 use weaver_server_core::torrents::service::cross_seed::{
-    CrossSeedOutcome, CrossSeedRefusal, CrossSeedStart, CrossSeeded, ListedSnatch, MatchRefusal,
-    PlaceRefusal, Proof, ProofRefusal, Reached, ReadCause, SnatchDecision, SnatchPlace,
-    SnatchState, Unseen,
+    CrossSeedOutcome, CrossSeedProof, CrossSeedRefusal, CrossSeedStart, CrossSeeded, ListedSnatch,
+    MatchRefusal, PlaceRefusal, Proof, ProofRefusal, Reached, ReadCause, SnatchDecision,
+    SnatchPlace, SnatchState, Unseen,
 };
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource, StateFault};
@@ -53,6 +54,25 @@ impl From<CrossSeedOrigin> for CrossSeedOriginGql {
             CrossSeedOrigin::Feed => Self::Feed,
             CrossSeedOrigin::Search => Self::Search,
             CrossSeedOrigin::Announce => Self::Announce,
+        }
+    }
+}
+
+/// What a cross-seed's files were made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedSourceKind")]
+pub enum CrossSeedSourceKindGql {
+    /// Another torrent's files.
+    Torrent,
+    /// The files a finished Usenet job delivered.
+    Usenet,
+}
+
+impl From<CrossSeedSourceKind> for CrossSeedSourceKindGql {
+    fn from(kind: CrossSeedSourceKind) -> Self {
+        match kind {
+            CrossSeedSourceKind::Torrent => Self::Torrent,
+            CrossSeedSourceKind::Usenet => Self::Usenet,
         }
     }
 }
@@ -365,6 +385,11 @@ pub struct CrossSeedSnatchGql {
     pub next_attempt_at: Option<DateTime<Utc>>,
     /// The torrent added for it; null for none, or one removed since.
     pub made_job_id: Option<u64>,
+    /// What that torrent's files were made from; null when there is none.
+    pub source_kind: Option<CrossSeedSourceKindGql>,
+    /// The job id of the torrent or the Usenet job they were made from; null
+    /// once that is gone, and when there is none.
+    pub source_job_id: Option<u64>,
 }
 
 impl From<&ListedSnatch> for CrossSeedSnatchGql {
@@ -394,6 +419,8 @@ impl From<&ListedSnatch> for CrossSeedSnatchGql {
                 .next_attempt_at
                 .map(|at| ms_to_datetime(at.saturating_mul(1_000))),
             made_job_id: listed.made.map(|made| made.0),
+            source_kind: listed.source_kind.map(Into::into),
+            source_job_id: listed.source.map(|source| source.0),
         }
     }
 }
@@ -468,14 +495,18 @@ pub enum CrossSeedProofGql {
     ByPieceHashes,
     /// Pieces of each file were read and checked.
     ByReading,
+    /// By the check of every piece it begins with, as every cross-seed of a
+    /// Usenet job is: nothing is announced or seeded before that ends.
+    ByFullCheck,
 }
 
-impl From<Proof> for CrossSeedProofGql {
-    fn from(proof: Proof) -> Self {
+impl From<CrossSeedProof> for CrossSeedProofGql {
+    fn from(proof: CrossSeedProof) -> Self {
         match proof {
-            Proof::ByRoot => Self::ByRoot,
-            Proof::ByPieceHashes => Self::ByPieceHashes,
-            Proof::ByReading { .. } => Self::ByReading,
+            CrossSeedProof::Before(Proof::ByRoot) => Self::ByRoot,
+            CrossSeedProof::Before(Proof::ByPieceHashes) => Self::ByPieceHashes,
+            CrossSeedProof::Before(Proof::ByReading { .. }) => Self::ByReading,
+            CrossSeedProof::ByFullCheck => Self::ByFullCheck,
         }
     }
 }
@@ -501,16 +532,19 @@ pub enum CrossSeedStartGql {
 pub struct CrossSeedAddedGql {
     /// Its job id.
     pub id: u64,
-    /// The job id of the torrent whose files it seeds.
+    /// Whether the files it seeds are a torrent's or a Usenet job's.
+    pub source_kind: CrossSeedSourceKindGql,
+    /// The job id of the torrent or the finished Usenet job whose files it
+    /// seeds.
     pub source_id: u64,
     /// How its files were proven to be its own.
     pub proof: CrossSeedProofGql,
-    /// How they were made from the other torrent's.
+    /// How they were made from those.
     pub link: CrossSeedLinkGql,
     /// What it does first.
     pub start: CrossSeedStartGql,
-    /// How many bytes it has to download: those of every piece a file the
-    /// other torrent lacks has a part in.
+    /// How many bytes it has to download: those of every piece a file its
+    /// source lacks has a part in.
     pub bytes_left: u64,
 }
 
@@ -524,6 +558,7 @@ impl From<CrossSeeded> for CrossSeedAddedGql {
         };
         Self {
             id: added.job_id.0,
+            source_kind: added.source_kind.into(),
             source_id: added.source.0,
             proof: added.proof.into(),
             link: added.link.into(),
@@ -1223,8 +1258,9 @@ mod tests {
         for (start, told, left) in starts {
             let added = CrossSeedAddedGql::from(CrossSeeded {
                 job_id: JobId(8),
+                source_kind: CrossSeedSourceKind::Torrent,
                 source: JobId(7),
-                proof: Proof::ByReading { pieces: 3 },
+                proof: CrossSeedProof::Before(Proof::ByReading { pieces: 3 }),
                 link: LinkKind::HardLinked,
                 start,
             });

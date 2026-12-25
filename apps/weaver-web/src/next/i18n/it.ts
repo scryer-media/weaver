@@ -3052,6 +3052,7 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.attempts": "Tentativi",
   "next.crossSeed.route": "Ricerca cross-seed",
   "next.crossSeed.fullCheck": "Controlla ogni parte",
+  "next.crossSeed.usenetJobs": "Cross-seed dai processi Usenet completati",
   "next.crossSeed.search": "Cerca cross-seed",
   "next.crossSeed.searchSources": "Fonti di ricerca",
   "next.crossSeed.searchSource": "Fonte di ricerca",

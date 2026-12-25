@@ -2792,6 +2792,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.crossSeed.attempts": "嘗試次數",
   "next.crossSeed.route": "輔種搜尋",
   "next.crossSeed.fullCheck": "檢查每個分塊",
+  "next.crossSeed.usenetJobs": "從已完成的 Usenet 工作輔種",
   "next.crossSeed.search": "搜尋輔種",
   "next.crossSeed.searchSources": "搜尋來源",
   "next.crossSeed.searchSource": "搜尋來源",

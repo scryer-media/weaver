@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   crossSeedAddedText,
   crossSeedOriginKey,
+  crossSeedSourceKindKey,
   crossSeedRefusalText,
   crossSeedSearchRouteKey,
   crossSeedStateKey,
@@ -15,6 +16,7 @@ import {
   searchSourceTestText,
   snatchDecisionKey,
   type CrossSeedOrigin,
+  type CrossSeedSourceKind,
   type CrossSeedRefusal,
   type CrossSeedRefusalCode,
   type CrossSeedRefusalReason,
@@ -111,6 +113,9 @@ test("every origin, decision and reason the server names has a text", () => {
     const key = crossSeedOriginKey(origin as CrossSeedOrigin);
     assert.ok(en[key], origin);
   }
+  for (const kind of served("CrossSeedSourceKind")) {
+    assert.ok(en[crossSeedSourceKindKey(kind as CrossSeedSourceKind)], kind);
+  }
   for (const decision of served("CrossSeedSnatchDecision")) {
     const key = snatchDecisionKey(decision as SnatchDecision);
     assert.ok(en[key], decision);
@@ -134,7 +139,11 @@ test("every origin, decision and reason the server names has a text", () => {
 });
 
 test("one added says what is left of it, and whether it waits", () => {
-  const added = { sourceId: 7, bytesLeft: 2048 };
+  const added = {
+    sourceKind: "TORRENT" as const,
+    sourceId: 7,
+    bytesLeft: 2048,
+  };
   assert.equal(
     crossSeedAddedText(t, formatSize, {
       ...added,
@@ -158,6 +167,15 @@ test("one added says what is left of it, and whether it waits", () => {
   assert.equal(
     crossSeedAddedText(t, formatSize, { ...added, start: "WAITS" }),
     "Added as a cross-seed of #7 · 2.0 KB left, resume it to download",
+  );
+  assert.equal(
+    crossSeedAddedText(t, formatSize, {
+      ...added,
+      sourceKind: "USENET",
+      start: "CHECKS",
+      bytesLeft: 0,
+    }),
+    "Added as a cross-seed of #7 · Usenet · seeds once checked",
   );
 });
 

@@ -10,10 +10,11 @@
 // by an add and by the pass over torrents stored before.
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_cross_seed::title::{bare, stem, title_key, whole};
+use weaver_server_cross_seed::title::{stem, whole};
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
 use weaver_server_db::persistence::{StateError, TorrentColumn};
-use weaver_server_jobs::jobs::duplicate::short_digest;
+use weaver_server_history::history::cross_seed_sources::key_of;
+pub use weaver_server_history::history::cross_seed_sources::title_args;
 
 use super::file_index::totals_about;
 use super::persistence::update_column_tx;
@@ -37,38 +38,28 @@ pub fn by_title_sql(held: Held, sized: bool) -> String {
         Held::Complete => "IS NOT NULL",
         Held::Unfinished => "IS NULL",
     };
+    keyed_sql(
+        "torrents",
+        &format!(" AND completed_at_ms {ended} AND retiring IS NULL"),
+        sized,
+    )
+}
+
+// The jobs of `table` with either of two keys, as either of theirs, that are
+// `also` so. Its binds are `keyed_args`.
+pub(super) fn keyed_sql(table: &str, also: &str, sized: bool) -> String {
     let total = if sized {
         " AND total_length BETWEEN {} AND {}"
     } else {
         ""
     };
-    let of = |column| {
-        format!(
-            "SELECT job_id FROM torrents \
-              WHERE {column} = {{}}{total} \
-                AND completed_at_ms {ended} AND retiring IS NULL"
-        )
-    };
+    let of = |column| format!("SELECT job_id FROM {table} WHERE {column} = {{}}{total}{also}");
     let each = KEYED_BY.map(of).join(" UNION ");
     format!("{each} ORDER BY job_id LIMIT {{}}")
 }
 
 // The columns looked in, for the first key and for the second.
 const KEYED_BY: [&str; 4] = ["title_key", "title_key_bare", "title_key", "title_key_bare"];
-
-// The key kept for `name`; None for a name with no letter or digit, which is
-// like no other.
-fn key_of(name: &str) -> Option<[u8; 16]> {
-    title_key(name).map(|key| short_digest(key.as_bytes()))
-}
-
-/// The values of `title_key` and `title_key_bare` beside `name`, the name of
-/// a torrent whose one file is called `only`, when it is of one.
-pub fn title_args(name: &str, only: Option<&str>) -> [SqlArg; 2] {
-    let bare = only.and_then(|only| bare(name, only));
-    [key_of(whole(name)), bare.and_then(key_of)]
-        .map(|key| SqlArg::OptBytes(key.map(|key| key.to_vec())))
-}
 
 // The keys of each of `torrents`, a torrent's name and its one file's,
 // written in `tx`.
@@ -111,16 +102,11 @@ pub trait TorrentTitleQueries {
     fn unfinished_torrent_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError>;
 }
 
-fn titled<T: TorrentDatabase + ?Sized>(
-    db: &T,
-    held: Held,
-    name: &str,
-    size: Option<u64>,
-    limit: usize,
-) -> Result<Vec<JobId>, StateError> {
-    let Some(whole) = key_of(whole(name)) else {
-        return Ok(Vec::new());
-    };
+// What `keyed_sql` binds for what may be called `name` and be of about
+// `size`, whether that is a range of it, and `limit`. None for a name that is
+// like no other.
+pub(super) fn keyed_args(name: &str, size: Option<u64>, limit: usize) -> Option<Vec<SqlArg>> {
+    let whole = key_of(whole(name))?;
     let stem = key_of(stem(name)).unwrap_or(whole);
     let about = size.map(|size| <[i64; 2]>::from(totals_about(size)));
     let mut args = Vec::with_capacity(3 * KEYED_BY.len() + 1);
@@ -129,7 +115,20 @@ fn titled<T: TorrentDatabase + ?Sized>(
         args.extend(about.into_iter().flatten().map(SqlArg::I64));
     }
     args.push(SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
-    let sql = by_title_sql(held, about.is_some());
+    Some(args)
+}
+
+fn titled<T: TorrentDatabase + ?Sized>(
+    db: &T,
+    held: Held,
+    name: &str,
+    size: Option<u64>,
+    limit: usize,
+) -> Result<Vec<JobId>, StateError> {
+    let Some(args) = keyed_args(name, size, limit) else {
+        return Ok(Vec::new());
+    };
+    let sql = by_title_sql(held, size.is_some());
     let datastore = db.borrow().datastore();
     db.borrow().run_sql_blocking_read(async move {
         SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)

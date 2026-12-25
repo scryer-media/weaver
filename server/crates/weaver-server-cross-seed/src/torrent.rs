@@ -85,6 +85,34 @@ impl Torrent {
         })
     }
 
+    // What is not a torrent, as one with these files, each a path and a
+    // length: it has no hash, and no piece of it is known.
+    pub fn of_files(files: impl IntoIterator<Item = (String, u64)>) -> Self {
+        let mut total = 0u64;
+        let files = files
+            .into_iter()
+            .map(|(path, length)| {
+                let offset = total;
+                total = total.saturating_add(length);
+                TorrentFile {
+                    path,
+                    length,
+                    offset,
+                    root: None,
+                    padding: false,
+                }
+            })
+            .collect();
+        Self {
+            hashes: InfoHashes { v1: None, v2: None },
+            piece_length: 1,
+            total,
+            files,
+            v1: None,
+            layers: Vec::new(),
+        }
+    }
+
     // Every file it lists, padding with them, by index.
     pub fn files(&self) -> &[TorrentFile] {
         &self.files

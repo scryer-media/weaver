@@ -3134,6 +3134,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.attempts": "Спроби",
   "next.crossSeed.route": "Пошук крос-сидів",
   "next.crossSeed.fullCheck": "Перевіряти кожну частину",
+  "next.crossSeed.usenetJobs": "Крос-сидинг із завершених завдань Usenet",
   "next.crossSeed.search": "Шукати крос-сиди",
   "next.crossSeed.searchSources": "Джерела пошуку",
   "next.crossSeed.searchSource": "Джерело пошуку",

@@ -368,6 +368,44 @@ async fn a_release_like_nothing_held_is_not_asked_for() {
     assert_eq!(told.asked(), 1);
 }
 
+// A release named as a finished Usenet job is, and of about its size, is
+// asked for while that is on. Off, none is looked for: with nothing to read,
+// nothing fails.
+#[tokio::test]
+async fn a_release_like_a_finished_job_is_asked_for_only_while_that_is_on() {
+    let tool = |size| Announcement {
+        name: "Tool 1.2".to_owned(),
+        size,
+        ..release("a")
+    };
+    let told = Told::new();
+    finished_job(&told.db, 8, "tool-1.2", SIZE);
+    with_finished_jobs(&told.service, true).await;
+    for unlike in [
+        tool(Some(SIZE * 103 / 100)),
+        Announcement {
+            name: "Tool 1.3".to_owned(),
+            ..tool(None)
+        },
+    ] {
+        assert_eq!(told.told(unlike).await, Announced::Nothing);
+    }
+    for like in [None, Some(SIZE * 101 / 100)] {
+        assert_eq!(told.told(tool(like)).await, Announced::Taken);
+    }
+    told.service.fetch_announced().await;
+    assert_eq!(told.asked(), 1);
+
+    let told = Told::new();
+    finished_job(&told.db, 8, "tool-1.2", SIZE);
+    with_finished_jobs(&told.service, false).await;
+    no_finished_jobs(&told.db);
+    for like in [None, Some(SIZE)] {
+        assert_eq!(told.told(tool(like)).await, Announced::Nothing);
+    }
+    assert_eq!(told.snatch("a"), None);
+}
+
 // The cookie goes with the link and nothing else is asked with it; the
 // torrents are told who asks, and the release is answered as they decided.
 #[tokio::test]

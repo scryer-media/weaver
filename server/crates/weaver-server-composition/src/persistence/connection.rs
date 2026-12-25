@@ -37,6 +37,7 @@ pub use crate::operations::{
 };
 pub use crate::rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenItemRow};
 pub use weaver_server_auth::auth::{ApiKeyRow, AuthCredentials};
+use weaver_server_postproc::post_processing::job_repository::LeftFiles;
 
 const SQLITE_WRITE_QUEUE_CAPACITY: usize = 128;
 
@@ -108,9 +109,8 @@ enum DbWriteCommand {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: Box<crate::history::JobHistoryRow>,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        // The files the job left in its output that are not whole, relative
-        // to the output folder; `None` when nothing could say which.
-        incomplete_files: Option<Arc<[String]>>,
+        // What the job left in its output.
+        left: LeftFiles,
         // Fired once the archive transaction has committed and the row has
         // been re-cached, so callers can hold a terminal event until the
         // history row is queryable through the read paths.
@@ -245,7 +245,7 @@ struct KeptArchive {
 #[derive(Clone, Debug)]
 enum ArchiveOf {
     ActiveJob {
-        incomplete_files: Option<Arc<[String]>>,
+        left: LeftFiles,
     },
     Torrent {
         status: crate::jobs::model::CopiedHistoryStatus,
@@ -356,11 +356,11 @@ fn archive_one(
     // a no-op, rather than resurrecting the just-deleted row.
     let observed_generation = writer.job_history_cache_generation();
     let archived = match of {
-        ArchiveOf::ActiveJob { incomplete_files } => writer.archive_job_with_terminal_cause(
+        ArchiveOf::ActiveJob { left } => writer.archive_job_with_terminal_cause(
             job_id,
             history,
             *typed_terminal_cause,
-            incomplete_files.clone(),
+            left.clone(),
         ),
         ArchiveOf::Torrent {
             status,
@@ -533,7 +533,7 @@ async fn execute_write_command(
             job_id,
             history,
             typed_terminal_cause,
-            incomplete_files,
+            left,
             committed,
         } => {
             let blocking = writer.clone();
@@ -544,7 +544,7 @@ async fn execute_write_command(
                     history,
                     typed_terminal_cause,
                     committed,
-                    of: ArchiveOf::ActiveJob { incomplete_files },
+                    of: ArchiveOf::ActiveJob { left },
                 };
                 archive_kept(&blocking, &failures, &mut archive, false)
                     .err()
@@ -1927,7 +1927,7 @@ impl Database {
             job_id,
             history: Box::new(history),
             typed_terminal_cause: None,
-            incomplete_files: None,
+            left: LeftFiles::default(),
             committed: None,
         };
         self.try_send_with_retry(command, WriteLabel::Archive)
@@ -1943,18 +1943,22 @@ impl Database {
         history: crate::history::JobHistoryRow,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
     ) -> Result<oneshot::Receiver<()>, StateError> {
-        self.try_queue_delivered_archive(job_id, history, typed_terminal_cause, None)
+        self.try_queue_delivered_archive(
+            job_id,
+            history,
+            typed_terminal_cause,
+            LeftFiles::default(),
+        )
     }
 
-    // As `try_queue_archive_job_with_terminal_cause`, with the files the job
-    // left in its output that are not whole, relative to the output folder,
-    // written with its history row.
+    // As `try_queue_archive_job_with_terminal_cause`, with what the job left
+    // in its output, written with its history row.
     pub fn try_queue_delivered_archive(
         &self,
         job_id: weaver_server_base::jobs::ids::JobId,
         history: crate::history::JobHistoryRow,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        incomplete_files: Option<Arc<[String]>>,
+        left: LeftFiles,
     ) -> Result<oneshot::Receiver<()>, StateError> {
         let (committed_tx, committed_rx) = oneshot::channel();
         self.try_send_with_retry(
@@ -1962,7 +1966,7 @@ impl Database {
                 job_id,
                 history: Box::new(history),
                 typed_terminal_cause,
-                incomplete_files,
+                left,
                 committed: Some(committed_tx),
             },
             WriteLabel::Archive,

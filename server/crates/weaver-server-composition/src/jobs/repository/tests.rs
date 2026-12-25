@@ -15,6 +15,7 @@ use crate::post_processing::effects::PostProcessingEffectsQueries;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use weaver_server_disk::store::Location;
+use weaver_server_postproc::post_processing::job_repository::LeftFiles;
 
 use crate::StateError;
 use crate::jobs::assembly::{DetectedArchiveIdentity, DetectedArchiveKind};
@@ -1531,7 +1532,11 @@ async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
             JobId(7),
             row.clone(),
             None,
-            incomplete.map(|paths| paths.iter().map(|path| path.to_string()).collect()),
+            LeftFiles {
+                incomplete: incomplete
+                    .map(|paths| paths.iter().map(|path| path.to_string()).collect()),
+                sources: None,
+            },
         )
         .unwrap()
     };
@@ -1578,6 +1583,129 @@ async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
     assert_eq!(among(&asked), ["E04.mkv"]);
     assert!(db.delete_job_history(7).unwrap());
     assert_eq!(stored(), 0);
+}
+
+// What a finished job has for a cross-seed is written with its history row,
+// and only for a caller that names files: finishing again replaces it, a new
+// name is found by, and it leaves with the entry or its files. A torrent of
+// the same id keeps its own searches.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_job_has_for_a_cross_seed_goes_with_its_history_row() {
+    use crate::history::nzbget_state::HistoryNzbgetStateQueries;
+    use crate::history::persistence::HistoryPersistenceRecordArchivedHistoryFilesInternalQueries;
+    use crate::jobs::model::JobUpdate;
+    use crate::torrents::usenet_sources::UsenetSourceQueries;
+    use weaver_server_history::history::cross_seed_sources::SourceFile;
+    let db = Database::open_in_memory().unwrap();
+    let finish = |sources: Option<&[(&str, u64)]>| {
+        db.create_active_job(&sample_job(7)).unwrap();
+        let sources = sources.map(|files| {
+            let files = files.iter().map(|(path, length)| SourceFile {
+                path: path.to_string(),
+                length: *length,
+            });
+            files.collect()
+        });
+        let row = JobHistoryRow {
+            name: "tool-1.2".into(),
+            output_dir: Some("/data/tool-1.2".into()),
+            ..finished(7)
+        };
+        let left = LeftFiles {
+            incomplete: None,
+            sources,
+        };
+        db.try_queue_delivered_archive(JobId(7), row, None, left)
+            .unwrap()
+    };
+    let rows = || {
+        [
+            "cross_seed_usenet_jobs",
+            "cross_seed_usenet_files",
+            "cross_seed_searches",
+        ]
+        .map(|table| fetch_i64(&db, format!("SELECT COUNT(*) FROM {table}"), vec![]))
+    };
+    let searched = |id: i64| {
+        let datastore = db.datastore();
+        db.run_sql_blocking(async move {
+            for subject in ["torrent", "usenet"] {
+                SqlRuntime::execute(
+                    datastore.write_exec(),
+                    "INSERT INTO cross_seed_searches \
+                            (job_id, subject, search_source_id, first_at, last_at) \
+                     VALUES ({}, {}, {}, 1, 1)",
+                    &[
+                        SqlArg::I64(7),
+                        SqlArg::Text(subject.into()),
+                        SqlArg::I64(id),
+                    ],
+                )
+                .await?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    };
+    let execute = |sql: &'static str| {
+        let datastore = db.datastore();
+        db.run_sql_blocking(
+            async move { SqlRuntime::execute(datastore.write_exec(), sql, &[]).await },
+        )
+        .unwrap();
+    };
+    execute(
+        "INSERT INTO cross_seed_search_sources (id, name, method, url, enabled) \
+         VALUES (1, 'A source', 'get', 'https://files.test/', 1)",
+    );
+
+    finish(None).await.unwrap();
+    assert_eq!(rows(), [0, 0, 0]);
+
+    finish(Some(&[("tool-1.2.iso", 900), ("empty", 0)]))
+        .await
+        .unwrap();
+    assert_eq!(rows(), [1, 2, 0]);
+    let held = |name: &str| db.usenet_job_titled(name, Some(1_000)).unwrap();
+    assert!(!held("Tool 1.2"));
+    searched(1);
+    finish(Some(&[("b/tool-1.2.iso", 600), ("a.txt", 400)]))
+        .await
+        .unwrap();
+    // The searches of what it was before go too.
+    assert_eq!(rows(), [1, 2, 1]);
+    let source = db.usenet_source(JobId(7)).unwrap().unwrap();
+    assert_eq!(source.dir, "/data/tool-1.2");
+    let files = source.files.iter().map(|file| (&*file.path, file.length));
+    assert_eq!(
+        files.collect::<Vec<_>>(),
+        [("a.txt", 400), ("b/tool-1.2.iso", 600)]
+    );
+    assert!(held("Tool 1.2") && !held("Other 3.4"));
+    assert!(!db.usenet_job_titled("Tool 1.2", Some(2_000)).unwrap());
+    for (size, there) in [(1_000, true), (1_015, true), (1_100, false)] {
+        assert_eq!(db.holds_usenet_job_of_about(size).unwrap(), there, "{size}");
+    }
+
+    let renamed = JobUpdate {
+        name: Some("Other 3.4".into()),
+        ..JobUpdate::default()
+    };
+    assert!(db.update_job_history_fields(7, &renamed).unwrap());
+    assert!(!held("Tool 1.2") && held("Other 3.4"));
+
+    execute("DELETE FROM cross_seed_searches");
+    searched(1);
+    db.stamp_history_archived(&[JobId(7)], 9).unwrap();
+    assert_eq!(rows(), [0, 0, 1]);
+    assert_eq!(db.usenet_source(JobId(7)).unwrap(), None);
+
+    execute("DELETE FROM cross_seed_searches");
+    finish(Some(&[("a.txt", 400)])).await.unwrap();
+    searched(1);
+    assert_eq!(rows(), [1, 1, 2]);
+    assert!(db.delete_job_history(7).unwrap());
+    assert_eq!(rows(), [0, 0, 1]);
 }
 
 #[test]

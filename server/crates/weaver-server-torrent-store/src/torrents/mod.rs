@@ -35,6 +35,7 @@ pub mod snatches;
 pub mod status;
 pub mod storage;
 pub mod title_key;
+pub mod usenet_sources;
 pub mod writes;
 
 #[cfg(test)]

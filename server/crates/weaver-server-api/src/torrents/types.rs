@@ -24,7 +24,9 @@ use weaver_server_core::torrents::{
     UnpackEnd, UnpackResult, UnpackedFile, redacted_tracker_url,
 };
 
-use super::cross_seed::{CrossSeedLinkGql, CrossSeedOriginGql, CrossSeedPageGql};
+use super::cross_seed::{
+    CrossSeedLinkGql, CrossSeedOriginGql, CrossSeedPageGql, CrossSeedSourceKindGql,
+};
 use crate::auth::{AdminGuard, graphql_error};
 use crate::jobs::types::{decode_offset_cursor, encode_offset_cursor, ms_to_datetime};
 use crate::networking::ResolvedBy;
@@ -35,6 +37,7 @@ use crate::settings::types::{
     SeedingPolicySettings, SettingLevelGql,
 };
 use weaver_server_core::settings::SharedConfig;
+use weaver_server_core::torrents::model::CrossSeedSourceKind;
 
 /// What a torrent is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
@@ -1325,14 +1328,17 @@ pub struct TorrentGql {
     pub trackers: Vec<TorrentTrackerGql>,
     #[graphql(skip)]
     pub unpack_end: Option<UnpackEnd>,
-    /// What asked for it to be made from another torrent's files; null for
-    /// a torrent that is not a cross-seed.
+    /// What asked for it to be made from files that are here; null for a
+    /// torrent that is not a cross-seed.
     pub cross_seed_origin: Option<CrossSeedOriginGql>,
-    /// How its files were made from the other torrent's; null for a torrent
-    /// that is not a cross-seed.
+    /// Whether those files are another torrent's or a finished Usenet job's,
+    /// whether or not that is still here; null for a torrent that is not a
+    /// cross-seed.
+    pub cross_seed_source_kind: Option<CrossSeedSourceKindGql>,
+    /// How its files were made from those; null for a torrent that is not a
+    /// cross-seed.
     pub cross_seed_link: Option<CrossSeedLinkGql>,
-    /// Whether the torrent its files were made from was here when it was
-    /// read.
+    /// Whether what its files were made from was here when it was read.
     #[graphql(skip)]
     pub has_source: bool,
     #[graphql(skip)]
@@ -1379,7 +1385,23 @@ impl TorrentGql {
         if !self.has_source {
             return Ok(None);
         }
-        self.magnets.source(ctx, self.id).await
+        self.magnets
+            .source(ctx, self.id, CrossSeedSourceKind::Torrent)
+            .await
+    }
+
+    /// The job id of the finished Usenet job whose files it was made from;
+    /// null for one made from a torrent's, for one that is not a cross-seed,
+    /// and once that job is gone from the history. Read only when selected;
+    /// the torrents of one list share one load. Refused under
+    /// `torrentRowUpdates`.
+    async fn cross_seed_usenet_job_id(&self, ctx: &Context<'_>) -> Result<Option<u64>> {
+        if !self.has_source {
+            return Ok(None);
+        }
+        self.magnets
+            .source(ctx, self.id, CrossSeedSourceKind::Usenet)
+            .await
     }
 
     /// The cross-seeds made from its files, by job id: the `first` after
@@ -1590,6 +1612,11 @@ impl TorrentGql {
                 .as_ref()
                 .and_then(|placed| placed.origin)
                 .map(Into::into),
+            cross_seed_source_kind: view
+                .cross_seed
+                .as_ref()
+                .and_then(|placed| placed.source_kind)
+                .map(Into::into),
             cross_seed_link: view
                 .cross_seed
                 .as_ref()
@@ -1597,7 +1624,7 @@ impl TorrentGql {
                 .map(Into::into),
             has_source: view
                 .cross_seed
-                .is_some_and(|placed| placed.source.is_some()),
+                .is_some_and(|placed| placed.source.or(placed.usenet_source).is_some()),
             magnets: Default::default(),
         }
     }

@@ -5,7 +5,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_torrent::TorrentFormat;
 
 use super::file_index_tests::{add, execute, made};
-use super::model::CrossSeedOrigin;
+use super::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use super::persistence::TorrentsPersistenceInsertTorrentQueries;
 use super::search_sources::{
     AddedSource, AskedSource, CrossSeedSearchSources, EditedSource, LastFault, MAX_SEARCH_SOURCES,
@@ -20,6 +20,7 @@ use crate::persistence::encryption::EncryptionKey;
 use crate::persistence::sql_runtime::SqlRuntime;
 
 const KEY: &str = "s0urcesecret";
+const TORRENT: CrossSeedSourceKind = CrossSeedSourceKind::Torrent;
 
 fn header(name: &str, value: &str) -> SearchHeader {
     SearchHeader {
@@ -197,7 +198,7 @@ fn a_sources_rows_go_with_it() {
         assert_eq!(add_source(&db, SecretEdit::Clear), id);
         db.begin_cross_seed_sweep(asks(&db, id), 1).unwrap();
         for torrent in [1, 2] {
-            db.note_cross_seed_search(asks(&db, id), JobId(torrent), 5)
+            db.note_cross_seed_search(asks(&db, id), TORRENT, JobId(torrent), 5)
                 .unwrap();
         }
         assert_eq!(db.begin_snatch(key(id), 1).unwrap(), None);
@@ -213,15 +214,16 @@ fn a_sources_rows_go_with_it() {
         .map(|table| count(&db, table))
     };
     assert_eq!(rows(), [2, 4, 2, 4, 2]);
-    execute(&db, "DELETE FROM torrents WHERE job_id = 1", vec![]);
+    assert!(db.delete_torrent(JobId(1)).unwrap());
     assert_eq!(rows(), [2, 4, 2, 2, 2]);
     let gone = asks(&db, 1);
     assert!(db.delete_cross_seed_search_source(1).unwrap());
     assert!(!db.delete_cross_seed_search_source(1).unwrap());
     db.snooze_cross_seed_search_source(gone, 9).unwrap();
     db.begin_cross_seed_sweep(gone, 9).unwrap();
-    db.note_cross_seed_search(gone, JobId(2), 9).unwrap();
-    db.note_cross_seed_search(asks(&db, 2), JobId(1), 9)
+    db.note_cross_seed_search(gone, TORRENT, JobId(2), 9)
+        .unwrap();
+    db.note_cross_seed_search(asks(&db, 2), TORRENT, JobId(1), 9)
         .unwrap();
     assert_eq!(rows(), [1, 2, 1, 1, 1]);
     assert_eq!(db.snatch(key(1)).unwrap(), None);
@@ -280,7 +282,8 @@ fn nothing_is_written_of_a_source_asked_otherwise() {
         }
         db.snooze_cross_seed_search_source(was, 90).unwrap();
         db.begin_cross_seed_sweep(was, 90).unwrap();
-        db.note_cross_seed_search(was, JobId(1), 90).unwrap();
+        db.note_cross_seed_search(was, TORRENT, JobId(1), 90)
+            .unwrap();
         let begun = db.begin_search_snatch(was, [7; 32], 90).unwrap();
         assert_eq!(begun, BegunSnatch::Changed);
         assert_eq!(
@@ -334,7 +337,7 @@ fn a_search_of_a_time_to_come_is_one_of_now() {
     for id in [1, 2] {
         assert_eq!(add_source(&db, SecretEdit::Clear), id);
         for (torrent, at) in [(1, 5), (2, 900)] {
-            db.note_cross_seed_search(asks(&db, id), JobId(torrent), at)
+            db.note_cross_seed_search(asks(&db, id), TORRENT, JobId(torrent), at)
                 .unwrap();
         }
     }
@@ -344,7 +347,9 @@ fn a_search_of_a_time_to_come_is_one_of_now() {
         first_from: 0,
     };
     let read = |id| -> Vec<(i64, u64)> {
-        let page = db.cross_seed_search_again(id, again, None, 9).unwrap();
+        let page = db
+            .cross_seed_search_again(id, false, again, None, 9)
+            .unwrap();
         page.into_iter()
             .map(|(place, _)| (place.last_at, place.job_id.0))
             .collect()
@@ -425,30 +430,32 @@ fn the_torrents_to_search_for_are_read_by_page() {
     for sql in [
         "UPDATE torrents SET completed_at_ms = NULL WHERE job_id = 7",
         "UPDATE torrents SET total_length = NULL WHERE job_id = 8",
-        "INSERT INTO torrent_cross_seeds (job_id, source_job_id, origin, link_kind) \
-         VALUES (9, 1, 'operator', 'reflink')",
+        "INSERT INTO torrent_cross_seeds (job_id, source_kind, source_job_id, origin, link_kind) \
+         VALUES (9, 'torrent', 1, 'operator', 'reflink')",
     ] {
         execute(&db, sql, vec![]);
     }
     let id = add_source(&db, SecretEdit::Clear);
     // Searched for at 10, and 4 again at 20.
     for torrent in [2, 3, 4] {
-        db.note_cross_seed_search(asks(&db, id), JobId(torrent), 10)
+        db.note_cross_seed_search(asks(&db, id), TORRENT, JobId(torrent), 10)
             .unwrap();
     }
-    db.note_cross_seed_search(asks(&db, id), JobId(4), 20)
+    db.note_cross_seed_search(asks(&db, id), TORRENT, JobId(4), 20)
         .unwrap();
     // One never searched has no last search.
     let other = add_source(&db, SecretEdit::Clear);
     assert_eq!(db.last_cross_seed_searches().unwrap(), [(id, 20)].into());
-    db.note_cross_seed_search(asks(&db, other), JobId(2), 7)
+    db.note_cross_seed_search(asks(&db, other), TORRENT, JobId(2), 7)
         .unwrap();
     assert_eq!(
         db.last_cross_seed_searches().unwrap(),
         [(id, 20), (other, 7)].into()
     );
     let never = |after, limit| -> Vec<u64> {
-        let page = db.cross_seed_never_searched(id, after, limit).unwrap();
+        let page = db
+            .cross_seed_never_searched(id, false, after, limit)
+            .unwrap();
         page.into_iter().map(|searchee| searchee.job_id.0).collect()
     };
     assert_eq!(never(None, 2), [1, 5]);
@@ -458,7 +465,7 @@ fn the_torrents_to_search_for_are_read_by_page() {
             last_by,
             first_from,
         };
-        let page = db.cross_seed_search_again(id, again, after, limit);
+        let page = db.cross_seed_search_again(id, false, again, after, limit);
         page.unwrap()
             .into_iter()
             .map(|(place, _)| (place.last_at, place.job_id.0))
@@ -478,7 +485,7 @@ fn the_torrents_to_search_for_are_read_by_page() {
             last_by,
             first_from,
         };
-        let found = db.cross_seed_searchee(id, JobId(torrent), again);
+        let found = db.cross_seed_searchee(id, TORRENT, JobId(torrent), again);
         found.unwrap().is_some()
     };
     assert!(one(1, 0, 0) && one(4, 20, 10));

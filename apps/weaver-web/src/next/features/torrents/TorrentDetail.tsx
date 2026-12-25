@@ -28,6 +28,7 @@ import {
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import {
+  crossSeedSourceKindKey,
   crossSeedStateKey,
   type CrossSeedPage,
   type CrossSeedRow,
@@ -286,6 +287,28 @@ function CrossSeedSource({ id }: { id: number }) {
   return (
     <div
       data-testid={torrentIds.field("crossSeedOf")}
+      className="col-span-full min-w-0"
+    >
+      <Field
+        label={t("next.crossSeed.source")}
+        title={name}
+        value={
+          <Link to={`/jobs/${id}`} className="text-wv-accent hover:underline">
+            {name}
+          </Link>
+        }
+      />
+    </div>
+  );
+}
+
+/** The finished Usenet job a cross-seed was made from. */
+function CrossSeedUsenetJob({ id }: { id: number }) {
+  const t = useTranslate();
+  const name = `${t(crossSeedSourceKindKey("USENET"))} #${id}`;
+  return (
+    <div
+      data-testid={torrentIds.field("crossSeedUsenetJobId")}
       className="col-span-full min-w-0"
     >
       <Field
@@ -1908,6 +1931,9 @@ export function TorrentDetail({
         <GeneralGrid fields={informationFields(t, torrent, routeName)}>
           {torrent.crossSeedOf === null ? null : (
             <CrossSeedSource id={torrent.crossSeedOf} />
+          )}
+          {torrent.crossSeedUsenetJobId === null ? null : (
+            <CrossSeedUsenetJob id={torrent.crossSeedUsenetJobId} />
           )}
         </GeneralGrid>
       </DetailBlock>

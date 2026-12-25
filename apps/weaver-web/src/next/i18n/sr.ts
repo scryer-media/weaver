@@ -3036,6 +3036,7 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.attempts": "Покушаји",
   "next.crossSeed.route": "Претрага крос-сидова",
   "next.crossSeed.fullCheck": "Провери сваки део",
+  "next.crossSeed.usenetJobs": "Cross-seed из завршених Usenet послова",
   "next.crossSeed.search": "Тражи крос-сидове",
   "next.crossSeed.searchSources": "Извори претраге",
   "next.crossSeed.searchSource": "Извор претраге",

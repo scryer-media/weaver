@@ -734,7 +734,8 @@ impl<D: HistoryDatabase> HistoryPersistenceRecordArchivedHistoryFilesInternalQue
                         )
                         .await?;
                     }
-                    Ok(())
+                    // Its files are gone, so nothing can be made of them.
+                    super::cross_seed_sources::clear_tx(tx, &ids).await
                 })
             })
             .await

@@ -3036,6 +3036,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.attempts": "Yritykset",
   "next.crossSeed.route": "Cross-seed-haku",
   "next.crossSeed.fullCheck": "Tarkista jokainen osa",
+  "next.crossSeed.usenetJobs": "Cross-seed valmiista Usenet-töistä",
   "next.crossSeed.search": "Hae cross-seedejä",
   "next.crossSeed.searchSources": "Hakulähteet",
   "next.crossSeed.searchSource": "Hakulähde",

@@ -31,6 +31,17 @@ const ORIGIN_LABELS: Record<CrossSeedOrigin, string> = {
 export const crossSeedOriginKey = (origin: CrossSeedOrigin): string =>
   ORIGIN_LABELS[origin];
 
+/** What a cross-seed's files were made from. */
+export type CrossSeedSourceKind = "TORRENT" | "USENET";
+
+const SOURCE_KIND_LABELS: Record<CrossSeedSourceKind, string> = {
+  TORRENT: "next.protocol.torrent",
+  USENET: "next.protocol.usenet",
+};
+
+export const crossSeedSourceKindKey = (kind: CrossSeedSourceKind): string =>
+  SOURCE_KIND_LABELS[kind];
+
 /** How a cross-seed's files were made from its source's. */
 export type CrossSeedLink = "CLONED" | "HARD_LINKED" | "COPIED" | "IN_PLACE";
 
@@ -319,6 +330,10 @@ export interface CrossSeedSnatch {
   nextAttemptAt: string | null;
   /** The torrent made for it, while it is here. */
   madeJobId: number | null;
+  /** What that torrent's files were made from. */
+  sourceKind: CrossSeedSourceKind | null;
+  /** The job they were made from, while it is here. */
+  sourceJobId: number | null;
 }
 
 export interface CrossSeedSnatchPage {
@@ -434,18 +449,23 @@ const START_LABELS: Record<CrossSeedStart, string | null> = {
 };
 
 export interface CrossSeedAdded {
+  sourceKind: CrossSeedSourceKind;
   sourceId: number;
   start: CrossSeedStart;
   bytesLeft: number;
 }
 
-/** A cross-seed added, in words: of which torrent, and what is left of it. */
+/** A cross-seed added, in words: of which job, and what is left of it. */
 export function crossSeedAddedText(
   t: Translate,
   formatSize: (bytes: number) => string,
   added: CrossSeedAdded,
 ): string {
-  const text = t("next.crossSeed.added", { id: added.sourceId });
+  const of = t("next.crossSeed.added", { id: added.sourceId });
+  const text =
+    added.sourceKind === "USENET"
+      ? `${of} · ${t(crossSeedSourceKindKey(added.sourceKind))}`
+      : of;
   const start = START_LABELS[added.start];
   return start === null
     ? text

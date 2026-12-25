@@ -78,7 +78,9 @@ async fn a_cross_seed_in_place_places_nothing() {
     assert_eq!(
         record.cross_seed,
         Some(CrossSeed {
+            source_kind: Some(CrossSeedSourceKind::Torrent),
             source: Some(held.source),
+            usenet_source: None,
             link: Some(LinkKind::InPlace),
             origin: Some(CrossSeedOrigin::Operator),
             origin_id: None,

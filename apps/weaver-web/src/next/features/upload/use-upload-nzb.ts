@@ -94,6 +94,7 @@ const SUBMIT_CROSS_SEED_OPERATION = `
   mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
     submitCrossSeed(input: $input) {
       added {
+        sourceKind
         sourceId
         start
         bytesLeft

@@ -731,7 +731,12 @@ type CrossSeedAdded {
 	"""
 	id: Int!
 	"""
-	The job id of the torrent whose files it seeds.
+	Whether the files it seeds are a torrent's or a Usenet job's.
+	"""
+	sourceKind: CrossSeedSourceKind!
+	"""
+	The job id of the torrent or the finished Usenet job whose files it
+	seeds.
 	"""
 	sourceId: Int!
 	"""
@@ -739,7 +744,7 @@ type CrossSeedAdded {
 	"""
 	proof: CrossSeedProof!
 	"""
-	How they were made from the other torrent's.
+	How they were made from those.
 	"""
 	link: CrossSeedLink!
 	"""
@@ -747,8 +752,8 @@ type CrossSeedAdded {
 	"""
 	start: CrossSeedStart!
 	"""
-	How many bytes it has to download: those of every piece a file the
-	other torrent lacks has a part in.
+	How many bytes it has to download: those of every piece a file its
+	source lacks has a part in.
 	"""
 	bytesLeft: Int!
 }
@@ -832,6 +837,11 @@ enum CrossSeedProof {
 	Pieces of each file were read and checked.
 	"""
 	BY_READING
+	"""
+	By the check of every piece it begins with, as every cross-seed of a
+	Usenet job is: nothing is announced or seeded before that ends.
+	"""
+	BY_FULL_CHECK
 }
 
 """
@@ -1366,6 +1376,15 @@ type CrossSeedSnatch {
 	The torrent added for it; null for none, or one removed since.
 	"""
 	madeJobId: Int
+	"""
+	What that torrent's files were made from; null when there is none.
+	"""
+	sourceKind: CrossSeedSourceKind
+	"""
+	The job id of the torrent or the Usenet job they were made from; null
+	once that is gone, and when there is none.
+	"""
+	sourceJobId: Int
 }
 
 """
@@ -1511,6 +1530,20 @@ input CrossSeedSourceInput @oneOf {
 	Its metainfo file, uploaded.
 	"""
 	metainfoUpload: Upload
+}
+
+"""
+What a cross-seed's files were made from.
+"""
+enum CrossSeedSourceKind {
+	"""
+	Another torrent's files.
+	"""
+	TORRENT
+	"""
+	The files a finished Usenet job delivered.
+	"""
+	USENET
 }
 
 """
@@ -5185,7 +5218,9 @@ type MutationRoot {
 	"""
 	Add a torrent as a cross-seed: seeded from links to the files of a
 	torrent already here, once they are proven to be its own, in that
-	torrent's category. One that is here already, and is not private,
+	torrent's category. With `TorrentSettings.crossSeedUsenetJobs`, and
+	when no torrent here has them, seeded from links to the files of a
+	finished Usenet job, once every piece is checked. One that is here already, and is not private,
 	gains the trackers it does not list yet instead. One that cannot be
 	is answered as a refusal with its code and reason, and nothing of it
 	is kept. An uploaded metainfo file is bounded as `submit` bounds one.
@@ -11731,9 +11766,9 @@ type SubscriptionRoot {
 	files, and a change in the fields that move with the clock alone is
 	told with the next other change. A torrent's files, trackers, peer
 	connections, cross-seeds and unpacked files are read on
-	`torrent(id)`, its magnet link, web seeds and `crossSeedOf` on
-	`torrent(id)` or a list, and asking for them here is refused. The
-	torrents are followed only once the stored torrents are all read at
+	`torrent(id)`, its magnet link, web seeds, `crossSeedOf` and
+	`crossSeedUsenetJobId` on `torrent(id)` or a list, and asking for them
+	here is refused. The torrents are followed only once the stored torrents are all read at
 	start: asked before, it is an error with code `TORRENTS_LOADING`.
 	"""
 	torrentRowUpdates(ids: [Int!]!): TorrentChanges!
@@ -12202,13 +12237,19 @@ type Torrent {
 	"""
 	trackers: [TorrentTracker!]!
 	"""
-	What asked for it to be made from another torrent's files; null for
-	a torrent that is not a cross-seed.
+	What asked for it to be made from files that are here; null for a
+	torrent that is not a cross-seed.
 	"""
 	crossSeedOrigin: CrossSeedOrigin
 	"""
-	How its files were made from the other torrent's; null for a torrent
-	that is not a cross-seed.
+	Whether those files are another torrent's or a finished Usenet job's,
+	whether or not that is still here; null for a torrent that is not a
+	cross-seed.
+	"""
+	crossSeedSourceKind: CrossSeedSourceKind
+	"""
+	How its files were made from those; null for a torrent that is not a
+	cross-seed.
 	"""
 	crossSeedLink: CrossSeedLink
 	"""
@@ -12239,6 +12280,14 @@ type Torrent {
 	under `torrentRowUpdates`.
 	"""
 	crossSeedOf: Int
+	"""
+	The job id of the finished Usenet job whose files it was made from;
+	null for one made from a torrent's, for one that is not a cross-seed,
+	and once that job is gone from the history. Read only when selected;
+	the torrents of one list share one load. Refused under
+	`torrentRowUpdates`.
+	"""
+	crossSeedUsenetJobId: Int
 	"""
 	The cross-seeds made from its files, by job id: the `first` after
 	the cursor `after`, 100 when not given and at most 500. Read on
@@ -13400,8 +13449,8 @@ type TorrentSettings {
 	"""
 	crossSeedMatch: TorrentCrossSeedMatch!
 	"""
-	Whether the search sources are searched for cross-seeds of the torrents held
-	here.
+	Whether the search sources are searched for cross-seeds of what is
+	held here.
 	"""
 	crossSeedSearch: Boolean!
 	"""
@@ -13410,6 +13459,12 @@ type TorrentSettings {
 	proof it was added by.
 	"""
 	crossSeedFullCheck: Boolean!
+	"""
+	Whether a torrent may be made from the files of a finished Usenet job
+	too. A job's files are listed as it finishes, and only while this is
+	on; every piece of such a torrent is checked before it seeds.
+	"""
+	crossSeedUsenetJobs: Boolean!
 	"""
 	Whether the search sources can be asked on the cross-seed search
 	route.
@@ -13496,6 +13551,7 @@ input TorrentSettingsInput {
 	crossSeedMatch: TorrentCrossSeedMatch
 	crossSeedSearch: Boolean
 	crossSeedFullCheck: Boolean
+	crossSeedUsenetJobs: Boolean
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.

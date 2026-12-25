@@ -3121,6 +3121,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.attempts": "Încercări",
   "next.crossSeed.route": "Căutare cross-seed",
   "next.crossSeed.fullCheck": "Verifică fiecare piesă",
+  "next.crossSeed.usenetJobs": "Cross-seed din sarcinile Usenet finalizate",
   "next.crossSeed.search": "Caută cross-seeduri",
   "next.crossSeed.searchSources": "Surse de căutare",
   "next.crossSeed.searchSource": "Sursă de căutare",

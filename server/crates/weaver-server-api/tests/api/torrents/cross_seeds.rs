@@ -6,7 +6,9 @@
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::settings::model::CrossSeedMatch;
 use weaver_server_core::torrents::TorrentRecord;
-use weaver_server_core::torrents::model::{CrossSeed, CrossSeedOrigin, LinkKind};
+use weaver_server_core::torrents::model::{
+    CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, LinkKind,
+};
 use weaver_server_core::torrents::persistence::{
     BeginsWith, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
 };
@@ -60,7 +62,9 @@ async fn rig_with_cross_seeds(made: u64) -> (Rig, u64, Vec<u64>) {
             name: format!("made {id}"),
             queue_position: *id as i64,
             cross_seed: Some(CrossSeed {
+                source_kind: Some(CrossSeedSourceKind::Torrent),
                 source: Some(JobId(source)),
+                usenet_source: None,
                 link: Some(LinkKind::HardLinked),
                 origin: Some(if operators {
                     CrossSeedOrigin::Operator
@@ -396,7 +400,7 @@ async fn a_page_of_items_asked_for_is_bounded() {
 fn cross_seed(metainfo: &str, extra: &str) -> String {
     format!(
         r#"mutation {{ submitCrossSeed(input: {{ source: {{ metainfoBase64: "{metainfo}" }} {extra} }}) {{
-            added {{ id sourceId proof link start bytesLeft }}
+            added {{ id sourceId sourceKind proof link start bytesLeft }}
             trackersAdded {{ id count leftOut }}
             trackersLeftOut {{ id leftOut }}
             refusal {{ code reason torrentId file }}
@@ -443,6 +447,7 @@ async fn a_cross_seed_is_added_from_its_metainfo() {
     assert_eq!(result["refusal"], Value::Null);
     let added = &result["added"];
     assert_eq!(added["sourceId"], source);
+    assert_eq!(added["sourceKind"], "TORRENT");
     assert_eq!(added["proof"], "BY_PIECE_HASHES");
     assert_eq!(
         (&added["start"], &added["bytesLeft"]),
@@ -479,6 +484,118 @@ async fn a_cross_seed_is_added_from_its_metainfo() {
             },
         })
     );
+}
+
+// One made from a finished Usenet job says so and names the job, on the add,
+// on the torrent and beside the items asked for, until the job is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cross_seed_of_a_usenet_job_names_the_job() {
+    use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    const JOB: u64 = 900;
+    let rig = rig().await;
+    let settings = TorrentConfig {
+        cross_seed_usenet_jobs: true,
+        ..torrents_on()
+    };
+    let rig = restarted(rig, settings).await;
+    let files = tempfile::TempDir::new().unwrap();
+    std::fs::write(files.path().join("tool.iso"), vec![0; LENGTH]).unwrap();
+    rig.harness
+        .insert_history_row(&weaver_server_core::JobHistoryRow {
+            output_share: None,
+            failure: None,
+            protocol: weaver_server_core::Protocol::Nzb,
+            job_id: JOB,
+            job_hash: None,
+            name: "tool".to_owned(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
+            error_message: None,
+            total_bytes: LENGTH as u64,
+            downloaded_bytes: LENGTH as u64,
+            optional_recovery_bytes: 0,
+            optional_recovery_downloaded_bytes: 0,
+            failed_bytes: 0,
+            health: 1000,
+            category: None,
+            output_dir: Some(files.path().display().to_string()),
+            nzb_path: None,
+            created_at: 1,
+            completed_at: 2,
+            metadata: Default::default(),
+            server_attribution: None,
+            archived_at: None,
+        });
+    let db = rig.harness.db.clone();
+    for sql in [
+        "INSERT INTO cross_seed_usenet_jobs (job_id, total_length) VALUES ({}, {})",
+        "INSERT INTO cross_seed_usenet_files (job_id, length, file_index, rel_path) \
+         VALUES ({}, {}, 0, 'tool.iso')",
+    ] {
+        let args = [SqlArg::I64(JOB as i64), SqlArg::I64(LENGTH as i64)];
+        SqlRuntime::execute(db.datastore().write_exec(), sql, &args)
+            .await
+            .unwrap();
+    }
+
+    let result = data(rig.execute(&cross_seed(&renamed(), "")).await);
+    let added = &result["submitCrossSeed"]["added"];
+    assert_eq!(
+        ["sourceId", "sourceKind", "proof", "start"].map(|field| &added[field]),
+        [
+            &Value::from(JOB),
+            &"USENET".into(),
+            &"BY_FULL_CHECK".into(),
+            &"CHECKS".into()
+        ],
+        "{result}"
+    );
+    let id = added["id"].as_u64().unwrap();
+    let key = SnatchKey {
+        origin: CrossSeedOrigin::Feed,
+        origin_id: 5,
+        guid_hash: [1; 32],
+    };
+    db.begin_snatch(key, 1).unwrap();
+    db.keep_snatch(key, b"d4:infodee", 1).unwrap();
+    SqlRuntime::execute(
+        db.datastore().write_exec(),
+        "UPDATE cross_seed_snatches SET made_job_id = {}",
+        &[SqlArg::I64(id as i64)],
+    )
+    .await
+    .unwrap();
+    let read = async || {
+        let read = data(
+            rig.execute(&format!(
+                "{{ torrent(id: {id}) {{ crossSeedOf crossSeedUsenetJobId crossSeedSourceKind }} \
+                 crossSeedSnatches {{ items {{ madeJobId sourceKind sourceJobId }} }} }}"
+            ))
+            .await,
+        );
+        (
+            read["torrent"].clone(),
+            read["crossSeedSnatches"]["items"][0].clone(),
+        )
+    };
+    let said = |job: Value| {
+        (
+            serde_json::json!({
+                "crossSeedOf": null,
+                "crossSeedUsenetJobId": job,
+                "crossSeedSourceKind": "USENET",
+            }),
+            serde_json::json!({
+                "madeJobId": id,
+                "sourceKind": "USENET",
+                "sourceJobId": job,
+            }),
+        )
+    };
+    assert_eq!(read().await, said(JOB.into()));
+    db.delete_job_history(JOB).unwrap();
+    assert_eq!(read().await, said(Value::Null));
 }
 
 // The torrent of `metainfo`, naming a tracker.

@@ -681,7 +681,7 @@ fn outputs_page_is_the_window(db: &Database) {
 
 fn picks_are_the_walk_of_every_record(db: &Database) {
     use crate::schema_migrations::torrent_private_v126::tiny_metainfo;
-    use crate::torrents::model::{CrossSeed, CrossSeedOrigin, LinkKind};
+    use crate::torrents::model::{CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, LinkKind};
     use crate::torrents::service::metainfo_is_private;
     const SEEDED: u64 = 3000;
     let category = |id: u32, name: &str| CategoryConfig {
@@ -728,7 +728,9 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
         };
         let record = TorrentRecord {
             cross_seed: origin.map(|origin| CrossSeed {
+                source_kind: Some(CrossSeedSourceKind::Torrent),
                 source: None,
+                usenet_source: None,
                 link: Some(LinkKind::Cloned),
                 origin: Some(origin),
                 origin_id: None,

@@ -959,6 +959,7 @@ impl Pipeline {
         // Nothing here looks at a disk or waits: while the settings are being
         // written the figure in force stays until the next turn.
         if let Ok(config) = self.config.try_read() {
+            self.lists_cross_seed_sources = config.torrent.cross_seeds_usenet_jobs();
             let storage = &self.storage_capacity;
             let folders: Vec<Location> = config
                 .categories

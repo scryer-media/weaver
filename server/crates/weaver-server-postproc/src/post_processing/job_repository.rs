@@ -151,20 +151,29 @@ fn mark_submitted_password(metadata: &[(String, String)]) -> std::sync::Arc<[(St
         .collect()
 }
 
+// What a finished job left in its output, written with its history row.
+#[derive(Clone, Debug, Default)]
+pub struct LeftFiles {
+    // The files that are not whole, relative to the output folder; `None`
+    // when nothing could say which.
+    pub incomplete: Option<std::sync::Arc<[String]>>,
+    // Those a cross-seed may be made of; `None` unless the operator has that
+    // on, and nothing is then read or written of them.
+    pub sources: Option<std::sync::Arc<[history::cross_seed_sources::SourceFile]>>,
+}
+
 pub async fn archive_job_sql(
     datastore: StoreDatastore,
     job_id: JobId,
     history: history::record::JobHistoryRow,
     // What the download counted against the articles the job lost.
     articles: Option<weaver_server_jobs::jobs::duplicate::SemanticTerminalCause>,
-    // The files the job left in its output that are not whole, relative to
-    // the output folder; `None` when nothing could say which.
-    incomplete_files: Option<std::sync::Arc<[String]>>,
+    left: LeftFiles,
 ) -> Result<Option<history::record::JobHistoryRow>, StateError> {
     let status = history.status;
     let archived = SqlRuntime::run_in_transaction(&datastore, WriteLabel::ArchiveJob, |tx| {
         let mut history = history.clone();
-        let incomplete_files = incomplete_files.clone();
+        let left = left.clone();
         Box::pin(async move {
             tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;
             lock_active_job_for_delete_tx(tx, job_id).await?;
@@ -279,9 +288,12 @@ pub async fn archive_job_sql(
                 weaver_server_history::history::persistence::replace_job_history_incomplete_files_tx(
                     tx,
                     job_id.0 as i64,
-                    incomplete_files.as_deref(),
+                    left.incomplete.as_deref(),
                 )
                 .await?;
+                if let Some(sources) = &left.sources {
+                    history::cross_seed_sources::replace_tx(tx, job_id, &row.name, sources).await?;
+                }
                 replace_job_history_attributes_tx(tx, row).await?;
                 weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshot_for_history_tx(
                     tx,

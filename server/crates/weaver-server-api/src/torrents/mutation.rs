@@ -189,7 +189,9 @@ impl TorrentsMutation {
 
     /// Add a torrent as a cross-seed: seeded from links to the files of a
     /// torrent already here, once they are proven to be its own, in that
-    /// torrent's category. One that is here already, and is not private,
+    /// torrent's category. With `TorrentSettings.crossSeedUsenetJobs`, and
+    /// when no torrent here has them, seeded from links to the files of a
+    /// finished Usenet job, once every piece is checked. One that is here already, and is not private,
     /// gains the trackers it does not list yet instead. One that cannot be
     /// is answered as a refusal with its code and reason, and nothing of it
     /// is kept. An uploaded metainfo file is bounded as `submit` bounds one.

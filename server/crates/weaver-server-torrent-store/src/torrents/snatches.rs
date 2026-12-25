@@ -18,9 +18,9 @@ use weaver_server_db::persistence::sql_runtime::{
 use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_torrent::core::hash_id::InfoHashes;
 
-use super::model::CrossSeedOrigin;
+use super::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use super::persistence::stored;
-use super::queries::{TorrentDatabase, corrupt, count, hash};
+use super::queries::{TorrentDatabase, corrupt, count, hash, opt_u64};
 use super::sealed::{open_metainfo, seal_metainfo};
 use super::search_sources::AskedSource;
 
@@ -316,10 +316,12 @@ fn attempts(row: &SqlRow) -> Result<u32, StateError> {
 /// that of one still here.
 pub const SNATCH_LIST_SQL: &str = "SELECT kept.origin, kept.origin_id, kept.guid_hash, \
             kept.state, kept.decision, kept.info_hash_v1, kept.info_hash_v2, kept.at, \
-            kept.attempts, kept.next_attempt_at, made.job_id AS made_job_id \
+            kept.attempts, kept.next_attempt_at, made.job_id AS made_job_id, \
+            placed.source_kind, placed.source_job_id, placed.usenet_job_id \
       FROM cross_seed_snatches kept \
       LEFT JOIN torrents made \
         ON made.job_id = kept.made_job_id AND made.retiring IS NULL \
+      LEFT JOIN torrent_cross_seeds placed ON placed.job_id = made.job_id \
      WHERE kept.at <= {} \
        AND (kept.at < {} OR (kept.origin, kept.origin_id, kept.guid_hash) > ({}, {}, {})) \
      ORDER BY kept.at DESC, kept.origin, kept.origin_id, kept.guid_hash LIMIT {}";
@@ -417,6 +419,11 @@ pub struct ListedSnatch {
     pub snatch: Snatch,
     /// The torrent added for it, while that one is here.
     pub made: Option<JobId>,
+    /// What that torrent's files were linked from; None for a code this
+    /// build does not know.
+    pub source_kind: Option<CrossSeedSourceKind>,
+    /// Which torrent or Usenet job that is, while it is here.
+    pub source: Option<JobId>,
     /// Where the page that ends with it goes on.
     pub place: SnatchPlace,
 }
@@ -951,6 +958,14 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                             .map(|_| count(row, TorrentColumn::MadeJobId))
                             .transpose()?
                             .map(JobId),
+                        source_kind: row
+                            .opt_text("source_kind")?
+                            .and_then(|code| CrossSeedSourceKind::of_code(&code)),
+                        source: match opt_u64(row, TorrentColumn::SourceJobId)? {
+                            None => opt_u64(row, TorrentColumn::UsenetJobId)?,
+                            torrent => torrent,
+                        }
+                        .map(JobId),
                         place: SnatchPlace::of(row)?,
                     })
                 })

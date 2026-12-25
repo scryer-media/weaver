@@ -980,15 +980,25 @@ pub struct TorrentConfig {
     // How the files of a torrent made from one held here are matched to that
     // one's, when what asked for it does not say.
     pub cross_seed_match: CrossSeedMatch,
-    // Whether the search sources are searched for cross-seeds of the torrents held
+    // Whether the search sources are searched for cross-seeds of what is held
     // here.
     pub cross_seed_search: bool,
     // Whether a torrent made from one held here has every piece checked before
     // it seeds, also when it lacks nothing.
     pub cross_seed_full_check: bool,
+    // Whether a torrent may be made from the files of a finished Usenet job
+    // too. A job's files are listed when it finishes, and only while this is
+    // on.
+    pub cross_seed_usenet_jobs: bool,
 }
 
 impl TorrentConfig {
+    // Whether a cross-seed may be made of a finished Usenet job: torrents
+    // are on, and so is that.
+    pub fn cross_seeds_usenet_jobs(&self) -> bool {
+        self.enabled && self.cross_seed_usenet_jobs
+    }
+
     // The download rate under which a running torrent is slow, in bytes
     // per second.
     pub fn slow_download_rate(&self) -> u64 {
@@ -1178,6 +1188,7 @@ impl Default for TorrentConfig {
             cross_seed_match: CrossSeedMatch::default(),
             cross_seed_search: false,
             cross_seed_full_check: false,
+            cross_seed_usenet_jobs: false,
         }
     }
 }

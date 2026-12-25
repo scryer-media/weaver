@@ -269,7 +269,10 @@ rest by itself, or stays paused until resumed when over 50 MiB is left.
 the operator or an app), `FEED` (an RSS rule with the `MATCH` action),
 `SEARCH` (a search of a source) or `ANNOUNCE` (another program announced
 it); null on any other torrent. `crossSeedOf` is the torrent it was made
-from, null once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
+from, null once that one is removed. `crossSeedSourceKind` is `TORRENT`, or
+`USENET` for one made from the files of a finished Usenet job
+(`crossSeedUsenetJobs`), which is checked whole before it seeds;
+`crossSeedUsenetJobId` is that job, null once it is gone from the history. `crossSeedLink`: `CLONED` (own files sharing
 blocks), `HARD_LINKED` (the same files under other names), `IN_PLACE` (the
 very files of the other torrent, where they are), `COPIED` (either of the
 last two once, copied since by a move).
@@ -284,7 +287,9 @@ reported in `cross-seed`.
 
 A `MATCH` rule adds no download: it asks for an item's .torrent only when the
 item says a size within 2 percent of a complete torrent held here, then adds
-it as a cross-seed if its files match and are proven.
+it as a cross-seed if its files match and are proven. With
+`crossSeedUsenetJobs` on, a finished Usenet job counts as such a torrent for
+a `MATCH` rule, a search and an announce.
 
 A search (`weaver-configure`) treats each result as such an item, against the torrent it searched for alone.
 
@@ -311,7 +316,8 @@ again by itself while Weaver runs, and at an announce after a restart.
 
 Each of these waits is made up to a tenth longer. `nextAttemptAt` is when the
 next one is over, null for an item that is over or whose .torrent came; `madeJobId` is the torrent
-made for it, null once that one is removed. A `FETCHING` item of a feed or a
+made for it, null once that one is removed, and `sourceKind` and `sourceJobId`
+what its files were made from. A `FETCHING` item of a feed or a
 search that Weaver stopped in the middle of counts as one that failed when it
 was asked for.
 

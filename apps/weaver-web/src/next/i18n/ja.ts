@@ -3023,6 +3023,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.attempts": "試行回数",
   "next.crossSeed.route": "クロスシードの検索",
   "next.crossSeed.fullCheck": "すべてのピースを確認",
+  "next.crossSeed.usenetJobs": "完了した Usenet ジョブからクロスシード",
   "next.crossSeed.search": "クロスシードを検索",
   "next.crossSeed.searchSources": "検索元",
   "next.crossSeed.searchSource": "検索元",
