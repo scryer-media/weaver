@@ -17,7 +17,9 @@ use weaver_server_jobs::jobs::working_dir::{
 };
 use weaver_server_settings::settings::archive_passwords::PASSWORD_FILE;
 use weaver_server_settings::settings::keys::{
-    APP_ROOT_KEY, BACKUP_STORAGE_KEY, PENDING_DOWNLOAD_ROOT_KEY, SCRIPT_DIRECTORY_KEY,
+    APP_ROOT_KEY, BACKUP_STORAGE_KEY, COMPLETE_DIR_KEY, DATA_DIR_KEY, INTERMEDIATE_DIR_KEY,
+    LEGACY_INTERMEDIATE_DIR_KEY, PENDING_DOWNLOAD_ROOT_KEY, SCRIPT_DIRECTORY_KEY,
+    TORRENT_INCOMPLETE_DIR_KEY, TORRENT_SESSION_DIR_KEY, WATCH_FOLDER_PATH_KEY,
 };
 
 use super::sql_runtime::{SqlArg, SqlRuntime, StoreDatastore};
@@ -80,14 +82,13 @@ const PATH_TABLES: &[PathTable] = &[
         rows: PathRows::Keyed {
             column: "key",
             keys: &[
-                "data_dir",
-                "intermediate_dir",
-                // What `intermediate_dir` was called before.
-                "output_dir",
-                "complete_dir",
-                "watch_folder.path",
-                "torrent.session_dir",
-                "torrent.incomplete_dir",
+                DATA_DIR_KEY,
+                INTERMEDIATE_DIR_KEY,
+                LEGACY_INTERMEDIATE_DIR_KEY,
+                COMPLETE_DIR_KEY,
+                WATCH_FOLDER_PATH_KEY,
+                TORRENT_SESSION_DIR_KEY,
+                TORRENT_INCOMPLETE_DIR_KEY,
                 SCRIPT_DIRECTORY_KEY,
                 BACKUP_STORAGE_KEY,
                 PASSWORD_FILE,
@@ -381,13 +382,13 @@ impl Database {
     // The intermediate folder as the configuration resolves it: its setting,
     // else what that was called before, else its place in the data folder.
     fn saved_intermediate_dir(&self) -> Result<Option<String>, StateError> {
-        for key in ["intermediate_dir", "output_dir"] {
+        for key in [INTERMEDIATE_DIR_KEY, LEGACY_INTERMEDIATE_DIR_KEY] {
             if let Some(dir) = self.get_setting(key)? {
                 return Ok(Some(dir));
             }
         }
         Ok(self
-            .get_setting("data_dir")?
+            .get_setting(DATA_DIR_KEY)?
             .map(|data| format!("{data}/intermediate")))
     }
 
