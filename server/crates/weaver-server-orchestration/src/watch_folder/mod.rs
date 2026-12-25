@@ -3,8 +3,10 @@
 
 use weaver_server_ingest::watch_folder::intake;
 pub use weaver_server_ingest::watch_folder::{WatchFolderConfig, WatchFolderMode};
+mod scan_fault;
 pub mod scanner;
 mod service;
+pub use scan_fault::{EntryFault, Marker, NameFor, RenameFault, RenamedAs, ScanFault, ScanStep};
 pub use scanner::{
     MarkerRename, ScanIssue, WatchFolderScanReport, WatchFolderScanner, WatchFolderScannerError,
 };

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tracing::{debug, info, warn};
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_db::persistence::ConflictFault;
 use weaver_server_disk::store::{Cause, Disk, Location};
 use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 use weaver_server_history::history::job_history_queries::{HistoryQueries, SentFileAt, SentFiles};
@@ -26,6 +27,100 @@ use weaver_server_postproc::post_processing::events::PostProcessingEventsScriptS
 pub trait DeleteFilesDatabase: PostprocDatabase + TorrentDatabase {}
 
 impl<D: PostprocDatabase + TorrentDatabase> DeleteFilesDatabase for D {}
+
+// Why a job's files were left where they are, or their entry unmarked, when
+// its archive was asked for. Its words are the result's message.
+#[derive(Debug, thiserror::Error)]
+enum NotArchived {
+    #[error(
+        "the torrent is still live and its files are its own; remove the torrent to remove them"
+    )]
+    TorrentLive,
+    #[error("{path} is not managed by Weaver: {source}")]
+    WorkingDirRefused {
+        path: Location,
+        source: Box<weaver_server_jobs::jobs::error::SchedulerError>,
+    },
+    #[error("left {}: not managed by Weaver", listed(.0))]
+    LeftInPlace(Vec<Location>),
+    #[error("{0}")]
+    ScriptsNotStopped(weaver_server_db::persistence::StateError),
+    #[error(
+        "'{dir}' cannot be reached: neither it nor the folder holding it is there; nothing was removed"
+    )]
+    Unreachable { dir: Named },
+    #[error("could not inspect '{dir}': {source}; nothing was removed")]
+    NotInspected { dir: Named, source: std::io::Error },
+    #[error("could not read the files on the share: {0}; nothing was removed")]
+    ShareUnread(weaver_server_db::persistence::StateError),
+    #[error("could not record the files before removing them: {0}; nothing was removed")]
+    Unrecorded(weaver_server_db::persistence::StateError),
+    #[error("{0}")]
+    NotRemoved(weaver_server_jobs::jobs::error::SchedulerError),
+    #[error(
+        "the files were removed but the entry could not be marked archived: {0}; archiving again marks it"
+    )]
+    NotMarked(weaver_server_db::persistence::StateError),
+}
+
+impl NotArchived {
+    fn result(&self) -> weaver_server_jobs::jobs::control::ArchiveHistoryResult {
+        use weaver_server_jobs::jobs::control::ArchiveHistoryOutcome as Outcome;
+        let outcome = match self {
+            Self::TorrentLive | Self::WorkingDirRefused { .. } | Self::LeftInPlace(_) => {
+                Outcome::NotManaged
+            }
+            Self::ScriptsNotStopped(_)
+            | Self::Unreachable { .. }
+            | Self::NotInspected { .. }
+            | Self::ShareUnread(_)
+            | Self::Unrecorded(_)
+            | Self::NotRemoved(_)
+            | Self::NotMarked(_) => Outcome::Failed,
+        };
+        weaver_server_jobs::jobs::control::ArchiveHistoryResult::new(
+            outcome,
+            None,
+            Some(self.to_string()),
+        )
+    }
+}
+
+fn listed(dirs: &[Location]) -> String {
+    dirs.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// A recorded folder as a message names it: nothing where none is recorded.
+#[derive(Debug)]
+struct Named(Option<Location>);
+
+impl std::fmt::Display for Named {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(dir) => dir.fmt(f),
+            None => Ok(()),
+        }
+    }
+}
+
+// An output folder that is the job's own and did not go. Carried in the
+// `io::Error` under the kind the system gave.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to remove '{dir}': {source}")]
+struct OutputNotRemoved {
+    dir: Location,
+    source: std::io::Error,
+}
+
+impl From<OutputNotRemoved> for std::io::Error {
+    fn from(fault: OutputNotRemoved) -> Self {
+        let kind = fault.source.kind();
+        Self::new(kind, fault)
+    }
+}
 
 // One job's working directories a history delete will remove, and the ones
 // it will leave on disk because their ownership marker no longer matches.
@@ -48,12 +143,11 @@ where
             Ok(()) => return Ok(()),
             Err(error) => {
                 if attempt == 6 {
-                    return Err(weaver_server_db::persistence::StateError::Conflict(
-                        format!(
-                            "could not confirm scripts stopped for job {} after seven attempts: {error}",
-                            job_id.0
-                        ),
-                    ));
+                    return Err(ConflictFault::ScriptsNotStopped {
+                        job: job_id.0,
+                        error: Box::new(error),
+                    }
+                    .into());
                 }
                 warn!(job_id = job_id.0, %error, "could not confirm scripts stopped; retrying history cleanup barrier");
                 tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
@@ -582,7 +676,7 @@ async fn scan_marked_dirs<D: DeleteFilesDatabase>(
     match tokio::task::spawn_blocking(move || {
         let ids = owners.iter().copied().collect::<Vec<_>>();
         let live = weaver_server_jobs::jobs::model::Protocol::live_among(&db, &ids)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
+            .map_err(std::io::Error::other)?;
         owners.retain(|job_id| !live.contains(job_id));
         weaver_server_jobs::jobs::working_dir::job_working_dirs(&root, &owners)
             .map(|marked| (marked, live))
@@ -1313,14 +1407,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         // A torrent still live holds its files: its entry is not archived,
         // and keeps no stamp, until the torrent goes.
         if live.contains(&job_id) {
-            outcomes.insert(
-                job_id,
-                Archive::new(
-                    Outcome::NotManaged,
-                    None,
-                    Some("the torrent is still live and its files are its own; remove the torrent to remove them".to_owned()),
-                ),
-            );
+            outcomes.insert(job_id, NotArchived::TorrentLive.result());
             continue;
         }
         let (recorded, files) = take_listed(recorded, listed.remove(&job_id), intermediate_dir);
@@ -1339,14 +1426,10 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             Ok(dirs) => planned.push((job_id, recorded, dirs)),
             // A working directory that refuses leaves the whole job as it
             // is, as it refuses a delete.
-            Err((path, error)) => {
+            Err((path, source)) => {
                 outcomes.insert(
                     job_id,
-                    Archive::new(
-                        Outcome::NotManaged,
-                        None,
-                        Some(format!("{} is not managed by Weaver: {error}", path)),
-                    ),
+                    NotArchived::WorkingDirRefused { path, source }.result(),
                 );
             }
         }
@@ -1376,10 +1459,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             })
             .await
         {
-            outcomes.insert(
-                job_id,
-                Archive::new(Outcome::Failed, None, Some(error.to_string())),
-            );
+            outcomes.insert(job_id, NotArchived::ScriptsNotStopped(error).result());
             continue;
         }
         let output = match recorded.as_ref() {
@@ -1397,30 +1477,21 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             OutputDirProof::Unreachable => {
                 outcomes.insert(
                     job_id,
-                    Archive::new(
-                        Outcome::Failed,
-                        None,
-                        Some(format!(
-                            "'{}' cannot be reached: neither it nor the folder holding it is there; nothing was removed",
-                            recorded
-                                .as_ref()
-                                .map_or_default(|dir| dir.to_string())
-                        )),
-                    ),
+                    NotArchived::Unreachable {
+                        dir: Named(recorded),
+                    }
+                    .result(),
                 );
                 continue;
             }
             OutputDirProof::Failed(error) => {
                 outcomes.insert(
                     job_id,
-                    Archive::new(
-                        Outcome::Failed,
-                        None,
-                        Some(format!(
-                            "could not inspect '{}': {error}; nothing was removed",
-                            recorded.as_ref().map_or_default(|dir| dir.to_string())
-                        )),
-                    ),
+                    NotArchived::NotInspected {
+                        dir: Named(recorded),
+                        source: error,
+                    }
+                    .result(),
                 );
                 continue;
             }
@@ -1431,16 +1502,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                     match record_sent_files(db, job_id, keep).await {
                         Ok(sent) => sent,
                         Err(error) => {
-                            outcomes.insert(
-                                job_id,
-                                Archive::new(
-                                    Outcome::Failed,
-                                    None,
-                                    Some(format!(
-                                        "could not read the files on the share: {error}; nothing was removed"
-                                    )),
-                                ),
-                            );
+                            outcomes.insert(job_id, NotArchived::ShareUnread(error).result());
                             continue;
                         }
                     }
@@ -1471,6 +1533,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                 .and_then(|result| result);
         if let Err(error) = recorded {
             warn!(%error, "could not keep the record of output folders before removing them");
+            let unkept = NotArchived::Unrecorded(error);
             let unrecorded = records
                 .iter()
                 .map(|(job_id, _)| *job_id)
@@ -1479,16 +1542,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                 if !unrecorded.contains(job_id) {
                     return true;
                 }
-                outcomes.insert(
-                    *job_id,
-                    Archive::new(
-                        Outcome::Failed,
-                        None,
-                        Some(format!(
-                            "could not record the files before removing them: {error}; nothing was removed"
-                        )),
-                    ),
-                );
+                outcomes.insert(*job_id, unkept.result());
                 false
             });
         }
@@ -1518,10 +1572,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             })
             .await
             {
-                outcomes.insert(
-                    job_id,
-                    Archive::new(Outcome::Failed, None, Some(error.to_string())),
-                );
+                outcomes.insert(job_id, NotArchived::ScriptsNotStopped(error).result());
                 continue;
             }
         }
@@ -1572,19 +1623,10 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             (removal, _) => removal,
         };
         let outcome = match removal {
-            Err(error) => Archive::new(Outcome::Failed, None, Some(error.to_string())),
-            Ok(JobFilesRemoval { not_managed, .. }) if !not_managed.is_empty() => Archive::new(
-                Outcome::NotManaged,
-                None,
-                Some(format!(
-                    "left {}: not managed by Weaver",
-                    not_managed
-                        .iter()
-                        .map(|dir| dir.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )),
-            ),
+            Err(error) => NotArchived::NotRemoved(error).result(),
+            Ok(JobFilesRemoval { not_managed, .. }) if !not_managed.is_empty() => {
+                NotArchived::LeftInPlace(not_managed).result()
+            }
             Ok(JobFilesRemoval { removed, .. }) => {
                 stamp.push(job_id);
                 let outcome = if removed > 0 {
@@ -1608,17 +1650,9 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                 .and_then(|result| result);
         if let Err(error) = result {
             warn!(%error, "could not mark history entries archived");
+            let unmarked = NotArchived::NotMarked(error);
             for job_id in stamp {
-                outcomes.insert(
-                    job_id,
-                    Archive::new(
-                        Outcome::Failed,
-                        None,
-                        Some(format!(
-                            "the files were removed but the entry could not be marked archived: {error}; archiving again marks it"
-                        )),
-                    ),
-                );
+                outcomes.insert(job_id, unmarked.result());
             }
         }
     }
@@ -1760,10 +1794,11 @@ async fn remove_job_files<D: DeleteFilesDatabase>(
                 }
                 Err(error) => {
                     return Err(weaver_server_jobs::jobs::error::SchedulerError::Io(
-                        std::io::Error::new(
-                            error.kind(),
-                            format!("failed to remove '{}': {error}", dir),
-                        ),
+                        OutputNotRemoved {
+                            dir: dir.clone(),
+                            source: error,
+                        }
+                        .into(),
                     ));
                 }
             }
@@ -1778,4 +1813,48 @@ async fn remove_job_files<D: DeleteFilesDatabase>(
         removed,
         not_managed,
     })
+}
+
+#[cfg(test)]
+mod not_archived_tests {
+    use weaver_server_jobs::jobs::control::ArchiveHistoryOutcome as Outcome;
+
+    use super::*;
+
+    // The message an archive's result gives a client.
+    #[test]
+    fn a_refused_archive_gives_its_words() {
+        let dir = || Location::local("/a/b");
+        for (fault, outcome, words) in [
+            (
+                NotArchived::TorrentLive,
+                Outcome::NotManaged,
+                "the torrent is still live and its files are its own; remove the torrent to remove them",
+            ),
+            (
+                NotArchived::LeftInPlace(vec![dir(), Location::local("/c")]),
+                Outcome::NotManaged,
+                "left /a/b, /c: not managed by Weaver",
+            ),
+            (
+                NotArchived::Unreachable {
+                    dir: Named(Some(dir())),
+                },
+                Outcome::Failed,
+                "'/a/b' cannot be reached: neither it nor the folder holding it is there; nothing was removed",
+            ),
+            (
+                NotArchived::NotInspected {
+                    dir: Named(None),
+                    source: std::io::Error::other("it failed"),
+                },
+                Outcome::Failed,
+                "could not inspect '': it failed; nothing was removed",
+            ),
+        ] {
+            let result = fault.result();
+            assert_eq!(result.outcome, outcome);
+            assert_eq!(result.message.as_deref(), Some(words));
+        }
+    }
 }

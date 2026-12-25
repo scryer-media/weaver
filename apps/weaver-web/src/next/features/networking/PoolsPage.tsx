@@ -284,6 +284,7 @@ export function PoolEditor({
               {
                 id: "kind",
                 label: t("next.networking.pools.type"),
+                warning: t("next.networking.pools.typeWarning"),
                 control: {
                   kind: "select",
                   value: editing.kind,

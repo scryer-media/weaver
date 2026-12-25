@@ -9,6 +9,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
+use weaver_server_db::persistence::store_fault::AccessStoreFault;
 
 // The most devices paired at once.
 pub const MAX_PAIRED_DEVICES: i64 = 32;
@@ -159,9 +160,7 @@ impl PairedDeviceQueries for Database {
                         ],
                     )
                     .await?
-                    .ok_or_else(|| {
-                        StateError::Database("a new paired device returned no id".into())
-                    })?
+                    .ok_or_else(|| StateError::from(AccessStoreFault::NoDeviceId))?
                     .i64("id")
                     .map(Some)
                 })

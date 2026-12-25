@@ -5,6 +5,7 @@ use crate::jobs::queries::JobsQueries;
 use std::path::{Path, PathBuf};
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
+use weaver_server_db::persistence::store_fault::{BackupStoreFault, CopyDirection, MigrationFault};
 
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
@@ -100,8 +101,8 @@ pub struct StableStateExport {
     pub max_job_id: u64,
 }
 
-fn db_err(e: impl std::fmt::Display) -> StateError {
-    StateError::Database(e.to_string())
+fn db_err(e: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(e.into())
 }
 
 async fn table_has_column(
@@ -313,10 +314,12 @@ async fn copy_postgres_stable_tables_to_backup(
                             );
                         }
                         kind => {
-                            return Err(StateError::Database(format!(
-                                "unsupported PostgreSQL backup column type {kind} for {table}.{}",
-                                column.name()
-                            )));
+                            return Err(StateError::from(BackupStoreFault::ColumnType {
+                                direction: CopyDirection::Backup,
+                                kind: kind.to_owned(),
+                                table: table.to_string(),
+                                column: column.name().to_owned(),
+                            }));
                         }
                     }
                 }
@@ -423,8 +426,8 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
             columns.retain(|column| column.name != "posting_allowed");
         }
         if columns.is_empty() {
-            return Err(StateError::Database(format!(
-                "restore target is missing table {table}"
+            return Err(StateError::from(BackupStoreFault::TargetTableMissing(
+                table.to_string(),
             )));
         }
         let column_names = columns
@@ -517,10 +520,12 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
                             );
                         }
                         kind => {
-                            return Err(StateError::Database(format!(
-                                "unsupported PostgreSQL restore column type {kind} for {table}.{}",
-                                column.name
-                            )));
+                            return Err(StateError::from(BackupStoreFault::ColumnType {
+                                direction: CopyDirection::Restore,
+                                kind: kind.to_owned(),
+                                table: table.to_string(),
+                                column: column.name.clone(),
+                            }));
                         }
                     }
                 }
@@ -625,7 +630,7 @@ async fn create_backup_table_schema(conn: &mut SqliteConnection) -> Result<(), S
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?
-        .ok_or_else(|| StateError::Database(format!("source database is missing {table}")))?;
+        .ok_or_else(|| StateError::from(BackupStoreFault::SourceTableMissing(table.to_string())))?;
         sqlx::raw_sql(AssertSqlSafe(create_sql.as_str()))
             .execute(&mut *conn)
             .await
@@ -684,7 +689,7 @@ impl OperationsBackupQueries for SqlDatabase {
                 &[],
             )
             .await?
-            .ok_or_else(|| StateError::Database("schema_version table is empty".to_string()))?
+            .ok_or_else(|| StateError::from(MigrationFault::NoSchemaVersion))?
             .i64("version")
         })
     }

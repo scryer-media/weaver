@@ -161,6 +161,22 @@ pub fn move_files(
     }
 }
 
+// A file of a move that leads out of its folder through a link: nothing
+// was moved.
+#[derive(Debug, thiserror::Error)]
+#[error("{path} leads outside {root} through a link, so the torrent was not moved")]
+pub struct LeadsOutside {
+    pub path: Location,
+    pub root: Location,
+}
+
+impl LeadsOutside {
+    // The refusal `error` carries, when it is one.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref().and_then(|inner| inner.downcast_ref())
+    }
+}
+
 // Every file of `moves` stays inside its folder through the links on its
 // way, or nothing moves: a source that leads outside `from` (a link to a
 // file outside, or a linked folder above it), or a destination whose folder
@@ -179,7 +195,10 @@ fn confined(from: &Location, moves: &[(Location, Location)]) -> Result<(), MoveE
         path: path.clone(),
         source: io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{path} leads outside {root} through a link, so the torrent was not moved"),
+            LeadsOutside {
+                path: path.clone(),
+                root: root.clone(),
+            },
         ),
     };
     let mut inside: HashMap<Location, bool> = HashMap::new();
@@ -659,9 +678,10 @@ fn copy_tree(root: &Location, from: &Location, to: &Location) -> Result<(), Move
                     path: source.clone(),
                     source: io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        format!(
-                            "{source} leads outside {root} through a link, so the torrent was not moved"
-                        ),
+                        LeadsOutside {
+                            path: source.clone(),
+                            root: root.clone(),
+                        },
                     ),
                 });
             }

@@ -752,6 +752,42 @@ test("a full-screen form that was edited is left only after it is asked about", 
   await context.close();
 });
 
+test("a share being added in any other browser can be picked from its server, and requires encryption", async () => {
+  const { page, context, errors } = await open({
+    tv: false,
+    viewport: { width: 1280, height: 800 },
+  });
+  await go(page, "/settings/shares");
+  await page.getByTestId("add-shares").click();
+  const editor = page.getByTestId("dialog-share");
+  await editor.waitFor();
+  await page.getByTestId("field-shareName").fill("Attic");
+  await page.getByTestId("field-shareHost").fill("nas.lan");
+  await page.getByTestId("field-shareUsername").fill("media");
+  await page.getByTestId("field-sharePassword").fill("typed");
+  const encryption = page.getByTestId("field-shareRequireEncryption");
+  const choose = page.getByTestId("share-choose");
+  assert.equal(await encryption.getAttribute("aria-checked"), "true");
+  assert.equal(await choose.isDisabled(), false);
+  // The one picked requires encryption, whatever the form held before it.
+  await encryption.click();
+  assert.equal(await encryption.getAttribute("aria-checked"), "false");
+  await choose.click();
+  await page.getByTestId("share-listed-public").click();
+  assert.equal(
+    await page.getByTestId("field-shareShare").inputValue(),
+    "public",
+  );
+  assert.equal(await encryption.getAttribute("aria-checked"), "true");
+  assert.equal(await page.getByTestId("field-shareName").inputValue(), "Attic");
+  assert.deepEqual(
+    (await sent(page, "SmbHostShares")).map(({ input }) => input.host),
+    ["nas.lan"],
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("a share being added in any other browser can be tested before it is saved", async () => {
   const { page, context, errors } = await open({
     tv: false,

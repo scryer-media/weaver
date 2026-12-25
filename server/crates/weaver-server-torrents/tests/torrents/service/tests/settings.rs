@@ -54,7 +54,7 @@ async fn torrents_turn_off_and_on_while_running() {
 
 // `rig`'s service stopped, and one over what it kept with torrents off, its
 // stored torrents read and nothing run after the load.
-async fn restarted_off(rig: &Rig) -> TorrentService {
+pub(super) async fn restarted_off(rig: &Rig) -> TorrentService {
     rig.service.stop().await;
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
     let off = turned_off(&again);
@@ -67,7 +67,7 @@ async fn restarted_off(rig: &Rig) -> TorrentService {
 
 // What a torrent shows with torrents off: its state, why, and its row's
 // status.
-async fn shown_off(
+pub(super) async fn shown_off(
     service: &TorrentService,
     job_id: JobId,
 ) -> (
@@ -110,8 +110,8 @@ async fn an_unfinished_torrent_restarted_with_torrents_off_reads_as_queued() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_completed_torrent_restarted_with_torrents_off_reads_as_complete() {
     let seeded = seeded().await;
-    // Its session seeds before its completion is written, and a stop between
-    // the two leaves the completion to a start with torrents on.
+    // Its session seeds before its completion is written: this one is
+    // written before the stop.
     view_once(&seeded.rig.service, seeded.job_id, |view| {
         view.completed_at_ms.is_some()
     })

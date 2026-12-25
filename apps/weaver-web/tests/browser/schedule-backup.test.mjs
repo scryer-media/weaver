@@ -869,3 +869,16 @@ test("the backup password says that it cannot be recovered", async () => {
     await page.close();
   }
 });
+
+test("the restore says that it replaces what is on this machine", async () => {
+  const page = await open();
+  try {
+    await page.getByTestId("backup-restore").waitFor();
+    const warning = page.getByTestId("warning-restore");
+    assert.equal(await warning.count(), 1);
+    assert.equal(await warning.isVisible(), true);
+    assert.match(await warning.innerText(), /^Replaces .* history/);
+  } finally {
+    await page.close();
+  }
+});

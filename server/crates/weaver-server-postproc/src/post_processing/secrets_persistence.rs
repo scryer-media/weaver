@@ -206,7 +206,7 @@ impl PostProcessingSecretsQueries for SqlDatabase {
         let sealed = self.seal_secret(value)?;
         let mut entropy = [0_u8; 12];
         getrandom::fill(&mut entropy)
-            .map_err(|error| SecretError::Storage(StateError::Database(error.to_string())))?;
+            .map_err(|error| SecretError::Storage(StateError::Database(error.into())))?;
         let id = hex::encode(entropy);
         let datastore = self.datastore();
         let now = chrono::Utc::now().timestamp_millis();

@@ -340,7 +340,9 @@ fn of_state(error: &StateError) -> JobFailureCode {
             | TorrentRowStoreFault::PathDigest
             | TorrentRowStoreFault::FileOutOfRange(_)
             | TorrentRowStoreFault::TooManyPeers { .. }
-            | TorrentRowStoreFault::MetainfoTooLarge { .. },
+            | TorrentRowStoreFault::MetainfoTooLarge { .. }
+            | TorrentRowStoreFault::NoKey
+            | TorrentRowStoreFault::KeyInMemory,
         )
         | StateError::Database(_)
         | StateError::Conflict(_)

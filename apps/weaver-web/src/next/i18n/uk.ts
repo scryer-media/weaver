@@ -1354,6 +1354,8 @@ export const nextUk: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Керується змінною {{variable}} у середовищі weaver.",
   "next.security.trustedNetworks": "Довірені мережі",
+  "next.security.trustedNetworksWarning":
+    "Браузери в цих діапазонах пропускають вхід.",
   "next.security.mcpEnabled": "Дозволити сервер MCP",
   "next.security.signIn": "Вхід",
   "next.security.signedInAs": "ви ввійшли як {{name}}",
@@ -1384,6 +1386,7 @@ export const nextUk: LocaleDictionary = {
   "next.security.repeatPassword": "Повторіть пароль",
   "next.security.currentPassword": "Поточний пароль",
   "next.security.newPassword": "Новий пароль",
+  "next.security.newPasswordWarning": "Зміна пароля завершує всі сеанси.",
   "next.security.repeatNewPassword": "Повторіть новий пароль",
   "next.security.newKey": "Новий API-ключ",
   "next.security.createKey": "Створити ключ",
@@ -1477,6 +1480,8 @@ export const nextUk: LocaleDictionary = {
   "next.backup.restoreUnavailable": "відновлення недоступне",
   "next.backup.readArchive": "Прочитати архів",
   "next.backup.restore": "Відновлення",
+  "next.backup.restoreWarning":
+    "Замінює налаштування, постачальників, категорії та історію цього комп'ютера даними з архіву.",
   "next.backup.restoreFromArchive": "Відновити з архіву",
   "next.backup.confirmPassword": "Підтвердьте пароль",
   "next.backup.stagedRestore": "Підготовлене відновлення",
@@ -2691,6 +2696,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Це примусово скасує всі торренти й може призвести до hit and run на приватних трекерах.",
   "next.torrents.offStopNow": "Зупинити всю торрент-активність зараз",
+  "next.torrents.offStopNowWarning": "Кожен торрент зупиняється одразу.",
   "next.torrents.stopNow": "Зупинити зараз",
   "next.torrents.finishAllForced":
     "Примусовий торрент або торрент без обмеження роздачі роздається до натискання «Зупинити зараз».",
@@ -3248,6 +3254,7 @@ export const nextUk: LocaleDictionary = {
   "next.networking.pools.count.many": "{{count}} пулів",
   "next.networking.pools.name": "Назва",
   "next.networking.pools.type": "Тип проксі",
+  "next.networking.pools.typeWarning": "Зміна типу очищає членів.",
   "next.networking.pools.members": "Члени",
   "next.networking.pools.noCandidates": "Проксі {{kind}} ще немає.",
   "next.networking.pools.state": "Стан",

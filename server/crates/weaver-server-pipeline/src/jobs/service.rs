@@ -21,7 +21,9 @@ use weaver_server_jobs::jobs::error::{ConflictCause, InputFault, InternalFault};
 use tracing::{debug, error, info, warn};
 
 use crate::history::event_kind::EventKind;
-use crate::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
+use crate::history::timeline::{
+    JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER, marks_download_finalization,
+};
 use crate::jobs::JobsShareSendPersistenceQueries as _;
 use crate::jobs::assembly::{DetectedArchiveIdentity, JobAssembly};
 use crate::jobs::hold::JobFault;
@@ -93,7 +95,7 @@ impl Pipeline {
                     finalization_open = false;
                 }
                 Some(EventKind::DownloadFinished)
-                    if event.file_id.as_deref() == Some(JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER) =>
+                    if marks_download_finalization(event.file_id.as_deref()) =>
                 {
                     finalization_open = true;
                 }
@@ -137,6 +139,7 @@ impl Pipeline {
                     | EventKind::StagedDeliveryLeft
                     | EventKind::MoveToCompleteStarted
                     | EventKind::MoveToCompleteFinished
+                    | EventKind::MoveToCompleteFailed
                     | EventKind::SegmentRetryScheduled
                     | EventKind::SegmentFailedPermanent
                     | EventKind::GlobalPaused

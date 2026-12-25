@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::BackupFault;
 use super::manifest::{BACKUP_FORMAT_VERSION, io_err};
 use super::{BackupArtifact, BackupService, BackupServiceError};
 use crate::settings::persistence::SettingsPersistenceQueries;
@@ -89,9 +90,7 @@ pub(super) fn valid_filename(filename: &str) -> bool {
 
 pub(super) fn write_metadata(dir: &Path, info: &BackupInfo) -> Result<(), BackupServiceError> {
     if !valid_filename(&info.filename) {
-        return Err(BackupServiceError::Validation(
-            "invalid backup filename".into(),
-        ));
+        return Err(BackupServiceError::Validation(BackupFault::FilenameInvalid));
     }
     let mut temp = tempfile::Builder::new()
         .prefix(".backup-metadata-")
@@ -114,7 +113,7 @@ pub(super) fn write_metadata(dir: &Path, info: &BackupInfo) -> Result<(), Backup
 pub(super) fn validate_storage_dir(path: &Path) -> Result<(), BackupServiceError> {
     if !path.is_absolute() {
         return Err(BackupServiceError::Validation(
-            "backup path must be absolute".into(),
+            BackupFault::StorageNotAbsolute,
         ));
     }
     let disk = Disk::local();
@@ -122,7 +121,7 @@ pub(super) fn validate_storage_dir(path: &Path) -> Result<(), BackupServiceError
     disk.create_dir_all_blocking(&at).map_err(io_err)?;
     if !disk.stat_blocking(&at).is_ok_and(|stat| stat.is_folder()) {
         return Err(BackupServiceError::Validation(
-            "backup path must be a directory".into(),
+            BackupFault::StorageNotADirectory,
         ));
     }
     let mut probe = tempfile::Builder::new()
@@ -284,9 +283,7 @@ fn note_unreadable(
 
 pub(super) fn delete_artifact(dir: &Path, info: &BackupInfo) -> Result<(), BackupServiceError> {
     if !valid_filename(&info.filename) {
-        return Err(BackupServiceError::Validation(
-            "invalid backup filename".into(),
-        ));
+        return Err(BackupServiceError::Validation(BackupFault::FilenameInvalid));
     }
     let disk = Disk::local();
     let folder = Location::local(dir);
@@ -446,8 +443,9 @@ impl BackupService {
             .join("backups");
         if let Some(custom) = &custom {
             let saved = self.backup_settings().await?.custom_backup_path;
-            crate::settings::folders::take_folder_here(custom, saved.as_deref())
-                .map_err(|refused| BackupServiceError::Validation(refused.to_string()))?;
+            crate::settings::folders::take_folder_here(custom, saved.as_deref()).map_err(
+                |refused| BackupServiceError::Validation(BackupFault::Folder(Arc::new(refused))),
+            )?;
         }
         let path = custom.as_ref().map(PathBuf::from).unwrap_or(default_dir);
         let db = self.inner.db.clone();
@@ -475,9 +473,7 @@ impl BackupService {
         filename: &str,
     ) -> Result<BackupArtifact, BackupServiceError> {
         if !valid_filename(filename) {
-            return Err(BackupServiceError::Validation(
-                "invalid backup filename".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::FilenameInvalid));
         }
         let dir = PathBuf::from(self.backup_settings().await?.backup_path);
         let list_dir = dir.clone();
@@ -488,16 +484,14 @@ impl BackupService {
         .map_err(io_err)??
         .into_iter()
         .find(|info| info.filename == filename && info.status == BackupArtifactStatus::Ready)
-        .ok_or_else(|| BackupServiceError::Validation("ready backup not found".into()))?;
+        .ok_or_else(|| BackupServiceError::Validation(BackupFault::BackupNotFound))?;
         let path = dir.join(&info.filename);
         if Disk::local()
             .stat_entry_blocking(&Location::local(&path))
             .map_err(io_err)?
             .is_link()
         {
-            return Err(BackupServiceError::Validation(
-                "backup bundle must be a regular file".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::BundleNotAFile));
         }
         Ok(BackupArtifact {
             filename: info.filename,
@@ -577,23 +571,17 @@ impl BackupService {
             BackupTrigger::Manual => &self.inner.manual_lock,
             BackupTrigger::Auto => &self.inner.auto_lock,
         };
-        let execution = Arc::new(lock.clone().try_lock_owned().map_err(|_| {
-            BackupServiceError::Validation(
-                match trigger {
-                    BackupTrigger::Manual => "a manual backup is already running",
-                    BackupTrigger::Auto => "an automatic backup is already running",
-                }
-                .into(),
-            )
-        })?);
+        let execution = Arc::new(
+            lock.clone()
+                .try_lock_owned()
+                .map_err(|_| BackupServiceError::Validation(BackupFault::Running(trigger)))?,
+        );
         if self
             .inner
             .shutting_down
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(BackupServiceError::Validation(
-                "backup service is shutting down".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::ShuttingDown));
         }
         let info = new_backup_info(
             trigger,

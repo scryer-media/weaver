@@ -43,7 +43,7 @@ pub enum StateError {
     Io(#[from] std::io::Error),
 
     #[error("database error: {0}")]
-    Database(String),
+    Database(super::store_fault::StoreFault),
 
     // The task that ran the call did not finish.
     #[error("database error: {0}")]
@@ -52,10 +52,10 @@ pub enum StateError {
     // The database's disk, or the quota on it, had no room for the write:
     // nothing is wrong with the statement or the rows.
     #[error("database error: {0}")]
-    OutOfSpace(String),
+    OutOfSpace(super::store_fault::NoRoom),
 
     #[error("state conflict: {0}")]
-    Conflict(String),
+    Conflict(super::store_fault::ConflictFault),
 
     // The input was refused; nothing is wrong with storage.
     #[error("{}", .0.message)]
@@ -152,6 +152,40 @@ impl From<FeedVerdictFault> for StateError {
 pub enum ScriptStoreFault {
     #[error("script parameters exceed the 4096-entry or 1 MiB limit")]
     ParametersTooLarge,
+    #[error("script job is no longer active")]
+    JobInactive,
+    #[error("only queue events are durable")]
+    NotDurable,
+    #[error("script sequence is missing")]
+    NoSequence,
+    #[error("a job end's occurrence is too large")]
+    OccurrenceRange,
+    #[error("script job '{0}' does not exist")]
+    JobMissing(String),
+    #[error("'{0}' does not run on feeds")]
+    NotOnFeeds(String),
+    #[error("'{0}' is attached more than once")]
+    AttachedTwice(String),
+    #[error("the secret linked to input {0} is gone")]
+    SecretGone(String),
+    #[error("encryption key is required to load secrets")]
+    NoKey,
+    #[error("post-processing scripts directory is not initialized")]
+    NoDirectory,
+    #[error("a script folder is not UTF-8")]
+    FolderNotText,
+    #[error("post-processing settings disappeared during update")]
+    SettingsGone,
+    #[error("script output exceeds its decode ceiling")]
+    OutputTooLarge,
+    #[error("script output state is missing")]
+    NoOutputState,
+    #[error("a recorded delivery has no known cause")]
+    DeliveryCause,
+    #[error("a recorded delivery names no known event")]
+    DeliveryEvent,
+    #[error("a recorded delivery has no known outcome")]
+    DeliveryOutcome,
     // The run ended in an error, in the words kept with its event. They are
     // for the operator and nothing decides on them.
     #[error("{0}")]
@@ -286,6 +320,13 @@ pub enum TorrentRowStoreFault {
     },
     #[error("{0}")]
     WebSeedUnread(SecretUnopened),
+    #[error("encryption key is required to store secrets")]
+    NoKey,
+    #[error(
+        "torrents are not stored while the encryption key is held in memory only: \
+         configure a key store or set WEAVER_ENCRYPTION_KEY"
+    )]
+    KeyInMemory,
 }
 
 impl From<TorrentRowStoreFault> for StateError {
@@ -357,6 +398,57 @@ pub enum ServerStoreFault {
     UsageNegative(UsageField),
     #[error("database error: server download usage {0} is invalid")]
     UsageInvalid(UsageField),
+    #[error("database error: {0} must not be negative")]
+    ColumnNegative(ServerColumn),
+    #[error("database error: {0} is outside the supported range")]
+    ColumnRange(ServerColumn),
+    #[error("database error: no server IDs remain in the database range")]
+    IdsExhausted,
+    #[error("database error: server id {0} is out of range")]
+    ProbedId(i64),
+    #[error("database error: invalid probe timestamp {0}")]
+    ProbeTime(i64),
+}
+
+// A stored number of a news server's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerColumn {
+    Id,
+    Port,
+    Connections,
+    Priority,
+    RetentionDays,
+    MaxDownloadSpeed,
+    QuotaLimit,
+    QuotaResetTime,
+    QuotaMonthlyResetDay,
+    PipeliningDepth,
+}
+
+impl std::fmt::Display for ServerColumn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Id => "server id",
+            Self::Port => "server port",
+            Self::Connections => "server connections",
+            Self::Priority => "server priority",
+            Self::RetentionDays => "server retention days",
+            Self::MaxDownloadSpeed => "server max download speed",
+            Self::QuotaLimit => "server download quota limit",
+            Self::QuotaResetTime => "server download quota reset time",
+            Self::QuotaMonthlyResetDay => "server download quota monthly reset day",
+            Self::PipeliningDepth => "server pipelining depth",
+        })
+    }
+}
+
+// A stored choice of a news server's row that is none of its values.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ServerChoiceFault {
+    #[error("invalid server download quota period '{0}'")]
+    QuotaPeriod(String),
+    #[error("invalid server download quota weekday '{0}'")]
+    QuotaWeekday(String),
 }
 
 // Whose bytes a transfer policy holds.
@@ -569,6 +661,8 @@ pub enum VpnStoreFault {
     NoCount,
     #[error("database error: VPN account ids exhausted")]
     IdsExhausted,
+    #[error("database error: VPN account tunnel unreadable")]
+    TunnelUnreadable,
 }
 
 impl From<VpnStoreFault> for StateError {

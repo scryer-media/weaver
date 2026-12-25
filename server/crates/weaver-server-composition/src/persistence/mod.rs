@@ -28,8 +28,9 @@ pub use error::{
     ScheduleStoreFault, ServerStoreFault, StateError, TorrentStoreFault,
 };
 pub use setup::{
-    bootstrap_encryption, finish_open_db_and_config, open_database, open_db_and_config,
-    resolve_database_paths,
+    EncryptionBootstrapFault, bootstrap_encryption, finish_open_db_and_config, open_database,
+    open_db_and_config, resolve_database_paths,
 };
 pub use weaver_server_db::persistence::wal_checkpoint::WalCheckpointMetricsSnapshot;
 pub use weaver_server_db::persistence::write_label::{ReadLabel, WriteLabel};
+pub use weaver_server_db::persistence::{ConflictFault, NoRoom, StoreFault, StoreTask};

@@ -2392,7 +2392,7 @@ async fn a_batch_history_row_the_disk_has_no_room_for_waits_and_is_written() {
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     let removals: Vec<(JobId, bool)> = ids.iter().map(|job_id| (*job_id, false)).collect();
     let outcome = rig.service.remove_many(&removals, true).await;
@@ -2455,7 +2455,7 @@ async fn a_batch_history_transaction_refused_for_room_goes_on_row_by_row() {
     use crate::persistence::connection::{ARCHIVE_REFUSED, ARCHIVES_WRITTEN};
     use crate::torrents::persistence::HISTORIES_REFUSED;
     const ADDED: u8 = 4;
-    let full = || crate::StateError::OutOfSpace("database or disk is full".into());
+    let full = || crate::StateError::OutOfSpace(crate::persistence::NoRoom::Full);
     let written = || ARCHIVES_WRITTEN.load(std::sync::atomic::Ordering::SeqCst);
     let add = async |rig: &Rig| {
         let queue = queue();

@@ -1652,7 +1652,13 @@ mod tests {
         fn fetch_latest<'a>(
             &'a self,
             _etag: Option<&'a str>,
-        ) -> Pin<Box<dyn Future<Output = Result<FetchOutcome, String>> + Send + 'a>> {
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<FetchOutcome, crate::update_check::UpdateCheckFault>>
+                    + Send
+                    + 'a,
+            >,
+        > {
             Box::pin(async move {
                 Ok(FetchOutcome::Fetched {
                     release: self.version.as_ref().map(|version| ReleaseInfo {
@@ -2026,7 +2032,8 @@ mod tests {
     #[tokio::test]
     async fn the_pipeline_does_not_wait_for_sigstore_trust_root_priming() {
         let priming = crate::application_upgrade::trust::spawn_trust_root_priming_for_test(|| {
-            std::future::pending::<Result<(), String>>()
+            std::future::pending::<Result<(), crate::application_upgrade::trust::TrustRefreshFault>>(
+            )
         });
 
         let temp = tempfile::tempdir().expect("tempdir");

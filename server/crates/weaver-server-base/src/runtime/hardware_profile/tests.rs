@@ -56,7 +56,8 @@ fn a_four_core_eight_gibibyte_board_stops_at_balanced() {
     assert_eq!(HardwareProfile::recommended(&pi), HardwareProfile::Balanced);
     let unmet = HardwareProfile::Performance
         .unmet_requirement(&pi)
-        .expect("performance is out of reach here");
+        .expect("performance is out of reach here")
+        .to_string();
     assert!(unmet.contains("16 GiB"), "{unmet}");
     assert!(unmet.contains("8 GiB"), "{unmet}");
 }

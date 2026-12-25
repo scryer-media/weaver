@@ -52,13 +52,13 @@ pub(super) async fn restart_handler(
     // Settled here as well as in the UI: a deployment that must not exit —
     // a container without a restart policy would leave the operator with
     // nothing — is refused no matter who asks.
-    let capability = restart.capability();
-    if !capability.supported {
-        let reason = capability
-            .reason
-            .unwrap_or_else(|| "this deployment cannot restart Weaver".to_string());
-        tracing::warn!(reason, "refused a restart request");
-        return super::coded_error_response(StatusCode::CONFLICT, RefusalCode::Conflict, &reason);
+    if let Some(reason) = restart.capability().refused {
+        tracing::warn!(%reason, "refused a restart request");
+        return super::coded_error_response(
+            StatusCode::CONFLICT,
+            RefusalCode::Conflict,
+            &reason.to_string(),
+        );
     }
 
     tracing::info!(

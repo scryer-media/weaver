@@ -1277,6 +1277,8 @@ export const nextFi: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Hallitaan weaverin ympäristössä muuttujalla {{variable}}.",
   "next.security.trustedNetworks": "Luotetut verkot",
+  "next.security.trustedNetworksWarning":
+    "Näiden alueiden selaimet ohittavat kirjautumisen.",
   "next.security.mcpEnabled": "Salli MCP-palvelin",
   "next.security.signIn": "Kirjautuminen",
   "next.security.signedInAs": "kirjautunut käyttäjänä {{name}}",
@@ -1307,6 +1309,8 @@ export const nextFi: LocaleDictionary = {
   "next.security.repeatPassword": "Toista salasana",
   "next.security.currentPassword": "Nykyinen salasana",
   "next.security.newPassword": "Uusi salasana",
+  "next.security.newPasswordWarning":
+    "Salasanan vaihtaminen kirjaa ulos kaikki istunnot.",
   "next.security.repeatNewPassword": "Toista uusi salasana",
   "next.security.newKey": "Uusi API-avain",
   "next.security.createKey": "Luo avain",
@@ -1394,6 +1398,8 @@ export const nextFi: LocaleDictionary = {
   "next.backup.restoreUnavailable": "palautus ei saatavilla",
   "next.backup.readArchive": "Lue arkisto",
   "next.backup.restore": "Palauta",
+  "next.backup.restoreWarning":
+    "Korvaa tämän koneen asetukset, palveluntarjoajat, kategoriat ja historian arkiston sisällöllä.",
   "next.backup.restoreFromArchive": "Palauta arkistosta",
   "next.backup.confirmPassword": "Vahvista salasana",
   "next.backup.stagedRestore": "Valmisteltu palautus",
@@ -2591,6 +2597,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Tämä peruuttaa väkisin kaikki torrentit ja voi johtaa hit and run -merkintään yksityisillä seurantapalvelimilla.",
   "next.torrents.offStopNow": "Pysäytä kaikki torrent-toiminta nyt",
+  "next.torrents.offStopNowWarning": "Kaikki torrentit pysähtyvät heti.",
   "next.torrents.stopNow": "Pysäytä nyt",
   "next.torrents.finishAllForced":
     "Pakotettu torrentti tai torrentti ilman jakorajoitusta jaetaan, kunnes valitaan Pysäytä nyt.",
@@ -3152,6 +3159,7 @@ export const nextFi: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} poolia",
   "next.networking.pools.name": "Nimi",
   "next.networking.pools.type": "Välityspalvelimen tyyppi",
+  "next.networking.pools.typeWarning": "Sen muuttaminen tyhjentää jäsenet.",
   "next.networking.pools.members": "Jäsenet",
   "next.networking.pools.noCandidates": "Ei vielä {{kind}}-välityspalvelimia.",
   "next.networking.pools.state": "Tila",

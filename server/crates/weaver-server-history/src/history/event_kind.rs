@@ -76,6 +76,8 @@ event_kinds! {
     StagedDeliveryLeft,
     MoveToCompleteStarted,
     MoveToCompleteFinished,
+    /// A final move that failed with part of the delivery in its folder.
+    MoveToCompleteFailed,
     SegmentRetryScheduled,
     SegmentFailedPermanent,
     GlobalPaused,

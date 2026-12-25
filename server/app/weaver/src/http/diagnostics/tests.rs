@@ -1402,8 +1402,15 @@ fn synthetic_database_sizes() -> weaver_server_core::persistence::connection::Sq
     SqliteFileSizes {
         database_file: SqliteFileSize::Present(8_192_000),
         wal_file: SqliteFileSize::Absent,
-        shm_file: SqliteFileSize::Unreadable("permission denied".to_string()),
+        shm_file: SqliteFileSize::Unreadable(unread("permission denied")),
     }
+}
+
+// A file whose size the system would not say, in `words`.
+fn unread(words: &str) -> weaver_server_core::persistence::connection::FileSizeUnread {
+    weaver_server_core::persistence::connection::FileSizeUnread::Disk(
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, words).into(),
+    )
 }
 
 // The database's storage facts are written as fields. A value that could not
@@ -1412,11 +1419,11 @@ fn synthetic_database_sizes() -> weaver_server_core::persistence::connection::Sq
 // package through the stand-in pass.
 #[tokio::test]
 async fn database_facts_keep_what_was_read_and_name_what_was_not() {
-    use weaver_server_core::persistence::connection::SqlitePageFacts;
+    use weaver_server_core::persistence::connection::{PragmaUnread, SqlitePageFacts};
 
     let pages = database_facts::PageOutcome::Read(SqlitePageFacts {
         page_size: Ok(4096),
-        page_count: Err("database is locked".to_string()),
+        page_count: Err(PragmaUnread::NoRows("PRAGMA page_count")),
         freelist_count: Ok(12),
         journal_mode: Ok("wal".to_string()),
     });
@@ -1791,19 +1798,23 @@ fn assert_shipped_under_the_guard(
 #[tokio::test]
 async fn database_facts_ship_without_the_table_and_drop_error_text() {
     use weaver_server_core::persistence::connection::{
-        SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
+        PragmaUnread, SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
     };
 
     let sizes = SqliteFileSizes {
         database_file: SqliteFileSize::Present(8_192_000),
         wal_file: SqliteFileSize::Present(4_096),
-        shm_file: SqliteFileSize::Unreadable(format!(
+        shm_file: SqliteFileSize::Unreadable(unread(&format!(
             "/srv/{PLANTED_NAME}/weaver.db-shm: permission denied"
-        )),
+        ))),
     };
     let pages = database_facts::PageOutcome::Read(SqlitePageFacts {
         page_size: Ok(4096),
-        page_count: Err(format!("unable to open /srv/{PLANTED_NAME}/weaver.db")),
+        page_count: Err(PragmaUnread::Store(Arc::new(
+            weaver_server_core::persistence::sql_runtime::db_err(std::io::Error::other(format!(
+                "unable to open /srv/{PLANTED_NAME}/weaver.db"
+            ))),
+        ))),
         freelist_count: Ok(12),
         journal_mode: Ok("wal".to_string()),
     });
@@ -1923,12 +1934,12 @@ async fn the_unanswered_pipeline_fallback_ships_without_the_table() {
 // nothing: it leaves the pass byte for byte as it did unmarked.
 #[tokio::test]
 async fn a_healthy_table_leaves_database_facts_unchanged() {
-    use weaver_server_core::persistence::connection::SqlitePageFacts;
+    use weaver_server_core::persistence::connection::{PragmaUnread, SqlitePageFacts};
 
     let pages = || {
         database_facts::PageOutcome::Read(SqlitePageFacts {
             page_size: Ok(4096),
-            page_count: Err("database is locked".to_string()),
+            page_count: Err(PragmaUnread::NoRows("PRAGMA page_count")),
             freelist_count: Ok(12),
             journal_mode: Ok("wal".to_string()),
         })

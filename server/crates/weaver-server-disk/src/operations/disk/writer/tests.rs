@@ -3638,3 +3638,32 @@ fn a_file_let_go_is_written_again_on_a_share() {
     let share = crate::store::test_shares::TestShare::installed(1 << 20);
     a_file_let_go_is_written_again(share.root());
 }
+
+#[test]
+fn a_writers_fault_is_carried_whole() {
+    for (fault, words) in [
+        (
+            WriterFault::OwnerStopping,
+            "the owner is stopping and the file's writes are still out",
+        ),
+        (WriterFault::GivenUp, "the file's writes were given up"),
+        (
+            WriterFault::ThreadGone,
+            "the volume's writer thread is gone",
+        ),
+        (
+            WriterFault::NotOpen,
+            "a write reached the volume's writer for a file that is not open, with no way to open it",
+        ),
+        (
+            WriterFault::Panicked,
+            "a file operation panicked on the volume's writer",
+        ),
+    ] {
+        let error = io::Error::from(fault);
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(error.to_string(), words);
+        assert_eq!(WriterFault::of(&error), Some(fault));
+    }
+    assert_eq!(WriterFault::of(&io::Error::other("disk")), None);
+}

@@ -486,7 +486,7 @@ impl<D: PostprocDatabase> EventHandler for ScriptHandler<D> {
     fn payload(&self, raised: &RaisedEvent) -> Result<CallPayload, StateError> {
         weaver_json::to_string(&raised.context)
             .map(CallPayload::Context)
-            .map_err(|error| StateError::Database(error.to_string()))
+            .map_err(|error| StateError::Database(error.into()))
     }
 
     fn owed_limit(&self) -> Option<u32> {
@@ -544,7 +544,7 @@ async fn run_job_scripts<D: PostprocDatabase>(
         let worker_db = db.clone();
         !tokio::task::spawn_blocking(move || job_is_queued(&worker_db, job_id))
             .await
-            .map_err(|error| StateError::Database(error.to_string()))??
+            .map_err(StateError::TaskEnded)??
     } else {
         false
     };

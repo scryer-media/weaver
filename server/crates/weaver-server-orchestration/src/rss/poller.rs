@@ -4,6 +4,7 @@
 use crate::rss::RssInternalQueries;
 use crate::rss::RssPersistenceQueries;
 use crate::rss::RssQueries;
+use std::sync::Arc;
 use tracing::{info, warn};
 
 use crate::proxies::read_body;
@@ -13,7 +14,7 @@ use crate::rss::model::{
 };
 use crate::rss::service::{
     DueSyncOutcome, FeedUnfetched, FeedUnread, MAX_RSS_FEED_BODY_BYTES, NotAdded,
-    RssFeedSyncReport, RssService, RssServiceError, RssSyncReport,
+    RssFeedSyncReport, RssService, RssServiceError, RssSyncReport, SyncFault,
 };
 use crate::{RssFeedRow, RssRuleAction, RssSeenDecision};
 
@@ -53,7 +54,7 @@ impl RssService {
             MAX_RSS_FEED_BODY_BYTES,
         )
         .await
-        .map_err(|error| RssServiceError::Parse(FeedUnread::Script(error)))?;
+        .map_err(|error| RssServiceError::Parse(FeedUnread::Script(Box::new(error))))?;
         let items = parse_feed_items(&body)?;
         let db = self.inner.db.clone();
         let rules =
@@ -266,11 +267,10 @@ impl RssService {
                 // error recorded, and the reload's end wakes the poller.
                 Err(RssServiceError::RoutesChanging) => {
                     if !due_only {
-                        report.errors.push(format!(
-                            "{}: {}",
-                            feed.name,
-                            RssServiceError::RoutesChanging
-                        ));
+                        report.errors.push(SyncFault::OfFeed {
+                            feed: feed.name.clone(),
+                            fault: Arc::new(RssServiceError::RoutesChanging),
+                        });
                     }
                 }
                 Err(error) => {
@@ -284,11 +284,15 @@ impl RssService {
                         .db
                         .record_rss_poll_failure(feed.id, now, &message);
                     report.feeds_polled += 1;
-                    report.errors.push(format!("{}: {message}", feed.name));
+                    let fault = Arc::new(error);
+                    report.errors.push(SyncFault::OfFeed {
+                        feed: feed.name.clone(),
+                        fault: Arc::clone(&fault),
+                    });
                     report.feed_results.push(RssFeedSyncReport {
                         feed_id: feed.id,
                         feed_name: feed.name.clone(),
-                        errors: vec![message],
+                        errors: vec![SyncFault::Feed(fault)],
                         ..Default::default()
                     });
                 }
@@ -453,7 +457,7 @@ impl RssService {
             MAX_RSS_FEED_BODY_BYTES,
         )
         .await
-        .map_err(|error| RssServiceError::Parse(FeedUnread::Script(error)))?;
+        .map_err(|error| RssServiceError::Parse(FeedUnread::Script(Box::new(error))))?;
         let items = parse_feed_items(&body)?;
 
         let rules = self.inner.db.list_rss_rules(feed.id)?;
@@ -543,7 +547,7 @@ impl RssService {
                                 return self.keep_cut_short(rows, report);
                             }
                             report.items_ignored += 1;
-                            report.errors.push(error.to_string());
+                            report.errors.push(SyncFault::Item(Arc::new(error)));
                             seen.insert(item.item_id.clone());
                         }
                         Err(NotAdded::NotYet) => {
@@ -555,9 +559,9 @@ impl RssService {
                                 return self.keep_cut_short(rows, report);
                             }
                             report.items_ignored += 1;
-                            let error = error.to_string();
-                            report.errors.push(error.clone());
-                            record!(&item, RssSeenDecision::Error, None, Some(&error));
+                            let words = error.to_string();
+                            report.errors.push(SyncFault::Item(Arc::new(error)));
+                            record!(&item, RssSeenDecision::Error, None, Some(&words));
                         }
                     }
                 }

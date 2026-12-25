@@ -8,6 +8,7 @@ use crate::settings::service::SettingsServiceInternalQueries;
 use crate::settings::service::SettingsServiceQueries;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::store_fault::OpenFault;
 
 use crate::settings::Config;
 use serde::{Deserialize, Serialize};
@@ -191,7 +192,7 @@ impl Database {
         let contents = disk.read_to_string_blocking(&toml_at)?;
 
         let mut config: Config = toml::from_str(&contents)
-            .map_err(|e| StateError::Database(format!("failed to parse TOML: {e}")))?;
+            .map_err(|e| StateError::from(OpenFault::LegacyConfig(Box::new(e))))?;
 
         // Assign IDs to any servers missing them.
         config.assign_server_ids();

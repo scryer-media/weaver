@@ -3,6 +3,8 @@
 
 use crate::post_processing::database::PostprocDatabase;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::error::ScriptStoreFault;
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 // Durable state for post-processing: settings, the scripts root, and the
 // per-job script results appended to the job's own rows.
 //
@@ -28,8 +30,8 @@ use super::model::{
     PostProcessingFacts, PostProcessingResume, PostProcessingSettings, PostProcessingSummary,
     ScriptResult, StartedScript, UnwantedExtensionAction,
 };
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
+use weaver_server_db::persistence::{StateError, StoreFault};
 
 pub const SETTINGS_KEY: &str = "post_processing.settings.v2";
 pub use weaver_server_settings::settings::keys::SCRIPT_DIRECTORY_KEY;
@@ -42,6 +44,12 @@ pub enum ScriptDirectoryError {
     NotDirectory(PathBuf),
     #[error("scripts directory could not be prepared: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<ScriptDirectoryError> for StoreFault {
+    fn from(error: ScriptDirectoryError) -> Self {
+        Self::Scripts(Box::new(error))
+    }
 }
 
 impl From<weaver_server_disk::store::DiskError> for ScriptDirectoryError {
@@ -175,7 +183,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| data_dir.join("scripts"));
                 let directory = normalize_script_directory(&candidate)
-                    .map_err(|error| StateError::Database(error.to_string()))?;
+                    .map_err(|error| StateError::Database(error.into()))?;
                 self.set_setting(SCRIPT_DIRECTORY_KEY, &directory.to_string_lossy())?;
                 directory
             }
@@ -186,9 +194,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
     fn post_processing_script_directory(&self) -> Result<PathBuf, StateError> {
         self.get_setting(SCRIPT_DIRECTORY_KEY)?
             .map(PathBuf::from)
-            .ok_or_else(|| {
-                StateError::Database("post-processing scripts directory is not initialized".into())
-            })
+            .ok_or_else(|| StateError::from(ScriptStoreFault::NoDirectory))
     }
 
     // Persist a validated directory and, in the same transaction, turn off
@@ -766,11 +772,9 @@ impl<D: PostprocDatabase> PostProcessingSettingsInternalQueries for D {
             }
             Ok((
                 stored_settings(settings.as_deref()),
-                script_directory.map(PathBuf::from).ok_or_else(|| {
-                    StateError::Database(
-                        "post-processing scripts directory is not initialized".into(),
-                    )
-                })?,
+                script_directory
+                    .map(PathBuf::from)
+                    .ok_or_else(|| StateError::from(ScriptStoreFault::NoDirectory))?,
             ))
         })
     }
@@ -809,7 +813,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsLocalQueries for D {
                     .into_iter()
                     .map(|path| path.into_os_string().into_string())
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| StateError::Database("a script folder is not UTF-8".into()))
+                    .map_err(|_| StateError::from(ScriptStoreFault::FolderNotText))
             })
             .transpose()?
             .map(Arc::<[String]>::from);
@@ -840,9 +844,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsLocalQueries for D {
                             .fetch_optional(select_sql, &[SqlArg::Text(SETTINGS_KEY.to_string())])
                             .await?
                             .ok_or_else(|| {
-                                StateError::Database(
-                                    "post-processing settings disappeared during update".into(),
-                                )
+                                StateError::from(ScriptStoreFault::SettingsGone)
                             })?
                             .text("value")?;
                         let stored = stored_settings(Some(&stored));
@@ -900,7 +902,7 @@ fn retention_lowered(previous: &PostProcessingSettings, next: &PostProcessingSet
 }
 
 fn job_id_i64(job_id: u64) -> Result<i64, StateError> {
-    i64::try_from(job_id).map_err(|_| StateError::Database("job id is out of range".into()))
+    i64::try_from(job_id).map_err(|_| StateError::from(JobStoreFault::IdRange))
 }
 
 // Every read of the stored settings goes through here. A stored value that
@@ -927,6 +929,6 @@ fn from_json<T: for<'de> Deserialize<'de>>(value: &str) -> Result<T, StateError>
     weaver_json::from_str(value).map_err(state_err)
 }
 
-fn state_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn state_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }

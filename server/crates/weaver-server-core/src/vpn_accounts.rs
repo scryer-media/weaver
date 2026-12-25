@@ -20,9 +20,20 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 pub use weaver_server_composition::vpn_providers::*;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::error::VpnStoreFault;
+use weaver_server_db::persistence::store_fault::StoreFault;
 
 // How often a linked account's list is read again.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+// Which part of taking saved proxies failed.
+#[derive(Debug, thiserror::Error)]
+pub enum RoutesNotReloaded {
+    #[error("{0}")]
+    Routes(crate::proxies::ReloadError),
+    #[error("{0}")]
+    Usenet(crate::SchedulerError),
+}
 
 // What happens to the routes after the service saved proxies: they reload,
 // and the usenet connections that go through a changed proxy are rebuilt.
@@ -30,7 +41,7 @@ pub trait ProxiesChanged: Send + Sync {
     fn proxies_changed(
         &self,
         ids: Vec<u32>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<(), RoutesNotReloaded>> + Send + '_>>;
 }
 
 // The server's: reload the routes, and rebuild the usenet connections when
@@ -44,17 +55,17 @@ impl ProxiesChanged for ReloadRoutes {
     fn proxies_changed(
         &self,
         ids: Vec<u32>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), RoutesNotReloaded>> + Send + '_>> {
         Box::pin(async move {
             let Some(runtime) = self.handle.proxy_runtime() else {
                 return Ok(());
             };
-            runtime.reload().await.map_err(|error| error.to_string())?;
+            runtime.reload().await.map_err(RoutesNotReloaded::Routes)?;
             let feeds_servers = ids.iter().any(|id| runtime.network.feeds_servers(*id));
             if feeds_servers && self.handle.server_transfer_policy().is_some() {
                 crate::runtime::rebuild_nntp_from_config(&self.config, &self.handle)
                     .await
-                    .map_err(|error| error.to_string())?;
+                    .map_err(RoutesNotReloaded::Usenet)?;
             }
             Ok(())
         })
@@ -416,7 +427,7 @@ impl VpnAccountsService {
             .changed
             .proxies_changed(ids.clone())
             .await
-            .map_err(StateError::Database)?;
+            .map_err(|error| StateError::Database(StoreFault::Routes(Box::new(error))))?;
         Ok(ids)
     }
 
@@ -466,7 +477,7 @@ impl VpnAccountsService {
         let saved = blocking(move || {
             let tunnel = db
                 .vpn_account_tunnel(account_id)?
-                .ok_or_else(|| StateError::Database("VPN account tunnel unreadable".into()))?;
+                .ok_or_else(|| StateError::from(VpnStoreFault::TunnelUnreadable))?;
             let servers: HashMap<String, ProviderServer> = db
                 .vpn_servers_at(account_id, &endpoints)?
                 .into_iter()
@@ -504,7 +515,7 @@ impl VpnAccountsService {
             .changed
             .proxies_changed(ids)
             .await
-            .map_err(StateError::Database)?;
+            .map_err(|error| StateError::Database(StoreFault::Routes(Box::new(error))))?;
         Ok(saved)
     }
 

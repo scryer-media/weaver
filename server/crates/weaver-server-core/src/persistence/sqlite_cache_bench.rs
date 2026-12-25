@@ -407,7 +407,7 @@ fn pool(db: &Database) -> sqlx::SqlitePool {
 fn on_every_connection(db: &Database, statements: Vec<String>) -> usize {
     let pool = pool(db);
     db.run_sql_blocking_read(async move {
-        let failed = |error: sqlx::Error| StateError::Database(error.to_string());
+        let failed = |error: sqlx::Error| StateError::Database(error.into());
         let mut held = Vec::new();
         for _ in 0..pool.options().get_max_connections() {
             held.push(pool.acquire().await.map_err(failed)?);
@@ -430,7 +430,7 @@ fn assert_configured(db: &Database, cache_kib: u64, mmap: u64) {
     let pool = pool(db);
     let read = db
         .run_sql_blocking_read(async move {
-            let failed = |error: sqlx::Error| StateError::Database(error.to_string());
+            let failed = |error: sqlx::Error| StateError::Database(error.into());
             let mut held = Vec::new();
             for _ in 0..pool.options().get_max_connections() {
                 held.push(pool.acquire().await.map_err(failed)?);
@@ -759,7 +759,7 @@ fn print_database(path: &Path) {
     let pool = pool(&db);
     let tables = db
         .run_sql_blocking_read(async move {
-            let failed = |error: sqlx::Error| StateError::Database(error.to_string());
+            let failed = |error: sqlx::Error| StateError::Database(error.into());
             let names = sqlx::query("SELECT name FROM sqlite_schema WHERE type = 'table'")
                 .fetch_all(&pool)
                 .await

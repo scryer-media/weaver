@@ -14,6 +14,14 @@ pub enum ServerAttemptOutcome {
     PermanentFailure,
 }
 
+// The recovery data within reach does not make up for the damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not repairable: {damaged} damaged slices, only {reachable} recovery blocks reachable")]
+pub struct NotRepairable {
+    pub damaged: u64,
+    pub reachable: u64,
+}
+
 // Pipeline events emitted by the scheduler and consumed by the state journal,
 // API subscriptions, and internal scheduler logic.
 //
@@ -117,12 +125,6 @@ pub enum PipelineEvent {
         delay_secs: f64,
     },
 
-    // A segment permanently failed after exhausting all retries.
-    SegmentFailedPermanent {
-        segment_id: SegmentId,
-        error: String,
-    },
-
     // ---- Decode stage ----
     // yEnc decode completed.
     SegmentDecoded {
@@ -130,12 +132,6 @@ pub enum PipelineEvent {
         decoded_size: u32,
         file_offset: u64,
         crc_valid: bool,
-    },
-
-    // yEnc decode failed for a segment.
-    SegmentDecodeFailed {
-        segment_id: SegmentId,
-        error: String,
     },
 
     // ---- Assembly stage ----
@@ -226,7 +222,7 @@ pub enum PipelineEvent {
     // earlier run of the process.
     RepairFailed {
         job_id: JobId,
-        error: String,
+        fault: NotRepairable,
         ended_at_ms: Option<i64>,
     },
 
@@ -288,23 +284,9 @@ pub enum PipelineEvent {
         member: String,
     },
 
-    // A specific archive member failed extraction or CRC validation.
-    ExtractionMemberFailed {
-        job_id: JobId,
-        set_name: String,
-        member: String,
-        error: String,
-    },
-
     // All archive members extracted.
     ExtractionComplete {
         job_id: JobId,
-    },
-
-    // Extraction failed.
-    ExtractionFailed {
-        job_id: JobId,
-        error: String,
     },
 
     // An archive was given up on as an archive for one of its members, which
@@ -360,6 +342,13 @@ pub enum PipelineEvent {
     // Final move from intermediate to complete finished successfully.
     MoveToCompleteFinished {
         job_id: JobId,
+    },
+
+    // Final move stopped with at least one usable file in complete: the job
+    // ends in part, for this failure.
+    MoveToCompleteFailed {
+        job_id: JobId,
+        failure: JobFailure,
     },
 
     // Runtime-only phase progress or download wait metadata changed for a job.

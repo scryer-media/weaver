@@ -20,6 +20,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqlitePoolOptions;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::store_fault::{MigrationFault, WorkerFault};
 use weaver_server_migrations::schema_migrations as runner;
 
 pub(crate) use weaver_server_migrations::schema_migrations::candidate_attributes_v160;
@@ -62,7 +63,7 @@ pub fn run_embedded_migrations_on_path_blocking(path: &Path) -> Result<(), State
     let handle = std::thread::spawn(move || run_embedded_migrations_on_path_thread(path));
     handle
         .join()
-        .map_err(|_| StateError::Database("schema migration worker thread panicked".to_string()))?
+        .map_err(|_| StateError::from(WorkerFault::MigrationPanicked))?
 }
 
 fn run_embedded_migrations_on_path_thread(path: PathBuf) -> Result<(), StateError> {
@@ -202,7 +203,8 @@ async fn run_rust_hook(
     version: i64,
     install_kind: MigrationInstallKind,
 ) -> Result<(), StateError> {
-    migration_hook_ids::validate_migration_hook_id(hook_id).map_err(StateError::Database)?;
+    migration_hook_ids::validate_migration_hook_id(hook_id)
+        .map_err(|error| StateError::from(MigrationFault::UnknownHook(error.0)))?;
     match hook_id {
         "adopt_legacy_schema_to_21" => adopt_legacy_schema_to_21(tx, version, install_kind).await,
         "upgrade_to_schema_22" => upgrade_to_schema_22(tx).await,
@@ -278,8 +280,8 @@ async fn run_rust_hook(
         // The committed prework moved every row before this transaction
         // began, and the transaction begins only once it has finished.
         history_attributes_v159::HOOK_ID | candidate_attributes_v160::HOOK_ID => Ok(()),
-        other => Err(StateError::Database(format!(
-            "unknown migration hook id '{other}'"
+        other => Err(StateError::from(MigrationFault::UnknownHook(
+            other.to_owned(),
         ))),
     }
 }

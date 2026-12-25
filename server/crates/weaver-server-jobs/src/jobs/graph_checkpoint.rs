@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use weaver_server_db::persistence::ReadLabel;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 
 use super::active_lock::lock_active_job_for_write_tx;
 use super::database::JobsDatabase;
@@ -1103,9 +1104,7 @@ fn interpret(fetched: Fetched) -> Result<GraphCheckpoint, StateError> {
         .iter()
         .map(|row| {
             let file = row.i64("file_index")?;
-            u32::try_from(file).map_err(|_| {
-                StateError::Database(format!("adopted file index {file} is out of range"))
-            })
+            u32::try_from(file).map_err(|_| StateError::from(JobStoreFault::AdoptedFile(file)))
         })
         .collect::<Result<_, StateError>>()?;
     let feed_verdict = fetched

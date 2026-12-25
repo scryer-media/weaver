@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::store_fault::StoreFault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RssRuleAction {
@@ -25,8 +26,8 @@ impl RssRuleAction {
             "accept" => Ok(Self::Accept),
             "reject" => Ok(Self::Reject),
             "match" => Ok(Self::Match),
-            other => Err(StateError::Database(format!(
-                "invalid RSS rule action: {other}"
+            other => Err(StateError::Database(StoreFault::UnknownRssAction(
+                other.to_owned(),
             ))),
         }
     }

@@ -52,10 +52,15 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             .unwrap_or_else(std::sync::PoisonError::into_inner)
         {
             Some(MarkRefusal::NoRoom) => {
-                return Err(StateError::OutOfSpace("database or disk is full".into()));
+                return Err(StateError::OutOfSpace(
+                    weaver_server_db::persistence::NoRoom::Full,
+                ));
             }
             Some(MarkRefusal::Failed) => {
-                return Err(StateError::Database("the mark was refused".into()));
+                return Err(weaver_server_db::persistence::StoreFault::injected(
+                    "the mark was refused",
+                )
+                .into());
             }
             None => {}
         }
@@ -123,9 +128,10 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
     fn retiring_torrents(&self) -> Result<Vec<RetiringRow>, StateError> {
         #[cfg(any(test, feature = "test-support"))]
         if RETIRING_READ_FAILS.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(StateError::Database(
-                "the retiring torrents do not read".into(),
-            ));
+            return Err(weaver_server_db::persistence::StoreFault::injected(
+                "the retiring torrents do not read",
+            )
+            .into());
         }
         let key = self.borrow().encryption_key().cloned();
         let datastore = self.borrow().datastore();
@@ -233,14 +239,14 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries 
     // transaction.
     fn write_retiring(&self, rows: &[RetiringHistory]) -> Result<Vec<JobId>, StateError> {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some((job_id, ..)) = rows
+        if rows
             .iter()
-            .find(|(job_id, ..)| RETIRING_REFUSED.lock().unwrap().contains(job_id))
+            .any(|(job_id, ..)| RETIRING_REFUSED.lock().unwrap().contains(job_id))
         {
-            return Err(StateError::Database(format!(
-                "refused the retiring torrent {}",
-                job_id.0
-            )));
+            return Err(weaver_server_db::persistence::StoreFault::injected(
+                "refused the retiring torrent",
+            )
+            .into());
         }
         let rows = rows.to_vec();
         let datastore = self.borrow().datastore();

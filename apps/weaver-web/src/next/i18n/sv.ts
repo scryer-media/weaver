@@ -1256,6 +1256,8 @@ export const nextSv: LocaleDictionary = {
   "next.security.browserAccess": "Webbläsaråtkomst",
   "next.security.accessPinnedHelp": "Styrs av {{variable}} i weavers miljö.",
   "next.security.trustedNetworks": "Betrodda nätverk",
+  "next.security.trustedNetworksWarning":
+    "Webbläsare inom dessa intervall slipper logga in.",
   "next.security.mcpEnabled": "Tillåt MCP-servern",
   "next.security.signIn": "Inloggning",
   "next.security.signedInAs": "inloggad som {{name}}",
@@ -1286,6 +1288,8 @@ export const nextSv: LocaleDictionary = {
   "next.security.repeatPassword": "Upprepa lösenordet",
   "next.security.currentPassword": "Nuvarande lösenord",
   "next.security.newPassword": "Nytt lösenord",
+  "next.security.newPasswordWarning":
+    "Om du byter lösenord loggas alla sessioner ut.",
   "next.security.repeatNewPassword": "Upprepa det nya lösenordet",
   "next.security.newKey": "Ny API-nyckel",
   "next.security.createKey": "Skapa nyckel",
@@ -1376,6 +1380,8 @@ export const nextSv: LocaleDictionary = {
   "next.backup.restoreUnavailable": "återställning inte möjlig",
   "next.backup.readArchive": "Läs arkiv",
   "next.backup.restore": "Återställ",
+  "next.backup.restoreWarning":
+    "Ersätter den här datorns inställningar, leverantörer, kategorier och historik med arkivets.",
   "next.backup.restoreFromArchive": "Återställ från arkiv",
   "next.backup.confirmPassword": "Bekräfta lösenord",
   "next.backup.stagedRestore": "Förberedd återställning",
@@ -2557,6 +2563,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Detta avbryter alla torrenter med tvång och kan leda till en hit and run på privata spårare.",
   "next.torrents.offStopNow": "Stoppa all torrentaktivitet nu",
+  "next.torrents.offStopNowWarning": "Alla torrenter stoppas direkt.",
   "next.torrents.stopNow": "Stoppa nu",
   "next.torrents.finishAllForced":
     "En tvingad torrent, eller en utan distributionsgräns, distribueras tills Stoppa nu.",
@@ -3102,6 +3109,7 @@ export const nextSv: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} pooler",
   "next.networking.pools.name": "Namn",
   "next.networking.pools.type": "Proxytyp",
+  "next.networking.pools.typeWarning": "Om den ändras rensas medlemmarna.",
   "next.networking.pools.members": "Medlemmar",
   "next.networking.pools.noCandidates": "Inga {{kind}}-proxyer än.",
   "next.networking.pools.state": "Tillstånd",

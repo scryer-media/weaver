@@ -5,6 +5,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlExec, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::store_fault::AccessStoreFault;
 
 pub const SETUP_COMPLETED_SETTING_KEY: &str = "auth.setup_completed_v1";
 pub const SETUP_PENDING_SETTING_KEY: &str = "auth.setup_pending_v1";
@@ -516,7 +517,7 @@ impl AuthRepositoryQueries for Database {
                     expires_at: row.i64("expires_at")?,
                     revoked_at: row.opt_i64("revoked_at")?,
                     sign_in: SignInMethod::from_stored(&row.text("sign_in")?, row.opt_text("sign_in_subject")?).ok_or_else(|| {
-                        StateError::Database("a browser session names no known sign-in".into())
+                        StateError::from(AccessStoreFault::SessionSignIn)
                     })?,
                 })
             })
@@ -597,9 +598,7 @@ impl AuthRepositoryQueries for Database {
             )
             .await?;
             if updated == 0 {
-                return Err(StateError::Database(
-                    "browser session is no longer active".to_string(),
-                ));
+                return Err(StateError::from(AccessStoreFault::SessionEnded));
             }
             Ok(())
         })

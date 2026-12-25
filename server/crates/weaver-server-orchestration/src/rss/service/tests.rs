@@ -383,7 +383,11 @@ async fn an_item_past_the_attribute_bounds_fails_alone() {
     assert_eq!(report.items_submitted, 1);
     assert_eq!(report.errors.len(), 1);
     assert!(
-        report.errors[0].starts_with("the item's attributes are refused"),
+        matches!(&report.errors[0], SyncFault::Item(fault)
+            if matches!(**fault, ItemFault::Attributes(_)))
+            && report.errors[0]
+                .to_string()
+                .starts_with("the item's attributes are refused"),
         "{:?}",
         report.errors
     );
@@ -1065,7 +1069,8 @@ async fn assert_oversized_feed_is_rejected(mode: OversizedFeedBodyMode) {
     assert_eq!(report.items_submitted, 0);
     assert_eq!(report.errors.len(), 1);
     assert!(
-        report.errors[0].contains("response exceeds"),
+        matches!(report.errors[0], SyncFault::OfFeed { .. })
+            && report.errors[0].to_string().contains("response exceeds"),
         "unexpected poll error for {mode:?}: {:?}",
         report.errors,
     );
@@ -1524,13 +1529,23 @@ async fn a_new_feeds_first_sweep_leaves_its_items_for_the_rule_added_after_it() 
 // What a feed's sync, its preview and its report say of each cause.
 #[test]
 fn an_rss_fault_reads_as_its_cause_says() {
+    use crate::post_processing::feed::FeedScriptFault;
     use reqwest::StatusCode;
-    let gone = || crate::StateError::Database("closed".into());
+    let gone = || crate::StateError::Database(crate::persistence::StoreFault::injected("closed"));
     let bad = reqwest::Url::parse("http://[").unwrap_err();
     for (error, words) in [
         (
-            RssServiceError::Parse(FeedUnread::Script("no channel".into())),
-            "feed parse error: no channel".to_owned(),
+            RssServiceError::Parse(FeedUnread::Script(Box::new(
+                FeedScriptFault::RewrittenTooLarge,
+            ))),
+            "feed parse error: rewritten RSS feed exceeds size limit".to_owned(),
+        ),
+        (
+            RssServiceError::Parse(FeedUnread::Script(Box::new(FeedScriptFault::Incomplete {
+                script: "rank.py".to_owned(),
+                status: crate::post_processing::model::ScriptStatus::TimedOut,
+            }))),
+            "feed parse error: feed script rank.py did not complete: timed_out".to_owned(),
         ),
         (
             RssServiceError::Http(FeedUnfetched::PreviewStatus(StatusCode::NOT_FOUND)),

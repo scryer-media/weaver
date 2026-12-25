@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::pin::Pin;
 use std::task::Poll;
+use weaver_server_db::persistence::store_fault::{SqlCause, StoreFault};
 
 use tokio::sync::oneshot;
 
@@ -14,7 +15,10 @@ async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
 }
 
 fn busy() -> StateError {
-    StateError::Database("database is locked".into())
+    StateError::Database(StoreFault::Injected {
+        cause: SqlCause::Busy,
+        words: "database is locked",
+    })
 }
 
 #[tokio::test(start_paused = true)]
@@ -72,7 +76,7 @@ async fn permanent_failure_waits_for_explicit_resume() {
         || {
             attempts.set(attempts.get() + 1);
             std::future::ready(if attempts.get() == 1 {
-                Err(StateError::Database("disk is full".into()))
+                Err(StateError::Database(StoreFault::injected("disk is full")))
             } else {
                 Ok(())
             })
@@ -105,7 +109,7 @@ async fn resume_during_failed_attempt_is_not_lost() {
             attempts.set(attempts.get() + 1);
             std::future::ready(if attempts.get() == 1 {
                 control.resume();
-                Err(StateError::Database("disk is full".into()))
+                Err(StateError::Database(StoreFault::injected("disk is full")))
             } else {
                 Ok(())
             })

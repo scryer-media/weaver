@@ -477,6 +477,16 @@ async fn fetch_pieces(
     .await;
 }
 
+// Ends the service's own tasks, its settle loop among them, as a stop does:
+// what falls due from here on waits for a stop.
+async fn unsettled(service: &TorrentService) {
+    let tasks = std::mem::take(&mut *locked(&service.inner.tasks));
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 // The torrent's session, running or paused, counts `pieces`, which its store
 // has, as it counts those it fetches itself once they are stored.
 fn session_counts(torrent: &Live, pieces: impl IntoIterator<Item = u32>) {
@@ -1073,13 +1083,19 @@ async fn heard_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpSt
     (stream, String::from_utf8_lossy_owned(request))
 }
 
-// The torrent's trackers once its session's announce table says `done`.
+// The torrent's trackers once its session's announce table says `done`. A
+// torrent just put in its session has no table until the check of its files
+// ends and it runs, so one that has none yet is waited for.
 async fn trackers_once(
     service: &TorrentService,
     job_id: JobId,
     done: impl Fn(&[TrackerAnnounce]) -> bool,
 ) -> Vec<TorrentTracker> {
-    let table = handle_of(service, job_id).await.tracker_status().unwrap();
+    let handle = handle_of(service, job_id).await;
+    if handle.tracker_status().is_none() {
+        handle.wait_until_initialized().await.unwrap();
+    }
+    let table = handle.tracker_status().unwrap();
     table
         .subscribe()
         .wait_for(|announces| done(announces))

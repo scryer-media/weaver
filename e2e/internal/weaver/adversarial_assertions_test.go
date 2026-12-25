@@ -70,7 +70,7 @@ func TestAdversarialPartialAcceptsOnlyPartial(t *testing.T) {
 	if problems := checkAdversarialVerdict(tc, partial); len(problems) == 0 {
 		t.Fatal("partial job without an output oracle accepted")
 	}
-	tc.Spec.FailureKind = "password"
+	tc.Spec.FailureCause = "password_required"
 	if err := tc.Spec.validate(); err == nil {
 		t.Fatal("partial spec naming a failure accepted")
 	}

@@ -15,6 +15,7 @@ use weaver_server_composition::post_processing::{
     settings::PostProcessingSettingsQueries,
 };
 use weaver_server_composition::{JobId, JobStatus, StateError};
+use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_pipeline::pipeline::tests::{
     control_fixture::start_move_to_complete,
     history_fixture::{check_completion, database, finished_jobs, record_history},
@@ -144,7 +145,9 @@ async fn queue_scripts_that_cannot_run_do_not_fail_the_job() {
     queue_scripts_done(
         &mut pipeline,
         job_id,
-        Err(StateError::Database("settings unavailable".into())),
+        Err(StateError::Database(StoreFault::injected(
+            "settings unavailable",
+        ))),
     )
     .await;
     settle_terminal_scripts(&mut pipeline).await;
@@ -313,7 +316,9 @@ async fn arrival_scripts_that_cannot_run_let_the_job_go() {
     arrival_done(
         &mut pipeline,
         job_id,
-        Err(StateError::Database("settings unavailable".into())),
+        Err(StateError::Database(StoreFault::injected(
+            "settings unavailable",
+        ))),
     );
     assert!(!holds_arrival(&pipeline, job_id));
     assert!(!matches!(

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
+use super::fault::{KeyFileAct, KeyStageStep, KeyStoreFault};
 use super::keystore::KeyStore;
 
 // File-based key store. Stores the encryption master key as a plain text file
@@ -29,7 +30,7 @@ impl KeyFile {
 }
 
 impl KeyStore for KeyFile {
-    fn get_key(&self) -> Result<Option<String>, String> {
+    fn get_key(&self) -> Result<Option<String>, KeyStoreFault> {
         match Disk::local().read_to_string_blocking(&self.at()) {
             Ok(contents) => {
                 let trimmed = contents.trim().to_string();
@@ -40,22 +41,21 @@ impl KeyStore for KeyFile {
                 }
             }
             Err(e) if e.cause() == Cause::NotFound => Ok(None),
-            Err(e) => Err(format!(
-                "failed to read key file at {}: {e}",
-                self.path.display()
-            )),
+            Err(e) => Err(KeyStoreFault::File {
+                act: KeyFileAct::Read,
+                path: self.path.clone(),
+                error: e,
+            }),
         }
     }
 
-    fn create_key_if_absent(&self, key: &str) -> Result<Option<String>, String> {
+    fn create_key_if_absent(&self, key: &str) -> Result<Option<String>, KeyStoreFault> {
         if let Some(parent) = self.path.parent() {
             Disk::local()
                 .create_dir_all_blocking(&Location::local(parent))
-                .map_err(|e| {
-                    format!(
-                        "failed to create key directory at {}: {e}",
-                        parent.display()
-                    )
+                .map_err(|e| KeyStoreFault::Directory {
+                    path: parent.to_path_buf(),
+                    error: e,
                 })?;
         }
 
@@ -65,13 +65,14 @@ impl KeyStore for KeyFile {
                 return self
                     .get_key()?
                     .map(Some)
-                    .ok_or_else(|| format!("key file at {} is empty", self.path.display()));
+                    .ok_or_else(|| KeyStoreFault::FileEmpty(self.path.clone()));
             }
             Err(e) => {
-                return Err(format!(
-                    "failed to create key file at {}: {e}",
-                    self.path.display()
-                ));
+                return Err(KeyStoreFault::File {
+                    act: KeyFileAct::Create,
+                    path: self.path.clone(),
+                    error: e,
+                });
             }
         };
 
@@ -81,24 +82,23 @@ impl KeyStore for KeyFile {
             .map(|synced| synced.noted(&self.at()));
         if let Err(e) = write_result {
             let _ = Disk::local().remove_file_blocking(&self.at());
-            return Err(format!(
-                "failed to persist key file at {}: {e}",
-                self.path.display()
-            ));
+            return Err(KeyStoreFault::File {
+                act: KeyFileAct::Persist,
+                path: self.path.clone(),
+                error: e,
+            });
         }
 
         Ok(Some(key.to_string()))
     }
 
-    fn replace_key(&self, key: &str) -> Result<bool, String> {
+    fn replace_key(&self, key: &str) -> Result<bool, KeyStoreFault> {
         if let Some(parent) = self.path.parent() {
             Disk::local()
                 .create_dir_all_blocking(&Location::local(parent))
-                .map_err(|error| {
-                    format!(
-                        "failed to create key directory at {}: {error}",
-                        parent.display()
-                    )
+                .map_err(|error| KeyStoreFault::Directory {
+                    path: parent.to_path_buf(),
+                    error,
                 })?;
         }
         let parent = self
@@ -108,27 +108,36 @@ impl KeyStore for KeyFile {
         let mut staged = tempfile::Builder::new()
             .prefix(".encryption-key-")
             .tempfile_in(parent)
-            .map_err(|error| format!("failed to stage encryption key: {error}"))?;
+            .map_err(|error| KeyStoreFault::Staged {
+                step: KeyStageStep::Stage,
+                error,
+            })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             staged
                 .as_file()
                 .set_permissions(std::fs::Permissions::from_mode(0o600))
-                .map_err(|error| format!("failed to protect staged encryption key: {error}"))?;
+                .map_err(|error| KeyStoreFault::Staged {
+                    step: KeyStageStep::Protect,
+                    error,
+                })?;
         }
         staged
             .write_all(key.as_bytes())
             .and_then(|()| staged.as_file().sync_all())
-            .map_err(|error| format!("failed to write staged encryption key: {error}"))?;
+            .map_err(|error| KeyStoreFault::Staged {
+                step: KeyStageStep::Write,
+                error,
+            })?;
         staged
             .persist(&self.path)
-            .map_err(|error| format!("failed to replace encryption key: {}", error.error))?;
+            .map_err(|error| KeyStoreFault::NotReplaced(error.error))?;
         #[cfg(unix)]
         Disk::local()
             .sync_blocking(&Location::local(parent))
             .map(|synced| synced.noted(&Location::local(parent)))
-            .map_err(|error| format!("failed to sync encryption key directory: {error}"))?;
+            .map_err(KeyStoreFault::NotSynced)?;
         Ok(true)
     }
 
@@ -136,14 +145,15 @@ impl KeyStore for KeyFile {
         true
     }
 
-    fn delete_key(&self) -> Result<(), String> {
+    fn delete_key(&self) -> Result<(), KeyStoreFault> {
         match Disk::local().remove_file_blocking(&self.at()) {
             Ok(()) => Ok(()),
             Err(e) if e.cause() == Cause::NotFound => Ok(()),
-            Err(e) => Err(format!(
-                "failed to delete key file at {}: {e}",
-                self.path.display()
-            )),
+            Err(e) => Err(KeyStoreFault::File {
+                act: KeyFileAct::Delete,
+                path: self.path.clone(),
+                error: e,
+            }),
         }
     }
 

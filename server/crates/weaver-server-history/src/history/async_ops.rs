@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::HistoryStoreFault;
 
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, QueryBuilder, Sqlite};
@@ -53,8 +54,8 @@ impl AsyncOperationState {
             "running" => Ok(Self::Running),
             "completed" => Ok(Self::Completed),
             "completed_with_errors" => Ok(Self::CompletedWithErrors),
-            other => Err(StateError::Database(format!(
-                "invalid async operation state `{other}`"
+            other => Err(StateError::from(HistoryStoreFault::OperationState(
+                other.to_owned(),
             ))),
         }
     }
@@ -84,8 +85,8 @@ impl AsyncOperationTargetState {
             "running" => Ok(Self::Running),
             "completed" => Ok(Self::Completed),
             "failed" => Ok(Self::Failed),
-            other => Err(StateError::Database(format!(
-                "invalid async operation target state `{other}`"
+            other => Err(StateError::from(HistoryStoreFault::OperationTargetState(
+                other.to_owned(),
             ))),
         }
     }
@@ -116,8 +117,8 @@ impl HistoryOperationAction {
         match kind {
             HISTORY_DELETE_KIND => Ok(Self::Delete),
             ARCHIVE_HISTORY_KIND => Ok(Self::Archive),
-            other => Err(StateError::Database(format!(
-                "invalid history operation kind `{other}`"
+            other => Err(StateError::from(HistoryStoreFault::OperationKind(
+                other.to_owned(),
             ))),
         }
     }
@@ -261,8 +262,8 @@ impl From<StateError> for HistoryDeleteOperationInsertError {
     }
 }
 
-fn db_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn db_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 fn epoch_ms_now() -> i64 {
@@ -673,7 +674,7 @@ async fn insert_history_operation_tx(
             ],
         )
         .await?
-        .ok_or_else(|| StateError::Database("failed to insert async operation".to_string()))?;
+        .ok_or_else(|| StateError::from(HistoryStoreFault::OperationNotInserted))?;
     let operation_id = row.i64("id")? as u64;
 
     bulk_insert_history_delete_targets_tx(tx, operation_id, ids).await?;

@@ -564,8 +564,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
         )));
     }
     let path = |path: &Path| {
-        std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
+        std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from(PathHasNul))
     };
     let (from, to) = (path(from)?, path(to)?);
     // The raw syscall rather than the libc wrapper: musl's static libc has
@@ -592,6 +591,29 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
+// A name the system's call cannot be given.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+))]
+#[derive(Debug, thiserror::Error)]
+#[error("path contains NUL")]
+struct PathHasNul;
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+))]
+impl From<PathHasNul> for io::Error {
+    fn from(fault: PathHasNul) -> Self {
+        Self::new(io::ErrorKind::InvalidInput, fault)
+    }
+}
+
 // `MoveFileExW` without `MOVEFILE_COPY_ALLOWED` or
 // `MOVEFILE_REPLACE_EXISTING`: it never copies and never replaces.
 #[cfg(windows)]
@@ -601,10 +623,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
     let path = |path: &Path| -> io::Result<Vec<u16>> {
         let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
         if wide.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "path contains NUL",
-            ));
+            return Err(PathHasNul.into());
         }
         wide.push(0);
         Ok(wide)

@@ -912,7 +912,9 @@ impl TorrentService {
         self.db(move |db| {
             #[cfg(any(test, feature = "test-support"))]
             if super::locked(&seams.proof_unread).is_some_and(|id| ids.contains(&id)) {
-                return Err(StateError::Database("unread".into()));
+                return Err(StateError::Database(
+                    crate::persistence::StoreFault::injected("unread"),
+                ));
             }
             StoredTorrents(db).sealed(&ids)
         })
@@ -1100,8 +1102,8 @@ impl TorrentService {
             proven,
             ..
         } = *adding;
-        self.begin_added(torrent, parsed, &[], &[], Origin::Added)
-            .await;
+        // On the heap, once a cross-seed, as in `add_as`.
+        Box::pin(self.begin_added(torrent, parsed, &[], &[], Origin::Added)).await;
         tracing::info!(
             job_id = job_id.0,
             source = proven.source.0,

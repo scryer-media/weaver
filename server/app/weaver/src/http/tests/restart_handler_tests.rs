@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use weaver_server_core::runtime::restart::{RestartCapability, RestartController};
+use weaver_server_core::runtime::restart::{RestartCapability, RestartController, RestartRefused};
 
 // Long enough to cover the handler's response grace, so "nothing was
 // requested" is a settled fact rather than a race.
@@ -115,10 +115,7 @@ async fn read_and_control_keys_and_anonymous_callers_may_not() {
 #[tokio::test]
 async fn a_deployment_that_must_not_exit_is_refused_before_anything_happens() {
     let controller = RestartController::with_capability_source(|| {
-        RestartCapability::unsupported(
-            "Weaver is running in a Docker container, where the container runtime decides \
-             restarts. Restart the container instead.",
-        )
+        RestartCapability::unsupported(RestartRefused::DockerContainer)
     });
     let app = restart_test_router(
         controller.clone(),

@@ -83,6 +83,37 @@ impl OpenSteps {
     }
 }
 
+// Why a write, or the wait for one, came to nothing without a system call
+// having failed. Carried inside the `io::Error` its caller is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WriterFault {
+    #[error("the owner is stopping and the file's writes are still out")]
+    OwnerStopping,
+    #[error("the file's writes were given up")]
+    GivenUp,
+    #[error("the volume's writer thread is gone")]
+    ThreadGone,
+    #[error(
+        "a write reached the volume's writer for a file that is not open, with no way to open it"
+    )]
+    NotOpen,
+    #[error("a file operation panicked on the volume's writer")]
+    Panicked,
+}
+
+impl WriterFault {
+    // The fault `error` carries, when it is one.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref().copied()
+    }
+}
+
+impl From<WriterFault> for io::Error {
+    fn from(fault: WriterFault) -> Self {
+        Self::other(fault)
+    }
+}
+
 // An open that took longer than this is logged with its steps.
 const SLOW_OPEN: Duration = Duration::from_millis(100);
 
@@ -1571,13 +1602,11 @@ impl Submitter {
             let returned = self.key.wait_to_end(seq, &self.lane.state.wait_end);
             self.lane.state.waited(LoopWait::Read, site, began);
             if !returned {
-                return Err(io::Error::other(
-                    "the owner is stopping and the file's writes are still out",
-                ));
+                return Err(WriterFault::OwnerStopping.into());
             }
         }
         if self.key.stopped() {
-            return Err(io::Error::other("the file's writes were given up"));
+            return Err(WriterFault::GivenUp.into());
         }
         Ok(())
     }
@@ -1663,7 +1692,7 @@ impl Submitter {
                     key: self.key.id,
                     file: unsent.op.file(),
                     path: unsent.op.path(),
-                    error: io::Error::other("the volume's writer thread is gone"),
+                    error: WriterFault::ThreadGone.into(),
                     creating: false,
                 });
                 owner.room();
@@ -2224,9 +2253,7 @@ impl Held {
             // Any other write to a file that is not open must bring the way
             // to open it. One that does not would be lost without a word.
             let Some(create) = create else {
-                return Err(io::Error::other(
-                    "a write reached the volume's writer for a file that is not open, with no way to open it",
-                ));
+                return Err(WriterFault::NotOpen.into());
             };
             // A share lets one handle at a time write a file: one let go and
             // not dropped yet would have this open refused.
@@ -2797,7 +2824,7 @@ impl Thread {
                         key: key.id,
                         file: None,
                         path: nowhere(),
-                        error: io::Error::other("a file operation panicked on the volume's writer"),
+                        error: WriterFault::Panicked.into(),
                         creating: false,
                     },
                 ));

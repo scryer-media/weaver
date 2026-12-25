@@ -42,7 +42,7 @@ use crate::pool::{BlockingConnectionPermit, ServerId};
 use crate::response::parse_response;
 #[cfg(not(rustls_tls))]
 use crate::response_fault::S2nStep;
-use crate::response_fault::{ResponseFault, TlsFault};
+use crate::response_fault::{ResponseFault, StreamFault, TlsFault};
 use crate::tls::{
     NntpTlsBackend, RustlsSession, TLS_RECORD_PLAINTEXT, TlsCipherPreference, TransportReadStats,
     build_tls_config_with_name_mismatch_certificate, make_server_name,
@@ -3076,10 +3076,7 @@ fn socket_write_all_before(
             .map_err(NntpError::from)?;
         match socket.write(bytes) {
             Ok(0) => {
-                return Err(NntpError::from(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "socket took no bytes",
-                )));
+                return Err(NntpError::from(StreamFault::SocketTookNothing.into_io()));
             }
             Ok(n) => bytes = &bytes[n..],
             Err(error)
@@ -3150,10 +3147,7 @@ impl BlockingManualTlsStream {
             if self.session.is_handshaking() {
                 let n = self.tcp.read(&mut self.read_buffer)?;
                 if n == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "server closed during TLS handshake",
-                    ));
+                    return Err(StreamFault::ClosedInHandshake.into_io());
                 }
                 self.session
                     .feed_ciphertext_slice(&self.read_buffer[..n], &mut discarded, None)?;
@@ -3222,10 +3216,7 @@ impl BlockingManualTlsStream {
             // the socket timeout, this guard bounds pathological trickle.
             stats.backend_pending_empty_returns += 1;
             if started.elapsed() >= timeout {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "TLS record incomplete before read timeout",
-                ));
+                return Err(StreamFault::RecordIncomplete.into_io());
             }
         }
     }
@@ -3253,10 +3244,7 @@ impl BlockingManualTlsStream {
             if taken == 0 && !queued {
                 // Nothing was waiting to make room for, so another try
                 // would take nothing either.
-                return Err(NntpError::from(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "TLS session took no plaintext",
-                )));
+                return Err(NntpError::from(StreamFault::SessionTookNothing.into_io()));
             }
         }
     }
@@ -3284,10 +3272,7 @@ impl BlockingManualTlsStream {
                 return Ok(());
             }
             if taken == 0 && !queued {
-                return Err(NntpError::from(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "TLS session took no plaintext",
-                )));
+                return Err(NntpError::from(StreamFault::SessionTookNothing.into_io()));
             }
         }
     }
@@ -3596,10 +3581,7 @@ impl BlockingS2nStream {
                 continue;
             }
             if n == 0 {
-                return Err(NntpError::from(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "s2n write returned zero",
-                )));
+                return Err(NntpError::from(StreamFault::S2nTookNothing.into_io()));
             }
             if s2n_retryable_blocked() {
                 continue;
@@ -3642,10 +3624,7 @@ impl BlockingS2nStream {
                 continue;
             }
             if n == 0 {
-                return Err(NntpError::from(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "s2n write returned zero",
-                )));
+                return Err(NntpError::from(StreamFault::S2nTookNothing.into_io()));
             }
             if s2n_retryable_blocked() && started.elapsed() < timeout {
                 continue;
@@ -3768,10 +3747,13 @@ fn s2n_last_error(step: S2nStep, blocked: s2n::s2n_blocked_status::Type) -> Nntp
         return NntpError::from(io::Error::last_os_error());
     }
     if kind == s2n::s2n_error_type::BLOCKED {
-        return NntpError::from(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!("blocking s2n timed out during {step}: blocked={blocked}"),
-        ));
+        return NntpError::from(
+            StreamFault::S2nTimedOut {
+                step,
+                blocked: i64::from(blocked),
+            }
+            .into_io(),
+        );
     }
 
     TlsFault::BlockingS2n {

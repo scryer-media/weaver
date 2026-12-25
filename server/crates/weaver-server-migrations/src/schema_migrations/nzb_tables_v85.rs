@@ -29,6 +29,7 @@
 // reads its stored NZB once more and stores the outline it reads.
 
 use std::collections::BTreeMap;
+use weaver_server_db::persistence::store_fault::StoreTask;
 
 use sqlx::SqlitePool;
 use weaver_server_db::persistence::StateError;
@@ -120,7 +121,7 @@ pub async fn run_committed_batches(
         let mut tx = pool
             .begin()
             .await
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(error.into()))?;
         let conn = &mut SqlConn::Sqlite(&mut tx);
         let moved = match batches {
             CommittedBatches::Nzbs(source) => {
@@ -155,7 +156,7 @@ pub async fn run_committed_batches(
         };
         tx.commit()
             .await
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(error.into()))?;
         match moved {
             Some(last) => after = Some(last),
             None => return Ok(()),
@@ -285,7 +286,7 @@ async fn compress_outlines(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
                 .collect::<Result<Vec<_>, StateError>>()
         })
         .await
-        .map_err(|error| StateError::Database(format!("outline compression failed: {error}")))??;
+        .map_err(|error| StateError::task_ended(StoreTask::OutlineCompression, error))??;
         if blobs.is_empty() {
             continue;
         }

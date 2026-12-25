@@ -151,7 +151,7 @@ impl ProxiesChanged for Recorded {
     fn proxies_changed(
         &self,
         ids: Vec<u32>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), RoutesNotReloaded>> + Send + '_>> {
         self.0.lock().unwrap().push(ids);
         Box::pin(async { Ok(()) })
     }

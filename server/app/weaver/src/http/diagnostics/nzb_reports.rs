@@ -76,7 +76,7 @@ struct JobEntry {
     group: ActiveReportGroup,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    report: Option<serde_json::Value>,
+    report: Option<weaver_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<EntryError>,
 }
@@ -149,15 +149,15 @@ pub(super) async fn collect_nzb_reports_within(
             // report leaves it.
             build_job_support_report(&db, Some(info), None, job_id, &environment, now_epoch_secs)
                 .and_then(|report| {
-                    serde_json::from_str::<serde_json::Value>(&report.json)
-                        .map_err(|error| SupportReportError::Task(error.to_string()))
+                    weaver_json::from_str::<weaver_json::Value>(&report.json)
+                        .map_err(|error| SupportReportError::Task(error.into()))
                 })
         });
         match tokio::time::timeout_at(deadline, task).await {
             Ok(Ok(Ok(report))) => entry.report = Some(report),
             Ok(Ok(Err(error))) => entry.error = Some(entry_error(&error)),
             Ok(Err(join)) => {
-                entry.error = Some(entry_error(&SupportReportError::Task(join.to_string())));
+                entry.error = Some(entry_error(&SupportReportError::Task(join.into())));
             }
             Err(_) => {
                 entry.error = Some(EntryError {

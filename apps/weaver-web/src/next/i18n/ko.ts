@@ -1242,6 +1242,8 @@ export const nextKo: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "weaver 환경의 {{variable}}에서 관리합니다.",
   "next.security.trustedNetworks": "신뢰할 수 있는 네트워크",
+  "next.security.trustedNetworksWarning":
+    "이 범위 안의 브라우저는 로그인을 건너뜁니다.",
   "next.security.mcpEnabled": "MCP 서버 허용",
   "next.security.signIn": "로그인",
   "next.security.signedInAs": "{{name}}(으)로 로그인됨",
@@ -1272,6 +1274,8 @@ export const nextKo: LocaleDictionary = {
   "next.security.repeatPassword": "비밀번호 확인",
   "next.security.currentPassword": "현재 비밀번호",
   "next.security.newPassword": "새 비밀번호",
+  "next.security.newPasswordWarning":
+    "비밀번호를 바꾸면 모든 세션이 로그아웃됩니다.",
   "next.security.repeatNewPassword": "새 비밀번호 확인",
   "next.security.newKey": "새 API 키",
   "next.security.createKey": "키 만들기",
@@ -1358,6 +1362,8 @@ export const nextKo: LocaleDictionary = {
   "next.backup.restoreUnavailable": "복원 불가",
   "next.backup.readArchive": "아카이브 읽기",
   "next.backup.restore": "복원",
+  "next.backup.restoreWarning":
+    "이 컴퓨터의 설정, 공급자, 카테고리, 기록을 아카이브의 내용으로 바꿉니다.",
   "next.backup.restoreFromArchive": "아카이브에서 복원",
   "next.backup.confirmPassword": "비밀번호 확인",
   "next.backup.stagedRestore": "준비된 복원",
@@ -2521,6 +2527,7 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.offForceBody":
     "모든 토렌트가 강제로 취소되며 비공개 트래커에서 힛앤런이 될 수 있습니다.",
   "next.torrents.offStopNow": "모든 토렌트 활동 즉시 중지",
+  "next.torrents.offStopNowWarning": "모든 토렌트가 즉시 중지됩니다.",
   "next.torrents.stopNow": "지금 중지",
   "next.torrents.finishAllForced":
     "강제 시작되었거나 시딩 한도가 없는 토렌트는 '지금 중지'까지 시딩합니다.",
@@ -3056,6 +3063,7 @@ export const nextKo: LocaleDictionary = {
   "next.networking.pools.count.other": "풀 {{count}}개",
   "next.networking.pools.name": "이름",
   "next.networking.pools.type": "프록시 유형",
+  "next.networking.pools.typeWarning": "바꾸면 구성원이 비워집니다.",
   "next.networking.pools.members": "구성원",
   "next.networking.pools.noCandidates": "아직 {{kind}} 프록시가 없습니다.",
   "next.networking.pools.state": "상태",

@@ -481,9 +481,18 @@ impl Pipeline {
         self.transition_postprocessing_status(job_id, status, RuntimeRow::Written);
     }
 
-    // The job rules on what it delivered: its graph while it has one, else
-    // what the graph ruled before a restart.
+    // The job rules on what it delivered: a final move that delivered part
+    // of it, else its graph while it has one, else what the graph ruled
+    // before a restart.
     pub(crate) fn ruled_status(&self, job_id: JobId) -> JobStatus {
+        if self
+            .jobs
+            .get(&job_id)
+            .and_then(|state| state.delivered.as_ref())
+            .is_some_and(|verdict| verdict.ruled_by_the_move())
+        {
+            return JobStatus::Partial;
+        }
         self.graph_terminal_status(job_id)
             .unwrap_or_else(|| match self.delivered_verdict(job_id) {
                 Some(verdict) if verdict.partial => JobStatus::Partial,

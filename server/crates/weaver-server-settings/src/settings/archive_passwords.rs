@@ -4,7 +4,12 @@
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::encryption::{decrypt_value, is_encrypted, seal_value};
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
-use weaver_server_db::persistence::{StateError, connection::Database, error::LoadError};
+use weaver_server_db::persistence::{
+    StateError,
+    connection::Database,
+    error::LoadError,
+    store_fault::{ConflictFault, SealedSecret},
+};
 use weaver_server_disk::store::{Disk, Location, OpenMode};
 use weaver_server_jobs::jobs::model::{ArchivePasswordCandidate, ArchivePasswordSource};
 
@@ -51,25 +56,21 @@ impl SettingsArchivePasswordsQueries for Database {
         password_file: Option<Option<String>>,
     ) -> Result<(), StateError> {
         let sealed = passwords
-            .map(|passwords| {
+            .map(|passwords| -> Result<_, StateError> {
                 let passwords = ordered_passwords(passwords);
                 if passwords.len() > MAX_ARCHIVE_PASSWORDS {
-                    return Err(StateError::Conflict(format!(
-                        "archive password list holds more than {MAX_ARCHIVE_PASSWORDS} entries"
-                    )));
+                    return Err(
+                        ConflictFault::TooManyArchivePasswords(MAX_ARCHIVE_PASSWORDS).into(),
+                    );
                 }
                 let value = weaver_json::to_string(&passwords)
-                    .map_err(|_| StateError::Conflict("invalid archive passwords".into()))?;
+                    .map_err(|_| ConflictFault::ArchivePasswords)?;
                 if value.len() > MAX_PASSWORD_BYTES {
-                    return Err(StateError::Conflict(
-                        "archive password list is too large".into(),
-                    ));
+                    return Err(ConflictFault::ArchivePasswordsTooLarge.into());
                 }
-                let key = self
-                    .encryption_key()
-                    .ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
+                let key = self.encryption_key().ok_or(ConflictFault::NoKey)?;
                 seal_value(key, &value)
-                    .map_err(|_| StateError::Conflict("could not encrypt archive passwords".into()))
+                    .map_err(|_| ConflictFault::NotSealed(SealedSecret::ArchivePasswords).into())
             })
             .transpose()?;
         let datastore = self.datastore();
@@ -122,19 +123,20 @@ impl SettingsArchivePasswordsLocalQueries for Database {
         let passwords = match sealed {
             None => Vec::new(),
             Some(sealed) => {
-                let unreadable =
-                    |message: &str| LoadError::Read(StateError::Conflict(message.into()));
+                let unreadable = |fault: ConflictFault| LoadError::Read(fault.into());
                 let key = self
                     .encryption_key()
-                    .ok_or_else(|| unreadable("encryption key required"))?;
+                    .ok_or_else(|| unreadable(ConflictFault::NoKey))?;
                 if !is_encrypted(&sealed) {
-                    return Err(unreadable("archive passwords are not encrypted"));
+                    return Err(unreadable(ConflictFault::PasswordsPlain(
+                        SealedSecret::ArchivePasswords,
+                    )));
                 }
-                let value = decrypt_value(key, &sealed)
-                    .map_err(|_| unreadable("could not decrypt archive passwords"))?;
-                weaver_json::from_str(&value).map_err(|_| {
-                    LoadError::Rows(StateError::Conflict("invalid archive passwords".into()))
-                })?
+                let value = decrypt_value(key, &sealed).map_err(|_| {
+                    unreadable(ConflictFault::NotOpened(SealedSecret::ArchivePasswords))
+                })?;
+                weaver_json::from_str(&value)
+                    .map_err(|_| LoadError::Rows(ConflictFault::ArchivePasswords.into()))?
             }
         };
         Ok((passwords, file.filter(|file| !file.is_empty())))

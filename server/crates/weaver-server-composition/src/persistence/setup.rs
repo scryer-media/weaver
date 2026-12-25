@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 use weaver_server_disk::store::{Disk, Location};
 
-use crate::Database;
 use crate::persistence::database_target::DatabaseTarget;
+use crate::persistence::encryption::MasterKeyFault;
 use crate::settings::Config;
+use crate::{Database, StateError};
 
 use super::database_target::is_explicit_config_file;
 pub use super::database_target::resolve_database_paths;
@@ -127,45 +128,72 @@ pub fn default_data_dir_for_config_path(config_path: &Path) -> PathBuf {
     }
 }
 
+// Which step of putting the instance's encryption key to use failed.
+#[derive(Debug, thiserror::Error)]
+pub enum EncryptionBootstrapFault {
+    #[error("inspect encrypted credential state: {0}")]
+    Inspect(StateError),
+    #[error("{error}; data directory: {}; key store: {key_store}", .data_dir.display())]
+    Key {
+        error: MasterKeyFault,
+        data_dir: PathBuf,
+        key_store: String,
+    },
+    #[error(
+        "validate encryption key against persisted state in data directory {} using {key_store}: {error}",
+        .data_dir.display()
+    )]
+    Validate {
+        // Boxed: with the folder and the key store beside it, the cause
+        // would pass the size a returned error may have.
+        error: Box<StateError>,
+        data_dir: PathBuf,
+        key_store: String,
+    },
+    #[error("encrypt existing credentials: {0}")]
+    Credentials(StateError),
+    #[error("encrypt existing torrent and RSS secrets: {0}")]
+    Secrets(StateError),
+    #[error("reload config after setting encryption key: {0}")]
+    Reload(StateError),
+}
+
 pub fn bootstrap_encryption(
     data_dir: &Path,
     db: &mut Database,
     config: &mut Config,
-) -> Result<(), String> {
+) -> Result<(), EncryptionBootstrapFault> {
     if db.encryption_key().is_none() {
         let key_store =
             crate::persistence::encryption::key_store_description(Some(data_dir.to_path_buf()));
         let encrypted_credentials_exist = db
             .has_encrypted_credentials()
-            .map_err(|error| format!("inspect encrypted credential state: {error}"))?;
+            .map_err(EncryptionBootstrapFault::Inspect)?;
         let key = crate::persistence::encryption::ensure_encryption_key_for_state(
             Some(data_dir.to_path_buf()),
             encrypted_credentials_exist,
         )
-        .map_err(|error| {
-            format!(
-                "{error}; data directory: {}; key store: {key_store}",
-                data_dir.display()
-            )
+        .map_err(|error| EncryptionBootstrapFault::Key {
+            error,
+            data_dir: data_dir.to_path_buf(),
+            key_store: key_store.clone(),
         })?;
-        db.validate_encrypted_credentials(&key)
-            .map_err(|error| {
-                format!(
-                    "validate encryption key against persisted state in data directory {} using {key_store}: {error}",
-                    data_dir.display()
-                )
-            })?;
+        db.validate_encrypted_credentials(&key).map_err(|error| {
+            EncryptionBootstrapFault::Validate {
+                error: Box::new(error),
+                data_dir: data_dir.to_path_buf(),
+                key_store,
+            }
+        })?;
         db.set_encryption_key(key);
     }
     db.migrate_plaintext_credentials()
-        .map_err(|error| format!("encrypt existing credentials: {error}"))?;
+        .map_err(EncryptionBootstrapFault::Credentials)?;
     db.seal_stored_secrets()
-        .map_err(|error| format!("encrypt existing torrent and RSS secrets: {error}"))?;
+        .map_err(EncryptionBootstrapFault::Secrets)?;
 
     let saved_data_dir = config.data_dir.clone();
-    let mut reloaded = db
-        .load_config()
-        .map_err(|error| format!("reload config after setting encryption key: {error}"))?;
+    let mut reloaded = db.load_config().map_err(EncryptionBootstrapFault::Reload)?;
     if reloaded.data_dir.is_empty() {
         reloaded.data_dir = saved_data_dir;
     }

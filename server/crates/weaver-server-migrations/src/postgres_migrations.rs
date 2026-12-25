@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::time::Instant;
+use weaver_server_db::persistence::store_fault::MigrationFault;
 
 use sqlx::{AssertSqlSafe, PgPool, Row};
 
@@ -43,8 +44,8 @@ struct MigrationLedgerRow {
     error_message: Option<String>,
 }
 
-fn db_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn db_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 // Session-level advisory lock key serializing concurrent Postgres migrators
@@ -62,9 +63,7 @@ pub async fn replay_catalog_into_fresh_db<H: PostgresMigrationHooks>(
 
     let applied = load_applied_migrations(pool).await?;
     if !applied.is_empty() || app_object_count(pool).await? > 0 {
-        return Err(StateError::Database(
-            "replay_catalog_into_fresh_db requires an empty PostgreSQL database".to_string(),
-        ));
+        return Err(StateError::from(MigrationFault::PostgresReplayNotEmpty));
     }
 
     let target_version = through_version.unwrap_or_else(|| catalog.max_version());
@@ -74,11 +73,7 @@ pub async fn replay_catalog_into_fresh_db<H: PostgresMigrationHooks>(
 
     let baseline = catalog
         .latest_baseline_at_or_below_for_engine(target_version, EngineScope::Postgres)
-        .ok_or_else(|| {
-            StateError::Database(format!(
-                "missing PostgreSQL baseline at or below {target_version:04}"
-            ))
-        })?;
+        .ok_or_else(|| StateError::from(MigrationFault::NoBaselineBelow(target_version)))?;
 
     apply_postgres_baseline(pool, catalog, payload_bytes, baseline).await?;
     apply_version_range::<H>(
@@ -112,10 +107,7 @@ pub async fn run_migrations<H: PostgresMigrationHooks>(
         if pending.is_empty() {
             return Ok(());
         }
-        return Err(StateError::Database(format!(
-            "database migration check failed; pending PostgreSQL migrations: {}",
-            pending.join(", ")
-        )));
+        return Err(StateError::from(MigrationFault::PostgresPending(pending)));
     }
 
     ensure_migration_ledger_shape(pool).await?;
@@ -169,9 +161,7 @@ async fn run_migrations_locked<H: PostgresMigrationHooks>(
             let baseline = catalog
                 .latest_baseline_at_or_below_for_engine(target_version, EngineScope::Postgres)
                 .ok_or_else(|| {
-                    StateError::Database(format!(
-                        "missing PostgreSQL baseline through {target_version:04}"
-                    ))
+                    StateError::from(MigrationFault::NoBaselineThrough(target_version))
                 })?;
             apply_postgres_baseline(pool, catalog, &payload_bytes, baseline).await?;
             apply_version_range::<H>(
@@ -370,12 +360,11 @@ fn validate_known_migrations(
 
     for row in applied {
         if !row.success {
-            return Err(StateError::Database(format!(
-                "PostgreSQL migration {} was not applied successfully",
+            return Err(StateError::from(MigrationFault::PostgresFailedBefore(
                 migration_assets::migration_key_from_version_and_desc(
                     row.version,
-                    &row.description
-                )
+                    &row.description,
+                ),
             )));
         }
 
@@ -404,17 +393,16 @@ fn validate_known_migrations(
     }
 
     if !invalid_checksum.is_empty() {
-        return Err(StateError::Database(format!(
-            "checksum mismatch for PostgreSQL migrations: {}",
-            invalid_checksum.join(", ")
+        return Err(StateError::from(MigrationFault::PostgresChecksums(
+            invalid_checksum,
         )));
     }
 
     if !unknown.is_empty() {
-        return Err(StateError::Database(format!(
-            "PostgreSQL migrations newer than supported ({max_supported_version}): {}. Please update Weaver.",
-            unknown.join(", ")
-        )));
+        return Err(StateError::from(MigrationFault::PostgresNewer {
+            supported: max_supported_version,
+            found: unknown,
+        }));
     }
 
     Ok(stale_line_endings)
@@ -460,9 +448,7 @@ async fn detect_install_kind(
     if app_objects == 0 {
         Ok(MigrationInstallKind::FreshInstall)
     } else {
-        Err(StateError::Database(
-            "PostgreSQL database contains application schema or data but has no applied migration ledger".to_string(),
-        ))
+        Err(StateError::from(MigrationFault::PostgresNoLedger))
     }
 }
 
@@ -492,7 +478,7 @@ async fn apply_postgres_baseline(
     let baseline_sql = baseline
         .payload
         .text(payload_bytes)
-        .map_err(StateError::Database)?;
+        .map_err(|error| StateError::from(MigrationFault::Embedded(Box::new(error))))?;
 
     sqlx::raw_sql(AssertSqlSafe(baseline_sql))
         .execute(&mut *tx)
@@ -573,7 +559,7 @@ async fn apply_single_migration<H: PostgresMigrationHooks>(
             CompiledMigrationStep::Sql { payload, .. } => {
                 let sql = payload
                     .text(payload_bytes)
-                    .map_err(StateError::Database)?
+                    .map_err(|error| StateError::from(MigrationFault::Embedded(Box::new(error))))?
                     .to_owned();
                 if sql.trim().is_empty() {
                     continue;
@@ -582,10 +568,10 @@ async fn apply_single_migration<H: PostgresMigrationHooks>(
                     .execute(&mut *tx)
                     .await
                     .map_err(|error| {
-                        StateError::Database(format!(
-                            "failed to apply PostgreSQL migration {:04}: {error}",
-                            migration.version
-                        ))
+                        StateError::from(MigrationFault::PostgresNotApplied {
+                            version: migration.version,
+                            error,
+                        })
                     })?;
             }
             CompiledMigrationStep::Rust { hook_id, .. } => {

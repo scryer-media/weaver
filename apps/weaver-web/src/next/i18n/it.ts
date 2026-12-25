@@ -1274,6 +1274,8 @@ export const nextIt: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Gestito da {{variable}} nell'ambiente di weaver.",
   "next.security.trustedNetworks": "Reti attendibili",
+  "next.security.trustedNetworksWarning":
+    "I browser all'interno di questi intervalli saltano l'accesso.",
   "next.security.mcpEnabled": "Consenti il server MCP",
   "next.security.signIn": "Accesso",
   "next.security.signedInAs": "accesso eseguito come {{name}}",
@@ -1304,6 +1306,8 @@ export const nextIt: LocaleDictionary = {
   "next.security.repeatPassword": "Ripeti la password",
   "next.security.currentPassword": "Password attuale",
   "next.security.newPassword": "Nuova password",
+  "next.security.newPasswordWarning":
+    "Cambiare la password disconnette tutte le sessioni.",
   "next.security.repeatNewPassword": "Ripeti la nuova password",
   "next.security.newKey": "Nuova chiave API",
   "next.security.createKey": "Crea chiave",
@@ -1393,6 +1397,8 @@ export const nextIt: LocaleDictionary = {
   "next.backup.restoreUnavailable": "ripristino non disponibile",
   "next.backup.readArchive": "Leggi archivio",
   "next.backup.restore": "Ripristina",
+  "next.backup.restoreWarning":
+    "Sostituisce impostazioni, provider, categorie e cronologia di questo computer con quelli dell'archivio.",
   "next.backup.restoreFromArchive": "Ripristina dall'archivio",
   "next.backup.confirmPassword": "Conferma password",
   "next.backup.stagedRestore": "Ripristino preparato",
@@ -2605,6 +2611,7 @@ export const nextIt: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Questo annullerà forzatamente tutti i torrent e può causare un hit and run sui tracker privati.",
   "next.torrents.offStopNow": "Ferma subito ogni attività torrent",
+  "next.torrents.offStopNowWarning": "Ogni torrent si ferma subito.",
   "next.torrents.stopNow": "Ferma ora",
   "next.torrents.finishAllForced":
     "Un torrent forzato, o senza limite di seeding, fa seeding fino a «Ferma ora».",
@@ -3169,6 +3176,7 @@ export const nextIt: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} pool",
   "next.networking.pools.name": "Nome",
   "next.networking.pools.type": "Tipo di proxy",
+  "next.networking.pools.typeWarning": "Cambiarlo svuota l’elenco.",
   "next.networking.pools.members": "Membri",
   "next.networking.pools.noCandidates": "Ancora nessun proxy {{kind}}.",
   "next.networking.pools.state": "Stato",

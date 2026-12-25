@@ -6,6 +6,7 @@ use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::BTreeSet;
 use std::io::Read;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::error::ScriptStoreFault;
 
 use super::model::{EventScriptSettings, ScriptEventLabel, ScriptKind, ScriptResult, ScriptStatus};
 use super::run_metrics::RetentionAction;
@@ -15,8 +16,8 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, Sql
 const MAX_DECODE_BYTES: usize = 8 * 1024 * 1024;
 const EXCERPT_BYTES: usize = 4096;
 
-fn error(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn error(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 // Which recorded runs to list. An unset field matches every run.
@@ -64,7 +65,7 @@ pub fn decode_output(bytes: &[u8], ceiling: usize) -> Result<String, StateError>
         .read_to_end(&mut decoded)
         .map_err(error)?;
     if decoded.len() > ceiling {
-        return Err(error("script output exceeds its decode ceiling"));
+        return Err(ScriptStoreFault::OutputTooLarge.into());
     }
     Ok(String::from_utf8_lossy_owned(decoded))
 }
@@ -93,7 +94,7 @@ pub async fn retain_output<D: PostprocDatabase>(
         db.insert_script_output(job_id, result, raw_bytes, compressed, limits)
     })
     .await
-    .map_err(error)?
+    .map_err(StateError::TaskEnded)?
 }
 
 // A run counts against the failed-run allowance when it did not finish its
@@ -223,7 +224,7 @@ pub async fn retain_result<D: PostprocDatabase>(
         db.insert_script_output(job_id, result, 0, Vec::new(), limits)
     })
     .await
-    .map_err(error)?
+    .map_err(StateError::TaskEnded)?
 }
 
 trait PostProcessingOutputLocalQueries {
@@ -261,7 +262,7 @@ impl<D: PostprocDatabase> PostProcessingOutputLocalQueries for D {
                     retention.reset();
                     retention.set(RetentionAction::Discarded, 1);
                     // This row serializes insertion and trimming on both SQL backends.
-                    let state = tx.fetch_optional("UPDATE script_output_state SET next_seq = next_seq + 1 WHERE singleton = 1 RETURNING next_seq", &[]).await?.ok_or_else(|| error("script output state is missing"))?;
+                    let state = tx.fetch_optional("UPDATE script_output_state SET next_seq = next_seq + 1 WHERE singleton = 1 RETURNING next_seq", &[]).await?.ok_or(ScriptStoreFault::NoOutputState)?;
                     let seq = state.i64("next_seq")?;
                     if let Some(instance_id) = &result.instance_id
                         && tx.fetch_optional("SELECT id FROM script_instances WHERE id = {}", &[SqlArg::Text(instance_id.clone())]).await?.is_none() {
@@ -351,7 +352,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
                 let worker = db.clone();
                 let outcome = tokio::task::spawn_blocking(move || worker.trim_script_outputs())
                     .await
-                    .map_err(error)
+                    .map_err(StateError::TaskEnded)
                     .and_then(|outcome| outcome);
                 if let Err(error) = outcome {
                     tracing::warn!(%error, "could not trim retained script runs");

@@ -211,11 +211,8 @@ export function TvServerScreen({
   const t = useTranslate();
   const editor = useShareEditor({
     saved: null,
-    // The shares are listed first, which cannot be held to encryption; the one
-    // picked requires it.
     start: {
       ...NEW_SMB_SHARE,
-      requireEncryption: false,
       address: server ? foundAddress(server) : "",
     },
     onSaved,
@@ -257,7 +254,12 @@ export function TvServerScreen({
 
   const pick = async (share: string) => {
     if (editor.busy) return;
-    if (await editor.save(pickedShare(name, share))) setChecking(true);
+    const picked = {
+      ...pickedShare(share),
+      name: `${name} ${share}`,
+      verifyUploads: true,
+    };
+    if (await editor.save(picked)) setChecking(true);
   };
 
   const signedIn = answer?.outcome === "OK";

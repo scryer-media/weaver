@@ -1267,6 +1267,8 @@ export const nextTr: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Weaver ortamındaki {{variable}} tarafından yönetiliyor.",
   "next.security.trustedNetworks": "Güvenilir ağlar",
+  "next.security.trustedNetworksWarning":
+    "Bu aralıklardaki tarayıcılar oturum açmayı atlar.",
   "next.security.mcpEnabled": "MCP sunucusuna izin ver",
   "next.security.signIn": "Oturum açma",
   "next.security.signedInAs": "oturum açan: {{name}}",
@@ -1297,6 +1299,8 @@ export const nextTr: LocaleDictionary = {
   "next.security.repeatPassword": "Parolayı tekrarlayın",
   "next.security.currentPassword": "Geçerli parola",
   "next.security.newPassword": "Yeni parola",
+  "next.security.newPasswordWarning":
+    "Parolayı değiştirmek tüm oturumları kapatır.",
   "next.security.repeatNewPassword": "Yeni parolayı tekrarlayın",
   "next.security.newKey": "Yeni API anahtarı",
   "next.security.createKey": "Anahtar oluştur",
@@ -1384,6 +1388,8 @@ export const nextTr: LocaleDictionary = {
   "next.backup.restoreUnavailable": "geri yükleme kullanılamıyor",
   "next.backup.readArchive": "Arşivi oku",
   "next.backup.restore": "Geri yükle",
+  "next.backup.restoreWarning":
+    "Bu makinenin ayarlarını, sağlayıcılarını, kategorilerini ve geçmişini arşivdekilerle değiştirir.",
   "next.backup.restoreFromArchive": "Arşivden geri yükle",
   "next.backup.confirmPassword": "Parolayı onaylayın",
   "next.backup.stagedRestore": "Hazırlanan geri yükleme",
@@ -2549,6 +2555,7 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Bu, tüm torrentleri zorla iptal eder ve özel izleyicilerde hit and run (H&R) ile sonuçlanabilir.",
   "next.torrents.offStopNow": "Tüm torrent etkinliğini şimdi durdur",
+  "next.torrents.offStopNowWarning": "Her torrent hemen durur.",
   "next.torrents.stopNow": "Şimdi durdur",
   "next.torrents.finishAllForced":
     "Zorlanmış ya da gönderim sınırı olmayan bir torrent, Şimdi durdur'a kadar gönderilir.",
@@ -3094,6 +3101,7 @@ export const nextTr: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} havuz",
   "next.networking.pools.name": "Ad",
   "next.networking.pools.type": "Proksi türü",
+  "next.networking.pools.typeWarning": "Değiştirmek üyeleri temizler.",
   "next.networking.pools.members": "Üyeler",
   "next.networking.pools.noCandidates": "Henüz bu türde proksi yok: {{kind}}.",
   "next.networking.pools.state": "Durum",

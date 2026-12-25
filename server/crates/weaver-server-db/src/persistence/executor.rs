@@ -3,6 +3,7 @@
 
 use crate::persistence::StateError;
 use crate::persistence::database_target::DatabaseTarget;
+use crate::persistence::store_fault::{OpenFault, StoreFault, WorkerFault};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -88,9 +89,7 @@ impl DatabaseRuntimeWorker {
         actor_thread::note(caller);
         match self {
             Self::Sqlite { writer, .. } => writer.block_on_local(caller, build),
-            Self::Postgres(_) => Err(StateError::Database(
-                "run_sql_blocking_local requires sqlite datastore".to_string(),
-            )),
+            Self::Postgres(_) => Err(StateError::from(OpenFault::LocalCallNeedsSqlite)),
         }
     }
 
@@ -267,8 +266,7 @@ impl SqliteDatabaseRuntimeWorker {
                     .worker_threads(1)
                     .thread_name("weaver-sqlite-db-runtime-worker")
                     .enable_all()
-                    .build()
-                    .map_err(|error| error.to_string());
+                    .build();
                 let runtime = match runtime {
                     Ok(runtime) => {
                         let _ = ready_tx.send(Ok(()));
@@ -284,12 +282,12 @@ impl SqliteDatabaseRuntimeWorker {
                     job(&runtime);
                 }
             })
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(StoreFault::Io(error)))?;
 
         ready_rx
             .recv()
-            .map_err(|_| StateError::Database("database runtime worker stopped".to_string()))?
-            .map_err(StateError::Database)?;
+            .map_err(|_| StateError::from(WorkerFault::Stopped))?
+            .map_err(StoreFault::Io)?;
 
         Ok(Self {
             tx,
@@ -317,10 +315,10 @@ impl SqliteDatabaseRuntimeWorker {
                 let _execution = submission.start();
                 let _ = reply_tx.send(runtime.block_on(future));
             }))
-            .map_err(|_| StateError::Database("database runtime worker stopped".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::Stopped))?;
         let result = reply_rx
             .recv()
-            .map_err(|_| StateError::Database("database runtime worker panicked".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record("db.runtime.sqlite.block_on", elapsed);
         self.metrics.note_submission_finished(elapsed);
@@ -346,10 +344,10 @@ impl SqliteDatabaseRuntimeWorker {
                 let _execution = submission.start();
                 let _ = reply_tx.send(runtime.block_on(build()));
             }))
-            .map_err(|_| StateError::Database("database runtime worker stopped".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::Stopped))?;
         let result = reply_rx
             .recv()
-            .map_err(|_| StateError::Database("database runtime worker panicked".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record(
             "db.runtime.sqlite.block_on_local",
@@ -387,8 +385,7 @@ impl PostgresDatabaseRuntimeWorker {
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .thread_name("weaver-postgres-db-runtime")
-                    .build()
-                    .map_err(|error| error.to_string());
+                    .build();
                 let runtime = match runtime {
                     Ok(runtime) => {
                         let _ = ready_tx.send(Ok(()));
@@ -432,12 +429,12 @@ impl PostgresDatabaseRuntimeWorker {
                     }
                 }
             })
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(StoreFault::Io(error)))?;
 
         ready_rx
             .recv()
-            .map_err(|_| StateError::Database("database runtime worker stopped".to_string()))?
-            .map_err(StateError::Database)?;
+            .map_err(|_| StateError::from(WorkerFault::Stopped))?
+            .map_err(StoreFault::Io)?;
 
         Ok(Self {
             tx,
@@ -475,9 +472,9 @@ impl PostgresDatabaseRuntimeWorker {
                     db_blocked_submissions = blocked,
                     "postgres database executor queue full; blocking caller"
                 );
-                self.tx.send(job).map_err(|_| {
-                    StateError::Database("database runtime worker stopped".to_string())
-                })?;
+                self.tx
+                    .send(job)
+                    .map_err(|_| StateError::from(WorkerFault::Stopped))?;
                 weaver_server_base::runtime::perf_probe::record(
                     "db.runtime.postgres.submit_blocked",
                     blocked_started.elapsed(),
@@ -490,15 +487,13 @@ impl PostgresDatabaseRuntimeWorker {
                     db_concurrency = self.concurrency,
                     "postgres database executor rejected job because queue is closed"
                 );
-                return Err(StateError::Database(
-                    "database runtime worker stopped".to_string(),
-                ));
+                return Err(StateError::from(WorkerFault::Stopped));
             }
         }
 
         let result = reply_rx
             .recv()
-            .map_err(|_| StateError::Database("database runtime worker panicked".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record("db.runtime.postgres.block_on", elapsed);
         self.metrics.note_submission_finished(elapsed);
@@ -531,24 +526,22 @@ impl PostgresDatabaseRuntimeWorker {
                     db_blocked_submissions = blocked,
                     "postgres database executor queue full; blocking startup caller"
                 );
-                self.tx.send(job).map_err(|_| {
-                    StateError::Database("database runtime worker stopped".to_string())
-                })?;
+                self.tx
+                    .send(job)
+                    .map_err(|_| StateError::from(WorkerFault::Stopped))?;
                 weaver_server_base::runtime::perf_probe::record(
                     "db.runtime.postgres.submit_blocked_local",
                     blocked_started.elapsed(),
                 );
             }
             Err(std_mpsc::TrySendError::Disconnected(_)) => {
-                return Err(StateError::Database(
-                    "database runtime worker stopped".to_string(),
-                ));
+                return Err(StateError::from(WorkerFault::Stopped));
             }
         }
 
         let result = reply_rx
             .recv()
-            .map_err(|_| StateError::Database("database runtime worker panicked".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record(
             "db.runtime.postgres.block_on_local",
@@ -595,8 +588,7 @@ impl SqliteReadRuntimeWorker {
                     .worker_threads(concurrency)
                     .thread_name("weaver-sqlite-read")
                     .enable_all()
-                    .build()
-                    .map_err(|error| error.to_string());
+                    .build();
                 let runtime = match runtime {
                     Ok(runtime) => {
                         let _ = ready_tx.send(Ok(()));
@@ -614,12 +606,12 @@ impl SqliteReadRuntimeWorker {
                     job(&runtime);
                 }
             })
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(StoreFault::Io(error)))?;
 
         ready_rx
             .recv()
-            .map_err(|_| StateError::Database("database read worker stopped".to_string()))?
-            .map_err(StateError::Database)?;
+            .map_err(|_| StateError::from(WorkerFault::ReadStopped))?
+            .map_err(StoreFault::Io)?;
 
         Ok(Self {
             tx,
@@ -680,10 +672,10 @@ impl SqliteReadRuntimeWorker {
                     let _ = reply_tx.send(result);
                 });
             }))
-            .map_err(|_| StateError::Database("database read worker stopped".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::ReadStopped))?;
         let result = reply_rx
             .recv()
-            .map_err(|_| StateError::Database("database read worker panicked".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::ReadPanicked))?;
         weaver_server_base::runtime::perf_probe::record(
             "db.runtime.sqlite.block_on_read",
             started.elapsed(),

@@ -41,13 +41,12 @@ fn ended(error: RunActionError) -> async_graphql::Error {
 }
 
 fn refusal(error: RunActionError) -> async_graphql::Error {
-    match error {
-        RunActionError::Ended => ended(error),
-        RunActionError::NotAllowed(message) => {
-            graphql_error(RefusalCode::NotAllowedForTrigger, message)
-        }
-        RunActionError::Refused(message) => graphql_error(RefusalCode::Refused, message),
-    }
+    let code = match &error {
+        RunActionError::Ended => RefusalCode::ScriptRunEnded,
+        RunActionError::NotAllowed { .. } => RefusalCode::NotAllowedForTrigger,
+        RunActionError::Refused(_) => RefusalCode::Refused,
+    };
+    graphql_error(code, error.to_string())
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Enum)]

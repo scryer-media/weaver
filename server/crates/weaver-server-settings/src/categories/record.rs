@@ -7,6 +7,7 @@ use crate::settings::model::ContentLayout;
 use crate::settings::{Leaf, SeedingPolicy};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow};
+use weaver_server_db::persistence::store_fault::CategoryStoreFault;
 
 pub const CATEGORY_COLUMNS: &str = "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout, \
      incomplete_dir, incomplete_off, share_id, share_folder";
@@ -64,11 +65,7 @@ impl CategoryRecord {
     pub fn from_row(row: &SqlRow) -> Result<Self, StateError> {
         let seeding = row
             .opt_text("seeding")?
-            .map(|json| {
-                serde_json::from_str(&json).map_err(|error| {
-                    StateError::Database(format!("category seeding policy is not valid: {error}"))
-                })
-            })
+            .map(|json| weaver_json::from_str(&json).map_err(CategoryStoreFault::Seeding))
             .transpose()?;
         Ok(Self {
             id: row.i32("id")? as u32,
@@ -80,37 +77,25 @@ impl CategoryRecord {
             unpack: row.opt_bool("unpack")?,
             upload_cap: {
                 let text = row.opt_text("upload_cap")?;
-                Leaf::from_text(text.as_deref()).ok_or_else(|| {
-                    StateError::Database(format!(
-                        "category upload cap {} is not valid",
-                        text.unwrap_or_default()
-                    ))
-                })?
+                Leaf::from_text(text.as_deref())
+                    .ok_or_else(|| CategoryStoreFault::UploadCap(text.unwrap_or_default()))?
             },
             content_layout: row
                 .opt_text("content_layout")?
                 .map(|text| {
-                    ContentLayout::parse(&text).ok_or_else(|| {
-                        StateError::Database(format!("category content layout {text} is not valid"))
-                    })
+                    ContentLayout::parse(&text).ok_or(CategoryStoreFault::ContentLayout(text))
                 })
                 .transpose()?,
             incomplete_dir: row.opt_text("incomplete_dir")?,
             incomplete_off: row.bool("incomplete_off")?,
             share_dest: match (row.opt_i64("share_id")?, row.opt_text("share_folder")?) {
                 (Some(share_id), Some(folder)) => Some(ShareDestination {
-                    share_id: u32::try_from(share_id).map_err(|_| {
-                        StateError::Database(
-                            "category share id is outside the supported range".into(),
-                        )
-                    })?,
+                    share_id: u32::try_from(share_id).map_err(|_| CategoryStoreFault::ShareId)?,
                     folder,
                 }),
                 (None, None) => None,
                 (Some(_), None) | (None, Some(_)) => {
-                    return Err(StateError::Database(
-                        "category share destination names only a share or only a folder".into(),
-                    ));
+                    return Err(CategoryStoreFault::ShareHalfNamed.into());
                 }
             },
         })
@@ -121,7 +106,7 @@ impl CategoryRecord {
         let seeding = SeedingPolicy::kept(self.seeding)
             .map(|policy| weaver_json::to_string(&policy))
             .transpose()
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(error.into()))?;
         let (share_id, share_folder) = self
             .share_dest
             .map(|dest| (i64::from(dest.share_id), dest.folder))

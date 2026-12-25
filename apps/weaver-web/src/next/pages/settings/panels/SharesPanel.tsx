@@ -14,6 +14,7 @@ import { refusalMessage } from "@/lib/refusal";
 import {
   foundAddress,
   sharePlace,
+  pickedShare,
   smbAddress,
   testResultText,
   type SmbServerFound,
@@ -459,7 +460,7 @@ function ShareEditor({
           input={listing}
           onDismiss={() => setPicking(null)}
           onChoose={(share) => {
-            patch({ share });
+            patch(saved ? { share } : pickedShare(share));
             setPicking(null);
           }}
         />

@@ -12,8 +12,28 @@ use crate::runtime::file_cache;
 #[cfg(unix)]
 use crate::store::Owner;
 use crate::store::{
-    Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, LocationRef, OpenMode,
+    Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, LocationRef, OpenMode, Synced,
 };
+
+// The bytes of a whole `copy` are on the disk before it takes the name of
+// what it stands for, where the filesystem or the share can say so. One that
+// cannot is placed all the same.
+pub fn sync_copy(copy: &Location) -> io::Result<Synced> {
+    match Disk::local().sync_blocking(copy) {
+        // A share whose server gives no flush.
+        Err(error) if error.cause() == Cause::Unsupported => Ok(Synced::Unconfirmed),
+        // Windows and a share sync only through a handle that may write,
+        // which a copy that took a read-only mode from its source does not
+        // give.
+        Err(error)
+            if error.cause() == Cause::Permission
+                && (cfg!(windows) || copy.share_key().is_some()) =>
+        {
+            Ok(Synced::Unconfirmed)
+        }
+        synced => Ok(synced?),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryFingerprint {
@@ -25,6 +45,48 @@ pub struct DirectoryFingerprint {
 fn parent_of(at: &Location) -> LocationRef<'_> {
     at.above()
         .unwrap_or_else(|| LocationRef::local(Path::new(".")))
+}
+
+// Why a move or a placement of a name was refused here, before or beside
+// anything the system said. Carried whole inside the `io::Error`, under the
+// kind its callers go by.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MoveRefused {
+    #[error("directory moves require copy fallback for no-overwrite placement")]
+    FolderNeedsCopy,
+    #[error("source is not a regular file: {0}")]
+    NotAFile(Location),
+    #[error("destination already exists: {0}")]
+    Taken(Location),
+    #[error("destination parent changed during copy: {0}")]
+    ParentChanged(Location),
+    #[error("destination parent is not a directory: {0}")]
+    ParentNotAFolder(Location),
+    #[error("unsupported move source")]
+    UnsupportedSource,
+    #[error("could not allocate temporary path for case-only rename")]
+    NoTemporaryName,
+}
+
+impl MoveRefused {
+    // The refusal `error` carries, when it is one.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref().and_then(|inner| inner.downcast_ref())
+    }
+}
+
+impl From<MoveRefused> for io::Error {
+    fn from(refused: MoveRefused) -> Self {
+        let kind = match &refused {
+            MoveRefused::FolderNeedsCopy => io::ErrorKind::Unsupported,
+            MoveRefused::NotAFile(_)
+            | MoveRefused::ParentNotAFolder(_)
+            | MoveRefused::UnsupportedSource => io::ErrorKind::InvalidInput,
+            MoveRefused::Taken(_) | MoveRefused::NoTemporaryName => io::ErrorKind::AlreadyExists,
+            MoveRefused::ParentChanged(_) => io::ErrorKind::Other,
+        };
+        Self::new(kind, refused)
+    }
 }
 
 // Moves a directory or a file and never replaces an existing target. Atomic
@@ -279,7 +341,7 @@ impl JobMoves {
         })?;
         let over = || {
             // The bytes of the copy are on the disk.
-            disk.sync_blocking(&copy)?.noted(&copy);
+            sync_copy(&copy)?.noted(&copy);
             go_on()?;
             if let Some(mode) = disk.stat_blocking(src)?.permissions {
                 let kept = disk.set_permissions_blocking(&copy, mode);
@@ -428,10 +490,7 @@ fn rename_down_the_ladder(
         };
     }
     if !source.is_folder() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "unsupported move source",
-        ));
+        return Err(MoveRefused::UnsupportedSource.into());
     }
     Ok(disk.rename_blocking(src, dst)?)
 }
@@ -794,17 +853,11 @@ fn place_on(
     }
 
     if source.is_folder() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "directory moves require copy fallback for no-overwrite placement",
-        ));
+        return Err(MoveRefused::FolderNeedsCopy.into());
     }
 
     if !source.is_plain_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("source is not a regular file: {src}"),
-        ));
+        return Err(MoveRefused::NotAFile(src.clone()).into());
     }
 
     let first = if src.share_key().is_some() {
@@ -845,10 +898,7 @@ fn place_on(
 }
 
 fn already_exists(dst: &Location) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        format!("destination already exists: {dst}"),
-    )
+    MoveRefused::Taken(dst.clone()).into()
 }
 
 // Whether either end is on a share, where no name is reserved: its server
@@ -997,9 +1047,7 @@ fn copy_file_no_overwrite_then_remove_source(
     let made_in = directory_fingerprint(disk, parent)?;
     file_cache::copy_on(disk, src, dst, |_| Ok(()))?;
     if directory_fingerprint(disk, parent)? != made_in {
-        return Err(io::Error::other(format!(
-            "destination parent changed during copy: {dst}"
-        )));
+        return Err(MoveRefused::ParentChanged(dst.clone()).into());
     }
     Ok(disk.remove_file_blocking(src)?)
 }
@@ -1037,10 +1085,7 @@ fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io:
     };
     disk.symlink_blocking(&target, dst, to)
         .map_err(|error| match error.cause() {
-            Cause::Exists => io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("destination already exists: {dst}"),
-            ),
+            Cause::Exists => already_exists(dst),
             Cause::NotFound
             | Cause::NoSpace
             | Cause::Quota
@@ -1118,10 +1163,7 @@ fn rename_equivalent_path(disk: &Disk, src: &Location, dst: &Location) -> io::Re
             }
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate temporary path for case-only rename",
-    ))
+    Err(MoveRefused::NoTemporaryName.into())
 }
 
 #[cfg(not(windows))]
@@ -1277,10 +1319,7 @@ fn directory_fingerprint<'a>(
     let at = at.into();
     let found = disk.stat_blocking(at)?;
     if !found.is_folder() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("destination parent is not a directory: {at}"),
-        ));
+        return Err(MoveRefused::ParentNotAFolder(at.to_location()).into());
     }
     // Through a link, as the look was; where a look names no file, the
     // folder is opened for it.
@@ -1441,6 +1480,46 @@ fn current_umask() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    // A caller goes by the kind, an operator reads the words, and the
+    // cause itself is there to ask for.
+    #[test]
+    fn a_refused_move_is_carried_whole() {
+        let at = || Location::local("/a/b");
+        for (refused, kind, words) in [
+            (
+                MoveRefused::FolderNeedsCopy,
+                io::ErrorKind::Unsupported,
+                "directory moves require copy fallback for no-overwrite placement",
+            ),
+            (
+                MoveRefused::NotAFile(at()),
+                io::ErrorKind::InvalidInput,
+                "source is not a regular file: /a/b",
+            ),
+            (
+                MoveRefused::Taken(at()),
+                io::ErrorKind::AlreadyExists,
+                "destination already exists: /a/b",
+            ),
+            (
+                MoveRefused::ParentChanged(at()),
+                io::ErrorKind::Other,
+                "destination parent changed during copy: /a/b",
+            ),
+            (
+                MoveRefused::ParentNotAFolder(at()),
+                io::ErrorKind::InvalidInput,
+                "destination parent is not a directory: /a/b",
+            ),
+        ] {
+            let error = io::Error::from(refused.clone());
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.to_string(), words);
+            assert_eq!(MoveRefused::of(&error), Some(&refused));
+        }
+        assert_eq!(MoveRefused::of(&io::Error::other("disk")), None);
+    }
+
     // A copy under way is no copy left behind: another run of the same job's
     // moves that sweeps its folder leaves it, takes a name of its own beside
     // it, and still removes one a dead run left.
@@ -1484,6 +1563,57 @@ mod tests {
         std::fs::write(there(0), b"left").unwrap();
         sweep_move_copies(7, &folder);
         assert!(!there(0).exists() && !there(1).exists());
+    }
+
+    // On a share a copy put over a file is flushed first. One whose server
+    // gives no flush, or refuses it for a copy made read-only, is placed
+    // without one, whole, and no copy is left beside it.
+    #[test]
+    fn a_copy_put_over_a_file_on_a_share_is_flushed_where_the_server_can() {
+        use crate::store::test_shares::TestShare;
+        use crate::store::{NamePolicy, ShareError, SharePath};
+
+        let share = TestShare::installed(1 << 20);
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"the new bytes";
+        for (name, flushes, read_only) in [
+            ("flushed.mkv", true, false),
+            ("unflushed.mkv", false, false),
+            ("shut.mkv", true, true),
+        ] {
+            let src = dir.path().join(name);
+            std::fs::write(&src, body).unwrap();
+            let mut permissions = std::fs::metadata(&src).unwrap().permissions();
+            permissions.set_readonly(read_only);
+            std::fs::set_permissions(&src, permissions).unwrap();
+            let dst = share.root().join(name);
+            Disk::local().write_blocking(&dst, b"old").unwrap();
+            if !flushes {
+                share.memory().fail_next_flush(ShareError::FlushUnsupported);
+            }
+
+            JobMoves::of(7)
+                .copy_over(&Location::local(&src), &dst, || Ok(()), || {})
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+
+            let on_the_disk = if flushes && !read_only {
+                body.len() as u64
+            } else {
+                0
+            };
+            let placed = SharePath::parse(name, NamePolicy::Refuse).unwrap();
+            assert_eq!(
+                share.memory().durable_bytes(&placed),
+                Some(on_the_disk),
+                "{name}"
+            );
+        }
+        let held = share.everything();
+        assert_eq!(
+            held.keys().collect::<Vec<_>>(),
+            ["flushed.mkv", "shut.mkv", "unflushed.mkv"]
+        );
+        assert!(held.values().all(|bytes| bytes.as_deref() == Some(body)));
     }
 
     #[test]

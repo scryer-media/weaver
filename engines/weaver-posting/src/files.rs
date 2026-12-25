@@ -44,10 +44,22 @@ pub struct FileId {
 
 impl Entry {
     pub(crate) fn modified(&self) -> io::Result<SystemTime> {
-        self.modified.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::Unsupported, "the file has no modified time")
-        })
+        self.modified
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, SourceFault::NoModifiedTime))
     }
+}
+
+// Why a job cannot take a source file as it is. Carried inside the I/O
+// error of its read, and worded once, here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SourceFault {
+    #[error("the file has no modified time")]
+    NoModifiedTime,
+    #[error("not a regular file")]
+    NotAFile,
+    // A file of an archive, opened before the ones ahead of it.
+    #[error("opened out of its owner's order")]
+    OutOfOrder,
 }
 
 // One entry of a folder's listing.

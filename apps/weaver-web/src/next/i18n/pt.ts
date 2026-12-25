@@ -1282,6 +1282,8 @@ export const nextPt: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Gerenciado por {{variable}} no ambiente do weaver.",
   "next.security.trustedNetworks": "Redes confiáveis",
+  "next.security.trustedNetworksWarning":
+    "Navegadores dentro dessas faixas pulam o login.",
   "next.security.mcpEnabled": "Permitir o servidor MCP",
   "next.security.signIn": "Login",
   "next.security.signedInAs": "conectado como {{name}}",
@@ -1312,6 +1314,8 @@ export const nextPt: LocaleDictionary = {
   "next.security.repeatPassword": "Repita a senha",
   "next.security.currentPassword": "Senha atual",
   "next.security.newPassword": "Nova senha",
+  "next.security.newPasswordWarning":
+    "Alterar a senha encerra todas as sessões.",
   "next.security.repeatNewPassword": "Repita a nova senha",
   "next.security.newKey": "Nova chave de API",
   "next.security.createKey": "Criar chave",
@@ -1400,6 +1404,8 @@ export const nextPt: LocaleDictionary = {
   "next.backup.restoreUnavailable": "restauração indisponível",
   "next.backup.readArchive": "Ler arquivo",
   "next.backup.restore": "Restaurar",
+  "next.backup.restoreWarning":
+    "Substitui as configurações, provedores, categorias e histórico desta máquina pelos do arquivo.",
   "next.backup.restoreFromArchive": "Restaurar do arquivo",
   "next.backup.confirmPassword": "Confirmar senha",
   "next.backup.stagedRestore": "Restauração preparada",
@@ -2610,6 +2616,7 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Isso cancelará à força todos os torrents e pode resultar em um hit and run em rastreadores privados.",
   "next.torrents.offStopNow": "Parar agora toda a atividade de torrents",
+  "next.torrents.offStopNowWarning": "Todos os torrents param imediatamente.",
   "next.torrents.stopNow": "Parar agora",
   "next.torrents.finishAllForced":
     "Um torrent forçado, ou sem limite de semeadura, semeia até “Parar agora”.",
@@ -3176,6 +3183,7 @@ export const nextPt: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} pools",
   "next.networking.pools.name": "Nome",
   "next.networking.pools.type": "Tipo de proxy",
+  "next.networking.pools.typeWarning": "Mudá-lo limpa a lista.",
   "next.networking.pools.members": "Membros",
   "next.networking.pools.noCandidates": "Nenhum proxy {{kind}} ainda.",
   "next.networking.pools.state": "Estado",

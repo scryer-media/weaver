@@ -5,6 +5,7 @@ use crate::operations::backup::OperationsBackupQueries;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
+use weaver_server_db::persistence::store_fault::{BackupStoreFault, StoreFault};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -72,11 +73,10 @@ impl Iterator for NdjsonRows {
                 Err(error) => return Some(Err(db_err(error))),
             };
             let Some(object) = value.as_object().cloned() else {
-                return Some(Err(StateError::Database(format!(
-                    "backup row {}:{} is not an object",
-                    self.display,
-                    line_number + 1
-                ))));
+                return Some(Err(StateError::from(BackupStoreFault::RowNotObject {
+                    file: self.display.clone(),
+                    line: line_number + 1,
+                })));
             };
             return Some(Ok((line_number, object)));
         }
@@ -207,9 +207,7 @@ impl OperationsBackupLogicalInternalQueries for SqlDatabase {
                     if violations == 0 {
                         Ok(())
                     } else {
-                        Err(StateError::Database(format!(
-                            "restored database has {violations} foreign-key violations"
-                        )))
+                        Err(StateError::from(BackupStoreFault::ForeignKeys(violations)))
                     }
                 })
             }
@@ -251,7 +249,7 @@ impl LogicalBackupExportQueries for SqlDatabase {
                 let path = self
                     .database_target()
                     .sqlite_path()?
-                    .ok_or_else(|| StateError::Database("SQLite backup has no path".into()))?;
+                    .ok_or_else(|| StateError::from(BackupStoreFault::NoPath))?;
                 self.run_sql_blocking_local(move || async move {
                     export_sqlite(&path, &tables_dir, false, &cancellation).await
                 })?
@@ -414,9 +412,7 @@ fn validate_actual_tables(
         .map(|entry| entry.table.to_string())
         .collect::<BTreeSet<_>>();
     if classified.len() != BACKUP_TABLE_CATALOG.len() {
-        return Err(StateError::Database(
-            "backup catalog classifies a table more than once".into(),
-        ));
+        return Err(StateError::from(BackupStoreFault::CatalogTwice));
     }
     let unclassified = actual.difference(&classified).cloned().collect::<Vec<_>>();
     let nonexistent = classified
@@ -427,11 +423,10 @@ fn validate_actual_tables(
     if allow_older_catalog || (unclassified.is_empty() && nonexistent.is_empty()) {
         Ok(())
     } else {
-        Err(StateError::Database(format!(
-            "backup catalog mismatch: unclassified [{}], nonexistent [{}]",
-            unclassified.join(", "),
-            nonexistent.join(", ")
-        )))
+        Err(StateError::from(BackupStoreFault::CatalogMismatch {
+            unclassified,
+            nonexistent,
+        }))
     }
 }
 
@@ -449,9 +444,7 @@ fn append_unclassified_tables(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
             {
-                return Err(StateError::Database(
-                    "legacy table name cannot be represented safely in a backup".into(),
-                ));
+                return Err(StateError::from(BackupStoreFault::LegacyTableName));
             }
             tables.push(table.clone());
         }
@@ -463,7 +456,7 @@ fn check_export_cancellation(
     cancellation: &super::archive::BackupCancellation,
 ) -> Result<(), StateError> {
     if cancellation.is_cancelled() {
-        Err(StateError::Database("backup export cancelled".into()))
+        Err(StateError::from(BackupStoreFault::Cancelled))
     } else {
         Ok(())
     }
@@ -855,9 +848,7 @@ fn topological_order(
     if ordered.len() == tables.len() {
         Ok(ordered)
     } else {
-        Err(StateError::Database(
-            "backup catalog dependencies contain a cycle".into(),
-        ))
+        Err(StateError::from(BackupStoreFault::CatalogCycle))
     }
 }
 
@@ -936,9 +927,7 @@ async fn import_sqlite(
                 .await
                 .map_err(db_err)?;
         if system_egress != 1 {
-            return Err(StateError::Database(
-                "restored networking configuration is missing the System egress".into(),
-            ));
+            return Err(StateError::from(BackupStoreFault::NoSystemEgress));
         }
         repair_sqlite_sequences(&mut conn).await?;
         let violations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_foreign_key_check")
@@ -946,9 +935,7 @@ async fn import_sqlite(
             .await
             .map_err(db_err)?;
         if violations != 0 {
-            return Err(StateError::Database(format!(
-                "restored database has {violations} foreign-key violations"
-            )));
+            return Err(StateError::from(BackupStoreFault::ForeignKeys(violations)));
         }
         validate_sqlite_counts(&mut conn, &restored).await?;
         restore_i2p_settings(&mut SqlConn::Sqlite(&mut conn)).await?;
@@ -1055,9 +1042,7 @@ async fn import_postgres(
             .await
             .map_err(db_err)?;
     if system_egress != 1 {
-        return Err(StateError::Database(
-            "restored networking configuration is missing the System egress".into(),
-        ));
+        return Err(StateError::from(BackupStoreFault::NoSystemEgress));
     }
     validate_postgres_counts(&mut tx, &restored).await?;
     restore_i2p_settings(&mut SqlConn::Postgres(&mut tx)).await?;
@@ -1201,11 +1186,9 @@ async fn store_proxies_as_saved(
         )
         .await?;
     for row in rows {
-        let unreadable = |error: String| {
-            StateError::Database(format!("a restored proxy cannot be read: {error}"))
-        };
-        let mut profile: crate::proxies::ProxyProfile = weaver_json::from_str(&row.text("config")?)
-            .map_err(|error| unreadable(error.to_string()))?;
+        let unreadable = |error| StateError::from(BackupStoreFault::ProxyUnreadable(error));
+        let mut profile: crate::proxies::ProxyProfile =
+            weaver_json::from_str(&row.text("config")?).map_err(unreadable)?;
         let secrets = match (row.opt_text("password")?, key) {
             (None, _) => Some(crate::proxies::ProxySecrets::default()),
             (Some(sealed), Some(key)) => decrypt_value(key, &sealed)
@@ -1379,11 +1362,10 @@ fn validate_manifest_tables(
     if unexpected.is_empty() && missing.is_empty() {
         return Ok(());
     }
-    Err(StateError::Database(format!(
-        "backup table set does not match restore catalog: missing [{}], unexpected [{}]",
-        missing.join(", "),
-        unexpected.join(", ")
-    )))
+    Err(StateError::from(BackupStoreFault::TableSet {
+        missing,
+        unexpected,
+    }))
 }
 
 #[expect(
@@ -1417,10 +1399,10 @@ async fn import_sqlite_table(
         .cloned()
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
-        return Err(StateError::Database(format!(
-            "backup table {table} contains unsupported source columns: {}",
-            unknown.join(", ")
-        )));
+        return Err(StateError::from(BackupStoreFault::UnsupportedColumns {
+            table: table.to_owned(),
+            columns: unknown,
+        }));
     }
     let source_columns = source_columns.iter().collect::<BTreeSet<_>>();
     let missing = target_columns
@@ -1430,10 +1412,10 @@ async fn import_sqlite_table(
         .map(|column| column.name.clone())
         .collect::<Vec<_>>();
     if !missing.is_empty() {
-        return Err(StateError::Database(format!(
-            "backup table {table} is missing required target columns: {}",
-            missing.join(", ")
-        )));
+        return Err(StateError::from(BackupStoreFault::MissingColumns {
+            table: table.to_owned(),
+            columns: missing,
+        }));
     }
     for row in read_ndjson_rows(path)? {
         let (line_number, mut object) = row?;
@@ -1464,10 +1446,11 @@ async fn import_sqlite_table(
             query = bind_sqlite_value(query, object.get(column).unwrap_or(&JsonValue::Null))?;
         }
         query.execute(&mut *conn).await.map_err(|error| {
-            StateError::Database(format!(
-                "failed to import backup row {table}:{}: {error}",
-                line_number + 1
-            ))
+            StateError::from(BackupStoreFault::RowNotImported {
+                table: table.to_owned(),
+                line: line_number + 1,
+                error,
+            })
         })?;
         if let Some(column) = carried {
             for (sql, args) in carried_attribute_statements(
@@ -1486,10 +1469,11 @@ async fn import_sqlite_table(
                 .execute(&mut *conn)
                 .await
                 .map_err(|error| {
-                    StateError::Database(format!(
-                        "failed to import the stored NZB of backup row {table}:{}: {error}",
-                        line_number + 1
-                    ))
+                    StateError::from(BackupStoreFault::NzbNotImported {
+                        table: table.to_owned(),
+                        line: line_number + 1,
+                        error,
+                    })
                 })?;
         }
     }
@@ -1560,7 +1544,12 @@ fn carried_attribute_statements(
     let owner = object
         .get(owner_column)
         .and_then(JsonValue::as_i64)
-        .ok_or_else(|| StateError::Database(format!("backup row {table} has no {owner_column}")))?;
+        .ok_or_else(|| {
+            StateError::from(BackupStoreFault::NoOwner {
+                table: table.to_owned(),
+                column: owner_column,
+            })
+        })?;
     let Some(list) =
         weaver_server_migrations::schema_migrations::attribute_lists::readable_pairs(text)
     else {
@@ -1707,10 +1696,10 @@ async fn import_postgres_table(
         .cloned()
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
-        return Err(StateError::Database(format!(
-            "backup table {table} contains unsupported source columns: {}",
-            unknown.join(", ")
-        )));
+        return Err(StateError::from(BackupStoreFault::UnsupportedColumns {
+            table: table.to_owned(),
+            columns: unknown,
+        }));
     }
     let source_columns = source_columns
         .iter()
@@ -1723,10 +1712,10 @@ async fn import_postgres_table(
         .map(|column| column.name.clone())
         .collect::<Vec<_>>();
     if !missing.is_empty() {
-        return Err(StateError::Database(format!(
-            "backup table {table} is missing required target columns: {}",
-            missing.join(", ")
-        )));
+        return Err(StateError::from(BackupStoreFault::MissingColumns {
+            table: table.to_owned(),
+            columns: missing,
+        }));
     }
     for row in read_ndjson_rows(path)? {
         let (line_number, mut object) = row?;
@@ -1763,10 +1752,11 @@ async fn import_postgres_table(
             )?;
         }
         query.execute(&mut **tx).await.map_err(|error| {
-            StateError::Database(format!(
-                "failed to import backup row {table}:{}: {error}",
-                line_number + 1
-            ))
+            StateError::from(BackupStoreFault::RowNotImported {
+                table: table.to_owned(),
+                line: line_number + 1,
+                error,
+            })
         })?;
         if let Some(column) = carried {
             for (sql, args) in carried_attribute_statements(
@@ -1790,10 +1780,11 @@ async fn import_postgres_table(
                 .execute(&mut **tx)
                 .await
                 .map_err(|error| {
-                    StateError::Database(format!(
-                        "failed to import the stored NZB of backup row {table}:{}: {error}",
-                        line_number + 1
-                    ))
+                    StateError::from(BackupStoreFault::NzbNotImported {
+                        table: table.to_owned(),
+                        line: line_number + 1,
+                        error,
+                    })
                 })?;
         }
     }
@@ -1840,9 +1831,7 @@ fn read_bounded_line<R: BufRead>(
         let take = newline.map_or(available.len(), |index| index + 1);
         let content = newline.unwrap_or(take);
         if line.len().saturating_add(content) > limit {
-            return Err(StateError::Database(format!(
-                "backup row exceeds {limit} bytes"
-            )));
+            return Err(StateError::from(BackupStoreFault::RowTooLarge(limit)));
         }
         line.extend_from_slice(&available[..take]);
         reader.consume(take);
@@ -1911,7 +1900,7 @@ fn blob_bytes(value: &JsonValue) -> Result<Vec<u8>, StateError> {
         .as_object()
         .and_then(|object| object.get(BLOB_MARKER_BASE64))
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| StateError::Database("backup blob is missing base64 bytes".into()))?;
+        .ok_or_else(|| StateError::from(BackupStoreFault::BlobMissing))?;
     STANDARD.decode(encoded).map_err(db_err)
 }
 
@@ -2001,10 +1990,11 @@ async fn validate_sqlite_counts(
             .await
             .map_err(db_err)?;
         if actual as u64 != metadata.rows {
-            return Err(StateError::Database(format!(
-                "restored table {table} row count mismatch: expected {}, got {actual}",
-                metadata.rows
-            )));
+            return Err(StateError::from(BackupStoreFault::RowCount {
+                table: table.to_owned(),
+                expected: metadata.rows,
+                found: actual as u64,
+            }));
         }
     }
     Ok(())
@@ -2021,10 +2011,11 @@ async fn validate_postgres_counts(
             .await
             .map_err(db_err)?;
         if actual as u64 != metadata.rows {
-            return Err(StateError::Database(format!(
-                "restored table {table} row count mismatch: expected {}, got {actual}",
-                metadata.rows
-            )));
+            return Err(StateError::from(BackupStoreFault::RowCount {
+                table: table.to_owned(),
+                expected: metadata.rows,
+                found: actual as u64,
+            }));
         }
     }
     Ok(())
@@ -2093,8 +2084,8 @@ pub fn verify_table_parts(
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit())
         {
-            return Err(StateError::Database(format!(
-                "backup table {table} has invalid part metadata"
+            return Err(StateError::from(BackupStoreFault::PartMetadata(
+                table.to_owned(),
             )));
         }
         let path = root.join("tables").join(format!("{table}.ndjson"));
@@ -2113,12 +2104,12 @@ pub fn verify_table_parts(
             if buffer.iter().any(|byte| !byte.is_ascii_whitespace()) {
                 let value = serde_json::from_slice::<JsonValue>(&buffer).map_err(db_err)?;
                 let object = value.as_object().ok_or_else(|| {
-                    StateError::Database(format!("backup table {table} row is not an object"))
+                    StateError::from(BackupStoreFault::TableRowNotObject(table.to_owned()))
                 })?;
                 let row_columns = object.keys().cloned().collect::<BTreeSet<_>>();
                 if row_columns != declared_columns {
-                    return Err(StateError::Database(format!(
-                        "backup table {table} row columns do not match its manifest"
+                    return Err(StateError::from(BackupStoreFault::RowColumns(
+                        table.to_owned(),
                     )));
                 }
                 rows += 1;
@@ -2126,8 +2117,8 @@ pub fn verify_table_parts(
         }
         let checksum = hasher.finalize().to_hex().to_string();
         if checksum != metadata.checksum || rows != metadata.rows {
-            return Err(StateError::Database(format!(
-                "backup table {table} failed checksum or row-count validation"
+            return Err(StateError::from(BackupStoreFault::Checksum(
+                table.to_owned(),
             )));
         }
     }
@@ -2175,7 +2166,7 @@ where
     let path = root.join("tables").join(format!("{table}.ndjson"));
     let parent = path
         .parent()
-        .ok_or_else(|| StateError::Database("backup table has no parent directory".into()))?;
+        .ok_or_else(|| StateError::from(BackupStoreFault::NoParent))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(db_err)?;
     let mut writer = BufWriter::new(staged.as_file_mut());
     let mut hasher = blake3::Hasher::new();
@@ -2196,7 +2187,9 @@ where
     writer.flush().map_err(db_err)?;
     drop(writer);
     staged.as_file().sync_all().map_err(db_err)?;
-    staged.persist(&path).map_err(db_err)?;
+    staged
+        .persist(&path)
+        .map_err(|error| db_err(StoreFault::NotPersisted(error.error)))?;
     Ok(TablePartMetadata {
         rows: row_count,
         columns: columns.into_iter().collect(),
@@ -2216,8 +2209,8 @@ pub fn append_table_objects(
     let declared_columns = metadata.columns.iter().cloned().collect::<BTreeSet<_>>();
     for row in rows {
         if row.keys().cloned().collect::<BTreeSet<_>>() != declared_columns {
-            return Err(StateError::Database(format!(
-                "appended backup row for {table} does not match its source columns"
+            return Err(StateError::from(BackupStoreFault::AppendedColumns(
+                table.to_owned(),
             )));
         }
     }
@@ -2253,14 +2246,14 @@ pub fn append_table_objects(
         rows: metadata
             .rows
             .checked_add(u64::try_from(rows.len()).map_err(db_err)?)
-            .ok_or_else(|| StateError::Database("backup table row count overflow".into()))?,
+            .ok_or_else(|| StateError::from(BackupStoreFault::RowCountOverflow))?,
         columns: metadata.columns.clone(),
         checksum: hasher.finalize().to_hex().to_string(),
     })
 }
 
-fn db_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn db_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 pub async fn validate_legacy_encryption_key(
@@ -2316,12 +2309,7 @@ pub async fn validate_legacy_encryption_key(
             if values.is_empty() && sealed.is_none() {
                 continue;
             }
-            let key = key.ok_or_else(|| {
-                StateError::Database(
-                    "legacy backup contains encrypted values but the target has no encryption key"
-                        .into(),
-                )
-            })?;
+            let key = key.ok_or_else(|| StateError::from(BackupStoreFault::LegacyNoKey))?;
             for value in values {
                 crate::persistence::encryption::decrypt_value(key, &value)
                     .map_err(StateError::from)?;
@@ -2384,7 +2372,7 @@ pub async fn export_before_migrations_cancellable(
         target => {
             let path = target
                 .sqlite_path()?
-                .ok_or_else(|| StateError::Database("SQLite backup has no path".into()))?;
+                .ok_or_else(|| StateError::from(BackupStoreFault::NoPath))?;
             let options = SqliteConnectOptions::new()
                 .filename(&path)
                 .read_only(true)

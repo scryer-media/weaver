@@ -320,7 +320,7 @@ impl From<AddRefusal> for Undecided {
 /// Why a request got no .torrent. No text of it names more of a link than
 /// its scheme, host and port.
 #[derive(Debug)]
-pub(super) enum FetchFault {
+pub enum FetchFault {
     /// The feed's URL, or the item's, is none.
     Url,
     /// There is nothing to route it with.
@@ -396,7 +396,7 @@ impl From<FetchFault> for BodyFailure {
 
 /// Why nothing came of an item to match, now or for good.
 #[derive(Debug)]
-pub(super) enum Unmatched {
+pub enum Unmatched {
     Cancelled,
     /// Its class takes no new ones now, or is not running.
     Refused(AddRefusal),
@@ -849,7 +849,7 @@ impl RssService {
         let db = self.inner.db.clone();
         tokio::task::spawn_blocking(move || ask(&db))
             .await
-            .map_err(|error| StateError::Database(error.to_string()))?
+            .map_err(StateError::TaskEnded)?
     }
 }
 

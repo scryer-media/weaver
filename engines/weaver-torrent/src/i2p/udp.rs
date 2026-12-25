@@ -124,6 +124,24 @@ pub enum UdpFault {
 }
 
 impl UdpFault {
+    /// This fault of an announce to the tracker at `url`: what the tracker
+    /// said keeps no secret part of `url` ([`TrackerMessage::said_by`]).
+    pub(crate) fn said_by(self, url: &url::Url) -> Self {
+        match self {
+            Self::Refused(said) => Self::Refused(said.said_by(url)),
+            fault @ (Self::Bind(_)
+            | Self::Send(_)
+            | Self::Closed(_)
+            | Self::Busy
+            | Self::Random
+            | Self::Unanswered
+            | Self::ConnectPending
+            | Self::ConnectFailed
+            | Self::NoPlace
+            | Self::Unparsed) => fault,
+        }
+    }
+
     /// The cause the router gave, when the request failed for one.
     pub fn router(&self) -> Option<Fault> {
         match self {
@@ -513,8 +531,10 @@ fn checked(payload: &[u8], expected: u32) -> Result<(), UdpFault> {
 }
 
 /// A tracker's own text in an error reply, redacted as it is read: shown
-/// to the operator, never decided on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// to the operator, never decided on. Its secrets go in two steps: any URL in
+/// it as it is read, and what it says back of its tracker's own URL once that
+/// is at hand ([`Self::said_by`]), so it is not to be shown before that.
+#[derive(Clone, PartialEq, Eq)]
 pub struct TrackerMessage(Box<str>);
 
 impl TrackerMessage {
@@ -527,6 +547,20 @@ impl TrackerMessage {
     /// `text`, redacted.
     pub(crate) fn redacted(text: &str) -> Self {
         Self(crate::tracker::redacted_tracker_text(text).into())
+    }
+
+    /// The words, said by the tracker at `url`: no secret part of `url` in
+    /// them.
+    pub(crate) fn said_by(&self, url: &url::Url) -> Self {
+        Self(crate::tracker::tracker_words(url, &self.0).into())
+    }
+}
+
+// A reply is traced before its tracker's URL is at hand: its words are left
+// out.
+impl std::fmt::Debug for TrackerMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TrackerMessage(…)")
     }
 }
 

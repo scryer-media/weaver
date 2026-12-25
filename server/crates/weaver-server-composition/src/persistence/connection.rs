@@ -14,6 +14,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use weaver_server_db::persistence::store_fault::UnresolvedCheckpoints;
+use weaver_server_db::persistence::store_fault::WorkerFault;
 
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 
@@ -24,7 +26,7 @@ use crate::persistence::sql_services::DatabaseServices;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 pub use weaver_server_db::persistence::connection::{
-    SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
+    FileSizeUnread, PragmaUnread, SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
 };
 
 pub use crate::history::{HistoryFilter, IntegrationEventRow, JobEvent, JobHistoryRow};
@@ -690,7 +692,7 @@ async fn execute_write_command(
             let paused = Arc::clone(&writer_db.paused_checkpoints);
             write.blocked = Box::new(move |revision, error| {
                 failures.send_modify(|failures| {
-                    failures.insert(job_id, error.to_owned());
+                    failures.insert(job_id, Arc::clone(error));
                 });
                 // Held from here until the checkpoint ends: it keeps its
                 // lane, and no write with no lane waits for it.
@@ -749,8 +751,8 @@ enum CheckpointPause {
 struct CheckpointEnded {
     job_id: weaver_server_base::jobs::ids::JobId,
     paused: Arc<watch::Sender<PausedCheckpoints>>,
-    failures: Arc<watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>>,
-    result: Option<Result<bool, String>>,
+    failures: Arc<watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, Arc<StateError>>>>,
+    result: Option<Result<bool, Arc<StateError>>>,
 }
 
 impl Drop for CheckpointEnded {
@@ -768,7 +770,10 @@ impl Drop for CheckpointEnded {
                 failures.insert(job_id, error);
             }
             None => {
-                failures.insert(job_id, "the checkpoint's write ended in a panic".to_owned());
+                failures.insert(
+                    job_id,
+                    Arc::new(StateError::from(WorkerFault::CheckpointPanicked)),
+                );
             }
         });
     }
@@ -878,7 +883,7 @@ async fn archive_torrent(
 // the blocking pool.
 fn archive_torrents_at_once(
     writer: &DatabaseWriterExecutor,
-    failures: &watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>,
+    failures: &watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, Arc<StateError>>>,
     archives: Vec<TorrentArchive>,
 ) -> Vec<TorrentArchive> {
     // The test seam refuses archives one at a time: with any refusal
@@ -930,7 +935,7 @@ fn archive_torrents_at_once(
 // Runs on the blocking pool.
 fn archive_kept(
     writer: &DatabaseWriterExecutor,
-    failures: &watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>,
+    failures: &watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, Arc<StateError>>>,
     archive: &mut KeptArchive,
     retry: bool,
 ) -> Result<(), StateError> {
@@ -1602,12 +1607,18 @@ pub struct Database {
     pub(crate) script_runtime: Arc<crate::post_processing::events::ScriptRuntime>,
     writer_tx: mpsc::Sender<QueuedWrite>,
     checkpoint_shutdown: watch::Sender<bool>,
-    checkpoint_failures: Arc<watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>>,
+    checkpoint_failures:
+        Arc<watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, Arc<StateError>>>>,
     // The jobs whose checkpoint keeps its lane while it waits: held, refused
     // and waiting to be resumed or cancelled, or waiting to retry a failure
     // that passes. A write of several lanes leaves both out; a write with no
     // lane does not wait for a held one.
     paused_checkpoints: Arc<watch::Sender<PausedCheckpoints>>,
+    // While set, a graph checkpoint's write fails as one Postgres rolled
+    // back for another does: a failure that passes, which SQLite has no
+    // statement to raise.
+    #[cfg(test)]
+    pub(crate) checkpoints_rolled_back: Arc<std::sync::atomic::AtomicBool>,
     kept_archives: Arc<KeptArchives>,
     // Count of in-flight background re-sends into the bounded writer queue
     // (archive jobs and generic ordered writes) spawned when `try_send` hit a
@@ -1765,6 +1776,8 @@ impl Database {
             checkpoint_shutdown: watch::channel(false).0,
             checkpoint_failures: Arc::new(watch::channel(BTreeMap::new()).0),
             paused_checkpoints: Arc::new(watch::channel(BTreeMap::new()).0),
+            #[cfg(test)]
+            checkpoints_rolled_back: Arc::default(),
             kept_archives: KeptArchives::new(),
             pending_write_retries: Arc::new(AtomicUsize::new(0)),
             pending_write_notify: Arc::new(Notify::new()),
@@ -1855,6 +1868,8 @@ impl Database {
             checkpoint_shutdown: self.checkpoint_shutdown.clone(),
             checkpoint_failures: self.checkpoint_failures.clone(),
             paused_checkpoints: self.paused_checkpoints.clone(),
+            #[cfg(test)]
+            checkpoints_rolled_back: self.checkpoints_rolled_back.clone(),
             kept_archives: self.kept_archives.clone(),
             pending_write_retries: self.pending_write_retries.clone(),
             pending_write_notify: self.pending_write_notify.clone(),
@@ -2397,9 +2412,9 @@ impl Database {
             self.writer_tx
                 .send(command)
                 .await
-                .map_err(|_| StateError::Database("database writer queue closed".to_string()))?;
+                .map_err(|_| StateError::from(WorkerFault::WriterQueueClosed))?;
             rx.await
-                .map_err(|_| StateError::Database("database writer flush failed".to_string()))?;
+                .map_err(|_| StateError::from(WorkerFault::FlushFailed))?;
             Ok::<_, StateError>(())
         };
         tokio::pin!(flush);
@@ -2408,13 +2423,13 @@ impl Database {
             {
                 let unresolved = failures.borrow_and_update();
                 if !unresolved.is_empty() {
-                    return Err(StateError::Database(format!(
-                        "unresolved graph checkpoint writes: {}",
-                        unresolved
-                            .iter()
-                            .map(|(job, error)| format!("job {}: {error}", job.0))
-                            .collect::<Vec<_>>()
-                            .join("; ")
+                    return Err(StateError::from(WorkerFault::CheckpointsUnresolved(
+                        UnresolvedCheckpoints(
+                            unresolved
+                                .iter()
+                                .map(|(job, error)| (*job, Arc::clone(error)))
+                                .collect(),
+                        ),
                     )));
                 }
             }
@@ -2424,7 +2439,7 @@ impl Database {
             tokio::select! {
                 result = &mut flush => { result?; flushed = true; }
                 changed = failures.changed() => {
-                    changed.map_err(|_| StateError::Database("checkpoint failure reporting closed".into()))?;
+                    changed.map_err(|_| StateError::from(WorkerFault::CheckpointReportsClosed))?;
                 }
             }
         }
@@ -2445,7 +2460,7 @@ impl Database {
 }
 
 fn writer_queue_closed() -> StateError {
-    StateError::Database("database writer queue closed".to_string())
+    StateError::from(WorkerFault::WriterQueueClosed)
 }
 
 // The overflow line's next write, taken under its lock and sent with the

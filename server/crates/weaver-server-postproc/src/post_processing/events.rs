@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::StoreTask;
 use weaver_server_history::history::event_kind::EventKind;
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
@@ -25,7 +26,8 @@ use super::confinement::Confinement;
 use super::deliveries::{DeliveryCause, HANDLER_FAULT_DELAY_MS};
 use super::directives::{Directive, ScriptLogLevel, ScriptOutputEvent};
 use super::event_queue::{
-    Admission, AdmissionRule, Claim, Unsettled, admit_event, claim_delivery, settle_delivery,
+    Admission, AdmissionRule, CallState, Claim, Unsettled, admit_event, claim_delivery,
+    settle_delivery,
 };
 use super::executor::strict_security_enabled;
 use super::handlers::{
@@ -942,7 +944,7 @@ async fn run_entry<D: PostprocDatabase>(
                         let (db, settings) = (db.clone(), settings.clone());
                         tokio::task::spawn_blocking(move || db.confinement_policy(&settings))
                             .await
-                            .unwrap_or_else(|error| Err(StateError::Database(error.to_string())))
+                            .unwrap_or_else(|error| Err(StateError::TaskEnded(error)))
                             .map(|policy| (inputs, identity, policy))
                             .map_err(|error| error.to_string())
                     }
@@ -1375,7 +1377,7 @@ fn event_error_payload(error: &str) -> Result<String, StateError> {
     weaver_json::to_string(&EventErrorPayload {
         script_event_error: error,
     })
-    .map_err(|error| StateError::Database(error.to_string()))
+    .map_err(|error| StateError::Database(error.into()))
 }
 
 impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries for D {
@@ -2186,7 +2188,7 @@ impl<D: PostprocDatabase> PostProcessingEventsCancelEventScriptsQueries for D {
             .await?
             .map(|row| row.text("state"))
             .transpose()?
-            .is_none_or(|state| state == "done" || state == "interrupted"))
+            .is_none_or(|state| CallState::from_stored(&state).is_some_and(CallState::is_over)))
         })
     }
 
@@ -2200,7 +2202,7 @@ impl<D: PostprocDatabase> PostProcessingEventsCancelEventScriptsQueries for D {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT run_id, state FROM script_event_queue WHERE job_id = {} AND event = {} AND handler = 'script' ORDER BY seq DESC LIMIT 1", &[SqlArg::I64(job_id as i64), SqlArg::Text(event.as_str().into())]).await?
-                .map(|row| Ok((row.text("run_id")?, matches!(row.text("state")?.as_str(), "done" | "interrupted")))).transpose()
+                .map(|row| Ok((row.text("run_id")?, CallState::from_stored(&row.text("state")?).is_some_and(CallState::is_over)))).transpose()
         })
     }
 }
@@ -2270,7 +2272,7 @@ async fn wait_for_job_events_inner<D: PostprocDatabase>(
         worker_db.run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT run_id FROM script_event_queue WHERE job_id = {} AND handler = 'script' AND state IN ('queued', 'started') ORDER BY seq LIMIT 1", &[SqlArg::I64(job_id as i64)]).await?.map(|row| row.text("run_id")).transpose()
         })
-        }).await.map_err(|error| StateError::Database(error.to_string()))??;
+        }).await.map_err(StateError::TaskEnded)??;
         let Some(run_id) = pending.or_else(|| db.active_script_run_for_job(job_id)) else {
             return failure.map_or(Ok(()), Err);
         };
@@ -2282,7 +2284,7 @@ async fn wait_for_job_events_inner<D: PostprocDatabase>(
             let finished =
                 tokio::task::spawn_blocking(move || worker_db.script_event_finished(&run_id))
                     .await
-                    .map_err(|error| StateError::Database(error.to_string()))??;
+                    .map_err(StateError::TaskEnded)??;
             if !finished {
                 changed.await;
             }
@@ -2322,7 +2324,7 @@ pub async fn drain_admissions<D: PostprocDatabase>(db: D) {
                 .occurrence
                 .map(i64::try_from)
                 .transpose()
-                .map_err(|_| StateError::Database("a job end's occurrence is too large".into()))?;
+                .map_err(|_| StateError::from(ScriptStoreFault::OccurrenceRange))?;
             Ok(admit_event(
                 &worker_db,
                 admission.raised,
@@ -2331,11 +2333,7 @@ pub async fn drain_admissions<D: PostprocDatabase>(db: D) {
             ))
         })
         .await
-        .unwrap_or_else(|error| {
-            Err(StateError::Database(format!(
-                "queue script admission task failed: {error}"
-            )))
-        })
+        .unwrap_or_else(|error| Err(StateError::task_ended(StoreTask::ScriptAdmission, error)))
         .unwrap_or_else(|error| Admission {
             script_run: Err(error),
             queued: false,
@@ -2396,7 +2394,7 @@ pub async fn drain_queue<D: PostprocDatabase>(db: D) -> Result<(), StateError> {
             worker_db.finish_script_event_with_error(&run_id, Some(error))
         })
         .await
-        .map_err(|error| StateError::Database(error.to_string()))??;
+        .map_err(StateError::TaskEnded)??;
     }
     // Deliveries whose end could not be written are settled the same way.
     let unsettled = db
@@ -2442,7 +2440,7 @@ pub async fn drain_queue<D: PostprocDatabase>(db: D) -> Result<(), StateError> {
                 let claimed =
                     tokio::task::spawn_blocking(move || claim_call(&worker_db, kind, now_ms))
                         .await
-                        .map_err(|error| StateError::Database(error.to_string()))
+                        .map_err(StateError::TaskEnded)
                         .and_then(std::convert::identity);
                 match claimed {
                     Ok(Claim::Ready((call, registration))) => {
@@ -2480,7 +2478,7 @@ pub async fn drain_queue<D: PostprocDatabase>(db: D) -> Result<(), StateError> {
             Some(joined) = running.join_next_with_id() => {
                 let (task, ended) = match joined {
                     Ok((task, ended)) => (task, ended),
-                    Err(error) => (error.id(), Err(StateError::Database(error.to_string()))),
+                    Err(error) => (error.id(), Err(StateError::TaskEnded(error))),
                 };
                 let call = calls.remove(&task);
                 if let Err(error) = ended {
@@ -2523,7 +2521,7 @@ fn script_call(
     (run_id, context, registration): (String, EventContext, QueueClaimRegistration),
 ) -> Result<(ClaimedCall, QueueClaimRegistration), StateError> {
     let ScriptEventLabel::Queue(event) = context.event else {
-        return Err(StateError::Database("only queue events are durable".into()));
+        return Err(StateError::from(ScriptStoreFault::NotDurable));
     };
     Ok((
         ClaimedCall {
@@ -2566,7 +2564,7 @@ async fn settle<D: PostprocDatabase>(
     let worker_db = db.clone();
     tokio::task::spawn_blocking(move || settle_delivery(&worker_db, &run_id, end))
         .await
-        .map_err(|error| StateError::Database(error.to_string()))?
+        .map_err(StateError::TaskEnded)?
 }
 
 // Have `handler` make one claimed call, and record how it ended.
@@ -2587,7 +2585,7 @@ async fn run_call<D: PostprocDatabase>(
                 worker_db.finish_script_event_with_error(&run_id, error)
             })
             .await
-            .map_err(|error| StateError::Database(error.to_string()))??;
+            .map_err(StateError::TaskEnded)??;
         }
         HandlerKind::Webhook => {
             let end = ended.unwrap_or_else(|error| {

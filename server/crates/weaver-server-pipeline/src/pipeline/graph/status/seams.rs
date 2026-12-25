@@ -30,7 +30,7 @@ use crate::pipeline::post_health::{Place, names_a_place, names_nothing};
 use crate::pipeline::{Pipeline, TerminalReconciliation, health_milli};
 use crate::post_processing::model::PipelineFailureStage;
 use std::collections::{BTreeMap, HashSet};
-use weaver_server_base::events::model::PipelineEvent;
+use weaver_server_base::events::model::{NotRepairable, PipelineEvent};
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
 use weaver_server_base::operations::instrumentation::{JobStageKind, StageOutcomeKind};
 
@@ -1443,9 +1443,7 @@ pub fn stage_events(
         {
             events.push(PipelineEvent::RepairFailed {
                 job_id,
-                error: format!(
-                    "not repairable: {damaged} damaged slices, only {reachable} recovery blocks reachable"
-                ),
+                fault: NotRepairable { damaged, reachable },
                 ended_at_ms: repair_ended_at,
             });
         }

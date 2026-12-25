@@ -1329,6 +1329,8 @@ export const nextRo: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Gestionat de {{variable}} în mediul weaver.",
   "next.security.trustedNetworks": "Rețele de încredere",
+  "next.security.trustedNetworksWarning":
+    "Browserele din aceste intervale sar peste autentificare.",
   "next.security.mcpEnabled": "Permite serverul MCP",
   "next.security.signIn": "Autentificare",
   "next.security.signedInAs": "autentificat ca {{name}}",
@@ -1359,6 +1361,8 @@ export const nextRo: LocaleDictionary = {
   "next.security.repeatPassword": "Repetați parola",
   "next.security.currentPassword": "Parola actuală",
   "next.security.newPassword": "Parola nouă",
+  "next.security.newPasswordWarning":
+    "Schimbarea parolei încheie toate sesiunile.",
   "next.security.repeatNewPassword": "Repetați parola nouă",
   "next.security.newKey": "Cheie API nouă",
   "next.security.createKey": "Creează cheia",
@@ -1451,6 +1455,8 @@ export const nextRo: LocaleDictionary = {
   "next.backup.restoreUnavailable": "restaurare indisponibilă",
   "next.backup.readArchive": "Citește arhiva",
   "next.backup.restore": "Restaurare",
+  "next.backup.restoreWarning":
+    "Înlocuiește setările, furnizorii, categoriile și istoricul acestui computer cu cele din arhivă.",
   "next.backup.restoreFromArchive": "Restaurează din arhivă",
   "next.backup.confirmPassword": "Confirmați parola",
   "next.backup.stagedRestore": "Restaurare pregătită",
@@ -2676,6 +2682,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Aceasta va anula forțat toate torrentele și poate duce la un hit and run pe trackerele private.",
   "next.torrents.offStopNow": "Oprește acum toată activitatea torrentelor",
+  "next.torrents.offStopNowWarning": "Toate torrentele se opresc imediat.",
   "next.torrents.stopNow": "Oprește acum",
   "next.torrents.finishAllForced":
     "Un torrent forțat sau unul fără limită de partajare partajează până la „Oprește acum”.",
@@ -3236,6 +3243,8 @@ export const nextRo: LocaleDictionary = {
   "next.networking.pools.count.few": "{{count}} pool-uri",
   "next.networking.pools.name": "Nume",
   "next.networking.pools.type": "Tip de proxy",
+  "next.networking.pools.typeWarning":
+    "Schimbarea lui golește lista de membri.",
   "next.networking.pools.members": "Membri",
   "next.networking.pools.noCandidates": "Niciun proxy {{kind}} încă.",
   "next.networking.pools.state": "Stare",

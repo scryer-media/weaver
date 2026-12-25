@@ -1286,6 +1286,8 @@ export const nextNl: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Beheerd door {{variable}} in de omgeving van Weaver.",
   "next.security.trustedNetworks": "Vertrouwde netwerken",
+  "next.security.trustedNetworksWarning":
+    "Browsers binnen deze bereiken slaan het aanmelden over.",
   "next.security.mcpEnabled": "MCP-server toestaan",
   "next.security.signIn": "Aanmelden",
   "next.security.signedInAs": "aangemeld als {{name}}",
@@ -1316,6 +1318,8 @@ export const nextNl: LocaleDictionary = {
   "next.security.repeatPassword": "Herhaal het wachtwoord",
   "next.security.currentPassword": "Huidig wachtwoord",
   "next.security.newPassword": "Nieuw wachtwoord",
+  "next.security.newPasswordWarning":
+    "Het wachtwoord wijzigen meldt elke sessie af.",
   "next.security.repeatNewPassword": "Herhaal het nieuwe wachtwoord",
   "next.security.newKey": "Nieuwe API-sleutel",
   "next.security.createKey": "Sleutel aanmaken",
@@ -1405,6 +1409,8 @@ export const nextNl: LocaleDictionary = {
   "next.backup.restoreUnavailable": "terugzetten niet mogelijk",
   "next.backup.readArchive": "Archief lezen",
   "next.backup.restore": "Terugzetten",
+  "next.backup.restoreWarning":
+    "Vervangt de instellingen, providers, categorieën en geschiedenis van deze machine door die uit het archief.",
   "next.backup.restoreFromArchive": "Terugzetten uit archief",
   "next.backup.confirmPassword": "Wachtwoord bevestigen",
   "next.backup.stagedRestore": "Klaargezet terugzetten",
@@ -2612,6 +2618,7 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Dit annuleert alle torrents geforceerd en kan op privétrackers tot een hit-and-run leiden.",
   "next.torrents.offStopNow": "Alle torrentactiviteit nu stoppen",
+  "next.torrents.offStopNowWarning": "Elke torrent stopt meteen.",
   "next.torrents.stopNow": "Nu stoppen",
   "next.torrents.finishAllForced":
     "Een geforceerde torrent, of een zonder seedlimiet, blijft seeden tot je op “Nu stoppen” klikt.",
@@ -3165,6 +3172,7 @@ export const nextNl: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} pools",
   "next.networking.pools.name": "Naam",
   "next.networking.pools.type": "Proxytype",
+  "next.networking.pools.typeWarning": "Wijzigen maakt de ledenlijst leeg.",
   "next.networking.pools.members": "Leden",
   "next.networking.pools.noCandidates": "Nog geen {{kind}}-proxy's.",
   "next.networking.pools.state": "Toestand",

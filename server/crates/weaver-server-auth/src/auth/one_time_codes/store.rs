@@ -13,6 +13,7 @@ use weaver_server_db::persistence::encryption::{
     decrypt_value, encrypt_secret_for_write, is_encrypted,
 };
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::store_fault::ConflictFault;
 
 use super::OneTimeCodesOn;
 use crate::auth::service::hash_api_key;
@@ -47,9 +48,7 @@ pub(super) fn read(db: &Database) -> Result<Option<StoredCode>, StateError> {
             (Ok(algorithm), Ok(digits), Ok(period)) => Profile::new(algorithm, digits, period).ok(),
             _ => None,
         }
-        .ok_or_else(|| {
-            StateError::Conflict("the stored one-time code settings are not known".into())
-        })?;
+        .ok_or_else(|| StateError::from(ConflictFault::OneTimeCodeSettings))?;
         let sealed = row.text("secret")?;
         let secret = if is_encrypted(&sealed) {
             key.as_ref()

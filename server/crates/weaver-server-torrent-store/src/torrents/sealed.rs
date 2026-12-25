@@ -9,11 +9,11 @@
 // value written before sealing reads as it was until the one pass that
 // seals it.
 
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{
     ENCRYPTED_BYTES_PREFIX, EncryptionKey, SealFault, decrypt_bytes, decrypt_value, encrypt_bytes,
     is_encrypted, keyed_digest, seal_value,
 };
+use weaver_server_db::persistence::{StateError, TorrentRowStoreFault};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -44,7 +44,10 @@ pub enum NoKeptKey {
 
 impl From<NoKeptKey> for StateError {
     fn from(fault: NoKeptKey) -> Self {
-        Self::Database(fault.to_string())
+        Self::TorrentRow(match fault {
+            NoKeptKey::Missing => TorrentRowStoreFault::NoKey,
+            NoKeptKey::InMemory => TorrentRowStoreFault::KeyInMemory,
+        })
     }
 }
 

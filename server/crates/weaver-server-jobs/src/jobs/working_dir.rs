@@ -386,17 +386,17 @@ fn marked_working_dirs(
 
 pub fn open_working_directory(root: &Location, path: &Location) -> std::io::Result<DiskFolder> {
     let relative = path.strip_prefix(root).ok_or_else(|| {
-        std::io::Error::other(format!(
-            "working directory {path} is not inside the intermediate folder {root}"
-        ))
+        WorkingDirFault::Outside {
+            path: path.clone(),
+            root: root.clone(),
+        }
+        .into_io()
     })?;
     let mut components = relative.components();
     if !matches!(components.next(), Some(std::path::Component::Normal(_)))
         || components.next().is_some()
     {
-        return Err(std::io::Error::other(
-            "working directory must be a direct child of its configured root",
-        ));
+        return Err(WorkingDirFault::NotAChild.into_io());
     }
     Ok(Disk::local().folder_blocking(root)?.folder(&relative)?)
 }
@@ -421,8 +421,47 @@ fn working_marker_value(path: &Location, job_id: JobId) -> String {
     )
 }
 
-fn identity_mismatch() -> std::io::Error {
-    std::io::Error::other("working directory ownership does not match its identity")
+// Why a directory is not a job's to work in. It travels inside the I/O error
+// its callers report.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkingDirFault {
+    #[error("working directory {path} is not inside the intermediate folder {root}")]
+    Outside { path: Location, root: Location },
+    #[error("working directory must be a direct child of its configured root")]
+    NotAChild,
+    #[error("working directory ownership does not match its identity")]
+    IdentityMismatch,
+    #[error("working directory marker is not a regular file")]
+    MarkerNotAFile,
+    #[error("stream did not contain valid UTF-8")]
+    MarkerNotText,
+    #[error("working directory has no valid ownership marker")]
+    NoMarker,
+    #[error("refusing to replace a foreign working directory marker")]
+    ForeignMarker,
+    #[error("not a job's staging directory")]
+    NotStaging,
+    #[error("the job's staging directory is reached through a symbolic link")]
+    StagingLinked,
+    #[error("working directory no longer belongs to the expected job")]
+    OtherJob,
+}
+
+impl WorkingDirFault {
+    fn into_io(self) -> std::io::Error {
+        let kind = match self {
+            Self::MarkerNotAFile | Self::MarkerNotText => std::io::ErrorKind::InvalidData,
+            Self::StagingLinked => std::io::ErrorKind::InvalidInput,
+            Self::Outside { .. }
+            | Self::NotAChild
+            | Self::IdentityMismatch
+            | Self::NoMarker
+            | Self::ForeignMarker
+            | Self::NotStaging
+            | Self::OtherJob => std::io::ErrorKind::Other,
+        };
+        std::io::Error::new(kind, self)
+    }
 }
 
 // The job a marker names, from any marker version.
@@ -497,12 +536,7 @@ pub fn upgrade_legacy_marker(
 }
 
 pub fn read_working_marker(dir: &DiskFolder) -> std::io::Result<String> {
-    let not_a_file = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "working directory marker is not a regular file",
-        )
-    };
+    let not_a_file = || WorkingDirFault::MarkerNotAFile.into_io();
     if dir.kind_of(WORKING_DIR_MARKER)? != EntryKind::File {
         return Err(not_a_file());
     }
@@ -510,24 +544,18 @@ pub fn read_working_marker(dir: &DiskFolder) -> std::io::Result<String> {
     if !file.stat()?.is_plain_file() {
         return Err(not_a_file());
     }
-    String::from_utf8(file.read_up_to(256)?).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "stream did not contain valid UTF-8",
-        )
-    })
+    String::from_utf8(file.read_up_to(256)?).map_err(|_| WorkingDirFault::MarkerNotText.into_io())
 }
 
 pub fn owned_working_directory(root: &Location, path: &Location) -> std::io::Result<DiskFolder> {
     let dir = open_working_directory(root, path)?;
     let stored = read_working_marker(&dir)?;
-    let job_id = marker_job_id(&stored)
-        .ok_or_else(|| std::io::Error::other("working directory has no valid ownership marker"))?;
+    let job_id = marker_job_id(&stored).ok_or_else(|| WorkingDirFault::NoMarker.into_io())?;
     match match_marker(path, &stored, job_id) {
         MarkerMatch::Current => {}
         MarkerMatch::Legacy => upgrade_legacy_marker(&dir, path, job_id)?,
         MarkerMatch::Mismatch => {
-            return Err(identity_mismatch());
+            return Err(WorkingDirFault::IdentityMismatch.into_io());
         }
     }
     Ok(dir)
@@ -548,9 +576,7 @@ fn mark_open_working_dir(dir: &DiskFolder, path: &Location, job_id: JobId) -> st
                 MarkerMatch::Current => return Ok(()),
                 MarkerMatch::Legacy => return upgrade_legacy_marker(dir, path, job_id),
                 MarkerMatch::Mismatch => {
-                    return Err(std::io::Error::other(
-                        "refusing to replace a foreign working directory marker",
-                    ));
+                    return Err(WorkingDirFault::ForeignMarker.into_io());
                 }
             }
         }
@@ -558,9 +584,7 @@ fn mark_open_working_dir(dir: &DiskFolder, path: &Location, job_id: JobId) -> st
         Ok(stored) if stored.is_empty() => dir.remove_file(WORKING_DIR_MARKER)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         _ => {
-            return Err(std::io::Error::other(
-                "refusing to replace a foreign working directory marker",
-            ));
+            return Err(WorkingDirFault::ForeignMarker.into_io());
         }
     }
     write_working_marker(dir, &working_marker_value(path, job_id))
@@ -580,17 +604,14 @@ fn staging_destination(staging: &Location, job_id: JobId) -> std::io::Result<Loc
                 && parent.file_name() == Some(STAGING_DIR_NAME.as_ref())
         })
         .and_then(|parent| parent.parent())
-        .ok_or_else(|| std::io::Error::other("not a job's staging directory"))
+        .ok_or_else(|| WorkingDirFault::NotStaging.into_io())
 }
 
 // The directory `name` directly inside `parent`, or None when nothing is
 // there. A symbolic link in its place is an error, never followed.
 fn open_child_dir(parent: &DiskFolder, name: &str) -> std::io::Result<Option<DiskFolder>> {
     match parent.kind_of(name) {
-        Ok(EntryKind::Link) => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the job's staging directory is reached through a symbolic link",
-        )),
+        Ok(EntryKind::Link) => Err(WorkingDirFault::StagingLinked.into_io()),
         Ok(EntryKind::File | EntryKind::Folder | EntryKind::Other) => {
             Ok(Some(parent.folder(name)?))
         }
@@ -777,9 +798,7 @@ fn judge_history_marker(
 ) -> std::io::Result<HistoryWorkingDir> {
     // A marker naming another job is never this job's to delete.
     if marker_job_id(stored) != Some(job_id) {
-        return Err(std::io::Error::other(
-            "working directory no longer belongs to the expected job",
-        ));
+        return Err(WorkingDirFault::OtherJob.into_io());
     }
     match match_marker(path, stored, job_id) {
         MarkerMatch::Current => Ok(HistoryWorkingDir::Owned),
@@ -850,6 +869,33 @@ pub fn release_failed_working_dir(
     path: &Location,
     job_id: JobId,
 ) -> std::io::Result<()> {
+    release_working_dir(root, path, job_id, Emptied::Goes)
+}
+
+// As `release_failed_working_dir`, for a job with files of its delivery left
+// in its staging directory: a restart tells a final move that has not ended
+// by the working directory, which stays even with nothing but its marker.
+pub fn release_working_dir_beside_staging(
+    root: &Location,
+    path: &Location,
+    job_id: JobId,
+) -> std::io::Result<()> {
+    release_working_dir(root, path, job_id, Emptied::Stays)
+}
+
+// What becomes of a released directory that holds nothing but its marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Emptied {
+    Goes,
+    Stays,
+}
+
+fn release_working_dir(
+    root: &Location,
+    path: &Location,
+    job_id: JobId,
+    emptied: Emptied,
+) -> std::io::Result<()> {
     let dir = match open_working_directory(root, path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => result?,
@@ -866,6 +912,10 @@ pub fn release_failed_working_dir(
             Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
             _ => {}
         }
+    }
+    match emptied {
+        Emptied::Stays => return Ok(()),
+        Emptied::Goes => {}
     }
     let mut delivered = false;
     for name in dir.names()? {

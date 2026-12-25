@@ -17,11 +17,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use weaver_server_db::persistence::WriteLabel;
 
 use weaver_posting::{MAX_RESUME_BYTES, PostStage};
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, seal_value};
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, max_rows_for_engine, max_rows_for_tx,
 };
+use weaver_server_db::persistence::{StateError, store_fault::PostingStoreFault};
 use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
 use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
 
@@ -268,7 +268,10 @@ pub struct PostingStore<D> {
 }
 
 fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
-    StateError::Database(format!("stored posting {what} is not valid: {value}"))
+    StateError::from(PostingStoreFault::NotValid {
+        what: what.to_owned(),
+        value: value.to_string(),
+    })
 }
 
 fn count(row: &SqlRow, column: &str) -> Result<u64, StateError> {
@@ -423,13 +426,9 @@ fn seal_urls<T: serde::Serialize>(
     if urls.is_empty() {
         return Ok(json);
     }
-    let key = key.filter(|key| !key.is_ephemeral()).ok_or_else(|| {
-        StateError::Database(
-            "tracker and web seed URLs are not stored without a saved encryption key: \
-             configure a key store or set WEAVER_ENCRYPTION_KEY"
-                .to_string(),
-        )
-    })?;
+    let key = key
+        .filter(|key| !key.is_ephemeral())
+        .ok_or_else(|| StateError::from(PostingStoreFault::NoSavedKey))?;
     Ok(seal_value(key, &json).map_err(StateError::from)?)
 }
 
@@ -467,7 +466,7 @@ fn texts_from_row(
 fn texts_read_from_row(
     key: Option<&EncryptionKey>,
     row: &SqlRow,
-) -> Result<Result<TorrentTexts, String>, StateError> {
+) -> Result<Result<TorrentTexts, PostingStoreFault>, StateError> {
     let open = |what: &str, stored: String| match key {
         Some(key) => decrypt_value(key, &stored).map_err(|error| corrupt(what, error)),
         None => Ok(stored),
@@ -478,10 +477,18 @@ fn texts_read_from_row(
     let source = row.opt_text("source")?;
     let decoded = (|| {
         Ok(TorrentTexts {
-            trackers: weaver_json::from_str(&trackers)
-                .map_err(|error| format!("stored posting trackers is not valid: {error}"))?,
-            web_seeds: weaver_json::from_str(&web_seeds)
-                .map_err(|error| format!("stored posting web seeds is not valid: {error}"))?,
+            trackers: weaver_json::from_str(&trackers).map_err(|error| {
+                PostingStoreFault::List {
+                    what: "trackers",
+                    error,
+                }
+            })?,
+            web_seeds: weaver_json::from_str(&web_seeds).map_err(|error| {
+                PostingStoreFault::List {
+                    what: "web seeds",
+                    error,
+                }
+            })?,
             comment,
             source,
         })
@@ -1688,7 +1695,7 @@ where
         match self.torrent_texts_read(id)? {
             None => Ok(None),
             Some(Ok(texts)) => Ok(Some(texts)),
-            Some(Err(text)) => Err(StateError::Database(text)),
+            Some(Err(fault)) => Err(fault.into()),
         }
     }
 
@@ -1698,7 +1705,7 @@ where
     pub fn torrent_texts_read(
         &self,
         id: u64,
-    ) -> Result<Option<Result<TorrentTexts, String>>, StateError> {
+    ) -> Result<Option<Result<TorrentTexts, PostingStoreFault>>, StateError> {
         let datastore = self.db.datastore();
         let key = self.db.encryption_key().cloned();
         self.read_sql(async move {

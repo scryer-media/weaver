@@ -860,10 +860,7 @@ pub struct QueueSnapshot {
     pub generated_at: DateTime<Utc>,
 }
 
-/// A priority that names no level.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid priority '{0}'; expected HIGH, NORMAL, or LOW")]
-pub struct UnknownPriority(pub String);
+pub use weaver_server_core::ingest::UnknownPriority;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
 pub enum QueuePriority {
@@ -1883,42 +1880,56 @@ impl From<&weaver_server_core::JobStatus> for JobStatusGql {
     }
 }
 
-pub fn decode_event_cursor(cursor: Option<&str>) -> Result<Option<i64>, String> {
+/// Why a page's cursor was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CursorRefused {
+    #[error("cursor is not valid base64")]
+    NotBase64,
+    #[error("cursor is not valid UTF-8")]
+    NotUtf8,
+    /// It is a cursor of another list, or of none.
+    #[error("cursor has an invalid prefix")]
+    Prefix,
+    #[error("cursor does not contain a valid event id")]
+    EventId,
+    #[error("cursor does not contain a valid offset")]
+    Offset,
+    #[error("cursor does not name a file")]
+    File,
+}
+
+pub fn decode_event_cursor(cursor: Option<&str>) -> Result<Option<i64>, CursorRefused> {
     let Some(cursor) = cursor else {
         return Ok(None);
     };
     let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(cursor)
-        .map_err(|_| "cursor is not valid base64".to_string())?;
-    let decoded =
-        String::from_utf8(decoded).map_err(|_| "cursor is not valid UTF-8".to_string())?;
+        .map_err(|_| CursorRefused::NotBase64)?;
+    let decoded = String::from_utf8(decoded).map_err(|_| CursorRefused::NotUtf8)?;
     let Some(id) = decoded.strip_prefix("evt:") else {
-        return Err("cursor has an invalid prefix".to_string());
+        return Err(CursorRefused::Prefix);
     };
     id.parse::<i64>()
         .map(Some)
-        .map_err(|_| "cursor does not contain a valid event id".to_string())
+        .map_err(|_| CursorRefused::EventId)
 }
 
 pub fn encode_event_cursor(id: i64) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("evt:{id}"))
 }
 
-pub fn decode_offset_cursor(cursor: Option<&str>) -> Result<usize, String> {
+pub fn decode_offset_cursor(cursor: Option<&str>) -> Result<usize, CursorRefused> {
     let Some(cursor) = cursor else {
         return Ok(0);
     };
     let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(cursor)
-        .map_err(|_| "cursor is not valid base64".to_string())?;
-    let decoded =
-        String::from_utf8(decoded).map_err(|_| "cursor is not valid UTF-8".to_string())?;
+        .map_err(|_| CursorRefused::NotBase64)?;
+    let decoded = String::from_utf8(decoded).map_err(|_| CursorRefused::NotUtf8)?;
     let Some(offset) = decoded.strip_prefix("off:") else {
-        return Err("cursor has an invalid prefix".to_string());
+        return Err(CursorRefused::Prefix);
     };
-    offset
-        .parse::<usize>()
-        .map_err(|_| "cursor does not contain a valid offset".to_string())
+    offset.parse::<usize>().map_err(|_| CursorRefused::Offset)
 }
 
 pub fn encode_offset_cursor(offset: usize) -> String {
@@ -1934,15 +1945,16 @@ pub struct OutputFilesCursor {
     pub after: Option<weaver_server_core::history::output_files::ListingKey>,
 }
 
-pub fn decode_output_files_cursor(cursor: Option<&str>) -> Result<OutputFilesCursor, String> {
+pub fn decode_output_files_cursor(
+    cursor: Option<&str>,
+) -> Result<OutputFilesCursor, CursorRefused> {
     let Some(cursor) = cursor else {
         return Ok(OutputFilesCursor::default());
     };
     let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(cursor)
-        .map_err(|_| "cursor is not valid base64".to_string())?;
-    let decoded =
-        String::from_utf8(decoded).map_err(|_| "cursor is not valid UTF-8".to_string())?;
+        .map_err(|_| CursorRefused::NotBase64)?;
+    let decoded = String::from_utf8(decoded).map_err(|_| CursorRefused::NotUtf8)?;
     if decoded.starts_with("off:") {
         return Ok(OutputFilesCursor {
             offset: decode_offset_cursor(Some(cursor))?,
@@ -1950,13 +1962,13 @@ pub fn decode_output_files_cursor(cursor: Option<&str>) -> Result<OutputFilesCur
         });
     }
     let Some(body) = decoded.strip_prefix("fil:") else {
-        return Err("cursor has an invalid prefix".to_string());
+        return Err(CursorRefused::Prefix);
     };
     let (offset, name, rel_path, raw): (usize, String, String, String) =
-        weaver_json::from_str(body).map_err(|_| "cursor does not name a file".to_string())?;
+        weaver_json::from_str(body).map_err(|_| CursorRefused::File)?;
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(raw)
-        .map_err(|_| "cursor does not name a file".to_string())?;
+        .map_err(|_| CursorRefused::File)?;
     Ok(OutputFilesCursor {
         offset,
         after: Some(weaver_server_core::history::output_files::ListingKey {
@@ -1986,34 +1998,15 @@ pub fn encode_output_files_cursor(cursor: &OutputFilesCursor) -> String {
 
 pub use weaver_server_core::jobs::model::PRIORITY_ATTRIBUTE_KEY;
 
-// Why a submission's attributes were refused: a key a caller may not set, a
-// priority that names no level, or the list past one of the attribute bounds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubmitMetadataError {
-    ReservedKey,
-    Priority(UnknownPriority),
-    Limit(weaver_server_core::history::attributes::AttributeLimit),
-}
+pub use weaver_server_core::ingest::SubmitMetadataError;
 
-impl std::fmt::Display for SubmitMetadataError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::ReservedKey => f.write_str("reserved attribute key"),
-            Self::Priority(unknown) => write!(f, "{unknown}"),
-            Self::Limit(limit) => write!(f, "{limit}"),
+// Refused attributes: `INVALID_INPUT`; a bound also says which in `reason`.
+pub fn submit_metadata_refusal(error: SubmitMetadataError) -> async_graphql::Error {
+    match error {
+        SubmitMetadataError::ReservedKey | SubmitMetadataError::Priority(_) => {
+            crate::auth::graphql_error(RefusalCode::InvalidInput, error.to_string())
         }
-    }
-}
-
-impl SubmitMetadataError {
-    // `INVALID_INPUT`; a bound also says which in `reason`.
-    pub fn into_graphql(self) -> async_graphql::Error {
-        match self {
-            Self::ReservedKey | Self::Priority(_) => {
-                crate::auth::graphql_error(RefusalCode::InvalidInput, self.to_string())
-            }
-            Self::Limit(limit) => attribute_limit_error(limit),
-        }
+        SubmitMetadataError::Limit(limit) => attribute_limit_error(limit),
     }
 }
 

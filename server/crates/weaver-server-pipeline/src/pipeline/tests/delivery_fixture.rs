@@ -189,6 +189,39 @@ pub fn working_dir_listing_fails(
     });
 }
 
+// The final move's copy of each of `names` in the job's working directory
+// cannot read it.
+pub fn working_files_unreadable(
+    pipeline: &Pipeline,
+    intermediate_dir: &Path,
+    names: &'static [&'static str],
+) {
+    let intermediate = Location::local(intermediate_dir);
+    before_first_move(pipeline, move |job_id| {
+        let working_dir = crate::jobs::working_dir::find_job_working_dir(&intermediate, job_id)
+            .unwrap()
+            .unwrap();
+        crate::pipeline::completion::finalize::output::SOURCE_UNREADABLE_ONCE
+            .lock()
+            .unwrap()
+            .extend(names.iter().map(|name| working_dir.join(name)));
+    });
+}
+
+// The next copy of each of `sources` cannot read it.
+pub fn unreadable_once(sources: &[PathBuf]) {
+    crate::pipeline::completion::finalize::output::SOURCE_UNREADABLE_ONCE
+        .lock()
+        .unwrap()
+        .extend(sources.iter().map(Location::local));
+}
+
+pub fn heard_events(
+    pipeline: &Pipeline,
+) -> tokio::sync::broadcast::Receiver<weaver_server_base::events::model::PipelineEvent> {
+    pipeline.event_tx.subscribe()
+}
+
 pub fn before_spent_removal(pipeline: &Pipeline, hook: impl FnOnce(&[Location]) + Send + 'static) {
     crate::pipeline::completion::finalize::FIXTURE_SPENT_HOOKS
         .lock()

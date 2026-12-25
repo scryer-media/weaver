@@ -143,7 +143,7 @@ async fn try_submit(
         value: asked.level().stored().to_string(),
     };
     let mut metadata = submit_metadata(Some(vec![level]), None)
-        .map_err(|error| SubmitNzbError::Invalid(error.to_string()))?;
+        .map_err(|error| SubmitNzbError::Invalid(error.into()))?;
     let category = filter::category(params.get("cat"));
     // A category that does not resolve is refused by the submission itself;
     // only one that does carries the client's word for it.

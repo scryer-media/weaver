@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::sync::Mutex;
+use weaver_server_db::persistence::store_fault::{SqlCause, StoreFault};
 use weaver_server_disk::operations::disk::volume::LoopSite;
 use weaver_server_disk::store::Location;
 
@@ -4273,7 +4274,10 @@ fn names_placed_while_the_policy_is_unreadable_are_judged_once_it_reads() {
                     ..PostProcessingSettings::default()
                 }))
             } else {
-                Err(crate::StateError::Database("database is locked".into()))
+                Err(crate::StateError::Database(StoreFault::Injected {
+                    cause: SqlCause::Busy,
+                    words: "database is locked",
+                }))
             }
         })
     };
@@ -4332,7 +4336,10 @@ fn nothing_opens_until_the_policy_reads_and_then_only_what_it_does_not_list() {
                         ..PostProcessingSettings::default()
                     }))
                 } else {
-                    Err(crate::StateError::Database("database is locked".into()))
+                    Err(crate::StateError::Database(StoreFault::Injected {
+                        cause: SqlCause::Busy,
+                        words: "database is locked",
+                    }))
                 }
             })
         };

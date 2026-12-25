@@ -730,6 +730,7 @@ impl Writes {
             // The write's own open refuses it, and says why.
             Err(BeneathError::Outside { .. }) => return Ok(Names::NotThere),
             Err(BeneathError::Io(error)) => return Err(error),
+            Err(error @ BeneathError::NotUnder { .. }) => return Err(error.into()),
         };
         let found = opened.stat()?;
         if !found.is_plain_file() {
@@ -937,7 +938,7 @@ fn open_piece_file(
 ) -> io::Result<Opened> {
     let file = open_for_write(at, within).map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidFilename {
-            io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
+            io::Error::new(io::ErrorKind::InvalidInput, error)
         } else {
             error
         }
@@ -969,12 +970,7 @@ fn open_for_write(at: &Location, within: Option<&Location>) -> io::Result<DiskFi
 
 // `path` as it is named under `within`.
 fn beneath_name<'a>(path: &'a Location, within: &Location) -> io::Result<Cow<'a, Path>> {
-    path.strip_prefix(within).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{path} is not under {within}, so it is not opened"),
-        )
-    })
+    Ok(beneath::name_under(within, path)?)
 }
 
 #[cfg(test)]

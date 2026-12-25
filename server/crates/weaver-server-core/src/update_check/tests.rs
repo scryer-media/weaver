@@ -17,14 +17,14 @@ const ANCIENT_VERSION: &str = "0.0.1";
 // the last one once the script is exhausted, and records what it was called
 // with. No socket is ever opened.
 struct ScriptedFetcher {
-    outcomes: Mutex<VecDeque<Result<FetchOutcome, String>>>,
-    last: Mutex<Result<FetchOutcome, String>>,
+    outcomes: Mutex<VecDeque<Result<FetchOutcome, UpdateCheckFault>>>,
+    last: Mutex<Result<FetchOutcome, UpdateCheckFault>>,
     calls: AtomicUsize,
     observed_etags: Mutex<Vec<Option<String>>>,
 }
 
 impl ScriptedFetcher {
-    fn new(outcomes: Vec<Result<FetchOutcome, String>>) -> Arc<Self> {
+    fn new(outcomes: Vec<Result<FetchOutcome, UpdateCheckFault>>) -> Arc<Self> {
         let last = outcomes
             .last()
             .cloned()
@@ -50,7 +50,7 @@ impl ReleaseFetcher for ScriptedFetcher {
     fn fetch_latest<'a>(
         &'a self,
         etag: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<FetchOutcome, String>> {
+    ) -> BoxFuture<'a, Result<FetchOutcome, UpdateCheckFault>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.observed_etags
             .lock()
@@ -68,7 +68,7 @@ impl ReleaseFetcher for ScriptedFetcher {
     }
 }
 
-fn fetched(version: &str) -> Result<FetchOutcome, String> {
+fn fetched(version: &str) -> Result<FetchOutcome, UpdateCheckFault> {
     Ok(FetchOutcome::Fetched {
         release: Some(ReleaseInfo {
             version: version.to_string(),
@@ -82,7 +82,7 @@ fn fetched(version: &str) -> Result<FetchOutcome, String> {
 }
 
 fn service_with(
-    outcomes: Vec<Result<FetchOutcome, String>>,
+    outcomes: Vec<Result<FetchOutcome, UpdateCheckFault>>,
 ) -> (UpdateCheckService, Arc<ScriptedFetcher>) {
     let db = Database::open_in_memory().expect("in-memory database");
     let fetcher = ScriptedFetcher::new(outcomes);
@@ -229,7 +229,7 @@ async fn subscriber_sees_initial_snapshot_before_any_change() {
     assert!(!initial.update_available);
     assert_eq!(initial.latest_version, None);
     assert!(!initial.checking);
-    assert_eq!(initial, service.status());
+    assert_eq!(format!("{initial:?}"), format!("{:?}", service.status()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -278,7 +278,7 @@ async fn older_release_does_not_set_update_available() {
 async fn fetch_error_preserves_the_last_good_result() {
     let (service, _fetcher) = service_with(vec![
         fetched(FUTURE_VERSION),
-        Err("connection reset".to_string()),
+        Err(UpdateCheckFault::Body(BodyError::Broken)),
     ]);
 
     service.run_check().await.expect("first check succeeds");
@@ -289,8 +289,12 @@ async fn fetch_error_preserves_the_last_good_result() {
 
     let after_failure = service.status();
     assert_eq!(
-        after_failure.last_error.as_deref(),
-        Some("connection reset")
+        after_failure
+            .last_error
+            .as_ref()
+            .map(|fault| fault.to_string())
+            .as_deref(),
+        Some("release API body read failed")
     );
     // Everything discovered by the good check is untouched.
     assert_eq!(after_failure.latest_version, good.latest_version);
@@ -500,7 +504,7 @@ async fn each_scheduled_check_looks_for_updates_of_the_installed_toolchains() {
     std::fs::write(go.join("1.27.4/bin/go"), "").unwrap();
     std::fs::write(go.join("current"), "1.27.4\n").unwrap();
 
-    let (service, _) = service_with(vec![Err("dns failure".to_string())]);
+    let (service, _) = service_with(vec![Err(UpdateCheckFault::Body(BodyError::Broken))]);
     let listings = Arc::new(CountedListings::default());
     let db = Database::open_in_memory().unwrap();
     let platform = Platform::Linux(Arch::X86_64, Libc::Musl);
@@ -541,7 +545,7 @@ async fn each_scheduled_check_looks_for_updates_of_the_installed_toolchains() {
 
 #[tokio::test(start_paused = true)]
 async fn a_failing_check_still_waits_a_full_interval() {
-    let (service, fetcher) = service_with(vec![Err("dns failure".to_string())]);
+    let (service, fetcher) = service_with(vec![Err(UpdateCheckFault::Body(BodyError::Broken))]);
 
     let origin = tokio::time::Instant::now();
     let task = service.start_background_loop(None);
@@ -602,7 +606,11 @@ async fn a_disabled_check_never_polls_and_says_so() {
     let service = UpdateCheckService::with_fetcher_enabled(db, fetcher.clone(), false);
 
     assert_eq!(
-        service.status().last_error.as_deref(),
+        service
+            .status()
+            .last_error
+            .map(|fault| fault.to_string())
+            .as_deref(),
         Some(ChecksOffReason::TurnedOffByEnvironment.notice())
     );
     assert!(!service.status().checking);
@@ -624,7 +632,7 @@ async fn a_disabled_check_never_polls_and_says_so() {
 #[tokio::test(start_paused = true)]
 async fn every_background_pass_ticks_whatever_it_found() {
     let (service, fetcher) = enabled_service_with(vec![
-        Err("dns failure".to_string()),
+        Err(UpdateCheckFault::Body(BodyError::Broken)),
         Ok(FetchOutcome::RateLimited { retry_after: None }),
         Ok(FetchOutcome::NotModified),
     ]);
@@ -645,7 +653,7 @@ async fn every_background_pass_ticks_whatever_it_found() {
 // --- operator-requested checks ------------------------------------------
 
 fn enabled_service_with(
-    outcomes: Vec<Result<FetchOutcome, String>>,
+    outcomes: Vec<Result<FetchOutcome, UpdateCheckFault>>,
 ) -> (UpdateCheckService, Arc<ScriptedFetcher>) {
     let db = Database::open_in_memory().expect("in-memory database");
     let fetcher = ScriptedFetcher::new(outcomes);
@@ -663,7 +671,7 @@ async fn check_now_fetches_and_returns_what_it_found() {
     assert_eq!(status.latest_version.as_deref(), Some(FUTURE_VERSION));
     assert!(status.update_available);
     assert!(!status.checking);
-    assert_eq!(status, service.status());
+    assert_eq!(format!("{status:?}"), format!("{:?}", service.status()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -682,7 +690,11 @@ async fn check_now_waits_out_a_rate_limit_backoff() {
     let during = service.check_now().await;
     assert_eq!(fetcher.calls(), 1, "no fetch inside the backoff window");
     assert_eq!(
-        during.last_error.as_deref(),
+        during
+            .last_error
+            .as_ref()
+            .map(|fault| fault.to_string())
+            .as_deref(),
         Some("release API rate limit reached")
     );
 
@@ -690,7 +702,7 @@ async fn check_now_waits_out_a_rate_limit_backoff() {
     let after = service.check_now().await;
     assert_eq!(fetcher.calls(), 2);
     assert_eq!(after.latest_version.as_deref(), Some(FUTURE_VERSION));
-    assert_eq!(after.last_error, None);
+    assert!(after.last_error.is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -732,7 +744,11 @@ async fn check_now_never_polls_when_checks_are_off() {
 
     assert_eq!(fetcher.calls(), 0);
     assert_eq!(
-        status.last_error.as_deref(),
+        status
+            .last_error
+            .as_ref()
+            .map(|fault| fault.to_string())
+            .as_deref(),
         Some(ChecksOffReason::TurnedOffByEnvironment.notice())
     );
 }
@@ -797,7 +813,11 @@ async fn where_checks_are_not_offered_nothing_polls_and_no_stored_release_shows(
     assert!(status.latest_version.is_none());
     assert!(status.release_url.is_none());
     assert_eq!(
-        status.last_error.as_deref(),
+        status
+            .last_error
+            .as_ref()
+            .map(|fault| fault.to_string())
+            .as_deref(),
         Some(ChecksOffReason::NotOfferedOnPlatform.notice())
     );
 
@@ -928,7 +948,7 @@ async fn the_release_check_fails_closed_when_the_outbound_proxy_fails() {
     };
     let error = fetcher.fetch_latest(None).await.unwrap_err();
     assert_eq!(
-        error,
+        error.to_string(),
         "Release check request failed on all permitted routes"
     );
     assert_eq!(

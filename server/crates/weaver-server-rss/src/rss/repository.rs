@@ -3,8 +3,8 @@
 
 use super::record::{RssRuleAction, RssSeenItemRow};
 use weaver_server_db::persistence::{StateError, sql_runtime::SqlRow};
-pub fn db_err(e: impl std::fmt::Display) -> StateError {
-    StateError::Database(e.to_string())
+pub fn db_err(e: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(e.into())
 }
 
 pub fn encode_categories(values: &[String]) -> Result<Option<String>, StateError> {

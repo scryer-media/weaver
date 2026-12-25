@@ -328,12 +328,12 @@ pub(super) fn sanitize_package(
     schema_keys: HashSet<String>,
     guard: Option<Guard>,
     texts: &mut [String],
-) -> Result<StandInCount, String> {
+) -> Result<StandInCount, TableUnbuilt> {
     components.iter_mut().for_each(open_gzip);
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         StandIns::build(components, local, stored)
     }))
-    .unwrap_or_else(|_| Err("the stand-in table could not be built".to_string()));
+    .unwrap_or(Err(TableUnbuilt::Panicked));
     let mut table = built?;
     table.schema_keys = schema_keys;
     table.guard = guard;
@@ -371,13 +371,13 @@ pub(super) fn sanitize_package(
 pub(super) fn left_out(
     local: &LocalNames,
     components: Vec<Component>,
-    reason: &str,
+    reason: &TableUnbuilt,
     code: Option<&'static str>,
 ) -> Vec<Component> {
     let table = StandIns::build(&[], local, &StoredNames::default()).ok();
     let sanitize = |text: &str| match &table {
         Some(table) => table.sanitize_str(text),
-        None => "the stand-in table could not be built".to_string(),
+        None => TableUnbuilt::Panicked.to_string(),
     };
     let mut kept: Vec<Component> = components
         .into_iter()
@@ -404,7 +404,7 @@ pub(super) fn left_out(
         .collect();
     kept.push(Component {
         reason: code,
-        ..Component::failed("stand-in-table", sanitize(reason))
+        ..Component::failed("stand-in-table", sanitize(&reason.to_string()))
     });
     kept
 }
@@ -427,6 +427,26 @@ pub(super) fn shell_of(component: &Component) -> Component {
 // each line of `service-log.txt`, guard included.
 pub(super) struct LineSanitizer(StandIns);
 
+// Why there is no stand-in table.
+#[derive(Debug)]
+pub(crate) enum TableUnbuilt {
+    Panicked,
+    Matcher(aho_corasick::BuildError),
+    // The task that built it ended first.
+    Task(tokio::task::JoinError),
+}
+
+impl std::fmt::Display for TableUnbuilt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the stand-in table could not be built")?;
+        match self {
+            Self::Panicked => Ok(()),
+            Self::Matcher(error) => write!(f, ": {error}"),
+            Self::Task(error) => write!(f, ": {error}"),
+        }
+    }
+}
+
 impl LineSanitizer {
     // Fails only when the table cannot be built. Blocking: run it off the
     // async runtime.
@@ -435,11 +455,11 @@ impl LineSanitizer {
         stored: &StoredNames,
         schema_keys: HashSet<String>,
         guard: Option<Guard>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, TableUnbuilt> {
         let mut table = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             StandIns::build(&[], local, stored)
         }))
-        .unwrap_or_else(|_| Err("the stand-in table could not be built".to_string()))?;
+        .unwrap_or(Err(TableUnbuilt::Panicked))?;
         table.schema_keys = schema_keys;
         table.guard = guard;
         Ok(Self(table))
@@ -1214,7 +1234,7 @@ impl StandIns {
         components: &[Component],
         local: &LocalNames,
         stored: &StoredNames,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, TableUnbuilt> {
         let mut table = Table::default();
         let mut registry = Registry::default();
 
@@ -1617,7 +1637,7 @@ impl StandIns {
                     .ascii_case_insensitive(true)
                     .start_kind(StartKind::Both)
                     .build(&table.keys)
-                    .map_err(|error| format!("the stand-in table could not be built: {error}"))?,
+                    .map_err(TableUnbuilt::Matcher)?,
             )
         };
         Ok(stand_ins)

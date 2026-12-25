@@ -229,7 +229,7 @@ impl JobsSubscription {
         filter: Option<QueueFilterInput>,
     ) -> Result<impl Stream<Item = Result<QueueEvent>>> {
         let after = decode_event_cursor(after.as_deref())
-            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
+            .map_err(|refused| graphql_error(RefusalCode::CursorInvalid, refused.to_string()))?;
         let replay = ctx.data::<crate::jobs::replay::QueueEventReplay>()?.clone();
         let db = ctx.data::<Database>()?.clone();
         let rx = replay.subscribe();

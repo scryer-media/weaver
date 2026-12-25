@@ -51,7 +51,7 @@ async fn a_torrent_history_row_the_disk_has_no_room_for_waits_and_is_written() {
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     rig.service.remove(job_id, false).await.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
@@ -109,7 +109,7 @@ async fn a_removed_torrent_whose_history_waits_shows_the_disk_space_wait() {
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     rig.service.remove(job_id, false).await.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
@@ -170,7 +170,7 @@ async fn a_torrent_whose_history_still_waits_at_a_stop_is_archived_by_the_next_s
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     rig.service.remove(job_id, false).await.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
@@ -1139,7 +1139,7 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
             .lock()
             .unwrap()
             .push_back(crate::StateError::OutOfSpace(
-                "database or disk is full".into(),
+                crate::persistence::NoRoom::Full,
             ));
         rig.service.remove(job_id, false).await.unwrap();
         assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
@@ -1182,7 +1182,7 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     restarted.open().await.unwrap();
     // The first run's kept rows are still in this database's memory, as a
@@ -1474,7 +1474,7 @@ async fn a_removal_whose_mark_finds_no_room_goes_on() {
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
         Some(crate::torrents::persistence::MarkRefusal::NoRoom);
@@ -1522,7 +1522,7 @@ async fn a_stop_after_a_removals_files_went_brings_it_back_retiring() {
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     rig.service.remove(job_id, true).await.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
@@ -1580,7 +1580,7 @@ async fn a_start_that_cannot_read_the_retiring_torrents_keeps_their_unpacking_fo
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     rig.service.remove(job_id, false).await.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
@@ -2300,7 +2300,7 @@ async fn an_add_of_a_torrent_still_being_removed_says_so() {
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     rig.service.remove(job_id, true).await.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
@@ -2842,6 +2842,57 @@ async fn a_torrent_paused_before_its_session_counts_its_last_piece_completes_pau
     seeding.stop().await;
 }
 
+// A stop that completes a torrent its session had finished announces what a
+// completion before the stop does: `completed`, which the session sent as it
+// became a seed, is not sent again, and `stopped` is the last word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_completion_run_at_a_stop_adds_no_announce() {
+    let data = vec![0x5a_u8; 16_384];
+    let size = data.len() as u64;
+    let files = [("last/a.bin", data.as_slice())];
+    let bytes = metainfo("last", &files, 16_384, false);
+    let seeds = tempfile::tempdir().unwrap();
+    let seeding = seeder(seeds.path(), &bytes, &files).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let (url, mut announces) = counting_tracker(peer).await;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    // The one piece's way back to the session waits here until no settle
+    // runs any more. A test that ends early drops `open`, which lets it go.
+    let (reached, at_gate) = tokio::sync::oneshot::channel();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    *locked(&rig.service.inner.holds.seams.piece_counted_meets) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = gate.recv();
+    }));
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(bytes)))
+        .await
+        .unwrap();
+    tracked(&rig.service, job_id, &url).await;
+    at_gate.await.unwrap();
+    assert_eq!(announces.recv().await.unwrap(), (Told::Started, 0, size));
+    announces_answered(&rig.service, job_id).await;
+    unsettled(&rig.service).await;
+    open.send(()).unwrap();
+    assert_eq!(announces.recv().await.unwrap(), (Told::Completed, size, 0));
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(stored.completed_at_ms, None, "no settle completed it");
+
+    rig.service.stop().await;
+
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert!(stored.completed_at_ms.is_some());
+    assert_eq!(announces.recv().await.unwrap(), (Told::Stopped, size, 0));
+    assert!(announces.try_recv().is_err(), "nothing else was announced");
+    seeding.stop().await;
+}
+
 // A torrent that leaves its session before the session counted its last
 // piece is told nothing more by it: it completes by what its store has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3111,7 +3162,7 @@ pub(super) fn hold_graph_checkpoint(
     job_id: JobId,
 ) -> (
     crate::persistence::checkpoint_write::CheckpointControl,
-    tokio::sync::oneshot::Receiver<Result<(), crate::StateError>>,
+    tokio::sync::oneshot::Receiver<Result<(), Arc<crate::StateError>>>,
 ) {
     use crate::jobs::graph_checkpoint::{Delta, NodeRow};
     use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
@@ -4108,7 +4159,7 @@ async fn a_start_without_torrents_leaves_a_retiring_torrent_as_it_is() {
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     rig.service.remove(job_id, false).await.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
@@ -4290,7 +4341,9 @@ async fn a_steps_write_answers_once_whether_it_runs_is_dropped_or_panics() {
         .try_queue_job_write(JobId(7), WriteLabel::Test, ran)
         .unwrap();
     let failed = answering(Answer::new(JobId(7), &to), |_| {
-        Err(crate::StateError::Database("refused".to_owned()))
+        Err(crate::StateError::Database(
+            crate::persistence::StoreFault::injected("refused"),
+        ))
     });
     rig.db
         .try_queue_job_write(JobId(7), WriteLabel::Test, failed)

@@ -119,7 +119,9 @@ impl Inner {
             Ok(row) => Ok(Some(row.name)),
             Err(RulesStoreError::NotFound) => Ok(None),
             Err(RulesStoreError::State(error)) => Err(error),
-            Err(error) => Err(StateError::Database(error.to_string())),
+            Err(error) => Err(StateError::Database(
+                weaver_server_composition::persistence::StoreFault::Rules(error.into()),
+            )),
         })
         .await
     }
@@ -175,7 +177,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, StateError> {
     tokio::task::spawn_blocking(call)
         .await
-        .map_err(|error| StateError::Database(error.to_string()))?
+        .map_err(StateError::TaskEnded)?
 }
 
 impl RuleScripts for Scripts {

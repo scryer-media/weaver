@@ -106,5 +106,5 @@ pub(crate) fn facts(event: QueueEvent) -> Result<ToldFacts, StateError> {
     };
     facts
         .told()
-        .map_err(|error| StateError::Database(error.to_string()))
+        .map_err(|error| StateError::Database(error.into()))
 }

@@ -74,7 +74,7 @@ use weaver_server_api::WeaverSchema;
 use weaver_server_core::operations::disk::{OnDemandSpace, Reach, StorageCapacity};
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::{Database, SchedulerHandle};
-use weaver_server_disk::store::{Disk, Location, OpenMode};
+use weaver_server_disk::store::{Disk, DiskError, Location, OpenMode};
 
 use self::archive::Component;
 use self::graphql::SchemaShape;
@@ -581,7 +581,7 @@ async fn sanitize_components(
     })
     .await;
     let (components, count, errors, built) = pass.unwrap_or_else(|error| {
-        let reason = format!("the stand-in table could not be built: {error}");
+        let reason = sanitize::TableUnbuilt::Task(error);
         (
             sanitize::left_out(&fallback, shells, &reason, None),
             sanitize::StandInCount::default(),
@@ -638,7 +638,7 @@ async fn collect_graphql_components(
         Err(error) => {
             return GRAPHQL_COMPONENTS
                 .iter()
-                .map(|group| Component::failed(group.file, &error))
+                .map(|group| Component::failed(group.file, error))
                 .collect();
         }
     };
@@ -666,7 +666,8 @@ async fn collect_graphql_within<Run, Fut>(
 ) -> Vec<Component>
 where
     Run: Fn(&'static str, Option<&'static str>) -> Fut,
-    Fut: std::future::Future<Output = Result<(serde_json::Value, Vec<String>), String>>,
+    Fut:
+        std::future::Future<Output = Result<(serde_json::Value, Vec<String>), graphql::FieldFault>>,
 {
     let fields: Vec<_> = groups
         .iter()
@@ -686,11 +687,11 @@ where
                     data.insert((*field).to_string(), value);
                     errors.extend(field_errors);
                 }
-                Err(refused) if refused.reason == bounded::REASON_TIMED_OUT => {
-                    errors.push(format!("`{field}`: {}", refused.message));
+                Err(refused @ bounded::ReadRefused::TimedOut) => {
+                    errors.push(format!("`{field}`: {refused}"));
                     timed_out.push(*field);
                 }
-                Err(refused) => errors.push(refused.message),
+                Err(bounded::ReadRefused::Failed(fault)) => errors.push(fault.to_string()),
             }
         }
 
@@ -1049,23 +1050,60 @@ async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
     components
 }
 
+// Where the read of a file's end stopped.
+#[derive(Debug, Clone, Copy)]
+enum TailStep {
+    Open,
+    Stat,
+    Read,
+}
+
+// Why the end of a file was not read.
+#[derive(Debug)]
+struct TailUnread {
+    step: TailStep,
+    at: Location,
+    error: DiskError,
+}
+
+impl TailUnread {
+    fn new(step: TailStep, at: &Location, error: DiskError) -> Self {
+        Self {
+            step,
+            at: at.clone(),
+            error,
+        }
+    }
+}
+
+impl std::fmt::Display for TailUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let step = match self.step {
+            TailStep::Open => "open",
+            TailStep::Stat => "stat",
+            TailStep::Read => "read",
+        };
+        write!(f, "could not {step} {}: {}", self.at, self.error)
+    }
+}
+
 // Reads at most `max_bytes` from the end of a file. A file cut short starts
 // at its first whole line, so no name is left as a fragment.
-async fn read_file_tail(at: &Location, max_bytes: u64) -> Result<Vec<u8>, String> {
+async fn read_file_tail(at: &Location, max_bytes: u64) -> Result<Vec<u8>, TailUnread> {
     use std::io::Read as _;
 
     let disk = Disk::local();
     let file = disk
         .open(at.clone(), OpenMode::Read)
         .await
-        .map_err(|error| format!("could not open {at}: {error}"))?;
+        .map_err(|error| TailUnread::new(TailStep::Open, at, error))?;
     let (file, length) = disk
         .run(move |_| {
             let length = file.len()?;
             Ok((file, length))
         })
         .await
-        .map_err(|error| format!("could not stat {at}: {error}"))?;
+        .map_err(|error| TailUnread::new(TailStep::Stat, at, error))?;
     let mut data = disk
         .run(move |_| {
             let kept = length.min(max_bytes);
@@ -1076,7 +1114,7 @@ async fn read_file_tail(at: &Location, max_bytes: u64) -> Result<Vec<u8>, String
             Ok(data)
         })
         .await
-        .map_err(|error| format!("could not read {at}: {error}"))?;
+        .map_err(|error| TailUnread::new(TailStep::Read, at, error))?;
     if length > max_bytes {
         sanitize::from_first_line(&mut data);
     }

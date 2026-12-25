@@ -44,7 +44,7 @@ pub(super) async fn restore(
     let path = path.to_owned();
     let mut reader = tokio::task::spawn_blocking(move || read_ndjson_rows(&path))
         .await
-        .map_err(db_err)??;
+        .map_err(StateError::TaskEnded)??;
     // A canonical row holds at most a 255-byte name, 524 address characters
     // and a 44-character hash. Leave room for JSON.
     reader.line_limit = reader.line_limit.min(2048);
@@ -59,7 +59,7 @@ pub(super) async fn restore(
             Ok::<_, StateError>((reader, page))
         })
         .await
-        .map_err(db_err)??;
+        .map_err(StateError::TaskEnded)??;
         reader = next;
         if page.is_empty() {
             break;

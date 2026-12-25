@@ -330,6 +330,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use weaver_server_db::persistence::{ConflictFault, NoRoom, StoreFault};
+
     use super::*;
     use weaver_server_core::proxies::NetworkRefusal;
 
@@ -367,7 +369,9 @@ mod tests {
         );
 
         let fault = spawn_blocking_db("test.fault", || {
-            Err::<(), StateError>(StateError::Database("unknown stored egress binding".into()))
+            Err::<(), StateError>(StateError::Database(StoreFault::injected(
+                "unknown stored egress binding",
+            )))
         })
         .await
         .unwrap_err();
@@ -405,7 +409,9 @@ mod tests {
             })
         );
         assert_eq!(
-            json(state_error(StateError::Database("row decode".into()))),
+            json(state_error(StateError::Database(StoreFault::injected(
+                "row decode"
+            )))),
             serde_json::json!({
                 "message": "database error: row decode",
                 "extensions": { "code": "INTERNAL" },
@@ -423,18 +429,18 @@ mod tests {
                 "INTERNAL",
             ),
             (
-                StateError::Database("row decode".into()),
+                StateError::Database(StoreFault::injected("row decode")),
                 "database error: row decode",
                 "INTERNAL",
             ),
             (
-                StateError::OutOfSpace("database or disk is full".into()),
+                StateError::OutOfSpace(NoRoom::Full),
                 "database error: database or disk is full",
                 "STORAGE_FULL",
             ),
             (
-                StateError::Conflict("job 4 changed".into()),
-                "state conflict: job 4 changed",
+                StateError::from(ConflictFault::JobId),
+                "state conflict: invalid job id",
                 "CONFLICT",
             ),
             (
@@ -485,8 +491,8 @@ mod tests {
                 "INVALID_INPUT",
             ),
             (
-                SchedulerError::State(StateError::OutOfSpace("full".into())),
-                "state error: database error: full",
+                SchedulerError::State(StateError::OutOfSpace(NoRoom::Full)),
+                "state error: database error: database or disk is full",
                 "STORAGE_FULL",
             ),
             (SchedulerError::ChannelClosed, "channel closed", "INTERNAL"),
@@ -509,7 +515,7 @@ mod tests {
     #[tokio::test]
     async fn a_task_with_its_own_error_keeps_its_wording() {
         let error = spawn_blocking_with(
-            || Err::<(), StateError>(StateError::Conflict("taken".into())),
+            || Err::<(), StateError>(StateError::from(ConflictFault::JobId)),
             state_error,
         )
         .await
@@ -517,7 +523,7 @@ mod tests {
         assert_eq!(
             json(error),
             serde_json::json!({
-                "message": "state conflict: taken",
+                "message": "state conflict: invalid job id",
                 "extensions": { "code": "CONFLICT" },
             })
         );

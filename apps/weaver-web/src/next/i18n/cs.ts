@@ -1289,6 +1289,8 @@ export const nextCs: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Spravováno pomocí {{variable}} v prostředí Weaveru.",
   "next.security.trustedNetworks": "Důvěryhodné sítě",
+  "next.security.trustedNetworksWarning":
+    "Prohlížeče v těchto rozsazích přihlášení přeskočí.",
   "next.security.mcpEnabled": "Povolit server MCP",
   "next.security.signIn": "Přihlášení",
   "next.security.signedInAs": "přihlášen jako {{name}}",
@@ -1319,6 +1321,7 @@ export const nextCs: LocaleDictionary = {
   "next.security.repeatPassword": "Zopakujte heslo",
   "next.security.currentPassword": "Současné heslo",
   "next.security.newPassword": "Nové heslo",
+  "next.security.newPasswordWarning": "Změna hesla odhlásí všechny relace.",
   "next.security.repeatNewPassword": "Zopakujte nové heslo",
   "next.security.newKey": "Nový klíč API",
   "next.security.createKey": "Vytvořit klíč",
@@ -1408,6 +1411,8 @@ export const nextCs: LocaleDictionary = {
   "next.backup.restoreUnavailable": "obnova není k dispozici",
   "next.backup.readArchive": "Přečíst archiv",
   "next.backup.restore": "Obnovit",
+  "next.backup.restoreWarning":
+    "Nahradí nastavení, poskytovatele, kategorie a historii tohoto počítače obsahem archivu.",
   "next.backup.restoreFromArchive": "Obnovit z archivu",
   "next.backup.confirmPassword": "Potvrďte heslo",
   "next.backup.stagedRestore": "Připravená obnova",
@@ -2590,6 +2595,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Tím se násilně zruší všechny torrenty, což může na soukromých trackerech vést k „hit and run“.",
   "next.torrents.offStopNow": "Hned zastavit veškerou torrentovou činnost",
+  "next.torrents.offStopNowWarning": "Všechny torrenty se zastaví najednou.",
   "next.torrents.stopNow": "Zastavit hned",
   "next.torrents.finishAllForced":
     "Vynucený torrent nebo torrent bez limitu seedování seeduje až do Zastavit hned.",
@@ -3145,6 +3151,7 @@ export const nextCs: LocaleDictionary = {
   "next.networking.pools.count.few": "{{count}} pooly",
   "next.networking.pools.name": "Název",
   "next.networking.pools.type": "Typ proxy",
+  "next.networking.pools.typeWarning": "Jeho změna členy vymaže.",
   "next.networking.pools.members": "Členové",
   "next.networking.pools.noCandidates": "Zatím žádné proxy typu {{kind}}.",
   "next.networking.pools.state": "Stav",

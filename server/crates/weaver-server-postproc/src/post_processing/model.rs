@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use weaver_server_db::persistence::StoreFault;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -50,6 +51,12 @@ impl fmt::Display for PostProcessingValidationError {
 }
 
 impl std::error::Error for PostProcessingValidationError {}
+
+impl From<PostProcessingValidationError> for StoreFault {
+    fn from(error: PostProcessingValidationError) -> Self {
+        Self::Scripts(Box::new(error))
+    }
+}
 
 fn validate_member_name(
     value: &str,
@@ -1361,6 +1368,14 @@ pub struct DeliveredVerdict {
     pub shortfall: Option<JobFailure>,
     pub recovery_verified: bool,
     pub unpacked: bool,
+}
+
+impl DeliveredVerdict {
+    // Whether the final move left the delivery short. Nothing the job's
+    // graph says of it stands then: it ruled before the files moved.
+    pub fn ruled_by_the_move(&self) -> bool {
+        self.partial && self.shortfall_stage == PipelineFailureStage::Move
+    }
 }
 
 impl PostProcessingFacts {

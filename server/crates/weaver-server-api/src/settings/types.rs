@@ -349,7 +349,7 @@ impl From<weaver_server_core::watch_folder::ScanIssue> for WatchFolderScanIssue 
     fn from(value: weaver_server_core::watch_folder::ScanIssue) -> Self {
         Self {
             path: value.path,
-            reason: value.reason,
+            reason: value.reason.to_string(),
         }
     }
 }
@@ -359,7 +359,7 @@ impl From<weaver_server_core::watch_folder::MarkerRename> for WatchFolderMarkerR
         Self {
             from: value.from,
             to: value.to,
-            marker: value.marker,
+            marker: value.marker.to_string(),
         }
     }
 }
@@ -441,15 +441,15 @@ impl From<weaver_server_core::bandwidth::SpeedLimitChange> for ScheduleSpeedLimi
 }
 
 impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitChange {
-    type Error = String;
+    type Error = ScheduleRefused;
 
-    fn try_from(limit: ScheduleSpeedLimit) -> Result<Self, String> {
+    fn try_from(limit: ScheduleSpeedLimit) -> Result<Self, ScheduleRefused> {
         use weaver_server_core::bandwidth::SpeedTarget;
         let target = match (limit.kind, limit.id) {
             (ScheduleTargetKind::Global, _) => SpeedTarget::Global,
             (ScheduleTargetKind::Egress, Some(id)) => SpeedTarget::Egress(id),
             (ScheduleTargetKind::Server, Some(id)) => SpeedTarget::Server(id),
-            (_, None) => return Err("an egress or provider speed limit needs its id".into()),
+            (_, None) => return Err(ScheduleRefused::SpeedTargetMissing),
         };
         let change = Self {
             target,
@@ -457,7 +457,7 @@ impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitCh
             upload_bytes_per_sec: limit.upload,
         };
         match change.fault() {
-            Some(fault) => Err(fault.to_string()),
+            Some(fault) => Err(ScheduleRefused::Speed(fault)),
             None => Ok(change),
         }
     }
@@ -567,35 +567,35 @@ impl From<weaver_server_core::bandwidth::ScheduleEntry> for Schedule {
         let mut speed_limits = Vec::new();
         let mut speed_limit_bytes = None;
         let action_type = match &e.action {
-            ScheduleAction::Pause => "pause",
-            ScheduleAction::Resume => "resume",
-            ScheduleAction::PauseAll => "pause_all",
-            ScheduleAction::PauseClass { .. } => "pause_class",
-            ScheduleAction::ResumeClass { .. } => "resume_class",
-            ScheduleAction::PausePostProcessing => "pause_post_processing",
-            ScheduleAction::ResumePostProcessing => "resume_post_processing",
-            ScheduleAction::PauseWatchFolderScanning => "pause_watch_folder_scanning",
-            ScheduleAction::ResumeWatchFolderScanning => "resume_watch_folder_scanning",
-            ScheduleAction::PauseRss => "pause_rss",
-            ScheduleAction::ResumeRss => "resume_rss",
-            ScheduleAction::SetServerActive { .. } => "set_server_active",
-            ScheduleAction::SetQuotaMetering { .. } => "set_quota_metering",
-            ScheduleAction::PruneHistory { .. } => "prune_history",
+            ScheduleAction::Pause => ActionWord::Pause,
+            ScheduleAction::Resume => ActionWord::Resume,
+            ScheduleAction::PauseAll => ActionWord::PauseAll,
+            ScheduleAction::PauseClass { .. } => ActionWord::PauseClass,
+            ScheduleAction::ResumeClass { .. } => ActionWord::ResumeClass,
+            ScheduleAction::PausePostProcessing => ActionWord::PausePostProcessing,
+            ScheduleAction::ResumePostProcessing => ActionWord::ResumePostProcessing,
+            ScheduleAction::PauseWatchFolderScanning => ActionWord::PauseWatchFolderScanning,
+            ScheduleAction::ResumeWatchFolderScanning => ActionWord::ResumeWatchFolderScanning,
+            ScheduleAction::PauseRss => ActionWord::PauseRss,
+            ScheduleAction::ResumeRss => ActionWord::ResumeRss,
+            ScheduleAction::SetServerActive { .. } => ActionWord::SetServerActive,
+            ScheduleAction::SetQuotaMetering { .. } => ActionWord::SetQuotaMetering,
+            ScheduleAction::PruneHistory { .. } => ActionWord::PruneHistory,
             ScheduleAction::SpeedLimit { limits } => {
                 speed_limit_bytes = limits
                     .iter()
                     .find(|change| change.target == SpeedTarget::Global)
                     .and_then(|change| change.bytes_per_sec);
                 speed_limits = limits.iter().copied().map(Into::into).collect();
-                "speed_limit"
+                ActionWord::SpeedLimit
             }
             ScheduleAction::HardwareProfile { profile } => {
                 hardware_profile = Some((*profile).into());
-                "hardware_profile"
+                ActionWord::HardwareProfile
             }
             ScheduleAction::BandwidthSplit { usenet_pct } => {
                 split_usenet_pct = *usenet_pct;
-                "bandwidth_split"
+                ActionWord::BandwidthSplit
             }
         };
         Self {
@@ -614,7 +614,7 @@ impl From<weaver_server_core::bandwidth::ScheduleEntry> for Schedule {
             prune_failed,
             prune_completed,
             prune_cancelled,
-            action_type: action_type.to_string(),
+            action_type: action_type.as_str().to_string(),
             held_class,
             speed_limit_bytes,
             speed_limits,
@@ -661,12 +661,137 @@ pub struct ScheduleInput {
     pub split_usenet_pct: Option<u8>,
 }
 
+/// What a schedule rule does, as `actionType` spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionWord {
+    Pause,
+    Resume,
+    PauseAll,
+    PauseClass,
+    ResumeClass,
+    PausePostProcessing,
+    ResumePostProcessing,
+    PauseWatchFolderScanning,
+    ResumeWatchFolderScanning,
+    PauseRss,
+    ResumeRss,
+    SetServerActive,
+    SetQuotaMetering,
+    PruneHistory,
+    SpeedLimit,
+    HardwareProfile,
+    BandwidthSplit,
+}
+
+impl ActionWord {
+    const ALL: [Self; 17] = [
+        Self::Pause,
+        Self::Resume,
+        Self::PauseAll,
+        Self::PauseClass,
+        Self::ResumeClass,
+        Self::PausePostProcessing,
+        Self::ResumePostProcessing,
+        Self::PauseWatchFolderScanning,
+        Self::ResumeWatchFolderScanning,
+        Self::PauseRss,
+        Self::ResumeRss,
+        Self::SetServerActive,
+        Self::SetQuotaMetering,
+        Self::PruneHistory,
+        Self::SpeedLimit,
+        Self::HardwareProfile,
+        Self::BandwidthSplit,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::PauseAll => "pause_all",
+            Self::PauseClass => "pause_class",
+            Self::ResumeClass => "resume_class",
+            Self::PausePostProcessing => "pause_post_processing",
+            Self::ResumePostProcessing => "resume_post_processing",
+            Self::PauseWatchFolderScanning => "pause_watch_folder_scanning",
+            Self::ResumeWatchFolderScanning => "resume_watch_folder_scanning",
+            Self::PauseRss => "pause_rss",
+            Self::ResumeRss => "resume_rss",
+            Self::SetServerActive => "set_server_active",
+            Self::SetQuotaMetering => "set_quota_metering",
+            Self::PruneHistory => "prune_history",
+            Self::SpeedLimit => "speed_limit",
+            Self::HardwareProfile => "hardware_profile",
+            Self::BandwidthSplit => "bandwidth_split",
+        }
+    }
+
+    fn from_wire(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.as_str() == word)
+    }
+}
+
+/// Why a schedule rule was not taken as entered.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScheduleRefused {
+    #[error("unknown schedule actionType: {0}")]
+    UnknownAction(String),
+    #[error("unknown schedule day: {0}")]
+    UnknownDay(String),
+    #[error("hourly schedules are only supported for pruning history")]
+    HourlyOnlyForPruning,
+    #[error("hourly minute must be between 0 and 59")]
+    HourlyMinute,
+    #[error("choose multiple times or hourly, not both")]
+    TimesAndHourly,
+    #[error("schedule times must be HH:MM, with at most 24 times per rule")]
+    Times,
+    #[error("a speed_limit schedule takes one time of day")]
+    SpeedTimes,
+    #[error("a speed_limit schedule needs at least one limit")]
+    NoSpeedLimit,
+    #[error("speed limit is too large")]
+    SpeedTooLarge,
+    #[error("an egress or provider speed limit needs its id")]
+    SpeedTargetMissing,
+    #[error("{0}")]
+    Speed(weaver_server_core::bandwidth::model::SpeedLimitFault),
+    #[error("{0}")]
+    Split(weaver_server_core::bandwidth::limits::SplitOutOfRange),
+    #[error("set_server_active requires serverId and serverActive")]
+    ServerAndActive,
+    #[error("set_server_active requires serverId")]
+    ServerMissing,
+    #[error("set_server_active requires serverActive")]
+    ActiveMissing,
+    #[error("set_quota_metering requires quotaMeteringEnabled")]
+    QuotaMetering,
+    #[error("prune_history requires at least one status")]
+    NothingToPrune,
+    #[error("a hardware_profile schedule needs a hardwareProfile")]
+    NoProfile,
+    /// This machine cannot offer the profile.
+    #[error("{0}")]
+    Profile(weaver_server_core::runtime::hardware_profile::ProfileUnmet),
+    #[error("a {0} schedule takes no class")]
+    TakesNoClass(String),
+    #[error("a {} schedule needs a class", .0.as_str())]
+    NeedsClass(ActionWord),
+    #[error("the {} class has no pause of its own", .0.as_str())]
+    ClassHasNoHold(Protocol),
+}
+
 impl ScheduleInput {
+    fn action(&self) -> Result<ActionWord, ScheduleRefused> {
+        ActionWord::from_wire(&self.action_type)
+            .ok_or_else(|| ScheduleRefused::UnknownAction(self.action_type.clone()))
+    }
+
     // The changes a `speed_limit` rule makes, global first, then each egress,
     // then each provider. A target named twice keeps its last value.
     fn speed_limit_changes(
         &self,
-    ) -> Result<Vec<weaver_server_core::bandwidth::SpeedLimitChange>, String> {
+    ) -> Result<Vec<weaver_server_core::bandwidth::SpeedLimitChange>, ScheduleRefused> {
         use weaver_server_core::bandwidth::{SpeedLimitChange, SpeedTarget};
         let mut changes: Vec<SpeedLimitChange> = match &self.speed_limits {
             Some(limits) => limits
@@ -691,7 +816,7 @@ impl ScheduleInput {
                 .flatten()
                 .any(|rate| i64::try_from(rate).is_err())
         }) {
-            return Err("speed limit is too large".into());
+            return Err(ScheduleRefused::SpeedTooLarge);
         }
         let mut seen = std::collections::HashSet::new();
         changes.reverse();
@@ -708,45 +833,25 @@ impl ScheduleInput {
     // `hardware_profile` rule needs a profile, and one this machine can
     // honour: a rule that could never apply is refused by name here rather
     // than saved and skipped every time it fires.
-    pub fn validate(&self, probe: &SystemProfile) -> Result<(), String> {
-        if self.class_action()?.is_none()
-            && !matches!(
-                self.action_type.as_str(),
-                "pause"
-                    | "resume"
-                    | "pause_all"
-                    | "pause_post_processing"
-                    | "resume_post_processing"
-                    | "pause_watch_folder_scanning"
-                    | "resume_watch_folder_scanning"
-                    | "pause_rss"
-                    | "resume_rss"
-                    | "speed_limit"
-                    | "bandwidth_split"
-                    | "hardware_profile"
-                    | "set_server_active"
-                    | "set_quota_metering"
-                    | "prune_history"
-            )
-        {
-            return Err(format!("unknown schedule actionType: {}", self.action_type));
-        }
-        let one_shot = self.action_type == "prune_history";
+    pub fn validate(&self, probe: &SystemProfile) -> Result<(), ScheduleRefused> {
+        self.class_action()?;
+        let action = self.action()?;
+        let one_shot = action == ActionWord::PruneHistory;
         if let Some(minute) = self.every_hour_at_minute {
             if !one_shot {
-                return Err("hourly schedules are only supported for pruning history".into());
+                return Err(ScheduleRefused::HourlyOnlyForPruning);
             }
             if minute > 59 {
-                return Err("hourly minute must be between 0 and 59".into());
+                return Err(ScheduleRefused::HourlyMinute);
             }
             if self.times.as_ref().is_some_and(|times| !times.is_empty()) {
-                return Err("choose multiple times or hourly, not both".into());
+                return Err(ScheduleRefused::TimesAndHourly);
             }
         }
-        if self.action_type == "speed_limit"
+        if action == ActionWord::SpeedLimit
             && self.times.as_ref().is_some_and(|times| times.len() > 1)
         {
-            return Err("a speed_limit schedule takes one time of day".into());
+            return Err(ScheduleRefused::SpeedTimes);
         }
         if weaver_server_core::bandwidth::schedule::parse_time(&self.time).is_none()
             || self.times.as_ref().is_some_and(|times| {
@@ -756,40 +861,40 @@ impl ScheduleInput {
                     })
             })
         {
-            return Err("schedule times must be HH:MM, with at most 24 times per rule".into());
+            return Err(ScheduleRefused::Times);
         }
-        if self.action_type == "speed_limit" && self.speed_limit_changes()?.is_empty() {
-            return Err("a speed_limit schedule needs at least one limit".into());
+        if action == ActionWord::SpeedLimit && self.speed_limit_changes()?.is_empty() {
+            return Err(ScheduleRefused::NoSpeedLimit);
         }
-        if self.action_type == "bandwidth_split"
+        if action == ActionWord::BandwidthSplit
             && let Some(usenet_pct) = self.split_usenet_pct
         {
             weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)
-                .map_err(|refused| refused.to_string())?;
+                .map_err(ScheduleRefused::Split)?;
         }
-        if self.action_type == "set_server_active"
+        if action == ActionWord::SetServerActive
             && (self.server_id.is_none() || self.server_active.is_none())
         {
-            return Err("set_server_active requires serverId and serverActive".into());
+            return Err(ScheduleRefused::ServerAndActive);
         }
-        if self.action_type == "set_quota_metering" && self.quota_metering_enabled.is_none() {
-            return Err("set_quota_metering requires quotaMeteringEnabled".into());
+        if action == ActionWord::SetQuotaMetering && self.quota_metering_enabled.is_none() {
+            return Err(ScheduleRefused::QuotaMetering);
         }
-        if self.action_type == "prune_history"
+        if action == ActionWord::PruneHistory
             && self.prune_failed.is_none()
             && self.prune_completed.is_none()
             && self.prune_cancelled.is_none()
         {
-            return Err("prune_history requires at least one status".into());
+            return Err(ScheduleRefused::NothingToPrune);
         }
-        if self.action_type != "hardware_profile" {
+        if action != ActionWord::HardwareProfile {
             return Ok(());
         }
         let Some(profile) = self.hardware_profile else {
-            return Err("a hardware_profile schedule needs a hardwareProfile".to_string());
+            return Err(ScheduleRefused::NoProfile);
         };
         match HardwareProfile::from(profile).unmet_requirement(probe) {
-            Some(requirement) => Err(requirement),
+            Some(requirement) => Err(ScheduleRefused::Profile(requirement)),
             None => Ok(()),
         }
     }
@@ -799,86 +904,82 @@ impl ScheduleInput {
     // its own. A class named on any other action is refused.
     fn class_action(
         &self,
-    ) -> Result<Option<weaver_server_core::bandwidth::ScheduleAction>, String> {
+    ) -> Result<Option<weaver_server_core::bandwidth::ScheduleAction>, ScheduleRefused> {
         use weaver_server_core::bandwidth::ScheduleAction;
-        let pause = match self.action_type.as_str() {
-            "pause_class" => true,
-            "resume_class" => false,
-            other => {
+        let word = match ActionWord::from_wire(&self.action_type) {
+            Some(word @ (ActionWord::PauseClass | ActionWord::ResumeClass)) => word,
+            _ => {
                 return match self.held_class {
-                    Some(_) => Err(format!("a {other} schedule takes no class")),
+                    Some(_) => Err(ScheduleRefused::TakesNoClass(self.action_type.clone())),
                     None => Ok(None),
                 };
             }
         };
-        let protocol = Protocol::from(
-            self.held_class
-                .ok_or_else(|| format!("a {} schedule needs a class", self.action_type))?,
-        );
-        let class = HeldClass::of(protocol)
-            .ok_or_else(|| format!("the {} class has no pause of its own", protocol.as_str()))?;
-        Ok(Some(if pause {
+        let protocol = Protocol::from(self.held_class.ok_or(ScheduleRefused::NeedsClass(word))?);
+        let class = HeldClass::of(protocol).ok_or(ScheduleRefused::ClassHasNoHold(protocol))?;
+        Ok(Some(if word == ActionWord::PauseClass {
             ScheduleAction::PauseClass { class }
         } else {
             ScheduleAction::ResumeClass { class }
         }))
     }
 
-    pub fn into_entry(self) -> Result<weaver_server_core::bandwidth::ScheduleEntry, String> {
+    pub fn into_entry(
+        self,
+    ) -> Result<weaver_server_core::bandwidth::ScheduleEntry, ScheduleRefused> {
         use weaver_server_core::bandwidth::{QuotaTarget, ScheduleAction, Weekday};
 
         let action = match self.class_action()? {
             Some(action) => action,
-            None => match self.action_type.as_str() {
-                "pause" => ScheduleAction::Pause,
-                "resume" => ScheduleAction::Resume,
-                "pause_all" => ScheduleAction::PauseAll,
-                "pause_post_processing" => ScheduleAction::PausePostProcessing,
-                "resume_post_processing" => ScheduleAction::ResumePostProcessing,
-                "pause_watch_folder_scanning" => ScheduleAction::PauseWatchFolderScanning,
-                "resume_watch_folder_scanning" => ScheduleAction::ResumeWatchFolderScanning,
-                "pause_rss" => ScheduleAction::PauseRss,
-                "resume_rss" => ScheduleAction::ResumeRss,
-                "set_server_active" => ScheduleAction::SetServerActive {
-                    server_id: self
-                        .server_id
-                        .ok_or("set_server_active requires serverId")?,
-                    active: self
-                        .server_active
-                        .ok_or("set_server_active requires serverActive")?,
+            None => match self.action()? {
+                ActionWord::Pause => ScheduleAction::Pause,
+                ActionWord::Resume => ScheduleAction::Resume,
+                ActionWord::PauseAll => ScheduleAction::PauseAll,
+                ActionWord::PausePostProcessing => ScheduleAction::PausePostProcessing,
+                ActionWord::ResumePostProcessing => ScheduleAction::ResumePostProcessing,
+                ActionWord::PauseWatchFolderScanning => ScheduleAction::PauseWatchFolderScanning,
+                ActionWord::ResumeWatchFolderScanning => ScheduleAction::ResumeWatchFolderScanning,
+                ActionWord::PauseRss => ScheduleAction::PauseRss,
+                ActionWord::ResumeRss => ScheduleAction::ResumeRss,
+                ActionWord::SetServerActive => ScheduleAction::SetServerActive {
+                    server_id: self.server_id.ok_or(ScheduleRefused::ServerMissing)?,
+                    active: self.server_active.ok_or(ScheduleRefused::ActiveMissing)?,
                 },
-                "set_quota_metering" => ScheduleAction::SetQuotaMetering {
+                ActionWord::SetQuotaMetering => ScheduleAction::SetQuotaMetering {
                     enabled: self
                         .quota_metering_enabled
-                        .ok_or("set_quota_metering requires quotaMeteringEnabled")?,
+                        .ok_or(ScheduleRefused::QuotaMetering)?,
                     target: self
                         .quota_egress_id
                         .map_or(QuotaTarget::AllEgresses, QuotaTarget::Egress),
                 },
-                "prune_history" => ScheduleAction::PruneHistory {
+                ActionWord::PruneHistory => ScheduleAction::PruneHistory {
                     failed: self.prune_failed.map(Into::into),
                     completed: self.prune_completed.map(Into::into),
                     cancelled: self.prune_cancelled.map(Into::into),
                 },
-                "speed_limit" => {
+                ActionWord::SpeedLimit => {
                     let limits = self.speed_limit_changes()?;
                     if limits.is_empty() {
-                        return Err("a speed_limit schedule needs at least one limit".into());
+                        return Err(ScheduleRefused::NoSpeedLimit);
                     }
                     ScheduleAction::SpeedLimit { limits }
                 }
-                "bandwidth_split" => ScheduleAction::BandwidthSplit {
+                ActionWord::BandwidthSplit => ScheduleAction::BandwidthSplit {
                     usenet_pct: self.split_usenet_pct,
                 },
-                "hardware_profile" => match self.hardware_profile {
+                ActionWord::HardwareProfile => match self.hardware_profile {
                     Some(profile) => ScheduleAction::HardwareProfile {
                         profile: profile.into(),
                     },
                     None => {
-                        return Err("a hardware_profile schedule needs a hardwareProfile".into());
+                        return Err(ScheduleRefused::NoProfile);
                     }
                 },
-                _ => return Err(format!("unknown schedule actionType: {}", self.action_type)),
+                // `class_action` answered for these two.
+                word @ (ActionWord::PauseClass | ActionWord::ResumeClass) => {
+                    return Err(ScheduleRefused::NeedsClass(word));
+                }
             },
         };
         // A day the rule names must be a weekday; dropping an unknown one
@@ -889,9 +990,9 @@ impl ScheduleInput {
             .iter()
             .map(|day| {
                 Weekday::parse(&day.to_lowercase())
-                    .ok_or_else(|| format!("unknown schedule day: {day}"))
+                    .ok_or_else(|| ScheduleRefused::UnknownDay(day.clone()))
             })
-            .collect::<Result<Vec<Weekday>, String>>()?;
+            .collect::<Result<Vec<Weekday>, ScheduleRefused>>()?;
         Ok(weaver_server_core::bandwidth::ScheduleEntry {
             id: format!(
                 "sched-{:x}",
@@ -1114,7 +1215,7 @@ mod schedule_input_tests {
             rule.speed_limits = Some(vec![limit(kind, id, largest + 1)]);
             assert_eq!(
                 rule.validate(&probe()).unwrap_err(),
-                "speed limit is too large"
+                ScheduleRefused::SpeedTooLarge
             );
             rule.speed_limits = Some(vec![limit(kind, id, largest)]);
             assert!(rule.validate(&probe()).is_ok());
@@ -1535,7 +1636,11 @@ impl From<weaver_server_core::settings::tracker_file::Binding> for TrackerBindin
             name: bound.name,
             revision: bound.revision,
             imported_at: bound.imported_at_ms,
-            locked: bound.locked,
+            locked: bound
+                .locked
+                .into_iter()
+                .map(|field| field.as_str().to_owned())
+                .collect(),
             host_patterns: bound.host_patterns,
         }
     }

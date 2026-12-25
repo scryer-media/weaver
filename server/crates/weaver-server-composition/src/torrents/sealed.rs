@@ -13,7 +13,9 @@ use crate::persistence::encryption::{
 use crate::rss::RssPersistenceInternalQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
+use weaver_server_db::persistence::TorrentColumn;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::error::TorrentRowStoreFault;
 
 pub use weaver_server_torrent_store::torrents::sealed::{
     Unopened, is_sealed, open_metainfo, seal_metainfo, seal_url, url_key,
@@ -301,9 +303,7 @@ impl crate::Database {
                     };
                     let named_by = row.text("named_by")?;
                     let named_by = parse_named_by(&named_by).ok_or_else(|| {
-                        StateError::Database(format!(
-                            "stored torrent tracker naming is not valid: {named_by}"
-                        ))
+                        StateError::from(TorrentRowStoreFault::NotValid { what: TorrentColumn::TrackerNaming, value: named_by.clone() })
                     })?;
                     keyed.push((
                         row.i64("job_id")?,

@@ -25,8 +25,10 @@ startAndroidBridge();
 const sent: { name: string; variables: Record<string, unknown> }[] = [];
 Object.assign(window, { signInFixture: { sent } });
 
+// `access=trusted` is a server whose sign-in is skipped on its trusted networks.
+const trustedAccess = params.get("access") === "trusted";
 const networkAccess = {
-  authenticatedAccess: true,
+  authenticatedAccess: !trustedAccess,
   legacyCompatibility: false,
   trustedNetworks: [],
   trustedProxies: [],
@@ -83,6 +85,17 @@ function answer(name: string, variables: Record<string, unknown>): unknown {
   switch (name) {
     case "NetworkAccess":
       return { networkAccess };
+    case "AccessPolicy":
+      return {
+        accessPolicy: {
+          mode: "login_except_local",
+          trustedNetworks: ["192.168.1.0/24"],
+          editable: true,
+          envPinned: false,
+        },
+      };
+    case "HttpBindAddress":
+      return { httpBindAddress: networkAccess.bindAddress };
     case "LoginStatus":
       return { adminLoginStatus: { enabled: true, username: "admin" } };
     case "OidcSettings":

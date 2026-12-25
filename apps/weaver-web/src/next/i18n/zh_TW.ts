@@ -1215,6 +1215,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.security.browserAccess": "瀏覽器存取",
   "next.security.accessPinnedHelp": "由 Weaver 環境中的 {{variable}} 管理。",
   "next.security.trustedNetworks": "信任的網路",
+  "next.security.trustedNetworksWarning": "位於這些範圍內的瀏覽器不需登入。",
   "next.security.mcpEnabled": "允許 MCP 伺服器",
   "next.security.signIn": "登入",
   "next.security.signedInAs": "已以 {{name}} 身分登入",
@@ -1245,6 +1246,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.security.repeatPassword": "再次輸入密碼",
   "next.security.currentPassword": "目前的密碼",
   "next.security.newPassword": "新密碼",
+  "next.security.newPasswordWarning": "變更密碼會登出所有工作階段。",
   "next.security.repeatNewPassword": "再次輸入新密碼",
   "next.security.newKey": "新的 API 金鑰",
   "next.security.createKey": "建立金鑰",
@@ -1327,6 +1329,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.backup.restoreUnavailable": "無法還原",
   "next.backup.readArchive": "讀取備份檔",
   "next.backup.restore": "還原",
+  "next.backup.restoreWarning":
+    "以備份檔中的內容取代這台機器的設定、供應商、類別與歷史記錄。",
   "next.backup.restoreFromArchive": "從備份檔還原",
   "next.backup.confirmPassword": "確認密碼",
   "next.backup.stagedRestore": "已準備的還原",
@@ -2398,6 +2402,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.torrents.offForceBody":
     "這會強制取消所有 Torrent，並可能在私人 Tracker 上造成 Hit and Run。",
   "next.torrents.offStopNow": "立即停止所有 Torrent 活動",
+  "next.torrents.offStopNowWarning": "所有 Torrent 會立即停止。",
   "next.torrents.stopNow": "立即停止",
   "next.torrents.finishAllForced":
     "強制啟動的 Torrent，或沒有做種上限的 Torrent，會持續做種，直到按下「立即停止」。",
@@ -2921,6 +2926,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} 個集區",
   "next.networking.pools.name": "名稱",
   "next.networking.pools.type": "代理伺服器類型",
+  "next.networking.pools.typeWarning": "變更類型會清空成員。",
   "next.networking.pools.members": "成員",
   "next.networking.pools.noCandidates": "尚無 {{kind}} 代理伺服器。",
   "next.networking.pools.state": "狀態",

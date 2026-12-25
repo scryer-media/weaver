@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::{BackupFault, RestoreKeyRefused};
 use crate::operations::backup::OperationsBackupLogicalInternalQueries;
 use crate::operations::backup::OperationsBackupQueries;
 use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::settings::service::SettingsServiceQueries;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +57,7 @@ pub(crate) struct PendingRestoreStatus {
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum PromotionPhase {
+pub enum PromotionPhase {
     Validated,
     DatabasePrepared,
     DatabaseInstalled,
@@ -96,9 +98,9 @@ pub(crate) fn set_restore_test_fail_database_import(fail: bool) {
 fn fail_after_phase_if_requested(phase: PromotionPhase) -> Result<(), BackupServiceError> {
     if RESTORE_FAIL_AFTER_PHASE.get() == Some(phase) {
         RESTORE_FAIL_AFTER_PHASE.set(None);
-        Err(BackupServiceError::Io(format!(
-            "injected restore interruption after {phase:?}"
-        )))
+        Err(BackupServiceError::Io(
+            super::faults::BackupIoFault::InjectedInterruption(phase),
+        ))
     } else {
         Ok(())
     }
@@ -113,7 +115,7 @@ fn fail_after_phase_if_requested(_phase: PromotionPhase) -> Result<(), BackupSer
 fn fail_database_import_if_requested() -> Result<(), BackupServiceError> {
     if RESTORE_FAIL_DATABASE_IMPORT.replace(false) {
         Err(BackupServiceError::Io(
-            "injected restore database import failure".into(),
+            super::faults::BackupIoFault::InjectedImportFailure,
         ))
     } else {
         Ok(())
@@ -166,9 +168,7 @@ pub(crate) fn stage_pending_restore(
 ) -> Result<(), BackupServiceError> {
     let destination = current_data_dir.join(PENDING_RESTORE_DIR);
     if is_taken(&destination) || is_taken(&current_data_dir.join(LOCATION_POINTER)) {
-        return Err(BackupServiceError::Validation(
-            "a restore is already pending; restart Weaver before staging another".into(),
-        ));
+        return Err(BackupServiceError::Validation(BackupFault::RestorePending));
     }
     create_dir_all_durable(current_data_dir)?;
     let pointer_destination = canonical(current_data_dir)
@@ -176,9 +176,7 @@ pub(crate) fn stage_pending_restore(
         .join(PENDING_RESTORE_DIR);
     let staging = current_data_dir.join(format!(".restore-pending-{}", metadata.restore_id));
     if is_taken(&staging) {
-        return Err(BackupServiceError::Validation(
-            "a restore staging reservation already exists; restart Weaver before retrying".into(),
-        ));
+        return Err(BackupServiceError::Validation(BackupFault::StagingReserved));
     }
     let reservation = (|| {
         create_folder(&staging).map_err(io_err)?;
@@ -370,7 +368,7 @@ fn apply_pending_restore_inner(
     let ready_restore_id = read_text(&root.join(READY_MARKER)).map_err(io_err)?;
     if ready_restore_id.trim() != metadata.restore_id {
         return Err(BackupServiceError::Validation(
-            "staged restore ready marker does not match its metadata".into(),
+            BackupFault::ReadyMarkerMismatch,
         ));
     }
     let mut journal = read_promotion_journal(root)?;
@@ -379,14 +377,11 @@ fn apply_pending_restore_inner(
         .is_some_and(|journal| journal.restore_id != metadata.restore_id)
     {
         return Err(BackupServiceError::Validation(
-            "staged restore promotion journal belongs to another restore".into(),
+            BackupFault::JournalOfAnotherRestore,
         ));
     }
     if journal.is_none() {
-        if !db
-            .restore_target_is_pristine()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?
-        {
+        if !db.restore_target_is_pristine().map_err(io_err)? {
             return Err(BackupServiceError::NotPristine);
         }
         journal = Some(write_promotion_phase(
@@ -400,11 +395,11 @@ fn apply_pending_restore_inner(
 
     let (manifest, restored_key) = if metadata.legacy {
         let expected_checksum = metadata.legacy_backup_checksum.as_deref().ok_or_else(|| {
-            BackupServiceError::Validation("staged legacy restore has no database checksum".into())
+            BackupServiceError::Validation(BackupFault::StagedLegacyWithoutChecksum)
         })?;
         if file_checksum(&root.join("backup.db"))? != expected_checksum {
             return Err(BackupServiceError::Validation(
-                "staged legacy backup database failed checksum validation".into(),
+                BackupFault::StagedLegacyDatabaseAltered,
             ));
         }
         let key = match db.encryption_key().cloned() {
@@ -412,7 +407,9 @@ fn apply_pending_restore_inner(
             None => crate::persistence::encryption::ensure_encryption_key(Some(PathBuf::from(
                 &metadata.current_data_dir,
             )))
-            .map_err(BackupServiceError::KeyIncompatible)?,
+            .map_err(|error| {
+                BackupServiceError::KeyIncompatible(RestoreKeyRefused::MasterKey(Arc::new(error)))
+            })?,
         };
         if metadata
             .legacy_key_fingerprint
@@ -420,29 +417,26 @@ fn apply_pending_restore_inner(
             .is_some_and(|expected| expected != encryption_key_fingerprint(&key))
         {
             return Err(BackupServiceError::KeyIncompatible(
-                "the active target key changed after the legacy restore was staged".into(),
+                RestoreKeyRefused::ActiveKeyChanged,
             ));
         }
         (None, key)
     } else {
         let manifest: BackupManifest =
             weaver_json::from_slice(&read(&root.join("manifest.json")).map_err(io_err)?)
-                .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+                .map_err(BackupServiceError::unusable)?;
         let secrets: BackupInstanceSecrets =
             weaver_json::from_slice(&read(&root.join("instance-secrets.json")).map_err(io_err)?)
-                .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+                .map_err(BackupServiceError::unusable)?;
         revalidate_logical_pending(db, root, &manifest)?;
         let key = crate::persistence::encryption::EncryptionKey::from_base64(
             &secrets.encryption_master_key,
         )
-        .map_err(BackupServiceError::Validation)?;
+        .map_err(|error| BackupServiceError::Validation(BackupFault::MasterKey(error)))?;
         (Some((manifest, secrets)), key)
     };
 
-    let sqlite_path = db
-        .database_target()
-        .sqlite_path()
-        .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+    let sqlite_path = db.database_target().sqlite_path().map_err(io_err)?;
     let db = if let Some(live_path) = sqlite_path {
         apply_sqlite_restore(
             live_db,
@@ -506,8 +500,7 @@ fn apply_sqlite_restore(
         remove_file_if_present(&prepared)?;
         create_folder(&preparing_dir).map_err(io_err)?;
         set_directory_owner_only(&preparing_dir)?;
-        let mut prepared_db = Database::open(&preparing)
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+        let mut prepared_db = Database::open(&preparing).map_err(io_err)?;
         set_file_owner_only(&preparing)?;
         prepared_db.set_encryption_key(restored_key.clone());
         if let Err(error) = import_restore_payload(&prepared_db, root, metadata, manifest) {
@@ -517,12 +510,8 @@ fn apply_sqlite_restore(
         }
         validate_restored_database(&prepared_db, manifest)?;
         set_database_restore_marker(&prepared_db, &metadata.restore_id)?;
-        prepared_db
-            .checkpoint_sqlite()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
-        prepared_db
-            .close()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+        prepared_db.checkpoint_sqlite().map_err(io_err)?;
+        prepared_db.close().map_err(io_err)?;
         remove_sqlite_sidecars(&preparing)?;
         sync_file(&preparing)?;
         rename(&preparing, &prepared).map_err(io_err)?;
@@ -539,17 +528,12 @@ fn apply_sqlite_restore(
     }
 
     if !prepare_now && exists(&prepared) {
-        let mut prepared_db = Database::open(&prepared)
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+        let mut prepared_db = Database::open(&prepared).map_err(BackupServiceError::unusable)?;
         prepared_db.set_encryption_key(restored_key.clone());
         require_database_restore_marker(&prepared_db, &metadata.restore_id)?;
         validate_restored_database(&prepared_db, manifest)?;
-        prepared_db
-            .checkpoint_sqlite()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
-        prepared_db
-            .close()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+        prepared_db.checkpoint_sqlite().map_err(io_err)?;
+        prepared_db.close().map_err(io_err)?;
         remove_sqlite_sidecars(&prepared)?;
         sync_file(&prepared)?;
     }
@@ -562,23 +546,21 @@ fn apply_sqlite_restore(
         if exists(&prepared) {
             let checkpoint = db.checkpoint_sqlite();
             let closed = db.close();
-            checkpoint.map_err(|error| BackupServiceError::Io(error.to_string()))?;
-            closed.map_err(|error| BackupServiceError::Io(error.to_string()))?;
+            checkpoint.map_err(io_err)?;
+            closed.map_err(io_err)?;
             remove_sqlite_sidecars(live_path)?;
             replace_sqlite_database(&prepared, live_path)?;
         } else {
             if !is_file(live_path) {
                 *live_db = Some(db);
                 return Err(BackupServiceError::Validation(
-                    "prepared restore database disappeared before promotion".into(),
+                    BackupFault::PreparedDatabaseGoneBeforePromotion,
                 ));
             }
             db.set_encryption_key(restored_key.clone());
             let validated = require_database_restore_marker(&db, &metadata.restore_id)
                 .map_err(|_| {
-                    BackupServiceError::Validation(
-                        "prepared restore database disappeared before it was installed".into(),
-                    )
+                    BackupServiceError::Validation(BackupFault::PreparedDatabaseGoneBeforeInstall)
                 })
                 .and_then(|()| validate_restored_database(&db, manifest));
             if let Err(error) = validated {
@@ -587,8 +569,8 @@ fn apply_sqlite_restore(
             }
             let checkpoint = db.checkpoint_sqlite();
             let closed = db.close();
-            checkpoint.map_err(|error| BackupServiceError::Io(error.to_string()))?;
-            closed.map_err(|error| BackupServiceError::Io(error.to_string()))?;
+            checkpoint.map_err(io_err)?;
+            closed.map_err(io_err)?;
             remove_sqlite_sidecars(live_path)?;
         }
         *journal = Some(write_promotion_phase(
@@ -598,8 +580,7 @@ fn apply_sqlite_restore(
         )?);
         fail_after_phase_if_requested(PromotionPhase::DatabaseInstalled)?;
     } else {
-        db.close()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+        db.close().map_err(io_err)?;
     }
 
     cleanup_sqlite_replacement_backup(&prepared)?;
@@ -610,15 +591,12 @@ fn apply_sqlite_restore(
         PromotionPhase::KeyPromoted,
     )?);
     fail_after_phase_if_requested(PromotionPhase::KeyPromoted)?;
-    let mut restored =
-        Database::open_target(target).map_err(|error| BackupServiceError::Io(error.to_string()))?;
+    let mut restored = Database::open_target(target).map_err(io_err)?;
     restored.set_encryption_key(restored_key.clone());
     let restored = live_db.insert(restored);
     validate_restored_database(restored, manifest)?;
     clear_database_restore_marker(restored, &metadata.restore_id)?;
-    restored
-        .checkpoint_sqlite()
-        .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+    restored.checkpoint_sqlite().map_err(io_err)?;
     Ok(live_db
         .take()
         .expect("restored database handle is parked until promotion completes"))
@@ -662,17 +640,16 @@ fn import_restore_payload(
     fail_database_import_if_requested()?;
     if metadata.legacy {
         db.import_stable_state(&root.join("backup.db"))
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))
+            .map_err(BackupServiceError::unusable)
     } else {
-        let manifest = manifest.ok_or_else(|| {
-            BackupServiceError::Validation("logical restore has no manifest".into())
-        })?;
+        let manifest = manifest
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::RestoreWithoutManifest))?;
         db.import_logical_backup(
             &root.join("tables"),
             &manifest.tables,
             manifest.weaver_schema_version,
         )
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))
+        .map_err(BackupServiceError::unusable)
     }
 }
 
@@ -684,10 +661,12 @@ fn activate_restore_key(
         Some(PathBuf::from(&metadata.options.data_dir)),
         &restored_key.to_base64(),
     )
-    .map_err(BackupServiceError::KeyIncompatible)?;
+    .map_err(|error| {
+        BackupServiceError::KeyIncompatible(RestoreKeyRefused::Keystore(Arc::new(error)))
+    })?;
     if promoted.to_base64() != restored_key.to_base64() {
         return Err(BackupServiceError::KeyIncompatible(
-            "promoted encryption key does not match the staged bundle".into(),
+            RestoreKeyRefused::NotPromoted,
         ));
     }
     Ok(())
@@ -722,7 +701,7 @@ fn database_restore_marker(db: &Database) -> Result<Option<String>, BackupServic
         .map(|row| row.text("value"))
         .transpose()
     })
-    .map_err(|error| BackupServiceError::Io(error.to_string()))
+    .map_err(io_err)
 }
 
 fn set_database_restore_marker(db: &Database, restore_id: &str) -> Result<(), BackupServiceError> {
@@ -751,7 +730,7 @@ fn set_database_restore_marker(db: &Database, restore_id: &str) -> Result<(), Ba
         .await?;
         Ok(())
     })
-    .map_err(|error| BackupServiceError::Io(error.to_string()))
+    .map_err(io_err)
 }
 
 fn require_database_restore_marker(
@@ -761,9 +740,7 @@ fn require_database_restore_marker(
     if database_restore_marker(db)?.as_deref() == Some(restore_id) {
         Ok(())
     } else {
-        Err(BackupServiceError::Validation(
-            "database restore marker does not match the pending restore".into(),
-        ))
+        Err(BackupServiceError::Validation(BackupFault::MarkerMismatch))
     }
 }
 
@@ -776,7 +753,7 @@ fn clear_database_restore_marker(
     };
     if marker != restore_id {
         return Err(BackupServiceError::Validation(
-            "database restore marker belongs to another restore".into(),
+            BackupFault::MarkerOfAnotherRestore,
         ));
     }
     let datastore = db.datastore();
@@ -789,33 +766,27 @@ fn clear_database_restore_marker(
         .await?;
         Ok(())
     })
-    .map_err(|error| BackupServiceError::Io(error.to_string()))
+    .map_err(io_err)
 }
 
 fn validate_restored_database(
     db: &Database,
     manifest: Option<&BackupManifest>,
 ) -> Result<(), BackupServiceError> {
-    let encryption_key = db.encryption_key().ok_or_else(|| {
-        BackupServiceError::Validation(
-            "restored database has no active encryption master key".into(),
-        )
-    })?;
+    let encryption_key = db
+        .encryption_key()
+        .ok_or_else(|| BackupServiceError::Validation(BackupFault::RestoredWithoutMasterKey))?;
     db.validate_encrypted_credentials(encryption_key)
         .map_err(|error| {
-            BackupServiceError::Validation(format!(
-                "restored database does not match its encryption master key: {error}"
-            ))
+            BackupServiceError::Validation(BackupFault::RestoredNotOfItsKey(Arc::new(error)))
         })?;
-    let config = db
-        .load_config()
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    let config = db.load_config().map_err(BackupServiceError::unusable)?;
     config
         .validate()
         .map_err(BackupServiceError::config_refused)?;
     if let Some(manifest) = manifest {
         db.validate_logical_backup_import(&manifest.tables)
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+            .map_err(BackupServiceError::unusable)?;
     }
     Ok(())
 }
@@ -828,7 +799,7 @@ fn journal_phase(journal: &Option<PromotionJournal>) -> PromotionPhase {
 
 fn read_pending_metadata(root: &Path) -> Result<PendingRestoreMetadata, BackupServiceError> {
     weaver_json::from_slice(&read(&root.join(PENDING_METADATA)).map_err(io_err)?)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))
+        .map_err(BackupServiceError::unusable)
 }
 
 fn read_promotion_journal(root: &Path) -> Result<Option<PromotionJournal>, BackupServiceError> {
@@ -838,7 +809,7 @@ fn read_promotion_journal(root: &Path) -> Result<Option<PromotionJournal>, Backu
     }
     weaver_json::from_slice(&read(&path).map_err(io_err)?)
         .map(Some)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))
+        .map_err(BackupServiceError::unusable)
 }
 
 fn write_promotion_phase(
@@ -938,17 +909,14 @@ fn revalidate_logical_pending(
     manifest: &BackupManifest,
 ) -> Result<(), BackupServiceError> {
     validate_manifest(db, manifest)?;
-    verify_table_parts(root, &manifest.tables)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    verify_table_parts(root, &manifest.tables).map_err(BackupServiceError::unusable)?;
     let expected_secrets = manifest
         .part_checksums
         .get("instance-secrets.json")
-        .ok_or_else(|| {
-            BackupServiceError::Validation("logical bundle has no instance-secrets checksum".into())
-        })?;
+        .ok_or_else(|| BackupServiceError::Validation(BackupFault::SecretsChecksumMissing))?;
     if &file_checksum(&root.join("instance-secrets.json"))? != expected_secrets {
         return Err(BackupServiceError::Validation(
-            "staged instance secrets failed checksum validation".into(),
+            BackupFault::StagedSecretsAltered,
         ));
     }
 
@@ -1000,7 +968,7 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupServiceError
             }
             EntryKind::Link | EntryKind::Other => {
                 return Err(BackupServiceError::Validation(
-                    "prepared restore contains a link or unsupported entry".into(),
+                    BackupFault::PreparedEntryUnsupported,
                 ));
             }
         }
@@ -1064,8 +1032,7 @@ fn remove_tree(path: &Path) -> store::Result<()> {
 }
 
 fn write_owner_only_json(path: &Path, value: &impl Serialize) -> Result<(), BackupServiceError> {
-    let bytes = weaver_json::to_vec_pretty(value)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    let bytes = weaver_json::to_vec_pretty(value).map_err(BackupServiceError::unusable)?;
     write_owner_only(path, &bytes)
 }
 
@@ -1073,8 +1040,7 @@ fn write_atomic_owner_only_json(
     path: &Path,
     value: &impl Serialize,
 ) -> Result<(), BackupServiceError> {
-    let bytes = weaver_json::to_vec_pretty(value)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    let bytes = weaver_json::to_vec_pretty(value).map_err(BackupServiceError::unusable)?;
     write_atomic_owner_only(path, &bytes)
 }
 
@@ -1168,9 +1134,7 @@ fn create_dir_all_durable(path: &Path) -> Result<(), BackupServiceError> {
             Ok(_) => break,
             Err(error) if error.cause() == Cause::NotFound => {
                 existing = existing.parent().ok_or_else(|| {
-                    BackupServiceError::Validation(
-                        "restore directory has no existing ancestor".into(),
-                    )
+                    BackupServiceError::Validation(BackupFault::RestoreFolderUnrooted)
                 })?;
             }
             Err(error) => return Err(io_err(error)),
@@ -1185,9 +1149,9 @@ fn create_dir_all_durable(path: &Path) -> Result<(), BackupServiceError> {
         if current == existing {
             break;
         }
-        current = current.parent().ok_or_else(|| {
-            BackupServiceError::Validation("restore directory escaped its existing ancestor".into())
-        })?;
+        current = current
+            .parent()
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::RestoreFolderEscaped))?;
     }
     Ok(())
 }

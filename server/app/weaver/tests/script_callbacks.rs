@@ -302,7 +302,7 @@ async fn a_queue_script_reaches_its_own_download_only_while_it_runs() {
         )
         .await;
     assert!(
-        matches!(refused, Err(RunActionError::NotAllowed(_))),
+        matches!(refused, Err(RunActionError::NotAllowed { .. })),
         "{refused:?}"
     );
     let effects = db.job_script_effects(42).unwrap();
@@ -317,11 +317,11 @@ async fn a_queue_script_reaches_its_own_download_only_while_it_runs() {
 
     // The run is over, and its token with it.
     assert_eq!(db.script_run_for_token(&me.token), None);
-    assert_eq!(
+    assert!(matches!(
         db.script_run_action(&me.run_id, parameter("Late", "too-late"))
             .await,
         Err(RunActionError::Ended)
-    );
+    ));
     assert!(
         !db.job_script_effects(42)
             .unwrap()

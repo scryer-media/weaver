@@ -17,6 +17,7 @@
 // The cost is the folder's handle, once per open or look: a file kept open
 // is read and written with no further call.
 
+use std::borrow::Cow;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -38,6 +39,9 @@ pub enum BeneathError {
     // Its name leads outside its folder.
     #[error("{} leads outside {root} through a link, so it is not opened", .name.display())]
     Outside { root: Location, name: PathBuf },
+    // Its whole path does not lie under its folder.
+    #[error("{at} is not under {root}, so it is not opened")]
+    NotUnder { root: Location, at: Location },
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -73,7 +77,9 @@ impl From<BeneathError> for DiskError {
 impl From<BeneathError> for io::Error {
     fn from(error: BeneathError) -> Self {
         match error {
-            BeneathError::Outside { .. } => Self::new(io::ErrorKind::InvalidInput, error),
+            BeneathError::Outside { .. } | BeneathError::NotUnder { .. } => {
+                Self::new(io::ErrorKind::InvalidInput, error)
+            }
             BeneathError::Io(error) => error,
         }
     }
@@ -88,13 +94,15 @@ pub fn open_file(root: &Location, name: &Path, access: Access) -> Result<DiskFil
 
 // `open_file`, for a file named by its whole path, which must lie under `root`.
 pub fn open_path(root: &Location, at: &Location, access: Access) -> Result<DiskFile, BeneathError> {
-    let name = at.strip_prefix(root).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{at} is not under {root}, so it is not opened"),
-        )
-    })?;
-    open_file(root, &name, access)
+    open_file(root, &name_under(root, at)?, access)
+}
+
+// `at` as it is named under `root`.
+pub fn name_under<'a>(root: &Location, at: &'a Location) -> Result<Cow<'a, Path>, BeneathError> {
+    at.strip_prefix(root).ok_or_else(|| BeneathError::NotUnder {
+        root: root.clone(),
+        at: at.clone(),
+    })
 }
 
 // The file `name` under `root` looked at, following the links that stay
@@ -135,6 +143,7 @@ pub fn resolves_inside(root: &Location, at: &Location) -> io::Result<bool> {
             Err(BeneathError::Outside { .. }) => Ok(false),
             Err(BeneathError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(BeneathError::Io(error)) => Err(error),
+            Err(error @ BeneathError::NotUnder { .. }) => Err(error.into()),
         };
     }
     // A folder not there yet holds no link.

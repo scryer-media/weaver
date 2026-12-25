@@ -40,7 +40,7 @@ impl Pipeline {
                 warn!(
                     requested = profile.as_str(),
                     using = recommended.as_str(),
-                    requirement,
+                    requirement = %requirement,
                     "hardware profile unavailable on this machine; using the recommendation"
                 );
                 recommended
@@ -60,7 +60,7 @@ impl Pipeline {
             warn!(
                 scheduled = profile.as_str(),
                 using = self.configured_hardware_profile.as_str(),
-                requirement,
+                requirement = %requirement,
                 "scheduled hardware profile unavailable on this machine; keeping the chosen profile"
             );
         }

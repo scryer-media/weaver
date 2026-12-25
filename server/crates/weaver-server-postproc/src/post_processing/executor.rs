@@ -822,7 +822,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                 .map(|policy| (settings, policy))
         })
         .await
-        .unwrap_or_else(|error| Err(StateError::Database(error.to_string())))
+        .unwrap_or_else(|error| Err(StateError::TaskEnded(error)))
         {
             Ok(read) => read,
             Err(error) => {

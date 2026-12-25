@@ -158,3 +158,47 @@ fn a_reply_quoted_by_a_fault_is_rewritten_and_the_faults_own_words_are_not() {
         "response line too long"
     );
 }
+
+// A caller goes by the kind, and a log reads the words.
+#[test]
+fn a_stream_fault_keeps_its_kind_and_words() {
+    for (fault, kind, words) in [
+        (
+            StreamFault::SocketTookNothing,
+            io::ErrorKind::WriteZero,
+            "socket took no bytes",
+        ),
+        (
+            StreamFault::ClosedInHandshake,
+            io::ErrorKind::UnexpectedEof,
+            "server closed during TLS handshake",
+        ),
+        (
+            StreamFault::RecordIncomplete,
+            io::ErrorKind::TimedOut,
+            "TLS record incomplete before read timeout",
+        ),
+        (
+            StreamFault::SessionTookNothing,
+            io::ErrorKind::WriteZero,
+            "TLS session took no plaintext",
+        ),
+        (
+            StreamFault::S2nTookNothing,
+            io::ErrorKind::WriteZero,
+            "s2n write returned zero",
+        ),
+        (
+            StreamFault::S2nTimedOut {
+                step: S2nStep::Receive,
+                blocked: 1,
+            },
+            io::ErrorKind::TimedOut,
+            "blocking s2n timed out during recv: blocked=1",
+        ),
+    ] {
+        let error = fault.into_io();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.to_string(), words);
+    }
+}

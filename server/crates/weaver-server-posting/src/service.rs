@@ -20,8 +20,9 @@ use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
     ArchiveError, Clock, JobError, JobPlan, JobSeed, JobSettings, LeftOut, PLAN_FORMAT_VERSION,
-    Packaging, PostCancel, PostCheckpoint, PostJobError, PostProgress, Renames, ServerRefusal,
-    decode_plan, encode_plan, par2_names, par3_names, plan_job, plan_renames,
+    Packaging, PostCancel, PostCheckpoint, PostJobError, PostProgress, RecoveryError, Renames,
+    ResumeError, ServerRefusal, SettingsError, decode_plan, encode_plan, par2_names, par3_names,
+    plan_job, plan_renames,
 };
 use weaver_server_base::runtime::hardware_profile::{HardwareProfile, Reservations};
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -279,26 +280,26 @@ pub enum PostingError {
     Disabled,
     #[error("this server has no uploads")]
     Unavailable,
-    #[error("{0}")]
-    SettingsInvalid(String),
-    #[error("{0}")]
-    PlanInvalid(String),
+    #[error(transparent)]
+    SettingsInvalid(#[from] PostingSettingsFault),
+    #[error(transparent)]
+    PlanInvalid(Box<PlanFault>),
     #[error("there is no posting profile called {0:?}")]
     ProfileNotFound(String),
     #[error("there is no posting job {0}")]
     JobNotFound(u64),
-    #[error("posting job {id} is {status}: it cannot be {action}")]
+    #[error("posting job {id} is {}: it cannot be {action}", .status.as_str())]
     JobState {
         id: u64,
-        status: &'static str,
-        action: &'static str,
+        status: UploadStatus,
+        action: PostingAction,
     },
     #[error(transparent)]
     Servers(#[from] ServerChoiceError),
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(Box<StoreError>),
     #[error(transparent)]
-    State(#[from] StateError),
+    State(Box<StateError>),
     #[error("a posting task ended early: {0}")]
     Task(tokio::task::JoinError),
     #[error("no system randomness for the job's seed: {0}")]
@@ -307,6 +308,70 @@ pub enum PostingError {
     Password(PasswordRefusal),
     #[error("no system randomness for a password: {0}")]
     PasswordRandomness(getrandom::Error),
+}
+
+impl From<StoreError> for PostingError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(Box::new(error))
+    }
+}
+
+impl From<StateError> for PostingError {
+    fn from(error: StateError) -> Self {
+        Self::State(Box::new(error))
+    }
+}
+
+fn plan_fault(fault: impl Into<PlanFault>) -> PostingError {
+    PostingError::PlanInvalid(Box::new(fault.into()))
+}
+
+/// Why settings cannot post.
+#[derive(Debug, thiserror::Error)]
+pub enum PostingSettingsFault {
+    #[error(transparent)]
+    Layer(#[from] SettingsError),
+    #[error("PAR3 is posted only beside PAR2: choose PAR2, or PAR2 and PAR3")]
+    Par3Alone,
+}
+
+/// Why no job can be made or read from a plan.
+#[derive(Debug, thiserror::Error)]
+pub enum PlanFault {
+    #[error(transparent)]
+    Job(#[from] JobError),
+    #[error(transparent)]
+    Saved(#[from] ResumeError),
+    #[error(transparent)]
+    Par3(#[from] RecoveryError),
+    #[error(
+        "PAR3 creation needs {need} bytes, over the {limit} bytes this machine gives recovery creation; choose PAR2 or a smaller job"
+    )]
+    Par3Memory { need: u64, limit: u64 },
+    #[error(
+        "LZMA2 would hold {need} bytes while it compresses, over the {limit} bytes this machine gives archive and recovery creation; turn Compress off"
+    )]
+    Lzma2Memory { need: u64, limit: u64 },
+}
+
+/// What was asked of a posting job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostingAction {
+    Pause,
+    Resume,
+    Cancel,
+    Remove,
+}
+
+impl std::fmt::Display for PostingAction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Pause => "paused",
+            Self::Resume => "resumed",
+            Self::Cancel => "cancelled",
+            Self::Remove => "removed",
+        })
+    }
 }
 
 pub use weaver_server_db::persistence::refusal_code::PostingRefusalCode;
@@ -323,24 +388,26 @@ impl PostingError {
             Self::JobNotFound(_) => PostingRefusalCode::Job(PostingCode::JobNotFound),
             Self::JobState { .. } => PostingRefusalCode::Job(PostingCode::JobState),
             Self::Password(_) => PostingRefusalCode::Job(PostingCode::PasswordInvalid),
-            Self::Store(StoreError::PasswordNeedsKey) => {
-                PostingRefusalCode::Job(PostingCode::PasswordNeedsKey)
+            Self::Store(error) => match &**error {
+                StoreError::PasswordNeedsKey => {
+                    PostingRefusalCode::Job(PostingCode::PasswordNeedsKey)
+                }
+                StoreError::TooManyProfiles => {
+                    PostingRefusalCode::Job(PostingCode::TooManyProfiles)
+                }
+                StoreError::ProfileName(_) => PostingRefusalCode::Job(PostingCode::SettingsInvalid),
+                StoreError::Tags(_) => PostingRefusalCode::Job(PostingCode::PlanInvalid),
+                StoreError::Servers(_) => PostingRefusalCode::Job(PostingCode::ServersInvalid),
+                StoreError::State(_)
+                | StoreError::StateTooLarge(_)
+                | StoreError::Settings(_)
+                | StoreError::TorrentOptions(_)
+                | StoreError::ServersUnwritable(_) => return None,
+            },
+            Self::Servers(_) => PostingRefusalCode::Job(PostingCode::ServersInvalid),
+            Self::State(_) | Self::Task(_) | Self::Seed(_) | Self::PasswordRandomness(_) => {
+                return None;
             }
-            Self::Store(StoreError::TooManyProfiles) => {
-                PostingRefusalCode::Job(PostingCode::TooManyProfiles)
-            }
-            Self::Store(StoreError::ProfileName(_)) => {
-                PostingRefusalCode::Job(PostingCode::SettingsInvalid)
-            }
-            Self::Store(StoreError::Tags(_)) => PostingRefusalCode::Job(PostingCode::PlanInvalid),
-            Self::Servers(_) | Self::Store(StoreError::Servers(_)) => {
-                PostingRefusalCode::Job(PostingCode::ServersInvalid)
-            }
-            Self::Store(_)
-            | Self::State(_)
-            | Self::Task(_)
-            | Self::Seed(_)
-            | Self::PasswordRandomness(_) => return None,
         })
     }
 
@@ -355,7 +422,11 @@ impl PostingError {
     // Why a list of chosen servers was refused, when it was.
     pub fn servers_refused(&self) -> Option<ServerChoiceError> {
         match self {
-            Self::Servers(error) | Self::Store(StoreError::Servers(error)) => Some(*error),
+            Self::Servers(error) => Some(*error),
+            Self::Store(error) => match &**error {
+                StoreError::Servers(error) => Some(*error),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -901,9 +972,7 @@ impl PostingService {
             let Some(plan) = inner.store.load_plan(id)? else {
                 return Ok(None);
             };
-            plan_renames(&plan)
-                .map(Some)
-                .map_err(|error| PostingError::PlanInvalid(error.to_string()))
+            plan_renames(&plan).map(Some).map_err(plan_fault)
         })
         .await
     }
@@ -926,8 +995,7 @@ impl PostingService {
             )?;
             check_par3_memory(&inner, &plan)?;
             let size = PlanSize::of(&plan);
-            let encoded =
-                encode_plan(&plan).map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            let encoded = encode_plan(&plan).map_err(plan_fault)?;
             let control = inner.control();
             let id = inner.store.create(NewUploadJob {
                 kind: UploadKind::Usenet,
@@ -971,7 +1039,7 @@ impl PostingService {
                 None,
             )?;
             if !moved {
-                return Err(refused(&inner, id, "paused"));
+                return Err(refused(&inner, id, PostingAction::Pause));
             }
             Ok(())
         })
@@ -994,7 +1062,7 @@ impl PostingService {
                 None,
             )?;
             if !moved {
-                return Err(refused(&inner, id, "resumed"));
+                return Err(refused(&inner, id, PostingAction::Resume));
             }
             Ok(())
         })
@@ -1016,7 +1084,7 @@ impl PostingService {
             }
             let row = inner.store.job(id)?.ok_or(PostingError::JobNotFound(id))?;
             if row.status.settled() {
-                return Err(refused(&inner, id, "cancelled"));
+                return Err(refused(&inner, id, PostingAction::Cancel));
             }
             if let Some(staging) = staging_of(&row) {
                 delete_staging(&inner, id, &staging);
@@ -1077,17 +1145,17 @@ impl PostingService {
         let row = blocking(move || {
             let control = inner.control();
             if control.running.as_ref().is_some_and(|live| live.id == id) {
-                return Err(refused(&inner, id, "removed"));
+                return Err(refused(&inner, id, PostingAction::Remove));
             }
             let row = inner.store.job(id)?.ok_or(PostingError::JobNotFound(id))?;
             if !row.status.removable() {
-                return Err(refused(&inner, id, "removed"));
+                return Err(refused(&inner, id, PostingAction::Remove));
             }
             if let Some(staging) = staging_of(&row).filter(|_| !row.status.settled()) {
                 delete_staging(&inner, id, &staging);
             }
             let Some((removed, torrent_path)) = inner.store.remove(id)? else {
-                return Err(refused(&inner, id, "removed"));
+                return Err(refused(&inner, id, PostingAction::Remove));
             };
             for path in [&removed.nzb_path, &torrent_path].into_iter().flatten() {
                 files::delete_file(std::path::Path::new(path));
@@ -1184,15 +1252,15 @@ impl PostingService {
 
 // Why an action on job `id` was refused: it is not there, or not in a
 // state the action applies to.
-fn refused(inner: &Inner, id: u64, action: &'static str) -> PostingError {
+fn refused(inner: &Inner, id: u64, action: PostingAction) -> PostingError {
     match inner.store.job(id) {
         Ok(Some(row)) => PostingError::JobState {
             id,
-            status: row.status.as_str(),
+            status: row.status,
             action,
         },
         Ok(None) => PostingError::JobNotFound(id),
-        Err(error) => PostingError::State(error),
+        Err(error) => PostingError::from(error),
     }
 }
 
@@ -1252,7 +1320,7 @@ fn job_settings(
 
 // Refuse a layer whose values cannot post, or that asks for PAR3 alone.
 fn check_settings(layer: &PostingSettings) -> Result<(), PostingError> {
-    check_layer(layer).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+    check_layer(layer).map_err(PostingSettingsFault::Layer)?;
     layer.recovery.map_or(Ok(()), check_recovery)
 }
 
@@ -1260,9 +1328,7 @@ fn check_settings(layer: &PostingSettings) -> Result<(), PostingError> {
 // and the PAR3 set is a second chance, not the only one.
 fn check_recovery(recovery: RecoverySetting) -> Result<(), PostingError> {
     match recovery {
-        RecoverySetting::Par3 => Err(PostingError::SettingsInvalid(
-            "PAR3 is posted only beside PAR2: choose PAR2, or PAR2 and PAR3".to_owned(),
-        )),
+        RecoverySetting::Par3 => Err(PostingSettingsFault::Par3Alone.into()),
         RecoverySetting::None | RecoverySetting::Par2 | RecoverySetting::Par2AndPar3 => Ok(()),
     }
 }
@@ -1334,7 +1400,7 @@ fn plan_of(request: &CreateRequest, settings: JobSettings) -> Result<JobPlan, Po
         &folder.names(&request.inputs),
         settings,
     )
-    .map_err(|error| PostingError::PlanInvalid(folder.shown(error).to_string()))
+    .map_err(|error| plan_fault(folder.shown(error)))
 }
 
 // Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` plans
@@ -1350,20 +1416,16 @@ fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> 
     let staging = (inner.env.folders)().staging_dir(u64::MAX);
     let need = plan
         .par3_memory_bytes(&staging, memory_limit)
-        .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+        .map_err(plan_fault)?;
     if let Some(need) = need
         && need > limit
     {
-        return Err(PostingError::PlanInvalid(format!(
-            "PAR3 creation needs {need} bytes, over the {limit} bytes this machine gives recovery creation; choose PAR2 or a smaller job"
-        )));
+        return Err(plan_fault(PlanFault::Par3Memory { need, limit }));
     }
     if let Some(need) = plan.lzma2_memory_bytes()
         && need > limit
     {
-        return Err(PostingError::PlanInvalid(format!(
-            "LZMA2 would hold {need} bytes while it compresses, over the {limit} bytes this machine gives archive and recovery creation; turn Compress off"
-        )));
+        return Err(plan_fault(PlanFault::Lzma2Memory { need, limit }));
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ use super::cache::HistoryCacheQueries;
 use super::database::HistoryDatabase;
 use crate::history::model::HistoryRowReader;
 use std::path::PathBuf;
+use weaver_server_db::persistence::store_fault::HistoryStoreFault;
 
 use super::model::{
     HistoryEditFields, HistoryFilter, HistoryOrder, HistoryOrderKey, HistoryOutput,
@@ -1059,17 +1060,14 @@ fn output_share_from_sql(
         return Ok(None);
     };
     Ok(Some(OutputShare {
-        share_id: u32::try_from(share_id).map_err(|_| {
-            StateError::Database("history share id is outside the supported range".into())
-        })?,
+        share_id: u32::try_from(share_id)
+            .map_err(|_| StateError::from(HistoryStoreFault::ShareId))?,
         host: row.text("output_share_host")?,
         port: row
             .opt_i64("output_share_port")?
             .map(u16::try_from)
             .transpose()
-            .map_err(|_| {
-                StateError::Database("history share port is outside the supported range".into())
-            })?,
+            .map_err(|_| StateError::from(HistoryStoreFault::SharePort))?,
         share: row.text("output_share_name")?,
         path: row.text("output_share_path")?,
     }))
@@ -1079,7 +1077,7 @@ fn history_protocol(
     protocol: &str,
 ) -> Result<weaver_server_jobs::jobs::model::Protocol, StateError> {
     weaver_server_jobs::jobs::model::Protocol::parse(protocol)
-        .ok_or_else(|| StateError::Database(format!("unknown job protocol: {protocol}")))
+        .ok_or_else(|| StateError::from(HistoryStoreFault::Protocol(protocol.to_string())))
 }
 
 // The rows one chunk of a split list reads: the page's end, `extra` rows

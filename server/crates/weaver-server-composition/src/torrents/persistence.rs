@@ -112,7 +112,9 @@ impl crate::persistence::DatabaseWriterExecutor {
                     // are in it, so none of them may be left.
                     #[cfg(any(test, feature = "test-support"))]
                     if HISTORIES_REFUSED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                        return Err(StateError::OutOfSpace("database or disk is full".into()));
+                        return Err(StateError::OutOfSpace(
+                            weaver_server_db::persistence::NoRoom::Full,
+                        ));
                     }
                     Ok(())
                 })

@@ -3167,7 +3167,10 @@ async fn nzbget_history_repair_time_of_a_failed_job_is_the_repair_alone() {
         (
             PipelineEvent::RepairFailed {
                 job_id,
-                error: "not repairable".into(),
+                fault: weaver_server_core::events::model::NotRepairable {
+                    damaged: 2,
+                    reachable: 1,
+                },
                 ended_at_ms: Some(repair_ended),
             },
             1_700_000_405_000,

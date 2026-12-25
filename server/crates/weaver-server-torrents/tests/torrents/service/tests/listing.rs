@@ -936,7 +936,7 @@ async fn a_retiring_torrent_is_in_no_page_and_no_count() {
         .lock()
         .unwrap()
         .push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
+            crate::persistence::NoRoom::Full,
         ));
     rig.service.remove(jobs[1], false).await.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(jobs[1])));

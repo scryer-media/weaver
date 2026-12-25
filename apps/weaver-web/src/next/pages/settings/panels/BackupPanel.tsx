@@ -597,6 +597,7 @@ export function BackupPanel() {
     {
       id: "restore",
       label: t("next.backup.restore"),
+      warning: t("next.backup.restoreWarning"),
       control: {
         kind: "custom",
         control: (

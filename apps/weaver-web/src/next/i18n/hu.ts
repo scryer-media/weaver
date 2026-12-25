@@ -1277,6 +1277,8 @@ export const nextHu: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "A Weaver környezetében kezelve: {{variable}}.",
   "next.security.trustedNetworks": "Megbízható hálózatok",
+  "next.security.trustedNetworksWarning":
+    "Az ezekbe a tartományokba eső böngészőknek nem kell bejelentkezniük.",
   "next.security.mcpEnabled": "MCP-szerver engedélyezése",
   "next.security.signIn": "Bejelentkezés",
   "next.security.signedInAs": "bejelentkezve: {{name}}",
@@ -1307,6 +1309,8 @@ export const nextHu: LocaleDictionary = {
   "next.security.repeatPassword": "Jelszó ismét",
   "next.security.currentPassword": "Jelenlegi jelszó",
   "next.security.newPassword": "Új jelszó",
+  "next.security.newPasswordWarning":
+    "A jelszó módosítása minden munkamenetet kijelentkeztet.",
   "next.security.repeatNewPassword": "Új jelszó ismét",
   "next.security.newKey": "Új API-kulcs",
   "next.security.createKey": "Kulcs létrehozása",
@@ -1398,6 +1402,8 @@ export const nextHu: LocaleDictionary = {
   "next.backup.restoreUnavailable": "visszaállítás nem érhető el",
   "next.backup.readArchive": "Archívum beolvasása",
   "next.backup.restore": "Visszaállítás",
+  "next.backup.restoreWarning":
+    "A gép beállításait, szolgáltatóit, kategóriáit és előzményeit az archívuméval cseréli le.",
   "next.backup.restoreFromArchive": "Visszaállítás archívumból",
   "next.backup.confirmPassword": "Jelszó megerősítése",
   "next.backup.stagedRestore": "Előkészített visszaállítás",
@@ -2593,6 +2599,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Ez kényszerítve megszakít minden torrentet, ami privát trackereken hit and run (H&R) bejegyzést okozhat.",
   "next.torrents.offStopNow": "Minden torrenttevékenység leállítása most",
+  "next.torrents.offStopNowWarning": "Minden torrent azonnal leáll.",
   "next.torrents.stopNow": "Leállítás most",
   "next.torrents.finishAllForced":
     "A kényszerített vagy seedelési korlát nélküli torrent a „Leállítás most” parancsig seedel.",
@@ -3149,6 +3156,7 @@ export const nextHu: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} készlet",
   "next.networking.pools.name": "Név",
   "next.networking.pools.type": "Proxy típusa",
+  "next.networking.pools.typeWarning": "Módosítása törli a tagokat.",
   "next.networking.pools.members": "Tagok",
   "next.networking.pools.noCandidates": "Még nincs ilyen proxy: {{kind}}.",
   "next.networking.pools.state": "Állapot",

@@ -501,15 +501,14 @@ impl HardwareProfile {
             .unwrap_or_else(|| Self::recommended(probe))
     }
 
-    // Why this machine cannot offer a profile, phrased for an operator who
-    // asked for it anyway. `None` when the profile is available.
-    pub fn unmet_requirement(self, probe: &SystemProfile) -> Option<String> {
+    // Why this machine cannot offer a profile. `None` when the profile is available.
+    pub fn unmet_requirement(self, probe: &SystemProfile) -> Option<ProfileUnmet> {
         self.requirement_on(probe, cfg!(target_os = "android"))
     }
 
-    fn requirement_on(self, probe: &SystemProfile, android: bool) -> Option<String> {
+    fn requirement_on(self, probe: &SystemProfile, android: bool) -> Option<ProfileUnmet> {
         if !self.allowed_on(android) {
-            return Some("Android always uses the Efficient hardware profile".into());
+            return Some(ProfileUnmet::Android);
         }
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
@@ -517,14 +516,17 @@ impl HardwareProfile {
         if memory >= row.min_memory_bytes && cores >= row.min_cores {
             return None;
         }
-        Some(format!(
-            "the {} profile needs {} of memory and {} cores; this machine has {} and {}",
-            self.as_str(),
-            format_gibibytes(row.min_memory_bytes),
-            row.min_cores,
-            format_gibibytes(memory),
-            cores,
-        ))
+        Some(ProfileUnmet::Machine {
+            profile: self,
+            needs: MachineSize {
+                memory_bytes: row.min_memory_bytes,
+                cores: row.min_cores,
+            },
+            has: MachineSize {
+                memory_bytes: memory,
+                cores,
+            },
+        })
     }
 
     // Every derived limit, resolved against this machine.
@@ -653,6 +655,45 @@ impl HardwareProfile {
 
 // Whole gibibytes where the value divides evenly, one decimal otherwise, so a
 // requirement reads as "16 GiB" and a machine as "7.8 GiB".
+// The memory and cores a profile is judged on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MachineSize {
+    pub memory_bytes: u64,
+    pub cores: usize,
+}
+
+// Why a machine cannot offer a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileUnmet {
+    Android,
+    Machine {
+        profile: HardwareProfile,
+        needs: MachineSize,
+        has: MachineSize,
+    },
+}
+
+impl std::fmt::Display for ProfileUnmet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Android => f.write_str("Android always uses the Efficient hardware profile"),
+            Self::Machine {
+                profile,
+                needs,
+                has,
+            } => write!(
+                f,
+                "the {} profile needs {} of memory and {} cores; this machine has {} and {}",
+                profile.as_str(),
+                format_gibibytes(needs.memory_bytes),
+                needs.cores,
+                format_gibibytes(has.memory_bytes),
+                has.cores,
+            ),
+        }
+    }
+}
+
 fn format_gibibytes(bytes: u64) -> String {
     if bytes.is_multiple_of(GIB) {
         format!("{} GiB", bytes / GIB)

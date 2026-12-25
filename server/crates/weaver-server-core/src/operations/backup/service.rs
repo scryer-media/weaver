@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::{
+    BackupFault, BackupIoFault, RestoreBlocked, RestoreKeyRefused, RestoreWarning,
+};
 use crate::operations::backup::OperationsBackupLogicalInternalQueries;
 use crate::operations::backup::OperationsBackupQueries;
 use crate::operations::backup::logical::LogicalBackupExportQueries;
@@ -69,7 +72,7 @@ struct LoadedBackup {
     manifest: BackupManifest,
     kind: LoadedBackupKind,
     required_category_remaps: Vec<CategoryRemapRequirement>,
-    warnings: Vec<String>,
+    warnings: Vec<RestoreWarning>,
 }
 
 // How long cancelled backup work may take to stop before it is abandoned.
@@ -91,10 +94,10 @@ pub(super) async fn run_backup_work<T>(
         result = tokio::time::timeout(super::stored::BACKUP_EXECUTION_TIMEOUT, &mut work) => {
             match result {
                 Ok(result) => return result,
-                Err(_) => BackupServiceError::Io("backup timed out".into()),
+                Err(_) => BackupServiceError::Io(BackupIoFault::TimedOut),
             }
         },
-        _ = shutdown.cancelled() => BackupServiceError::Io("backup cancelled during shutdown".into()),
+        _ = shutdown.cancelled() => BackupServiceError::Io(BackupIoFault::CancelledAtShutdown),
     };
     cancellation.cancel();
     if tokio::time::timeout(BACKUP_CANCEL_DRAIN, work)
@@ -147,11 +150,7 @@ impl BackupService {
 
     pub fn status(&self) -> Result<BackupStatus, BackupServiceError> {
         let busy = self.inner.op_lock.try_lock().is_err();
-        let pristine = self
-            .inner
-            .db
-            .restore_target_is_pristine()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+        let pristine = self.inner.db.restore_target_is_pristine().map_err(io_err)?;
         let current_data_dir = self
             .inner
             .config
@@ -164,11 +163,11 @@ impl BackupService {
             can_restore: pristine && !busy && pending_restore.is_none(),
             busy,
             reason: if busy {
-                Some("backup or restore already in progress".into())
+                Some(RestoreBlocked::Busy)
             } else if pending_restore.is_some() {
-                Some("a validated restore is staged; restart Weaver to apply it".into())
+                Some(RestoreBlocked::Staged)
             } else if !pristine {
-                Some("restore requires an instance with no active jobs or job history".into())
+                Some(RestoreBlocked::NotPristine)
             } else {
                 None
             },
@@ -196,9 +195,7 @@ impl BackupService {
             .shutting_down
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(BackupServiceError::Validation(
-                "backup service is shutting down".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::ShuttingDown));
         }
         let temporary_directory = super::create_backup_temp_dir().map_err(io_err)?;
         let info = super::stored::new_backup_info(
@@ -234,11 +231,7 @@ impl BackupService {
         execution: Arc<tokio::sync::OwnedMutexGuard<()>>,
         cancellation: super::archive::BackupCancellation,
     ) -> Result<BackupManifest, BackupServiceError> {
-        self.inner
-            .db
-            .flush_write_queue()
-            .await
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+        self.inner.db.flush_write_queue().await.map_err(io_err)?;
 
         if let Some(policy) = self.inner.handle.server_transfer_policy() {
             let flush_execution = execution.clone();
@@ -247,8 +240,8 @@ impl BackupService {
                 policy.flush_usage()
             })
             .await
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+            .map_err(io_err)?
+            .map_err(io_err)?;
         }
 
         let db = self.inner.db.clone();
@@ -259,8 +252,8 @@ impl BackupService {
             db.export_logical_backup_cancellable(export_cancellation)
         })
         .await
-        .map_err(|error| BackupServiceError::Io(error.to_string()))?
-        .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+        .map_err(io_err)?
+        .map_err(io_err)?;
         let fallback_config = self.inner.config.read().await.clone();
         let export_root = export.staging.path().to_path_buf();
         let paths_execution = execution.clone();
@@ -269,17 +262,13 @@ impl BackupService {
             source_paths_from_export(&export_root, &fallback_config.data_dir)
         })
         .await
-        .map_err(|error| BackupServiceError::Io(error.to_string()))??;
+        .map_err(io_err)??;
 
         let key = self
             .inner
             .db
             .encryption_key()
-            .ok_or_else(|| {
-                BackupServiceError::Validation(
-                    "an encryption master key is required to create a backup".into(),
-                )
-            })?
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::NoMasterKeyToBackUp))?
             .clone();
         let secrets = BackupInstanceSecrets {
             encryption_master_key: key.to_base64(),
@@ -307,7 +296,7 @@ impl BackupService {
             )
         })
         .await
-        .map_err(|error| BackupServiceError::Io(error.to_string()))?
+        .map_err(io_err)?
         .map_err(io_err)?;
 
         Ok(manifest)
@@ -363,12 +352,7 @@ impl BackupService {
     ) -> Result<RestoreReport, BackupServiceError> {
         let _guard = self.inner.op_lock.lock().await;
         let options = normalize_restore_options(options)?;
-        if !self
-            .inner
-            .db
-            .restore_target_is_pristine()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?
-        {
+        if !self.inner.db.restore_target_is_pristine().map_err(io_err)? {
             return Err(BackupServiceError::NotPristine);
         }
         let mut loaded = self.load_backup(archive_path, password).await?;
@@ -381,7 +365,11 @@ impl BackupService {
                     Some(PathBuf::from(&options.data_dir)),
                     &secrets.encryption_master_key,
                 )
-                .map_err(BackupServiceError::KeyIncompatible)?;
+                .map_err(|error| {
+                    BackupServiceError::KeyIncompatible(RestoreKeyRefused::Keystore(Arc::new(
+                        error,
+                    )))
+                })?;
                 let root = loaded.root.clone();
                 let mut manifest = loaded.manifest.clone();
                 let rewrite_options = options.clone();
@@ -390,11 +378,11 @@ impl BackupService {
                     Ok::<_, BackupServiceError>(manifest)
                 })
                 .await
-                .map_err(|error| BackupServiceError::Io(error.to_string()))??;
+                .map_err(io_err)??;
                 let restored_key = crate::persistence::encryption::EncryptionKey::from_base64(
                     &secrets.encryption_master_key,
                 )
-                .map_err(BackupServiceError::Validation)?;
+                .map_err(|error| BackupServiceError::Validation(BackupFault::MasterKey(error)))?;
                 validate_logical_database(&loaded.root, &loaded.manifest, restored_key).await?;
             }
             LoadedBackupKind::Legacy {
@@ -402,15 +390,17 @@ impl BackupService {
                 source_config,
             } => {
                 let active_key = self.inner.db.encryption_key().ok_or_else(|| {
-                    BackupServiceError::KeyIncompatible(
-                        "legacy restore requires the active instance encryption key".into(),
-                    )
+                    BackupServiceError::KeyIncompatible(RestoreKeyRefused::NoActiveKey)
                 })?;
                 crate::persistence::encryption::validate_restore_encryption_key(
                     Some(PathBuf::from(&options.data_dir)),
                     &active_key.to_base64(),
                 )
-                .map_err(BackupServiceError::KeyIncompatible)?;
+                .map_err(|error| {
+                    BackupServiceError::KeyIncompatible(RestoreKeyRefused::Keystore(Arc::new(
+                        error,
+                    )))
+                })?;
                 let backup_db_path = backup_db_path.clone();
                 let source_config = source_config.as_ref().clone();
                 let rewrite_options = options.clone();
@@ -418,15 +408,10 @@ impl BackupService {
                     rewrite_backup_db_for_restore(&backup_db_path, &source_config, &rewrite_options)
                 })
                 .await
-                .map_err(|error| BackupServiceError::Io(error.to_string()))??;
+                .map_err(io_err)??;
             }
         }
-        if !self
-            .inner
-            .db
-            .restore_target_is_pristine()
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?
-        {
+        if !self.inner.db.restore_target_is_pristine().map_err(io_err)? {
             return Err(BackupServiceError::NotPristine);
         }
         let staged_root = loaded.root.clone();
@@ -455,7 +440,7 @@ impl BackupService {
             stage_pending_restore(&staged_root, &current_data_dir, &pending)
         })
         .await
-        .map_err(|error| BackupServiceError::Io(error.to_string()))??;
+        .map_err(io_err)??;
         let history_jobs = loaded
             .manifest
             .tables
@@ -500,7 +485,7 @@ impl BackupService {
             unpack_bundle_archive(&archive, &extraction_root, password)
         })
         .await
-        .map_err(|error| BackupServiceError::Io(error.to_string()))??;
+        .map_err(io_err)??;
         if !manifest.format_version.is_bundle_v2() {
             return Err(BackupServiceError::UnsupportedFormat(
                 manifest.format_version.to_string(),
@@ -510,7 +495,7 @@ impl BackupService {
         self.inner
             .db
             .validate_backup_catalog()
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+            .map_err(BackupServiceError::unusable)?;
         let validation_root = root.clone();
         let validation_manifest = manifest.clone();
         let (secrets, restored_key, required_category_remaps) =
@@ -527,11 +512,11 @@ impl BackupService {
                         ))
                         .map_err(io_err)?,
                 )
-                .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+                .map_err(BackupServiceError::unusable)?;
                 let restored_key = crate::persistence::encryption::EncryptionKey::from_base64(
                     &secrets.encryption_master_key,
                 )
-                .map_err(BackupServiceError::Validation)?;
+                .map_err(|error| BackupServiceError::Validation(BackupFault::MasterKey(error)))?;
                 let remaps = category_remaps_from_logical(
                     &validation_root,
                     &validation_manifest.source_paths,
@@ -539,13 +524,23 @@ impl BackupService {
                 Ok::<_, BackupServiceError>((secrets, restored_key, remaps))
             })
             .await
-            .map_err(|error| BackupServiceError::Io(error.to_string()))??;
+            .map_err(io_err)??;
         validate_logical_database(&root, &manifest, restored_key).await?;
-        let mut warnings: Vec<String> = manifest.legacy_package_warning().into_iter().collect();
+        let mut warnings: Vec<RestoreWarning> =
+            manifest.legacy_package_warning().into_iter().collect();
         for row in read_table_objects(&root, "settings").map_err(io_err)? {
             match row.get("key").and_then(serde_json::Value::as_str) {
-                Some(super::automatic::AUTO_SETTINGS_KEY) => warnings.push("Restore carries the source automatic-backup schedule and encrypted automatic-backup key.".into()),
-                Some(super::stored::STORAGE_KEY) if row.get("value").and_then(serde_json::Value::as_str).is_some_and(|value| !value.is_empty()) => warnings.push("Restore carries the source custom backup path; review it on this host before the next backup.".into()),
+                Some(super::automatic::AUTO_SETTINGS_KEY) => {
+                    warnings.push(RestoreWarning::CarriesAutomaticSchedule)
+                }
+                Some(super::stored::STORAGE_KEY)
+                    if row
+                        .get("value")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|value| !value.is_empty()) =>
+                {
+                    warnings.push(RestoreWarning::CarriesBackupPath)
+                }
                 _ => {}
             }
         }
@@ -578,7 +573,7 @@ impl BackupService {
             unpack_plain_archive(&extracted, &extraction_root)
         })
         .await
-        .map_err(|error| BackupServiceError::Io(error.to_string()))??;
+        .map_err(io_err)??;
         if !manifest.format_version.is_legacy() {
             return Err(BackupServiceError::UnsupportedFormat(
                 manifest.format_version.to_string(),
@@ -588,17 +583,17 @@ impl BackupService {
         let backup_db_path = root.join("backup.db");
         validate_legacy_encryption_key(&backup_db_path, self.inner.db.encryption_key())
             .await
-            .map_err(|error| BackupServiceError::KeyIncompatible(error.to_string()))?;
+            .map_err(|error| {
+                BackupServiceError::KeyIncompatible(RestoreKeyRefused::Database(Arc::new(error)))
+            })?;
         let source_config = {
             let path = backup_db_path.clone();
             tokio::task::spawn_blocking(move || {
-                let db = Database::open(&path)
-                    .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
-                db.load_config()
-                    .map_err(|error| BackupServiceError::Validation(error.to_string()))
+                let db = Database::open(&path).map_err(BackupServiceError::unusable)?;
+                db.load_config().map_err(BackupServiceError::unusable)
             })
             .await
-            .map_err(|error| BackupServiceError::Io(error.to_string()))??
+            .map_err(io_err)??
         };
         let required_category_remaps = required_category_remaps(&source_config);
         Ok(LoadedBackup {
@@ -610,10 +605,7 @@ impl BackupService {
                 source_config: Box::new(source_config),
             },
             required_category_remaps,
-            warnings: vec![
-                "legacy v1 backup contains no source master key or executable extension packages"
-                    .into(),
-            ],
+            warnings: vec![RestoreWarning::LegacyFormat],
         })
     }
 }
@@ -623,15 +615,14 @@ async fn validate_logical_database(
     manifest: &BackupManifest,
     restored_key: crate::persistence::encryption::EncryptionKey,
 ) -> Result<(), BackupServiceError> {
-    verify_table_parts(root, &manifest.tables)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    verify_table_parts(root, &manifest.tables).map_err(BackupServiceError::unusable)?;
     let validation_tables = root.join("tables");
     let validation_manifest = manifest.clone();
     tokio::task::spawn_blocking(move || {
         let validation_dir = super::create_backup_temp_dir().map_err(io_err)?;
         let validation_path = validation_dir.path().join("validation.db");
-        let mut validation_db = Database::open(&validation_path)
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+        let mut validation_db =
+            Database::open(&validation_path).map_err(BackupServiceError::unusable)?;
         super::permissions::set_file_owner_only(&validation_path).map_err(io_err)?;
         validation_db.set_encryption_key(restored_key.clone());
         let validation_result = (|| {
@@ -641,28 +632,24 @@ async fn validate_logical_database(
                     &validation_manifest.tables,
                     validation_manifest.weaver_schema_version,
                 )
-                .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+                .map_err(BackupServiceError::unusable)?;
             validation_db
                 .validate_encrypted_credentials(&restored_key)
                 .map_err(|error| {
-                    BackupServiceError::Validation(format!(
-                        "backup data does not match its encryption master key: {error}"
-                    ))
+                    BackupServiceError::Validation(BackupFault::DataNotOfItsKey(Arc::new(error)))
                 })?;
             validation_db
                 .load_config()
-                .map_err(|error| BackupServiceError::Validation(error.to_string()))?
+                .map_err(BackupServiceError::unusable)?
                 .validate()
                 .map_err(BackupServiceError::config_refused)
         })();
-        let close_result = validation_db
-            .close()
-            .map_err(|error| BackupServiceError::Io(error.to_string()));
+        let close_result = validation_db.close().map_err(io_err);
         validation_result?;
         close_result
     })
     .await
-    .map_err(|error| BackupServiceError::Io(error.to_string()))?
+    .map_err(io_err)?
 }
 
 pub(super) fn source_paths_from_export(
@@ -670,7 +657,7 @@ pub(super) fn source_paths_from_export(
     fallback_data_dir: &str,
 ) -> Result<BackupSourcePaths, BackupServiceError> {
     let settings = read_table_objects(root, "settings")
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?
+        .map_err(BackupServiceError::unusable)?
         .into_iter()
         .filter_map(|row| {
             Some((
@@ -712,7 +699,7 @@ fn category_remaps_from_logical(
 ) -> Result<Vec<CategoryRemapRequirement>, BackupServiceError> {
     let complete = &source_paths.complete_dir;
     let mut remaps = read_table_objects(root, "categories")
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?
+        .map_err(BackupServiceError::unusable)?
         .into_iter()
         .filter_map(|row| {
             let name = row.get("name")?.as_str()?.to_string();
@@ -735,14 +722,14 @@ fn verify_part_checksum(
     relative: &str,
 ) -> Result<(), BackupServiceError> {
     let expected = manifest.part_checksums.get(relative).ok_or_else(|| {
-        BackupServiceError::Validation(format!("manifest has no checksum for {relative}"))
+        BackupServiceError::Validation(BackupFault::ChecksumMissing(relative.to_owned()))
     })?;
     let actual = checksum_hex(&root.join(relative))?;
     if &actual == expected {
         Ok(())
     } else {
-        Err(BackupServiceError::Validation(format!(
-            "{relative} failed checksum validation"
+        Err(BackupServiceError::Validation(BackupFault::PartAltered(
+            relative.to_owned(),
         )))
     }
 }
@@ -755,8 +742,7 @@ pub(super) fn write_json(
     path: &Path,
     value: &impl serde::Serialize,
 ) -> Result<(), BackupServiceError> {
-    let bytes = weaver_json::to_vec_pretty(value)
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    let bytes = weaver_json::to_vec_pretty(value).map_err(BackupServiceError::unusable)?;
     Disk::local()
         .write_blocking(&Location::local(path), &bytes)
         .map_err(io_err)

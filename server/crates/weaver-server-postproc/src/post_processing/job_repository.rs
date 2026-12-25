@@ -169,7 +169,7 @@ pub async fn archive_job_sql(
             tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;
             lock_active_job_for_delete_tx(tx, job_id).await?;
             if let Some(row) = tx.fetch_optional("SELECT state FROM script_job_state WHERE job_id = {}", &[SqlArg::I64(job_id.0 as i64)]).await? {
-                let effects: JobScriptEffects = weaver_json::from_str(&row.text("state")?).map_err(|error| StateError::Database(error.to_string()))?;
+                let effects: JobScriptEffects = weaver_json::from_str(&row.text("state")?).map_err(|error| StateError::Database(error.into()))?;
                 let mut parameters: Vec<(String, String)> = history.metadata.to_vec();
                 effects.merge_parameters(&mut parameters);
                 history.metadata = parameters.into();
