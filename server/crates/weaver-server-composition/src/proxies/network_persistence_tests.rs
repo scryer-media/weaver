@@ -5,7 +5,9 @@ use super::*;
 use crate::operations::backup::OperationsBackupLogicalInternalQueries;
 use crate::operations::backup::OperationsBackupQueries;
 use crate::proxies::ProxiesPersistenceQueries;
-use crate::proxies::{Consumer, Failover, ProxyKind, ProxySecrets, RouteLeg, TorrentScope};
+use crate::proxies::{
+    Consumer, Failover, ProxyKind, ProxyRemoval, ProxySecrets, RouteLeg, TorrentScope,
+};
 use crate::servers::persistence::ServersPersistenceQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
 
@@ -336,7 +338,7 @@ fn a_refused_delete_names_what_holds_the_item() {
         insert_route_for(&db, holder, one_rung(egress.id, Rung::Proxy { id: 1 }));
         assert_eq!(
             refused_message(db.delete_proxy_profile(1)),
-            format!("proxy is used by {named}")
+            format!("proxy is used by {named}; replace it there or take it out first")
         );
         assert_eq!(
             refused_message(db.delete_egress_interface(egress.id)),
@@ -354,7 +356,7 @@ fn a_refused_delete_names_what_holds_the_item() {
         assert_eq!(
             refused_message(db.delete_proxy_profile(1)),
             format!(
-                "proxy belongs to pool {}; remove it from the pool first",
+                "proxy is used by pool {}; replace it there or take it out first",
                 pool.id
             )
         );
@@ -396,6 +398,204 @@ fn proxy_references_in_later_legs_and_chain_hops_are_protected() {
     for id in 1..=2 {
         assert_eq!(refused(db.delete_proxy_profile(id)), "PROXY_IN_USE");
     }
+}
+
+fn ladder(rungs: Vec<Rung>, direct_fallback: bool) -> RoutingPolicy {
+    RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            },
+        }],
+        failover: Failover::Hold,
+        ..Default::default()
+    }
+}
+
+fn stored_legs(db: &Database, consumer: Consumer) -> Vec<RouteLeg> {
+    db.proxy_routing_policy(consumer).unwrap().legs
+}
+
+fn proxy_ids(db: &Database) -> Vec<u32> {
+    let profiles = db.list_proxy_profiles().unwrap();
+    profiles.iter().map(|profile| profile.id).collect()
+}
+
+const TORRENTS: Consumer = Consumer::Torrent(TorrentScope::Default);
+
+// Proxies 1 to 5; 1 on two routes of its own, in a chain, and in a pool a
+// route uses, and 5 on a route that has nothing to do with it.
+fn proxy_in_use_everywhere() -> (Database, ProxyPool) {
+    let db = Database::open_in_memory().unwrap();
+    let pool = pool(&db);
+    for id in 4..=5 {
+        db.save_proxy_profile(&profile(id)).unwrap();
+    }
+    let proxy = |id| Rung::Proxy { id };
+    for (consumer, policy) in [
+        (Consumer::Outbound, ladder(vec![proxy(1)], true)),
+        (TORRENTS, ladder(vec![proxy(1), proxy(4)], false)),
+        (
+            Consumer::Rss(1),
+            ladder(vec![Rung::Chain { ids: vec![3, 1] }, proxy(5)], false),
+        ),
+        (
+            Consumer::Rss(2),
+            ladder(vec![Rung::Pool { id: pool.id }], false),
+        ),
+        (Consumer::Rss(3), ladder(vec![proxy(5)], false)),
+    ] {
+        db.save_proxy_routing_policy(consumer, &policy).unwrap();
+    }
+    (db, pool)
+}
+
+// A refused delete names everything that uses the proxy, not the first of it.
+#[test]
+fn a_refused_proxy_delete_names_every_pool_and_route() {
+    let (db, pool) = proxy_in_use_everywhere();
+    let StateError::Refused(refusal) = db.delete_proxy_profile(1).unwrap_err() else {
+        panic!("not a refusal");
+    };
+    assert_eq!(refusal.code, "PROXY_IN_POOL");
+    assert_eq!(
+        serde_json::Value::Object(refusal.params),
+        serde_json::json!({
+            "poolId": pool.id,
+            "pools": [pool.id],
+            "routes": ["outbound", "rss:1", "torrent:default"],
+        })
+    );
+}
+
+// A deleted proxy's replacement takes its place wherever it was, and nothing
+// else about a route changes: not whether it may go direct, not its failover,
+// not the DNS profile its names follow.
+#[test]
+fn a_deleted_proxy_is_replaced_wherever_it_was_used() {
+    let (db, pool) = proxy_in_use_everywhere();
+    let untouched = db.proxy_routing_policy(Consumer::Rss(3)).unwrap();
+    let mut names = db.proxy_routing_policy(Consumer::Outbound).unwrap();
+    assert_eq!(names.dns_profile_id, Some(0));
+
+    db.remove_proxy_profile(1, ProxyRemoval::Replaced(4))
+        .unwrap();
+
+    assert_eq!(proxy_ids(&db), [2, 3, 4, 5]);
+    assert_eq!(db.list_proxy_pools().unwrap()[0].member_ids, [4, 2]);
+    names.proxy_ids = vec![4];
+    names.legs = ladder(vec![Rung::Proxy { id: 4 }], true).legs;
+    assert_eq!(db.proxy_routing_policy(Consumer::Outbound).unwrap(), names);
+    // On the ladder already, it is not listed twice.
+    let torrents = db.proxy_routing_policy(TORRENTS).unwrap();
+    assert_eq!(
+        torrents.legs,
+        ladder(vec![Rung::Proxy { id: 4 }], false).legs
+    );
+    assert_eq!(torrents.failover, Failover::Hold);
+    assert!(!torrents.allow_direct);
+    assert_eq!(
+        stored_legs(&db, Consumer::Rss(1)),
+        ladder(
+            vec![Rung::Chain { ids: vec![3, 4] }, Rung::Proxy { id: 5 }],
+            false
+        )
+        .legs
+    );
+    let pooled = db.proxy_routing_policy(Consumer::Rss(2)).unwrap();
+    assert_eq!(
+        pooled.legs,
+        ladder(vec![Rung::Pool { id: pool.id }], false).legs
+    );
+    assert_eq!(pooled.proxy_ids, [4, 2]);
+    assert_eq!(
+        db.proxy_routing_policy(Consumer::Rss(3)).unwrap(),
+        untouched
+    );
+}
+
+// A replacement the routes or the pools would refuse in a save is refused
+// here as well, and the proxy stays with everything that used it.
+#[test]
+fn a_replacement_that_cannot_take_the_place_changes_nothing() {
+    let (db, _) = proxy_in_use_everywhere();
+    let mut other_kind = profile(6);
+    other_kind.kind = ProxyKind::HttpConnect;
+    db.save_proxy_profile(&other_kind).unwrap();
+    let routes = || {
+        let mut routes = db.list_proxy_routes().unwrap();
+        routes.sort_by(|a, b| a.0.cmp(&b.0));
+        routes
+    };
+    let before = routes();
+    for (with, code) in [
+        (1, "PROXY_NOT_FOUND"),
+        (99, "PROXY_NOT_FOUND"),
+        // A hop of the same chain.
+        (3, "ROUTE_PROXY_REPEATED"),
+        (6, "POOL_MEMBER_KIND_MISMATCH"),
+    ] {
+        let refusal = db.remove_proxy_profile(1, ProxyRemoval::Replaced(with));
+        assert_eq!(refused(refusal), code, "replaced by {with}");
+        assert_eq!(routes(), before);
+        assert_eq!(db.list_proxy_pools().unwrap()[0].member_ids, [1, 2]);
+        assert_eq!(proxy_ids(&db), [1, 2, 3, 4, 5, 6]);
+    }
+}
+
+// Taking a proxy out never leaves a route without one, one that may go direct
+// included, and refuses the whole delete naming each route it would.
+#[test]
+fn a_proxy_is_taken_out_only_where_another_stays() {
+    let (db, mut pool) = proxy_in_use_everywhere();
+    pool.member_ids = vec![1];
+    db.update_proxy_pool(&pool).unwrap();
+    let StateError::Refused(refusal) = db
+        .remove_proxy_profile(1, ProxyRemoval::TakenOut)
+        .unwrap_err()
+    else {
+        panic!("not a refusal");
+    };
+    assert_eq!(refusal.code, "PROXY_LAST_ON_ROUTE");
+    assert_eq!(
+        serde_json::Value::Object(refusal.params),
+        serde_json::json!({ "routes": ["outbound", "rss:2"] })
+    );
+    assert_eq!(proxy_ids(&db), [1, 2, 3, 4, 5]);
+    assert_eq!(stored_legs(&db, TORRENTS).len(), 1);
+
+    // With another proxy on each, it goes from all of them. A chain it was a
+    // hop of goes whole.
+    pool.member_ids = vec![1, 2];
+    db.update_proxy_pool(&pool).unwrap();
+    let both = vec![Rung::Proxy { id: 1 }, Rung::Proxy { id: 5 }];
+    db.save_proxy_routing_policy(Consumer::Outbound, &ladder(both, true))
+        .unwrap();
+    db.remove_proxy_profile(1, ProxyRemoval::TakenOut).unwrap();
+    assert_eq!(proxy_ids(&db), [2, 3, 4, 5]);
+    assert_eq!(db.list_proxy_pools().unwrap()[0].member_ids, [2]);
+    for (consumer, left, direct) in [
+        (Consumer::Outbound, 5, true),
+        (TORRENTS, 4, false),
+        (Consumer::Rss(1), 5, false),
+    ] {
+        assert_eq!(
+            stored_legs(&db, consumer),
+            ladder(vec![Rung::Proxy { id: left }], direct).legs
+        );
+    }
+
+    // A pool no route uses may be left empty.
+    db.save_proxy_routing_policy(
+        Consumer::Rss(2),
+        &ladder(vec![Rung::Proxy { id: 3 }], false),
+    )
+    .unwrap();
+    db.remove_proxy_profile(2, ProxyRemoval::TakenOut).unwrap();
+    assert!(db.list_proxy_pools().unwrap()[0].member_ids.is_empty());
 }
 
 #[test]

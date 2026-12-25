@@ -24,6 +24,30 @@ use weaver_server_db::persistence::StateError;
 // How often a linked account's list is read again.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
+// How soon after a failing proxy was given a new key it may be given another:
+// this at first, twice as long after each try that did not mend it, and this
+// at most. One that worked since starts over at the first.
+pub const MEND_AGAIN_FIRST: Duration = Duration::from_secs(5 * 60);
+pub const MEND_AGAIN_MOST: Duration = Duration::from_secs(60 * 60);
+
+// The last try at a failing proxy.
+#[derive(Debug, Clone, Copy)]
+struct Mend {
+    at: tokio::time::Instant,
+    // How many tries in a row have not mended it, this one counted.
+    tries: u32,
+    // The failure it was for.
+    failure: std::time::Instant,
+}
+
+impl Mend {
+    // When the next try may come.
+    fn next(&self) -> tokio::time::Instant {
+        let doubled = 1 << self.tries.saturating_sub(1).min(8);
+        self.at + (MEND_AGAIN_FIRST * doubled).min(MEND_AGAIN_MOST)
+    }
+}
+
 // What happens to the routes after the service saved proxies: they reload,
 // and the usenet connections that go through a changed proxy are rebuilt.
 pub trait ProxiesChanged: Send + Sync {
@@ -79,8 +103,19 @@ pub struct RefreshReport {
     pub account: VpnAccount,
     // The list differed from the stored one.
     pub changed: bool,
-    // Proxies whose server moved address or changed key, now updated.
+    // Proxies whose server moved address or changed key, or that were given
+    // a new key of their own, now updated.
     pub updated_proxies: Vec<u32>,
+}
+
+// Which proxies a refresh gives a new key, where the account's provider
+// registers them. A new key ends the proxy's connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Renew {
+    // Every one: the operator asked.
+    Every,
+    // Those not known to work: a proxy that carries connections is left be.
+    NotWorking,
 }
 
 #[derive(Clone)]
@@ -102,6 +137,9 @@ struct Inner {
     // When each account's list was last read successfully, in this run, as
     // wall-clock milliseconds for the operator.
     refreshed_ms: Mutex<HashMap<u32, i64>>,
+    // Each failing proxy's last try, by its id. Not stored: a restart tries
+    // again at once.
+    mends: Mutex<HashMap<u32, Mend>>,
     // One refresh at a time per instance.
     refreshing: tokio::sync::Mutex<()>,
     // The highest id unlinked in this run: no account linked later takes
@@ -144,6 +182,7 @@ impl VpnAccountsService {
                 wake: Notify::new(),
                 checked: Mutex::default(),
                 refreshed_ms: Mutex::default(),
+                mends: Mutex::default(),
                 refreshing: tokio::sync::Mutex::new(()),
                 unlinked: AtomicU32::new(0),
             }),
@@ -177,16 +216,18 @@ impl VpnAccountsService {
         &self.inner.db
     }
 
-    // Links an account of `provider`: the pasted configuration's tunnel,
-    // and a sign-in for a provider that has one. The list is read before
-    // anything is stored, so an account that cannot list is not kept.
+    // Links an account of `provider`: the pasted configuration's tunnel, for
+    // a provider whose proxies take theirs from one, and a sign-in for a
+    // provider that has one. The list is read before anything is stored, so
+    // an account that cannot list is not kept.
     pub async fn link(
         &self,
         provider: &str,
         label: &str,
-        tunnel: AccountTunnel,
+        tunnel: impl Into<Option<AccountTunnel>>,
         sign_in: Option<SignInRequest>,
     ) -> Result<SignInStep, StateError> {
+        let tunnel = tunnel.into();
         let provider = self
             .inner
             .registry
@@ -195,16 +236,28 @@ impl VpnAccountsService {
             .clone();
         let descriptor = provider.descriptor();
         let label = account_label(label, descriptor)?;
-        tunnel.validate(&descriptor.wireguard)?;
+        let tunnel = match (descriptor.tunnel, tunnel) {
+            (TunnelSource::Configuration, Some(tunnel)) => {
+                tunnel.validate(&descriptor.wireguard)?;
+                tunnel
+            }
+            (TunnelSource::Configuration, None) => {
+                return Err(refused(VpnProviderRefusal::ConfigurationMissing));
+            }
+            (TunnelSource::Registered, None) => AccountTunnel::none(),
+            (TunnelSource::Registered, Some(_)) => {
+                return Err(refused(VpnProviderRefusal::ConfigurationNotTaken));
+            }
+        };
         let session = match (descriptor.sign_in, sign_in) {
             (SignInKind::None, None) => None,
             (SignInKind::None, Some(_)) => {
                 return Err(refused(VpnProviderRefusal::SignInNotSupported));
             }
-            (SignInKind::EmailPassword, None) => {
+            (SignInKind::EmailPassword | SignInKind::UsernamePassword, None) => {
                 return Err(refused(VpnProviderRefusal::CredentialsMissing));
             }
-            (SignInKind::EmailPassword, Some(request)) => {
+            (SignInKind::EmailPassword | SignInKind::UsernamePassword, Some(request)) => {
                 match provider.sign_in(self.inner.http.as_ref(), request).await? {
                     SignInOutcome::Session(session) => Some(session),
                     SignInOutcome::TotpRequired => return Ok(SignInStep::TotpRequired),
@@ -286,9 +339,18 @@ impl VpnAccountsService {
 
     // Reads the account's list again and stores it when it changed. A proxy
     // made from a server that moved address or changed key is updated
-    // through the normal save, with a new revision. A proxy whose server is
-    // no longer listed is left as it is.
+    // through the normal save, with a new revision, and so is each proxy of
+    // a provider that registers keys, with a new one. A proxy whose server
+    // is no longer listed is left as it is.
     pub async fn refresh(&self, account_id: u32) -> Result<RefreshReport, StateError> {
+        self.refresh_renewing(account_id, Renew::Every).await
+    }
+
+    async fn refresh_renewing(
+        &self,
+        account_id: u32,
+        renew: Renew,
+    ) -> Result<RefreshReport, StateError> {
         let _one = self.inner.refreshing.lock().await;
         let account = self.account(account_id).await?;
         if account.state == VpnAccountState::NeedsSignIn {
@@ -300,28 +362,33 @@ impl VpnAccountsService {
             .require(&account.provider)
             .map_err(refused)?
             .clone();
-        let db = self.inner.db.clone();
-        let session = blocking(move || db.vpn_account_session(account_id)).await?;
-        let needs_session = provider.descriptor().sign_in != SignInKind::None;
-        let fetched = if needs_session && session.is_none() {
-            Err(VpnProviderRefusal::SessionRejected)
-        } else {
-            provider
-                .fetch_servers(self.inner.http.as_ref(), session.as_ref())
-                .await
-        };
-        let servers = match fetched {
+        let session = self.session(account_id, provider.as_ref()).await?;
+        let servers = match provider
+            .fetch_servers(self.inner.http.as_ref(), session.as_ref())
+            .await
+        {
             Ok(servers) => servers,
-            Err(VpnProviderRefusal::SessionRejected) => {
-                let db = self.inner.db.clone();
-                blocking(move || db.mark_vpn_account_needs_sign_in(account_id)).await?;
-                return Err(refused(VpnProviderRefusal::SessionRejected));
-            }
-            Err(refusal) => return Err(refused(refusal)),
+            Err(refusal) => return Err(self.failed(account_id, refusal).await),
         };
         self.mark_checked(account_id);
         self.mark_refreshed(account_id);
-        let updated_proxies = self.follow_servers(account_id, &servers).await?;
+        let (updated_proxies, unrenewed) = match provider.descriptor().tunnel {
+            TunnelSource::Configuration => (self.follow_servers(account_id, &servers).await?, None),
+            TunnelSource::Registered => {
+                let listed: HashSet<String> =
+                    servers.iter().map(ProviderServer::endpoint).collect();
+                let health = self.inner.proxies.network.route_health();
+                let chosen = |link: &VpnProxyLink| {
+                    listed.contains(&link.endpoint)
+                        && (renew == Renew::Every
+                            || !health
+                                .as_ref()
+                                .is_some_and(|health| health.proxy_working(link.proxy_id)))
+                };
+                self.renew_tunnels(account_id, provider.as_ref(), session.as_ref(), chosen)
+                    .await?
+            }
+        };
         let db = self.inner.db.clone();
         let (changed, account) = blocking(move || {
             let changed = db.replace_vpn_servers(account_id, &servers, now_ms())?;
@@ -331,11 +398,179 @@ impl VpnAccountsService {
             Ok((changed, account))
         })
         .await?;
+        // What was renewed is saved; a proxy left on its old key is told.
+        if let Some(refusal) = unrenewed {
+            return Err(refused(refusal));
+        }
         Ok(RefreshReport {
             account,
             changed,
             updated_proxies,
         })
+    }
+
+    // The account's session, renewed first where its provider says so; none
+    // for a provider with no sign-in. The caller holds `refreshing`.
+    async fn session(
+        &self,
+        account_id: u32,
+        provider: &dyn VpnProvider,
+    ) -> Result<Option<SessionBlob>, StateError> {
+        let db = self.inner.db.clone();
+        let Some(session) = blocking(move || db.vpn_account_session(account_id)).await? else {
+            return match provider.descriptor().sign_in {
+                SignInKind::None => Ok(None),
+                SignInKind::EmailPassword | SignInKind::UsernamePassword => Err(self
+                    .failed(account_id, VpnProviderRefusal::SessionRejected)
+                    .await),
+            };
+        };
+        match provider
+            .renew_session(self.inner.http.as_ref(), &session)
+            .await
+        {
+            Ok(None) => Ok(Some(session)),
+            Ok(Some(renewed)) => {
+                let db = self.inner.db.clone();
+                let stored = renewed.clone();
+                blocking(move || db.update_vpn_account_session(account_id, &stored)).await?;
+                Ok(Some(renewed))
+            }
+            Err(refusal) => Err(self.failed(account_id, refusal).await),
+        }
+    }
+
+    // The error for `refusal`, once an account whose session the provider
+    // rejected is marked as needing to sign in.
+    async fn failed(&self, account_id: u32, refusal: VpnProviderRefusal) -> StateError {
+        if refusal == VpnProviderRefusal::SessionRejected {
+            let db = self.inner.db.clone();
+            if let Err(error) =
+                blocking(move || db.mark_vpn_account_needs_sign_in(account_id)).await
+            {
+                return error;
+            }
+        }
+        refused(refusal)
+    }
+
+    // Gives a key registered now to each proxy `chosen` among those made from
+    // the account's servers, and returns the proxies updated and why one that
+    // should have been was not. The provider is asked with no lock on the
+    // proxies held, and the keys go on the proxies as they are saved by then.
+    // The caller holds `refreshing`.
+    async fn renew_tunnels(
+        &self,
+        account_id: u32,
+        provider: &dyn VpnProvider,
+        session: Option<&SessionBlob>,
+        chosen: impl Fn(&VpnProxyLink) -> bool + Send,
+    ) -> Result<(Vec<u32>, Option<VpnProviderRefusal>), StateError> {
+        let (links, profiles) = self.linked_proxies(account_id).await?;
+        let (ids, requests): (Vec<u32>, Vec<TunnelRequest>) = links
+            .into_iter()
+            .filter(|link| chosen(link))
+            .map(|link| {
+                let request = TunnelRequest {
+                    current_host: profiles
+                        .get(&link.proxy_id)
+                        .map(|profile| profile.host.clone()),
+                    endpoint: link.endpoint,
+                };
+                (link.proxy_id, request)
+            })
+            .unzip();
+        if ids.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let answers = match provider
+            .register_tunnels(self.inner.http.as_ref(), session, &requests)
+            .await
+        {
+            Ok(answers) => answers,
+            Err(refusal) => return Err(self.failed(account_id, refusal).await),
+        };
+        let mut unrenewed = None;
+        let mut registered = HashMap::with_capacity(ids.len());
+        for (id, answer) in ids.into_iter().zip(answers) {
+            match answer {
+                Ok(tunnel) => {
+                    registered.insert(id, tunnel);
+                }
+                Err(refusal) => {
+                    tracing::warn!(account = account_id, proxy = id, %refusal, "could not renew a VPN proxy's key");
+                    unrenewed.get_or_insert(refusal);
+                }
+            }
+        }
+        if registered.is_empty() {
+            return Ok((Vec::new(), unrenewed));
+        }
+
+        let _guard = self.inner.proxies.mutations.lock().await;
+        // Read again: a proxy may have been edited or deleted meanwhile.
+        let (links, mut profiles) = self.linked_proxies(account_id).await?;
+        let mut updates = Vec::with_capacity(registered.len());
+        for link in links {
+            let (Some(tunnel), Some(existing)) = (
+                registered.remove(&link.proxy_id),
+                profiles.remove(&link.proxy_id),
+            ) else {
+                continue;
+            };
+            let mut profile = existing.clone();
+            tunnel.apply(&mut profile);
+            let Some(revision) = profile.saved_revision(Some(&existing)) else {
+                continue;
+            };
+            profile.revision = revision;
+            updates.push((profile, link.endpoint));
+        }
+        Ok((self.save_linked(account_id, updates).await?, unrenewed))
+    }
+
+    // The links to the account's servers, and the proxies by id.
+    async fn linked_proxies(
+        &self,
+        account_id: u32,
+    ) -> Result<(Vec<VpnProxyLink>, HashMap<u32, ProxyProfile>), StateError> {
+        let db = self.inner.db.clone();
+        blocking(move || {
+            let links = db.vpn_proxy_links(Some(account_id))?;
+            if links.is_empty() {
+                return Ok((links, HashMap::new()));
+            }
+            let profiles = db.list_proxy_profiles()?;
+            Ok((
+                links,
+                profiles
+                    .into_iter()
+                    .map(|profile| (profile.id, profile))
+                    .collect(),
+            ))
+        })
+        .await
+    }
+
+    // Saves changed proxies of the account together, reloads the routes, and
+    // returns their ids. The caller holds the proxies' `mutations`.
+    async fn save_linked(
+        &self,
+        account_id: u32,
+        updates: Vec<(ProxyProfile, String)>,
+    ) -> Result<Vec<u32>, StateError> {
+        if updates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.inner.db.clone();
+        let saved = blocking(move || db.save_vpn_proxy_profiles(account_id, updates)).await?;
+        let ids: Vec<u32> = saved.iter().map(|profile| profile.id).collect();
+        self.inner
+            .changed
+            .proxies_changed(ids.clone())
+            .await
+            .map_err(StateError::Database)?;
+        Ok(ids)
     }
 
     // Moves each proxy made from the account's servers to its server's
@@ -406,18 +641,7 @@ impl VpnAccountsService {
             profile.revision = revision;
             updates.push((profile, endpoint));
         }
-        if updates.is_empty() {
-            return Ok(Vec::new());
-        }
-        let db = self.inner.db.clone();
-        let saved = blocking(move || db.save_vpn_proxy_profiles(account_id, updates)).await?;
-        let ids: Vec<u32> = saved.iter().map(|profile| profile.id).collect();
-        self.inner
-            .changed
-            .proxies_changed(ids.clone())
-            .await
-            .map_err(StateError::Database)?;
-        Ok(ids)
+        self.save_linked(account_id, updates).await
     }
 
     // Unlinks the account: its servers go, and its proxies stay, no longer
@@ -441,7 +665,8 @@ impl VpnAccountsService {
     }
 
     // Makes one WireGuard proxy per chosen server, with the account's
-    // tunnel and the editor's defaults, saved together.
+    // tunnel, or a key registered at the server where the provider takes
+    // them, and the editor's defaults, saved together.
     pub async fn create_proxies(
         &self,
         account_id: u32,
@@ -455,27 +680,27 @@ impl VpnAccountsService {
             return Err(refused(VpnProviderRefusal::ServerSelectionInvalid));
         }
         let account = self.account(account_id).await?;
-        let descriptor = self
+        let provider = self
             .inner
             .registry
             .require(&account.provider)
             .map_err(refused)?
-            .descriptor();
+            .clone();
+        let descriptor = provider.descriptor();
+        let mut registered = match descriptor.tunnel {
+            TunnelSource::Configuration => HashMap::new(),
+            TunnelSource::Registered => {
+                self.register_new(&account, provider.as_ref(), &endpoints)
+                    .await?
+            }
+        };
         let _guard = self.inner.proxies.mutations.lock().await;
         let db = self.inner.db.clone();
         let saved = blocking(move || {
             let tunnel = db
                 .vpn_account_tunnel(account_id)?
                 .ok_or_else(|| StateError::Database("VPN account tunnel unreadable".into()))?;
-            let servers: HashMap<String, ProviderServer> = db
-                .vpn_servers_at(account_id, &endpoints)?
-                .into_iter()
-                .map(|server| (server.endpoint(), server))
-                .collect();
-            let profiles = db.list_proxy_profiles()?;
-            if profiles.len() + endpoints.len() > MAX_PROXY_PROFILES {
-                return Err(NetworkRefusal::ProxyLimitReached.into());
-            }
+            let (servers, profiles) = selection(&db, account_id, &endpoints)?;
             let mut next_id = profiles.iter().map(|profile| profile.id).max().unwrap_or(0);
             let mut names: Vec<String> = profiles
                 .iter()
@@ -483,17 +708,18 @@ impl VpnAccountsService {
                 .collect();
             let mut made = Vec::with_capacity(endpoints.len());
             for endpoint in &endpoints {
-                let server = servers
-                    .get(endpoint)
-                    .ok_or_else(|| refused(VpnProviderRefusal::ServerNotFound))?;
+                let server = &servers[endpoint];
                 next_id = next_id
                     .checked_add(1)
                     .ok_or_else(|| StateError::Database("proxy IDs exhausted".into()))?;
                 let name =
                     unique_proxy_name(server.display_name(), names.iter().map(String::as_str));
                 names.push(name.clone());
-                let profile =
+                let mut profile =
                     proxy_from_server(next_id, name, server, &tunnel, &descriptor.wireguard);
+                if let Some(tunnel) = registered.remove(endpoint) {
+                    tunnel.apply(&mut profile);
+                }
                 made.push((profile, endpoint.clone()));
             }
             db.save_vpn_proxy_profiles(account_id, made)
@@ -506,6 +732,45 @@ impl VpnAccountsService {
             .await
             .map_err(StateError::Database)?;
         Ok(saved)
+    }
+
+    // A key registered for each chosen server, by its endpoint: all or none.
+    // The choice is checked first, so one that cannot be saved asks nothing.
+    async fn register_new(
+        &self,
+        account: &VpnAccount,
+        provider: &dyn VpnProvider,
+        endpoints: &[String],
+    ) -> Result<HashMap<String, RegisteredTunnel>, StateError> {
+        let _one = self.inner.refreshing.lock().await;
+        let account_id = account.id;
+        if self.account(account_id).await?.state == VpnAccountState::NeedsSignIn {
+            return Err(refused(VpnProviderRefusal::AccountNeedsSignIn));
+        }
+        let db = self.inner.db.clone();
+        let chosen = endpoints.to_vec();
+        blocking(move || selection(&db, account_id, &chosen).map(drop)).await?;
+        let session = self.session(account_id, provider).await?;
+        let requests: Vec<TunnelRequest> = endpoints
+            .iter()
+            .map(|endpoint| TunnelRequest {
+                endpoint: endpoint.clone(),
+                current_host: None,
+            })
+            .collect();
+        let answers = match provider
+            .register_tunnels(self.inner.http.as_ref(), session.as_ref(), &requests)
+            .await
+        {
+            Ok(answers) => answers,
+            Err(refusal) => return Err(self.failed(account_id, refusal).await),
+        };
+        endpoints
+            .iter()
+            .cloned()
+            .zip(answers)
+            .map(|(endpoint, answer)| Ok((endpoint, answer.map_err(refused)?)))
+            .collect()
     }
 
     async fn account(&self, account_id: u32) -> Result<VpnAccount, StateError> {
@@ -576,7 +841,7 @@ impl VpnAccountsService {
                 next = next.min(due);
                 continue;
             }
-            if let Err(error) = self.refresh(account.id).await {
+            if let Err(error) = self.refresh_renewing(account.id, Renew::NotWorking).await {
                 // A failed read waits a day, as a successful one does; the
                 // operator can refresh at once.
                 tracing::warn!(account = account.id, provider = %account.provider, %error, "VPN provider list refresh failed");
@@ -586,27 +851,161 @@ impl VpnAccountsService {
         Some(next)
     }
 
-    // The daily refresh. With no linked account it waits for one to be
-    // linked and contacts nothing.
+    // Gives a new key to each failing proxy whose provider registers them,
+    // no sooner after its last than `Mend` says, and returns when the next
+    // try is due should one still fail then. Nothing of a route is changed:
+    // one with no fallback stays down until its proxy works.
+    pub async fn mend_failing(&self) -> Option<tokio::time::Instant> {
+        let failing = self.inner.proxies.network.route_health()?.proxies_failing();
+        if failing.is_empty() {
+            return None;
+        }
+        let db = self.inner.db.clone();
+        let read = blocking(move || Ok((db.list_vpn_accounts()?, db.vpn_proxy_links(None)?)));
+        let (accounts, links) = match read.await {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the VPN provider accounts' proxies");
+                return Some(tokio::time::Instant::now() + MEND_AGAIN_FIRST);
+            }
+        };
+        let registering: HashSet<u32> = accounts
+            .iter()
+            .filter(|account| account.state == VpnAccountState::Linked)
+            .filter(|account| {
+                self.inner
+                    .registry
+                    .get(&account.provider)
+                    .is_some_and(|provider| {
+                        provider.descriptor().tunnel == TunnelSource::Registered
+                    })
+            })
+            .map(|account| account.id)
+            .collect();
+        let now = tokio::time::Instant::now();
+        let mut next: Option<tokio::time::Instant> = None;
+        let mut due: HashMap<u32, HashSet<u32>> = HashMap::new();
+        {
+            let mut mends = self.inner.mends.lock().expect("mended proxies");
+            mends.retain(|_, mend| now.duration_since(mend.at) < 2 * MEND_AGAIN_MOST);
+            for link in links
+                .iter()
+                .filter(|link| registering.contains(&link.account_id))
+            {
+                let Some(failure) = failing.get(&link.proxy_id) else {
+                    continue;
+                };
+                let last = mends.get(&link.proxy_id).copied();
+                // It worked since the last try, so that try mended it.
+                let mended =
+                    last.is_some_and(|last| failure.worked && failure.since != last.failure);
+                let tries = last.filter(|_| !mended).map_or(0, |last| last.tries);
+                let mend = match last {
+                    Some(last) if (Mend { tries, ..last }).next() > now => Mend { tries, ..last },
+                    _ => {
+                        due.entry(link.account_id)
+                            .or_default()
+                            .insert(link.proxy_id);
+                        Mend {
+                            at: now,
+                            tries: tries + 1,
+                            failure: failure.since,
+                        }
+                    }
+                };
+                next = Some(next.map_or(mend.next(), |next| next.min(mend.next())));
+                mends.insert(link.proxy_id, mend);
+            }
+        }
+        for (account_id, ids) in due {
+            match self.mend(account_id, &ids).await {
+                Ok(renewed) => {
+                    tracing::info!(account = account_id, proxies = ?renewed, "gave failing VPN proxies new keys");
+                }
+                Err(error) => {
+                    tracing::warn!(account = account_id, proxies = ?ids, %error, "could not give failing VPN proxies new keys");
+                }
+            }
+        }
+        next
+    }
+
+    async fn mend(&self, account_id: u32, ids: &HashSet<u32>) -> Result<Vec<u32>, StateError> {
+        let _one = self.inner.refreshing.lock().await;
+        let account = self.account(account_id).await?;
+        if account.state == VpnAccountState::NeedsSignIn {
+            return Err(refused(VpnProviderRefusal::AccountNeedsSignIn));
+        }
+        let provider = self
+            .inner
+            .registry
+            .require(&account.provider)
+            .map_err(refused)?
+            .clone();
+        let session = self.session(account_id, provider.as_ref()).await?;
+        let chosen = |link: &VpnProxyLink| ids.contains(&link.proxy_id);
+        let (renewed, unrenewed) = self
+            .renew_tunnels(account_id, provider.as_ref(), session.as_ref(), chosen)
+            .await?;
+        match unrenewed {
+            Some(refusal) if renewed.is_empty() => Err(refused(refusal)),
+            _ => Ok(renewed),
+        }
+    }
+
+    // The daily refresh, and a new key for a proxy that fails, when it does.
+    // With no linked account it waits for one to be linked and contacts
+    // nothing.
     pub fn start_background_loop(&self) -> JoinHandle<()> {
         let service = self.clone();
+        let failing = self
+            .inner
+            .proxies
+            .network
+            .route_health()
+            .map(|health| health.failing_told())
+            .unwrap_or_default();
         tokio::spawn(async move {
             loop {
                 let wake = service.inner.wake.notified();
                 tokio::pin!(wake);
                 wake.as_mut().enable();
-                match service.refresh_due().await {
-                    None => wake.await,
-                    Some(next) => {
-                        tokio::select! {
-                            () = tokio::time::sleep_until(next) => {}
-                            () = wake => {}
-                        }
-                    }
+                let Some(refresh) = service.refresh_due().await else {
+                    wake.await;
+                    continue;
+                };
+                let mend = service.mend_failing().await;
+                let next = mend.map_or(refresh, |mend| mend.min(refresh));
+                tokio::select! {
+                    () = tokio::time::sleep_until(next) => {}
+                    () = wake => {}
+                    () = failing.notified() => {}
                 }
             }
         })
     }
+}
+
+// The chosen servers by endpoint, each one listed, and the saved proxies,
+// with room for one more per server.
+fn selection(
+    db: &Database,
+    account_id: u32,
+    endpoints: &[String],
+) -> Result<(HashMap<String, ProviderServer>, Vec<ProxyProfile>), StateError> {
+    let servers: HashMap<String, ProviderServer> = db
+        .vpn_servers_at(account_id, endpoints)?
+        .into_iter()
+        .map(|server| (server.endpoint(), server))
+        .collect();
+    let profiles = db.list_proxy_profiles()?;
+    if profiles.len() + endpoints.len() > MAX_PROXY_PROFILES {
+        return Err(NetworkRefusal::ProxyLimitReached.into());
+    }
+    if servers.len() != endpoints.len() {
+        return Err(refused(VpnProviderRefusal::ServerNotFound));
+    }
+    Ok((servers, profiles))
 }
 
 fn account_label(label: &str, descriptor: &ProviderDescriptor) -> Result<String, StateError> {

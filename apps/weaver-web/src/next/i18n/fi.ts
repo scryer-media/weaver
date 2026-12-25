@@ -1311,7 +1311,14 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint ei ole muotoa host:port.",
   "next.proxies.configBadNumber": "{{key}} ei ole luku.",
   "next.proxies.removeBody":
-    "Kaikki tämän välityspalvelimen kautta reititetty siirtyy seuraavalle reitilleen tai suoraan yhteyteen, jos se on sallittu.",
+    "Välityspalvelin ja sen tallennetut tunnukset poistetaan. Jos jokin käyttää sitä vielä, valitset, mitä se käyttää tilalla.",
+  "next.proxies.useInstead": "Käytä tilalla",
+  "next.proxies.chooseInstead": "Valitse välityspalvelin",
+  "next.proxies.takeOut": "Ei mitään: poista vain",
+  "next.proxies.useInsteadHelp":
+    "Kaikki tätä välityspalvelinta käyttänyt siirtyy valitsemaasi. Mitään reittiä ei vaihdeta suoraan yhteyteen.",
+  "next.proxies.inUseByBoth":
+    "Yhä käytössä: {{routes}}. Lisäksi poolissa: {{pools}}.",
   "next.proxies.forgetKey": "Unohda avain",
   "next.proxies.forgetBody":
     "Seuraava yhteys luottaa mihin tahansa avaimeen, jonka isäntä esittää. Tee tämä vain, jos tiedät isännän rakennetun uudelleen.",
@@ -2356,10 +2363,10 @@ export const nextFi: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Tätä välityspalvelinta muutettiin muualla. Avaa se uudelleen ja yritä uudelleen.",
   "next.refusal.PROXY_NOT_FOUND": "Tätä välityspalvelinta ei enää ole.",
-  "next.refusal.PROXY_IN_POOL":
-    "Tämä välityspalvelin on poolissa. Poista se ensin poolista.",
-  "next.refusal.PROXY_IN_USE":
-    "Jokin reitti käyttää yhä tätä välityspalvelinta.",
+  "next.refusal.PROXY_IN_POOL": "Yhä poolissa: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Yhä käytössä: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Ilman välityspalvelinta jäisi: {{routes}}. Valitse tilalle välityspalvelin tai muuta ensin reittiä.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Vain SSH-välityspalvelimilla on isäntäavain.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3449,6 +3456,8 @@ export const nextFi: LocaleDictionary = {
     "Luo WireGuard-määritys Mullvad-tilisivullasi.",
   "next.vpn.providerHelp.NORDVPN":
     "Käytä NordLynx (WireGuard) -määritystä yksityisavaimesi kanssa. Puuttuva osoite täydennetään.",
+  "next.vpn.providerHelp.PIA":
+    "Anna PIA-käyttäjätunnuksesi ja salasanasi. WireGuard-määritystä tai avainta ei tarvitse asettaa. Kun tili on linkitetty, lisää välityspalvelin, valitse ”{{start}}” ja alue: Weaver luo sille avaimen ja vaihtaa sen, jos se lakkaa toimimasta.",
   "next.vpn.providerHelp.PROTONVPN":
     "Luo WireGuard-määritys Proton VPN -tililläsi ja kirjaudu sitten sisään, jotta Weaver voi lukea palvelinluettelon.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3464,6 +3473,10 @@ export const nextFi: LocaleDictionary = {
     "Tilin on ensin kirjauduttava uudelleen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tämä palveluntarjoaja tarvitsee tilin sähköpostiosoitteen ja salasanan.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Tämä palveluntarjoaja tarvitsee tilin WireGuard-määrityksen.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Tämä palveluntarjoaja ei käytä WireGuard-määritystä. Weaver rekisteröi omat avaimensa.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Tätä palveluntarjoajaa ei tueta.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Tämä palveluntarjoaja ei käytä kirjautumista.",

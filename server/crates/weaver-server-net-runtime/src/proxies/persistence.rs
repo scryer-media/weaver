@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{Consumer, NetworkRefusal, ProxyProfile, RoutingPolicy};
+use super::{Consumer, NetworkRefusal, ProxyProfile, ProxyRemoval, RoutingPolicy};
 use crate::database::NetDatabase;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use weaver_server_db::persistence::StateError;
@@ -105,7 +105,13 @@ pub trait ProxiesPersistenceQueries {
         profiles: Vec<(ProxyProfile, String)>,
     ) -> Result<Vec<ProxyProfile>, StateError>;
     fn reset_proxy_host_key(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError>;
-    fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError>;
+    // Refused while a pool or a route still uses the proxy.
+    fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError> {
+        self.remove_proxy_profile(id, ProxyRemoval::Refused)
+    }
+    // Deletes the proxy and, in the same transaction, moves the pools and
+    // routes that still use it as `removal` says: all of it or none.
+    fn remove_proxy_profile(&self, id: u32, removal: ProxyRemoval) -> Result<(), StateError>;
     fn list_proxy_routes(&self) -> Result<Vec<(String, RoutingPolicy)>, StateError>;
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError>;
     // `consumer`'s route as saved, or `None` when it has no row.
@@ -190,42 +196,25 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         self.write_proxy_profile(profile, true, None)
     }
 
-    fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError> {
+    fn remove_proxy_profile(&self, id: u32, removal: ProxyRemoval) -> Result<(), StateError> {
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&store, "delete_proxy", |tx| {
                 Box::pin(async move {
                     super::network_persistence::lock_network(tx).await?;
-                    for row in tx
-                        .fetch_all("SELECT id, member_ids FROM proxy_pools ORDER BY id", &[])
-                        .await?
-                    {
-                        let members: Vec<u32> =
-                            serde_json::from_str(&row.text("member_ids")?).map_err(error)?;
-                        if members.contains(&id) {
-                            let pool = u32::try_from(row.i64("id")?).map_err(error)?;
-                            return Err(NetworkRefusal::ProxyInPool { pool }.into());
-                        }
-                    }
-                    for (holder, route) in super::network_persistence::routes_by_holder(tx).await? {
-                        if route.legs.iter().any(|leg| match &leg.path {
-                            super::LegPath::Direct => false,
-                            super::LegPath::Ladder { rungs, .. } => {
-                                rungs.iter().any(|rung| match rung {
-                                    super::Rung::Proxy { id: referenced } => *referenced == id,
-                                    super::Rung::Chain { ids } => ids.contains(&id),
-                                    super::Rung::Pool { .. } => false,
-                                })
-                            }
-                        }) {
-                            return Err(NetworkRefusal::ProxyInUse(holder).into());
-                        }
-                    }
+                    let moved = super::network_persistence::release_proxy(tx, id, removal).await?;
                     tx.execute(
                         "DELETE FROM proxy_profiles WHERE id = {}",
                         &[SqlArg::I64(i64::from(id))],
                     )
                     .await?;
+                    if !moved.is_empty() {
+                        super::network_persistence::validate_stored_network(
+                            tx,
+                            super::dns_persistence::Touched::Routes(&moved),
+                        )
+                        .await?;
+                    }
                     Ok(())
                 })
             })

@@ -775,3 +775,57 @@ fn a_chain_fails_now_when_any_of_its_hops_does() {
         Some(ProxyFault::ConnectionClosed.to_string())
     );
 }
+
+// A proxy works while any of its hops last said so, whatever egress or chain
+// the hop is on. One edited since has said nothing.
+#[test]
+fn a_proxy_works_while_any_hop_of_it_last_said_so() {
+    let egresses = [interface(1), interface(2)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let fault = ProxyFault::WireGuardKeyInvalid;
+    assert!(!health.proxy_working(4));
+    let alone = health.watcher(1, &[], 4, 1);
+    let chained = health.watcher(2, &[5], 4, 1);
+    alone.working();
+    assert!(health.proxy_working(4));
+    assert!(!health.proxy_working(5));
+    alone.failing(&fault);
+    assert!(!health.proxy_working(4));
+    chained.working();
+    assert!(health.proxy_working(4));
+    configure(&health, &egresses, &[wireguard(4, 2), wireguard(5, 1)]);
+    assert!(!health.proxy_working(4));
+}
+
+// A proxy fails while one of its hops does and none works. A hop above one
+// that fails, or on an egress that is down, says nothing of its own proxy.
+#[tokio::test]
+async fn a_failing_proxy_is_told_with_whether_it_worked_until_then() {
+    let egresses = [interface(1), interface(2)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let fault = ProxyFault::WireGuardKeyInvalid;
+    let worked = |id: u32| health.proxies_failing().get(&id).map(|proxy| proxy.worked);
+    let alone = health.watcher(1, &[], 4, 1);
+    let chained = health.watcher(1, &[5], 4, 1);
+    let carrier = health.watcher(1, &[], 5, 1);
+
+    alone.failing(&fault);
+    health.failing_told().notified().await;
+    assert_eq!(worked(4), Some(false));
+    alone.working();
+    assert_eq!(worked(4), None);
+    alone.failing(&fault);
+    assert_eq!(worked(4), Some(true));
+    // It works on another path, so its key is good.
+    chained.working();
+    assert_eq!(worked(4), None);
+
+    configure(&health, &egresses, &[wireguard(4, 2), wireguard(5, 1)]);
+    let chained = health.watcher(1, &[5], 4, 2);
+    carrier.failing(&fault);
+    chained.failing(&fault);
+    assert_eq!(worked(4), None);
+    assert_eq!(worked(5), Some(false));
+    health.egress(1, &down("Interface is down"));
+    assert!(health.proxies_failing().is_empty());
+}

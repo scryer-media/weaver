@@ -141,6 +141,43 @@ fn natpmp_needs_a_forwarding_server_and_the_configurations_flag() {
     }
 }
 
+// A registered tunnel replaces the key, the server and the address, and
+// leaves what the operator may have set on the proxy.
+#[test]
+fn a_registered_tunnel_replaces_the_key_and_keeps_the_operators_settings() {
+    let mut region = server(false);
+    region.entry_ipv4 = None;
+    region.public_key = String::new();
+    let registered = |host: &str| RegisteredTunnel {
+        private_key: KEY.into(),
+        host: host.into(),
+        port: 1337,
+        peer_public_key: PEER.into(),
+        tunnel_addresses: vec!["10.1.2.3/32".into()],
+        dns_servers: DNS.to_vec(),
+    };
+    let bare = WireGuardDefaults {
+        port: 1,
+        tunnel_addresses: &[],
+        dns_servers: &[],
+    };
+    let mut profile = proxy_from_server(4, "CH".into(), &region, &AccountTunnel::none(), &bare);
+    registered("192.0.2.1").apply(&mut profile);
+    profile.validate().unwrap();
+    assert_eq!((profile.host.as_str(), profile.port), ("192.0.2.1", 1337));
+    assert_eq!(profile.secrets.private_key.as_deref(), Some(KEY));
+    assert_eq!(profile.dns_servers, DNS.to_vec());
+
+    profile.dns_servers = vec!["10.7.7.7".parse().unwrap()];
+    profile.mtu = 1400;
+    profile.enabled = false;
+    registered("192.0.2.2").apply(&mut profile);
+    assert_eq!(profile.host, "192.0.2.2");
+    assert_eq!(profile.dns_servers, ["10.7.7.7".parse::<IpAddr>().unwrap()]);
+    assert_eq!((profile.mtu, profile.enabled), (1400, false));
+    assert!(!format!("{:?}", registered("192.0.2.2")).contains(KEY));
+}
+
 #[test]
 fn a_tunnel_with_a_bad_key_is_refused() {
     assert!(bare_tunnel(false).validate(&DEFAULTS).is_ok());

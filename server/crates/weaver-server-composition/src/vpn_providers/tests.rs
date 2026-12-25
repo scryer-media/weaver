@@ -10,7 +10,10 @@ use crate::persistence::connection::test_schema::create_postgres_test_schema;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::encryption::EncryptionKey;
 use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
-use crate::proxies::{ProxiesPersistenceQueries, ProxyProfile};
+use crate::proxies::{
+    Consumer, LegPath, ProxiesNetworkPersistenceQueries, ProxiesPersistenceQueries, ProxyKind,
+    ProxyPool, ProxyProfile, ProxyRemoval, RouteLeg, RoutingPolicy, Rung, SYSTEM_EGRESS_ID,
+};
 use weaver_server_net_runtime::vpn_providers::persistence::ServerAttribute;
 
 const KEY: &str = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
@@ -290,6 +293,42 @@ fn exercise(db: Database) {
             .len(),
         1
     );
+
+    // A linked proxy that is in use leaves with its link, and its replacement
+    // takes its place on the route and in the pool.
+    let mut spare = proxy_from_server(5, "spare".into(), &list[4], &tunnel(), &DEFAULTS);
+    spare.revision = 1;
+    db.save_vpn_proxy_profiles(account.id, vec![(spare, list[4].endpoint())])
+        .unwrap();
+    db.create_proxy_pool(&ProxyPool {
+        id: 0,
+        name: "Exits".into(),
+        kind: ProxyKind::WireGuard,
+        member_ids: vec![5],
+        enabled: true,
+    })
+    .unwrap();
+    let through = |id| RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Proxy { id }],
+                direct_fallback: false,
+            },
+        }],
+        ..Default::default()
+    };
+    db.save_proxy_routing_policy(Consumer::Outbound, &through(5))
+        .unwrap();
+    db.remove_proxy_profile(5, ProxyRemoval::Replaced(2))
+        .unwrap();
+    assert_eq!(linked(&db), all_linked);
+    assert_eq!(
+        db.proxy_routing_policy(Consumer::Outbound).unwrap().legs,
+        through(2).legs
+    );
+    assert_eq!(db.list_proxy_pools().unwrap()[0].member_ids, [2]);
 
     // A rejected session is marked once; unlinking keeps the proxy.
     db.mark_vpn_account_needs_sign_in(account.id).unwrap();

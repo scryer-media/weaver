@@ -491,7 +491,7 @@ test("a pool and a proxy open from anywhere on their line and from its Edit butt
   }
 });
 
-test("a proxy is removed from its own line once confirmed, and a refusal says why", async () => {
+test("a proxy is removed from its own line once confirmed, and one in a pool is taken out of it when asked", async () => {
   const page = await open();
   try {
     const proxies = page.locator("main");
@@ -506,15 +506,15 @@ test("a proxy is removed from its own line once confirmed, and a refusal says wh
       exact: true,
     });
 
-    // A pool's member is refused, and the dialog stays open to say so.
+    // A pool's member is refused, and the dialog stays open to name the pool.
+    // Leaving it there changes nothing.
     await action(line(page, "Relay"), "Remove").click();
     await action(confirm, "Remove proxy").click();
     await confirm
       .getByRole("alert")
-      .getByText("This proxy is in a pool. Remove it from the pool first.", {
-        exact: true,
-      })
+      .getByText("Still in a pool: Exits.", { exact: true })
       .waitFor();
+    assert.equal(await action(confirm, "Remove proxy").isDisabled(), true);
     await action(confirm, "Cancel").click();
     await confirm.waitFor({ state: "detached" });
     assert.equal(await line(page, "Relay").count(), 1);
@@ -530,8 +530,72 @@ test("a proxy is removed from its own line once confirmed, and a refusal says wh
       (request) => request.name === "DeleteProxyProfile",
     );
     assert.deepEqual(
-      removes.map((request) => request.variables.id),
-      [3, 2],
+      removes.map((request) => request.variables),
+      [
+        { id: 3, replaceWith: null, takeOut: false },
+        { id: 2, replaceWith: null, takeOut: false },
+      ],
+    );
+
+    // No other proxy is of the pool's kind, so it can only be taken out.
+    await action(line(page, "Relay"), "Remove").click();
+    await action(confirm, "Remove proxy").click();
+    await action(confirm, "Use instead").click();
+    assert.deepEqual(await page.getByRole("menuitemradio").allTextContents(), [
+      "Nothing: take it out",
+    ]);
+    await page.getByRole("menuitemradio").click();
+    await action(confirm, "Remove proxy").click();
+    await confirm.waitFor({ state: "detached" });
+    await line(page, "Relay").waitFor({ state: "detached" });
+  } finally {
+    await page.close();
+  }
+});
+
+test("a proxy a route uses says so from its editor too, and goes once the route has another", async () => {
+  const page = await open();
+  try {
+    await line(page, "Amsterdam").click();
+    const editor = page.getByRole("dialog", { name: "Amsterdam", exact: true });
+    await action(editor, "Remove proxy").click();
+    const confirm = page.getByRole("dialog", {
+      name: "Remove proxy",
+      exact: true,
+    });
+    await action(confirm, "Remove proxy").click();
+    const says = (text) =>
+      confirm.getByRole("alert").getByText(text, { exact: true }).waitFor();
+    await says("Still used by: Default outbound.");
+    const instead = action(confirm, "Use instead");
+    const choose = async (name) => {
+      await instead.click();
+      await page.getByRole("menuitemradio", { name, exact: true }).click();
+    };
+
+    // The route would be left with no proxy: it is not sent direct for it.
+    await choose("Nothing: take it out");
+    await action(confirm, "Remove proxy").click();
+    await says(
+      "This would leave no proxy for: Default outbound. Choose a proxy to use instead, or change the route first.",
+    );
+    await shot(page, "proxy-remove-in-use");
+
+    await choose("Seedbox");
+    await action(confirm, "Remove proxy").click();
+    await confirm.waitFor({ state: "detached" });
+    await editor.waitFor({ state: "detached" });
+    await line(page, "Amsterdam").waitFor({ state: "detached" });
+    const removes = (await daemon(page)).requests.filter(
+      (request) => request.name === "DeleteProxyProfile",
+    );
+    assert.deepEqual(
+      removes.map((request) => request.variables),
+      [
+        { id: 1, replaceWith: null, takeOut: false },
+        { id: 1, replaceWith: null, takeOut: true },
+        { id: 1, replaceWith: 2, takeOut: false },
+      ],
     );
   } finally {
     await page.close();

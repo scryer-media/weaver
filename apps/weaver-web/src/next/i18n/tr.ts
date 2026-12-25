@@ -1298,7 +1298,14 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint, host:port biçiminde değil.",
   "next.proxies.configBadNumber": "{{key}} bir sayı değil.",
   "next.proxies.removeBody":
-    "Bu proksi üzerinden yönlendirilen her şey bir sonraki rotasına ya da izin veriliyorsa doğrudan bağlantıya geri döner.",
+    "Proksi ve kayıtlı kimlik bilgileri silinir. Hâlâ kullanan bir şey varsa yerine ne kullanılacağını siz seçersiniz.",
+  "next.proxies.useInstead": "Yerine kullan",
+  "next.proxies.chooseInstead": "Bir proksi seçin",
+  "next.proxies.takeOut": "Hiçbiri: yalnızca çıkar",
+  "next.proxies.useInsteadHelp":
+    "Bu proksiyi kullanan her şey seçtiğinize geçer. Hiçbir rota doğrudan bağlantıya geçirilmez.",
+  "next.proxies.inUseByBoth":
+    "Hâlâ kullanan: {{routes}}. Ayrıca bir havuzda: {{pools}}.",
   "next.proxies.forgetKey": "Anahtarı unut",
   "next.proxies.forgetBody":
     "Sonraki bağlantı, ana makinenin sunduğu anahtar ne olursa olsun ona güvenir. Bunu yalnızca ana makinenin yeniden kurulduğunu biliyorsanız yapın.",
@@ -2328,8 +2335,10 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Bu proksi başka bir yerde değişti. Yeniden açıp tekrar deneyin.",
   "next.refusal.PROXY_NOT_FOUND": "Bu proksi artık yok.",
-  "next.refusal.PROXY_IN_POOL": "Bu proksi bir havuzda. Önce havuzdan çıkarın.",
-  "next.refusal.PROXY_IN_USE": "Bu proksiyi hâlâ bir rota kullanıyor.",
+  "next.refusal.PROXY_IN_POOL": "Hâlâ bir havuzda: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Hâlâ kullanan: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Proksisiz kalacak: {{routes}}. Yerine kullanılacak bir proksi seçin ya da önce rotayı değiştirin.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Yalnızca SSH proksilerinin ana makine anahtarı olur.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3404,6 +3413,8 @@ export const nextTr: LocaleDictionary = {
     "Mullvad hesap sayfanızda bir WireGuard yapılandırması oluşturun.",
   "next.vpn.providerHelp.NORDVPN":
     "Özel anahtarınızla bir NordLynx (WireGuard) yapılandırması kullanın. Eksik adres doldurulur.",
+  "next.vpn.providerHelp.PIA":
+    "PIA kullanıcı adınızı ve parolanızı girin. Ayarlanacak bir WireGuard yapılandırması ya da anahtarı yoktur. Hesap bağlandıktan sonra bir proksi ekleyin, “{{start}}” seçeneğini ve bir bölge seçin: Weaver anahtarını oluşturur, çalışmaz hâle gelirse değiştirir.",
   "next.vpn.providerHelp.PROTONVPN":
     "Proton VPN hesabınızda bir WireGuard yapılandırması oluşturun, sonra Weaver'ın sunucu listesini okuyabilmesi için oturum açın.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3419,6 +3430,10 @@ export const nextTr: LocaleDictionary = {
     "Önce hesabın yeniden oturum açması gerekir.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Bu sağlayıcı hesabın e-postasını ve parolasını gerektirir.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Bu sağlayıcı, hesaptan bir WireGuard yapılandırması gerektirir.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Bu sağlayıcı WireGuard yapılandırması almaz. Weaver kendi anahtarlarını kaydeder.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Bu sağlayıcı desteklenmiyor.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Bu sağlayıcı oturum açma almaz.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":

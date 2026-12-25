@@ -135,6 +135,23 @@ struct Seen {
     waiting: Option<RouteEvent>,
 }
 
+struct Failure {
+    // When the hop said it, and what it said.
+    at: Instant,
+    said: String,
+    // Whether the hop worked right until then.
+    worked: bool,
+}
+
+// A proxy with a failing hop and none that works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailingProxy {
+    // When its last hop to fail did.
+    pub since: Instant,
+    // Whether that hop worked right until then.
+    pub worked: bool,
+}
+
 #[derive(Default)]
 struct State {
     egresses: HashMap<u32, EgressInterface>,
@@ -148,8 +165,8 @@ struct State {
     // Whether each hop last said it works. A hop that has said nothing, or
     // that failed while its egress was down, has no entry.
     hops: HashMap<HopKey, bool>,
-    // When each hop whose last word is a failure said it, and what it said.
-    failed: HashMap<HopKey, (Instant, String)>,
+    // Each hop whose last word is a failure.
+    failed: HashMap<HopKey, Failure>,
     listeners: Vec<mpsc::UnboundedSender<RouteEvent>>,
 }
 
@@ -343,6 +360,8 @@ pub struct RouteHealth {
     clock: Arc<dyn Clock>,
     // Woken when a down starts to wait, so the follower can sleep to it.
     rearm: Arc<Notify>,
+    // Woken when a hop fails.
+    failing: Arc<Notify>,
 }
 impl RouteHealth {
     pub fn new() -> Arc<Self> {
@@ -353,6 +372,7 @@ impl RouteHealth {
             state: Mutex::default(),
             clock,
             rearm: Arc::default(),
+            failing: Arc::default(),
         })
     }
     // Each route that goes down or comes back from here on. Ends once this
@@ -559,9 +579,16 @@ impl RouteHealth {
             state.failed.remove(hop);
             return;
         }
-        state.hops.insert(hop.clone(), fault.is_none());
+        let worked = state.hops.insert(hop.clone(), fault.is_none()) == Some(true);
         match fault {
-            Some(fault) => state.failed.insert(hop.clone(), (now, fault.to_string())),
+            Some(fault) => state.failed.insert(
+                hop.clone(),
+                Failure {
+                    at: now,
+                    said: fault.to_string(),
+                    worked,
+                },
+            ),
             None => state.failed.remove(hop),
         };
         let reason = fault.map(ToString::to_string);
@@ -569,6 +596,9 @@ impl RouteHealth {
         drop(state);
         if waits {
             self.rearm.notify_one();
+        }
+        if fault.is_some() {
+            self.failing.notify_one();
         }
     }
     // Why any of `hops` on egress `egress` is failing now, the first one's
@@ -587,9 +617,55 @@ impl RouteHealth {
                     egress,
                     chain: chain.to_vec(),
                 })
-                .filter(|(at, _)| now.saturating_duration_since(*at) < within)
-                .map(|(_, fault)| fault.clone())
+                .filter(|failure| now.saturating_duration_since(failure.at) < within)
+                .map(|failure| failure.said.clone())
         })
+    }
+    // Whether any hop of proxy `proxy`, on any egress, last said it works. A
+    // proxy nothing has dialled since it was saved has said nothing.
+    pub fn proxy_working(&self, proxy: u32) -> bool {
+        let state = self.state.lock().expect("route health");
+        state
+            .hops
+            .iter()
+            .any(|(hop, works)| *works && hop.proxy() == proxy)
+    }
+    // Woken each time a hop fails, for the one follower that mends proxies.
+    pub fn failing_told(&self) -> Arc<Notify> {
+        self.failing.clone()
+    }
+    // Each proxy with a hop whose last word is a failure and none that
+    // works. A hop above one that fails itself does not count, nor does one
+    // on an egress that is down: what fails may be what is beneath it.
+    pub fn proxies_failing(&self) -> HashMap<u32, FailingProxy> {
+        let state = self.state.lock().expect("route health");
+        let working: HashSet<u32> = state
+            .hops
+            .iter()
+            .filter(|(_, works)| **works)
+            .map(|(hop, _)| hop.proxy())
+            .collect();
+        let mut failing: HashMap<u32, FailingProxy> = HashMap::new();
+        for (hop, failure) in &state.failed {
+            let beneath = (1..hop.chain.len()).any(|end| {
+                state.failed.contains_key(&HopKey {
+                    egress: hop.egress,
+                    chain: hop.chain[..end].to_vec(),
+                })
+            });
+            if beneath || working.contains(&hop.proxy()) || state.egress_down(hop.egress) {
+                continue;
+            }
+            let last = FailingProxy {
+                since: failure.at,
+                worked: failure.worked,
+            };
+            let seen = failing.entry(hop.proxy()).or_insert(last);
+            if seen.since < last.since {
+                *seen = last;
+            }
+        }
+        failing
     }
     // What a hop for proxy `proxy` at `revision` on egress `egress` tells,
     // above the proxies `beneath` it, nearest the egress first.

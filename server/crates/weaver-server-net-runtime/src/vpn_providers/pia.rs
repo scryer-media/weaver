@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+//
+// Private Internet Access: a username and password sign-in, the public
+// region list, and a WireGuard key registered at a server for each proxy.
+// The sign-in is kept as tokens, which are replaced before they run out, so
+// a refresh needs no password.
+//
+// A region's servers come and go from the list, and a server forgets the
+// keys it was given, so an account lists regions, and registering a key
+// picks one of the region's servers.
+//
+// PIA forwards ports over an API of its own, not NAT-PMP. Weaver does not
+// speak it, so no region is listed as forwarding ports.
+
+use super::{
+    PROVIDER_REQUEST_TIMEOUT, PinnedCertificate, ProviderDescriptor, ProviderHttp, ProviderMethod,
+    ProviderRequest, ProviderServer, RegisteredTunnel, ServerFilterKind, SessionBlob, SignInKind,
+    SignInOutcome, SignInRequest, TunnelRequest, TunnelSource, VpnProvider, VpnProviderRefusal,
+    WireGuardDefaults, base_server, bounded, country_name, decode_json, expect_ok, fetch_list,
+    is_wireguard_key, parse_off_runtime,
+};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, TimeDelta, Utc};
+use futures::StreamExt as _;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
+    id: "pia",
+    name: "PIA (Private Internet Access)",
+    sign_in: SignInKind::UsernamePassword,
+    tunnel: TunnelSource::Registered,
+    filters: &[ServerFilterKind::Country, ServerFilterKind::Name],
+    wireguard: WireGuardDefaults {
+        port: 1337,
+        tunnel_addresses: &[],
+        dns_servers: &[],
+    },
+};
+
+const LABEL: &str = "Private Internet Access";
+const API: &str = "https://apiv5.privateinternetaccess.com/api/client/v5";
+const REGIONS_URL: &str = "https://serverlist.piaservers.net/vpninfo/servers/v6";
+// The authority PIA certifies its servers with, as it publishes it.
+const AUTHORITY: &[u8] = include_bytes!("pia_ca.crt");
+// Where a server takes keys.
+const KEY_PORT: u16 = 1337;
+// The DNS server inside the tunnel, for an answer that names none.
+const DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 242));
+
+// Tokens and key answers are a few hundred bytes.
+const ANSWER_BODY_LIMIT: u64 = 64 * 1024;
+// The list weighs about 180 KiB.
+const REGIONS_BODY_LIMIT: u64 = 8 * 1024 * 1024;
+// A server that is up answers at once, and another in its region is tried
+// when one does not.
+const KEY_TIMEOUT: Duration = Duration::from_secs(10);
+// The most servers of a region asked to take one key.
+const SERVERS_TRIED: usize = 3;
+// The most keys being registered at once.
+const REGISTERED_AT_ONCE: usize = 8;
+// How long the servers read with the list serve a registration.
+const REGIONS_TTL: Duration = Duration::from_secs(10 * 60);
+// A token is replaced once it has less than this left.
+const RENEW_WITHIN: TimeDelta = TimeDelta::days(21);
+
+const SESSION_FORMAT: &str = "pia-session-v1";
+
+type Regions = HashMap<String, Vec<KeyServer>>;
+
+// A server that takes keys, and the name its certificate carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeyServer {
+    ip: Ipv4Addr,
+    name: String,
+}
+
+#[derive(Default)]
+pub struct Pia {
+    // Each region's servers as the list was last read, and when. A failed
+    // read is never kept.
+    regions: Mutex<Option<(Arc<Regions>, Instant)>>,
+}
+
+// A token and when it runs out, as PIA wrote it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Token {
+    token: String,
+    expires_at: String,
+}
+
+impl Token {
+    // One whose date cannot be read counts as running out.
+    fn left(&self) -> TimeDelta {
+        DateTime::parse_from_rfc3339(&self.expires_at)
+            .map_or(TimeDelta::zero(), |at| at.to_utc() - Utc::now())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Session {
+    // Opens the account, and is exchanged for the next one.
+    api: Token,
+    // What a server takes with a key.
+    vpn: Token,
+}
+
+impl Session {
+    fn blob(&self) -> SessionBlob {
+        SessionBlob {
+            format: SESSION_FORMAT.to_owned(),
+            data: serde_json::to_value(self).expect("a session serializes"),
+        }
+    }
+    fn from_blob(blob: &SessionBlob) -> Option<Self> {
+        (blob.format == SESSION_FORMAT)
+            .then(|| serde_json::from_value(blob.data.clone()).ok())
+            .flatten()
+    }
+}
+
+#[derive(Deserialize)]
+struct ApiToken {
+    api_token: String,
+    #[serde(default)]
+    expires_at: String,
+}
+
+#[derive(Deserialize)]
+struct VpnToken {
+    vpn_secret1: String,
+    vpn_secret2: String,
+    #[serde(default)]
+    expires_at: String,
+}
+
+fn api_request(
+    path: &str,
+    method: ProviderMethod,
+    authorization: Option<String>,
+) -> ProviderRequest {
+    ProviderRequest {
+        label: LABEL,
+        url: format!("{API}/{path}"),
+        method,
+        headers: authorization
+            .map(|value| ("authorization", value))
+            .into_iter()
+            .collect(),
+        limit: ANSWER_BODY_LIMIT,
+        timeout: PROVIDER_REQUEST_TIMEOUT,
+        certificate: None,
+    }
+}
+
+// The body of an answer, or `rejected` when PIA refused what the request
+// signed in with.
+fn authorized(
+    response: super::ProviderResponse,
+    rejected: VpnProviderRefusal,
+) -> Result<Vec<u8>, VpnProviderRefusal> {
+    match response.status {
+        401 | 403 => Err(rejected),
+        _ => expect_ok(response),
+    }
+}
+
+fn api_token(body: &[u8]) -> Result<Token, VpnProviderRefusal> {
+    let answer: ApiToken = decode_json(body)?;
+    if answer.api_token.is_empty() {
+        return Err(VpnProviderRefusal::BadResponse);
+    }
+    Ok(Token {
+        token: answer.api_token,
+        expires_at: answer.expires_at,
+    })
+}
+
+// The token servers take, opened with the account's.
+async fn vpn_token(
+    http: &dyn ProviderHttp,
+    api: &Token,
+    rejected: VpnProviderRefusal,
+) -> Result<Token, VpnProviderRefusal> {
+    let request = api_request(
+        "vpn_token",
+        ProviderMethod::PostForm(Vec::new()),
+        Some(format!("Token {}", api.token)),
+    );
+    let answer: VpnToken = decode_json(&authorized(http.send(request).await?, rejected)?)?;
+    if answer.vpn_secret1.is_empty() || answer.vpn_secret2.is_empty() {
+        return Err(VpnProviderRefusal::BadResponse);
+    }
+    Ok(Token {
+        token: format!("vpn_token_{}:{}", answer.vpn_secret1, answer.vpn_secret2),
+        expires_at: answer.expires_at,
+    })
+}
+
+// Replaces the tokens of `session` that are running out. Each one replaced
+// is kept even when the next fails: PIA may have ended the old one.
+async fn renew(http: &dyn ProviderHttp, session: &mut Session) -> Result<(), VpnProviderRefusal> {
+    if session.api.left() < RENEW_WITHIN {
+        let request = api_request(
+            "refresh",
+            ProviderMethod::PostForm(Vec::new()),
+            Some(format!("Token {}", session.api.token)),
+        );
+        let response = http.send(request).await?;
+        session.api = api_token(&authorized(response, VpnProviderRefusal::SessionRejected)?)?;
+    }
+    if session.vpn.left() < RENEW_WITHIN {
+        session.vpn = vpn_token(http, &session.api, VpnProviderRefusal::SessionRejected).await?;
+    }
+    Ok(())
+}
+
+#[async_trait::async_trait]
+impl VpnProvider for Pia {
+    fn descriptor(&self) -> &'static ProviderDescriptor {
+        &DESCRIPTOR
+    }
+
+    async fn sign_in(
+        &self,
+        http: &dyn ProviderHttp,
+        request: SignInRequest,
+    ) -> Result<SignInOutcome, VpnProviderRefusal> {
+        let username = request.email.trim();
+        if username.is_empty() || request.password.is_empty() {
+            return Err(VpnProviderRefusal::CredentialsMissing);
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "username": username,
+            "password": request.password,
+        }))
+        .expect("a request serializes");
+        let response = http
+            .send(api_request(
+                "api_token",
+                ProviderMethod::PostJson(body),
+                None,
+            ))
+            .await?;
+        let api = api_token(&authorized(response, VpnProviderRefusal::SignInRefused)?)?;
+        let vpn = vpn_token(http, &api, VpnProviderRefusal::VpnScopeMissing).await?;
+        Ok(SignInOutcome::Session(Session { api, vpn }.blob()))
+    }
+
+    async fn renew_session(
+        &self,
+        http: &dyn ProviderHttp,
+        session: &SessionBlob,
+    ) -> Result<Option<SessionBlob>, VpnProviderRefusal> {
+        let mut renewed = Session::from_blob(session).ok_or(VpnProviderRefusal::SessionRejected)?;
+        match renew(http, &mut renewed).await {
+            Ok(()) => {}
+            // Tokens with time left still serve; the next refresh asks again.
+            Err(refusal)
+                if refusal != VpnProviderRefusal::SessionRejected
+                    && renewed.vpn.left() > TimeDelta::zero() =>
+            {
+                tracing::warn!(%refusal, "could not renew the PIA session yet");
+            }
+            Err(refusal) => return Err(refusal),
+        }
+        let renewed = renewed.blob();
+        Ok((renewed != *session).then_some(renewed))
+    }
+
+    async fn fetch_servers(
+        &self,
+        http: &dyn ProviderHttp,
+        _session: Option<&SessionBlob>,
+    ) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
+        Ok(self.read_regions(http).await?.0)
+    }
+
+    async fn register_tunnels(
+        &self,
+        http: &dyn ProviderHttp,
+        session: Option<&SessionBlob>,
+        requests: &[TunnelRequest],
+    ) -> Result<Vec<Result<RegisteredTunnel, VpnProviderRefusal>>, VpnProviderRefusal> {
+        let token = session
+            .and_then(Session::from_blob)
+            .ok_or(VpnProviderRefusal::SessionRejected)?
+            .vpn
+            .token;
+        let known = self.known_regions();
+        let regions = match known {
+            Some(regions) => regions,
+            None => self.read_regions(http).await?.1,
+        };
+        let calls: Vec<_> = requests
+            .iter()
+            .map(|request| register(http, &token, &regions, request))
+            .collect();
+        let answers: Vec<_> = futures::stream::iter(calls)
+            .buffered(REGISTERED_AT_ONCE)
+            .collect()
+            .await;
+        // A token one server took is good, whatever another says of it.
+        if answers.iter().all(Result::is_err)
+            && answers.contains(&Err(VpnProviderRefusal::SessionRejected))
+        {
+            return Err(VpnProviderRefusal::SessionRejected);
+        }
+        Ok(answers)
+    }
+}
+
+impl Pia {
+    fn known_regions(&self) -> Option<Arc<Regions>> {
+        self.regions
+            .lock()
+            .expect("PIA regions")
+            .as_ref()
+            .filter(|(_, read)| read.elapsed() < REGIONS_TTL)
+            .map(|(regions, _)| regions.clone())
+    }
+
+    async fn read_regions(
+        &self,
+        http: &dyn ProviderHttp,
+    ) -> Result<(Vec<ProviderServer>, Arc<Regions>), VpnProviderRefusal> {
+        let body = fetch_list(http, LABEL, REGIONS_URL, REGIONS_BODY_LIMIT).await?;
+        let (rows, regions) = parse_off_runtime(move || parse(&body)).await?;
+        let regions = Arc::new(regions);
+        *self.regions.lock().expect("PIA regions") = Some((regions.clone(), Instant::now()));
+        Ok((rows, regions))
+    }
+}
+
+#[derive(Deserialize)]
+struct List {
+    regions: Vec<Region>,
+}
+
+#[derive(Deserialize)]
+struct Region {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    offline: bool,
+    #[serde(default)]
+    servers: Servers,
+}
+
+#[derive(Deserialize, Default)]
+struct Servers {
+    #[serde(default)]
+    wg: Vec<Server>,
+}
+
+#[derive(Deserialize)]
+struct Server {
+    #[serde(default)]
+    ip: String,
+    #[serde(default)]
+    cn: String,
+}
+
+// The regions with a WireGuard server up, as rows and with their servers.
+// The list is JSON on the first line, and its signature after it.
+fn parse(body: &[u8]) -> Result<(Vec<ProviderServer>, Regions), VpnProviderRefusal> {
+    let list = body.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let list: List = decode_json(list)?;
+    let mut rows = Vec::with_capacity(list.regions.len());
+    let mut regions = Regions::with_capacity(list.regions.len());
+    for region in list.regions {
+        let servers: Vec<KeyServer> = region
+            .servers
+            .wg
+            .into_iter()
+            .filter(|server| !server.cn.is_empty())
+            .filter_map(|server| {
+                Some(KeyServer {
+                    ip: server.ip.parse().ok()?,
+                    name: server.cn,
+                })
+            })
+            .collect();
+        let mut row = base_server(&region.id, "");
+        if region.offline
+            || servers.is_empty()
+            || row.hostname.is_empty()
+            || regions.contains_key(&row.hostname)
+        {
+            continue;
+        }
+        row.name = bounded(&region.name);
+        row.country_code = bounded(&region.country).to_ascii_uppercase();
+        row.country = country_name(&row.country_code);
+        regions.insert(row.hostname.clone(), servers);
+        rows.push(row);
+    }
+    rows.truncate(super::MAX_SERVERS_PER_ACCOUNT);
+    Ok((rows, regions))
+}
+
+// Registers a new key in the request's region: at the server the proxy is on
+// while the region has it, so its exit address stays, then at the others.
+async fn register(
+    http: &dyn ProviderHttp,
+    token: &str,
+    regions: &Regions,
+    request: &TunnelRequest,
+) -> Result<RegisteredTunnel, VpnProviderRefusal> {
+    let servers = regions
+        .get(&request.endpoint)
+        .ok_or(VpnProviderRefusal::ServerNotFound)?;
+    let current = request
+        .current_host
+        .as_deref()
+        .and_then(|host| host.parse::<Ipv4Addr>().ok());
+    let mut order: Vec<&KeyServer> = servers.iter().collect();
+    order.sort_by_key(|server| Some(server.ip) != current);
+    let mut refusal = VpnProviderRefusal::ServerNotFound;
+    for server in order.into_iter().take(SERVERS_TRIED) {
+        match register_at(http, token, server).await {
+            Ok(tunnel) => return Ok(tunnel),
+            Err(VpnProviderRefusal::SessionRejected) => {
+                return Err(VpnProviderRefusal::SessionRejected);
+            }
+            Err(failed) => refusal = failed,
+        }
+    }
+    Err(refusal)
+}
+
+#[derive(Deserialize)]
+struct KeyAnswer {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    server_key: String,
+    #[serde(default)]
+    server_port: u16,
+    #[serde(default)]
+    peer_ip: String,
+    #[serde(default)]
+    dns_servers: Vec<String>,
+}
+
+async fn register_at(
+    http: &dyn ProviderHttp,
+    token: &str,
+    server: &KeyServer,
+) -> Result<RegisteredTunnel, VpnProviderRefusal> {
+    let key = new_private_key();
+    let mut url = reqwest::Url::parse(&format!("https://{}:{KEY_PORT}/addKey", server.ip))
+        .map_err(|_| VpnProviderRefusal::BadResponse)?;
+    url.query_pairs_mut()
+        .append_pair("pt", token)
+        .append_pair("pubkey", &weaver_tunnel::public_key_of(&key));
+    let response = http
+        .send(ProviderRequest {
+            label: LABEL,
+            url: url.into(),
+            method: ProviderMethod::Get,
+            headers: Vec::new(),
+            limit: ANSWER_BODY_LIMIT,
+            timeout: KEY_TIMEOUT,
+            certificate: Some(PinnedCertificate {
+                authority: AUTHORITY,
+                name: server.name.clone(),
+            }),
+        })
+        .await?;
+    let status = response.status;
+    let body = authorized(response, VpnProviderRefusal::SessionRejected)?;
+    let answer: KeyAnswer = decode_json(&body)?;
+    if answer.status != "OK" {
+        return Err(VpnProviderRefusal::ProviderError { status, code: None });
+    }
+    let address = tunnel_address(&answer.peer_ip).ok_or(VpnProviderRefusal::BadResponse)?;
+    if !is_wireguard_key(&answer.server_key) || answer.server_port == 0 {
+        return Err(VpnProviderRefusal::BadResponse);
+    }
+    let mut dns_servers: Vec<IpAddr> = Vec::new();
+    for server in answer.dns_servers {
+        if let Ok(ip) = server.parse()
+            && !dns_servers.contains(&ip)
+            && dns_servers.len() < crate::proxies::MAX_DNS_SERVERS
+        {
+            dns_servers.push(ip);
+        }
+    }
+    if dns_servers.is_empty() {
+        dns_servers.push(DNS);
+    }
+    Ok(RegisteredTunnel {
+        private_key: STANDARD.encode(key),
+        host: server.ip.to_string(),
+        port: answer.server_port,
+        peer_public_key: answer.server_key,
+        tunnel_addresses: vec![address],
+        dns_servers,
+    })
+}
+
+// A new X25519 private key, clamped as WireGuard's own tools write one.
+fn new_private_key() -> [u8; 32] {
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).expect("the system's random source");
+    key[0] &= 248;
+    key[31] = (key[31] & 127) | 64;
+    key
+}
+
+// The address a server gave the tunnel, as a proxy's settings write one.
+fn tunnel_address(text: &str) -> Option<String> {
+    let text = text.trim();
+    match text.parse::<IpAddr>() {
+        Ok(ip @ IpAddr::V4(_)) => Some(format!("{ip}/32")),
+        Ok(ip @ IpAddr::V6(_)) => Some(format!("{ip}/128")),
+        Err(_) => text
+            .parse::<weaver_tunnel::IpCidr>()
+            .ok()
+            .map(|_| text.to_owned()),
+    }
+}
+
+#[cfg(test)]
+#[path = "pia_tests.rs"]
+mod tests;

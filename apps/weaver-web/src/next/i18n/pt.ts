@@ -1315,7 +1315,14 @@ export const nextPt: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint não é host:porta.",
   "next.proxies.configBadNumber": "{{key}} não é um número.",
   "next.proxies.removeBody":
-    "Tudo o que passa por este proxy recorre à próxima rota, ou a uma conexão direta quando permitida.",
+    "O proxy e as credenciais guardadas são eliminados. Se algo ainda o usar, você escolhe o que usar no lugar dele.",
+  "next.proxies.useInstead": "Usar no lugar",
+  "next.proxies.chooseInstead": "Escolha um proxy",
+  "next.proxies.takeOut": "Nada: apenas retirar",
+  "next.proxies.useInsteadHelp":
+    "Tudo o que usava este proxy passa para o que você escolher. Nenhuma rota muda para uma conexão direta.",
+  "next.proxies.inUseByBoth":
+    "Ainda usado por: {{routes}}. Também está em um pool: {{pools}}.",
   "next.proxies.forgetKey": "Esquecer chave",
   "next.proxies.forgetBody":
     "A próxima conexão vai confiar em qualquer chave que o host apresentar. Só faça isso se souber que o host foi reconstruído.",
@@ -2367,9 +2374,10 @@ export const nextPt: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Este proxy foi alterado em outro lugar. Reabra-o e tente de novo.",
   "next.refusal.PROXY_NOT_FOUND": "Este proxy não existe mais.",
-  "next.refusal.PROXY_IN_POOL":
-    "Este proxy está em um pool. Remova-o do pool primeiro.",
-  "next.refusal.PROXY_IN_USE": "Uma rota ainda usa este proxy.",
+  "next.refusal.PROXY_IN_POOL": "Ainda está em um pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Ainda usado por: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Ficaria sem proxy: {{routes}}. Escolha um proxy para usar no lugar ou altere primeiro a rota.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Só proxies SSH têm chave de host.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "O teste de velocidade {{runId}} ainda está em curso.",
@@ -3455,6 +3463,8 @@ export const nextPt: LocaleDictionary = {
     "Gere uma configuração WireGuard na página da sua conta Mullvad.",
   "next.vpn.providerHelp.NORDVPN":
     "Use uma configuração NordLynx (WireGuard) com a sua chave privada. Um endereço em falta é preenchido.",
+  "next.vpn.providerHelp.PIA":
+    "Introduza o seu nome de utilizador e palavra-passe da PIA. Não há configuração nem chave WireGuard para preparar. Depois de associar a conta, adicione um proxy, escolha “{{start}}” e uma região: o Weaver cria a chave e substitui-a se deixar de funcionar.",
   "next.vpn.providerHelp.PROTONVPN":
     "Crie uma configuração WireGuard na sua conta Proton VPN e depois inicie sessão para que o Weaver possa ler a lista de servidores.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3470,6 +3480,10 @@ export const nextPt: LocaleDictionary = {
     "A conta tem de iniciar sessão de novo primeiro.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Este fornecedor precisa do e-mail e da palavra-passe da conta.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Este fornecedor precisa de uma configuração WireGuard da conta.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Este fornecedor não aceita uma configuração WireGuard. O Weaver regista as suas próprias chaves.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Este fornecedor não é suportado.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Este fornecedor não tem início de sessão.",

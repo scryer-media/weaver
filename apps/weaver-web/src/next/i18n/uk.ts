@@ -1383,7 +1383,14 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint не має формату host:port.",
   "next.proxies.configBadNumber": "{{key}} не є числом.",
   "next.proxies.removeBody":
-    "Усе, що маршрутизується через цей проксі, переходить на наступний маршрут або на пряме з'єднання, якщо воно дозволене.",
+    "Проксі та його збережені облікові дані буде видалено. Якщо його ще щось використовує, ви виберете, що використовувати замість нього.",
+  "next.proxies.useInstead": "Використовувати замість нього",
+  "next.proxies.chooseInstead": "Виберіть проксі",
+  "next.proxies.takeOut": "Нічого: просто вилучити",
+  "next.proxies.useInsteadHelp":
+    "Усе, що використовувало цей проксі, перейде на вибраний. Жоден маршрут не перемикається на пряме з'єднання.",
+  "next.proxies.inUseByBoth":
+    "Досі використовує: {{routes}}. Також у пулі: {{pools}}.",
   "next.proxies.forgetKey": "Забути ключ",
   "next.proxies.forgetBody":
     "Наступне з'єднання довірятиме будь-якому ключу, який надасть хост. Робіть це лише тоді, коли знаєте, що хост було перевстановлено.",
@@ -2452,9 +2459,10 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Цей проксі змінено деінде. Відкрийте його знову й спробуйте ще раз.",
   "next.refusal.PROXY_NOT_FOUND": "Цього проксі більше не існує.",
-  "next.refusal.PROXY_IN_POOL":
-    "Цей проксі в пулі. Спершу вилучіть його з пулу.",
-  "next.refusal.PROXY_IN_USE": "Маршрут досі використовує цей проксі.",
+  "next.refusal.PROXY_IN_POOL": "Досі в пулі: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Досі використовує: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без проксі залишиться: {{routes}}. Виберіть проксі на заміну або спершу змініть маршрут.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Ключ хоста мають лише SSH-проксі.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Тест швидкості {{runId}} ще виконується.",
@@ -3547,6 +3555,8 @@ export const nextUk: LocaleDictionary = {
     "Згенеруйте конфігурацію WireGuard на сторінці свого облікового запису Mullvad.",
   "next.vpn.providerHelp.NORDVPN":
     "Використайте конфігурацію NordLynx (WireGuard) зі своїм приватним ключем. Відсутня адреса заповнюється автоматично.",
+  "next.vpn.providerHelp.PIA":
+    "Введіть ім'я користувача та пароль PIA. Налаштовувати конфігурацію чи ключ WireGuard не потрібно. Після пов'язування додайте проксі, виберіть «{{start}}» і регіон: Weaver створить його ключ і замінить, якщо той перестане працювати.",
   "next.vpn.providerHelp.PROTONVPN":
     "Створіть конфігурацію WireGuard у своєму обліковому записі Proton VPN, а потім увійдіть, щоб Weaver міг прочитати список серверів.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3563,6 +3573,10 @@ export const nextUk: LocaleDictionary = {
     "Спершу потрібно знову ввійти в обліковий запис.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Цей постачальник потребує електронної пошти й пароля облікового запису.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Цьому постачальнику потрібна конфігурація WireGuard з облікового запису.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Цей постачальник не приймає конфігурацію WireGuard. Weaver реєструє власні ключі.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Цей постачальник не підтримується.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Цей постачальник не приймає вхід.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":

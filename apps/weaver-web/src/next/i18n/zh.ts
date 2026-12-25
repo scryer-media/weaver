@@ -1216,7 +1216,13 @@ export const nextZh: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint 不是 host:port 格式。",
   "next.proxies.configBadNumber": "{{key}} 不是数字。",
   "next.proxies.removeBody":
-    "经由此代理的连接会改走下一条路由;若允许直连,则改为直连。",
+    "将删除此代理及其保存的凭据。如果仍有内容在使用它，由你选择改用什么。",
+  "next.proxies.useInstead": "改用",
+  "next.proxies.chooseInstead": "选择代理",
+  "next.proxies.takeOut": "无：仅将其移出",
+  "next.proxies.useInsteadHelp":
+    "使用此代理的所有内容都会改用你选择的代理。不会有路由切换为直连。",
+  "next.proxies.inUseByBoth": "仍在使用：{{routes}}。也在代理池中：{{pools}}。",
   "next.proxies.forgetKey": "忘记密钥",
   "next.proxies.forgetBody":
     "下次连接将信任主机出示的任何密钥。只有在确定主机已重建时才这样做。",
@@ -2161,8 +2167,10 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "此代理已在别处更改，请重新打开后再试。",
   "next.refusal.PROXY_NOT_FOUND": "此代理已不存在。",
-  "next.refusal.PROXY_IN_POOL": "此代理在代理池中，请先将其从代理池移除。",
-  "next.refusal.PROXY_IN_USE": "仍有路由在使用此代理。",
+  "next.refusal.PROXY_IN_POOL": "仍在代理池中：{{pools}}。",
+  "next.refusal.PROXY_IN_USE": "仍在使用：{{routes}}。",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "以下路由将没有代理：{{routes}}。请选择要改用的代理，或先更改路由。",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "只有 SSH 代理有主机密钥。",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING": "测速 {{runId}} 仍在运行。",
   "next.refusal.SPEED_TEST_QUEUE_BUSY": "上一次测速仍在释放队列。",
@@ -3164,6 +3172,8 @@ export const nextZh: LocaleDictionary = {
   "next.vpn.providerHelp.MULLVAD": "在 Mullvad 账户页面生成 WireGuard 配置。",
   "next.vpn.providerHelp.NORDVPN":
     "使用包含你私钥的 NordLynx(WireGuard)配置。缺少的地址会自动补全。",
+  "next.vpn.providerHelp.PIA":
+    "输入你的 PIA 用户名和密码，无需设置任何 WireGuard 配置或密钥。关联后添加代理，选择“{{start}}”和地区即可：Weaver 会创建密钥，并在失效时更换。",
   "next.vpn.providerHelp.PROTONVPN":
     "在你的 Proton VPN 账户中创建 WireGuard 配置,然后登录,以便 Weaver 读取服务器列表。",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3177,6 +3187,10 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "该账户需要先重新登录。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "该服务商需要账户的邮箱和密码。",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "该服务商需要账户中的 WireGuard 配置。",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "该服务商不接受 WireGuard 配置。Weaver 会注册自己的密钥。",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "不支持该服务商。",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "该服务商无需登录。",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED": "该服务商的列表无法这样筛选。",

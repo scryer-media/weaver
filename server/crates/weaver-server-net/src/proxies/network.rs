@@ -386,6 +386,16 @@ pub enum Rung {
     Chain { ids: Vec<u32> },
 }
 
+impl Rung {
+    fn names_proxy(&self, id: u32) -> bool {
+        match self {
+            Self::Proxy { id: named } => *named == id,
+            Self::Chain { ids } => ids.contains(&id),
+            Self::Pool { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LegPath {
@@ -446,7 +456,88 @@ impl ProxyPool {
     }
 }
 
+// What deleting a proxy does about the routes and pools that still use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyRemoval {
+    // The delete is refused, and names all of them.
+    Refused,
+    // This proxy takes its place in each.
+    Replaced(u32),
+    // It is taken out of each. The delete is refused where that would leave a
+    // route with no proxy: a route goes direct only when a save says so.
+    TakenOut,
+}
+
+impl ProxyPool {
+    // Puts proxy `with` where `id` is, or only takes `id` out. A proxy that
+    // is a member already keeps its place.
+    pub fn swap_proxy(&mut self, id: u32, with: Option<u32>) {
+        let with = with.filter(|with| !self.member_ids.contains(with));
+        self.member_ids = self
+            .member_ids
+            .iter()
+            .filter_map(|&member| if member == id { with } else { Some(member) })
+            .collect();
+    }
+}
+
 impl Route {
+    // Whether a rung or a chain names proxy `id`. A pool's members are the
+    // pool's own.
+    pub fn names_proxy(&self, id: u32) -> bool {
+        self.legs.iter().any(|leg| match &leg.path {
+            LegPath::Direct => false,
+            LegPath::Ladder { rungs, .. } => rungs.iter().any(|rung| rung.names_proxy(id)),
+        })
+    }
+
+    pub fn names_pool(&self, id: u32) -> bool {
+        self.legs.iter().any(|leg| match &leg.path {
+            LegPath::Direct => false,
+            LegPath::Ladder { rungs, .. } => rungs
+                .iter()
+                .any(|rung| matches!(rung, Rung::Pool { id: pool } if *pool == id)),
+        })
+    }
+
+    // Puts proxy `with` on every rung and chain hop `id` is on. A ladder that
+    // has `with` on a rung of its own already loses the rung `id` was on.
+    // Whether the direct fallback is allowed stays as saved.
+    pub fn replace_proxy(&mut self, id: u32, with: u32) {
+        for leg in &mut self.legs {
+            let LegPath::Ladder { rungs, .. } = &mut leg.path else {
+                continue;
+            };
+            let listed = rungs.contains(&Rung::Proxy { id: with });
+            rungs.retain(|rung| !(listed && *rung == Rung::Proxy { id }));
+            for rung in rungs {
+                match rung {
+                    Rung::Proxy { id: named } if *named == id => *named = with,
+                    Rung::Chain { ids } => {
+                        for hop in ids.iter_mut().filter(|hop| **hop == id) {
+                            *hop = with;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Takes out every rung that names proxy `id`, a chain through it whole:
+    // a chain short of a hop is not the path that was saved. False, and
+    // nothing to save, when that leaves a ladder with no rung.
+    pub fn take_out_proxy(&mut self, id: u32) -> bool {
+        self.legs.iter_mut().all(|leg| {
+            let LegPath::Ladder { rungs, .. } = &mut leg.path else {
+                return true;
+            };
+            let before = rungs.len();
+            rungs.retain(|rung| !rung.names_proxy(id));
+            rungs.len() == before || !rungs.is_empty()
+        })
+    }
+
     // Old rows, including v1 restores, keep their exact direct-fallback policy.
     pub fn from_legacy(policy: &RoutingPolicy) -> Self {
         let path = if policy.proxy_ids.is_empty() && policy.allow_direct {

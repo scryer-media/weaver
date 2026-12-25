@@ -7239,6 +7239,7 @@ dependencies = [
  "bytes",
  "chrono",
  "crypto-bigint",
+ "futures",
  "getrandom 0.4.4",
  "hex",
  "http",
