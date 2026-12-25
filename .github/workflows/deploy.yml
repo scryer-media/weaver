@@ -321,6 +321,10 @@ jobs:
         env:
           RUSTC_WRAPPER: ""
         run: cargo dylint --path lints/host_name_lookup --workspace -- --locked --lib --bins --tests --examples --benches
+      - name: Run the direct JSON lint
+        env:
+          RUSTC_WRAPPER: ""
+        run: cargo dylint --path lints/direct_json --workspace -- --locked --lib --bins
       - name: Show trusted tag sccache stats
         if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         run: sccache --show-stats || true
