@@ -1706,6 +1706,79 @@ fn a_delivery_copy_that_fails_removes_only_the_file_it_created() {
     writers.wait_ended(&volume);
 }
 
+// The names in `folder`, sorted.
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+// A copy takes the file's name in the destination only once it holds every
+// byte. One stopped dead part way, as a kill stops it, leaves what it wrote
+// under a name of its own, and the copy made again delivers the whole file
+// and leaves nothing of the first behind.
+#[test]
+fn a_delivery_copy_takes_the_name_whole_and_clears_the_one_a_kill_left() {
+    let temp = tempfile::tempdir().unwrap();
+    let (src, complete) = (
+        temp.path().join("lantern.mkv"),
+        temp.path().join("complete"),
+    );
+    std::fs::create_dir(&complete).unwrap();
+    let dst = complete.join("lantern.mkv");
+    let payload: Vec<u8> = (0..2 * 1024 * 1024 + 3).map(|n| (n % 251) as u8).collect();
+    std::fs::write(&src, &payload).unwrap();
+
+    let killed = std::panic::catch_unwind(|| {
+        move_path_by_copy(&src, &dst, &mut |_| panic!("killed part way"))
+    });
+    assert!(killed.is_err());
+    assert!(!dst.exists(), "a part of the file took its name");
+    assert_eq!(names_in(&complete).len(), 1, "what the copy wrote is left");
+
+    let mut copied = 0;
+    move_path_by_copy(&src, &dst, &mut |bytes| {
+        assert!(
+            !dst.exists(),
+            "the name was taken before the copy was whole"
+        );
+        copied += bytes;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(copied, payload.len() as u64, "each byte is written once");
+    assert_eq!(std::fs::read(&dst).unwrap(), payload);
+    assert_eq!(names_in(&complete), ["lantern.mkv"]);
+    assert!(!src.exists());
+}
+
+// A file that takes the name while the copy is written is not replaced: it
+// stays, the source stays, and the copy goes.
+#[test]
+fn a_delivery_copy_never_replaces_a_file_that_took_its_name_meanwhile() {
+    let temp = tempfile::tempdir().unwrap();
+    let (src, complete) = (
+        temp.path().join("lantern.mkv"),
+        temp.path().join("complete"),
+    );
+    std::fs::create_dir(&complete).unwrap();
+    let dst = complete.join("lantern.mkv");
+    std::fs::write(&src, b"the job's file").unwrap();
+
+    let error = move_path_by_copy(&src, &dst, &mut |_| {
+        std::fs::write(&dst, b"somebody else's")
+    })
+    .unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"somebody else's");
+    assert_eq!(std::fs::read(&src).unwrap(), b"the job's file");
+    assert_eq!(names_in(&complete), ["lantern.mkv"]);
+}
+
 // A job's two delivery folders, each holding two files, and its claim.
 fn two_folders(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let (working, staging, dest) = (

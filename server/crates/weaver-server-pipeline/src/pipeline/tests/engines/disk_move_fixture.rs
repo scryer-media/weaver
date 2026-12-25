@@ -224,6 +224,15 @@ pub fn copy_across(across: bool) {
     COPY_ACROSS.store(across, Ordering::Release);
 }
 
+// The complete folder is on a disk of its own from here: what the move still
+// has to deliver is copied there.
+pub fn deliver_across_devices(pipeline: &Pipeline) {
+    use weaver_server_disk::runtime::fs::test_devices::assign;
+    assign(&pipeline.intermediate_dir, 1);
+    assign(&pipeline.complete_dir, 2);
+    COPY_ACROSS.store(true, Ordering::Release);
+}
+
 // Once the job's move has booked its copy on the complete folder's disk,
 // and before it moves an entry, `then` is told what that disk's ledger
 // holds promised, on a thread of its own the move waits for.

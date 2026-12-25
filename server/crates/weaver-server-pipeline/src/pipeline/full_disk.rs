@@ -71,8 +71,8 @@ pub enum Stage {
     Graph,
     // Its final move, into this destination: the move goes on from what the
     // failed attempt left. With it, the names in the destination whose copy
-    // found no room: whatever the destination holds under one of them is a
-    // copy cut short, which the move replaces from the working directory.
+    // found no room: each is still to be delivered, so another file found
+    // under one of them fails the move.
     Moving(PathBuf, HashSet<PathBuf>),
     // Its final move had no room to claim a destination: the move claims
     // one and starts, leaving these consumed inputs where they are.

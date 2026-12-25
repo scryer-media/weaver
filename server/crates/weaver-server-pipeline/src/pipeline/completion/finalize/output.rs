@@ -13,7 +13,9 @@ use crate::jobs::working_dir::{WORKING_DIR_MARKER, mark_weaver_owned_output_dir}
 use crate::pipeline::full_disk::{Stage, Wants};
 use crate::post_processing::model::PostProcessingSettings;
 use crate::runtime::{file_cache, fs as runtime_fs};
-use weaver_server_disk::runtime::fs::{NameCalls, PlacedBy, Placement, Refusal, StepsRefused};
+use weaver_server_disk::runtime::fs::{
+    NameCalls, PlacedBy, Placement, Refusal, RefusalCause, StepsRefused,
+};
 
 // How many entries of a final move each step placed: a folder renamed whole
 // is one, and a folder copied is each file in it.
@@ -439,9 +441,79 @@ pub fn move_path_with_copy_fallback(
     })
 }
 
-// The copy that stands in for a move, each file created exclusively and
-// told to `on_copied` as it lands, which may stop it. How many files it
-// copied.
+// The name a file is copied under, beside its own name in the destination,
+// until it is whole there. Only a move makes such a name, and the same file
+// always has the same one, so what a copy stopped by a kill left is found
+// again by the file it is of.
+fn unfinished_copy(dst: &Path) -> std::io::Result<PathBuf> {
+    let name = dst.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("destination has no name: {}", dst.display()),
+        )
+    })?;
+    let hash = blake3::hash(name.as_encoded_bytes()).to_hex();
+    Ok(dst.with_file_name(format!(".weaver-copy-{hash}")))
+}
+
+// Removes what a copy of the file for `dst`, stopped by a kill, left.
+fn clear_unfinished_copy(dst: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(unfinished_copy(dst)?) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+// The bytes of `copy` are on the disk, where the mount can say so.
+fn sync_copy(copy: &Path) -> std::io::Result<()> {
+    // Windows syncs only through a handle that may write, which a copy that
+    // took a read-only mode from its source does not give.
+    let synced = std::fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(copy)
+        .and_then(|copy| copy.sync_all());
+    match synced {
+        Err(error) if Refusal::of(&error).cause == RefusalCause::Unsupported => Ok(()),
+        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied => {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+// Copies `src` to `dst`, which takes its name only once it holds every byte
+// and they are on the disk, and never over another entry. So a name in a
+// destination is a whole file, whenever the copy is stopped.
+fn copy_file_whole(
+    src: &Path,
+    dst: &Path,
+    on_copied: &mut dyn FnMut(u64) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(dst).is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("destination already exists: {}", dst.display()),
+        ));
+    }
+    clear_unfinished_copy(dst)?;
+    let copy = unfinished_copy(dst)?;
+    // A copy that fails removes what it wrote.
+    file_cache::copy_large_file_with_progress(src, &copy, on_copied)?;
+    let placed = sync_copy(&copy)
+        .and_then(|()| runtime_fs::place_no_overwrite(&copy, dst))
+        .and_then(|placement| match placement {
+            Placement::Placed(_) => Ok(()),
+            Placement::Copy { error, .. } => Err(error),
+        });
+    placed.inspect_err(|_| {
+        let _ = std::fs::remove_file(&copy);
+    })
+}
+
+// The copy that stands in for a move, each file told to `on_copied` as it
+// lands, which may stop it, and given its name once it is whole. How many
+// files it copied.
 pub fn move_path_by_copy(
     src: &std::path::Path,
     dst: &std::path::Path,
@@ -479,7 +551,7 @@ pub fn move_path_by_copy(
     }
 
     let parent_fingerprint = runtime_fs::prepare_destination_parent(dst)?;
-    file_cache::copy_large_file_with_progress(src, dst, on_copied)?;
+    copy_file_whole(src, dst, on_copied)?;
     if !runtime_fs::destination_parent_matches(dst, &parent_fingerprint)? {
         return Err(std::io::Error::other(format!(
             "destination parent changed during copy: {}",
@@ -551,7 +623,7 @@ pub fn move_path_with_safe_rename_or_copy_fallback(
 // for it on a thread of its own. The volume's thread makes only the
 // metadata change: a move that only a copy can make, across devices or on
 // a mount without links, comes back to the mover, which copies it on its
-// own thread, never the volume's.
+// own thread, never the volume's, and gives the whole copy its name there.
 // A move that copies across filesystems carries the room it booked on the
 // destination's disk with it, and settles it as the copy lands.
 #[derive(Clone)]
@@ -1171,11 +1243,14 @@ enum CopySettled {
     NotACopy,
 }
 
-// Settles a copy of `whole` that was stopped at `copy`, before its end or
-// before its source was removed. Only the bytes say it is one: `copy` holds
-// nothing but the start of `whole`, or all of it, so removing the shorter
-// loses nothing.
+// Settles what stands at `copy`, the name `whole` is to take. All of `whole`
+// there is a move of it stopped before its source was removed. Only its
+// start there is a name reserved for a rename that a kill stopped, which is
+// empty, or a copy that an earlier version wrote under the file's own name:
+// removing the shorter of the two loses nothing. What a stopped copy left
+// under its own name goes with it.
 fn settle_copy(whole: &Path, copy: &Path) -> std::io::Result<CopySettled> {
+    clear_unfinished_copy(copy)?;
     let (whole_metadata, copy_metadata) = (
         std::fs::symlink_metadata(whole)?,
         std::fs::symlink_metadata(copy)?,
@@ -1224,9 +1299,12 @@ fn starts_with_file(whole: &Path, start: &Path) -> std::io::Result<bool> {
 enum NameTaken {
     // It stays where it is.
     Stays,
-    // A copy of it that was cut short gives way to it; under anything else
-    // it stays.
+    // It takes the name from a part of itself, and goes when all of it is
+    // there already; under anything else it stays.
     SettleCopy,
+    // The same, but it is still to be delivered: under anything else the
+    // move fails with the name.
+    Lands,
 }
 
 // Two directories joined.
@@ -1264,9 +1342,8 @@ impl CutShort {
 // Move what `src` holds into `dst` when both are real directories, entry by
 // entry, a directory both hold joined the same way. An entry whose name is
 // already taken in `dst` goes as `taken` says, but one whose copy found no
-// room before the wait: a copy of it cut short there gives way, and anything
-// else fails the join, so a part left of that copy is never taken for a
-// whole file. What moved and what stays, or None when they were no
+// room before the wait: it is still to be delivered, so anything else there
+// fails the join. What moved and what stays, or None when they were no
 // directories to join.
 fn merge_delivered_dir(
     renames: Option<&Renames>,
@@ -1305,7 +1382,7 @@ fn merge_delivered_dir(
             let fell_short = cut_short.before.contains(&to);
             let settled = match taken {
                 NameTaken::Stays if !fell_short => CopySettled::NotACopy,
-                NameTaken::Stays | NameTaken::SettleCopy => {
+                NameTaken::Stays | NameTaken::SettleCopy | NameTaken::Lands => {
                     settle_copy(&from, &to).map_err(EntryNotMoved::NameNotCleared)?
                 }
             };
@@ -1353,6 +1430,11 @@ pub async fn left_to_copy(
     if !crate::operations::is_out_of_space(copy_err) {
         return Ok(0);
     }
+    left_under(src).await
+}
+
+// The bytes of the files under `src`.
+async fn left_under(src: &std::path::Path) -> Result<u64, SourceUnread> {
     fn under(path: &std::path::Path) -> Result<u64, SourceUnread> {
         let unread = SourceUnread::at(path);
         let metadata = match std::fs::symlink_metadata(path) {
@@ -1378,13 +1460,11 @@ pub async fn left_to_copy(
         .map_err(|error| SourceUnread::at(src)(error.into()))?
 }
 
-// Moves an entry whose name the destination already holds as a move goes on
-// after a wait for room, or as the working directory meets what the staging
-// directory delivered. Two directories are joined. A `staged` file, or one
-// whose own copy found no room before the wait, takes the name only from a
-// copy of it cut short; one already there whole is dropped; under anything
-// else it fails, and both stay. Any other file leaves the name to what holds
-// it: None.
+// Moves an entry whose name the destination already holds: as a move goes on
+// after a wait for room or a restart, or as the working directory meets what
+// the staging directory delivered. Two directories are joined. A file goes
+// as `taken` says, but one whose own copy found no room before the wait is
+// still to be delivered. None when it stays where it is.
 fn move_entry_whose_name_is_taken(
     renames: Option<&Renames>,
     src: &std::path::Path,
@@ -1392,33 +1472,35 @@ fn move_entry_whose_name_is_taken(
     source_bytes: u64,
     phase_counters: Arc<PhaseCounters>,
     cut_short: &mut CutShort,
-    staged: bool,
+    taken: NameTaken,
 ) -> Result<Option<MoveTally>, EntryNotMoved> {
-    let settles = staged || cut_short.before.contains(dst);
+    let fell_short = cut_short.before.contains(dst);
     let joined = merge_delivered_dir(
         renames,
         src,
         dst,
         Arc::clone(&phase_counters),
         cut_short,
-        if settles {
-            NameTaken::SettleCopy
-        } else {
-            NameTaken::Stays
+        match taken {
+            NameTaken::Stays if fell_short => NameTaken::SettleCopy,
+            taken => taken,
         },
     )?;
     if let Some(joined) = joined {
-        return if staged && joined.left > 0 {
+        return if taken == NameTaken::Lands && joined.left > 0 {
             Err(NameHeld::at(dst))
         } else {
             Ok(Some(joined.tally))
         };
     }
-    if !settles {
+    if taken == NameTaken::Stays && !fell_short {
         return Ok(None);
     }
     let tally = match settle_copy(src, dst).map_err(EntryNotMoved::NameNotCleared)? {
-        CopySettled::NotACopy => return Err(NameHeld::at(dst)),
+        CopySettled::NotACopy if taken == NameTaken::Lands || fell_short => {
+            return Err(NameHeld::at(dst));
+        }
+        CopySettled::NotACopy => return Ok(None),
         CopySettled::Finished => MoveTally::default(),
         CopySettled::NameFree => move_path_through(renames, src, dst, source_bytes, phase_counters)
             .inspect_err(|failure| {
@@ -1434,19 +1516,14 @@ fn move_entry_whose_name_is_taken(
     Ok(Some(tally))
 }
 
-// Moves one entry of the delivered set into the destination. On a move
-// `resumed` after a restart the working directory is authoritative: an entry
-// still present there had not finished moving, so whatever already stands at
-// its destination is an interrupted copy and gives way to it. A destination
-// entry whose source is gone moved whole before the restart, and nothing
-// here reaches it.
+// Moves one entry of the delivered set to a name the destination does not
+// hold.
 fn move_delivered_entry(
     renames: Option<&Renames>,
     src: &std::path::Path,
     dst: &std::path::Path,
     source_bytes: u64,
     phase_counters: Arc<PhaseCounters>,
-    resumed: bool,
 ) -> Result<MoveTally, EntryNotMoved> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     {
@@ -1460,10 +1537,11 @@ fn move_delivered_entry(
                 // it wrote, as the copy that stands in for a rename does.
                 if std::fs::symlink_metadata(dst).is_err()
                     && let Ok(bytes) = std::fs::read(src)
+                    && let Ok(copy) = unfinished_copy(dst)
                 {
-                    let _ = std::fs::write(dst, &bytes[..bytes.len() / 2]);
+                    let _ = std::fs::write(&copy, &bytes[..bytes.len() / 2]);
                     if !PARTIAL_STAYS.load(Ordering::Acquire) {
-                        let _ = std::fs::remove_file(dst);
+                        let _ = std::fs::remove_file(&copy);
                     }
                 }
                 return Err(EntryNotMoved::Copy {
@@ -1472,42 +1550,6 @@ fn move_delivered_entry(
                 });
             }
         }
-    }
-    let interrupted = resumed
-        && std::fs::symlink_metadata(dst).is_ok()
-        && !runtime_fs::paths_equivalent_for_placement(src, dst);
-    if !interrupted {
-        return move_path_through(renames, src, dst, source_bytes, phase_counters);
-    }
-    let unread = |error| EntryNotMoved::Unread(SourceUnread::at(src)(error));
-    let src_metadata = std::fs::symlink_metadata(src).map_err(unread)?;
-    let dst_metadata = std::fs::symlink_metadata(dst).map_err(EntryNotMoved::NameNotCleared)?;
-    let real_dir =
-        |metadata: &std::fs::Metadata| metadata.is_dir() && !metadata_is_link_or_reparse(metadata);
-    if real_dir(&src_metadata) && real_dir(&dst_metadata) {
-        // A directory copied part way: what already left it stands in the
-        // destination, and each entry still in it follows the same rule.
-        let mut tally = MoveTally::default();
-        for entry in std::fs::read_dir(src).map_err(unread)? {
-            let entry = entry.map_err(unread)?;
-            tally.add(move_delivered_entry(
-                renames,
-                &entry.path(),
-                &dst.join(entry.file_name()),
-                0,
-                Arc::clone(&phase_counters),
-                true,
-            )?);
-        }
-        return match std::fs::remove_dir(src) {
-            Ok(()) => Ok(tally),
-            Err(error) => Err(EntryNotMoved::Step(error)),
-        };
-    }
-    if real_dir(&dst_metadata) {
-        std::fs::remove_dir_all(dst).map_err(EntryNotMoved::NameNotCleared)?;
-    } else {
-        std::fs::remove_file(dst).map_err(EntryNotMoved::NameNotCleared)?;
     }
     move_path_through(renames, src, dst, source_bytes, phase_counters)
 }
@@ -1601,8 +1643,8 @@ pub(crate) static DESTINATION_ROOM: std::sync::Mutex<Option<u32>> = std::sync::M
 pub(crate) static NO_ROOM_ONCE: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-// The copy that finds no room leaves what it wrote in the destination, as a
-// copy stopped before it could remove it does.
+// The copy that finds no room leaves what it wrote in the destination, under
+// its own name, as a copy stopped before it could remove it does.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) static PARTIAL_STAYS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1647,10 +1689,10 @@ pub(in crate::pipeline) static FIXTURE_SPENT_HOOKS: std::sync::LazyLock<
 // Where a final move delivers: a directory it claimed empty, the one the
 // moving row of a job interrupted by a restart names, which already holds
 // what moved before the restart, or the one a move that waited for room
-// goes on into. A move that waited was not cut short: a copy that failed
-// removed what it wrote, but on a mount that refuses that, so what the
-// destination holds is moved over only when its bytes say it is a copy cut
-// short.
+// goes on into. A copy takes its name only once it is whole, so what a
+// destination holds under an entry's name is that entry whole, the empty
+// file a rename reserved it with before a kill, or somebody else's, which
+// stays.
 enum MoveInto {
     Claimed(PathBuf),
     Resumed(PathBuf),
@@ -1723,16 +1765,8 @@ impl Unmoved {
             self.full = true;
             self.quota |= failure.any(crate::operations::is_quota_exceeded);
             if let Some(copy) = failure.copy_error() {
-                match left_to_copy(src, copy).await {
-                    Ok(bytes) => self.needs = self.needs.saturating_add(bytes),
-                    Err(unread) => {
-                        warn!(
-                            entry = %src.display(),
-                            error = %unread,
-                            "could not measure what is left to move"
-                        );
-                        self.unmeasured = true;
-                    }
+                if crate::operations::is_out_of_space(copy) {
+                    self.needs_room_for(src).await;
                 }
                 if let Some(name) = name
                     && crate::operations::is_out_of_space(copy)
@@ -1748,6 +1782,29 @@ impl Unmoved {
         }
     }
 
+    // `src` waits for a staged entry of its name to find room. What it
+    // holds is part of what the move needs when the move `copies`.
+    async fn waits(&mut self, src: &Path, copies: bool) {
+        if copies {
+            self.needs_room_for(src).await;
+        }
+    }
+
+    // The move needs free what `src` still holds.
+    async fn needs_room_for(&mut self, src: &Path) {
+        match left_under(src).await {
+            Ok(bytes) => self.needs = self.needs.saturating_add(bytes),
+            Err(unread) => {
+                warn!(
+                    entry = %src.display(),
+                    error = %unread,
+                    "could not measure what is left to move"
+                );
+                self.unmeasured = true;
+            }
+        }
+    }
+
     fn cut_short(&self) -> std::sync::MutexGuard<'_, CutShort> {
         lock_cut_short(&self.cut_short)
     }
@@ -1757,6 +1814,32 @@ impl Unmoved {
             "{}: move task failed: {error}",
             entry_name(src).to_string_lossy()
         ));
+    }
+}
+
+// The names in the destination that staged entries wait for room to take in
+// this attempt, and whether each was being copied there. Kept in one case:
+// where the destination tells two cases apart, an entry of the other case
+// waits too, and is delivered once the staged one is.
+#[derive(Default)]
+struct AwaitedNames(HashMap<String, bool>);
+
+impl AwaitedNames {
+    fn key(name: &Path) -> String {
+        entry_name(name).to_string_lossy().to_lowercase()
+    }
+
+    fn note(&mut self, name: &Path, failure: &EntryNotMoved) {
+        if failure.any(crate::operations::is_out_of_space) {
+            let copies = failure
+                .copy_error()
+                .is_some_and(crate::operations::is_out_of_space);
+            self.0.insert(Self::key(name), copies);
+        }
+    }
+
+    fn staged_of(&self, name: &Path) -> Option<bool> {
+        self.0.get(&Self::key(name)).copied()
     }
 }
 
@@ -1850,16 +1933,20 @@ async fn run_move_to_claimed_destination(
     // it. None for a move made where it is called.
     renames: Option<Renames>,
 ) -> Result<MoveToCompleteResult, MoveToCompleteFailure> {
-    // Whether the destination may already hold entries, whether an entry
-    // replaces one of its name there, which only a restart's does, and
-    // whether a staged entry may meet a name an entry of the working
-    // directory took while the move waited. A first move's staging directory
-    // goes into an empty destination.
+    // Whether the destination may already hold entries, and what becomes of
+    // an entry of the working directory whose name is taken there. It leaves
+    // a name the staging directory filled to what holds it. After a restart
+    // nothing says which entries were still to be delivered: with no staging
+    // directory each one was, and with one, only its bytes tell an entry's
+    // own from the staged one.
     // `again` are the names whose copy found no room before a wait.
-    let (dest, resumed, replaces, held, again) = match dest {
-        MoveInto::Claimed(dest) => (dest, false, false, false, HashSet::new()),
-        MoveInto::Resumed(dest) => (dest, true, true, false, HashSet::new()),
-        MoveInto::Held(dest, again) => (dest, true, false, true, again),
+    let (dest, resumed, work_taken, again) = match dest {
+        MoveInto::Claimed(dest) => (dest, false, NameTaken::Stays, HashSet::new()),
+        MoveInto::Resumed(dest) if staging_dir.is_none() => {
+            (dest, true, NameTaken::Lands, HashSet::new())
+        }
+        MoveInto::Resumed(dest) => (dest, true, NameTaken::SettleCopy, HashSet::new()),
+        MoveInto::Held(dest, again) => (dest, true, NameTaken::Stays, again),
     };
     let policy = match policy_source {
         DeliveryPolicySource::Job(policy) => policy,
@@ -2003,6 +2090,7 @@ async fn run_move_to_claimed_destination(
         .map_err(MoveToCompleteFailure::Unread)?
     };
 
+    let mut awaited = AwaitedNames::default();
     for src in staged {
         let file_name = entry_name(&src);
         if file_name == WORKING_DIR_MARKER {
@@ -2023,9 +2111,12 @@ async fn run_move_to_claimed_destination(
         }
         let dst = dest.join(file_name);
         let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
-        if held && tokio::fs::symlink_metadata(&dst).await.is_ok() {
-            // Its copy cut short before the wait, or a file of the working
-            // directory that took the name in between.
+        if resumed
+            && tokio::fs::symlink_metadata(&dst).await.is_ok()
+            && !runtime_fs::paths_equivalent_for_placement(&src, &dst)
+        {
+            // Its own move stopped before it was done, or a file that took
+            // the name in between.
             let counters = Arc::clone(&phase_counters);
             let (src_fb, dst_fb) = (src.clone(), dst.clone());
             let through = renames.clone();
@@ -2038,7 +2129,7 @@ async fn run_move_to_claimed_destination(
                     source_bytes,
                     counters,
                     &mut lock_cut_short(&cut_short),
-                    true,
+                    NameTaken::Lands,
                 )
             })
             .await;
@@ -2048,7 +2139,10 @@ async fn run_move_to_claimed_destination(
                     tally.add(placed);
                 }
                 Ok(Ok(None)) => {}
-                Ok(Err(failure)) => unmoved.entry(&src, None, failure).await,
+                Ok(Err(failure)) => {
+                    awaited.note(&dst, &failure);
+                    unmoved.entry(&src, None, failure).await;
+                }
                 Err(join_err) => unmoved.worker(&src, &join_err),
             }
             continue;
@@ -2058,14 +2152,7 @@ async fn run_move_to_claimed_destination(
         let counters = Arc::clone(&phase_counters);
         let through = renames.clone();
         match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-            move_delivered_entry(
-                through.as_ref(),
-                &src_fb,
-                &dst_fb,
-                source_bytes,
-                counters,
-                replaces,
-            )
+            move_delivered_entry(through.as_ref(), &src_fb, &dst_fb, source_bytes, counters)
         })
         .await
         {
@@ -2074,7 +2161,10 @@ async fn run_move_to_claimed_destination(
                 tally.add(placed);
                 unmoved.cut_short().landed(&dst);
             }
-            Ok(Err(failure)) => unmoved.entry(&src, Some(&dst), failure).await,
+            Ok(Err(failure)) => {
+                awaited.note(&dst, &failure);
+                unmoved.entry(&src, Some(&dst), failure).await;
+            }
             Err(join_err) => unmoved.worker(&src, &join_err),
         }
     }
@@ -2093,12 +2183,21 @@ async fn run_move_to_claimed_destination(
         }
         let dst = dest.join(file_name);
         let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
-        if !replaces && dst.exists() && !runtime_fs::paths_equivalent_for_placement(&src, &dst) {
+        if let Some(copies) = awaited.staged_of(&dst) {
+            // The name is a staged entry's, which waits for room: this one
+            // waits with it, and meets it in the destination once it is
+            // there.
+            unmoved.waits(&src, copies).await;
+            continue;
+        }
+        if tokio::fs::symlink_metadata(&dst).await.is_ok()
+            && !runtime_fs::paths_equivalent_for_placement(&src, &dst)
+        {
             // A directory the staging directory delivered first, which
             // the working directory also holds delivered files of: they
             // join it, and a name the staging directory already filled
-            // keeps what it holds. After a wait it may also be a part of
-            // this entry's own copy.
+            // keeps what it holds. After a wait or a restart it may also be
+            // this entry's own move, stopped before it was done.
             let counters = Arc::clone(&phase_counters);
             let (src_fb, dst_fb) = (src.clone(), dst.clone());
             let through = renames.clone();
@@ -2111,7 +2210,7 @@ async fn run_move_to_claimed_destination(
                     source_bytes,
                     counters,
                     &mut lock_cut_short(&cut_short),
-                    false,
+                    work_taken,
                 )
             })
             .await;
@@ -2131,14 +2230,7 @@ async fn run_move_to_claimed_destination(
         let counters = Arc::clone(&phase_counters);
         let through = renames.clone();
         match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-            move_delivered_entry(
-                through.as_ref(),
-                &src_fb,
-                &dst_fb,
-                source_bytes,
-                counters,
-                replaces,
-            )
+            move_delivered_entry(through.as_ref(), &src_fb, &dst_fb, source_bytes, counters)
         })
         .await
         {
