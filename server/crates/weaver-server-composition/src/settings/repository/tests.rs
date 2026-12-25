@@ -16,6 +16,7 @@ use crate::settings::model::{Client, Leaf, TrackerRule};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::service::SettingsServiceQueries;
+use crate::settings::tracker_file::RuleField;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
@@ -1036,7 +1037,7 @@ fn verify_webrtc_reopen(open: impl Fn() -> Database) {
     let mut rule = db.list_tracker_rules().unwrap().remove(0);
     assert_eq!(rule, written);
     assert_eq!(rule.webrtc, Some(false));
-    assert!(rule.bound.as_ref().unwrap().locks("webrtc"));
+    assert!(rule.bound.as_ref().unwrap().locks(RuleField::Webrtc));
     assert!(db.unbind_tracker_rule(rule.id, 2).unwrap());
     rule.bound = None;
     rule.webrtc = None;
@@ -1064,7 +1065,20 @@ fn a_bound_rule_refuses_a_change_to_a_locked_field() {
     assert_eq!(bound.name, "Example Tracker");
     assert_eq!(bound.revision, "1");
     assert_eq!(bound.imported_at_ms, 10);
-    assert_eq!(bound.locked, ["dht", "webrtc", "encryption", "ssl"]);
+    assert_eq!(
+        bound.locked,
+        [
+            RuleField::Dht,
+            RuleField::Webrtc,
+            RuleField::Encryption,
+            RuleField::Ssl
+        ]
+    );
+    // Stored by the names releases have stored.
+    assert_eq!(
+        serde_json::to_value(&bound.locked).unwrap(),
+        serde_json::json!(["dht", "webrtc", "encryption", "ssl"])
+    );
     assert_eq!(rule.webrtc, Some(false));
     assert_eq!(
         (rule.dht, rule.pex, rule.encryption),
@@ -1177,7 +1191,11 @@ fn a_tracker_file_fills_and_locks_a_rules_encryption_and_transports() {
     let rule = db.apply_tracker_file(&file, 10).unwrap();
     assert_eq!(
         rule.bound.as_ref().unwrap().locked,
-        ["encryption", "peer_utp", "prefer_seeding"]
+        [
+            RuleField::Encryption,
+            RuleField::PeerUtp,
+            RuleField::PreferSeeding
+        ]
     );
     assert_eq!(rule.encryption, Some(TorrentEncryption::Disabled));
     assert_eq!(

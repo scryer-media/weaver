@@ -366,19 +366,19 @@ func applyTerminalStateCheckSweeping(dbPath string, jobID int, slug string, stat
 		log.Printf("  %s: state mismatch after %s: %v", slug, status, err)
 		return "DB_STATE_ERROR", err.Error()
 	}
-	if err == nil && scenario.ExpectedFailureKind != "" {
+	if err == nil && scenario.ExpectedFailureCause != "" {
 		kindErr := withStateDB(dbPath, func(db *stateConn) error {
 			var kind string
-			if err := db.QueryRow(`SELECT COALESCE(failure_kind, '') FROM job_history WHERE job_id = ?`, jobID).Scan(&kind); err != nil {
+			if err := db.QueryRow(`SELECT COALESCE(failure_cause, '') FROM job_history WHERE job_id = ?`, jobID).Scan(&kind); err != nil {
 				return err
 			}
-			if !strings.EqualFold(kind, scenario.ExpectedFailureKind) {
-				return fmt.Errorf("job %d failure kind %q, expected %q", jobID, kind, scenario.ExpectedFailureKind)
+			if !strings.EqualFold(kind, scenario.ExpectedFailureCause) {
+				return fmt.Errorf("job %d failure cause %q, expected %q", jobID, kind, scenario.ExpectedFailureCause)
 			}
 			return nil
 		})
 		if kindErr != nil {
-			return "FAILURE_KIND_ERROR", kindErr.Error()
+			return "FAILURE_CAUSE_ERROR", kindErr.Error()
 		}
 	}
 	if err == nil && scenario.ExpectedRetainedOutputBLAKE3 != nil {

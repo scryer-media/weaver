@@ -324,7 +324,7 @@ fn cause_of(error: &io::Error) -> ReadCause {
     }
     match BeneathError::carried(error) {
         Some(BeneathError::Outside { .. }) => return ReadCause::Outside,
-        Some(BeneathError::Io(_)) | None => {}
+        Some(BeneathError::Io(_) | BeneathError::NotUnder { .. }) | None => {}
     }
     match error.kind() {
         io::ErrorKind::NotFound => ReadCause::Missing,

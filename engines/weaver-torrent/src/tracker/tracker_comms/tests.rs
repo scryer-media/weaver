@@ -38,7 +38,7 @@ use super::{
 use crate::Identity;
 use crate::tests::test_util::LogLines as Lines;
 use crate::tracker::tracker_comms_http::{MAX_INTERVAL, TrackerRequestEvent};
-use crate::tracker::tracker_comms_udp::UdpTrackerClient;
+use crate::tracker::tracker_comms_udp::{UdpTrackerClient, UdpTrackerFault};
 use crate::tracker::{AnnounceTiers, TierRule};
 
 pub(super) fn http(name: &str) -> SupportedTracker {
@@ -184,6 +184,58 @@ fn a_tracker_shows_only_its_scheme_host_and_port() {
         "http://[::1]:80/…"
     );
     assert_eq!(super::redacted_tracker_url("not a url"), "…");
+}
+
+// A tracker with a secret in each place one is put.
+fn private_url() -> Url {
+    Url::parse("http://me:p%40ss@tracker.example/abc123def456/x/announce?pk=s3cret&k0&compact=1")
+        .unwrap()
+}
+
+// A tracker that says back a part of its own announce URL bare, with no URL
+// around it, has that part taken out of what is kept, whatever way it comes.
+#[test]
+fn tracker_words_keep_no_bare_secret_of_the_trackers_url() {
+    let url = private_url();
+    for (said, kept) in [
+        ("unknown passkey abc123def456", "unknown passkey …"),
+        ("/abc123def456/x/ is gone", "/…/x/ is gone"),
+        ("no account for s3cret, me", "no account for …, me"),
+        ("p%40ss and p@ss and k0 refused", "… and … and k0 refused"),
+        (
+            "http://tracker.example/abc123def456 or abc123def456",
+            "http://tracker.example:80/… or …",
+        ),
+        ("torrent not registered", "torrent not registered"),
+        ("retry in 10 minutes", "retry in 10 minutes"),
+        (
+            "announce again, my name is known",
+            "announce again, my name is known",
+        ),
+    ] {
+        assert_eq!(super::tracker_words(&url, said), kept);
+        // What an HTTP tracker refuses with.
+        let body = format!("d14:failure reason{}:{said}e", said.len());
+        let refused = read_answer(&url, body.as_bytes()).unwrap_err();
+        assert_eq!(
+            format!("{refused:#}"),
+            format!("tracker returned failure. Failure reason: {kept}")
+        );
+        // What a UDP tracker refuses with, which no log shows before its
+        // tracker's URL is at hand.
+        let message = crate::i2p::udp::TrackerMessage::redacted(said);
+        assert_eq!(format!("{message:?}"), "TrackerMessage(…)");
+        let refused = UdpTrackerFault::Refused(message.clone()).said_by(&url);
+        assert_eq!(
+            refused.to_string(),
+            format!("tracker returned failure: {kept}")
+        );
+        let refused = crate::i2p::udp::UdpFault::Refused(message).said_by(&url);
+        assert_eq!(
+            refused.to_string(),
+            format!("tracker returned failure: {kept}")
+        );
+    }
 }
 
 // A URL right after a multibyte character is cut at that character's end,
@@ -524,19 +576,19 @@ fn a_refused_answer_is_retried_no_sooner_than_its_interval() {
     // libtorrent http_tracker_connection::on_response and
     // tracker_connection::fail_impl.
     let s = Duration::from_secs;
-    let e = read_answer(b"d14:failure reason4:nopee").unwrap_err();
+    let e = read_answer(&private_url(), b"d14:failure reason4:nopee").unwrap_err();
     assert_eq!(
         format!("{e:#}"),
         "tracker returned failure. Failure reason: nope"
     );
     assert_eq!(Refused::retry_interval(&e), s(1800));
-    let e = read_answer(b"d14:failure reason4:nope8:intervali3600ee").unwrap_err();
+    let e = read_answer(&private_url(), b"d14:failure reason4:nope8:intervali3600ee").unwrap_err();
     assert_eq!(Refused::retry_interval(&e), s(3600));
     // Raised to the minimum announce interval.
-    let e = read_answer(b"d14:failure reason4:nope8:intervali60ee").unwrap_err();
+    let e = read_answer(&private_url(), b"d14:failure reason4:nope8:intervali60ee").unwrap_err();
     assert_eq!(Refused::retry_interval(&e), MIN_ANNOUNCE_INTERVAL);
     // An answer that does not parse takes the default interval.
-    let e = read_answer(b"not bencode").unwrap_err();
+    let e = read_answer(&private_url(), b"not bencode").unwrap_err();
     assert_eq!(
         format!("{e:#}"),
         "error deserializing the tracker's answer: invalid value"
@@ -545,7 +597,7 @@ fn a_refused_answer_is_retried_no_sooner_than_its_interval() {
     // A tracker that never answered gives no interval.
     let e = anyhow::anyhow!("connection refused");
     assert_eq!(Refused::retry_interval(&e), Duration::ZERO);
-    assert!(read_answer(b"d8:intervali1800e5:peers0:e").is_ok());
+    assert!(read_answer(&private_url(), b"d8:intervali1800e5:peers0:e").is_ok());
 }
 
 #[test]
@@ -556,7 +608,7 @@ fn an_interval_too_long_to_reckon_with_is_the_longest_libtorrent_holds() {
     let t0 = Instant::now();
     for secs in [u64::MAX, i64::MAX as u64] {
         let answer = format!("d8:intervali{secs}e12:min intervali{secs}e5:peers0:e").into_bytes();
-        let response = read_answer(&answer).unwrap();
+        let response = read_answer(&private_url(), &answer).unwrap();
         assert_eq!(
             (response.interval, response.min_interval),
             (MAX_INTERVAL, MAX_INTERVAL)
@@ -568,7 +620,7 @@ fn an_interval_too_long_to_reckon_with_is_the_longest_libtorrent_holds() {
         assert_eq!(list.next_due(), Some(t0 + MAX_INTERVAL));
 
         let refusal = format!("d14:failure reason4:nope8:intervali{secs}ee").into_bytes();
-        let retry = Refused::retry_interval(&read_answer(&refusal).unwrap_err());
+        let retry = Refused::retry_interval(&read_answer(&private_url(), &refusal).unwrap_err());
         assert_eq!(retry, MAX_INTERVAL);
         due(
             &mut list,
@@ -586,11 +638,11 @@ fn an_http_answer_naming_no_interval_takes_libtorrents_defaults() {
     // libtorrent parse_tracker_response: interval 1800 s, min interval
     // 30 s; an answer that names neither is still an answer.
     let s = Duration::from_secs;
-    let response = read_answer(b"d5:peers0:e").unwrap();
+    let response = read_answer(&private_url(), b"d5:peers0:e").unwrap();
     assert_eq!((response.interval, response.min_interval), (s(1800), s(30)));
-    let response = read_answer(b"d8:intervali900e5:peers0:e").unwrap();
+    let response = read_answer(&private_url(), b"d8:intervali900e5:peers0:e").unwrap();
     assert_eq!((response.interval, response.min_interval), (s(900), s(30)));
-    let response = read_answer(b"d12:min intervali0e5:peers0:e").unwrap();
+    let response = read_answer(&private_url(), b"d12:min intervali0e5:peers0:e").unwrap();
     assert_eq!((response.interval, response.min_interval), (s(1800), s(0)));
 }
 

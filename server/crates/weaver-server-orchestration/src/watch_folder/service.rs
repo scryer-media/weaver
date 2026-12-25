@@ -100,7 +100,7 @@ impl WatchFolderService {
             db.set_setting("watch_folder.scanning_paused", &paused.to_string())
         })
         .await
-        .map_err(|error| StateError::Database(error.to_string()))??;
+        .map_err(StateError::TaskEnded)??;
 
         {
             let mut cfg = self.inner.config.write().await;

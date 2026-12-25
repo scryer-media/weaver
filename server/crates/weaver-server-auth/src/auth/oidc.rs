@@ -11,6 +11,7 @@ use weaver_server_db::persistence::encryption::{
     decrypt_value, encrypt_secret_for_write, is_encrypted,
 };
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::store_fault::ConflictFault;
 use weaver_server_oidc::Secret;
 
 use super::repository::OIDC_SIGN_IN;
@@ -108,11 +109,7 @@ impl OidcProviderQueries for Database {
             let client_secret = if is_encrypted(&stored) {
                 key.as_ref()
                     .and_then(|key| decrypt_value(key, &stored).ok())
-                    .ok_or_else(|| {
-                        StateError::Conflict(
-                            "the sign-in provider's client secret cannot be decrypted".into(),
-                        )
-                    })?
+                    .ok_or_else(|| StateError::from(ConflictFault::ProviderSecret))?
             } else {
                 stored
             };
@@ -185,9 +182,7 @@ impl OidcProviderQueries for Database {
             .as_ref()
             .is_some_and(|pem| pem.len() > MAX_CA_PEM_BYTES)
         {
-            return Err(StateError::Conflict(
-                "the sign-in provider's certificates are too large".into(),
-            ));
+            return Err(StateError::from(ConflictFault::ProviderCertificates));
         }
         let sealed = encrypt_secret_for_write(
             self.encryption_key(),

@@ -9,6 +9,7 @@
 
 pub(crate) mod keystore;
 
+pub mod fault;
 mod key_file;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -22,6 +23,8 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use std::path::PathBuf;
+
+pub use fault::{KeyFault, KeyStoreFault, MasterKeyFault, RestoreKeyFault};
 
 const ENCRYPTED_PREFIX: &str = "enc:v1:";
 const NONCE_LEN: usize = 12;
@@ -44,15 +47,12 @@ impl std::fmt::Debug for EncryptionKey {
 }
 
 impl EncryptionKey {
-    pub fn from_base64(encoded: &str) -> Result<Self, String> {
+    pub fn from_base64(encoded: &str) -> Result<Self, KeyFault> {
         let decoded = STANDARD
             .decode(encoded.trim())
-            .map_err(|e| format!("invalid base64: {e}"))?;
+            .map_err(KeyFault::NotBase64)?;
         if decoded.len() != 32 {
-            return Err(format!(
-                "encryption key must be exactly 32 bytes, got {}",
-                decoded.len()
-            ));
+            return Err(KeyFault::Length(decoded.len()));
         }
         let mut bytes = [0u8; 32];
         bytes.copy_from_slice(&decoded);
@@ -277,7 +277,7 @@ pub fn maybe_decrypt(key: Option<&EncryptionKey>, value: Option<String>) -> Opti
 // 2. Platform keystores (Docker secret, OS keychain, key file)
 // 3. Generate and create a key in a writable platform store, without overwriting
 // 4. Auto-generate an in-memory ephemeral key when no store supports creation
-pub fn ensure_encryption_key(data_dir: Option<PathBuf>) -> Result<EncryptionKey, String> {
+pub fn ensure_encryption_key(data_dir: Option<PathBuf>) -> Result<EncryptionKey, MasterKeyFault> {
     ensure_encryption_key_for_state(data_dir, false)
 }
 
@@ -297,7 +297,7 @@ pub fn key_store_description(data_dir: Option<PathBuf>) -> String {
 // Manager. Only the desktop app's uninstaller should call this: every secret
 // encrypted under the key is unreadable afterwards.
 #[cfg(target_os = "windows")]
-pub fn delete_windows_credential_key(data_dir: &std::path::Path) -> Result<(), String> {
+pub fn delete_windows_credential_key(data_dir: &std::path::Path) -> Result<(), KeyStoreFault> {
     use keystore::KeyStore as _;
     windows::WindowsCredentialManager::for_data_dir(Some(data_dir)).delete_key()
 }
@@ -308,14 +308,13 @@ pub fn delete_windows_credential_key(data_dir: &std::path::Path) -> Result<(), S
 pub fn ensure_encryption_key_for_state(
     data_dir: Option<PathBuf>,
     encrypted_credentials_exist: bool,
-) -> Result<EncryptionKey, String> {
+) -> Result<EncryptionKey, MasterKeyFault> {
     // 1. Env var explicit override. Non-interactive tooling and profiling
     // should be able to avoid platform keychain prompts entirely.
     if let Ok(env_key) = std::env::var("WEAVER_ENCRYPTION_KEY") {
         let trimmed = env_key.trim().to_string();
         if !trimmed.is_empty() {
-            let key = EncryptionKey::from_base64(&trimmed)
-                .map_err(|e| format!("invalid WEAVER_ENCRYPTION_KEY: {e}"))?;
+            let key = EncryptionKey::from_base64(&trimmed).map_err(MasterKeyFault::Variable)?;
             tracing::info!("using encryption master key from WEAVER_ENCRYPTION_KEY");
             return Ok(key);
         }
@@ -327,27 +326,27 @@ pub fn ensure_encryption_key_for_state(
     for store in &stores {
         match store.get_key() {
             Ok(Some(key_b64)) => {
-                let key = EncryptionKey::from_base64(&key_b64)
-                    .map_err(|e| format!("invalid key in {}: {e}", store.name()))?;
+                let key = EncryptionKey::from_base64(&key_b64).map_err(|error| {
+                    MasterKeyFault::Stored {
+                        store: store.name(),
+                        error,
+                    }
+                })?;
                 tracing::info!("using encryption master key from {}", store.name());
                 return Ok(key);
             }
             Ok(None) => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed to read encryption key from {}: {e}",
-                    store.name()
-                ));
+            Err(error) => {
+                return Err(MasterKeyFault::Unread {
+                    store: store.name(),
+                    error,
+                });
             }
         }
     }
 
     if encrypted_credentials_exist {
-        return Err(
-            "encrypted credentials exist but no encryption key is available; refusing to \
-             generate a replacement key"
-                .to_string(),
-        );
+        return Err(MasterKeyFault::Lost);
     }
 
     // 3. Persist a generated key only in stores with safe create-only semantics.
@@ -358,17 +357,21 @@ pub fn ensure_encryption_key_for_state(
     for store in &stores {
         match store.create_key_if_absent(&encoded) {
             Ok(Some(persisted)) => {
-                let key = EncryptionKey::from_base64(&persisted)
-                    .map_err(|e| format!("invalid generated key in {}: {e}", store.name()))?;
+                let key = EncryptionKey::from_base64(&persisted).map_err(|error| {
+                    MasterKeyFault::Generated {
+                        store: store.name(),
+                        error,
+                    }
+                })?;
                 tracing::info!("persisted encryption master key in {}", store.name());
                 return Ok(key);
             }
             Ok(None) => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed to persist generated encryption key in {}: {e}",
-                    store.name()
-                ));
+            Err(error) => {
+                return Err(MasterKeyFault::NotPersisted {
+                    store: store.name(),
+                    error,
+                });
             }
         }
     }
@@ -406,7 +409,7 @@ pub fn backup_key_source_name(data_dir: Option<PathBuf>, current_key: &Encryptio
 pub fn validate_restore_encryption_key(
     data_dir: Option<PathBuf>,
     restored_key: &str,
-) -> Result<String, String> {
+) -> Result<String, RestoreKeyFault> {
     let restored = EncryptionKey::from_base64(restored_key)?.to_base64();
     if let Ok(value) = std::env::var("WEAVER_ENCRYPTION_KEY")
         && !value.trim().is_empty()
@@ -414,7 +417,7 @@ pub fn validate_restore_encryption_key(
         return if value.trim() == restored {
             Ok("WEAVER_ENCRYPTION_KEY (matched)".into())
         } else {
-            Err("WEAVER_ENCRYPTION_KEY does not match the backup key".into())
+            Err(RestoreKeyFault::VariableDiffers)
         };
     }
 
@@ -427,7 +430,7 @@ pub fn validate_restore_encryption_key(
             return if existing.trim() == restored {
                 Ok(format!("{} (matched)", store.name()))
             } else {
-                Err(format!("{} does not match the backup key", store.name()))
+                Err(RestoreKeyFault::StoreDiffers(store.name()))
             };
         }
     }
@@ -435,13 +438,13 @@ pub fn validate_restore_encryption_key(
         .iter()
         .find(|store| store.can_replace())
         .map(|store| format!("{} (create)", store.name()))
-        .ok_or_else(|| "no persistent Weaver-managed encryption keystore is available".to_string())
+        .ok_or(RestoreKeyFault::NoStore)
 }
 
 pub fn promote_restore_encryption_key(
     data_dir: Option<PathBuf>,
     restored_key: &str,
-) -> Result<EncryptionKey, String> {
+) -> Result<EncryptionKey, RestoreKeyFault> {
     let restored = EncryptionKey::from_base64(restored_key)?;
     let encoded = restored.to_base64();
     if let Ok(value) = std::env::var("WEAVER_ENCRYPTION_KEY")
@@ -450,7 +453,7 @@ pub fn promote_restore_encryption_key(
         if value.trim() == encoded {
             return Ok(restored);
         }
-        return Err("WEAVER_ENCRYPTION_KEY does not match the backup key".into());
+        return Err(RestoreKeyFault::VariableDiffers);
     }
 
     let stores = keystore::platform_keystores(data_dir);
@@ -462,10 +465,7 @@ pub fn promote_restore_encryption_key(
             if store.replace_key(&encoded)? {
                 return Ok(restored);
             }
-            return Err(format!(
-                "{} is externally managed and does not match",
-                store.name()
-            ));
+            return Err(RestoreKeyFault::StoreExternal(store.name()));
         }
     }
     for store in &stores {
@@ -473,7 +473,7 @@ pub fn promote_restore_encryption_key(
             return Ok(restored);
         }
     }
-    Err("no persistent Weaver-managed encryption keystore is available".into())
+    Err(RestoreKeyFault::NoStore)
 }
 
 #[cfg(test)]

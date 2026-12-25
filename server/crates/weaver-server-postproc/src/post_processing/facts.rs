@@ -503,6 +503,12 @@ pub enum StoredFactsError {
     Damaged,
 }
 
+impl From<StoredFactsError> for weaver_server_db::persistence::StoreFault {
+    fn from(error: StoredFactsError) -> Self {
+        Self::Scripts(Box::new(error))
+    }
+}
+
 impl EventFacts {
     // The facts as a call that waits keeps them.
     pub fn stored(&self) -> Result<Vec<u8>, StoredFactsError> {

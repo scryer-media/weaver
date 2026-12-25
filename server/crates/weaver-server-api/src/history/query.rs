@@ -60,7 +60,7 @@ impl HistoryQuery {
         after: Option<String>,
     ) -> Result<Vec<HistoryItem>> {
         let offset = decode_offset_cursor(after.as_deref())
-            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
+            .map_err(|refused| graphql_error(RefusalCode::CursorInvalid, refused.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         let live_jobs = live_job_ids(ctx.data::<SchedulerHandle>()?);
         load_history_items(ctx, db, live_jobs, filter.as_ref(), first, offset).await
@@ -154,7 +154,7 @@ impl HistoryQuery {
         after: Option<String>,
     ) -> Result<Vec<QueueEvent>> {
         let after = decode_event_cursor(after.as_deref())
-            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
+            .map_err(|refused| graphql_error(RefusalCode::CursorInvalid, refused.to_string()))?;
         let replay = ctx.data::<crate::jobs::replay::QueueEventReplay>()?.clone();
         let limit = (first.unwrap_or(u32::MAX) as usize).min(replay.capacity());
         replay
@@ -243,7 +243,7 @@ impl HistoryQuery {
         before: Option<String>,
     ) -> Result<Vec<JobEvent>> {
         let before = decode_event_cursor(before.as_deref())
-            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?
+            .map_err(|refused| graphql_error(RefusalCode::CursorInvalid, refused.to_string()))?
             .map(|id| id.max(0) as u64);
         let db = ctx.data::<weaver_server_core::Database>()?;
         let db = db.clone();

@@ -26,9 +26,9 @@ use crate::jobs::types::{
     PersistedQueueEvent, ProtocolGql, QueueBatchResult, QueueBatchTarget, QueueCommandResult,
     QueueEventKind, QueueMoveKind, QueuePriority, SemanticDuplicateAdmissionInfo,
     SemanticPromotionResult, StageNzbUploadInput, StagedNzbSubmissionResult, StagedNzbUploadResult,
-    SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitMetadataError,
-    SubmitNzbInput, SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state,
-    queue_item_from_job, queue_item_from_submission, submit_metadata,
+    SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitNzbInput,
+    SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state, queue_item_from_job,
+    queue_item_from_submission, submit_metadata, submit_metadata_refusal,
 };
 use crate::{ScheduledResumeCoordinator, ScheduledResumeError};
 use weaver_server_core::ingest::{
@@ -303,7 +303,7 @@ impl JobsMutation {
         let caller_identity = caller_identity(ctx)?;
         let client_request_id = input.client_request_id.clone();
         let mut metadata = submit_metadata(input.attributes, client_request_id.clone())
-            .map_err(SubmitMetadataError::into_graphql)?;
+            .map_err(submit_metadata_refusal)?;
         if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await?
         {
             metadata.push((
@@ -1425,7 +1425,11 @@ async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
         weaver_server_core::post_processing::listing::list_scripts,
     )
     .await?
-    .map_err(|error| state_error(weaver_server_core::StateError::Database(error.to_string())))?;
+    .map_err(|error| {
+        state_error(weaver_server_core::StateError::Database(
+            weaver_server_core::persistence::StoreFault::Scripts(Box::new(error)),
+        ))
+    })?;
     Ok(listing.scripts.iter().any(|script| {
         script
             .manifest
@@ -1452,8 +1456,11 @@ async fn stage_nzb_archive(
     .await;
     let output = match read {
         Ok(Ok(output)) => output,
-        Ok(Err(ArchiveReadError::Permanent(reason) | ArchiveReadError::Transient(reason))) => {
-            return rejected_stage_upload_result(Some(archive_name), reason);
+        Ok(Err(ArchiveReadError::Permanent(fault))) => {
+            return rejected_stage_upload_result(Some(archive_name), fault.to_string());
+        }
+        Ok(Err(ArchiveReadError::Transient(fault))) => {
+            return rejected_stage_upload_result(Some(archive_name), fault.to_string());
         }
         Err(error) => {
             return rejected_stage_upload_result(
@@ -1489,12 +1496,9 @@ async fn stage_nzb_archive(
             },
         );
     }
-    members.extend(
-        output
-            .permanent_errors
-            .into_iter()
-            .map(|reason| rejected_stage_upload_result(Some(archive_name.clone()), reason)),
-    );
+    members.extend(output.permanent_errors.into_iter().map(|reason| {
+        rejected_stage_upload_result(Some(archive_name.clone()), reason.to_string())
+    }));
     StagedNzbUploadResult {
         kind: SubmissionKind::Nzb,
         accepted: members.iter().any(|member| member.accepted),
@@ -1774,7 +1778,7 @@ async fn submit_from_facade_input(
     options.supplied_password_candidates = supplied_password_candidates;
     options.tags = input.tags;
     let mut metadata = submit_metadata(input.attributes, input.client_request_id.clone())
-        .map_err(SubmitMetadataError::into_graphql)?;
+        .map_err(submit_metadata_refusal)?;
     if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await? {
         metadata.push((
             weaver_server_core::history::attributes::EXISTING_DIR_ATTRIBUTE_KEY.to_string(),

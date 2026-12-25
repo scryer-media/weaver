@@ -879,11 +879,11 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                     "{blocks_repaired} blocks repaired. Embedded PAR3 protection replaced after verified repair. Available authenticated packets were preserved; the original carrier could not be restored byte for byte."
                 ),
             },
-            PipelineEvent::RepairFailed { job_id, error, .. } => Self {
+            PipelineEvent::RepairFailed { job_id, fault, .. } => Self {
                 kind: EventKindGql::RepairFailed,
                 job_id: Some(job_id.0),
                 file_id: None,
-                message: error.clone(),
+                message: fault.to_string(),
             },
             PipelineEvent::ExtractionReady { job_id } => Self {
                 kind: EventKindGql::ExtractionReady,
@@ -970,23 +970,6 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 file_id: encode_timeline_member_subject(set_name, member, None),
                 message: format!("{set_name}: {member}"),
             },
-            PipelineEvent::ExtractionMemberFailed {
-                job_id,
-                set_name,
-                member,
-                error,
-            } => Self {
-                kind: EventKindGql::ExtractionMemberFailed,
-                job_id: Some(job_id.0),
-                file_id: encode_timeline_member_subject(set_name, member, None),
-                message: format!("{set_name}: {member} - {error}"),
-            },
-            PipelineEvent::ExtractionFailed { job_id, error } => Self {
-                kind: EventKindGql::ExtractionFailed,
-                job_id: Some(job_id.0),
-                file_id: None,
-                message: error.clone(),
-            },
             PipelineEvent::ArchiveDemoted {
                 job_id,
                 member,
@@ -1053,12 +1036,6 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 job_id: Some(segment_id.file_id.job_id.0),
                 file_id: Some(segment_id.file_id.to_string()),
                 message: format!("retry attempt {attempt}, backoff {delay_secs:.1}s"),
-            },
-            PipelineEvent::SegmentFailedPermanent { segment_id, error } => Self {
-                kind: EventKindGql::SegmentFailedPermanent,
-                job_id: Some(segment_id.file_id.job_id.0),
-                file_id: Some(segment_id.file_id.to_string()),
-                message: error.clone(),
             },
             PipelineEvent::GlobalPaused => Self {
                 kind: EventKindGql::GlobalPaused,
@@ -1152,7 +1129,7 @@ impl From<weaver_server_core::update_check::UpdateStatus> for UpdateStatus {
             checking: value.checking,
             last_checked_at_epoch_ms: value.last_checked_at_epoch_ms,
             last_successful_check_at_epoch_ms: value.last_successful_check_at_epoch_ms,
-            last_error: value.last_error,
+            last_error: value.last_error.map(|fault| fault.to_string()),
         }
     }
 }

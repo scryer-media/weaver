@@ -15,7 +15,7 @@ use weaver_server_history::history::timeline::insert_job_events_sql;
 use weaver_server_history::history::timeline::job_events_window_sql;
 pub use weaver_server_history::history::timeline::{
     HistoryTimelineQueries, JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER, JobEvent, JobEventRecord,
-    JobEventStageBounds,
+    JobEventStageBounds, marks_download_finalization,
 };
 
 impl DatabaseWriterExecutor {

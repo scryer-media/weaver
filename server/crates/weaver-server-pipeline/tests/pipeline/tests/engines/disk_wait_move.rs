@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::Path;
+use weaver_server_db::persistence::store_fault::NoRoom;
+use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_pipeline::jobs::{job_failure::JobFailureCode, working_dir::stamp_working_dir};
 use weaver_server_pipeline::pipeline::tests::engines::{
     disk_move_fixture::*,
@@ -1221,7 +1223,7 @@ async fn a_moving_row_the_database_disk_has_no_room_for_holds_the_job_and_is_wri
     .unwrap();
 
     refuse_moving_row(weaver_server_composition::StateError::OutOfSpace(
-        "database or disk is full".into(),
+        NoRoom::Full,
     ));
     drive(&mut pipeline, &scenario, JOB, |pipeline| {
         disk_held(pipeline, JOB)
@@ -1272,7 +1274,7 @@ async fn a_moving_row_refused_waits_on_the_database_folder_not_the_data_folder()
     .unwrap();
 
     refuse_moving_row(weaver_server_composition::StateError::OutOfSpace(
-        "database or disk is full".into(),
+        NoRoom::Full,
     ));
     drive(&mut pipeline, &scenario, JOB, |pipeline| {
         disk_held(pipeline, JOB)
@@ -1308,7 +1310,7 @@ async fn a_moving_row_refused_for_another_reason_fails_the_job() {
     let (_temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
 
     refuse_moving_row(weaver_server_composition::StateError::Database(
-        "the row is malformed".into(),
+        StoreFault::injected("the row is malformed"),
     ));
     drive(&mut pipeline, &scenario, JOB, |_| false).await;
     assert!(!disk_held(&pipeline, JOB));

@@ -5357,3 +5357,35 @@ async fn a_password_needs_the_key_that_is_kept() {
     assert!(stored_passwords(&instance.db).is_empty());
     service.shutdown().await;
 }
+
+// The words an API's refusal and a script read.
+#[test]
+fn a_posting_refusal_reads_as_its_cause_says() {
+    use crate::{PlanFault, PostingAction, PostingError, PostingSettingsFault};
+    for (error, words) in [
+        (
+            PostingError::JobState {
+                id: 7,
+                status: UploadStatus::Posted,
+                action: PostingAction::Cancel,
+            },
+            "posting job 7 is posted: it cannot be cancelled",
+        ),
+        (
+            PostingError::SettingsInvalid(PostingSettingsFault::Par3Alone),
+            "PAR3 is posted only beside PAR2: choose PAR2, or PAR2 and PAR3",
+        ),
+        (
+            PostingError::PlanInvalid(Box::new(PlanFault::Par3Memory { need: 9, limit: 8 })),
+            "PAR3 creation needs 9 bytes, over the 8 bytes this machine gives recovery creation; choose PAR2 or a smaller job",
+        ),
+        (
+            PostingError::PlanInvalid(Box::new(PlanFault::Lzma2Memory { need: 9, limit: 8 })),
+            "LZMA2 would hold 9 bytes while it compresses, over the 8 bytes this machine gives archive and recovery creation; turn Compress off",
+        ),
+    ] {
+        assert_eq!(error.to_string(), words);
+    }
+    assert!(size_of::<PostingError>() < 128);
+    assert!(size_of::<weaver_server_posting_store::StoreError>() < 128);
+}

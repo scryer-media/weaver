@@ -7,6 +7,7 @@ use std::io::{
 };
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use weaver_server_db::persistence::store_fault::StoreTask;
 
 use async_graphql::UploadValue;
 use weaver_nzb::Nzb;
@@ -19,7 +20,7 @@ use weaver_server_core::ingest::classify::{
     SUBMISSION_TEXT_LIMIT_BYTES, magnet_too_long, oversized_magnet,
 };
 use weaver_server_core::ingest::{
-    Kind, PreparedPersistedNzb, StagedSubmissionPreparation, SubmitNzbError,
+    Kind, PreparedPersistedNzb, StagedSubmissionPreparation, SubmissionInvalid, SubmitNzbError,
     XZ_DECODER_MEMORY_LIMIT_BYTES, bzip2_multistream_decoder, classify, nzb_to_submission_spec,
     parse_and_hash_persisted_nzb_bytes, persist_decoded_nzb_reader_to_zstd, xz_multistream_decoder,
 };
@@ -75,9 +76,10 @@ impl StagedUploadEntry {
         })
         .await
         .map_err(|error| {
-            SubmitNzbError::State(weaver_server_core::StateError::Database(format!(
-                "staged submission preparation worker panicked: {error}"
-            )))
+            SubmitNzbError::State(weaver_server_core::StateError::task_ended(
+                StoreTask::SubmissionPreparation,
+                error,
+            ))
         })??;
         self.preparation = Some(preparation);
         Ok(())
@@ -201,9 +203,10 @@ impl StagedUploadManager {
         })
         .await
         .map_err(|error| {
-            SubmitNzbError::State(weaver_server_core::StateError::Database(format!(
-                "staged submission preparation worker panicked: {error}"
-            )))
+            SubmitNzbError::State(weaver_server_core::StateError::task_ended(
+                StoreTask::SubmissionPreparation,
+                error,
+            ))
         })?;
         let display_name = preparation.spec.name.clone();
         let total_files = preparation.spec.files.len() as u32;
@@ -572,7 +575,7 @@ pub(crate) async fn classify_upload(
         && encoding_from_magic(&upload.content) == UploadEncoding::Plain
     {
         if oversized_magnet(&upload.content) {
-            return Err(SubmitNzbError::Invalid(magnet_too_long()));
+            return Err(SubmissionInvalid::MagnetTooLong.into());
         }
         return Ok((classify(&upload.content), None));
     }
@@ -587,7 +590,7 @@ pub(crate) async fn classify_upload(
         classify_decoded_upload(reader, MAX_TORRENT_FILE_BYTES as u64, retain_decoded).map_err(
             |error| match error.get_ref() {
                 Some(inner) if inner.is::<MagnetTooLong>() => {
-                    SubmitNzbError::Invalid(magnet_too_long())
+                    SubmissionInvalid::MagnetTooLong.into()
                 }
                 _ => SubmitNzbError::Upload(error),
             },
@@ -925,13 +928,17 @@ mod tests {
         let over = link(SUBMISSION_TEXT_LIMIT_BYTES + 1);
         for content in [over.as_bytes().to_vec(), gzip(over.as_bytes())] {
             for retain_decoded in [true, false] {
-                let Err(SubmitNzbError::Invalid(message)) =
+                let Err(SubmitNzbError::Invalid(refused)) =
                     classify_upload(&upload(content.clone()), retain_decoded).await
                 else {
                     panic!("a magnet past the bound was not refused as invalid");
                 };
-                assert_eq!(message, magnet_too_long());
-                assert!(message.contains(&SUBMISSION_TEXT_LIMIT_BYTES.to_string()));
+                assert_eq!(refused, SubmissionInvalid::MagnetTooLong);
+                assert!(
+                    refused
+                        .to_string()
+                        .contains(&SUBMISSION_TEXT_LIMIT_BYTES.to_string())
+                );
             }
         }
         let at = link(SUBMISSION_TEXT_LIMIT_BYTES);

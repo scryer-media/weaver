@@ -55,15 +55,28 @@ pub enum SupportReportError {
     #[error("the NZB for job {0} is no longer stored")]
     NzbUnavailable(u64),
     #[error("the NZB could not be read: {0}")]
-    Parse(String),
+    Parse(ReadFault),
     #[error("the torrent could not be read: {0}")]
-    TorrentParse(String),
+    TorrentParse(ReadFault),
     #[error("the torrent for job {0} is no longer held")]
     TorrentUnavailable(u64),
     #[error(transparent)]
     State(#[from] StateError),
     #[error("support report task failed: {0}")]
-    Task(String),
+    Task(ReportTaskFault),
+}
+
+// The reader's own error, kept as the source of the report's.
+type ReadFault = Box<dyn std::error::Error + Send + Sync>;
+
+// Why the task that makes a report gave none.
+#[derive(Debug, thiserror::Error)]
+pub enum ReportTaskFault {
+    #[error(transparent)]
+    Ended(#[from] tokio::task::JoinError),
+    // The finished report did not read back.
+    #[error(transparent)]
+    Unreadable(#[from] serde_json::Error),
 }
 
 // Why a report could not be made: the stable snake_case code a reader tells
@@ -193,7 +206,7 @@ pub async fn job_support_report(
         build_job_support_report(&db, live, held, job_id, &environment, now_epoch_secs())
     })
     .await
-    .map_err(|error| SupportReportError::Task(error.to_string()))?
+    .map_err(|error| SupportReportError::Task(error.into()))?
 }
 
 // The blocking body of [`job_support_report`], with every input explicit.
@@ -262,7 +275,7 @@ fn build_nzb_job_report(
             .map_err(|_| SupportReportError::NzbUnavailable(job_id))?,
     };
     let xml = decode_persisted_nzb_bytes(&raw)
-        .map_err(|error| SupportReportError::Parse(error.to_string()))?;
+        .map_err(|error| SupportReportError::Parse(error.into()))?;
     let nzb = analyze_xml(&xml, environment, now_epoch_secs)?;
     Ok(render(&nzb, Some(&job), environment))
 }
@@ -273,7 +286,7 @@ fn analyze_xml(
     now_epoch_secs: u64,
 ) -> Result<NzbReport, SupportReportError> {
     let (nzb, diagnostics) = weaver_nzb::parse_nzb_with_diagnostics(xml)
-        .map_err(|error| SupportReportError::Parse(error.to_string()))?;
+        .map_err(|error| SupportReportError::Parse(error.into()))?;
     Ok(analyze(&nzb, &diagnostics, now_epoch_secs).with_weaver_version(environment.weaver_version))
 }
 

@@ -57,7 +57,8 @@ impl ServersMutation {
             input.posting_route.clone(),
         )?;
         crate::proxies::validate_posting_route(ctx, &posting)?;
-        let normalized = NormalizedServerInput::from_input(input, None).map_err(invalid_input)?;
+        let normalized = NormalizedServerInput::from_input(input, None)
+            .map_err(|refused| invalid_input(refused.to_string()))?;
 
         let probe = validate_server_before_save(&normalized, &route).await?;
 
@@ -115,8 +116,8 @@ impl ServersMutation {
                     })
             })
             .await?;
-        let normalized =
-            NormalizedServerInput::from_input(input, Some(&existing)).map_err(invalid_input)?;
+        let normalized = NormalizedServerInput::from_input(input, Some(&existing))
+            .map_err(|refused| invalid_input(refused.to_string()))?;
 
         let routing_changed = routing.as_ref().is_some_and(|routing| {
             proxy_runtime.as_ref().is_some_and(|runtime| {
@@ -393,11 +394,11 @@ impl ServersMutation {
         };
         let normalized = match NormalizedServerInput::from_input(input, None) {
             Ok(normalized) => normalized,
-            Err(message) => {
+            Err(refused) => {
                 return Ok(TestConnectionResult {
                     legs: Vec::new(),
                     success: false,
-                    message,
+                    message: refused.to_string(),
                     latency_ms: None,
                     first_byte_latency_ms: None,
                     first_byte_latency_band: None,
@@ -629,14 +630,31 @@ struct NormalizedServerInput {
     posting_allowed: bool,
 }
 
+// Why a server's settings were not taken as entered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum ServerRefused {
+    #[error("server host must not be empty")]
+    HostEmpty,
+    #[error("server max download speed exceeds database range")]
+    SpeedOutOfRange,
+    #[error("{0}")]
+    Quota(weaver_server_core::servers::DownloadLimitsFault),
+    #[error("a hostname-mismatch TLS certificate requires TLS to be enabled")]
+    CertificateWithoutTls,
+    #[error("adopted TLS certificate must be base64-encoded DER")]
+    CertificateNotBase64,
+    #[error("adopted TLS certificate must be between 1 and 65536 bytes")]
+    CertificateSize,
+}
+
 impl NormalizedServerInput {
     fn from_input(
         input: ServerInput,
         fallback: Option<&weaver_server_core::servers::ServerConfig>,
-    ) -> std::result::Result<Self, String> {
+    ) -> std::result::Result<Self, ServerRefused> {
         let host = normalize_server_host(&input.host).to_string();
         if host.is_empty() {
-            return Err("server host must not be empty".to_string());
+            return Err(ServerRefused::HostEmpty);
         }
 
         let password = normalize_optional_string(input.password)
@@ -652,21 +670,19 @@ impl NormalizedServerInput {
             .or_else(|| fallback.map(|server| server.max_download_speed))
             .unwrap_or(0);
         if max_download_speed > weaver_server_core::servers::MAX_PERSISTED_SERVER_DOWNLOAD_BYTES {
-            return Err("server max download speed exceeds database range".to_string());
+            return Err(ServerRefused::SpeedOutOfRange);
         }
         let download_quota = input
             .download_quota
             .map(weaver_server_core::servers::ServerDownloadQuotaConfig::try_from)
             .transpose()
-            .map_err(|fault| fault.to_string())?
+            .map_err(ServerRefused::Quota)?
             .or_else(|| fallback.map(|server| server.download_quota.clone()))
             .unwrap_or_default();
         let tls_name_mismatch_certificate_der =
             decode_name_mismatch_certificate(input.tls_name_mismatch_certificate_der_base64)?;
         if !input.tls && tls_name_mismatch_certificate_der.is_some() {
-            return Err(
-                "a hostname-mismatch TLS certificate requires TLS to be enabled".to_string(),
-            );
+            return Err(ServerRefused::CertificateWithoutTls);
         }
 
         Ok(Self {
@@ -1018,7 +1034,7 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
 
 fn decode_name_mismatch_certificate(
     value: Option<String>,
-) -> std::result::Result<Option<Vec<u8>>, String> {
+) -> std::result::Result<Option<Vec<u8>>, ServerRefused> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -1028,9 +1044,9 @@ fn decode_name_mismatch_certificate(
     }
     let der = base64::engine::general_purpose::STANDARD
         .decode(value)
-        .map_err(|_| "adopted TLS certificate must be base64-encoded DER".to_string())?;
+        .map_err(|_| ServerRefused::CertificateNotBase64)?;
     if der.is_empty() || der.len() > 64 * 1024 {
-        return Err("adopted TLS certificate must be between 1 and 65536 bytes".to_string());
+        return Err(ServerRefused::CertificateSize);
     }
     Ok(Some(der))
 }
@@ -1137,7 +1153,7 @@ mod tests {
         let error = NormalizedServerInput::from_input(input, None)
             .err()
             .expect("a certificate exception without TLS must be rejected");
-        assert!(error.contains("requires TLS"));
+        assert_eq!(error, ServerRefused::CertificateWithoutTls);
 
         let mut input = inactive_server_input();
         input.tls = true;
@@ -1159,7 +1175,7 @@ mod tests {
         let error = NormalizedServerInput::from_input(input, None)
             .err()
             .expect("malformed certificate bytes must be rejected");
-        assert!(error.contains("base64-encoded DER"));
+        assert_eq!(error, ServerRefused::CertificateNotBase64);
     }
 
     #[test]
@@ -1170,7 +1186,7 @@ mod tests {
         let error = NormalizedServerInput::from_input(input, None)
             .err()
             .expect("out-of-range speed should be rejected");
-        assert!(error.contains("max download speed exceeds database range"));
+        assert_eq!(error, ServerRefused::SpeedOutOfRange);
 
         let mut input = inactive_server_input();
         input.download_quota = Some(crate::servers::types::ServerDownloadQuotaInput {
@@ -1184,7 +1200,7 @@ mod tests {
         let error = NormalizedServerInput::from_input(input, None)
             .err()
             .expect("out-of-range quota should be rejected");
-        assert!(error.contains("download quota limit exceeds database range"));
+        assert!(matches!(error, ServerRefused::Quota(_)), "{error}");
     }
 
     #[tokio::test]

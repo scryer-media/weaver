@@ -83,8 +83,13 @@ mod tests {
         let refusal = NetworkRefusal::BuiltInRouterPathConflict;
         let cases = [
             (
-                ReloadError::from(StateError::Database("disk gone".into())),
-                StateError::Database("disk gone".into()).to_string(),
+                ReloadError::from(StateError::Database(
+                    weaver_server_db::persistence::StoreFault::injected("disk gone"),
+                )),
+                StateError::Database(weaver_server_db::persistence::StoreFault::injected(
+                    "disk gone",
+                ))
+                .to_string(),
             ),
             (ReloadError::from(refusal.clone()), refusal.to_string()),
             (

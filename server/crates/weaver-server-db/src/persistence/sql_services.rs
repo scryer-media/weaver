@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use crate::persistence::WriteLabel;
+use crate::persistence::store_fault::{OpenFault, WorkerFault};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -208,7 +209,10 @@ impl SqliteServices {
         let label = db_url.as_str();
         let open = move |options: SqliteConnectOptions, pool_opts: SqlitePoolOptions| async move {
             pool_opts.connect_with(options).await.map_err(|error| {
-                StateError::Database(format!("cannot open SQLite database {label}: {error}"))
+                StateError::from(OpenFault::Sqlite {
+                    label: label.to_owned(),
+                    error,
+                })
             })
         };
         let migration_pool = if is_memory {
@@ -288,8 +292,7 @@ impl SqliteServices {
         *self
             .encryption_key
             .write()
-            .map_err(|_| StateError::Database("encryption key lock poisoned".to_string()))? =
-            Some(key);
+            .map_err(|_| StateError::from(WorkerFault::KeyLockPoisoned))? = Some(key);
         Ok(())
     }
 
@@ -327,13 +330,10 @@ impl PostgresServices {
         database_url: impl AsRef<str>,
         migration_mode: impl MigrationRunner,
     ) -> Result<Self, StateError> {
-        let mut connect_options: PgConnectOptions =
-            database_url
-                .as_ref()
-                .parse()
-                .map_err(|error: sqlx::Error| {
-                    StateError::Database(format!("invalid PostgreSQL database URL: {error}"))
-                })?;
+        let mut connect_options: PgConnectOptions = database_url
+            .as_ref()
+            .parse()
+            .map_err(|error: sqlx::Error| StateError::from(OpenFault::PostgresUrl(error)))?;
         connect_options = connect_options
             .application_name("weaver")
             .log_slow_statements(
@@ -374,9 +374,7 @@ impl PostgresServices {
             })
             .connect_with(connect_options)
             .await
-            .map_err(|error| {
-                StateError::Database(format!("cannot open PostgreSQL database: {error}"))
-            })?;
+            .map_err(|error| StateError::from(OpenFault::Postgres(error)))?;
 
         // Read before the run, because the run is what changes the answer.
         let pre_migration_schema_version = migration_mode.postgres_version(&pool).await?;
@@ -412,8 +410,7 @@ impl PostgresServices {
         *self
             .encryption_key
             .write()
-            .map_err(|_| StateError::Database("encryption key lock poisoned".to_string()))? =
-            Some(key);
+            .map_err(|_| StateError::from(WorkerFault::KeyLockPoisoned))? = Some(key);
         Ok(())
     }
 }

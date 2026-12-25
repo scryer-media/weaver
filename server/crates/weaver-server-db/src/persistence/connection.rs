@@ -6,12 +6,13 @@ use super::database_target::DatabaseTarget;
 use super::executor::DatabaseRuntimeWorker;
 use super::sql_runtime::{StoreDatastore, db_err};
 use super::sql_services::{DatabaseServices, MigrationRunner};
+use crate::persistence::store_fault::StoreFault;
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicUsize;
 use weaver_server_base::operations::instrumentation::DbRuntimeMetricsSnapshot;
-use weaver_server_disk::store::{Cause, Disk, Location};
+use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 
 #[derive(Clone)]
 pub struct Database {
@@ -57,8 +58,7 @@ impl Database {
     pub fn open_in_memory(
         migrations: impl MigrationRunner + Send + 'static,
     ) -> Result<Self, StateError> {
-        let tempdir =
-            Arc::new(tempfile::tempdir().map_err(|e| StateError::Database(e.to_string()))?);
+        let tempdir = Arc::new(tempfile::tempdir().map_err(StoreFault::Io)?);
         let target = DatabaseTarget::SqlitePath(tempdir.path().join("weaver.db"));
         let mut db = Self::open_target(target, migrations)?;
         db.set_encryption_key(super::encryption::EncryptionKey::generate());
@@ -279,11 +279,12 @@ impl Database {
                 shm_file: SqliteFileSize::Absent,
             },
             Err(error) => {
-                let error = error.to_string();
+                let error = Arc::new(error);
+                let unread = || SqliteFileSize::Unreadable(FileSizeUnread::Target(error.clone()));
                 SqliteFileSizes {
-                    database_file: SqliteFileSize::Unreadable(error.clone()),
-                    wal_file: SqliteFileSize::Unreadable(error.clone()),
-                    shm_file: SqliteFileSize::Unreadable(error),
+                    database_file: unread(),
+                    wal_file: unread(),
+                    shm_file: unread(),
                 }
             }
         })
@@ -308,19 +309,20 @@ impl Database {
             })
         });
         Some(pragmas.unwrap_or_else(|error| {
-            let error = error.to_string();
+            let error = Arc::new(error);
+            let unread = || PragmaUnread::Store(error.clone());
             SqlitePageFacts {
-                page_size: Err(error.clone()),
-                page_count: Err(error.clone()),
-                freelist_count: Err(error.clone()),
-                journal_mode: Err(error),
+                page_size: Err(unread()),
+                page_count: Err(unread()),
+                freelist_count: Err(unread()),
+                journal_mode: Err(unread()),
             }
         }))
     }
 }
 
 // The sizes of a SQLite database's files; see `Database::sqlite_file_sizes`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct SqliteFileSizes {
     pub database_file: SqliteFileSize,
     pub wal_file: SqliteFileSize,
@@ -328,21 +330,46 @@ pub struct SqliteFileSizes {
 }
 
 // A SQLite database's page layout; see `Database::sqlite_page_facts`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct SqlitePageFacts {
-    pub page_size: Result<u64, String>,
-    pub page_count: Result<u64, String>,
-    pub freelist_count: Result<u64, String>,
-    pub journal_mode: Result<String, String>,
+    pub page_size: Result<u64, PragmaUnread>,
+    pub page_count: Result<u64, PragmaUnread>,
+    pub freelist_count: Result<u64, PragmaUnread>,
+    pub journal_mode: Result<String, PragmaUnread>,
 }
 
 // The size of one of a SQLite database's files. A `-wal` or `-shm` file is
 // absent whenever SQLite has none open, which is not a failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum SqliteFileSize {
     Present(u64),
     Absent,
-    Unreadable(String),
+    Unreadable(FileSizeUnread),
+}
+
+// Why the size of one of a SQLite database's files is not known, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum FileSizeUnread {
+    #[error("{0}")]
+    Disk(DiskError),
+    // Which file the database is in is not known.
+    #[error("{0}")]
+    Target(Arc<StateError>),
+}
+
+// Why a pragma's value is not known, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum PragmaUnread {
+    #[error("{0} returned no rows")]
+    NoRows(&'static str),
+    #[error("{0}")]
+    Store(Arc<StateError>),
+}
+
+impl From<StateError> for PragmaUnread {
+    fn from(error: StateError) -> Self {
+        Self::Store(Arc::new(error))
+    }
 }
 
 impl SqliteFileSize {
@@ -350,7 +377,7 @@ impl SqliteFileSize {
         match Disk::local().stat_blocking(&Location::local(path)) {
             Ok(stat) => Self::Present(stat.len),
             Err(error) if error.cause() == Cause::NotFound => Self::Absent,
-            Err(error) => Self::Unreadable(error.to_string()),
+            Err(error) => Self::Unreadable(FileSizeUnread::Disk(error)),
         }
     }
 }
@@ -358,29 +385,25 @@ impl SqliteFileSize {
 async fn sqlite_pragma_u64(
     datastore: &StoreDatastore,
     pragma: &'static str,
-) -> Result<u64, String> {
+) -> Result<u64, PragmaUnread> {
     let row = crate::persistence::sql_runtime::SqlRuntime::fetch_optional(
         datastore.read_exec(),
         pragma,
         &[],
     )
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| format!("{pragma} returned no rows"))?;
-    row.i64_at(0)
-        .map(|value| value.max(0) as u64)
-        .map_err(|error| error.to_string())
+    .await?
+    .ok_or(PragmaUnread::NoRows(pragma))?;
+    Ok(row.i64_at(0)?.max(0) as u64)
 }
 
 // `PRAGMA journal_mode` with no argument only reads the mode.
-async fn sqlite_pragma_journal_mode(datastore: &StoreDatastore) -> Result<String, String> {
+async fn sqlite_pragma_journal_mode(datastore: &StoreDatastore) -> Result<String, PragmaUnread> {
     let row = crate::persistence::sql_runtime::SqlRuntime::fetch_optional(
         datastore.read_exec(),
         "PRAGMA journal_mode",
         &[],
     )
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "PRAGMA journal_mode returned no rows".to_string())?;
-    row.text("journal_mode").map_err(|error| error.to_string())
+    .await?
+    .ok_or(PragmaUnread::NoRows("PRAGMA journal_mode"))?;
+    Ok(row.text("journal_mode")?)
 }

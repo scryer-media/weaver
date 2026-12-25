@@ -423,16 +423,13 @@ pub(crate) fn record_clock_jump(evaluator: Evaluator) {
 // Hold or release admission, and note why.
 pub(crate) fn set_admission_hold(
     handle: &crate::jobs::handle::SchedulerHandle,
-    reason: HoldReason,
-    hold: Option<String>,
+    hold: Option<super::schedule::AdmissionHold>,
 ) {
-    let reason = if hold.is_some() {
-        reason
-    } else {
-        HoldReason::None
-    };
+    let reason = hold
+        .as_ref()
+        .map_or(HoldReason::None, super::schedule::AdmissionHold::reason);
     HOLD.store(reason as u8, Ordering::Relaxed);
-    handle.set_schedule_admission_hold(hold);
+    handle.set_schedule_admission_hold(hold.map(|hold| hold.to_string()));
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

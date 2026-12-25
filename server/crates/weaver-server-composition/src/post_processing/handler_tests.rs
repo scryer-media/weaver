@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::StoreFault;
 
 use super::deliveries::{
     DELIVERIES_KEPT, DeliveryCause, DeliveryOutcome, DeliveryResult, DeliveryResultQueries,
@@ -136,7 +137,7 @@ impl EventHandler for RecordingHandler {
                 .get_mut(&webhook.0)
                 .and_then(VecDeque::pop_front)
                 .unwrap_or(Ok(RunEnd::Finished))
-                .map_err(|()| StateError::Database("the handler broke".into()))
+                .map_err(|()| StateError::Database(StoreFault::injected("the handler broke")))
         })
     }
 }

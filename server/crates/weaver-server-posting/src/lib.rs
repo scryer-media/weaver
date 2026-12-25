@@ -26,8 +26,9 @@ pub use files::{FAILED_NZB_SUFFIX, delete_file, failed_nzb_path, nzb_path, write
 pub use retention::PRUNE_BATCH;
 pub use service::{
     CreateRequest, FolderSource, GENERATED_PASSWORD_CHARS, LiveProgress, MAX_PASSWORD_CHARS,
-    NntpSource, PasswordRefusal, PlanPreview, PostingEnv, PostingError, PostingFolders,
-    PostingRefusalCode, PostingService, RunMemory, buffer_bytes_for, new_archive_password,
+    NntpSource, PasswordRefusal, PlanFault, PlanPreview, PostingAction, PostingEnv, PostingError,
+    PostingFolders, PostingRefusalCode, PostingService, PostingSettingsFault, RunMemory,
+    buffer_bytes_for, new_archive_password,
 };
 pub use sizing::PlanSize;
 // What `PostingError` carries when the system has no random bytes to give.

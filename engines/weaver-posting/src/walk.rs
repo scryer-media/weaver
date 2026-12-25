@@ -437,7 +437,10 @@ pub(crate) fn open_walked(
 }
 
 pub(crate) fn not_a_file() -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file")
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        crate::files::SourceFault::NotAFile,
+    )
 }
 
 // Refuse an input reached through a symbolic link: each folder between the

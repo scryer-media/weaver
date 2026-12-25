@@ -217,7 +217,7 @@ pub async fn run_scheduled_script<D: PostprocDatabase>(
         move || db.script_instance(&instance_id)
     })
     .await
-    .map_err(|error| StateError::Database(error.to_string()))??;
+    .map_err(StateError::TaskEnded)??;
     let Some(instance) = instance
         .filter(|instance| instance.enabled && instance.trigger == InstanceTrigger::Schedule)
     else {
@@ -248,7 +248,7 @@ pub async fn run_scheduled_script<D: PostprocDatabase>(
     };
     drop(config);
     let mut nonce = [0_u8; 16];
-    getrandom::fill(&mut nonce).map_err(|error| StateError::Database(error.to_string()))?;
+    getrandom::fill(&mut nonce).map_err(|error| StateError::Database(error.into()))?;
     let run = launch_event(
         db,
         &mut context,

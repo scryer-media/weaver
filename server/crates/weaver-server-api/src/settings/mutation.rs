@@ -12,7 +12,7 @@ use weaver_server_core::settings::service::{
 
 use async_graphql::{Context, MaybeUndefined, Object, Result};
 
-use crate::auth::{AdminGuard, graphql_error, invalid_input, not_found};
+use crate::auth::{AdminGuard, graphql_error, invalid_input};
 use crate::observability::{
     persist_then_update_config, spawn_blocking_db, spawn_blocking_with, state_error,
     watch_folder_error,
@@ -25,6 +25,7 @@ use crate::settings::types::{
 use weaver_server_core::posting::PostingRefusalCode;
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::settings::folders::{take_folder_here, take_job_folder};
+use weaver_server_core::settings::repository::TrackerRuleRefusal;
 use weaver_server_core::settings::tracker_file;
 use weaver_server_core::watch_folder::{WatchFolderConfig, WatchFolderMode, WatchFolderService};
 use weaver_server_core::{Database, SchedulerHandle};
@@ -46,7 +47,9 @@ async fn validate_schedule_input(
         .read()
         .map_err(|_| graphql_error(RefusalCode::Internal, "system profile unavailable"))?
         .clone();
-    input.validate(&probe).map_err(invalid_input)?;
+    input
+        .validate(&probe)
+        .map_err(|refused| invalid_input(refused.to_string()))?;
     Ok(())
 }
 
@@ -614,7 +617,7 @@ impl SettingsMutation {
             .clone();
         let chosen: HardwareProfile = profile.into();
         if let Some(requirement) = chosen.unmet_requirement(&detected) {
-            return Err(invalid_input(requirement));
+            return Err(invalid_input(requirement.to_string()));
         }
 
         let persist = {
@@ -714,7 +717,9 @@ impl SettingsMutation {
         input: crate::settings::types::ScheduleInput,
     ) -> Result<Vec<crate::settings::types::Schedule>> {
         validate_schedule_input(ctx, &input).await?;
-        let entry = input.into_entry().map_err(invalid_input)?;
+        let entry = input
+            .into_entry()
+            .map_err(|refused| invalid_input(refused.to_string()))?;
         let entries = add_schedules(ctx, |_| vec![entry]).await?;
         schedule_response(ctx, entries).await
     }
@@ -740,7 +745,9 @@ impl SettingsMutation {
         )
         .await?;
         if let Some(existing) = entries.iter_mut().find(|e| e.id == id) {
-            let mut updated = input.into_entry().map_err(invalid_input)?;
+            let mut updated = input
+                .into_entry()
+                .map_err(|refused| invalid_input(refused.to_string()))?;
             updated.id = existing.id.clone();
             *existing = updated;
         }
@@ -901,12 +908,12 @@ impl SettingsMutation {
                 let read = tracker_file::read(&bytes, password.as_deref());
                 let file = match read {
                     Ok(file) => file,
-                    Err(refusal) => return Ok(Err(refusal.to_string())),
+                    Err(refusal) => return Ok(Err(refusal)),
                 };
                 let rules = db.list_tracker_rules()?;
                 let rule = match file.rule_in(&rules) {
                     Ok(rule) => rule,
-                    Err(refusal) => return Ok(Err(refusal.to_string())),
+                    Err(refusal) => return Ok(Err(refusal)),
                 };
                 let fingerprint = tracker_file::fingerprint(&bytes, rule);
                 Ok::<_, weaver_server_core::StateError>(Ok(file.preview(rule, fingerprint)))
@@ -914,7 +921,7 @@ impl SettingsMutation {
             state_error,
         )
         .await?
-        .map_err(|refusal| graphql_error(RefusalCode::Conflict, refusal))?;
+        .map_err(|refusal| graphql_error(RefusalCode::Conflict, refusal.to_string()))?;
         Ok(preview.into())
     }
 
@@ -935,21 +942,21 @@ impl SettingsMutation {
             move || {
                 let file = match tracker_file::read(&bytes, password.as_deref()) {
                     Ok(file) => file,
-                    Err(refusal) => return Ok(Err(refusal.to_string())),
+                    Err(refusal) => return Ok(Err(ImportRefused::File(refusal))),
                 };
                 let mut rules = db.list_tracker_rules()?;
                 let rule = match file.rule_in(&rules) {
                     Ok(rule) => rule,
-                    Err(refusal) => return Ok(Err(refusal.to_string())),
+                    Err(refusal) => return Ok(Err(ImportRefused::File(refusal))),
                 };
                 if tracker_file::fingerprint(&bytes, rule) != fingerprint {
-                    return Ok(Err("stale preview".to_owned()));
+                    return Ok(Err(ImportRefused::StalePreview));
                 }
                 let routed = routed_rules(&rules);
                 let now = chrono::Utc::now().timestamp_millis();
                 match db.apply_tracker_file_to_snapshot(&file, now, &mut rules) {
                     Err(weaver_server_core::StateError::Conflict(refusal)) => {
-                        return Ok(Err(refusal));
+                        return Ok(Err(ImportRefused::NotApplied(refusal)));
                     }
                     applied => applied?,
                 };
@@ -958,7 +965,7 @@ impl SettingsMutation {
             state_error,
         )
         .await?
-        .map_err(|refusal| graphql_error(RefusalCode::Conflict, refusal))?;
+        .map_err(|refusal| graphql_error(RefusalCode::Conflict, refusal.to_string()))?;
         let (routed, rules) = rules;
         tracker_rules_saved(ctx, &routed, rules).await
     }
@@ -978,25 +985,36 @@ impl SettingsMutation {
                 let routed = previous_routes(&db)?;
                 let now = chrono::Utc::now().timestamp_millis();
                 if !db.unbind_tracker_rule(id, now)? {
-                    return Ok(Err(format!("no tracker rule {id}")));
+                    return Ok(Err(TrackerRuleRefusal::NotFound(id)));
                 }
                 Ok::<_, weaver_server_core::StateError>(Ok((routed, db.list_tracker_rules()?)))
             },
             state_error,
         )
         .await?
-        .map_err(not_found)?;
+        .map_err(tracker_rule_refusal)?;
         tracker_rules_saved(ctx, &routed, rules).await
     }
+}
+
+// Why a tracker file was not imported.
+#[derive(Debug, thiserror::Error)]
+enum ImportRefused {
+    // The file does not read, or fits no one rule.
+    #[error("{0}")]
+    File(tracker_file::TrackerFileFault),
+    // The file or its rule changed since the preview.
+    #[error("stale preview")]
+    StalePreview,
+    // The rules would not take it.
+    #[error("{0}")]
+    NotApplied(weaver_server_db::persistence::ConflictFault),
 }
 
 // A tracker rule not saved, worded as it stands: a locked field or a host
 // another rule covers is a conflict, a name in use is taken, and an id of no
 // rule is not found.
-fn tracker_rule_refusal(
-    refusal: weaver_server_core::settings::repository::TrackerRuleRefusal,
-) -> async_graphql::Error {
-    use weaver_server_core::settings::repository::TrackerRuleRefusal;
+fn tracker_rule_refusal(refusal: TrackerRuleRefusal) -> async_graphql::Error {
     let code = match &refusal {
         TrackerRuleRefusal::Locked(_) | TrackerRuleRefusal::Covered { .. } => RefusalCode::Conflict,
         TrackerRuleRefusal::NameTaken(_) => RefusalCode::NameTaken,
@@ -1369,7 +1387,7 @@ mod tests {
         let cases = [
             (
                 TrackerRuleRefusal::Locked(tracker_file::LockFault::Field {
-                    field: "pex".into(),
+                    field: tracker_file::RuleField::Pex,
                     tracker: "Example".into(),
                 }),
                 "CONFLICT",

@@ -4,6 +4,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use weaver_server_core::auth::PasswordError;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
@@ -15,7 +16,7 @@ use weaver_server_core::settings::Config;
 use weaver_server_core::settings::env_seed::{EnvSeedConfig, EnvSeedError};
 use weaver_server_core::settings::faults::ConfigFault;
 use weaver_server_core::{Database, StateError};
-use weaver_server_disk::store::{Disk, Location, OpenMode};
+use weaver_server_disk::store::{Disk, DiskError, Location, OpenMode};
 
 pub(crate) const ENV_BOOTSTRAP_LOGIN_USERNAME: &str = "WEAVER_BOOTSTRAP_LOGIN_USERNAME";
 pub(crate) const ENV_BOOTSTRAP_LOGIN_PASSWORD: &str = "WEAVER_BOOTSTRAP_LOGIN_PASSWORD";
@@ -33,22 +34,88 @@ pub(crate) enum BootstrapLoginOutcome {
     NoBootstrapRequested,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct BootstrapLoginError {
-    message: String,
+// The bootstrap password file and what was wrong with it.
+#[derive(Debug)]
+pub(crate) enum PasswordFileFault {
+    Unreadable(DiskError),
+    NotAFile,
+    NotUtf8,
+    Empty,
 }
 
-impl BootstrapLoginError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
+// Why the bootstrap login was not created.
+#[derive(Debug)]
+pub(crate) enum BootstrapLoginError {
+    Inspect(StateError),
+    // The password is given twice and no username at all.
+    UsernameMissingPasswordAmbiguous,
+    UsernameMissing,
+    UsernameEmpty,
+    PasswordAmbiguous,
+    PasswordEmpty,
+    PasswordMissing,
+    PasswordRefused(PasswordError),
+    HashTask(tokio::task::JoinError),
+    Hash(PasswordError),
+    Persist(StateError),
+    NotUtf8(&'static str),
+    PasswordFile {
+        path: PathBuf,
+        fault: PasswordFileFault,
+    },
 }
 
 impl fmt::Display for BootstrapLoginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        match self {
+            Self::Inspect(error) => write!(f, "failed to inspect login credentials: {error}"),
+            Self::UsernameMissingPasswordAmbiguous => write!(
+                f,
+                "{ENV_BOOTSTRAP_LOGIN_USERNAME} must be set; {ENV_BOOTSTRAP_LOGIN_PASSWORD} and {ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} are ambiguous"
+            ),
+            Self::UsernameMissing => write!(
+                f,
+                "{ENV_BOOTSTRAP_LOGIN_USERNAME} must be set when configuring a bootstrap login password"
+            ),
+            Self::UsernameEmpty => write!(f, "{ENV_BOOTSTRAP_LOGIN_USERNAME} must not be empty"),
+            Self::PasswordAmbiguous => write!(
+                f,
+                "{ENV_BOOTSTRAP_LOGIN_PASSWORD} and {ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot both be set"
+            ),
+            Self::PasswordEmpty => write!(f, "{ENV_BOOTSTRAP_LOGIN_PASSWORD} must not be empty"),
+            Self::PasswordMissing => write!(
+                f,
+                "{ENV_BOOTSTRAP_LOGIN_USERNAME} requires exactly one of {ENV_BOOTSTRAP_LOGIN_PASSWORD} or {ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE}"
+            ),
+            Self::PasswordRefused(error) => write!(f, "bootstrap login {error}"),
+            Self::HashTask(error) => write!(f, "bootstrap password hashing task failed: {error}"),
+            Self::Hash(error) => write!(f, "failed to hash bootstrap login password: {error}"),
+            Self::Persist(error) => {
+                write!(f, "failed to persist bootstrap login credentials: {error}")
+            }
+            Self::NotUtf8(name) => write!(f, "{name} must contain valid UTF-8"),
+            Self::PasswordFile { path, fault } => {
+                let path = path.display();
+                match fault {
+                    PasswordFileFault::Unreadable(error) => write!(
+                        f,
+                        "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot read {path}: {error}"
+                    ),
+                    PasswordFileFault::NotAFile => write!(
+                        f,
+                        "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} must name a regular file ({path})"
+                    ),
+                    PasswordFileFault::NotUtf8 => write!(
+                        f,
+                        "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} must contain UTF-8 ({path})"
+                    ),
+                    PasswordFileFault::Empty => write!(
+                        f,
+                        "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} must not contain an empty password ({path})"
+                    ),
+                }
+            }
+        }
     }
 }
 
@@ -61,9 +128,7 @@ pub(crate) async fn bootstrap_login_if_needed(
 ) -> Result<BootstrapLoginOutcome, BootstrapLoginError> {
     if db
         .get_auth_credentials()
-        .map_err(|error| {
-            BootstrapLoginError::new(format!("failed to inspect login credentials: {error}"))
-        })?
+        .map_err(BootstrapLoginError::Inspect)?
         .is_some()
     {
         return Ok(BootstrapLoginOutcome::ExistingCredentialsRetained);
@@ -76,38 +141,26 @@ pub(crate) async fn bootstrap_login_if_needed(
     let Some(username) = username else {
         return match (password.is_some(), password_file.is_some()) {
             (false, false) => Ok(BootstrapLoginOutcome::NoBootstrapRequested),
-            (true, true) => Err(BootstrapLoginError::new(format!(
-                "{ENV_BOOTSTRAP_LOGIN_USERNAME} must be set; {ENV_BOOTSTRAP_LOGIN_PASSWORD} and {ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} are ambiguous"
-            ))),
-            _ => Err(BootstrapLoginError::new(format!(
-                "{ENV_BOOTSTRAP_LOGIN_USERNAME} must be set when configuring a bootstrap login password"
-            ))),
+            (true, true) => Err(BootstrapLoginError::UsernameMissingPasswordAmbiguous),
+            _ => Err(BootstrapLoginError::UsernameMissing),
         };
     };
     let username = username.trim().to_string();
     if username.is_empty() {
-        return Err(BootstrapLoginError::new(format!(
-            "{ENV_BOOTSTRAP_LOGIN_USERNAME} must not be empty"
-        )));
+        return Err(BootstrapLoginError::UsernameEmpty);
     }
 
     let source = match (password, password_file) {
         (Some(_), Some(_)) => {
-            return Err(BootstrapLoginError::new(format!(
-                "{ENV_BOOTSTRAP_LOGIN_PASSWORD} and {ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot both be set"
-            )));
+            return Err(BootstrapLoginError::PasswordAmbiguous);
         }
         (Some(password), None) if password.is_empty() => {
-            return Err(BootstrapLoginError::new(format!(
-                "{ENV_BOOTSTRAP_LOGIN_PASSWORD} must not be empty"
-            )));
+            return Err(BootstrapLoginError::PasswordEmpty);
         }
         (Some(password), None) => BootstrapPasswordSource::Environment(password),
         (None, Some(path)) => BootstrapPasswordSource::File(path),
         (None, None) => {
-            return Err(BootstrapLoginError::new(format!(
-                "{ENV_BOOTSTRAP_LOGIN_USERNAME} requires exactly one of {ENV_BOOTSTRAP_LOGIN_PASSWORD} or {ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE}"
-            )));
+            return Err(BootstrapLoginError::PasswordMissing);
         }
     };
 
@@ -116,25 +169,15 @@ pub(crate) async fn bootstrap_login_if_needed(
         BootstrapPasswordSource::File(path) => read_bootstrap_password_file(&path)?,
     };
     weaver_server_core::auth::check_password_length(&password)
-        .map_err(|error| BootstrapLoginError::new(format!("bootstrap login {error}")))?;
+        .map_err(BootstrapLoginError::PasswordRefused)?;
     let password_hash =
         tokio::task::spawn_blocking(move || weaver_server_core::auth::hash_password(&password))
             .await
-            .map_err(|error| {
-                BootstrapLoginError::new(format!("bootstrap password hashing task failed: {error}"))
-            })?
-            .map_err(|error| {
-                BootstrapLoginError::new(format!(
-                    "failed to hash bootstrap login password: {error}"
-                ))
-            })?;
+            .map_err(BootstrapLoginError::HashTask)?
+            .map_err(BootstrapLoginError::Hash)?;
 
     db.set_auth_credentials(&username, &password_hash)
-        .map_err(|error| {
-            BootstrapLoginError::new(format!(
-                "failed to persist bootstrap login credentials: {error}"
-            ))
-        })?;
+        .map_err(BootstrapLoginError::Persist)?;
     info!(username = %username, "created bootstrap login credentials");
     Ok(BootstrapLoginOutcome::CredentialsCreated)
 }
@@ -144,43 +187,30 @@ fn optional_unicode_env(name: &'static str) -> Result<Option<String>, BootstrapL
         .map(|value| {
             value
                 .into_string()
-                .map_err(|_| BootstrapLoginError::new(format!("{name} must contain valid UTF-8")))
+                .map_err(|_| BootstrapLoginError::NotUtf8(name))
         })
         .transpose()
 }
 
 fn read_bootstrap_password_file(path: &Path) -> Result<String, BootstrapLoginError> {
+    let fault = |fault| BootstrapLoginError::PasswordFile {
+        path: path.to_path_buf(),
+        fault,
+    };
     let at = Location::local(path);
-    let stat = Disk::local().stat_blocking(&at).map_err(|error| {
-        BootstrapLoginError::new(format!(
-            "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot read {}: {error}",
-            path.display()
-        ))
-    })?;
+    let stat = Disk::local()
+        .stat_blocking(&at)
+        .map_err(|error| fault(PasswordFileFault::Unreadable(error)))?;
     if !stat.is_plain_file() {
-        return Err(BootstrapLoginError::new(format!(
-            "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} must name a regular file ({})",
-            path.display()
-        )));
+        return Err(fault(PasswordFileFault::NotAFile));
     }
-    let bytes = Disk::local().read_blocking(&at).map_err(|error| {
-        BootstrapLoginError::new(format!(
-            "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot read {}: {error}",
-            path.display()
-        ))
-    })?;
-    let password = String::from_utf8(bytes).map_err(|_| {
-        BootstrapLoginError::new(format!(
-            "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} must contain UTF-8 ({})",
-            path.display()
-        ))
-    })?;
+    let bytes = Disk::local()
+        .read_blocking(&at)
+        .map_err(|error| fault(PasswordFileFault::Unreadable(error)))?;
+    let password = String::from_utf8(bytes).map_err(|_| fault(PasswordFileFault::NotUtf8))?;
     let password = password.trim_end_matches(['\r', '\n']).to_string();
     if password.is_empty() {
-        return Err(BootstrapLoginError::new(format!(
-            "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} must not contain an empty password ({})",
-            path.display()
-        )));
+        return Err(fault(PasswordFileFault::Empty));
     }
     Ok(password)
 }
@@ -424,7 +454,7 @@ pub(crate) fn bootstrap_encryption(
     data_dir: &Path,
     db: &mut Database,
     config: &mut Config,
-) -> Result<(), String> {
+) -> Result<(), weaver_server_core::persistence::EncryptionBootstrapFault> {
     weaver_server_core::persistence::bootstrap_encryption(data_dir, db, config)
 }
 

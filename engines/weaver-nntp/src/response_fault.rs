@@ -150,6 +150,38 @@ pub enum TlsFault {
     },
 }
 
+// Why a connection's bytes stopped. Carried inside an I/O error of the kind
+// it is, and worded once, here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum StreamFault {
+    #[error("socket took no bytes")]
+    SocketTookNothing,
+    #[error("server closed during TLS handshake")]
+    ClosedInHandshake,
+    #[error("TLS record incomplete before read timeout")]
+    RecordIncomplete,
+    #[error("TLS session took no plaintext")]
+    SessionTookNothing,
+    #[error("s2n write returned zero")]
+    S2nTookNothing,
+    // `blocked` is the library's own number for what it waits on.
+    #[error("blocking s2n timed out during {step}: blocked={blocked}")]
+    S2nTimedOut { step: S2nStep, blocked: i64 },
+}
+
+impl StreamFault {
+    pub(crate) fn into_io(self) -> io::Error {
+        let kind = match self {
+            Self::SocketTookNothing | Self::SessionTookNothing | Self::S2nTookNothing => {
+                io::ErrorKind::WriteZero
+            }
+            Self::ClosedInHandshake => io::ErrorKind::UnexpectedEof,
+            Self::RecordIncomplete | Self::S2nTimedOut { .. } => io::ErrorKind::TimedOut,
+        };
+        io::Error::new(kind, self)
+    }
+}
+
 // A platform whose build carries no s2n, and the engine it carries instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum S2nLess {

@@ -13,19 +13,19 @@ pub struct StoredAutoSettings {
     pub encrypted_key: Option<String>,
 }
 
-pub fn decode_auto_settings(value: &str) -> Result<StoredAutoSettings, String> {
+pub fn decode_auto_settings(value: &str) -> StoredAutoSettings {
     let value: serde_json::Value = match serde_json::from_str(value) {
         Ok(value) => value,
         Err(error) => {
             tracing::error!(%error, "corrupt automatic backup settings disabled in memory; original settings retained for recovery");
-            return Ok(StoredAutoSettings::default());
+            return StoredAutoSettings::default();
         }
     };
     let Some(object) = value.as_object() else {
         tracing::error!(
             "non-object automatic backup settings disabled in memory; original settings retained for recovery"
         );
-        return Ok(StoredAutoSettings::default());
+        return StoredAutoSettings::default();
     };
     let encrypted_key = match object.get("encrypted_key") {
         None | Some(serde_json::Value::Null) => None,
@@ -34,35 +34,26 @@ pub fn decode_auto_settings(value: &str) -> Result<StoredAutoSettings, String> {
             tracing::error!(
                 "automatic backup settings with invalid password type disabled in memory; original settings retained for recovery"
             );
-            return Ok(StoredAutoSettings::default());
+            return StoredAutoSettings::default();
         }
     };
     match serde_json::from_value(value) {
-        Ok(settings) => Ok(settings),
+        Ok(settings) => settings,
         Err(error) => {
             tracing::warn!(%error, "invalid automatic backup schedule disabled; stored encryption key preserved");
-            Ok(StoredAutoSettings {
+            StoredAutoSettings {
                 encrypted_key,
                 ..StoredAutoSettings::default()
-            })
+            }
         }
     }
 }
 
 impl crate::Database {
     pub fn automatic_backup_ciphertext(&self) -> Result<Option<String>, crate::StateError> {
-        self.get_setting(AUTO_SETTINGS_KEY)?
-            .map(|value| {
-                decode_auto_settings(&value)
-                    .map(|settings| settings.encrypted_key)
-                    .map_err(|error| {
-                        crate::StateError::Database(format!(
-                            "invalid automatic backup settings: {error}"
-                        ))
-                    })
-            })
-            .transpose()
-            .map(Option::flatten)
+        Ok(self
+            .get_setting(AUTO_SETTINGS_KEY)?
+            .and_then(|value| decode_auto_settings(&value).encrypted_key))
     }
 }
 

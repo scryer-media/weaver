@@ -1210,12 +1210,12 @@ async fn initial_metadata_failure_pauses_intake_until_recovery() {
             ..Default::default()
         },
     );
+    let fault = replayed.await.unwrap().unwrap_err();
+    assert!(matches!(fault, ScheduleReplayFault::StateUnavailable(_)));
     assert!(
-        replayed
-            .await
-            .unwrap()
-            .unwrap_err()
-            .contains("cannot load schedule intake state")
+        fault
+            .to_string()
+            .starts_with("cannot load schedule intake state: ")
     );
     assert!(config.read().await.watch_folder.scanning_paused);
     assert!(rss.is_scheduled_paused());
@@ -1488,7 +1488,7 @@ async fn a_global_speed_rule_is_not_reapplied_until_its_next_edge() {
 // What a rule's hold and the log say of an action that was not put in force.
 #[test]
 fn a_schedule_fault_reads_as_its_cause_says() {
-    let store = || crate::StateError::Database("closed".into());
+    let store = || crate::StateError::Database(crate::persistence::StoreFault::injected("closed"));
     for (fault, words) in [
         (
             ScheduleFault::NoServers,
@@ -1519,4 +1519,38 @@ fn a_schedule_fault_reads_as_its_cause_says() {
         assert_eq!(fault.to_string(), words);
         assert_eq!(ScheduleApplyError::from(fault).to_string(), words);
     }
+}
+
+// What the download block shows while the schedule holds admission.
+#[test]
+fn an_admission_hold_reads_as_its_cause_says() {
+    let fault = Arc::new(ScheduleFault::NoServers);
+    for (hold, reason, words) in [
+        (
+            AdmissionHold::InitialReplay,
+            HoldReason::InitialReplay,
+            "waiting for the first schedule replay",
+        ),
+        (
+            AdmissionHold::StateUnavailable(Arc::clone(&fault)),
+            HoldReason::StateUnavailable,
+            "cannot load schedule state: servers service is not available",
+        ),
+        (
+            AdmissionHold::ActionFailed {
+                rule: "nights".to_string(),
+                fault: Arc::clone(&fault),
+            },
+            HoldReason::ActionFailed,
+            "schedule rule \"nights\" could not be applied: servers service is not available",
+        ),
+    ] {
+        assert_eq!(hold.reason(), reason);
+        assert_eq!(hold.to_string(), words);
+    }
+    assert_eq!(
+        ScheduleReplayFault::Actions(vec![Arc::clone(&fault), Arc::new(ScheduleFault::NoRss)])
+            .to_string(),
+        "servers service is not available; RSS service is not available"
+    );
 }

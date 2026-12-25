@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::error::ScriptStoreFault;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
@@ -22,6 +23,41 @@ use super::handlers::{
 };
 use super::model::{QueueEvent, ScriptEventLabel};
 use super::settings::PostProcessingSettingsQueries;
+
+// How far a queued call has come, as `script_event_queue.state` stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallState {
+    Queued,
+    Started,
+    Done,
+    // A script the process ended under. It is never run again.
+    Interrupted,
+}
+
+impl CallState {
+    pub(super) const ALL: [Self; 4] = [Self::Queued, Self::Started, Self::Done, Self::Interrupted];
+
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Started => "started",
+            Self::Done => "done",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    // `None` for a word no release stores.
+    pub(super) fn from_stored(stored: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == stored)
+    }
+
+    pub(super) const fn is_over(self) -> bool {
+        match self {
+            Self::Queued | Self::Started => false,
+            Self::Done | Self::Interrupted => true,
+        }
+    }
+}
 
 // How an event is admitted.
 #[derive(Clone, Copy)]
@@ -119,7 +155,7 @@ pub(super) fn admit_event<D: PostprocDatabase>(
         queued: false,
     };
     let ScriptEventLabel::Queue(event) = raised.context.event else {
-        admission.script_run = Err(StateError::Database("only queue events are durable".into()));
+        admission.script_run = Err(StateError::from(ScriptStoreFault::NotDurable));
         return admission;
     };
     let handlers = handlers(db);
@@ -369,7 +405,7 @@ fn store<D: PostprocDatabase>(
 const UNNUMBERED: i64 = -1;
 
 fn sequence_missing() -> StateError {
-    StateError::Database("script sequence is missing".into())
+    StateError::from(ScriptStoreFault::NoSequence)
 }
 
 // Whether the job is in the queue or in history.
@@ -697,5 +733,21 @@ mod tests {
         ));
         let scripts = PlannedCall::new(HandlerTarget::Scripts, failed).unwrap();
         assert_eq!(scripts.delivery_id(), None);
+    }
+
+    // The words are stored, so they are pinned; a word no release stored is
+    // no state.
+    #[test]
+    fn a_calls_state_is_stored_and_read_by_one_word() {
+        let words = CallState::ALL.map(CallState::as_str);
+        assert_eq!(words, ["queued", "started", "done", "interrupted"]);
+        for state in CallState::ALL {
+            assert_eq!(CallState::from_stored(state.as_str()), Some(state));
+        }
+        assert_eq!(CallState::from_stored("finished"), None);
+        assert_eq!(
+            CallState::ALL.map(CallState::is_over),
+            [false, false, true, true]
+        );
     }
 }

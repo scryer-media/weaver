@@ -816,6 +816,12 @@ impl Signal {
         locked(&self.refused).remove(&job_id)
     }
 
+    // Whether a write of it that the store could not make waits for a settle
+    // to fail it.
+    fn holds_refused(&self, job_id: JobId) -> bool {
+        locked(&self.refused).contains_key(&job_id)
+    }
+
     fn take_whole(&self, job_id: JobId) -> usize {
         locked(&self.whole).remove(&job_id).unwrap_or_default()
     }
@@ -1056,7 +1062,7 @@ pub struct Inner {
     // of it in this run.
     leaving: Mutex<BTreeSet<JobId>>,
     pub queue: Mutex<Option<SchedulerHandle>>,
-    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    pub tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     tick: Mutex<Option<tokio::task::JoinHandle<()>>>,
     // The service hearing the mail no pipeline hears, which a stop ends
     // last: an object out for its work comes back through it.
@@ -1403,10 +1409,12 @@ impl TorrentService {
         )
     }
 
-    /// Stop the tick and the job tasks, close every session, and wait for
-    /// the work on the torrents' files that has begun.
+    /// Run the completions that are due to their end, stop the tick and the
+    /// job tasks, close every session, and wait for the work on the
+    /// torrents' files that has begun.
     pub async fn stop(&self) {
         self.inner.stopping.store(true, Ordering::Release);
+        self.complete_due().await;
         self.inner.file_work.close();
         // Finish any admitted tracker handoff before draining the tasks
         // it can start. Later requests see stopping under this same lock.
@@ -2233,7 +2241,9 @@ impl Seams {
     ) -> Result<Commit<TorrentInsert>, crate::StateError> {
         use std::sync::atomic::Ordering::SeqCst;
         if self.insert_refused.swap(false, SeqCst) {
-            return Err(crate::StateError::Database("refused".into()));
+            return Err(crate::StateError::Database(
+                crate::persistence::StoreFault::injected("refused"),
+            ));
         }
         if !self.insert_ack_lost.swap(false, SeqCst) {
             return insert();
@@ -2243,7 +2253,9 @@ impl Seams {
         }
         Ok(Commit::Unknown(
             TorrentInsert::Inserted,
-            crate::StateError::Database("lost acknowledgement".into()),
+            crate::StateError::Database(crate::persistence::StoreFault::injected(
+                "lost acknowledgement",
+            )),
         ))
     }
 
@@ -2252,7 +2264,9 @@ impl Seams {
             .insert_unread
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(crate::StateError::Database("unread".into()));
+            return Err(crate::StateError::Database(
+                crate::persistence::StoreFault::injected("unread"),
+            ));
         }
         Ok(())
     }

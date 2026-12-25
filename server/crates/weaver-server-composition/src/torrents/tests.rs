@@ -20,6 +20,7 @@ use crate::torrents::{
 };
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_disk::store::Location;
 
 pub(crate) use super::test_fixture::torrent;
@@ -1218,7 +1219,7 @@ fn a_failed_save_leaves_nothing_and_the_whole_save_after_it_lands() {
             let delta = delta.clone();
             Box::pin(async move {
                 write_peers(&mut tx.conn(), std::slice::from_ref(&delta)).await?;
-                Err(crate::StateError::Database("failed".into()))
+                Err(crate::StateError::Database(StoreFault::injected("failed")))
             })
         })
         .await

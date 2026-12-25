@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::store_fault::MigrationFault;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -346,7 +347,7 @@ fn secret_name(script: &str, option: &str, taken: &BTreeSet<String>) -> String {
 
 fn new_id() -> Result<String, StateError> {
     let mut entropy = [0_u8; 12];
-    getrandom::fill(&mut entropy).map_err(|error| StateError::Database(error.to_string()))?;
+    getrandom::fill(&mut entropy).map_err(|error| StateError::Database(error.into()))?;
     Ok(hex::encode(entropy))
 }
 
@@ -586,10 +587,10 @@ fn plan(saved: &Saved) -> Result<Plan, StateError> {
     if let Some(directory) = &saved.directory
         && let Err(error) = Disk::local().list_blocking(&Location::local(directory.as_path()))
     {
-        return Err(StateError::Database(format!(
-            "the scripts directory {} could not be read ({error}); make it readable and start again",
-            directory.display()
-        )));
+        return Err(StateError::from(MigrationFault::ScriptsUnreadable {
+            directory: directory.clone(),
+            error,
+        }));
     }
     let mut warnings = Vec::new();
     let lists: SavedLists = decode(saved.lists.as_deref(), "script lists", &mut warnings);

@@ -193,7 +193,7 @@ impl RssSyncReport {
             items_accepted: report.items_accepted,
             items_submitted: report.items_submitted,
             items_ignored: report.items_ignored,
-            errors: report.errors.clone(),
+            errors: report.errors.iter().map(ToString::to_string).collect(),
             feed_results: report
                 .feed_results
                 .iter()
@@ -205,7 +205,7 @@ impl RssSyncReport {
                     items_accepted: feed.items_accepted,
                     items_submitted: feed.items_submitted,
                     items_ignored: feed.items_ignored,
-                    errors: feed.errors.clone(),
+                    errors: feed.errors.iter().map(ToString::to_string).collect(),
                 })
                 .collect(),
         }

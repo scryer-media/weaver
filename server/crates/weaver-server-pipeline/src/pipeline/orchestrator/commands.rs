@@ -820,13 +820,13 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weaver_server_db::persistence::store_fault::ConflictFault;
 
     #[test]
     fn a_cancel_left_unarchived_says_why() {
         assert_eq!(
-            CancelNotArchived::Refused(StateError::Conflict("the job is being moved".into()))
-                .to_string(),
-            StateError::Conflict("the job is being moved".into()).to_string()
+            CancelNotArchived::Refused(StateError::from(ConflictFault::JobId)).to_string(),
+            StateError::from(ConflictFault::JobId).to_string()
         );
         assert_eq!(
             CancelNotArchived::WriterClosed.to_string(),

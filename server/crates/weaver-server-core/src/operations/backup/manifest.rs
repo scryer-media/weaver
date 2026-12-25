@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::{
+    BackupFault, BackupIoFault, BackupSource, RestoreBlocked, RestoreKeyRefused, RestoreWarning,
+};
 use crate::operations::backup::OperationsBackupQueries;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -83,15 +86,9 @@ pub struct BackupManifest {
 impl BackupManifest {
     // The warning a restore surfaces when the bundle carried extension
     // packages, or `None` when it did not.
-    pub(crate) fn legacy_package_warning(&self) -> Option<String> {
+    pub(crate) fn legacy_package_warning(&self) -> Option<RestoreWarning> {
         let count = self.legacy_managed_packages.len();
-        (count > 0).then(|| {
-            format!(
-                "This backup carries {count} post-processing extension package(s) from an older \
-                 Weaver. They were not restored — post-processing scripts are now plain files in \
-                 the scripts directory, so copy any you still want into it."
-            )
-        })
+        (count > 0).then_some(RestoreWarning::PackagesNotRestored(count))
     }
 }
 
@@ -105,7 +102,7 @@ pub(crate) struct BackupInstanceSecrets {
 pub struct BackupStatus {
     pub can_restore: bool,
     pub busy: bool,
-    pub reason: Option<String>,
+    pub reason: Option<RestoreBlocked>,
     pub pending_restore: Option<String>,
     pub pending_restore_error: Option<String>,
 }
@@ -121,7 +118,7 @@ pub struct BackupInspectResult {
     pub manifest: BackupManifest,
     pub required_category_remaps: Vec<CategoryRemapRequirement>,
     pub key_compatible: bool,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<RestoreWarning>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,7 +129,7 @@ pub struct RestoreReport {
     pub pending_restore_id: Option<String>,
     pub history_jobs: u64,
     pub category_remaps_applied: usize,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<RestoreWarning>,
 }
 
 #[derive(Debug)]
@@ -183,21 +180,26 @@ pub enum BackupServiceError {
     #[error("restore requires category remaps for: {0}")]
     MissingCategoryRemaps(String),
     #[error("restore encryption key is incompatible: {0}")]
-    KeyIncompatible(String),
+    KeyIncompatible(RestoreKeyRefused),
     #[error("validation failed: {0}")]
-    Validation(String),
+    Validation(BackupFault),
     // The kept automatic backup password, which was not sealed or opened.
     #[error("validation failed: {0}")]
     Seal(crate::persistence::encryption::SealFault),
     #[error("I/O error: {0}")]
-    Io(String),
+    Io(BackupIoFault),
 }
 
 impl BackupServiceError {
     // The settings the archive holds do not stand.
     pub(super) fn config_refused(faults: Vec<crate::settings::faults::ConfigFault>) -> Self {
-        let said: Vec<String> = faults.iter().map(ToString::to_string).collect();
-        Self::Validation(said.join("; "))
+        Self::Validation(BackupFault::Config(faults.into()))
+    }
+
+    // What the backup or the restore's options hold does not read or write as
+    // it has to.
+    pub(super) fn unusable(error: impl Into<BackupSource>) -> Self {
+        Self::Validation(BackupFault::Unusable(error.into()))
     }
 }
 
@@ -237,9 +239,7 @@ pub(crate) fn validate_manifest(
     manifest: &BackupManifest,
 ) -> Result<(), BackupServiceError> {
     validate_manifest_structure(manifest)?;
-    let runtime_schema = db
-        .schema_version()
-        .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+    let runtime_schema = db.schema_version().map_err(io_err)?;
     if manifest.weaver_schema_version > runtime_schema {
         return Err(BackupServiceError::SchemaMismatch {
             backup: manifest.weaver_schema_version,
@@ -265,7 +265,7 @@ pub(crate) fn validate_manifest_structure(
     // the manifest and the archive disagree.
     if manifest.format_version.is_legacy() && !manifest.legacy_managed_packages.is_empty() {
         return Err(BackupServiceError::Validation(
-            "legacy backup unexpectedly declares managed packages".into(),
+            BackupFault::LegacyDeclaresPackages,
         ));
     }
     if manifest.format_version.is_bundle_v2() {
@@ -278,7 +278,7 @@ pub(crate) fn validate_manifest_structure(
                 || !export_tables.contains(table)
         }) {
             return Err(BackupServiceError::Validation(
-                "logical bundle declares an unsupported table".into(),
+                BackupFault::TableUnsupported,
             ));
         }
         let expected_checksums = manifest
@@ -304,7 +304,7 @@ pub(crate) fn validate_manifest_structure(
             || manifest.part_checksums != expected_checksums
         {
             return Err(BackupServiceError::Validation(
-                "logical bundle manifest is incomplete".into(),
+                BackupFault::ManifestIncomplete,
             ));
         }
     }
@@ -336,8 +336,8 @@ pub(crate) fn epoch_ms_now() -> u64 {
         .as_millis() as u64
 }
 
-pub(crate) fn io_err(error: impl std::fmt::Display) -> BackupServiceError {
-    BackupServiceError::Io(error.to_string())
+pub(crate) fn io_err(error: impl Into<BackupSource>) -> BackupServiceError {
+    BackupServiceError::Io(BackupIoFault::Source(error.into()))
 }
 
 #[cfg(test)]

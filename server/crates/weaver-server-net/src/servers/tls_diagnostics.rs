@@ -3,9 +3,9 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
+use weaver_server_db::persistence::{ServerStoreFault, StateError};
 
 // What the save-time TLS probe learned about one server: the suite it
 // negotiated when weaver offered its CPU-preferred family first, and
@@ -120,13 +120,12 @@ impl ServersTlsDiagnosticsQueries for Database {
 
 fn server_tls_diagnostics_from_row(row: SqlRow) -> Result<ServerTlsDiagnostics, StateError> {
     let server_id = row.i64("server_id")?;
-    let server_id = u32::try_from(server_id)
-        .map_err(|_| StateError::Database(format!("server id {server_id} is out of range")))?;
+    let server_id = u32::try_from(server_id).map_err(|_| ServerStoreFault::ProbedId(server_id))?;
     let probed_at = row.i64("probed_at_epoch_seconds")?;
     let probed_at = Utc
         .timestamp_opt(probed_at, 0)
         .single()
-        .ok_or_else(|| StateError::Database(format!("invalid probe timestamp {probed_at}")))?;
+        .ok_or(ServerStoreFault::ProbeTime(probed_at))?;
     Ok(ServerTlsDiagnostics {
         server_id,
         cipher_suite: row.text("cipher_suite")?,

@@ -18,6 +18,7 @@ use crate::schema_migrations::{
 };
 pub(crate) use runner::max_recorded_migration_version;
 use sqlx::{AssertSqlSafe, PgPool};
+use weaver_server_db::persistence::store_fault::MigrationFault;
 use weaver_server_migrations::postgres_migrations as runner;
 use weaver_server_migrations::schema_migrations::db_err;
 
@@ -60,7 +61,8 @@ async fn run_postgres_rust_hook(
     _version: i64,
     _install_kind: MigrationInstallKind,
 ) -> Result<(), StateError> {
-    crate::migration_hook_ids::validate_migration_hook_id(hook_id).map_err(StateError::Database)?;
+    crate::migration_hook_ids::validate_migration_hook_id(hook_id)
+        .map_err(|error| StateError::from(MigrationFault::UnknownHook(error.0)))?;
     match hook_id {
         "restart_active_jobs_drop_active_segments_v28" => {
             restart_active_jobs_drop_active_segments_v28(tx).await
@@ -135,8 +137,8 @@ async fn run_postgres_rust_hook(
             )
             .await
         }
-        other => Err(StateError::Database(format!(
-            "PostgreSQL migration hook '{other}' is not implemented"
+        other => Err(StateError::from(MigrationFault::PostgresHookMissing(
+            other.to_owned(),
         ))),
     }
 }

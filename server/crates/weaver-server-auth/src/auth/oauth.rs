@@ -9,6 +9,8 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::store_fault::AccessStoreFault;
+use weaver_server_db::persistence::store_fault::ConflictFault;
 
 use super::model::CallerScope;
 
@@ -212,7 +214,7 @@ fn hash_arg(hash: &[u8; 32]) -> SqlArg {
 
 fn stored_scope(row: &SqlRow) -> Result<OauthScope, StateError> {
     OauthScope::from_code(&row.text("scope")?)
-        .ok_or_else(|| StateError::Database("unknown stored OAuth scope".into()))
+        .ok_or_else(|| StateError::from(AccessStoreFault::OAuthScope))
 }
 
 // The grant's tokens and codes go with it, by their foreign keys.
@@ -322,7 +324,7 @@ async fn exchange_code(
             ],
         )
         .await?
-        .ok_or_else(|| StateError::Database("a new OAuth grant returned no id".into()))?
+        .ok_or_else(|| StateError::from(AccessStoreFault::NoGrantId))?
         .i64("id")?;
     tx.execute(
         "UPDATE oauth_codes SET grant_id = {} WHERE code_hash = {}",
@@ -457,9 +459,7 @@ async fn register_client(tx: &mut SqlTx<'_>, client: &NewClient) -> Result<(), S
 impl OauthQueries for Database {
     fn register_oauth_client(&self, client: &NewClient) -> Result<(), StateError> {
         if client.redirect_uris.is_empty() {
-            return Err(StateError::Conflict(
-                "an app needs an address to be answered at".into(),
-            ));
+            return Err(StateError::from(ConflictFault::NoRedirectAddress));
         }
         let datastore = self.datastore();
         let client = client.clone();

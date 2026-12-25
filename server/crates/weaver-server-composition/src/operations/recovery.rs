@@ -975,7 +975,7 @@ mod tests {
                 &[SqlArg::I64(job_id as i64)],
             )
             .await?
-            .ok_or_else(|| StateError::Database(format!("query returned no rows: {sql}")))?;
+            .ok_or_else(|| StateError::Database(sqlx::Error::RowNotFound.into()))?;
             row.i64_at(0)
         })
         .unwrap()

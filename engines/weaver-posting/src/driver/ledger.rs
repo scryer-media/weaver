@@ -1132,7 +1132,7 @@ impl State {
         if owner.files.get(owner.opened) != Some(&index) {
             return Err(PostJobError::Open {
                 name: name.clone(),
-                source: std::io::Error::other("opened out of its owner's order"),
+                source: std::io::Error::other(crate::files::SourceFault::OutOfOrder),
             });
         }
         let (count, file_size) = (parts.count(), parts.file_size());

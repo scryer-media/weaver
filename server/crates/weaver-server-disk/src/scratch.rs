@@ -219,6 +219,28 @@ impl fmt::Display for Step {
     }
 }
 
+// What was found wrong with a window's folder or file where no system call
+// had failed. Carried inside the step's `DiskError`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum WindowFault {
+    #[error("{dir} is a link, not a folder")]
+    FolderIsALink { dir: store::Location },
+    #[error("{allocated} of {asked} bytes allocated for a file {len} long")]
+    NotAllocated {
+        allocated: u64,
+        asked: u64,
+        len: u64,
+    },
+    #[error("the bytes written through the mapping at {start} did not reach the file")]
+    BytesNotHeld { start: u64 },
+}
+
+impl From<WindowFault> for DiskError {
+    fn from(fault: WindowFault) -> Self {
+        io::Error::other(fault).into()
+    }
+}
+
 // The ledgers of the two disks scratch goes on, which every job shares: the
 // intermediate root's, under each job's folder, and the data folder's.
 #[derive(Clone, Debug, Default)]
@@ -625,10 +647,7 @@ fn create(disk: &Disk, at: &store::Location, len: usize) -> Result<Mapping, (Ste
         .stat_entry_blocking(&dir)
         .map_err(|error| (Step::Directory, error))?;
     if !found.is_folder() {
-        return Err((
-            Step::Directory,
-            io::Error::other(format!("{dir} is a link, not a folder")).into(),
-        ));
+        return Err((Step::Directory, WindowFault::FolderIsALink { dir }.into()));
     }
     let file = disk
         .open_blocking(at, OpenMode::CreateNewPrivate)
@@ -675,10 +694,11 @@ fn reserved(file: &DiskFile, len: usize) -> store::Result<()> {
     let found = file.stat()?;
     let allocated = found.allocated.unwrap_or(0);
     if found.len != len as u64 || allocated < len as u64 {
-        return Err(io::Error::other(format!(
-            "{allocated} of {len} bytes allocated for a file {} long",
-            found.len
-        ))
+        return Err(WindowFault::NotAllocated {
+            allocated,
+            asked: len as u64,
+            len: found.len,
+        }
         .into());
     }
     Ok(())
@@ -708,9 +728,9 @@ fn probe(mapping: &Mapping, file: &DiskFile) -> store::Result<()> {
             .enumerate()
             .any(|(at, byte)| *byte != pattern(start + at))
         {
-            return Err(io::Error::other(format!(
-                "the bytes written through the mapping at {start} did not reach the file"
-            ))
+            return Err(WindowFault::BytesNotHeld {
+                start: start as u64,
+            }
             .into());
         }
     }

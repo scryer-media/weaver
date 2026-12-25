@@ -293,7 +293,10 @@ impl WsProtocol {
             seeders: reply.seeders,
             leechers: reply.leechers,
             downloaded: None,
-            warning: reply.warning.as_deref().map(redacted_tracker_text),
+            warning: reply
+                .warning
+                .as_deref()
+                .map(|words| tracker_words(&ask.tracker.url, words)),
             seen_as: None,
             body_len: None,
             accepted,

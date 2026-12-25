@@ -44,6 +44,15 @@ pub use weaver_server_pipeline::torrents::service::{
     finish_retiring, held_key, held_of, held_tops,
 };
 
+// Why a history row handed over with others was not queued.
+#[derive(Debug, thiserror::Error)]
+enum HistoryNotQueued {
+    #[error("{0}")]
+    Refused(Arc<StateError>),
+    #[error("the writer answered for fewer rows")]
+    FewerRows,
+}
+
 impl TorrentService {
     // The torrents' jobs, and among them, by when each was added, the
     // retiring ones whose history row waits for room.
@@ -296,12 +305,12 @@ impl TorrentService {
         }
         let mut queued = match self.inner.db.queue_torrent_histories(rows) {
             Ok(waits) => Ok(waits.into_iter()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(Arc::new(error)),
         };
         for (turn, job, shown, short, ended, leaving) in after {
             let waits = match &mut queued {
-                Ok(waits) => waits.next().ok_or("the writer answered for fewer rows"),
-                Err(error) => Err(error.as_str()),
+                Ok(waits) => waits.next().ok_or(HistoryNotQueued::FewerRows),
+                Err(error) => Err(HistoryNotQueued::Refused(Arc::clone(error))),
             };
             self.land_history(waits, turn, true, job, shown, Some(leaving))
                 .await;
@@ -956,7 +965,9 @@ impl TorrentService {
                     super::HeldWrite::AfterMove
                 };
                 if *super::locked(&seams.sync_held_fails) == Some(write) {
-                    return Err(StateError::Database("the held paths were refused".into()));
+                    return Err(StateError::Database(
+                        crate::persistence::StoreFault::injected("the held paths were refused"),
+                    ));
                 }
             }
             if adding {

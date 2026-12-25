@@ -132,15 +132,11 @@ pub fn spawn_evaluator_with_services(
     services: ScheduleServices,
 ) -> (
     ScheduleEvaluatorTask,
-    tokio::sync::oneshot::Receiver<Result<(), String>>,
+    tokio::sync::oneshot::Receiver<Result<(), ScheduleReplayFault>>,
 ) {
     let (ready, replayed) = tokio::sync::oneshot::channel();
     let (settling_limits, global_limits_settled) = tokio::sync::oneshot::channel();
-    schedule_metrics::set_admission_hold(
-        &handle,
-        HoldReason::InitialReplay,
-        Some("waiting for the first schedule replay".into()),
-    );
+    schedule_metrics::set_admission_hold(&handle, Some(AdmissionHold::InitialReplay));
     let (stop, mut stopping) = tokio::sync::oneshot::channel();
     let cancellation = crate::bandwidth::schedule::ScheduleCancellation::new();
     let stopping_actions = cancellation.clone();
@@ -208,13 +204,16 @@ pub fn spawn_evaluator_with_services(
                     db.get_setting("schedule_pause_all_used")
                 })
                 .await
+                .map_err(ScheduleFault::from)
+                .and_then(|read| read.map_err(ScheduleFault::from))
                 {
-                    Ok(Ok(value)) => {
+                    Ok(value) => {
                         evaluator.pause_all_seen |=
                             value.as_deref().map(StoredSwitch::parse) == Some(StoredSwitch::On);
                         intake_state_loaded = true;
                     }
-                    result => {
+                    Err(fault) => {
+                        let fault = Arc::new(fault);
                         if intake_before_failure.is_none() {
                             let watch_paused = match &services.watch_folder {
                                 Some(watch) => watch.scanning_paused().await,
@@ -233,20 +232,17 @@ pub fn spawn_evaluator_with_services(
                             rss.set_scheduled_paused(true);
                         }
                         warn!(
-                            ?result,
+                            error = %fault,
                             "cannot load schedule intake state; retrying next tick"
                         );
                         drop(settling_limits.take());
                         schedule_metrics::set_admission_hold(
                             &handle,
-                            HoldReason::StateUnavailable,
                             holds_admission(&entries)
-                                .then(|| format!("cannot load schedule state: {result:?}")),
+                                .then(|| AdmissionHold::StateUnavailable(Arc::clone(&fault))),
                         );
                         if let Some(ready) = ready.take() {
-                            let _ = ready.send(Err(format!(
-                                "cannot load schedule intake state: {result:?}"
-                            )));
+                            let _ = ready.send(Err(ScheduleReplayFault::StateUnavailable(fault)));
                         }
                         continue;
                     }
@@ -335,11 +331,7 @@ pub fn spawn_evaluator_with_services(
             match result {
                 Ok((tick, failures)) => {
                     evaluator = tick;
-                    schedule_metrics::set_admission_hold(
-                        &handle,
-                        HoldReason::ActionFailed,
-                        evaluator.admission_hold.clone(),
-                    );
+                    schedule_metrics::set_admission_hold(&handle, evaluator.admission_hold.clone());
                     if failures.is_empty()
                         && let Some((watch_paused, rss_paused)) = intake_before_failure.take()
                     {
@@ -361,20 +353,16 @@ pub fn spawn_evaluator_with_services(
                         let _ = ready.send(if failures.is_empty() {
                             Ok(())
                         } else {
-                            Err(failures
-                                .iter()
-                                .map(ToString::to_string)
-                                .collect::<Vec<_>>()
-                                .join("; "))
+                            Err(ScheduleReplayFault::Actions(failures))
                         });
                     }
                 }
                 Err(panic) => {
+                    let panic = Arc::new(panic);
                     schedule_metrics::set_admission_hold(
                         &handle,
-                        HoldReason::EvaluationFailed,
                         holds_admission(&schedules.read().await)
-                            .then(|| format!("schedule evaluation failed: {panic}")),
+                            .then(|| AdmissionHold::EvaluationFailed(Arc::clone(&panic))),
                     );
                     evaluator.applied.remove(&ScheduleTrack::WatchFolder);
                     evaluator.applied.remove(&ScheduleTrack::Rss);
@@ -396,7 +384,7 @@ pub fn spawn_evaluator_with_services(
                         rss.set_scheduled_paused(true);
                     }
                     if let Some(ready) = ready.take() {
-                        let _ = ready.send(Err(format!("initial schedule replay failed: {panic}")));
+                        let _ = ready.send(Err(ScheduleReplayFault::Panicked(Arc::clone(&panic))));
                     }
                     tracing::error!(error = %panic, "CRITICAL: schedule evaluator tick panicked — loop continues");
                 }
@@ -484,7 +472,7 @@ struct HoldEvaluator {
     pause_all_seen: bool,
     // Set when a pause or server disable failed this tick. New downloads
     // stay held until it applies, so the rule's intent is not overrun.
-    admission_hold: Option<String>,
+    admission_hold: Option<AdmissionHold>,
     // Egresses whose quota metering a rule set on its own. Kept across
     // clock jumps, which forget `applied`.
     egress_quotas_set: BTreeSet<u32>,
@@ -526,7 +514,7 @@ impl HoldEvaluator {
         now: NaiveDateTime,
         utc: NaiveDateTime,
         mut apply: F,
-    ) -> Vec<ScheduleFault>
+    ) -> Vec<Arc<ScheduleFault>>
     where
         F: FnMut(ScheduleAction, ScheduleTrack) -> Fut,
         Fut: std::future::Future<Output = Result<(), ScheduleApplyError>>,
@@ -637,6 +625,7 @@ impl HoldEvaluator {
                 }
                 Err(ScheduleApplyError::Pending) => {}
                 Err(ScheduleApplyError::Failed(error)) => {
+                    let error = Arc::new(error);
                     if matches!(track, ScheduleTrack::Downloads | ScheduleTrack::Server(_))
                         && action.holds_admission()
                         && self.admission_hold.is_none()
@@ -646,9 +635,10 @@ impl HoldEvaluator {
                         } else {
                             &entry.label
                         };
-                        self.admission_hold = Some(format!(
-                            "schedule rule \"{rule}\" could not be applied: {error}"
-                        ));
+                        self.admission_hold = Some(AdmissionHold::ActionFailed {
+                            rule: rule.clone(),
+                            fault: Arc::clone(&error),
+                        });
                     }
                     warn!(%error, id = %entry.id, "failed to apply schedule action; retrying next tick");
                     failures.push(error);
@@ -671,9 +661,55 @@ enum ScheduleApplyError {
     Failed(ScheduleFault),
 }
 
-// Why a rule's action was not put in force.
+/// What holds new downloads back for the schedule.
+#[derive(Debug, Clone, thiserror::Error)]
+pub(crate) enum AdmissionHold {
+    #[error("waiting for the first schedule replay")]
+    InitialReplay,
+    #[error("cannot load schedule state: {0}")]
+    StateUnavailable(Arc<ScheduleFault>),
+    #[error("schedule rule \"{rule}\" could not be applied: {fault}")]
+    ActionFailed {
+        rule: String,
+        fault: Arc<ScheduleFault>,
+    },
+    #[error("schedule evaluation failed: {0}")]
+    EvaluationFailed(Arc<tokio::task::JoinError>),
+}
+
+impl AdmissionHold {
+    pub(super) const fn reason(&self) -> HoldReason {
+        match self {
+            Self::InitialReplay => HoldReason::InitialReplay,
+            Self::StateUnavailable(_) => HoldReason::StateUnavailable,
+            Self::ActionFailed { .. } => HoldReason::ActionFailed,
+            Self::EvaluationFailed(_) => HoldReason::EvaluationFailed,
+        }
+    }
+}
+
+/// Why the first replay of the schedules did not go through.
 #[derive(Debug, thiserror::Error)]
-enum ScheduleFault {
+pub enum ScheduleReplayFault {
+    #[error("cannot load schedule intake state: {0}")]
+    StateUnavailable(Arc<ScheduleFault>),
+    #[error("{}", joined(.0))]
+    Actions(Vec<Arc<ScheduleFault>>),
+    #[error("initial schedule replay failed: {0}")]
+    Panicked(Arc<tokio::task::JoinError>),
+}
+
+fn joined(faults: &[Arc<ScheduleFault>]) -> String {
+    faults
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Why a rule's action was not put in force.
+#[derive(Debug, thiserror::Error)]
+pub enum ScheduleFault {
     #[error("servers service is not available")]
     NoServers,
     #[error("database is not available")]

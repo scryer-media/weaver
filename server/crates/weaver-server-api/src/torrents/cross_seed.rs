@@ -955,6 +955,8 @@ pub(super) async fn submit(
 
 #[cfg(test)]
 mod tests {
+    use weaver_server_db::persistence::StoreFault;
+
     use super::*;
     use CrossSeedRefusalCodeGql as Code;
     use CrossSeedRefusalReasonGql as Reason;
@@ -1059,7 +1061,7 @@ mod tests {
         }
         assert!(
             CrossSeedRefusalGql::of(CrossSeedRefusal::Add(AddError::State(
-                weaver_server_core::StateError::Database("locked".into()).into()
+                weaver_server_core::StateError::Database(StoreFault::injected("locked")).into()
             )))
             .is_err(),
             "a failure of the state is an error, as for any add"

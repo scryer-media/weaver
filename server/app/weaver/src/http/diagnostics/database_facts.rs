@@ -12,6 +12,7 @@
 // facts, and the file is left out.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 use weaver_server_core::jobs::diagnostic_tables::JobsDiagnosticTablesQueries;
 
@@ -20,7 +21,7 @@ use serde::Serialize;
 use weaver_server_core::Database;
 use weaver_server_core::jobs::diagnostic_tables::DiagnosticTableSize;
 use weaver_server_core::persistence::connection::{
-    SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
+    PragmaUnread, SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
 };
 
 use super::archive::Component;
@@ -54,7 +55,7 @@ pub(super) async fn collect_database_facts(db: &Database) -> Vec<Component> {
         table_db
             .diagnostic_table_sizes()
             .transpose()
-            .map_err(|error| error.to_string())
+            .map_err(Arc::new)
     });
     collect_within(sizes, page_facts, table_sizes, bounded::DATABASE_WAIT).await
 }
@@ -62,8 +63,8 @@ pub(super) async fn collect_database_facts(db: &Database) -> Vec<Component> {
 // Both reads wait until one deadline, side by side.
 pub(super) async fn collect_within(
     sizes: SqliteFileSizes,
-    page_facts: impl Future<Output = Result<Option<SqlitePageFacts>, String>>,
-    table_sizes: impl Future<Output = Result<Option<Vec<DiagnosticTableSize>>, String>>,
+    page_facts: impl Future<Output = Result<Option<SqlitePageFacts>, bounded::ReadFault>>,
+    table_sizes: impl Future<Output = Result<Option<Vec<DiagnosticTableSize>>, bounded::ReadFault>>,
     wait: Duration,
 ) -> Vec<Component> {
     let deadline = tokio::time::Instant::now() + wait;
@@ -73,30 +74,46 @@ pub(super) async fn collect_within(
     );
     let tables = match tables {
         Ok(Some(tables)) => TableOutcome::Read(tables),
-        Ok(None) => TableOutcome::Failed("the database engine is not SQLite".to_string()),
-        Err(refused) if refused.reason == REASON_TIMED_OUT => TableOutcome::TimedOut(wait),
-        Err(refused) => TableOutcome::Failed(refused.message),
+        Ok(None) => TableOutcome::Failed(NotRead::NotSqlite),
+        Err(bounded::ReadRefused::TimedOut) => TableOutcome::TimedOut(wait),
+        Err(bounded::ReadRefused::Failed(fault)) => TableOutcome::Failed(NotRead::Read(fault)),
     };
     let pages = match pages {
         Ok(Some(facts)) => PageOutcome::Read(facts),
         // The engine was SQLite a moment ago; a page read that now finds
         // another has nothing to report.
-        Ok(None) => PageOutcome::Failed("the database engine is not SQLite".to_string()),
-        Err(refused) if refused.reason == REASON_TIMED_OUT => PageOutcome::TimedOut(wait),
-        Err(refused) => PageOutcome::Failed(refused.message),
+        Ok(None) => PageOutcome::Failed(NotRead::NotSqlite),
+        Err(bounded::ReadRefused::TimedOut) => PageOutcome::TimedOut(wait),
+        Err(bounded::ReadRefused::Failed(fault)) => PageOutcome::Failed(NotRead::Read(fault)),
     };
     database_components(&sizes, &pages, &tables)
 }
 
+// Why the database's own facts were not read.
+#[derive(Debug)]
+pub(super) enum NotRead {
+    NotSqlite,
+    Read(bounded::ReadFault),
+}
+
+impl std::fmt::Display for NotRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotSqlite => f.write_str("the database engine is not SQLite"),
+            Self::Read(fault) => write!(f, "{fault}"),
+        }
+    }
+}
+
 pub(super) enum PageOutcome {
     Read(SqlitePageFacts),
-    Failed(String),
+    Failed(NotRead),
     TimedOut(Duration),
 }
 
 pub(super) enum TableOutcome {
     Read(Vec<DiagnosticTableSize>),
-    Failed(String),
+    Failed(NotRead),
     TimedOut(Duration),
 }
 
@@ -209,7 +226,7 @@ fn components_with<'a>(
                 errors.push(ValueError {
                     value,
                     reason: REASON_READ_FAILED,
-                    error: error.clone(),
+                    error: error.to_string(),
                 });
             }
             (None, None, None, None)
@@ -240,7 +257,7 @@ fn components_with<'a>(
             errors.push(ValueError {
                 value: "tables",
                 reason: REASON_READ_FAILED,
-                error: error.clone(),
+                error: error.to_string(),
             });
             None
         }
@@ -321,7 +338,7 @@ fn file_size(errors: &mut Vec<ValueError>, value: &'static str, size: &SqliteFil
             errors.push(ValueError {
                 value,
                 reason: REASON_UNREADABLE,
-                error: error.clone(),
+                error: error.to_string(),
             });
             FileSize {
                 state: "unreadable",
@@ -334,7 +351,7 @@ fn file_size(errors: &mut Vec<ValueError>, value: &'static str, size: &SqliteFil
 fn value_or_error<'a, T>(
     errors: &mut Vec<ValueError>,
     value: &'static str,
-    read: &'a Result<T, String>,
+    read: &'a Result<T, PragmaUnread>,
 ) -> Option<&'a T> {
     match read {
         Ok(read) => Some(read),
@@ -342,7 +359,7 @@ fn value_or_error<'a, T>(
             errors.push(ValueError {
                 value,
                 reason: REASON_READ_FAILED,
-                error: error.clone(),
+                error: error.to_string(),
             });
             None
         }

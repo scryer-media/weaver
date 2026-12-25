@@ -8,7 +8,10 @@
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_disk::store::Location;
 
 use weaver_graph::recovery::RepairOutcome;
@@ -901,7 +904,9 @@ async fn a_checkpoint_error_queued_before_resume_cannot_pause_the_resumed_job() 
         heard: Heard::CheckpointBlocked {
             control: control.clone(),
             revision,
-            fault: CheckpointFault::Write("fixture storage failure".into()),
+            fault: CheckpointFault::Write(Arc::new(StateError::Database(StoreFault::injected(
+                "fixture storage failure",
+            )))),
         },
     };
     pipeline.graph_run_said(error(revision));
@@ -951,10 +956,15 @@ async fn a_blocked_checkpoint_of_a_job_outside_the_pipeline_goes_to_it() {
         heard: Heard::CheckpointBlocked {
             control: Default::default(),
             revision: 0,
-            fault: CheckpointFault::Write("fixture storage failure".into()),
+            fault: CheckpointFault::Write(Arc::new(StateError::Database(StoreFault::injected(
+                "fixture storage failure",
+            )))),
         },
     });
-    assert_eq!(*heard.0.lock().unwrap(), ["fixture storage failure"]);
+    assert_eq!(
+        *heard.0.lock().unwrap(),
+        ["database error: fixture storage failure"]
+    );
     assert!(!pipeline.jobs.contains_key(&outside));
     pipeline.graph_outside.leave(outside.0);
     retire_pipeline_database(pipeline).await;
@@ -1019,7 +1029,9 @@ async fn a_graph_job_kept_across_a_pause_holds_its_extraction_clock() {
         heard: Heard::CheckpointBlocked {
             control: control.clone(),
             revision,
-            fault: CheckpointFault::Write("fixture storage failure".into()),
+            fault: CheckpointFault::Write(Arc::new(StateError::Database(StoreFault::injected(
+                "fixture storage failure",
+            )))),
         },
     });
     assert_eq!(pipeline.jobs[&job_id].status, JobStatus::Paused);

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::error::ScriptStoreFault;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
@@ -14,8 +15,8 @@ use super::database::PostprocDatabase;
 use super::handlers::{HandlerKind, WebhookId};
 use super::model::{QueueEvent, ScriptEventLabel};
 
-fn error(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn error(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 // How a delivery ended for good.
@@ -237,7 +238,7 @@ impl<D: PostprocDatabase> DeliveryResultQueries for D {
                             &[],
                         )
                         .await?
-                        .ok_or_else(|| error("script output state is missing"))?
+                        .ok_or(ScriptStoreFault::NoOutputState)?
                         .i64("next_seq")?;
                     if tx
                         .fetch_optional(
@@ -469,7 +470,7 @@ fn cause_of(row: &SqlRow) -> Result<Option<DeliveryCause>, StateError> {
     row.opt_text("cause")?
         .map(|cause| {
             DeliveryCause::from_persisted(&cause)
-                .ok_or_else(|| error("a recorded delivery has no known cause"))
+                .ok_or_else(|| ScriptStoreFault::DeliveryCause.into())
         })
         .transpose()
 }
@@ -478,12 +479,11 @@ fn logged_from_row(row: &SqlRow) -> Result<LoggedDelivery, StateError> {
     let label = row.text("event")?;
     // A result names its event as a script's does.
     let event = QueueEvent::from_name(label.strip_prefix("queue:").unwrap_or(&label))
-        .ok_or_else(|| error("a recorded delivery names no known event"))?;
+        .ok_or(ScriptStoreFault::DeliveryEvent)?;
     let cause = cause_of(row)?;
     let state = match row.opt_text("outcome")? {
         Some(outcome) => DeliveryState::Ended(
-            DeliveryOutcome::from_persisted(&outcome)
-                .ok_or_else(|| error("a recorded delivery has no known outcome"))?,
+            DeliveryOutcome::from_persisted(&outcome).ok_or(ScriptStoreFault::DeliveryOutcome)?,
         ),
         None => match cause {
             None => DeliveryState::Waiting,
@@ -516,9 +516,9 @@ fn delivery_from_row(row: &SqlRow, webhook: WebhookId) -> Result<RecordedDeliver
     let event = label
         .strip_prefix("queue:")
         .and_then(QueueEvent::from_name)
-        .ok_or_else(|| error("a recorded delivery names no known event"))?;
+        .ok_or(ScriptStoreFault::DeliveryEvent)?;
     let outcome = DeliveryOutcome::from_persisted(&row.text("status")?)
-        .ok_or_else(|| error("a recorded delivery has no known outcome"))?;
+        .ok_or(ScriptStoreFault::DeliveryOutcome)?;
     Ok(RecordedDelivery {
         seq: row.i64("seq")?,
         result: DeliveryResult {

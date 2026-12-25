@@ -221,15 +221,23 @@ async fn run_job_files_sweep(handle: &SchedulerHandle, config: &SharedConfig) {
     handle.sweep_job_files(failed_finished_by, cutoff).await;
 }
 
+// Why a sweep of the staging roots stopped.
+#[derive(Debug, thiserror::Error)]
+enum StagingCleanupFault {
+    #[error(transparent)]
+    Store(#[from] crate::StateError),
+    #[error(transparent)]
+    Files(#[from] io::Error),
+}
+
 fn run_staging_cleanup(
     db: &Database,
     staging_roots: &[Location],
-) -> Result<StagingCleanupReport, String> {
-    let recorded_job_ids = db.recorded_job_ids().map_err(|error| error.to_string())?;
+) -> Result<StagingCleanupReport, StagingCleanupFault> {
+    let recorded_job_ids = db.recorded_job_ids()?;
     let mut report = StagingCleanupReport::default();
     for root in staging_roots {
-        let one = cleanup_stale_staging_dirs(root, &recorded_job_ids, STALE_STAGING_TTL)
-            .map_err(|error| error.to_string())?;
+        let one = cleanup_stale_staging_dirs(root, &recorded_job_ids, STALE_STAGING_TTL)?;
         report.removed_count += one.removed_count;
         report.removed_bytes = report.removed_bytes.saturating_add(one.removed_bytes);
     }

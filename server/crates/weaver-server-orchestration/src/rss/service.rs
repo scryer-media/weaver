@@ -31,6 +31,23 @@ use weaver_server_base::security::RuntimeSecurityConfig;
 pub(super) const MAX_RSS_REDIRECTS: usize = 10;
 pub(super) const MAX_RSS_FEED_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
+/// What went wrong in a sync, as its report lists it.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum SyncFault {
+    /// An item a rule took made no job.
+    #[error("{0}")]
+    Item(Arc<ItemFault>),
+    /// The feed itself was not read: in that feed's own report.
+    #[error("{0}")]
+    Feed(Arc<RssServiceError>),
+    /// The same, in the report over every feed.
+    #[error("{feed}: {fault}")]
+    OfFeed {
+        feed: String,
+        fault: Arc<RssServiceError>,
+    },
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RssFeedSyncReport {
     pub feed_id: u32,
@@ -40,7 +57,7 @@ pub struct RssFeedSyncReport {
     pub items_accepted: u32,
     pub items_submitted: u32,
     pub items_ignored: u32,
-    pub errors: Vec<String>,
+    pub errors: Vec<SyncFault>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -51,7 +68,7 @@ pub struct RssSyncReport {
     pub items_accepted: u32,
     pub items_submitted: u32,
     pub items_ignored: u32,
-    pub errors: Vec<String>,
+    pub errors: Vec<SyncFault>,
     pub feed_results: Vec<RssFeedSyncReport>,
 }
 
@@ -78,9 +95,9 @@ pub enum RssServiceError {
 /// Why what a feed answered did not read.
 #[derive(Debug, thiserror::Error)]
 pub enum FeedUnread {
-    /// A script of the feed's failed on it, in the words of the scripts.
+    /// The feed did not come through its scripts.
     #[error("{0}")]
-    Script(String),
+    Script(Box<crate::post_processing::feed::FeedScriptFault>),
     #[error("{0}")]
     Xml(#[from] FeedFault),
 }
@@ -158,9 +175,9 @@ impl From<RequestFault> for RssServiceError {
     }
 }
 
-// What of an item made no job.
+/// Why an item made no job.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ItemFault {
+pub enum ItemFault {
     // Its class refused it.
     #[error("{0}")]
     Refused(AddRefusal),

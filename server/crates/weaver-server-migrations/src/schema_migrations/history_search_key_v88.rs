@@ -17,6 +17,7 @@
 // false when it is not, so the search falls back to its LIKE alone.
 
 use std::collections::HashMap;
+use weaver_server_db::persistence::store_fault::MigrationFault;
 
 use super::history_release_name_v87::stored_attributes;
 use weaver_server_db::persistence::StateError;
@@ -99,9 +100,7 @@ async fn install_trigram_fuzzy(conn: &mut SqlConn<'_>) -> Result<String, StateEr
         .await?;
     let rows = conn.fetch_all(TRIGRAM_SCHEMA, &[]).await?;
     let Some(row) = rows.first() else {
-        return Err(StateError::Database(
-            "pg_trgm is not in pg_extension after CREATE EXTENSION".to_string(),
-        ));
+        return Err(StateError::from(MigrationFault::NoTrigramExtension));
     };
     let schema = quote_postgres_ident(&row.text("nspname")?);
     conn.execute(

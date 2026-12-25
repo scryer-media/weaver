@@ -422,6 +422,24 @@ pub enum UdpTrackerFault {
     OtherAction,
 }
 
+impl UdpTrackerFault {
+    /// This fault of an announce to the tracker at `url`: what the tracker
+    /// said keeps no secret part of `url` ([`TrackerMessage::said_by`]).
+    pub(crate) fn said_by(self, url: &url::Url) -> Self {
+        match self {
+            Self::Refused(said) => Self::Refused(said.said_by(url)),
+            fault @ (Self::Random
+            | Self::Busy
+            | Self::Oversized
+            | Self::Send(_)
+            | Self::Unanswered
+            | Self::Closed
+            | Self::Unparsed
+            | Self::OtherAction) => fault,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct UdpTrackerClient {
     state: Arc<ClientShared>,

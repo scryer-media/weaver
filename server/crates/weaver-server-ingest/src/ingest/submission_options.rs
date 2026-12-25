@@ -58,6 +58,33 @@ pub enum NzbFetchFault {
     Empty,
 }
 
+/// Why a submission is refused for what it is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SubmissionInvalid {
+    #[error("{}", super::classify::magnet_too_long())]
+    MagnetTooLong,
+    #[error("{0}")]
+    Metadata(#[from] SubmitMetadataError),
+}
+
+/// Why a submission's attributes were refused: a key a caller may not set, a
+/// priority that names no level, or the list past one of the attribute
+/// bounds.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SubmitMetadataError {
+    #[error("reserved attribute key")]
+    ReservedKey,
+    #[error("{0}")]
+    Priority(UnknownPriority),
+    #[error("{0}")]
+    Limit(weaver_server_jobs::jobs::attributes::AttributeLimit),
+}
+
+/// A priority that names no level.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid priority '{0}'; expected HIGH, NORMAL, or LOW")]
+pub struct UnknownPriority(pub String);
+
 #[derive(Debug, thiserror::Error)]
 pub enum SubmitNzbError {
     #[error("NZB parse error: {0}")]
@@ -76,9 +103,9 @@ pub enum SubmitNzbError {
     Fetch(#[from] NzbFetchFault),
     #[error("NZB response was not valid XML")]
     NotXml,
-    /// A submission refused for what it is, worded as it is refused.
+    /// A submission refused for what it is.
     #[error("{0}")]
-    Invalid(String),
+    Invalid(#[from] SubmissionInvalid),
     #[error("invalid category: {0}")]
     InvalidCategory(#[from] weaver_server_settings::categories::CategoryValidationError),
     #[error("duplicate submission blocked")]
@@ -104,6 +131,32 @@ pub fn next_submission_job_id() -> weaver_server_base::jobs::ids::JobId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What the facades and the API say of a submission refused for what it is.
+    #[test]
+    fn an_invalid_submission_reads_as_its_cause_says() {
+        use weaver_server_jobs::jobs::attributes::AttributeLimit;
+        for (fault, words) in [
+            (
+                SubmissionInvalid::MagnetTooLong,
+                "a magnet link may be at most 65536 bytes".to_string(),
+            ),
+            (
+                SubmitMetadataError::ReservedKey.into(),
+                "reserved attribute key".to_string(),
+            ),
+            (
+                SubmitMetadataError::Priority(UnknownPriority("urgent".into())).into(),
+                "invalid priority 'urgent'; expected HIGH, NORMAL, or LOW".to_string(),
+            ),
+            (
+                SubmitMetadataError::Limit(AttributeLimit::Count).into(),
+                AttributeLimit::Count.to_string(),
+            ),
+        ] {
+            assert_eq!(SubmitNzbError::from(fault).to_string(), words);
+        }
+    }
 
     // What the facades and the API say of a link whose NZB was not fetched.
     #[test]

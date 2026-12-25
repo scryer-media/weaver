@@ -13,10 +13,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
 use tokio::time::Instant;
+use weaver_server_core::StateError;
+
+use super::graphql::FieldFault;
 
 // How long a component waits for the database. A healthy database answers
 // these reads in milliseconds; one that has not answered in this long is
@@ -28,51 +32,67 @@ pub(super) const REASON_TIMED_OUT: &str = "timed_out";
 // The read answered with an error.
 pub(super) const REASON_READ_FAILED: &str = "read_failed";
 
-// Why a bounded read produced nothing: a reason code, and the sentence for
-// people beside it.
-#[derive(Debug, Clone)]
-pub(super) struct ReadRefused {
-    pub(super) reason: &'static str,
-    pub(super) message: String,
+// What a read of the package's sources stopped on.
+#[derive(Debug)]
+pub(super) enum ReadFault {
+    Store(Arc<StateError>),
+    Task(tokio::task::JoinError),
+    Field(FieldFault),
 }
 
-impl ReadRefused {
-    pub(super) fn timed_out() -> Self {
-        Self {
-            reason: REASON_TIMED_OUT,
-            message: "the database did not answer within the package's wait".to_string(),
+impl std::fmt::Display for ReadFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(error) => write!(f, "{error}"),
+            Self::Task(error) => write!(f, "{error}"),
+            Self::Field(fault) => write!(f, "{fault}"),
         }
     }
+}
 
-    pub(super) fn read_failed(message: impl Into<String>) -> Self {
-        Self {
-            reason: REASON_READ_FAILED,
-            message: message.into(),
+impl From<FieldFault> for ReadFault {
+    fn from(fault: FieldFault) -> Self {
+        Self::Field(fault)
+    }
+}
+
+// Why a bounded read produced nothing.
+#[derive(Debug)]
+pub(super) enum ReadRefused {
+    TimedOut,
+    Failed(ReadFault),
+}
+
+impl std::fmt::Display for ReadRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimedOut => f.write_str("the database did not answer within the package's wait"),
+            Self::Failed(fault) => write!(f, "{fault}"),
         }
     }
 }
 
 // Waits for `read` until `deadline`.
-pub(super) async fn within<T>(
+pub(super) async fn within<T, E: Into<ReadFault>>(
     deadline: Instant,
-    read: impl Future<Output = Result<T, String>>,
+    read: impl Future<Output = Result<T, E>>,
 ) -> Result<T, ReadRefused> {
     match tokio::time::timeout_at(deadline, read).await {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(message)) => Err(ReadRefused::read_failed(message)),
-        Err(_) => Err(ReadRefused::timed_out()),
+        Ok(Err(fault)) => Err(ReadRefused::Failed(fault.into())),
+        Err(_) => Err(ReadRefused::TimedOut),
     }
 }
 
 // A blocking database read, run off the async runtime. Dropping the returned
 // future detaches the read rather than stopping it.
 pub(super) async fn blocking<T: Send + 'static>(
-    read: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
+    read: impl FnOnce() -> Result<T, Arc<StateError>> + Send + 'static,
+) -> Result<T, ReadFault> {
     tokio::task::spawn_blocking(read)
         .await
-        .map_err(|error| error.to_string())
-        .and_then(|read| read)
+        .map_err(ReadFault::Task)?
+        .map_err(ReadFault::Store)
 }
 
 // Runs `futures` concurrently and returns their outputs in order, so reads

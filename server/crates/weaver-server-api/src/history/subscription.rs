@@ -218,7 +218,7 @@ async fn terminal_mark(
         })
     })
     .await
-    .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
+    .map_err(weaver_server_core::StateError::TaskEnded)?
 }
 
 fn raw_pipeline_event_stream(handle: SchedulerHandle) -> impl Stream<Item = PipelineEventGql> {

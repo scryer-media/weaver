@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::sync::{Arc, Mutex};
+use weaver_server_db::persistence::store_fault::StoreFault;
 
 use async_graphql::{Enum, InputObject, MaybeUndefined, SimpleObject};
 use serde::{Deserialize, Serialize};
@@ -162,7 +163,7 @@ impl AppearanceStore {
         let _writer = self
             .writer
             .lock()
-            .map_err(|_| StateError::Database("appearance writer unavailable".into()))?;
+            .map_err(|_| StateError::Database(StoreFault::AppearanceWriterGone))?;
         let saved = self.current();
         let mut progress_colors = saved.progress_colors.clone();
         if let Some(changes) = input.progress_colors {
@@ -179,8 +180,8 @@ impl AppearanceStore {
             progress_colors,
         };
         if next != saved {
-            let value = serde_json::to_string(&next)
-                .map_err(|error| StateError::Database(error.to_string()))?;
+            let value =
+                serde_json::to_string(&next).map_err(|error| StateError::Database(error.into()))?;
             db.set_setting(KEY, &value)?;
             self.saved.send_replace(next.clone());
         }

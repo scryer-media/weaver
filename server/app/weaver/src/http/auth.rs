@@ -1440,7 +1440,7 @@ pub(super) async fn setup_handler(
                 "bindIgnoredBecauseEnvPinned": bind_pinned && body.bind_address.is_some(),
                 "accessPolicyIgnoredBecauseEnvPinned": security.trust_env_pinned,
                 "restartSupported": capability.supported,
-                "restartUnsupportedReason": capability.reason,
+                "restartUnsupportedReason": capability.refused.map(|refused| refused.to_string()),
             })),
         )
             .into_response();
@@ -1791,7 +1791,7 @@ pub(super) async fn setup_handler(
                 && body.bind_address.as_deref().is_some_and(|v| !v.trim().is_empty()),
             "accessPolicyIgnoredBecauseEnvPinned": trust_pinned_by_env,
             "restartSupported": restart_capability.supported,
-            "restartUnsupportedReason": restart_capability.reason,
+            "restartUnsupportedReason": restart_capability.refused.map(|refused| refused.to_string()),
         })),
     )
         .into_response();

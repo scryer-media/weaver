@@ -195,7 +195,7 @@ impl SystemQuery {
         );
         ServerRestartCapability {
             supported: capability.supported,
-            reason: capability.reason,
+            reason: capability.refused.map(|refused| refused.to_string()),
             deployment: deployment_environment_gql(environment.deployment),
         }
     }
@@ -397,13 +397,18 @@ impl SystemQuery {
             )
         })
         .await?
-        .map_err(|error| match error {
-            weaver_server_core::operations::BrowseDirectoryError::InvalidInput(message) => {
-                graphql_error(RefusalCode::InvalidInput, message)
-            }
-            weaver_server_core::operations::BrowseDirectoryError::Internal(message) => {
-                graphql_error(RefusalCode::Internal, message)
-            }
+        .map_err(|error| {
+            use weaver_server_core::operations::BrowseDirectoryError;
+            let code = match &error {
+                BrowseDirectoryError::NotAbsolute
+                | BrowseDirectoryError::NotADirectory
+                | BrowseDirectoryError::Missing
+                | BrowseDirectoryError::NotReadable => RefusalCode::InvalidInput,
+                BrowseDirectoryError::Folder(_) | BrowseDirectoryError::Unlisted(_) => {
+                    RefusalCode::Internal
+                }
+            };
+            graphql_error(code, error.to_string())
         })?;
 
         Ok(listing.into())

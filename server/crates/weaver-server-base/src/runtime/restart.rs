@@ -41,22 +41,52 @@ pub fn ui_restart_enabled() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestartCapability {
     pub supported: bool,
-    // Set only when unsupported: the refusal, in the operator's terms.
-    pub reason: Option<String>,
+    // Set only when unsupported.
+    pub refused: Option<RestartRefused>,
+}
+
+// Why this deployment does not restart itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RestartRefused {
+    #[error(
+        "restarting from the UI is disabled by {ENV_UI_RESTART} in this deployment's \
+         environment. Restart Weaver the way you normally start it."
+    )]
+    DisabledByOperator,
+    #[error(
+        "Weaver is running in a Docker container, where the container runtime decides \
+         restarts. Restart the container instead."
+    )]
+    DockerContainer,
+    #[error(
+        "Weaver is running in a container, where the container runtime decides restarts. \
+         Restart the container instead."
+    )]
+    Container,
+    #[error(
+        "Weaver cannot find its own program file, so it cannot start itself again. Restart it \
+         the way you normally start it."
+    )]
+    NoExecutable,
+    #[error(
+        "Weaver does not know how to restart itself on this operating system. Restart it the \
+         way you normally start it."
+    )]
+    UnknownSystem,
 }
 
 impl RestartCapability {
     pub fn supported() -> Self {
         Self {
             supported: true,
-            reason: None,
+            refused: None,
         }
     }
 
-    pub fn unsupported(reason: impl Into<String>) -> Self {
+    pub fn unsupported(refused: RestartRefused) -> Self {
         Self {
             supported: false,
-            reason: Some(reason.into()),
+            refused: Some(refused),
         }
     }
 }
@@ -98,45 +128,30 @@ pub fn restart_capability(
     // The operator's word beats every rule below: they may know a supervisor
     // Weaver cannot detect.
     if !ui_restart_enabled {
-        return RestartCapability::unsupported(format!(
-            "restarting from the UI is disabled by {ENV_UI_RESTART} in this deployment's \
-             environment. Restart Weaver the way you normally start it.",
-        ));
+        return RestartCapability::unsupported(RestartRefused::DisabledByOperator);
     }
 
     // A container that exits without a restart policy leaves the operator with
     // nothing, and the runtime — not Weaver — owns that decision.
     match environment.deployment {
         DeploymentEnvironment::Docker => {
-            return RestartCapability::unsupported(
-                "Weaver is running in a Docker container, where the container runtime decides \
-                 restarts. Restart the container instead.",
-            );
+            return RestartCapability::unsupported(RestartRefused::DockerContainer);
         }
         DeploymentEnvironment::Container => {
-            return RestartCapability::unsupported(
-                "Weaver is running in a container, where the container runtime decides restarts. \
-                 Restart the container instead.",
-            );
+            return RestartCapability::unsupported(RestartRefused::Container);
         }
         DeploymentEnvironment::Native => {}
     }
 
     if executable.is_none() {
-        return RestartCapability::unsupported(
-            "Weaver cannot find its own program file, so it cannot start itself again. Restart it \
-             the way you normally start it.",
-        );
+        return RestartCapability::unsupported(RestartRefused::NoExecutable);
     }
 
     match environment.operating_system {
         OperatingSystem::Linux | OperatingSystem::Macos | OperatingSystem::Windows => {
             RestartCapability::supported()
         }
-        OperatingSystem::Unknown => RestartCapability::unsupported(
-            "Weaver does not know how to restart itself on this operating system. Restart it the \
-             way you normally start it.",
-        ),
+        OperatingSystem::Unknown => RestartCapability::unsupported(RestartRefused::UnknownSystem),
     }
 }
 
@@ -331,7 +346,10 @@ mod tests {
                 true,
             );
             assert!(!capability.supported, "{deployment:?}");
-            let reason = capability.reason.expect("a refusal explains itself");
+            let reason = capability
+                .refused
+                .expect("a refusal explains itself")
+                .to_string();
             assert!(reason.contains("container"), "{reason}");
         }
     }
@@ -349,7 +367,7 @@ mod tests {
                 true,
             );
             assert!(capability.supported, "{operating_system:?}");
-            assert_eq!(capability.reason, None);
+            assert_eq!(capability.refused, None);
         }
     }
 
@@ -361,12 +379,7 @@ mod tests {
             true,
         );
         assert!(!capability.supported);
-        assert!(
-            capability
-                .reason
-                .expect("a refusal explains itself")
-                .contains("program file")
-        );
+        assert_eq!(capability.refused, Some(RestartRefused::NoExecutable));
     }
 
     #[test]
@@ -379,12 +392,7 @@ mod tests {
             false,
         );
         assert!(!capability.supported);
-        assert!(
-            capability
-                .reason
-                .expect("a refusal explains itself")
-                .contains(ENV_UI_RESTART)
-        );
+        assert_eq!(capability.refused, Some(RestartRefused::DisabledByOperator));
     }
 
     #[test]

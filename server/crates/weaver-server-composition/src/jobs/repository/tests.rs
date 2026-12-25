@@ -28,7 +28,7 @@ fn fetch_i64(db: &Database, sql: impl Into<String>, args: Vec<SqlArg>) -> i64 {
     db.run_sql_blocking_read(async move {
         let row = SqlRuntime::fetch_optional(datastore.read_exec(), &sql, &args)
             .await?
-            .ok_or_else(|| StateError::Database(format!("query returned no rows: {sql}")))?;
+            .ok_or_else(|| StateError::Database(sqlx::Error::RowNotFound.into()))?;
         row.i64_at(0)
     })
     .unwrap()
@@ -41,7 +41,7 @@ fn fetch_text(db: &Database, sql: impl Into<String>, args: Vec<SqlArg>, column: 
     db.run_sql_blocking(async move {
         let row = SqlRuntime::fetch_optional(datastore.read_exec(), &sql, &args)
             .await?
-            .ok_or_else(|| StateError::Database(format!("query returned no rows: {sql}")))?;
+            .ok_or_else(|| StateError::Database(sqlx::Error::RowNotFound.into()))?;
         row.text(&column)
     })
     .unwrap()

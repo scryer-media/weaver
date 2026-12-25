@@ -5,6 +5,7 @@
 // are read.
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 
 // Submission values are always plaintext, even when they resemble our stored
 // envelope prefix. Encrypt them once at the database boundary.
@@ -18,9 +19,7 @@ pub fn encrypt_archive_password(
     if password.is_empty() {
         return Ok(Some(String::new()));
     }
-    let key = key.ok_or_else(|| {
-        StateError::Database("encryption key is required to store archive passwords".into())
-    })?;
+    let key = key.ok_or_else(|| StateError::from(JobStoreFault::NoKeyToSeal))?;
     weaver_server_db::persistence::encryption::seal_value(key, password)
         .map(Some)
         .map_err(StateError::from)
@@ -42,9 +41,7 @@ pub fn decrypt_supplied_passwords(
         _ => return Ok(Vec::new()),
     };
     let pairs: Vec<(String, String)> = serde_json::from_str(&json).map_err(|error| {
-        LoadError::Rows(StateError::Database(format!(
-            "invalid archive passwords: {error}"
-        )))
+        LoadError::Rows(StateError::from(JobStoreFault::ArchivePasswords(error)))
     })?;
     pairs
         .into_iter()
@@ -52,8 +49,8 @@ pub fn decrypt_supplied_passwords(
             crate::jobs::ArchivePasswordSource::from_label(&label)
                 .map(|source| crate::jobs::ArchivePasswordCandidate::new(source, value))
                 .ok_or_else(|| {
-                    LoadError::Rows(StateError::Database(format!(
-                        "unknown archive password source {label}"
+                    LoadError::Rows(StateError::from(JobStoreFault::ArchivePasswordSource(
+                        label,
                     )))
                 })
         })
@@ -70,9 +67,7 @@ pub fn decrypt_archive_password(
     if !weaver_server_db::persistence::encryption::is_encrypted(&password) {
         return Ok(Some(password));
     }
-    let key = key.ok_or_else(|| {
-        StateError::Database("encryption key is required to restore archive passwords".into())
-    })?;
+    let key = key.ok_or_else(|| StateError::from(JobStoreFault::NoKeyToOpen))?;
     weaver_server_db::persistence::encryption::decrypt_value(key, &password)
         .map(Some)
         .map_err(StateError::from)

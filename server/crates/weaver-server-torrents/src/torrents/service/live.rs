@@ -516,7 +516,7 @@ impl Live {
     // The session tells the storage of each file it makes whole, which brings
     // the settle back. One in no session, or whose session gives no figures,
     // as while it checks the files, goes by its store alone, as its row does.
-    pub(super) fn session_counted(&self) -> bool {
+    fn session_counted(&self) -> bool {
         let (Some(attached), Some(layout)) = (&self.attached, &self.layout) else {
             return true;
         };
@@ -528,6 +528,26 @@ impl Live {
                     self.levels.get(file).copied().unwrap_or_default().wanted()
                 })
             })
+    }
+
+    // Whether its download is over: its store has every file it wants and its
+    // session counts what its store has. Until then its row would show it
+    // short.
+    pub fn download_over(&self) -> bool {
+        self.completes() && self.session_counted()
+    }
+
+    // Whether it completes as it stands, which a settle and a stop both ask:
+    // its download is over and no unpacking of it is under way. A store lets
+    // go of its tee once its unpacking is over (`let_go_of_tee`), and one
+    // that downloads again unpacks no more (`Live::unpacking`).
+    pub(super) fn completion_due(&self) -> bool {
+        self.download_over()
+            && !(self.unpacking()
+                && self
+                    .store
+                    .as_ref()
+                    .is_some_and(|store| store.tee().is_some()))
     }
 
     // Whether a complete torrent with `held` as its levels is short of

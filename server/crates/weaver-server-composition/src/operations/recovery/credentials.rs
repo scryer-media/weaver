@@ -4,6 +4,8 @@
 use crate::jobs::JobsArchivePasswordInternalQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::{Database, StateError};
+use weaver_server_db::persistence::store_fault::Source;
+use weaver_server_db::persistence::store_fault::{ConflictFault, StoredCredential};
 
 // The start-up credential reads of the queue. Each predicate is the one a
 // partial index of migration 90 is built on, so the reads walk only the jobs
@@ -119,24 +121,20 @@ impl StoredCredentialQueries for Database {
 
         for ciphertext in self.validated_archive_password_ciphertexts()? {
             if !is_encrypted(&ciphertext) {
-                return Err(StateError::Conflict(
-                    "validated archive password is not encrypted".into(),
-                ));
+                return Err(StateError::from(ConflictFault::ValidatedPasswordPlain));
             }
-            decrypt_value(key, &ciphertext).map_err(|_| {
-                StateError::Conflict("cannot decrypt validated archive password".into())
-            })?;
+            decrypt_value(key, &ciphertext)
+                .map_err(|_| StateError::from(ConflictFault::ValidatedPasswordNotOpened))?;
         }
         if let Some(ciphertext) = self.automatic_backup_ciphertext()? {
             if !is_encrypted(&ciphertext) {
-                return Err(StateError::Conflict(
-                    "persisted automatic backup key is not encrypted".into(),
-                ));
+                return Err(StateError::from(ConflictFault::BackupKeyPlain));
             }
             decrypt_value(key, &ciphertext).map_err(|error| {
-                StateError::Conflict(format!(
-                    "cannot decrypt persisted automatic backup key: {error}"
-                ))
+                StateError::from(ConflictFault::CredentialNotOpened {
+                    credential: StoredCredential::AutomaticBackupKey,
+                    error,
+                })
             })?;
         }
         self.validate_sealed_secrets(key)?;
@@ -205,9 +203,7 @@ impl StoredCredentialQueries for Database {
                         continue;
                     }
                     decrypt_value(&credential_key, &password).map_err(|error| {
-                        StateError::Conflict(format!(
-                            "cannot decrypt persisted {kind} credential {id}: {error}"
-                        ))
+                        StateError::from(ConflictFault::CredentialNotOpened { credential: StoredCredential::Row { kind, id }, error })
                     })?;
                 }
             }
@@ -223,11 +219,7 @@ impl StoredCredentialQueries for Database {
                     continue;
                 }
                 decrypt_value(&credential_key, &value).map_err(|error| {
-                    StateError::Conflict(format!(
-                        "cannot decrypt secret {} ({}): {error}",
-                        row.text("name").unwrap_or_default(),
-                        row.text("id").unwrap_or_default(),
-                    ))
+                    StateError::from(ConflictFault::CredentialNotOpened { credential: StoredCredential::Secret { name: row.text("name").unwrap_or_default(), id: row.text("id").unwrap_or_default() }, error })
                 })?;
             }
             let rows = SqlRuntime::fetch_all(
@@ -243,11 +235,7 @@ impl StoredCredentialQueries for Database {
                     continue;
                 }
                 decrypt_value(&credential_key, &value).map_err(|error| {
-                    StateError::Conflict(format!(
-                        "cannot decrypt secret input {} of script instance {}: {error}",
-                        row.text("name").unwrap_or_default(),
-                        row.text("instance_id").unwrap_or_default(),
-                    ))
+                    StateError::from(ConflictFault::CredentialNotOpened { credential: StoredCredential::ScriptInput { name: row.text("name").unwrap_or_default(), instance: row.text("instance_id").unwrap_or_default() }, error })
                 })?;
             }
             Ok(())
@@ -473,20 +461,21 @@ impl SealedCredentialQueries for Database {
                     crate::torrents::sealed::is_sealed(&stored).then(|| {
                         crate::torrents::sealed::open_metainfo(Some(&key), stored)
                             .map(drop)
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| Box::new(error) as Source)
                     })
                 } else {
                     let stored = row.text("sample")?;
                     is_encrypted(&stored).then(|| {
                         decrypt_value(&key, &stored)
                             .map(drop)
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| Box::new(error) as Source)
                     })
                 };
                 if let Some(Err(error)) = opened {
-                    return Err(StateError::Conflict(format!(
-                        "cannot decrypt a stored {kind}: {error}"
-                    )));
+                    return Err(StateError::from(ConflictFault::ListedNotOpened {
+                        kind,
+                        error,
+                    }));
                 }
             }
             Ok(())

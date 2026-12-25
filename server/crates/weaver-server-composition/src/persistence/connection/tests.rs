@@ -33,6 +33,8 @@ use crate::settings::service::SettingsServiceQueries;
 use weaver_server_auth::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_base::security::CallerScope;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::NoRoom;
+use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_disk::store::Location;
 use weaver_server_history::history::event_kind::StoredEventKind;
 use weaver_server_settings::categories::queries::CategoriesQueries;
@@ -54,7 +56,7 @@ fn fetch_i64(db: &Database, sql: &'static str, args: Vec<SqlArg>) -> i64 {
     db.run_sql_blocking_read(async move {
         let row = SqlRuntime::fetch_optional(datastore.read_exec(), sql, &args)
             .await?
-            .ok_or_else(|| StateError::Database(format!("query returned no rows: {sql}")))?;
+            .ok_or_else(|| StateError::Database(sqlx::Error::RowNotFound.into()))?;
         row.i64_at(0)
     })
     .unwrap()
@@ -65,7 +67,7 @@ fn fetch_text(db: &Database, sql: &'static str, args: Vec<SqlArg>) -> String {
     db.run_sql_blocking_read(async move {
         let row = SqlRuntime::fetch_optional(datastore.read_exec(), sql, &args)
             .await?
-            .ok_or_else(|| StateError::Database(format!("query returned no rows: {sql}")))?;
+            .ok_or_else(|| StateError::Database(sqlx::Error::RowNotFound.into()))?;
         row.text("value")
     })
     .unwrap()
@@ -2518,7 +2520,7 @@ async fn postgres_job_lane_writes_keep_order_and_archive_last_when_configured() 
 async fn kept_archives_are_tried_again_in_order_a_capped_pass_at_a_time() {
     use super::ArchiveNews::{Kept, LetGo, More};
     use std::sync::atomic::Ordering;
-    let no_room = || crate::StateError::OutOfSpace("database or disk is full".into());
+    let no_room = || crate::StateError::OutOfSpace(NoRoom::Full);
     let refuse = |error| super::ARCHIVE_REFUSED.lock().unwrap().push_back(error);
     let written = || super::ARCHIVES_WRITTEN.load(Ordering::Relaxed);
     let db = Database::open_in_memory().unwrap();
@@ -2562,7 +2564,9 @@ async fn kept_archives_are_tried_again_in_order_a_capped_pass_at_a_time() {
     done(1).await.unwrap();
 
     // 803 fails for another reason and is lost; 804 is written.
-    refuse(crate::StateError::Database("the row is malformed".into()));
+    refuse(crate::StateError::Database(StoreFault::injected(
+        "the row is malformed",
+    )));
     db.retry_kept_archives(1);
     db.flush_write_queue().await.unwrap();
     assert_eq!(db.kept_archive_jobs(), [jobs[0], jobs[4]]);
@@ -2608,8 +2612,8 @@ async fn kept_archives_are_tried_again_in_order_a_capped_pass_at_a_time() {
 // disk-full state is not kept, and neither is any other failure anywhere.
 #[test]
 fn an_archive_postgres_has_no_room_for_is_not_kept() {
-    let no_room = crate::StateError::OutOfSpace("sqlstate=53100; could not extend file".into());
-    let other = crate::StateError::Database("the row is malformed".into());
+    let no_room = crate::StateError::OutOfSpace(NoRoom::Full);
+    let other = crate::StateError::Database(StoreFault::injected("the row is malformed"));
     let postgres = DatabaseTarget::PostgresUrl("postgres://localhost/weaver".into());
     let sqlite = DatabaseTarget::SqlitePath(PathBuf::from("/config/weaver.db"));
     assert!(super::keeps_archive(&sqlite, &no_room));
@@ -3561,7 +3565,11 @@ fn sqlite_storage_facts_read_a_scratch_database() {
 
     let sizes = db.sqlite_file_sizes().expect("a SQLite database has files");
     let main_len = std::fs::metadata(&path).unwrap().len();
-    assert_eq!(sizes.database_file, SqliteFileSize::Present(main_len));
+    assert!(
+        matches!(sizes.database_file, SqliteFileSize::Present(len) if len == main_len),
+        "{:?}",
+        sizes.database_file
+    );
     assert!(main_len > 0);
     for (name, file) in [("wal", &sizes.wal_file), ("shm", &sizes.shm_file)] {
         assert!(
@@ -3570,14 +3578,15 @@ fn sqlite_storage_facts_read_a_scratch_database() {
         );
     }
     let facts = db.sqlite_page_facts().expect("a SQLite database has pages");
-    let page_size = facts.page_size.clone().unwrap();
+    let page_size = facts.page_size.unwrap();
     assert!(
         page_size.is_power_of_two() && page_size >= 512,
         "{page_size}"
     );
-    assert!(facts.page_count.clone().unwrap() > 0);
-    assert!(facts.freelist_count.clone().unwrap() <= facts.page_count.clone().unwrap());
-    assert_eq!(facts.journal_mode.as_deref(), Ok("wal"));
+    let page_count = facts.page_count.unwrap();
+    assert!(page_count > 0);
+    assert!(facts.freelist_count.unwrap() <= page_count);
+    assert_eq!(facts.journal_mode.unwrap(), "wal");
     db.close().unwrap();
 }
 
@@ -3589,7 +3598,7 @@ fn sqlite_storage_facts_read_a_scratch_database() {
 #[tokio::test]
 async fn a_torrent_history_row_is_kept_and_written_as_an_nzb_archive_is() {
     use super::ArchiveNews::{Kept, LetGo};
-    let no_room = || crate::StateError::OutOfSpace("database or disk is full".into());
+    let no_room = || crate::StateError::OutOfSpace(NoRoom::Full);
     let refuse = |error| super::ARCHIVE_REFUSED.lock().unwrap().push_back(error);
     let db = Database::open_in_memory().unwrap();
     let news = Arc::new(Mutex::new(Vec::new()));
@@ -3644,7 +3653,7 @@ async fn a_torrent_history_row_is_kept_and_written_as_an_nzb_archive_is() {
 #[tokio::test]
 async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
     use super::ArchiveNews::{Kept, LetGo};
-    let no_room = || crate::StateError::OutOfSpace("database or disk is full".into());
+    let no_room = || crate::StateError::OutOfSpace(NoRoom::Full);
     let refuse = |error| super::ARCHIVE_REFUSED.lock().unwrap().push_back(error);
     let db = Database::open_in_memory().unwrap();
     let news = Arc::new(Mutex::new(Vec::new()));
@@ -3719,7 +3728,9 @@ async fn a_key_set_after_open_reaches_queued_writes() {
             WriteLabel::Test,
             |db| match db.encryption_key() {
                 Some(_) => Ok(()),
-                None => Err(StateError::Database("no key on the writer".to_owned())),
+                None => Err(StateError::Database(StoreFault::injected(
+                    "no key on the writer",
+                ))),
             },
         )
         .unwrap();

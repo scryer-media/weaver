@@ -59,8 +59,8 @@ type adversarialSpec struct {
 	Outcome string `json:"outcome"`
 	// ErrorContains is a substring of the failed job's history error.
 	ErrorContains string `json:"errorContains,omitempty"`
-	// FailureKind is the failed job's history failure_kind.
-	FailureKind string `json:"failureKind,omitempty"`
+	// FailureCause is the failed job's history failure_cause.
+	FailureCause string `json:"failureCause,omitempty"`
 	// BudgetRefusals is how many times the extraction budget warns that it
 	// refused the job: one refusal, said once.
 	BudgetRefusals int `json:"budgetRefusals,omitempty"`
@@ -356,10 +356,10 @@ func (spec adversarialSpec) validate() error {
 	default:
 		return fmt.Errorf("adversarial outcome %q is not one of success, failed, either, partial, settles, waits", spec.Outcome)
 	}
-	if (spec.Outcome == "success" || spec.Outcome == "partial") && (spec.ErrorContains != "" || spec.FailureKind != "") {
+	if (spec.Outcome == "success" || spec.Outcome == "partial") && (spec.ErrorContains != "" || spec.FailureCause != "") {
 		return errors.New("a success case names no failure")
 	}
-	if spec.Outcome == "waits" && (spec.ErrorContains != "" || spec.FailureKind != "" || spec.RejectionMetric != "" || spec.BudgetRefusals != 0) {
+	if spec.Outcome == "waits" && (spec.ErrorContains != "" || spec.FailureCause != "" || spec.RejectionMetric != "" || spec.BudgetRefusals != 0) {
 		return errors.New("a waiting case names no failure or refusal")
 	}
 	for _, path := range spec.EscapePaths {

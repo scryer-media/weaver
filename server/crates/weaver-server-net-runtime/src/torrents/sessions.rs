@@ -270,6 +270,6 @@ pub const LISTEN_PORTS: std::ops::Range<u16> = 10_000..30_000;
 /// A port from `ports`, at random.
 pub fn random_port(ports: std::ops::Range<u16>) -> Result<u16, StateError> {
     let mut bytes = [0u8; 2];
-    getrandom::fill(&mut bytes).map_err(|error| StateError::Database(error.to_string()))?;
+    getrandom::fill(&mut bytes).map_err(StateError::NoRandomBytes)?;
     Ok(ports.start + u16::from_le_bytes(bytes) % ports.len() as u16)
 }

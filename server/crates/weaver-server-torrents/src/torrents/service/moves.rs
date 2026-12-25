@@ -522,7 +522,7 @@ impl TorrentService {
             let record = |to: &Location, carried: Carried| {
                 #[cfg(any(test, feature = "test-support"))]
                 if seams.move_record_fails.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                    return Err(StateError::Database("refused".to_owned()));
+                    return Err(StateError::Database(crate::persistence::StoreFault::injected("refused")));
                 }
                 db.record_torrent_dir_move(job_id, &to.to_string(), carried, ends)
                     .map(|_| ())
@@ -886,7 +886,7 @@ impl TorrentService {
                 }
                 #[cfg(any(test, feature = "test-support"))]
                 if seams.move_record_fails.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                    return Err(StateError::Database("refused".to_owned()));
+                    return Err(StateError::Database(crate::persistence::StoreFault::injected("refused")));
                 }
                 let recorded = db.record_torrent_files_move(
                     job_id,
@@ -913,7 +913,7 @@ impl TorrentService {
                 #[cfg(not(any(test, feature = "test-support")))]
                 let refused = false;
                 let written = match refused {
-                    true => Err(StateError::Database("refused".to_owned())),
+                    true => Err(StateError::Database(crate::persistence::StoreFault::injected("refused"))),
                     false => db.set_torrent_made(
                         job_id,
                         &not_moved.outputs,

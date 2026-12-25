@@ -3,10 +3,10 @@
 
 use crate::settings::queries::SettingsQueries;
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, StoreDatastore};
+use weaver_server_db::persistence::{StateError, StoreFault};
 
 use weaver_server_jobs::jobs::job_id_reservation::NEXT_JOB_ID_SETTING_KEY;
 pub use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
@@ -139,7 +139,7 @@ impl SettingsPersistenceQueries for Database {
             Ok(())
         })?;
         self.get_setting(key)?
-            .ok_or_else(|| StateError::Database(format!("setting {key} was not stored")))
+            .ok_or_else(|| StateError::Database(StoreFault::SettingNotStored(key.to_owned())))
     }
 
     fn delete_setting(&self, key: &str) -> Result<(), StateError> {

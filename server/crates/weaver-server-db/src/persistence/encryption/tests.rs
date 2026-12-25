@@ -219,7 +219,14 @@ fn empty_existing_key_file_is_not_overwritten() {
 
     let error = ensure_encryption_key(Some(dir.path().to_path_buf())).unwrap_err();
 
-    assert!(error.contains("is empty"));
+    assert!(matches!(
+        &error,
+        MasterKeyFault::NotPersisted {
+            error: KeyStoreFault::FileEmpty(path),
+            ..
+        } if *path == key_path
+    ));
+    assert!(error.to_string().ends_with(" is empty"));
     assert_eq!(std::fs::read_to_string(key_path).unwrap(), "");
 }
 
@@ -233,7 +240,11 @@ fn missing_key_is_not_replaced_over_encrypted_state() {
 
     let error = ensure_encryption_key_for_state(Some(dir.path().to_path_buf()), true).unwrap_err();
 
-    assert!(error.contains("encrypted credentials exist"));
-    assert!(error.contains("refusing to generate a replacement key"));
+    assert!(matches!(error, MasterKeyFault::Lost));
+    assert_eq!(
+        error.to_string(),
+        "encrypted credentials exist but no encryption key is available; \
+         refusing to generate a replacement key"
+    );
     assert!(!key_path.exists());
 }

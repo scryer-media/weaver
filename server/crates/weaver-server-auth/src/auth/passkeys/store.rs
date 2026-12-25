@@ -9,6 +9,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, is_unique_violation};
+use weaver_server_db::persistence::store_fault::ConflictFault;
 
 use super::{MAX_PASSKEYS, PasskeyError, PasskeyRefusal};
 
@@ -303,8 +304,8 @@ fn counted(row: &SqlRow) -> Result<u32, StateError> {
 fn encode(passkey: &Passkey) -> Result<Vec<u8>, StateError> {
     match serde_json::to_vec(passkey) {
         Ok(bytes) if bytes.len() <= MAX_CREDENTIAL_BYTES => Ok(bytes),
-        Ok(_) => Err(StateError::Conflict("the passkey is too large".into())),
-        Err(_) => Err(StateError::Conflict("the passkey cannot be written".into())),
+        Ok(_) => Err(StateError::from(ConflictFault::PasskeyTooLarge)),
+        Err(_) => Err(StateError::from(ConflictFault::PasskeyUnwritable)),
     }
 }
 
@@ -313,5 +314,5 @@ fn decode(format: i64, bytes: &[u8]) -> Result<Passkey, StateError> {
         Some(CredentialFormat::Json) => serde_json::from_slice(bytes).ok(),
         None => None,
     }
-    .ok_or_else(|| StateError::Conflict("a stored passkey cannot be read".into()))
+    .ok_or_else(|| StateError::from(ConflictFault::PasskeyUnreadable))
 }

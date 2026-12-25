@@ -4,6 +4,7 @@
 use super::cache::HistoryCacheQueries;
 use super::database::HistoryDatabase;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 // History state that only the NZBGet-compatible API reads or writes. It lives
 // on the history row, so erasing the row erases it too, and the web UI never
 // sees it.
@@ -106,9 +107,7 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
     ) -> Result<u64, StateError> {
         let ids = job_ids
             .iter()
-            .map(|id| {
-                i64::try_from(*id).map_err(|_| StateError::Database("job id is too large".into()))
-            })
+            .map(|id| i64::try_from(*id).map_err(|_| StateError::from(JobStoreFault::IdTooLarge)))
             .collect::<Result<Vec<_>, _>>()?;
         if ids.is_empty() {
             return Ok(0);
@@ -150,8 +149,8 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
         job_id: u64,
         update: &JobUpdate,
     ) -> Result<bool, StateError> {
-        let job_id = i64::try_from(job_id)
-            .map_err(|_| StateError::Database("job id is too large".into()))?;
+        let job_id =
+            i64::try_from(job_id).map_err(|_| StateError::from(JobStoreFault::IdTooLarge))?;
         let update = update.clone();
         let datastore = self.borrow().datastore();
         let found = self.borrow().run_sql_blocking(async move {
@@ -256,8 +255,8 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
         job_id: u64,
         mark: NzbgetMarkStatus,
     ) -> Result<bool, StateError> {
-        let job_id = i64::try_from(job_id)
-            .map_err(|_| StateError::Database("job id is too large".into()))?;
+        let job_id =
+            i64::try_from(job_id).map_err(|_| StateError::from(JobStoreFault::IdTooLarge))?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetNzbgetHistoryMark, |tx| {

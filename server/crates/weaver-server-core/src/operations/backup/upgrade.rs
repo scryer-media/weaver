@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::BackupFault;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sqlx::Connection;
 
@@ -66,7 +68,7 @@ pub async fn reset_automatic_backup_settings(config_path: &Path) -> Result<(), B
     let restore_locator = crate::persistence::setup::default_data_dir_for_config_path(config_path);
     if super::pending::pending_restore_status(&restore_locator).is_some() {
         return Err(BackupServiceError::Validation(
-            "cannot reset automatic backup settings while restore recovery is pending".into(),
+            BackupFault::RestoreRecoveryPending,
         ));
     }
     let target = DatabaseTarget::resolve(config_path).map_err(io_err)?;
@@ -103,9 +105,10 @@ async fn read_settings(
                 .map_err(io_err)?
         }
         target => {
-            let path = target.sqlite_path().map_err(io_err)?.ok_or_else(|| {
-                BackupServiceError::Validation("SQLite backup has no path".into())
-            })?;
+            let path = target
+                .sqlite_path()
+                .map_err(io_err)?
+                .ok_or_else(|| BackupServiceError::Validation(BackupFault::SqliteWithoutPath))?;
             if !Disk::local()
                 .exists_blocking(&Location::local(&path))
                 .unwrap_or(false)
@@ -153,9 +156,10 @@ async fn write_marker(
             conn.close().await.map_err(io_err)?;
         }
         target => {
-            let path = target.sqlite_path().map_err(io_err)?.ok_or_else(|| {
-                BackupServiceError::Validation("SQLite backup has no path".into())
-            })?;
+            let path = target
+                .sqlite_path()
+                .map_err(io_err)?
+                .ok_or_else(|| BackupServiceError::Validation(BackupFault::SqliteWithoutPath))?;
             let options = sqlx::sqlite::SqliteConnectOptions::new()
                 .filename(path)
                 .create_if_missing(false);
@@ -188,7 +192,12 @@ pub(super) async fn prepare_upgrade_backup_for_target(
     target: &DatabaseTarget,
     config_path: &Path,
     current_version: &str,
-    load_key: impl FnOnce(PathBuf) -> Result<crate::persistence::encryption::EncryptionKey, String>,
+    load_key: impl FnOnce(
+        PathBuf,
+    ) -> Result<
+        crate::persistence::encryption::EncryptionKey,
+        crate::persistence::encryption::MasterKeyFault,
+    >,
 ) -> Result<(), BackupServiceError> {
     let restore_locator = crate::persistence::setup::default_data_dir_for_config_path(config_path);
     if super::pending::pending_restore_status(&restore_locator).is_some() {
@@ -221,8 +230,7 @@ pub(super) async fn prepare_upgrade_backup_for_target(
     }
     let auto = settings
         .get(AUTO_SETTINGS_KEY)
-        .map(|value| decode_auto_settings(value).map_err(BackupServiceError::Validation))
-        .transpose()?
+        .map(|value| decode_auto_settings(value))
         .unwrap_or_default();
     if !auto.enabled || auto.encrypted_key.is_none() {
         tracing::info!(
@@ -250,7 +258,9 @@ pub(super) async fn prepare_upgrade_backup_for_target(
     if let Err(error) = super::stored::cleanup_stale_files(&dir, std::time::SystemTime::now()) {
         tracing::warn!(%error, "could not clean abandoned pre-migration backup files");
     }
-    let key = load_key(data_dir.clone()).map_err(BackupServiceError::Validation)?;
+    let key = load_key(data_dir.clone()).map_err(|error| {
+        BackupServiceError::Validation(BackupFault::MasterKeyUnavailable(Arc::new(error)))
+    })?;
     let password = crate::persistence::encryption::decrypt_value(
         &key,
         auto.encrypted_key
@@ -406,7 +416,7 @@ mod tests {
             .await
             .unwrap();
         let mut after = read_settings(&target).await.unwrap().unwrap();
-        let reset = decode_auto_settings(&after.remove(AUTO_SETTINGS_KEY).unwrap()).unwrap();
+        let reset = decode_auto_settings(&after.remove(AUTO_SETTINGS_KEY).unwrap());
         assert!(!reset.enabled);
         assert!(reset.encrypted_key.is_none());
         assert_eq!(after, before);
@@ -512,7 +522,7 @@ mod tests {
         // A key read failure must preserve the source version and leave a retry marker.
         assert!(
             prepare_upgrade_backup_for_target(&target, root.path(), "0.14.2", |_| Err(
-                "key unavailable".into()
+                crate::persistence::encryption::MasterKeyFault::Lost
             ))
             .await
             .is_err()

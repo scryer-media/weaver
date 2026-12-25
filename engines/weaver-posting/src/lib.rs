@@ -53,8 +53,8 @@ pub use driver::{
     article_reservation_bytes, post_files, post_files_resumable, reply_text,
 };
 pub use files::{
-    Entry, EntryKind, FileId, ListedEntry, Listing, Looks, MoveError, SourceFile, SourceFiles,
-    StagingFiles, WritableFile,
+    Entry, EntryKind, FileId, ListedEntry, Listing, Looks, MoveError, SourceFault, SourceFile,
+    SourceFiles, StagingFiles, WritableFile,
 };
 pub use geometry::{
     CutStyle, DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,

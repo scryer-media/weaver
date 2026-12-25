@@ -32,7 +32,7 @@ use crate::error::NntpError;
 use crate::response_fault::S2nLess;
 #[cfg(not(rustls_tls))]
 use crate::response_fault::S2nStep;
-use crate::response_fault::{ResponseFault, TlsFault};
+use crate::response_fault::{ResponseFault, StreamFault, TlsFault};
 
 // Keeps normal WebPKI verification intact while allowing one explicitly
 // adopted leaf certificate to bypass only a hostname mismatch.
@@ -523,10 +523,7 @@ impl ManualTlsStream {
             if self.session.is_handshaking() {
                 let n = self.tcp.read(&mut self.read_buffer).await?;
                 if n == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "server closed during TLS handshake",
-                    ));
+                    return Err(StreamFault::ClosedInHandshake.into_io());
                 }
                 self.feed_ciphertext(n, &mut discarded, None)?;
             }
@@ -665,10 +662,7 @@ impl ManualTlsStream {
             if taken == 0 && !queued {
                 // Nothing was waiting to make room for, so another try
                 // would take nothing either.
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "TLS session took no plaintext",
-                ));
+                return Err(StreamFault::SessionTookNothing.into_io());
             }
         }
     }

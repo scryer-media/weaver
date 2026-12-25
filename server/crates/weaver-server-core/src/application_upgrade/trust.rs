@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::proxies::{Consumer, ProxyRuntime, with_routed_client};
+use crate::proxies::{Consumer, FetchFailure, ProxyRuntime, with_routed_client};
 
 // How long a successful refresh is trusted before the next one.
 const TRUST_ROOT_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -47,7 +47,16 @@ pub fn spawn_sigstore_trust_root_priming(proxies: Arc<ProxyRuntime>) -> JoinHand
     spawn_trust_root_priming(move || refresh_trust_roots(Arc::clone(&proxies)))
 }
 
-async fn refresh_trust_roots(proxies: Arc<ProxyRuntime>) -> Result<(), String> {
+// Why the trust roots were not refreshed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TrustRefreshFault {
+    #[error(transparent)]
+    Fetch(FetchFailure),
+    #[error(transparent)]
+    Repository(artifact_trust::Error),
+}
+
+async fn refresh_trust_roots(proxies: Arc<ProxyRuntime>) -> Result<(), TrustRefreshFault> {
     with_routed_client(
         &proxies,
         Consumer::Outbound,
@@ -56,10 +65,11 @@ async fn refresh_trust_roots(proxies: Arc<ProxyRuntime>) -> Result<(), String> {
         |client| async move {
             artifact_trust::prime_sigstore_trust_roots_with(client)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(TrustRefreshFault::Repository)
         },
     )
-    .await?
+    .await
+    .map_err(TrustRefreshFault::Fetch)?
 }
 
 // The TUF repository serves HTTPS only, and the refresh bounds its own run.
@@ -72,7 +82,7 @@ fn trust_root_http_client() -> reqwest::ClientBuilder {
 fn spawn_trust_root_priming<Refresh, Refreshing>(refresh: Refresh) -> JoinHandle<()>
 where
     Refresh: Fn() -> Refreshing + Send + 'static,
-    Refreshing: Future<Output = Result<(), String>> + Send,
+    Refreshing: Future<Output = Result<(), TrustRefreshFault>> + Send,
 {
     install_default_rustls_provider();
     tokio::spawn(async move {
@@ -109,7 +119,7 @@ pub(crate) fn spawn_trust_root_priming_for_test<Refresh, Refreshing>(
 ) -> JoinHandle<()>
 where
     Refresh: Fn() -> Refreshing + Send + 'static,
-    Refreshing: Future<Output = Result<(), String>> + Send,
+    Refreshing: Future<Output = Result<(), TrustRefreshFault>> + Send,
 {
     spawn_trust_root_priming(refresh)
 }
@@ -142,7 +152,7 @@ mod tests {
         );
         let error = refresh_trust_roots(runtime.clone()).await.unwrap_err();
         assert_eq!(
-            error,
+            error.to_string(),
             "Sigstore trust root request failed on all permitted routes"
         );
         let targets = proxy.targets.lock().unwrap().clone();

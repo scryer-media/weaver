@@ -32,7 +32,9 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::persistence::Database;
-use crate::proxies::{Consumer, FetchOptions, ProxyRuntime, read_body, routed_fetch};
+use crate::proxies::{
+    BodyError, Consumer, FetchFailure, FetchOptions, ProxyRuntime, read_body, routed_fetch,
+};
 use crate::script_runtimes::ScriptRuntimes;
 
 // Releases API for this project's public repository.
@@ -52,7 +54,7 @@ const ENV_UPDATE_CHECK: &str = "WEAVER_UPDATE_CHECK";
 
 // Why this process does not poll for releases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChecksOffReason {
+pub enum ChecksOffReason {
     // The operator set `WEAVER_UPDATE_CHECK=0`.
     TurnedOffByEnvironment,
     // The platform updates Weaver another way. On Android the app package is
@@ -71,6 +73,25 @@ impl ChecksOffReason {
             Self::NotOfferedOnPlatform => "release checks are not offered on this platform",
         }
     }
+}
+
+// Why the last check learned nothing new.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum UpdateCheckFault {
+    #[error("{}", .0.notice())]
+    Off(ChecksOffReason),
+    #[error("release API rate limit reached")]
+    RateLimited,
+    #[error("{0}")]
+    Endpoint(Arc<dyn std::error::Error + Send + Sync>),
+    #[error(transparent)]
+    Fetch(FetchFailure),
+    #[error("release API returned HTTP {0}")]
+    Status(reqwest::StatusCode),
+    #[error("release API {0}")]
+    Body(BodyError),
+    #[error("invalid release API response: {0}")]
+    Answer(Arc<serde_json::Error>),
 }
 
 // Whether a process may poll for releases, from whether it runs on Android
@@ -120,7 +141,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 // Snapshot of what the checker currently knows about available releases.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct UpdateStatus {
     pub current_version: String,
     pub latest_version: Option<String>,
@@ -130,7 +151,7 @@ pub struct UpdateStatus {
     pub checking: bool,
     pub last_checked_at_epoch_ms: Option<i64>,
     pub last_successful_check_at_epoch_ms: Option<i64>,
-    pub last_error: Option<String>,
+    pub last_error: Option<UpdateCheckFault>,
 }
 
 impl UpdateStatus {
@@ -202,7 +223,7 @@ pub(crate) trait ReleaseFetcher: Send + Sync + 'static {
     fn fetch_latest<'a>(
         &'a self,
         etag: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<FetchOutcome, String>>;
+    ) -> BoxFuture<'a, Result<FetchOutcome, UpdateCheckFault>>;
 }
 
 #[derive(Clone)]
@@ -284,7 +305,7 @@ impl UpdateCheckService {
 
         if let Some(reason) = off {
             status.checking = false;
-            status.last_error = Some(reason.notice().to_string());
+            status.last_error = Some(UpdateCheckFault::Off(reason));
         }
 
         let (tx, _rx) = watch::channel(status);
@@ -400,7 +421,7 @@ impl UpdateCheckService {
     //
     // The `Err` arm reports the fetch failure to the caller for logging; the
     // failure has already been folded into the published status by then.
-    pub(crate) async fn run_check(&self) -> Result<Option<Duration>, String> {
+    pub(crate) async fn run_check(&self) -> Result<Option<Duration>, UpdateCheckFault> {
         if !self.enabled() {
             return Ok(None);
         }
@@ -413,7 +434,7 @@ impl UpdateCheckService {
 
     // One fetch and the status transition it produces. Callers hold
     // `check_lock`.
-    async fn check_once(&self) -> Result<Option<Duration>, String> {
+    async fn check_once(&self) -> Result<Option<Duration>, UpdateCheckFault> {
         self.publish(|status| status.checking = true);
 
         let etag = self
@@ -483,7 +504,7 @@ impl UpdateCheckService {
                 self.publish(|status| {
                     status.checking = false;
                     status.last_checked_at_epoch_ms = Some(now);
-                    status.last_error = Some("release API rate limit reached".to_string());
+                    status.last_error = Some(UpdateCheckFault::RateLimited);
                 });
                 Ok(retry_after)
             }
@@ -617,9 +638,10 @@ impl ReleaseFetcher for GithubReleaseFetcher {
     fn fetch_latest<'a>(
         &'a self,
         etag: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<FetchOutcome, String>> {
+    ) -> BoxFuture<'a, Result<FetchOutcome, UpdateCheckFault>> {
         Box::pin(async move {
-            let url = reqwest::Url::parse(&self.endpoint).map_err(|error| error.to_string())?;
+            let url = reqwest::Url::parse(&self.endpoint)
+                .map_err(|error| UpdateCheckFault::Endpoint(Arc::new(error)))?;
             let options = FetchOptions {
                 label: "Release check",
                 timeout: REQUEST_TIMEOUT,
@@ -643,7 +665,8 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                     }
                 },
             )
-            .await?;
+            .await
+            .map_err(UpdateCheckFault::Fetch)?;
             let status = response.status();
 
             if status == reqwest::StatusCode::NOT_MODIFIED {
@@ -655,7 +678,7 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                 });
             }
             if !status.is_success() {
-                return Err(format!("release API returned HTTP {status}"));
+                return Err(UpdateCheckFault::Status(status));
             }
 
             let etag = response
@@ -665,7 +688,7 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                 .map(str::to_string);
             let body = read_body(response, MAX_RESPONSE_BYTES as u64)
                 .await
-                .map_err(|error| format!("release API {error}"))?;
+                .map_err(UpdateCheckFault::Body)?;
             let release = parse_release_payload(&body)?;
             Ok(FetchOutcome::Fetched { release, etag })
         })
@@ -723,9 +746,9 @@ pub(crate) fn retry_after_from_headers(headers: &reqwest::header::HeaderMap) -> 
 //
 // `Ok(None)` means "the payload is valid but describes nothing we would offer"
 // — a draft, a prerelease, or a tag that is not stable semver.
-pub(crate) fn parse_release_payload(body: &[u8]) -> Result<Option<ReleaseInfo>, String> {
-    let payload: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|error| format!("invalid release API response: {error}"))?;
+pub(crate) fn parse_release_payload(body: &[u8]) -> Result<Option<ReleaseInfo>, UpdateCheckFault> {
+    let payload: serde_json::Value =
+        serde_json::from_slice(body).map_err(|error| UpdateCheckFault::Answer(Arc::new(error)))?;
 
     if payload
         .get("draft")

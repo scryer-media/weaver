@@ -6,13 +6,31 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use weaver_server_core::torrents::analysis::{
-    TorrentReport, analyze_magnet_link, analyze_metainfo,
+    AnalysisError, TorrentReport, analyze_magnet_link, analyze_metainfo,
 };
 
 use crate::args::TorrentCommand;
 
 // Largest .torrent file the analyzer will read.
 const MAX_TORRENT_BYTES: u64 = 64 * 1024 * 1024;
+
+// Why a torrent was not analyzed.
+#[derive(Debug)]
+enum AnalyzeFault {
+    Read(std::io::Error),
+    TooLarge(u64),
+    NotATorrent(AnalysisError),
+}
+
+impl std::fmt::Display for AnalyzeFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(error) => write!(f, "{error}"),
+            Self::TooLarge(limit) => write!(f, "torrent is larger than {limit} bytes"),
+            Self::NotATorrent(error) => write!(f, "{error}"),
+        }
+    }
+}
 
 // Exit code 0 when a report was printed, 1 when the file could not be read
 // or the source is not a torrent.
@@ -49,12 +67,12 @@ fn is_magnet(source: &str) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:"))
 }
 
-fn analyze(source: &str, json: bool, now_epoch_secs: u64) -> Result<String, String> {
+fn analyze(source: &str, json: bool, now_epoch_secs: u64) -> Result<String, AnalyzeFault> {
     let report = if is_magnet(source) {
-        analyze_magnet_link(source, now_epoch_secs).map_err(|error| error.to_string())?
+        analyze_magnet_link(source, now_epoch_secs).map_err(AnalyzeFault::NotATorrent)?
     } else {
         let bytes = read_torrent(Path::new(source), MAX_TORRENT_BYTES)?;
-        analyze_metainfo(&bytes, now_epoch_secs).map_err(|error| error.to_string())?
+        analyze_metainfo(&bytes, now_epoch_secs).map_err(AnalyzeFault::NotATorrent)?
     };
     Ok(render(report, json))
 }
@@ -68,21 +86,21 @@ fn render(report: TorrentReport, json: bool) -> String {
     }
 }
 
-fn read_torrent(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let file = super::open(path).map_err(|error| error.to_string())?;
+fn read_torrent(path: &Path, limit: u64) -> Result<Vec<u8>, AnalyzeFault> {
+    let file = super::open(path).map_err(AnalyzeFault::Read)?;
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+        .map_err(AnalyzeFault::Read)?;
     if bytes.len() as u64 > limit {
-        return Err(format!("torrent is larger than {limit} bytes"));
+        return Err(AnalyzeFault::TooLarge(limit));
     }
     Ok(bytes)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze, is_magnet, read_torrent};
+    use super::{AnalyzeFault, analyze, is_magnet, read_torrent};
 
     const NOW: u64 = 1_790_000_000;
 
@@ -140,7 +158,10 @@ mod tests {
         let path = dir.path().join("x.torrent");
         std::fs::write(&path, b"not a torrent").unwrap();
         assert!(analyze(path.to_str().unwrap(), false, NOW).is_err());
-        assert!(read_torrent(&path, 4).is_err());
+        assert!(matches!(
+            read_torrent(&path, 4),
+            Err(AnalyzeFault::TooLarge(4))
+        ));
         assert!(analyze(&dir.path().join("absent").display().to_string(), false, NOW).is_err());
     }
 }
