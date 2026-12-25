@@ -377,6 +377,47 @@ async fn a_failed_release_starts_with_no_graph_handle_open() {
     retire_pipeline_database(pipeline).await;
 }
 
+// A failed job whose staged file finds its name taken in the working
+// directory keeps both, and says so among its events.
+#[tokio::test]
+async fn a_failed_job_says_what_of_its_delivery_stays_staged() {
+    use weaver_server_base::events::model::StagedLeft;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let job_id = JobId(92_041);
+    let data = payload(2 * ARTICLE, 6);
+    let posts = vec![Post::plain("lantern.bin", data)];
+    let (mut pipeline, working_dir) = graph_job(&temp_dir, job_id, &posts).await;
+    let staging = temp_dir.path().join("staged");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::create_dir_all(&working_dir).unwrap();
+    std::fs::write(staging.join("extra.bin"), b"staged").unwrap();
+    std::fs::write(working_dir.join("extra.bin"), b"worked").unwrap();
+    pipeline.jobs.get_mut(&job_id).unwrap().staging_dir =
+        Some(weaver_server_disk::store::Location::local(&staging));
+    let mut events = pipeline.event_tx.subscribe();
+
+    pipeline.fail_job(job_id, "the post failed it".to_string());
+    let released = pipeline.failed_release_rx.recv().await.unwrap();
+    pipeline.handle_failed_job_released(released);
+
+    let mut said = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            PipelineEvent::StagedDeliveryLeft { job_id: id, left } if id == job_id => {
+                said.push(left);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(said, [StagedLeft::NamesTaken { entries: 1 }]);
+    assert_eq!(std::fs::read(staging.join("extra.bin")).unwrap(), b"staged");
+    assert_eq!(
+        std::fs::read(working_dir.join("extra.bin")).unwrap(),
+        b"worked"
+    );
+    retire_pipeline_database(pipeline).await;
+}
+
 #[tokio::test]
 async fn a_lost_article_under_a_par2_set_is_repaired_through_the_tree() {
     let temp_dir = tempfile::tempdir().unwrap();

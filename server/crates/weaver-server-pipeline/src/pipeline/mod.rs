@@ -988,6 +988,8 @@ pub(super) struct PendingDecodeWork {
 #[derive(Debug)]
 pub struct MoveToCompleteResult {
     pub moved_entries: u32,
+    // By which step they were placed.
+    pub tally: completion::finalize::output::MoveTally,
     // Delivered files the deobfuscation pass renamed on the way out.
     pub renamed_members: Vec<crate::ingest::FileRename>,
 }
@@ -1001,6 +1003,12 @@ pub enum MoveToCompleteFailure {
     // An operational failure whose cause is known: the destination refused
     // an entry for its name.
     NameRefused(String),
+    // Part of the delivery could not be read by the scan before the move:
+    // nothing moved, and nothing says the delivery is safe.
+    Unscanned(completion::finalize::output::SourceUnread),
+    // Part of the delivery could not be read as it was to move. What moved
+    // stays in the destination, the rest where it was.
+    Unread(completion::finalize::output::SourceUnread),
     // The row that says the move began could not be written for want of
     // room on the database's disk: nothing moved, and the job waits for
     // room on the data folder's disk.
@@ -1025,6 +1033,7 @@ pub enum MoveToCompleteFailure {
 impl std::fmt::Display for MoveToCompleteFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unscanned(unread) | Self::Unread(unread) => unread.fmt(formatter),
             Self::Security(message)
             | Self::Operational(message)
             | Self::NameRefused(message)
@@ -1039,6 +1048,8 @@ impl std::fmt::Display for MoveToCompleteFailure {
 pub struct FailedJobReleased {
     pub(super) job_id: JobId,
     pub(super) error: String,
+    // Why part of its delivery is still staged, when it is.
+    pub(super) left: Option<weaver_server_base::events::model::StagedLeft>,
 }
 
 pub struct MoveToCompleteDone {

@@ -198,6 +198,20 @@ pub(crate) fn exclusive_rename(source: io::Error) -> DiskError {
     DiskError::unsupported_when(source, &RENAME_REFUSALS)
 }
 
+// Whether a rename or a link answered by its number that it is not offered
+// here, whatever the call it answered.
+pub(crate) fn rename_not_offered(error: &io::Error) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    return error
+        .raw_os_error()
+        .is_some_and(|code| RENAME_REFUSALS.contains(&code));
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 // A refused link answers the same, or EPERM for a directory or a filesystem
 // without links, and on Android EACCES too, the SELinux policy's answer to
 // an app's link(2).

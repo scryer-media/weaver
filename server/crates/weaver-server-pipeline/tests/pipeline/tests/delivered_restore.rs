@@ -196,6 +196,46 @@ async fn restart_mid_copy_replaces_the_truncated_entry_with_its_source() {
     );
 }
 
+// The working directory cannot be read to its end as the move lists it: the
+// move fails, and nothing leaves the working directory. A restart before the
+// failure is heard finds the move by its row and delivers every file.
+#[tokio::test]
+async fn a_move_whose_source_is_not_read_to_its_end_is_finished_by_a_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, intermediate_dir, complete_dir) = new_direct_pipeline(&temp).await;
+    let job_id = JobId(10305);
+    let job_name = "Slate Harbour Unread";
+    let payload = b"delivered payload".to_vec();
+    let destination = complete_dir.join(sanitize_dirname(job_name));
+    working_dir_listing_fails(&pipeline, &intermediate_dir, 1, 5);
+    let (working_dir, done) =
+        move_without_hearing_it(&mut pipeline, job_id, job_name, &payload).await;
+    assert!(
+        !done.succeeded(),
+        "a move that did not see every file finished"
+    );
+    assert!(working_dir.join("payload.bin").exists());
+    assert!(working_dir.join("sidecar.nfo").exists());
+    // The restart comes before the failure is heard, with the destination
+    // the row names still there.
+    std::fs::create_dir_all(&destination).unwrap();
+    retire_pipeline_database(pipeline).await;
+
+    let mut restored = restart_and_restore(&temp, &intermediate_dir, job_id).await;
+    assert!(move_in_flight(&restored, job_id));
+    settle_moves(&mut restored).await;
+    finished_once(&mut restored, job_id, &complete_dir).await;
+    assert!(!working_dir.exists());
+    assert_eq!(
+        std::fs::read(destination.join("payload.bin")).unwrap(),
+        payload
+    );
+    assert_eq!(
+        std::fs::read(destination.join("sidecar.nfo")).unwrap(),
+        b"sidecar"
+    );
+}
+
 // A pipeline whose complete directory lies inside its intermediate one, as
 // an operator may configure it.
 async fn new_nested_pipeline(temp: &tempfile::TempDir) -> (Pipeline, PathBuf, PathBuf) {

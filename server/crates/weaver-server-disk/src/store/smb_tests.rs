@@ -1107,7 +1107,7 @@ fn room_and_holes_are_told_as_the_share_has_them() {
 
 #[test]
 fn a_delivery_on_one_share_is_placed_by_name() {
-    use crate::runtime::fs::{LinkRefused, Placement, Placing, place_for_delivery};
+    use crate::runtime::fs::{LinkRefused, PlacedBy, Placement, Placing, place_for_delivery};
 
     let held = fixture(ROOM);
     let place =
@@ -1118,7 +1118,11 @@ fn a_delivery_on_one_share_is_placed_by_name() {
     both_tests::put(&held.disk, &at, b"lantern");
     let id = held.disk.identity_blocking(&at).unwrap();
     let placed = shelf.join("a.bin");
-    assert!(matches!(place(&at, &placed).unwrap(), Placement::Placed));
+    // By the server's own rename, which refuses a taken name.
+    assert!(matches!(
+        place(&at, &placed).unwrap(),
+        Placement::Placed(PlacedBy::ExclusiveRename)
+    ));
     assert_eq!(held.disk.identity_blocking(&placed).unwrap(), id);
     assert_eq!(cause(held.disk.stat_blocking(&at)), Cause::NotFound);
 
@@ -1131,7 +1135,10 @@ fn a_delivery_on_one_share_is_placed_by_name() {
 
     // A folder goes whole.
     let store = held.folder.join("store");
-    assert!(matches!(place(&shelf, &store).unwrap(), Placement::Placed));
+    assert!(matches!(
+        place(&shelf, &store).unwrap(),
+        Placement::Placed(PlacedBy::FolderRename)
+    ));
     assert_eq!(
         held.disk.read_blocking(&store.join("a.bin")).unwrap(),
         b"lantern"
@@ -1152,7 +1159,7 @@ fn a_delivery_on_one_share_is_placed_by_name() {
     ] {
         assert!(matches!(
             place(&at, &elsewhere).unwrap(),
-            Placement::Copy(_)
+            Placement::Copy { .. }
         ));
         assert_eq!(cause(held.disk.stat_blocking(&elsewhere)), Cause::NotFound);
     }

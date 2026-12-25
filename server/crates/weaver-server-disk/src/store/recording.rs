@@ -46,6 +46,8 @@ type Link = Box<dyn Fn() -> io::Result<()> + Send + Sync>;
 pub(crate) struct Script {
     // What every exclusive rename answers.
     pub(crate) exclusive_errno: Option<i32>,
+    // What every plain rename answers.
+    pub(crate) rename_errno: Option<i32>,
     // What every hard link answers.
     pub(crate) link: Option<Link>,
     // The most bytes writes put on the disk before it is full, together.
@@ -158,7 +160,10 @@ impl Backend for Recording {
 
     fn rename(&self, from: &Location, to: &Location) -> Result<()> {
         self.0.note(Op::Rename(name(from), name(to)));
-        LocalBackend.rename(from, to)
+        match self.0.script.rename_errno {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno).into()),
+            None => LocalBackend.rename(from, to),
+        }
     }
 
     fn rename_no_replace(&self, from: &Location, to: &Location) -> Result<()> {

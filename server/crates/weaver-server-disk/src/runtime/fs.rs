@@ -64,7 +64,8 @@ pub fn rename_path_exclusive_in_place(src: &Location, dst: &Location) -> io::Res
 // hard links.
 #[derive(Clone, Copy)]
 enum Unlinkable {
-    // Copied into a file made new, and its source removed.
+    // Renamed over a name reserved for it, else copied into a file made
+    // new, and its source removed.
     Copied,
     // Renamed after a look at the target.
     Renamed,
@@ -335,11 +336,11 @@ fn renamed_or_gone(copy: &Location, renamed: io::Result<()>) -> io::Result<()> {
 
 // The exclusive rename, and what is done on a mount that cannot refuse an
 // existing target in the rename itself (`Cause::Unsupported`). Files fall
-// back to link/unlink, then an exclusively created copy when
-// links are unavailable. A check followed by plain rename could overwrite
-// a file created between the two. Directories retain their inode for the
-// working-directory ownership journal; plain rename cannot replace a file
-// or a nonempty directory with a directory.
+// back to link/unlink, then a rename over a name reserved with an empty file
+// made new, then an exclusively created copy. A check followed by plain
+// rename could overwrite a file created between the two. Directories retain
+// their inode for the working-directory ownership journal; plain rename
+// cannot replace a file or a nonempty directory with a directory.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn rename_down_the_ladder(
     disk: &Disk,
@@ -417,7 +418,14 @@ fn rename_down_the_ladder(
         return Ok(disk.rename_blocking(src, dst)?);
     }
     if source.is_plain_file() {
-        return copy_file_no_overwrite_then_remove_source(disk, src, dst);
+        if on_a_share(src, dst) {
+            return copy_file_no_overwrite_then_remove_source(disk, src, dst);
+        }
+        return match rename_over_reservation(disk, src, dst, Disk::rename_blocking) {
+            Reservation::Renamed => Ok(()),
+            Reservation::Taken => Err(already_exists(dst)),
+            Reservation::Refused(_) => copy_file_no_overwrite_then_remove_source(disk, src, dst),
+        };
     }
     if !source.is_folder() {
         return Err(io::Error::new(
@@ -531,17 +539,155 @@ fn linked(made: crate::store::Result<()>) -> io::Result<Linked> {
     }
 }
 
+// Why a step that moves a file by name did not move it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalCause {
+    // This filesystem or kernel has no such call.
+    Unsupported,
+    // The two names lie on two filesystems.
+    OtherFilesystem,
+    // EACCES: the folder's modes, or a security policy.
+    AccessDenied,
+    // EPERM.
+    NotPermitted,
+    // Any other failure of the step.
+    Failed,
+}
+
+// A step's refusal: its cause, and the number the system gave with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub cause: RefusalCause,
+    pub errno: Option<i32>,
+}
+
+impl Refusal {
+    pub fn of(error: &DiskError) -> Self {
+        let errno = error.io().raw_os_error();
+        #[cfg(unix)]
+        let not_permitted = errno == Some(libc::EPERM);
+        #[cfg(not(unix))]
+        let not_permitted = false;
+        // The number is read first: what a link answers with EPERM the
+        // error calls not offered, and here it is told apart.
+        let cause = if crate::store::rename_not_offered(error.io()) {
+            RefusalCause::Unsupported
+        } else if not_permitted {
+            RefusalCause::NotPermitted
+        } else if error.io().kind() == io::ErrorKind::PermissionDenied {
+            RefusalCause::AccessDenied
+        } else {
+            match error.cause() {
+                Cause::Unsupported => RefusalCause::Unsupported,
+                Cause::CrossDevice => RefusalCause::OtherFilesystem,
+                Cause::Permission => RefusalCause::AccessDenied,
+                Cause::NotFound
+                | Cause::Exists
+                | Cause::NoSpace
+                | Cause::Quota
+                | Cause::TooManyLinks
+                | Cause::Offline
+                | Cause::Other(_) => RefusalCause::Failed,
+            }
+        };
+        Self { cause, errno }
+    }
+}
+
+// What each step tried answered before a copy was all that was left. None
+// for a step that was not tried.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StepsRefused {
+    pub exclusive_rename: Option<Refusal>,
+    pub reserved_rename: Option<Refusal>,
+    pub link: Option<Refusal>,
+    pub folder_rename: Option<Refusal>,
+}
+
+// The step that placed an entry by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacedBy {
+    // The rename that refuses an existing target.
+    ExclusiveRename,
+    // A plain rename over an empty file made new at the target, where the
+    // filesystem answered the exclusive rename with `exclusive_rename`.
+    ReservedRename { exclusive_rename: Refusal },
+    // A hard link, and the source's name removed.
+    Link,
+    // A folder's plain rename.
+    FolderRename,
+    // A symbolic link made again at the target.
+    SymlinkMade,
+    // The target already was the source's own entry, under this name or
+    // another.
+    SameEntry,
+}
+
 // Where a move by name alone left an entry.
 #[derive(Debug)]
 pub enum Placement {
     // At its destination.
-    Placed,
+    Placed(PlacedBy),
     // Still at its source, the destination free when this was said: the
-    // mount could not place it by name (a link or rename across devices,
-    // or one it refuses), and only a copy can. The error says why. The
-    // caller makes that copy where it may take its time, exclusively
-    // created, never over an entry that appears meanwhile.
-    Copy(io::Error),
+    // mount could not place it by name (across devices, or by calls it
+    // refuses), and only a copy can. `why` is what each step answered and
+    // `error` the last one's own. The caller makes that copy where it may
+    // take its time, exclusively created, never over an entry that appears
+    // meanwhile.
+    Copy { why: StepsRefused, error: io::Error },
+}
+
+// A call that takes a source and a destination.
+pub type NameCall = fn(&Disk, &Location, &Location) -> crate::store::Result<()>;
+
+// Which step places a file first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstStep {
+    Link,
+    // Where the system refuses an app's link(2).
+    ExclusiveRename,
+}
+
+// The calls a file is placed by, and which of them goes first. On a share the
+// exclusive rename goes first whatever `first` says: the server refuses a
+// taken name in that same rename, which a link and an unlink would only
+// imitate.
+#[derive(Clone, Copy, Debug)]
+pub struct NameCalls {
+    pub first: FirstStep,
+    pub exclusive_rename: NameCall,
+    pub rename: NameCall,
+    pub link: NameCall,
+}
+
+impl NameCalls {
+    pub fn system() -> Self {
+        Self {
+            first: if cfg!(target_os = "android") {
+                FirstStep::ExclusiveRename
+            } else {
+                FirstStep::Link
+            },
+            exclusive_rename: exclusive_rename_on,
+            rename: Disk::rename_blocking,
+            link: Disk::hard_link_blocking,
+        }
+    }
+}
+
+// The exclusive rename where it is a step of a placement: on a share, and on
+// the systems whose local filesystems may lack links.
+fn exclusive_rename_on(disk: &Disk, src: &Location, dst: &Location) -> crate::store::Result<()> {
+    if cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )) || src.share_key().is_some()
+    {
+        disk.rename_no_replace_blocking(src, dst)
+    } else {
+        Err(io::Error::from(io::ErrorKind::Unsupported).into())
+    }
 }
 
 // Moves a file and never replaces an existing target, copying it when the
@@ -552,31 +698,26 @@ pub fn rename_no_overwrite(src: &Location, dst: &Location) -> io::Result<()> {
 }
 
 fn rename_no_overwrite_on(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
-    match place_on(disk, src, dst, link_on)? {
-        Placement::Placed => Ok(()),
-        Placement::Copy(_) => copy_file_no_overwrite_then_remove_source(disk, src, dst),
+    match place_on(disk, src, dst, &NameCalls::system())? {
+        Placement::Placed(_) => Ok(()),
+        Placement::Copy { .. } => copy_file_no_overwrite_then_remove_source(disk, src, dst),
     }
 }
 
-fn link_on(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
-    Ok(disk.hard_link_blocking(src, dst)?)
-}
-
 // `rename_no_overwrite` up to the copy: only metadata changes, a link and
-// an unlink, a rename of the same entry or a symlink made again.
+// an unlink, a rename or a symlink made again.
 pub fn place_no_overwrite(src: &Location, dst: &Location) -> io::Result<Placement> {
-    place_on(Disk::local(), src, dst, link_on)
+    place_on(Disk::local(), src, dst, &NameCalls::system())
 }
 
 // How the step of a delivery made by name is made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum Placing {
     // As the mount takes it.
     ByName,
-    // A test's mount that refuses the link, as FUSE, SMB and exFAT mounts
-    // do.
+    // By the calls of a test's mount.
     #[cfg(any(test, feature = "test-support"))]
-    LinksRefused,
+    By(NameCalls),
     // A test's devices that differ are filesystems no name crosses
     // (`test_devices`).
     #[cfg(any(test, feature = "test-support"))]
@@ -592,37 +733,43 @@ pub fn place_for_delivery(
     dst: &Location,
     placing: Placing,
 ) -> crate::store::Result<Placement> {
-    #[cfg(any(test, feature = "test-support"))]
-    if placing == Placing::AcrossTestDevices && !same_device(src, dst) {
-        return Ok(Placement::Copy(io::ErrorKind::CrossesDevices.into()));
-    }
-    if !disk.stat_entry_blocking(src)?.is_folder() {
-        let link = match placing {
-            Placing::ByName => link_on,
-            #[cfg(any(test, feature = "test-support"))]
-            Placing::AcrossTestDevices => link_on,
-            #[cfg(any(test, feature = "test-support"))]
-            Placing::LinksRefused => {
-                |_: &Disk, _: &Location, _: &Location| Err(io::ErrorKind::Unsupported.into())
+    let calls = match placing {
+        Placing::ByName => NameCalls::system(),
+        #[cfg(any(test, feature = "test-support"))]
+        Placing::By(calls) => calls,
+        #[cfg(any(test, feature = "test-support"))]
+        Placing::AcrossTestDevices => {
+            if !same_device(src, dst) {
+                let error = DiskError::from(io::Error::from(io::ErrorKind::CrossesDevices));
+                return Ok(Placement::Copy {
+                    why: StepsRefused {
+                        link: Some(Refusal::of(&error)),
+                        ..StepsRefused::default()
+                    },
+                    error: error.into(),
+                });
             }
-        };
-        return Ok(place_on(disk, src, dst, link)?);
+            NameCalls::system()
+        }
+    };
+    if !disk.stat_entry_blocking(src)?.is_folder() {
+        return Ok(place_on(disk, src, dst, &calls)?);
     }
 
     match disk.stat_entry_blocking(dst) {
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("destination already exists: {dst}"),
-            )
-            .into());
-        }
+        Ok(_) => return Err(already_exists(dst).into()),
         Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => return Err(error),
     }
-    match disk.rename_blocking(src, dst) {
-        Ok(()) => Ok(Placement::Placed),
-        Err(error) if error.cause() == Cause::CrossDevice => Ok(Placement::Copy(error.into())),
+    match (calls.rename)(disk, src, dst) {
+        Ok(()) => Ok(Placement::Placed(PlacedBy::FolderRename)),
+        Err(error) if error.cause() == Cause::CrossDevice => Ok(Placement::Copy {
+            why: StepsRefused {
+                folder_rename: Some(Refusal::of(&error)),
+                ..StepsRefused::default()
+            },
+            error: error.into(),
+        }),
         Err(error) => Err(error),
     }
 }
@@ -631,24 +778,19 @@ fn place_on(
     disk: &Disk,
     src: &Location,
     dst: &Location,
-    link: impl FnOnce(&Disk, &Location, &Location) -> io::Result<()>,
+    calls: &NameCalls,
 ) -> io::Result<Placement> {
-    let taken = || {
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("destination already exists: {dst}"),
-        )
-    };
     if paths_equivalent_for_placement(src, dst) {
-        if src == dst {
-            return Ok(Placement::Placed);
+        if src != dst {
+            rename_equivalent_path(disk, src, dst)?;
         }
-        return rename_equivalent_path(disk, src, dst).map(|()| Placement::Placed);
+        return Ok(Placement::Placed(PlacedBy::SameEntry));
     }
 
     let source = disk.stat_entry_blocking(src)?;
     if source.is_link() {
-        return move_symlink_no_overwrite(disk, src, dst).map(|()| Placement::Placed);
+        return move_symlink_no_overwrite(disk, src, dst)
+            .map(|()| Placement::Placed(PlacedBy::SymlinkMade));
     }
 
     if source.is_folder() {
@@ -665,52 +807,161 @@ fn place_on(
         ));
     }
 
-    // Android refuses an app's link(2), so a file there is first moved by
-    // the rename that refuses an existing target.
-    // On a share the server refuses it in that same rename, which a link and
-    // an unlink would only imitate.
-    if (cfg!(target_os = "android") || src.share_key().is_some())
-        && let Some(placed) = place_by_exclusive_rename_on(disk, src, dst)
+    let first = if src.share_key().is_some() {
+        FirstStep::ExclusiveRename
+    } else {
+        calls.first
+    };
+    let mut why = StepsRefused::default();
+    if first == FirstStep::ExclusiveRename
+        && let Some(placed) = place_by_rename(disk, src, dst, calls, &mut why)
     {
         return placed;
     }
-
-    match link(disk, src, dst) {
+    let error = match (calls.link)(disk, src, dst) {
         Ok(()) => {
             disk.remove_file_blocking(src)?;
-            Ok(Placement::Placed)
+            return Ok(Placement::Placed(PlacedBy::Link));
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(taken()),
-        Err(error) => match settled_before_copy(disk, src, dst) {
-            Some(settled) => settled.map(|()| Placement::Placed).map_err(|error| {
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    taken()
-                } else {
-                    error
-                }
-            }),
-            None => Ok(Placement::Copy(error)),
-        },
+        Err(error) if error.cause() == Cause::Exists => return Err(already_exists(dst)),
+        Err(error) => error,
+    };
+    let link = Refusal::of(&error);
+    why.link = Some(link);
+    if let Some(settled) = place_settled(disk, src, dst) {
+        return settled;
     }
+    // Two filesystems: no rename goes there either.
+    if first == FirstStep::Link
+        && link.cause != RefusalCause::OtherFilesystem
+        && let Some(placed) = place_by_rename(disk, src, dst, calls, &mut why)
+    {
+        return placed;
+    }
+    Ok(Placement::Copy {
+        why,
+        error: error.into(),
+    })
 }
 
-// The file moved by an exclusive rename: placed, or refused because the
-// target exists. None when the rename did not answer either way (not
-// supported, another device, or any other failure), for the link and copy
-// steps to go on as they would without it.
-fn place_by_exclusive_rename_on(
+fn already_exists(dst: &Location) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("destination already exists: {dst}"),
+    )
+}
+
+// Whether either end is on a share, where no name is reserved: its server
+// refuses a taken name in its own rename.
+fn on_a_share(src: &Location, dst: &Location) -> bool {
+    src.share_key().is_some() || dst.share_key().is_some()
+}
+
+// The file moved by a rename that never replaces: the exclusive one, or on
+// a filesystem without it a plain one over a name reserved for it. Placed,
+// or refused because the target exists. None when neither answered either
+// way, with what each said in `why`, for the other steps to go on.
+fn place_by_rename(
     disk: &Disk,
     src: &Location,
     dst: &Location,
+    calls: &NameCalls,
+    why: &mut StepsRefused,
 ) -> Option<io::Result<Placement>> {
-    match disk.rename_no_replace_blocking(src, dst) {
-        Ok(()) => Some(Ok(Placement::Placed)),
-        Err(error) if error.cause() == Cause::Exists => Some(Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("destination already exists: {dst}"),
-        ))),
-        Err(_) => None,
+    let exclusive_rename = match (calls.exclusive_rename)(disk, src, dst) {
+        Ok(()) => return Some(Ok(Placement::Placed(PlacedBy::ExclusiveRename))),
+        Err(error) if error.cause() == Cause::Exists => return Some(Err(already_exists(dst))),
+        Err(error) => Refusal::of(&error),
+    };
+    why.exclusive_rename = Some(exclusive_rename);
+    match exclusive_rename.cause {
+        RefusalCause::Unsupported => {}
+        RefusalCause::OtherFilesystem
+        | RefusalCause::AccessDenied
+        | RefusalCause::NotPermitted
+        | RefusalCause::Failed => return None,
     }
+    if on_a_share(src, dst) {
+        return None;
+    }
+    if let Some(settled) = place_settled(disk, src, dst) {
+        return Some(settled);
+    }
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    match rename_over_reservation(disk, src, dst, calls.rename) {
+        Reservation::Renamed => Some(Ok(Placement::Placed(PlacedBy::ReservedRename {
+            exclusive_rename,
+        }))),
+        Reservation::Taken => Some(Err(already_exists(dst))),
+        Reservation::Refused(error) => {
+            why.reserved_rename = Some(Refusal::of(&error));
+            None
+        }
+    }
+    // Not taken here: the system's own move refuses an existing target.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let unsupported = io::Error::from(io::ErrorKind::Unsupported);
+        why.reserved_rename = Some(Refusal::of(&unsupported.into()));
+        None
+    }
+}
+
+// What a rename over a reserved name came to.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+enum Reservation {
+    Renamed,
+    // The name was taken before it could be reserved.
+    Taken,
+    // The name could not be reserved, or the rename over it failed.
+    Refused(DiskError),
+}
+
+// Reserves `dst` with an empty file made new, which refuses an existing
+// entry, and renames `src` over it. A rename that fails takes the
+// reservation with it, while that is still the empty file made here.
+//
+// A kill between the two leaves the empty file at `dst` and `src` whole, as
+// a copy stopped before its first byte does: whoever goes on after an
+// interrupted copy goes on after this. Between the two, an entry another
+// program puts in the reservation's place is replaced.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn rename_over_reservation(
+    disk: &Disk,
+    src: &Location,
+    dst: &Location,
+    rename: NameCall,
+) -> Reservation {
+    let reserved = match disk.open_blocking(dst, OpenMode::CreateNew) {
+        // Closed before the rename: a mount refuses to replace a file its
+        // own client holds open.
+        Ok(made) => made.stat().ok().and_then(|made| made.id),
+        Err(error) if error.cause() == Cause::Exists => return Reservation::Taken,
+        Err(error) => return Reservation::Refused(error),
+    };
+    let Err(error) = rename(disk, src, dst) else {
+        return Reservation::Renamed;
+    };
+    // Whatever else stands there now, the source itself moved by a rename
+    // whose answer was lost among it, stays.
+    if let (Some(reserved), Ok(found)) = (reserved, disk.stat_entry_blocking(dst))
+        && reserved.file != 0
+        && found.id == Some(reserved)
+        && found.is_plain_file()
+        && found.len == 0
+    {
+        let _ = disk.remove_file_blocking(dst);
+    }
+    Reservation::Refused(error)
+}
+
+// `settled_before_copy` as a placement.
+fn place_settled(disk: &Disk, src: &Location, dst: &Location) -> Option<io::Result<Placement>> {
+    settled_before_copy(disk, src, dst).map(|settled| match settled {
+        Ok(()) => Ok(Placement::Placed(PlacedBy::SameEntry)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(already_exists(dst)),
+        Err(error) => Err(error),
+    })
 }
 
 // Some mounts reject a link or rename before checking whether the target
@@ -1275,11 +1526,6 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     type ExclusiveRename = fn() -> Option<i32>;
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    fn exclusive_rename_native() -> Option<i32> {
-        None
-    }
-
     // A move on a mount that answers the exclusive rename as `exclusive`
     // says and a link as `link` does, and what the disk was asked.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
@@ -1324,24 +1570,53 @@ mod tests {
     // is made new before the source goes.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
-    fn a_refused_exclusive_rename_asks_for_a_link_and_then_copies() {
+    fn a_refused_exclusive_rename_asks_for_a_link_a_reserved_name_and_then_a_copy() {
         let dir = tempfile::tempdir().unwrap();
         let (src, dst) = (dir.path().join("a.bin"), dir.path().join("b.bin"));
         std::fs::write(&src, b"payload").unwrap();
-        let (moved, ops) = moved_on_a_mount(
-            &src,
-            &dst,
-            refuse::<{ libc::EINVAL }>,
-            Unlinkable::Copied,
-            || Err(io::Error::from_raw_os_error(libc::EPERM)),
-        );
-        moved.unwrap();
-        let folder = dir.path().file_name().unwrap().to_str().unwrap();
+        let mount = |rename_errno| {
+            recording::disk(Script {
+                exclusive_errno: Some(libc::EINVAL),
+                rename_errno,
+                link: Some(Box::new(|| Err(io::Error::from_raw_os_error(libc::EPERM)))),
+                ..Script::default()
+            })
+        };
+        let moved = |disk: &Disk, src: &Path, dst: &Path| {
+            rename_exclusive_on(
+                disk,
+                &Location::local(src),
+                &Location::local(dst),
+                Unlinkable::Copied,
+            )
+        };
+
+        // The name reserved, and the file renamed over it.
+        let (disk, record) = mount(None);
+        moved(&disk, &src, &dst).unwrap();
         assert_eq!(
-            ops,
+            record.ops(),
             [
                 Op::RenameNoReplace(named("a.bin"), named("b.bin")),
                 Op::HardLink(named("a.bin"), named("b.bin")),
+                Op::Open(named("b.bin"), OpenMode::CreateNew),
+                Op::Rename(named("a.bin"), named("b.bin")),
+            ]
+        );
+        std::fs::rename(&dst, &src).unwrap();
+
+        // That rename refused too: the reservation goes, and a copy ends it.
+        let (disk, record) = mount(Some(libc::EIO));
+        moved(&disk, &src, &dst).unwrap();
+        let folder = dir.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            record.ops(),
+            [
+                Op::RenameNoReplace(named("a.bin"), named("b.bin")),
+                Op::HardLink(named("a.bin"), named("b.bin")),
+                Op::Open(named("b.bin"), OpenMode::CreateNew),
+                Op::Rename(named("a.bin"), named("b.bin")),
+                Op::Remove(named("b.bin")),
                 Op::CreateFolders(named(folder)),
                 Op::Open(named("a.bin"), OpenMode::Read),
                 Op::CreateFolders(named(folder)),
@@ -1415,17 +1690,15 @@ mod tests {
         )
     }
 
+    // A placement by the calls `calls` names, on this machine's disk.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    fn place_by_exclusive_rename(
-        src: &Path,
-        dst: &Path,
-        exclusive: ExclusiveRename,
-    ) -> Option<io::Result<Placement>> {
-        let (disk, _) = recording::disk(Script {
-            exclusive_errno: exclusive(),
-            ..Script::default()
-        });
-        place_by_exclusive_rename_on(&disk, &Location::local(src), &Location::local(dst))
+    fn place_no_overwrite_with(src: &Path, dst: &Path, calls: &NameCalls) -> io::Result<Placement> {
+        place_on(
+            Disk::local(),
+            &Location::local(src),
+            &Location::local(dst),
+            calls,
+        )
     }
 
     // A clone and a hard link never replace what is there, and a clone's
@@ -1514,11 +1787,13 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
-    fn a_mount_without_exclusive_rename_or_links_copies_without_overwriting() {
+    fn a_mount_without_exclusive_rename_or_links_moves_without_overwriting_or_copying() {
+        use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("source.bin");
         let dst = dir.path().join("destination.bin");
         std::fs::write(&src, b"source").unwrap();
+        let inode = std::fs::metadata(&src).unwrap().ino();
         let no_links = || Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
         rename_exclusive_with_link(
             &src,
@@ -1528,6 +1803,7 @@ mod tests {
             no_links,
         )
         .unwrap();
+        assert_eq!(std::fs::metadata(&dst).unwrap().ino(), inode);
         assert_eq!(std::fs::read(&dst).unwrap(), b"source");
         assert!(!src.exists());
 
@@ -2075,6 +2351,218 @@ mod tests {
         Some(ERRNO)
     }
 
+    // A step as a mount that refuses it answers.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn step_refused<const ERRNO: i32>(
+        _: &Disk,
+        _: &Location,
+        _: &Location,
+    ) -> crate::store::Result<()> {
+        Err(io::Error::from_raw_os_error(ERRNO).into())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn refusal(cause: RefusalCause, errno: i32) -> Refusal {
+        Refusal {
+            cause,
+            errno: Some(errno),
+        }
+    }
+
+    // An app's shared storage: no exclusive rename, and link(2) denied.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn shared_storage(first: FirstStep) -> NameCalls {
+        NameCalls {
+            first,
+            exclusive_rename: step_refused::<{ libc::EINVAL }>,
+            link: step_refused::<{ libc::EACCES }>,
+            ..NameCalls::system()
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_mount_without_exclusive_rename_or_links_places_a_file_by_a_reserved_rename() {
+        use std::os::unix::fs::MetadataExt;
+        for first in [FirstStep::ExclusiveRename, FirstStep::Link] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, dst) = (dir.path().join("a.mkv"), dir.path().join("b.mkv"));
+            std::fs::write(&src, b"payload").unwrap();
+            let inode = std::fs::metadata(&src).unwrap().ino();
+            let calls = shared_storage(first);
+
+            let placed = place_no_overwrite_with(&src, &dst, &calls).unwrap();
+            assert!(
+                matches!(
+                    placed,
+                    Placement::Placed(PlacedBy::ReservedRename { exclusive_rename })
+                        if exclusive_rename
+                            == refusal(RefusalCause::Unsupported, libc::EINVAL)
+                ),
+                "{first:?}: {placed:?}"
+            );
+            assert!(!src.exists());
+            assert_eq!(std::fs::metadata(&dst).unwrap().ino(), inode);
+
+            // An entry at the target is refused, an empty file too, and
+            // both stay as they were.
+            for theirs in [b"theirs".as_slice(), b""] {
+                std::fs::write(&src, b"second").unwrap();
+                std::fs::write(&dst, theirs).unwrap();
+                let error = place_no_overwrite_with(&src, &dst, &calls).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(std::fs::read(&src).unwrap(), b"second");
+                assert_eq!(std::fs::read(&dst).unwrap(), theirs);
+            }
+        }
+    }
+
+    // Only "not supported" is answered by a reservation: any other refusal
+    // of the exclusive rename goes on to the steps after it.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_name_is_reserved_only_where_the_exclusive_rename_is_unsupported() {
+        let answers: [(NameCall, i32, RefusalCause); 8] = [
+            (
+                step_refused::<{ libc::EINVAL }>,
+                libc::EINVAL,
+                RefusalCause::Unsupported,
+            ),
+            (
+                step_refused::<{ libc::ENOSYS }>,
+                libc::ENOSYS,
+                RefusalCause::Unsupported,
+            ),
+            (
+                step_refused::<{ libc::ENOTTY }>,
+                libc::ENOTTY,
+                RefusalCause::Unsupported,
+            ),
+            (
+                step_refused::<{ libc::EOPNOTSUPP }>,
+                libc::EOPNOTSUPP,
+                RefusalCause::Unsupported,
+            ),
+            (
+                step_refused::<{ libc::EXDEV }>,
+                libc::EXDEV,
+                RefusalCause::OtherFilesystem,
+            ),
+            (
+                step_refused::<{ libc::EACCES }>,
+                libc::EACCES,
+                RefusalCause::AccessDenied,
+            ),
+            (
+                step_refused::<{ libc::EPERM }>,
+                libc::EPERM,
+                RefusalCause::NotPermitted,
+            ),
+            (
+                step_refused::<{ libc::EIO }>,
+                libc::EIO,
+                RefusalCause::Failed,
+            ),
+        ];
+        for (exclusive_rename, errno, cause) in answers {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, dst) = (dir.path().join("a.mkv"), dir.path().join("b.mkv"));
+            std::fs::write(&src, b"payload").unwrap();
+            let calls = NameCalls {
+                exclusive_rename,
+                ..shared_storage(FirstStep::ExclusiveRename)
+            };
+            let placed = place_no_overwrite_with(&src, &dst, &calls).unwrap();
+            if cause == RefusalCause::Unsupported {
+                assert!(
+                    matches!(placed, Placement::Placed(PlacedBy::ReservedRename { .. })),
+                    "{errno}: {placed:?}"
+                );
+                continue;
+            }
+            let Placement::Copy { why, error } = placed else {
+                panic!("{errno}: {placed:?}");
+            };
+            assert_eq!(
+                why,
+                StepsRefused {
+                    exclusive_rename: Some(refusal(cause, errno)),
+                    link: Some(refusal(RefusalCause::AccessDenied, libc::EACCES)),
+                    ..StepsRefused::default()
+                }
+            );
+            assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+            assert!(!dst.exists());
+            assert_eq!(std::fs::read(&src).unwrap(), b"payload");
+        }
+    }
+
+    // A rename over the reservation that fails takes the reservation with
+    // it and nothing else, and leaves the file to the steps after it.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_failed_rename_removes_only_its_own_reservation() {
+        fn another_took_the_name(
+            _: &Disk,
+            _: &Location,
+            dst: &Location,
+        ) -> crate::store::Result<()> {
+            let dst = dst.local_path().unwrap();
+            // Made before the reservation goes, so it is a file of its own.
+            let theirs = dst.with_extension("theirs");
+            std::fs::write(&theirs, b"")?;
+            std::fs::rename(&theirs, dst)?;
+            Err(io::Error::from_raw_os_error(libc::EIO).into())
+        }
+        fn another_wrote_into_it(
+            _: &Disk,
+            _: &Location,
+            dst: &Location,
+        ) -> crate::store::Result<()> {
+            std::fs::write(dst.local_path().unwrap(), b"theirs")?;
+            Err(io::Error::from_raw_os_error(libc::EIO).into())
+        }
+        let renames: [(NameCall, Option<&[u8]>); 3] = [
+            (step_refused::<{ libc::EIO }>, None),
+            (another_took_the_name, Some(b"")),
+            (another_wrote_into_it, Some(b"theirs")),
+        ];
+        for (rename, left) in renames {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, dst) = (dir.path().join("a.mkv"), dir.path().join("b.mkv"));
+            std::fs::write(&src, b"payload").unwrap();
+            let calls = NameCalls {
+                rename,
+                ..shared_storage(FirstStep::ExclusiveRename)
+            };
+            let placed = place_no_overwrite_with(&src, &dst, &calls);
+            assert_eq!(std::fs::read(&src).unwrap(), b"payload");
+            assert_eq!(std::fs::read(&dst).ok().as_deref(), left);
+            if left.is_some() {
+                assert_eq!(placed.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                continue;
+            }
+            let Placement::Copy { why, .. } = placed.unwrap() else {
+                panic!("nothing placed the file");
+            };
+            assert_eq!(
+                why.reserved_rename,
+                Some(refusal(RefusalCause::Failed, libc::EIO))
+            );
+
+            // A link the mount does make is the next step.
+            let calls = NameCalls {
+                link: Disk::hard_link_blocking,
+                ..calls
+            };
+            assert!(matches!(
+                place_no_overwrite_with(&src, &dst, &calls).unwrap(),
+                Placement::Placed(PlacedBy::Link)
+            ));
+            assert_eq!(std::fs::read(&dst).unwrap(), b"payload");
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn an_exclusive_rename_places_a_file_by_name_and_never_over_another() {
@@ -2086,31 +2574,68 @@ mod tests {
         let dst = dir.path().join("complete/a.mkv");
         std::fs::write(&src, b"payload").unwrap();
         let inode = std::fs::metadata(&src).unwrap().ino();
-        let placed = place_by_exclusive_rename(&src, &dst, exclusive_rename_native);
-        assert!(matches!(placed, Some(Ok(Placement::Placed))));
-        assert!(!src.exists());
-        assert_eq!(std::fs::metadata(&dst).unwrap().ino(), inode);
+        // Whichever goes first, a denied link leaves the file to it.
+        for first in [FirstStep::ExclusiveRename, FirstStep::Link] {
+            let calls = NameCalls {
+                first,
+                link: step_refused::<{ libc::EACCES }>,
+                ..NameCalls::system()
+            };
+            assert!(matches!(
+                place_no_overwrite_with(&src, &dst, &calls).unwrap(),
+                Placement::Placed(PlacedBy::ExclusiveRename)
+            ));
+            assert!(!src.exists());
+            assert_eq!(std::fs::metadata(&dst).unwrap().ino(), inode);
 
-        // An occupied target is refused and both files stay as they were.
-        std::fs::write(&src, b"second").unwrap();
-        let refused = place_by_exclusive_rename(&src, &dst, exclusive_rename_native);
-        assert_eq!(
-            refused.unwrap().unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(std::fs::read(&src).unwrap(), b"second");
-        assert_eq!(std::fs::read(&dst).unwrap(), b"payload");
-
-        // A rename that cannot answer leaves the move to the later steps.
-        let cannot_answer: [ExclusiveRename; 3] = [
-            refuse::<{ libc::ENOSYS }>,
-            refuse::<{ libc::EXDEV }>,
-            refuse::<{ libc::EACCES }>,
-        ];
-        for exclusive in cannot_answer {
-            assert!(place_by_exclusive_rename(&src, &dst, exclusive).is_none());
+            // An occupied target is refused and both files stay.
+            std::fs::write(&src, b"second").unwrap();
+            let error = place_no_overwrite_with(&src, &dst, &calls).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&src).unwrap(), b"second");
+            assert_eq!(std::fs::read(&dst).unwrap(), b"payload");
+            std::fs::rename(&dst, &src).unwrap();
         }
-        assert_eq!(std::fs::read(&src).unwrap(), b"second");
+
+        // Where links are made and go first, a link places it.
+        assert!(matches!(
+            place_no_overwrite_with(
+                &src,
+                &dst,
+                &NameCalls {
+                    first: FirstStep::Link,
+                    ..NameCalls::system()
+                }
+            )
+            .unwrap(),
+            Placement::Placed(PlacedBy::Link)
+        ));
+    }
+
+    // Between two filesystems only a copy goes, and no name is reserved.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_move_across_filesystems_is_left_to_a_copy() {
+        for first in [FirstStep::ExclusiveRename, FirstStep::Link] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, dst) = (dir.path().join("a.mkv"), dir.path().join("b.mkv"));
+            std::fs::write(&src, b"payload").unwrap();
+            let calls = NameCalls {
+                first,
+                exclusive_rename: step_refused::<{ libc::EXDEV }>,
+                link: step_refused::<{ libc::EXDEV }>,
+                rename: |_, _, _| panic!("a rename across filesystems"),
+            };
+            let Placement::Copy { why, .. } = place_no_overwrite_with(&src, &dst, &calls).unwrap()
+            else {
+                panic!("a move by name across filesystems");
+            };
+            assert_eq!(
+                why.link,
+                Some(refusal(RefusalCause::OtherFilesystem, libc::EXDEV))
+            );
+            assert!(!dst.exists());
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]

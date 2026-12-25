@@ -58,6 +58,7 @@ pub use backend::{
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 pub(crate) use error::hard_link as link_refusal;
+pub(crate) use error::rename_not_offered;
 pub use error::{Cause, DiskError, Result};
 pub use folder::{DiskFolder, Names};
 use location::Storage;
