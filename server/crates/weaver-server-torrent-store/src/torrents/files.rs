@@ -16,7 +16,6 @@
 // sweep that runs only while any is open.
 
 use std::collections::HashSet;
-use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +29,9 @@ use super::layout::PieceLayout;
 use super::model::Renamed;
 use super::shared::{Doubt, Shared};
 use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use weaver_server_disk::store::CacheHint;
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location};
 
 // What every torrent's file calls and the handle pool did since the process
 // started: one relaxed add per call, read by a scrape without a lock. The
@@ -121,7 +123,7 @@ pub(crate) const IDLE: Duration = Duration::from_secs(240);
 
 struct Handle {
     key: u64,
-    file: Arc<File>,
+    file: Arc<DiskFile>,
     used: Instant,
     // When it was last used, in uses: the least recently used is the one
     // with the lowest, whatever the clock says.
@@ -157,7 +159,7 @@ fn key() -> u64 {
 
 impl Handles {
     // The handle under `key`, marked used now.
-    fn used(&mut self, key: u64, now: Instant) -> Option<Arc<File>> {
+    fn used(&mut self, key: u64, now: Instant) -> Option<Arc<DiskFile>> {
         self.turns += 1;
         let turn = self.turns;
         let handle = self.open.iter_mut().find(|handle| handle.key == key)?;
@@ -184,8 +186,8 @@ impl HandlePool {
     fn open(
         &'static self,
         key: u64,
-        open: impl FnOnce() -> io::Result<File>,
-    ) -> io::Result<Arc<File>> {
+        open: impl FnOnce() -> io::Result<DiskFile>,
+    ) -> io::Result<Arc<DiskFile>> {
         let now = Instant::now();
         if let Some(file) = self.handles().used(key, now) {
             return Ok(file);
@@ -260,54 +262,10 @@ impl HandlePool {
     }
 }
 
-pub(crate) fn write_all_at(file: &File, offset: u64, bytes: &[u8]) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileExt;
-        file.write_all_at(bytes, offset)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileExt;
-        let mut written = 0usize;
-        while written < bytes.len() {
-            // A zero-byte `seek_write` is no progress, and looping on it
-            // would never end.
-            let progress = file.seek_write(&bytes[written..], offset + written as u64)?;
-            if progress == 0 {
-                return Err(io::Error::from(io::ErrorKind::WriteZero));
-            }
-            written += progress;
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn read_exact_at(file: &File, offset: u64, out: &mut [u8]) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileExt;
-        file.read_exact_at(out, offset)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileExt;
-        let mut read = 0usize;
-        while read < out.len() {
-            let progress = file.seek_read(&mut out[read..], offset + read as u64)?;
-            if progress == 0 {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-            }
-            read += progress;
-        }
-        Ok(())
-    }
-}
-
 // Where the files are, what each is named there, and the keys their
 // handles to read are open under.
 struct At {
-    dir: PathBuf,
+    dir: Location,
     // Each file's path under the directory now; none for padding, which is
     // never on disk. Changed only under the write lock, by a rename.
     names: Arc<Vec<Option<PathBuf>>>,
@@ -324,7 +282,7 @@ struct At {
 }
 
 impl At {
-    fn new(dir: PathBuf, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
+    fn new(dir: Location, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
         Self {
             dir,
             reads: (0..names.len()).map(|_| AtomicU64::new(key())).collect(),
@@ -407,6 +365,25 @@ pub(super) fn slashed(path: &Path) -> String {
 // do.
 const NAME_PART_BYTES: usize = 255;
 
+/// A name a file or folder of a torrent cannot have, and why.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the name {name:?} is not valid: {why}")]
+pub struct NameFault {
+    pub name: String,
+    pub why: NameWhy,
+}
+
+/// Why a name is not one a torrent's file or folder can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NameWhy {
+    #[error("a part of it is longer than 255 bytes")]
+    LongPart,
+    #[error("it holds a control character")]
+    ControlCharacter,
+    #[error("it must be a path inside the torrent's folder, each part a name")]
+    Outside,
+}
+
 /// A name an operator gives a torrent's file or folder, components joined
 /// by `/`, as a path under the torrent's folder, or why it cannot be one:
 /// what [`relative`] asks of a metainfo name, and of each part what
@@ -414,23 +391,20 @@ const NAME_PART_BYTES: usize = 255;
 /// 255 bytes, and no control character. Nothing is cleaned: an empty part,
 /// `.` or `..` is refused, not dropped. The one check of every name given,
 /// at every entry point, and of every name read back.
-pub fn valid_name(name: &str) -> io::Result<PathBuf> {
-    let invalid = |why: &str| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("the name {name:?} is not valid: {why}"),
-        )
+pub fn valid_name(name: &str) -> Result<PathBuf, NameFault> {
+    let invalid = |why| NameFault {
+        name: name.to_owned(),
+        why,
     };
     for part in name.split('/') {
         if part.len() > NAME_PART_BYTES {
-            return Err(invalid("a part of it is longer than 255 bytes"));
+            return Err(invalid(NameWhy::LongPart));
         }
         if part.chars().any(|c| (c as u32) < 32 || c as u32 == 127) {
-            return Err(invalid("it holds a control character"));
+            return Err(invalid(NameWhy::ControlCharacter));
         }
     }
-    relative(name)
-        .map_err(|_| invalid("it must be a path inside the torrent's folder, each part a name"))
+    relative(name).map_err(|_| invalid(NameWhy::Outside))
 }
 
 // Each file's path under the directory, by file index; padding has none.
@@ -470,14 +444,14 @@ fn names_of(layout: &PieceLayout, renamed: &Renamed) -> io::Result<(Names, Names
 impl Files {
     // The files of `layout`, named as `renamed` says where it names them,
     // under `dir`: the one way a torrent's files are made.
-    pub fn new(layout: &PieceLayout, renamed: &Renamed, dir: PathBuf) -> io::Result<Self> {
+    pub fn new(layout: &PieceLayout, renamed: &Renamed, dir: Location) -> io::Result<Self> {
         Self::in_pool(layout, renamed, dir, &SHARED)
     }
 
     pub(crate) fn in_pool(
         layout: &PieceLayout,
         renamed: &Renamed,
-        dir: PathBuf,
+        dir: Location,
         pool: &'static HandlePool,
     ) -> io::Result<Self> {
         let (original, names) = names_of(layout, renamed)?;
@@ -495,7 +469,7 @@ impl Files {
     }
 
     // The directory the files are under now.
-    pub fn dir(&self) -> PathBuf {
+    pub fn dir(&self) -> Location {
         self.at().dir.clone()
     }
 
@@ -512,7 +486,7 @@ impl Files {
 
     // Where the file is now; none for padding.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn path(&self, file: usize) -> Option<PathBuf> {
+    pub fn path(&self, file: usize) -> Option<Location> {
         let at = self.at();
         let name = at.names.get(file)?.as_ref()?;
         Some(at.dir.join(name))
@@ -534,8 +508,9 @@ impl Files {
         let at = self.at();
         let name = at.name(file)?;
         at.read()?;
-        let handle = self.pool.open(at.key(file), || {
-            beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
+        let key = at.key(file);
+        let handle = self.pool.open(key, || {
+            beneath::open_file(&at.dir, name, Access::Read).map_err(Into::into)
         })?;
         counted(
             &self.ends[file].read,
@@ -546,7 +521,7 @@ impl Files {
         );
         #[cfg(any(test, feature = "test-support"))]
         READS.with(|reads| reads.set(reads.get() + 1));
-        read_exact_at(&handle, offset, out)
+        self.told(key, handle.read_exact_at(offset, out))
     }
 
     // The file's `len` bytes from `offset` are about to be read in order:
@@ -561,7 +536,7 @@ impl Files {
             return;
         }
         if let Ok(handle) = self.pool.open(at.key(file), || {
-            beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
+            beneath::open_file(&at.dir, name, Access::Read).map_err(Into::into)
         }) {
             advise_will_need(&handle, offset, len);
         }
@@ -573,8 +548,9 @@ impl Files {
         let at = self.at();
         let name = at.name(file)?;
         at.read()?;
-        let handle = self.pool.open(at.key(file), || {
-            beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
+        let key = at.key(file);
+        let handle = self.pool.open(key, || {
+            beneath::open_file(&at.dir, name, Access::Read).map_err(Into::into)
         })?;
         let len = outs.iter().map(|out| out.len()).sum();
         counted(
@@ -586,7 +562,19 @@ impl Files {
         );
         #[cfg(any(test, feature = "test-support"))]
         READS.with(|reads| reads.set(reads.get() + 1));
-        weaver_torrent::storage::filesystem::pread_exact_vectored(&handle, offset, outs)
+        self.told(key, handle.read_exact_vectored_at(offset, outs))
+    }
+
+    // What a read through the handle under `key` came to. One whose storage
+    // went away answers nothing again, so it is let go, and the next read
+    // opens the file afresh.
+    fn told(&self, key: u64, read: weaver_server_disk::store::Result<()>) -> io::Result<()> {
+        read.map_err(|error| {
+            if error.cause() == Cause::Offline {
+                self.pool.forget(&[key]);
+            }
+            error.into()
+        })
     }
 
     // How many bytes the file holds on disk, by its size alone: none when
@@ -618,7 +606,7 @@ impl Files {
 
     // Where the files are now, or none while a move holds them: a caller
     // that must not wait out a move asks this.
-    pub fn dir_unless_moving(&self) -> Option<PathBuf> {
+    pub fn dir_unless_moving(&self) -> Option<Location> {
         match self.at.try_read() {
             Ok(at) => Some(at.dir.clone()),
             Err(std::sync::TryLockError::Poisoned(at)) => Some(at.into_inner().dir.clone()),
@@ -628,7 +616,7 @@ impl Files {
 
     // The files `files` names under `dir`, to have their times taken off
     // this thread.
-    pub fn stamping(&self, dir: PathBuf, files: Vec<u32>) -> Stamping {
+    pub fn stamping(&self, dir: Location, files: Vec<u32>) -> Stamping {
         let at = self.at();
         let names = files
             .into_iter()
@@ -642,7 +630,7 @@ impl Files {
     pub fn release(&self) {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         self.pool.forget(&at.keys());
-        let dir = std::mem::take(&mut at.dir);
+        let dir = std::mem::replace(&mut at.dir, Location::local(""));
         *at = At::new(dir, Arc::clone(&at.names), at.shut);
     }
 
@@ -660,7 +648,7 @@ impl Files {
     // bytes is served, from the moment the lock is let go.
     pub fn relocate<T, E>(
         &self,
-        relocate: impl FnOnce(&Path) -> Result<(PathBuf, T), E>,
+        relocate: impl FnOnce(&Location) -> Result<(Location, T), E>,
         shut: impl FnOnce(Result<&T, &E>) -> bool,
     ) -> Result<T, E> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
@@ -691,7 +679,7 @@ impl Files {
         &self,
         changes: &[(usize, String)],
         outputs: &[String],
-        shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+        shared: impl Fn(&Location, &[Location]) -> Result<Shared, Doubt>,
         folders: &super::protected::Protected,
         before: impl FnOnce(),
         record: impl FnOnce(&super::rename::Done<'_>) -> Result<(), super::rename::RenameRefusal>,
@@ -705,7 +693,7 @@ impl Files {
         // Every handle was let go: fresh keys whatever the outcome.
         let names = names.map(Arc::new);
         let kept = Arc::clone(&at.names);
-        let dir = std::mem::take(&mut at.dir);
+        let dir = std::mem::replace(&mut at.dir, Location::local(""));
         *at = At::new(dir, names.as_ref().map_or(kept, Arc::clone), at.shut);
         names.map(|_| ())
     }
@@ -732,7 +720,7 @@ pub struct Placed<'a> {
 
 impl Placed<'_> {
     // Where the file is; an error for padding, which is never on disk.
-    pub fn path(&self, file: usize) -> io::Result<PathBuf> {
+    pub fn path(&self, file: usize) -> io::Result<Location> {
         Ok(self.at.dir.join(self.at.name(file)?))
     }
 
@@ -774,8 +762,8 @@ impl Placed<'_> {
 // are there, relative to it, `""` for `dir` itself; none when it is not
 // there. A name that cannot be a path under `dir` is never written, so it is
 // not looked for.
-pub fn folders_there(dir: &Path, names: &[String]) -> Vec<String> {
-    if !dir.is_dir() {
+pub fn folders_there(dir: &Location, names: &[String]) -> Vec<String> {
+    if !is_folder(dir) {
         return Vec::new();
     }
     let mut there = vec![String::new()];
@@ -786,7 +774,7 @@ pub fn folders_there(dir: &Path, names: &[String]) -> Vec<String> {
             if folder.is_empty() || !seen.insert(folder.to_path_buf()) {
                 break;
             }
-            if dir.join(folder).is_dir() {
+            if is_folder(&dir.join(folder)) {
                 there.push(folder.to_string_lossy().into_owned());
             }
         }
@@ -795,11 +783,21 @@ pub fn folders_there(dir: &Path, names: &[String]) -> Vec<String> {
 }
 
 // Whether any torrent file named one of `names` is there under `dir`.
-pub fn any_there(dir: &Path, names: &[String]) -> bool {
-    names
-        .iter()
-        .filter_map(|name| relative(name).ok())
-        .any(|name| std::fs::symlink_metadata(dir.join(name)).is_ok())
+pub fn any_there(dir: &Location, names: &[String]) -> bool {
+    let there = |name| Disk::local().stat_entry_blocking(&dir.join(name)).is_ok();
+    let mut names = names.iter().filter_map(|name| relative(name).ok());
+    let Some(first) = names.next() else {
+        return false;
+    };
+    // The folder is looked at only where the first is not there: one that is
+    // missing holds none of the others.
+    there(first) || (is_folder(dir) && names.any(there))
+}
+
+fn is_folder(at: &Location) -> bool {
+    Disk::local()
+        .stat_blocking(at)
+        .is_ok_and(|found| found.is_folder())
 }
 
 // A file's modified time as the database keeps it, nanoseconds since the
@@ -815,7 +813,7 @@ pub fn stamp(modified: Option<std::time::SystemTime>) -> Option<i64> {
 
 // Files whose times a checkpoint takes, where they are as it is taken.
 pub struct Stamping {
-    dir: PathBuf,
+    dir: Location,
     names: Vec<(u32, PathBuf)>,
 }
 
@@ -849,45 +847,33 @@ thread_local! {
     pub static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-// The advice call with offsets of 64 bits: 32-bit Android's `off_t` is 32
-// bits, and a file past 2 GiB must still be advised.
-#[cfg(target_os = "linux")]
-use libc::{off_t as advice_off_t, posix_fadvise};
-#[cfg(target_os = "android")]
-use libc::{off64_t as advice_off_t, posix_fadvise64 as posix_fadvise};
-
 // The system is told the file's `len` bytes from `offset` are about to be
 // read, and starts reading them. Advice only: a refusal changes nothing.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn advise_will_need(file: &File, offset: u64, len: u64) {
-    use std::os::fd::AsRawFd;
-
+fn advise_will_need(file: &DiskFile, offset: u64, len: u64) {
     // The system reads ahead no more per call than the device's largest
     // request, 128 KiB on many, so the range is told in steps of that.
     const STEP: u64 = 128 << 10;
     let mut at = offset;
     let end = offset.saturating_add(len);
     while at < end {
-        let (Ok(from), Ok(step)) = (
-            advice_off_t::try_from(at),
-            advice_off_t::try_from(STEP.min(end - at)),
-        ) else {
+        let told = file.hint(CacheHint::WillNeed, at, STEP.min(end - at));
+        // An offset past what the system can hold: so is every one after.
+        if told.is_err_and(|error| error.cause() == Cause::Other(io::ErrorKind::InvalidInput)) {
             return;
-        };
-        // SAFETY: the descriptor is open for as long as `file` is
-        // borrowed, and the call only advises the system about its cache.
-        let _ = unsafe { posix_fadvise(file.as_raw_fd(), from, step, libc::POSIX_FADV_WILLNEED) };
+        }
         at += STEP;
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn advise_will_need(_file: &File, _offset: u64, _len: u64) {}
+fn advise_will_need(_file: &DiskFile, _offset: u64, _len: u64) {}
 
 #[cfg(test)]
 mod tests {
     use super::super::layout::PieceFile;
     use super::*;
+    use weaver_server_disk::store::OpenMode;
 
     fn layout(names: &[(&str, u64)]) -> PieceLayout {
         PieceLayout::new(
@@ -914,13 +900,10 @@ mod tests {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
+        let file = Disk::local()
+            .open_blocking(&Location::local(path), OpenMode::ReadWrite)
             .unwrap();
-        write_all_at(&file, offset, bytes).unwrap();
+        file.write_all_at(offset, bytes).unwrap();
     }
 
     // A file reads back what was written to it where its name places it; a
@@ -931,7 +914,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a/b.bin", 8), ("c.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -956,7 +939,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 8), (".pad/4", 4), ("c.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -991,7 +974,7 @@ mod tests {
                 Files::in_pool(
                     &layout(&[(name, 1)]),
                     &Renamed::new(),
-                    dir.path().into(),
+                    Location::local(dir.path()),
                     pool()
                 )
                 .is_err(),
@@ -1009,7 +992,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool,
         )
         .unwrap();
@@ -1056,7 +1039,7 @@ mod tests {
                 ("in/ok.bin", 6),
             ]),
             &Renamed::new(),
-            save.clone(),
+            Location::local(save.clone()),
             pool(),
         )
         .unwrap();
@@ -1123,8 +1106,7 @@ mod tests {
             "a\u{7f}",
             &"x".repeat(256),
         ] {
-            let error = valid_name(name).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+            assert_eq!(valid_name(name).unwrap_err().name, name);
         }
     }
 
@@ -1136,7 +1118,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a/b.bin", 4), ("c.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1161,7 +1143,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1180,7 +1162,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4), (".pad/4", 4), ("s/b.bin", 4), ("c.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1228,7 +1210,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4), ("b.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1248,7 +1230,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4), ("b.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1261,16 +1243,11 @@ mod tests {
                 |_, _| Ok(Shared::default()),
                 &Default::default(),
                 || {},
-                |_| {
-                    Err(super::super::rename::RenameRefusal::new(
-                        RenameCode::RenameFailed,
-                        "the names could not be kept",
-                    ))
-                },
+                |_| Err(super::super::rename::RenameCause::NoRow.into()),
             )
             .unwrap_err();
         assert_eq!(refused.code, RenameCode::RenameFailed);
-        assert_eq!(refused.message, "the names could not be kept");
+        assert_eq!(refused.cause, super::super::rename::RenameCause::NoRow);
         assert!(!dir.path().join("n").exists());
         assert_eq!(std::fs::read(dir.path().join("a.bin")).unwrap(), b"aaaa");
         assert_eq!(std::fs::read(dir.path().join("b.bin")).unwrap(), b"bbbb");
@@ -1289,7 +1266,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("k/a.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1318,7 +1295,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1349,7 +1326,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4), ("out/b.bin", 4)]),
             &Renamed::new(),
-            save.clone(),
+            Location::local(save.clone()),
             pool(),
         )
         .unwrap();
@@ -1371,13 +1348,23 @@ mod tests {
     fn a_kept_name_is_read_back_and_a_bad_one_refused() {
         let dir = tempfile::tempdir().unwrap();
         let kept = Renamed::from([(0, "x/y.bin".to_owned())]);
-        let files =
-            Files::in_pool(&layout(&[("a.bin", 4)]), &kept, dir.path().into(), pool()).unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4)]),
+            &kept,
+            Location::local(dir.path()),
+            pool(),
+        )
+        .unwrap();
         assert_eq!(files.placed().path(0).unwrap(), dir.path().join("x/y.bin"));
         let bad = Renamed::from([(0, "../y.bin".to_owned())]);
-        let error = Files::in_pool(&layout(&[("a.bin", 4)]), &bad, dir.path().into(), pool())
-            .err()
-            .unwrap();
+        let error = Files::in_pool(
+            &layout(&[("a.bin", 4)]),
+            &bad,
+            Location::local(dir.path()),
+            pool(),
+        )
+        .err()
+        .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

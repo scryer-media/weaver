@@ -8,4 +8,4 @@ pub mod model;
 pub mod refusal;
 pub use countries::{CountryCodes, country_name};
 pub use model::*;
-pub use refusal::VpnProviderRefusal;
+pub use refusal::{VpnProviderRefusal, VpnProviderRefusalCode};

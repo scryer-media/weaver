@@ -17,7 +17,7 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import type { FailedRequest } from "@/lib/refusal";
 import { postingIds } from "@/next/testids";
 import { DetailBlock, EmptyState, KeyValueRow } from "../../components/chrome";
-import { Dialog } from "../../components/Dialog";
+import { Dialog, DismissButton } from "../../components/Dialog";
 import {
   PrimaryButton,
   SecondaryButton,
@@ -263,7 +263,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     );
   }
   if (!layers) {
-    return <EmptyState loading title={t("next.common.loading")} body="" />;
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
 
   const adjusted = Object.keys(layerInput(draft.overrides)).length > 0;
@@ -621,9 +621,9 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
         onDismiss={() => setProfileName(null)}
         footer={
           <>
-            <SecondaryButton onClick={() => setProfileName(null)}>
+            <DismissButton onClick={() => setProfileName(null)}>
               {t("action.cancel")}
-            </SecondaryButton>
+            </DismissButton>
             <PrimaryButton
               icon="save"
               disabled={busy || (profileName ?? "").trim() === ""}

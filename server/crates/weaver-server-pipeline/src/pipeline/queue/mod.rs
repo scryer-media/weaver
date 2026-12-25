@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex};
+use weaver_server_disk::store::Location;
 
 use tokio::sync::watch;
 
@@ -271,8 +272,8 @@ impl Globals {
 #[derive(Clone, PartialEq, Eq)]
 pub struct RuntimePaths {
     pub data: std::path::PathBuf,
-    pub intermediate: std::path::PathBuf,
-    pub complete: std::path::PathBuf,
+    pub intermediate: Location,
+    pub complete: Location,
 }
 
 pub struct JobRow {
@@ -467,7 +468,7 @@ impl JobRow {
                 )
             });
         if propagation.is_some() {
-            job.download_wait_reason = Some(crate::jobs::handle::PROPAGATION_WAIT_REASON.into());
+            job.download_wait_reason = Some(crate::jobs::wait_reason::WaitCode::Propagation.into());
             job.download_retry_at_epoch_ms = propagation;
         }
         // A pause or resume the pipeline has not applied yet is already the

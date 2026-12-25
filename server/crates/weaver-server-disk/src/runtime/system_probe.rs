@@ -6,6 +6,9 @@
 // Runs once at startup to build a [`SystemProfile`] describing the host
 // machine. All subprocess calls use [`std::process::Command`] (blocking)
 // since this only executes once during initialization.
+//
+// disk-guard: reads `/proc` and `/sys` and times raw file calls to
+// profile this machine. Host inspection, not work on a stored file.
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 use std::path::Component;
@@ -18,13 +21,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::system_profile::*;
 use crate::operations::{LateClassification, StorageCapacity};
+use crate::store::Location;
 use tracing::{debug, info, warn};
 
 // Probe the running system and return a fully measured [`SystemProfile`].
 //
 // Detection is best-effort: any individual probe that fails silently
 // falls back to a safe default rather than aborting startup.
-pub async fn detect(output_dir: &Path) -> (SystemProfile, Option<LateClassification>) {
+pub async fn detect(output_dir: &Location) -> (SystemProfile, Option<LateClassification>) {
     let (mut profile, late) = detect_startup_profile(output_dir).await;
     let measured = startup_disk_measurement(output_dir);
     profile.disk.random_read_iops = measured.random_read_iops;
@@ -65,11 +69,11 @@ pub fn detect_cpu_and_memory() -> (CpuProfile, MemoryProfile) {
 // nothing, is unknown, and comes back as the classification to settle once
 // the disk owner exists.
 pub async fn detect_startup_profile(
-    output_dir: &Path,
+    output_dir: &Location,
 ) -> (SystemProfile, Option<LateClassification>) {
     let (cpu, memory) = detect_cpu_and_memory();
     let ((storage_class, filesystem), late) =
-        match StorageCapacity::startup_classification(output_dir.to_path_buf()).await {
+        match StorageCapacity::startup_classification(output_dir.clone()).await {
             Ok(class) => (class, None),
             Err(late) => (
                 (
@@ -719,13 +723,20 @@ const PROBE_READ_COUNT: usize = 200;
 // benchmark and e2e runs neither wait on it nor read a stored result. Other-
 // wise a measurement stored within the last seven days is used as is, and a
 // missing, unreadable or older one is measured again and stored.
-pub fn startup_disk_measurement(dir: &Path) -> DiskMeasurement {
+pub fn startup_disk_measurement(dir: &Location) -> DiskMeasurement {
     if let Some(pinned) = startup_iops_override() {
         debug!(iops = pinned, "disk probe skipped: WEAVER_STARTUP_IOPS");
         return DiskMeasurement {
             random_read_iops: pinned,
         };
     }
+    // A share is not measured, and answers as a disk whose probe could not
+    // run.
+    let Some(dir) = dir.local_path() else {
+        return DiskMeasurement {
+            random_read_iops: DISK_PROBE_FALLBACK_IOPS,
+        };
+    };
     stored_or_measured_disk_profile(dir, SystemTime::now, measure_disk_profile)
 }
 
@@ -1224,34 +1235,14 @@ impl Drop for StartupDiskGateOpener {
     }
 }
 
-// The kind of storage comes from the one place that reads it for every
-// volume, the writer's included; only the filesystem's name is read here.
+// The kind of storage and the filesystem, each from the one place that reads
+// it for everyone.
 fn detect_disk_info(output_dir: &Path) -> (StorageClass, FilesystemType) {
-    let storage_class = storage_class_of(crate::operations::disk::storage_kind(output_dir));
-
-    #[cfg(target_os = "macos")]
-    let filesystem = macos_filesystem(output_dir);
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let filesystem = {
-        let target = std::fs::canonicalize(output_dir)
-            .or_else(|_| std::fs::canonicalize(output_dir.parent().unwrap_or(Path::new("/"))))
-            .unwrap_or_else(|_| Path::new("/").to_path_buf());
-        linux_filesystem_type(&target)
-    };
-
-    #[cfg(windows)]
-    let filesystem = windows_filesystem(output_dir);
-
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android",
-        windows
-    )))]
-    let filesystem = FilesystemType::Unknown(String::new());
-
-    (storage_class, filesystem)
+    use crate::operations::disk::{filesystem, storage_kind};
+    (
+        storage_class_of(storage_kind(output_dir)),
+        filesystem(output_dir),
+    )
 }
 
 // The report's name for a kind of storage.
@@ -1262,133 +1253,6 @@ fn storage_class_of(kind: crate::operations::disk::StorageKind) -> StorageClass 
         StorageKind::Rotational => StorageClass::Hdd,
         StorageKind::Network => StorageClass::Network,
         StorageKind::Unknown => StorageClass::Unknown,
-    }
-}
-
-// Windows: the volume behind the directory answers the filesystem name.
-#[cfg(windows)]
-fn windows_filesystem(output_dir: &Path) -> FilesystemType {
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
-
-    let target = std::fs::canonicalize(output_dir)
-        .or_else(|_| std::fs::canonicalize(output_dir.parent().unwrap_or(Path::new("."))))
-        .unwrap_or_else(|_| output_dir.to_path_buf());
-    let wide: Vec<u16> = target
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    let mut volume_root = [0u16; 260];
-    // SAFETY: both buffers are valid for the lengths passed.
-    let ok = unsafe {
-        GetVolumePathNameW(
-            wide.as_ptr(),
-            volume_root.as_mut_ptr(),
-            volume_root.len() as u32,
-        )
-    };
-    if ok == 0 {
-        return FilesystemType::Unknown(String::new());
-    }
-
-    let mut fs_name = [0u16; 64];
-    // SAFETY: `volume_root` is NUL-terminated; the name buffer is sized as passed.
-    let ok = unsafe {
-        GetVolumeInformationW(
-            volume_root.as_ptr(),
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            fs_name.as_mut_ptr(),
-            fs_name.len() as u32,
-        )
-    };
-    if ok == 0 {
-        return FilesystemType::Unknown(String::new());
-    }
-    let len = fs_name
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(fs_name.len());
-    let name = std::ffi::OsString::from_wide(&fs_name[..len])
-        .to_string_lossy()
-        .into_owned();
-    parse_filesystem_type(&name)
-}
-
-// macOS: the mount's own record names its filesystem.
-#[cfg(target_os = "macos")]
-fn macos_filesystem(output_dir: &Path) -> FilesystemType {
-    crate::operations::disk::filesystem_name(output_dir)
-        .map_or(FilesystemType::Unknown(String::new()), |name| {
-            parse_filesystem_type(&name)
-        })
-}
-
-// Detect filesystem type on Linux from /proc/mounts.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn linux_filesystem_type(path: &Path) -> FilesystemType {
-    let mounts = match std::fs::read_to_string("/proc/mounts") {
-        Ok(m) => m,
-        Err(_) => return FilesystemType::Unknown(String::new()),
-    };
-
-    let path_str = path.to_string_lossy();
-
-    // Find the longest mount point that is a prefix of our path.
-    let mut best_mount = "";
-    let mut best_fstype = "";
-
-    for line in mounts.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let mount_point = parts[1];
-        let fstype = parts[2];
-
-        if path_str.starts_with(mount_point) && mount_point.len() > best_mount.len() {
-            best_mount = mount_point;
-            best_fstype = fstype;
-        }
-    }
-
-    parse_filesystem_type(best_fstype)
-}
-
-// Map a filesystem name string to our enum.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    windows
-))]
-fn parse_filesystem_type(s: &str) -> FilesystemType {
-    let lower = s.to_lowercase();
-    if lower.contains("apfs") {
-        FilesystemType::Apfs
-    } else if lower.contains("ext4") {
-        FilesystemType::Ext4
-    } else if lower == "xfs" {
-        FilesystemType::Xfs
-    } else if lower.contains("zfs") {
-        FilesystemType::Zfs
-    } else if lower.contains("btrfs") {
-        FilesystemType::Btrfs
-    } else if lower.contains("ntfs") {
-        FilesystemType::Ntfs
-    } else if lower.contains("nfs") {
-        FilesystemType::Nfs
-    } else if lower.contains("smb") || lower.contains("cifs") {
-        FilesystemType::Smb
-    } else if s.is_empty() {
-        FilesystemType::Unknown(String::new())
-    } else {
-        FilesystemType::Unknown(s.to_string())
     }
 }
 

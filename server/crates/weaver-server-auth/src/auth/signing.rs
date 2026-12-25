@@ -25,7 +25,7 @@ pub enum SigningKeyError {
     #[error("no encryption master key is set; tokens cannot be signed")]
     MissingMasterKey,
     #[error("signing key derivation failed: {0}")]
-    Derivation(String),
+    Derivation(weaver_server_db::persistence::encryption::SealFault),
 }
 
 impl From<SigningKeyError> for StateError {

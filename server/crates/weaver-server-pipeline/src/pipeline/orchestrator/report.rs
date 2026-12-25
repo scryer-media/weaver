@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::hold::JobFault;
+use crate::jobs::job_failure::JobFailure;
 use crate::pipeline::queue::Change;
 
 impl Pipeline {
@@ -51,7 +53,9 @@ impl Pipeline {
         } else {
             &state.status
         };
-        let error = self.reported_error(state);
+        let failure = self.reported_failure(state);
+        let cause = failure.as_ref().map(JobFailure::code);
+        let error = failure.map(|failure| failure.to_string());
         let retry_at = self
             .download_wait_by_job
             .get(&job_id)
@@ -78,19 +82,19 @@ impl Pipeline {
                 return false;
             };
             let reason = self.stored_wait_reason(row, login_refusals);
-            let download_state = if reason.as_deref()
-                == Some(crate::pipeline::nzb_admission::NZB_SLOT_WAIT_REASON)
-            {
-                crate::DownloadState::Queued
-            } else {
-                crate::jobs::model::runtime_lanes_from_status_snapshot(status).0
-            };
+            let download_state =
+                if reason == Some(crate::jobs::wait_reason::WaitCode::NzbSlot.into()) {
+                    crate::DownloadState::Queued
+                } else {
+                    crate::jobs::model::runtime_lanes_from_status_snapshot(status).0
+                };
             let report = &row.report;
             let job = &report.job;
             job.status == *status
-                && job.error.as_deref() == error
+                && job.failure_cause == cause
+                && job.error == error
                 && job.download_state == download_state
-                && job.download_wait_reason.as_deref() == reason.as_deref()
+                && job.download_wait_reason == reason
                 && job.download_retry_at_epoch_ms == retry_at
                 && job.send_wait == send_wait
                 && job.output_share == output_share
@@ -118,19 +122,19 @@ impl Pipeline {
         self.awaiting_queue_script_barrier(state.job_id) && state.status == JobStatus::Downloading
     }
 
-    fn reported_error<'a>(&self, state: &'a JobState) -> Option<&'a str> {
-        if let JobStatus::Failed { error } = &state.status {
-            Some(error)
-        } else if state.status == JobStatus::Partial {
-            // What a partial delivery lacks, as its verdict words it.
-            state
+    // Why a job that has ended ended, what a partial delivery lacks, or what
+    // holds a job whose restore is blocked.
+    fn reported_failure(&self, state: &JobState) -> Option<JobFailure> {
+        match &state.status {
+            JobStatus::Failed { error } => Some(error.clone()),
+            JobStatus::Partial => state
                 .delivered
                 .as_ref()
-                .and_then(|verdict| verdict.shortfall_message.as_deref())
-        } else if self.blocked_restores.contains_key(&state.job_id) {
-            state.failure_error.as_deref()
-        } else {
-            None
+                .and_then(|verdict| verdict.shortfall.clone()),
+            _ if self.blocked_restores.contains_key(&state.job_id) => {
+                state.failure_error.as_ref().map(JobFault::failure)
+            }
+            _ => None,
         }
     }
 
@@ -157,10 +161,10 @@ impl Pipeline {
                 row.report.moving = moving;
                 row.report.nzb_admitted = self.nzb_admitted.contains(&job_id);
                 let reason = self.stored_wait_reason(&row, login_refusals);
-                if reason.as_deref() == Some(crate::pipeline::nzb_admission::NZB_SLOT_WAIT_REASON) {
+                if reason == Some(crate::jobs::wait_reason::WaitCode::NzbSlot.into()) {
                     row.report.job.download_state = crate::DownloadState::Queued;
                 }
-                row.report.job.download_wait_reason = reason.map(std::borrow::Cow::into_owned);
+                row.report.job.download_wait_reason = reason;
                 row.report.download_active = download_active;
                 row.report.download_work_pending = download_work_pending;
                 row.report.observed_byte_at_ms = row
@@ -310,6 +314,7 @@ impl Pipeline {
         };
         let download_wait = self.download_wait_by_job.get(&state.job_id);
         let (disk_need_bytes, disk_free_bytes) = self.disk_figures(state.job_id);
+        let failure = self.reported_failure(state);
         Some(JobInfo {
             send_wait: self.share_sends.wait_of(job_id),
             output_share: self.share_sends.output_of(job_id),
@@ -318,10 +323,10 @@ impl Pipeline {
             protocol: crate::jobs::model::Protocol::Nzb,
             job_hash: Some(state.job_hash),
             name: state.spec.name.clone(),
-            error: self.reported_error(state).map(str::to_owned),
+            failure_cause: failure.as_ref().map(JobFailure::code),
+            error: failure.map(|failure| failure.to_string()),
             download_wait_reason: self
-                .dispatch_wait_reason(state.job_id, self.login_refusal_view())
-                .map(std::borrow::Cow::into_owned),
+                .dispatch_wait_reason(state.job_id, self.login_refusal_view()),
             download_retry_at_epoch_ms: download_wait.and_then(|wait| wait.retry_at_epoch_ms),
             status,
             download_state,
@@ -366,7 +371,7 @@ impl Pipeline {
             password: state.spec.password.clone(),
             category: state.spec.category.clone(),
             metadata: state.spec.metadata.clone(),
-            output_dir: Some(state.working_dir.display().to_string()),
+            output_dir: Some(state.working_dir.to_string()),
             server_attribution: state.server_attribution.contributions().to_vec(),
             disk_need_bytes,
             disk_free_bytes,

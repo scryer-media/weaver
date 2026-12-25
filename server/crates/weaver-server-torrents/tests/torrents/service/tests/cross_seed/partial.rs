@@ -320,11 +320,11 @@ struct Spoiled {
 }
 
 impl Links for Spoiled {
-    fn clone_file(&self, _: &File, _: &Path) -> io::Result<Linked> {
+    fn clone_file(&self, _: &DiskFile, _: &Location) -> io::Result<Linked> {
         Ok(Linked::Unsupported)
     }
 
-    fn hard_link(&self, source: &Path, to: &Path) -> io::Result<Linked> {
+    fn hard_link(&self, source: &Location, to: &Location) -> io::Result<Linked> {
         let linked = hard_link_exclusive(source, to)?;
         if self.left.fetch_sub(1, Ordering::AcqRel) == 1 {
             use std::io::Write;

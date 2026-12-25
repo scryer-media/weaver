@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -67,7 +68,7 @@ impl HistoryDeleteManager {
                 let ids = dedupe_ids(&input.ids);
                 if ids.is_empty() {
                     return Err(graphql_error(
-                        "INVALID_INPUT",
+                        RefusalCode::InvalidInput,
                         "history delete requires at least one id",
                     ));
                 }
@@ -82,7 +83,7 @@ impl HistoryDeleteManager {
                     )
                 })
                 .await
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
                 .map_err(map_insert_error)?;
 
                 HistoryDeleteAcceptance {
@@ -97,7 +98,7 @@ impl HistoryDeleteManager {
                     db.accept_all_history_delete(input.delete_files, file_delete_authorized)
                 })
                 .await
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
                 .map_err(map_insert_error)?;
 
                 HistoryDeleteAcceptance {
@@ -117,9 +118,11 @@ impl HistoryDeleteManager {
         if let Err(error) =
             tokio::task::spawn_blocking(move || db.recover_running_history_delete_operations())
                 .await
-                .map_err(|join_error| graphql_error("INTERNAL", join_error.to_string()))
+                .map_err(|join_error| graphql_error(RefusalCode::Internal, join_error.to_string()))
                 .and_then(|result| {
-                    result.map_err(|db_error| graphql_error("INTERNAL", db_error.to_string()))
+                    result.map_err(|db_error| {
+                        graphql_error(RefusalCode::Internal, db_error.to_string())
+                    })
                 })
         {
             tracing::error!(error = ?error, "failed to recover background history deletes");
@@ -478,7 +481,7 @@ fn left_in_place_note(outcome: &weaver_server_core::HistoryDeleteOutcome) -> Opt
     let dirs: Vec<String> = outcome
         .left_in_place
         .iter()
-        .map(|dir| dir.display().to_string())
+        .map(ToString::to_string)
         .collect();
     Some(format!(
         "record deleted; working directory left in place: {}",
@@ -500,12 +503,12 @@ fn dedupe_ids(ids: &[u64]) -> Vec<u64> {
 fn map_insert_error(error: HistoryDeleteOperationInsertError) -> async_graphql::Error {
     match error {
         HistoryDeleteOperationInsertError::EmptyTargets => {
-            graphql_error("INVALID_INPUT", error.to_string())
+            graphql_error(RefusalCode::InvalidInput, error.to_string())
         }
         HistoryDeleteOperationInsertError::MissingRows
         | HistoryDeleteOperationInsertError::LockedTargets
         | HistoryDeleteOperationInsertError::NoHistoryRows => {
-            graphql_error("CONFLICT", error.to_string())
+            graphql_error(RefusalCode::Conflict, error.to_string())
         }
         HistoryDeleteOperationInsertError::State(state_error) => graphql_error(
             crate::observability::state_code(&state_error),
@@ -523,6 +526,7 @@ mod tests {
     use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
     use weaver_server_core::settings::service::SettingsServiceQueries;
     use weaver_server_core::{JobHistoryRow, JobId};
+    use weaver_server_disk::store::Location;
 
     fn history(job_id: u64) -> JobHistoryRow {
         JobHistoryRow {
@@ -532,7 +536,8 @@ mod tests {
             job_id,
             job_hash: None,
             name: format!("job-{job_id}"),
-            status: "complete".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,
@@ -602,7 +607,9 @@ mod tests {
                 .join(format!("history-{id}"));
             tokio::fs::create_dir_all(&output_dir).await.unwrap();
             tokio::fs::write(
-                weaver_server_core::jobs::working_dir::working_dir_marker_path(&output_dir),
+                weaver_server_core::jobs::working_dir::working_dir_marker_path(&Location::local(
+                    &output_dir,
+                )),
                 [],
             )
             .await
@@ -629,7 +636,9 @@ mod tests {
         })
         .await;
         tokio::fs::write(
-            weaver_server_core::jobs::working_dir::working_dir_marker_path(&dirs[&21]),
+            weaver_server_core::jobs::working_dir::working_dir_marker_path(&Location::local(
+                &dirs[&21],
+            )),
             format!("weaver-job-v1:{}:{}\n", 99_999, "0".repeat(64)),
         )
         .await
@@ -680,8 +689,11 @@ mod tests {
         std::fs::create_dir(&gone).unwrap();
         let file = gone.join("a.bin");
         std::fs::write(&file, b"payload").unwrap();
-        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(&gone, JobId(41))
-            .unwrap();
+        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
+            &Location::local(&gone),
+            JobId(41),
+        )
+        .unwrap();
         let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
 
         let mut row = history(41);
@@ -705,8 +717,7 @@ mod tests {
                 &[],
                 &[],
                 None,
-                &[],
-            )
+                &[], &Default::default(),)
             .unwrap();
         let sql = db.datastore();
         SqlRuntime::execute(sql.write_exec(), "DELETE FROM torrent_file_paths", &[])
@@ -879,7 +890,7 @@ mod tests {
         assert!(operation.file_delete_authorized);
 
         weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-            &output_dir,
+            &Location::local(&output_dir),
             weaver_server_core::JobId(8),
         )
         .unwrap();
@@ -906,7 +917,7 @@ mod tests {
         std::fs::create_dir(&owned).unwrap();
         std::fs::write(owned.join("movie.mkv"), b"movie").unwrap();
         weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-            &owned,
+            &Location::local(&owned),
             weaver_server_core::JobId(30),
         )
         .unwrap();
@@ -1013,13 +1024,13 @@ mod tests {
         use weaver_server_core::bandwidth::PruneFiles;
         let db = Database::open_in_memory().unwrap();
         for (id, status) in [
-            (1, "complete"),
-            (2, "failed"),
-            (3, "cancelled"),
-            (4, "failed"),
+            (1, weaver_server_core::jobs::model::HistoryStatus::Complete),
+            (2, weaver_server_core::jobs::model::HistoryStatus::Failed),
+            (3, weaver_server_core::jobs::model::HistoryStatus::Cancelled),
+            (4, weaver_server_core::jobs::model::HistoryStatus::Failed),
         ] {
             let mut row = history(id);
-            row.status = status.into();
+            row.status = status;
             db.insert_job_history(&row).unwrap();
         }
         let notification = db.history_delete_notification();
@@ -1065,7 +1076,7 @@ mod tests {
         std::fs::create_dir(&output_dir).unwrap();
         std::fs::write(output_dir.join("payload.bin"), b"keep me").unwrap();
         weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-            &output_dir,
+            &Location::local(&output_dir),
             weaver_server_core::JobId(11),
         )
         .unwrap();

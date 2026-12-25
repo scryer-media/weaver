@@ -12,12 +12,13 @@ use weaver_server_core::shares::discovery::{
     FoundBy, FoundServer, SearchOutcome, SearchState, ServerSearch, ServerSearches,
 };
 use weaver_server_core::shares::{
-    DEFAULT_SMB_PORT, RoutedLister, SendOutcome, ShareHost, ShareLister, SharesPersistenceQueries,
-    list_host_shares,
+    About, DEFAULT_SMB_PORT, RoutedLister, SendOutcome, ShareHost, ShareLister,
+    SharesPersistenceQueries, list_host_shares,
 };
 
 use crate::auth::AdminGuard;
 use crate::observability::refusal_error;
+use crate::refusal_code::RefusalCode;
 use crate::smb_shares::{ShareRefusal, SmbShareTestOutcome, stored};
 
 /// Where the search for SMB servers stands.
@@ -242,7 +243,9 @@ impl SmbDiscoveryMutation {
         searches(ctx)?
             .start()
             .map(SmbServerSearch::from)
-            .map_err(|refused| crate::auth::graphql_error("INTERNAL", refused.to_string()))
+            .map_err(|refused| {
+                crate::auth::graphql_error(RefusalCode::Internal, refused.to_string())
+            })
     }
 
     /// Sign in to a server and list its shares. A saved share's server is
@@ -280,7 +283,7 @@ impl SmbDiscoveryMutation {
                 shares,
             },
             Err(error) => SmbHostSharesResult {
-                outcome: SendOutcome::of(error, &host.host).into(),
+                outcome: SendOutcome::of(error, About::Whole(&host.host)).into(),
                 shares: Vec::new(),
             },
         })

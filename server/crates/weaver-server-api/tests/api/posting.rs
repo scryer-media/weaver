@@ -4,12 +4,13 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use std::path::PathBuf;
+use weaver_server_core::persistence::WriteLabel;
 
 use async_graphql::Response;
 use serde_json::Value;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::posting::PostingService;
-use weaver_server_core::posting::store::{NewUploadJob, UploadKind};
+use weaver_server_core::posting::store::{NewUploadJob, PostingCode, UploadErrorCode, UploadKind};
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
 
@@ -225,7 +226,10 @@ async fn an_ended_job_shows_its_accepted_articles_and_real_totals() {
                         bytes: 500,
                         articles: 8,
                     }),
-                    error: Some(("POSTING_PART_FAILED".to_owned(), "refused".to_owned())),
+                    error: Some((
+                        UploadErrorCode::Unknown("POSTING_PART_FAILED".to_owned()),
+                        "refused".to_owned(),
+                    )),
                     failure: None,
                     nzb: None,
                 },
@@ -255,8 +259,10 @@ async fn an_ended_job_shows_its_accepted_articles_and_real_totals() {
 // article (a refused login) answers no Message-ID, sends or Message-IDs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_job_answers_its_reason_and_last_try() {
+    use weaver_posting::{PostFailureReason, PostStage};
     use weaver_server_core::posting::store::{
-        JobFailure, LastTry, MAX_FAILURE_FIELD_CHARS, Settle, UploadCounters, UploadStatus,
+        JobFailure, JobFailureReason, LastTry, MAX_FAILURE_FIELD_CHARS, Settle, UploadCounters,
+        UploadStatus,
     };
 
     let harness = TestHarness::new_with_posting(false).await;
@@ -272,7 +278,7 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
             settled_at: 1_700_000_001_000,
             counters: UploadCounters::default(),
             totals: None,
-            error: Some(("POSTING_POST_FAILED".to_owned(), "not delivered".to_owned())),
+            error: Some((PostingCode::PostFailed.into(), "not delivered".to_owned())),
             failure: Some(failure),
             nzb: None,
         };
@@ -281,11 +287,11 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
             .settle(
                 with_try,
                 settle(JobFailure {
-                    reason: "REJECTED".to_owned(),
+                    reason: JobFailureReason::Post(PostFailureReason::Rejected),
                     last_try: Some(LastTry {
                         server: Some(host),
                         message_id: Some("part@example.invalid".to_owned()),
-                        stage: "AWAITING_REPLY".to_owned(),
+                        stage: PostStage::AwaitingReply,
                         reply_code: Some(441),
                         reply_text: Some("posting failed".to_owned()),
                         sends: Some(2),
@@ -299,11 +305,11 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
             .settle(
                 refused,
                 settle(JobFailure {
-                    reason: "SERVER_REFUSED".to_owned(),
+                    reason: JobFailureReason::Post(PostFailureReason::ServerRefused),
                     last_try: Some(LastTry {
                         server: Some("news.example.invalid".to_owned()),
                         message_id: None,
-                        stage: "LOGIN".to_owned(),
+                        stage: PostStage::Login,
                         reply_code: Some(481),
                         reply_text: Some("Authentication failed".to_owned()),
                         sends: None,
@@ -317,7 +323,7 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
             .settle(
                 without,
                 settle(JobFailure {
-                    reason: "INPUT_CHANGED".to_owned(),
+                    reason: JobFailureReason::Post(PostFailureReason::InputChanged),
                     last_try: None,
                 }),
             )
@@ -708,7 +714,7 @@ async fn the_posting_switch_goes_back_off_when_its_routes_cannot_be_built() {
     assert!(harness.handle.proxy_runtime().is_some());
     // The route reload reads this table; without it the reload fails.
     let datastore = harness.db.datastore();
-    SqlRuntime::run_in_transaction(&datastore, "test.drop_egresses", |tx| {
+    SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
         Box::pin(async move { tx.execute("DROP TABLE egress_interfaces", &[]).await })
     })
     .await
@@ -1078,7 +1084,7 @@ async fn save_route(
     let key = consumer.key();
     let policy = serde_json::to_string(&policy).unwrap();
     let datastore = harness.db.datastore();
-    SqlRuntime::run_in_transaction(&datastore, "test.save_route", move |tx| {
+    SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, move |tx| {
         let key = key.clone();
         let policy = policy.clone();
         Box::pin(async move {
@@ -1853,4 +1859,89 @@ async fn an_archive_password_is_read_by_an_admin_key_only() {
         .await;
     assert_no_errors(&page);
     assert!(response_data(&page)["uploadJobs"]["items"][0]["archivePassword"].is_null());
+}
+
+// A base folder on a share is taken where it lies in the complete folder or
+// a category's, and kept as the share's text for it. Anywhere else, or with
+// an input outside it, it is refused as a local one is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_base_folder_on_a_share_is_checked_by_where_it_lies() {
+    use weaver_server_core::categories::CategoryConfig;
+    use weaver_server_disk::store::test_shares::TestShare;
+    use weaver_server_disk::store::{Disk, OpenMode};
+
+    let share = TestShare::installed(1 << 20);
+    for folder in ["complete", "books", "complete-not", "elsewhere"] {
+        let show = share.root().join(folder).join("show");
+        Disk::local().create_dir_all(show.clone()).await.unwrap();
+        let file = Disk::local()
+            .open(show.join("a.bin"), OpenMode::CreateNew)
+            .await
+            .unwrap();
+        tokio::task::spawn_blocking(move || file.write_all_at(0, &[7; 4096]).unwrap())
+            .await
+            .unwrap();
+    }
+    let harness = TestHarness::new_with_posting(true).await;
+    {
+        let mut config = harness.config.write().await;
+        config.complete_dir = Some("/smb/nas/Media/complete".to_owned());
+        let mut books = CategoryConfig::named("books".to_owned());
+        books.dest_dir = Some("/smb/nas/Media/books".to_owned());
+        config.categories = vec![books];
+    }
+    let mutation = |base: &str, input: &str| {
+        format!(
+            r#"mutation {{ createPostingJob(input: {{
+                name: "show", baseDir: {base:?}, inputs: [{input:?}],
+                overrides: {{ groups: ["alt.binaries.test"], from: "p <p@example.invalid>" }}
+            }}) {{ id }} }}"#
+        )
+    };
+
+    for (base, input) in [
+        ("/smb/nas/Media/complete", "show"),
+        ("/smb/nas/Media/complete/show", "./a.bin"),
+        ("/smb/nas/Media/complete/show", "."),
+        ("/smb/nas/Media/books", "/smb/nas/Media/books/show/a.bin"),
+    ] {
+        let response = harness
+            .execute_as(&mutation(base, input), CallerScope::Control)
+            .await;
+        assert_no_errors(&response);
+        let id = response_data(&response)["createPostingJob"]["id"]
+            .as_u64()
+            .unwrap();
+        let service = service(&harness);
+        let row = service.job(id).await.unwrap().unwrap();
+        assert_eq!(row.base_dir, base);
+        assert!(row.total_bytes >= 4096);
+    }
+
+    for (base, input, expected) in [
+        ("/smb/nas/Media/elsewhere", "show", "FORBIDDEN"),
+        ("/smb/nas/Media/complete-not", "show", "FORBIDDEN"),
+        ("/smb/nas/Media", "complete/show", "FORBIDDEN"),
+        ("/smb/nas/Media/complete/gone", "show", "INVALID_INPUT"),
+        ("/smb/nas/Media/complete/show/a.bin", ".", "INVALID_INPUT"),
+        ("/smb/nas/Media/complete/../books", "show", "INVALID_INPUT"),
+        ("/smb/nas/Media/complete", "../books/show", "INVALID_INPUT"),
+        (
+            "/smb/nas/Media/complete",
+            "/smb/nas/Media/books/show",
+            "INVALID_INPUT",
+        ),
+        ("/smb/nas/Media/complete", "/show", "INVALID_INPUT"),
+    ] {
+        let response = harness
+            .execute_as(&mutation(base, input), CallerScope::Control)
+            .await;
+        assert_eq!(code(&response).as_deref(), Some(expected), "{base} {input}");
+    }
+
+    // An administrator may post from any folder, as on this machine.
+    let response = harness
+        .execute(&mutation("/smb/nas/Media/elsewhere", "show"))
+        .await;
+    assert_no_errors(&response);
 }

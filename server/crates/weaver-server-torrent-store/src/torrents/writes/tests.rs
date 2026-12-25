@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 
 use bytes::Bytes;
 use tokio::sync::Notify;
+use weaver_server_disk::store::Location;
 
 use super::{Done, Paid, Place, TorrentDisk, VolumeRoom, Writes};
 
@@ -13,7 +14,7 @@ use super::{Done, Paid, Place, TorrentDisk, VolumeRoom, Writes};
 // on a volume with room for two pieces of eight, less the share its
 // writes keep: one piece fits, a second does not.
 fn writes_in(dir: &Path) -> Writes {
-    let writes = TorrentDisk::alone().writes(1, dir);
+    let writes = TorrentDisk::alone().writes(1, &Location::local(dir));
     writes.volume().set_buffer_limits(16, 16);
     writes
 }
@@ -24,6 +25,28 @@ fn held(room: VolumeRoom) -> Paid {
         VolumeRoom::Unmetered => panic!("unmetered"),
         VolumeRoom::Refused => panic!("refused"),
     }
+}
+
+// A failure told to many pieces reads and classifies as the one the writer
+// met, and still holds it.
+#[test]
+fn a_failure_told_again_is_the_one_the_writer_met() {
+    use std::io;
+
+    use super::Gone;
+    let made = io::Error::new(io::ErrorKind::InvalidInput, "refused");
+    let gone = Gone(Arc::new(made));
+    for _ in 0..2 {
+        let told = gone.error();
+        assert_eq!(told.to_string(), "refused");
+        let told = told.downcast_ref::<io::Error>().unwrap();
+        assert_eq!(told.kind(), io::ErrorKind::InvalidInput);
+        let held = told.get_ref().unwrap().downcast_ref::<Arc<io::Error>>();
+        assert!(Arc::ptr_eq(held.unwrap(), &gone.0));
+    }
+    let said = Gone(Arc::new(io::Error::from_raw_os_error(28))).error();
+    let said = said.downcast_ref::<io::Error>().unwrap();
+    assert_eq!(said.raw_os_error(), Some(28));
 }
 
 // What a piece's writes came to, heard here; disconnected when it was
@@ -50,8 +73,8 @@ fn queue_piece(writes: &Writes, paid: Paid, path: &Path, done: Done) -> mpsc::Re
     };
     writes.queue_paying(paying, move |batch| {
         batch.write(0, 0, Bytes::from_static(b"abcdefgh"), || Place {
-            within: path.parent().unwrap_or(Path::new("")).to_path_buf(),
-            path,
+            within: Location::local(path.parent().unwrap_or(Path::new(""))),
+            path: Location::local(path),
         });
         batch.then(done, move |done| {
             let _ = seen.send(volume.unwritten_bytes());
@@ -186,8 +209,8 @@ fn a_dropped_reservation_is_given_back() {
 fn torrents_on_one_volume_share_its_read_turns() {
     let dir = tempfile::tempdir().unwrap();
     let disk = TorrentDisk::alone();
-    let one = disk.writes(1, dir.path());
-    let two = disk.writes(2, dir.path());
+    let one = disk.writes(1, &Location::local(dir.path()));
+    let two = disk.writes(2, &Location::local(dir.path()));
     let (a, b) = (one.read_turns(), two.read_turns());
     assert!(!a.whole_pieces());
     let held = Arc::clone(a.semaphore()).try_acquire_many_owned(8).unwrap();
@@ -205,8 +228,8 @@ fn torrents_on_one_volume_share_its_read_turns() {
 fn write_under(writes: &Writes, save: &Path, name: &str) -> anyhow::Result<()> {
     let (done, heard) = told();
     let place = Place {
-        path: save.join(name),
-        within: save.to_path_buf(),
+        path: Location::local(save.join(name)),
+        within: Location::local(save.to_path_buf()),
     };
     writes.queue(move |batch| {
         batch.write(0, 0, Bytes::from_static(b"ours"), || place);
@@ -232,7 +255,7 @@ fn a_write_through_a_link_that_leads_outside_is_refused() {
     symlink(away.join("secret"), save.join("file.bin")).unwrap();
     symlink(&away, save.join("dir")).unwrap();
     symlink(&away, save.join("mid/link")).unwrap();
-    let writes = TorrentDisk::alone().writes(1, &save);
+    let writes = TorrentDisk::alone().writes(1, &Location::local(&save));
     for name in ["file.bin", "dir/payload.bin", "mid/link/deep/payload.bin"] {
         let refused = write_under(&writes, &save, name).unwrap_err();
         assert!(
@@ -242,8 +265,8 @@ fn a_write_through_a_link_that_leads_outside_is_refused() {
         let grown = writes
             .grow(
                 Place {
-                    path: save.join(name),
-                    within: save.clone(),
+                    path: Location::local(save.join(name)),
+                    within: Location::local(save.clone()),
                 },
                 4,
             )

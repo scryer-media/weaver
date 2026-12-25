@@ -21,6 +21,7 @@ use crate::StateError;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::sql_runtime::StoreDatastore;
 use crate::persistence::sql_services::DatabaseServices;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 pub use weaver_server_db::persistence::connection::{
     SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
@@ -105,7 +106,6 @@ enum DbWriteCommand {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: Box<crate::history::JobHistoryRow>,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
         // The files the job left in its output that are not whole, relative
         // to the output folder; `None` when nothing could say which.
         incomplete_files: Option<Arc<[String]>>,
@@ -122,8 +122,7 @@ enum DbWriteCommand {
             weaver_server_base::jobs::ids::JobId,
             crate::history::JobHistoryRow,
         )>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
-        committed: oneshot::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>,
+        committed: oneshot::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, StateError>>,
     },
     // A torrent's job's history row, kept and tried again for want of room
     // as an NZB job's archive is. `retires` removes the torrent in the same
@@ -158,7 +157,7 @@ enum DbWriteCommand {
     // live on `Database` (e.g. `set_active_job_runtime` / `update_active_job`)
     // without duplicating them onto `DatabaseWriterExecutor`.
     Write {
-        label: &'static str,
+        label: WriteLabel,
         // The lane this write extends. Writes on one lane keep
         // their order while other lanes' writes run alongside; `None` makes
         // the write a barrier against every other queued write.
@@ -174,7 +173,7 @@ enum DbWriteCommand {
     // write queued after it on any of them, while every other lane runs
     // alongside it.
     LanesWrite {
-        label: &'static str,
+        label: WriteLabel,
         lanes: Arc<[WriteLane]>,
         op: LanesOp,
     },
@@ -233,7 +232,6 @@ struct KeptArchive {
     job_id: weaver_server_base::jobs::ids::JobId,
     history: Box<crate::history::JobHistoryRow>,
     typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-    failure_kind: Option<crate::history::HistoryFailureKind>,
     committed: Option<oneshot::Sender<()>>,
     of: ArchiveOf,
 }
@@ -343,7 +341,6 @@ fn archive_one(
         job_id,
         history,
         typed_terminal_cause,
-        failure_kind,
         of,
         ..
     } = archive;
@@ -361,7 +358,6 @@ fn archive_one(
             job_id,
             history,
             *typed_terminal_cause,
-            *failure_kind,
             incomplete_files.clone(),
         ),
         ArchiveOf::Torrent {
@@ -535,7 +531,6 @@ async fn execute_write_command(
             job_id,
             history,
             typed_terminal_cause,
-            failure_kind,
             incomplete_files,
             committed,
         } => {
@@ -546,7 +541,6 @@ async fn execute_write_command(
                     job_id,
                     history,
                     typed_terminal_cause,
-                    failure_kind,
                     committed,
                     of: ArchiveOf::ActiveJob { incomplete_files },
                 };
@@ -612,11 +606,7 @@ async fn execute_write_command(
         DbWriteCommand::RetryKeptArchives { from } => {
             retry_kept_archives(from, writer, writer_db).await;
         }
-        DbWriteCommand::ArchiveJobs {
-            jobs,
-            failure_kind,
-            committed,
-        } => {
+        DbWriteCommand::ArchiveJobs { jobs, committed } => {
             let writer = writer.clone();
             let archived_jobs: Vec<_> = jobs.iter().map(|(job_id, _)| *job_id).collect();
             let failed = tokio::task::spawn_blocking(move || {
@@ -628,7 +618,6 @@ async fn execute_write_command(
                         job_id,
                         &history,
                         None,
-                        failure_kind,
                         Default::default(),
                     ) {
                         Ok(Some(row)) => writer.cache_job_history_at(row, observed_generation),
@@ -639,7 +628,7 @@ async fn execute_write_command(
                                 error = %error,
                                 "failed to archive job on database writer path"
                             );
-                            failed.insert(job_id, error.to_string());
+                            failed.insert(job_id, error);
                         }
                     }
                 }
@@ -792,7 +781,7 @@ type PausedCheckpoints = BTreeMap<weaver_server_base::jobs::ids::JobId, Checkpoi
 // ended.
 async fn run_ordered_write(
     writer_db: &Database,
-    label: &'static str,
+    label: WriteLabel,
     op: WriteOp,
     committed: Option<oneshot::Sender<Result<(), super::error::WriteFailed>>>,
 ) {
@@ -800,9 +789,9 @@ async fn run_ordered_write(
     tokio::task::spawn_blocking(move || {
         // The waiter is told the kind with the message: a write the
         // disk had no room for is not a write that went wrong.
-        let outcome = op(&writer_db).map_err(|error| super::error::WriteFailed::from(&error));
+        let outcome = op(&writer_db).map_err(super::error::WriteFailed::from);
         if let Err(error) = &outcome {
-            tracing::warn!(label, error = %error, "failed to run ordered database write");
+            tracing::warn!(label = label.as_str(), error = %error, "failed to run ordered database write");
         }
         if let Some(committed) = committed {
             let _ = committed.send(outcome);
@@ -857,7 +846,6 @@ async fn archive_torrent(
             job_id,
             history,
             typed_terminal_cause: None,
-            failure_kind: None,
             committed: Some(committed),
             of: ArchiveOf::Torrent {
                 status,
@@ -1574,19 +1562,19 @@ fn prune_lane_tails(
 }
 
 impl DbWriteCommand {
-    // Stable bucket label. `Write` carries a caller-supplied `&'static str`, so
+    // Stable bucket label. `Write` carries the one its caller gave it, so
     // generic ordered writes stay distinguishable from each other.
-    fn label(&self) -> &'static str {
+    fn label(&self) -> WriteLabel {
         match self {
-            Self::ArchiveJob { .. } => "archive_job",
-            Self::ArchiveTorrent { .. } => "archive_torrent",
-            Self::ArchiveTorrents { .. } => "archive_torrents",
-            Self::ArchiveJobs { .. } => "archive_jobs",
-            Self::InsertJobEvents { .. } => "insert_job_events",
-            Self::Write { label, .. } | Self::LanesWrite { label, .. } => label,
-            Self::GraphCheckpoint { .. } => "save_graph_checkpoint",
-            Self::Flush { .. } => "flush",
-            Self::RetryKeptArchives { .. } => "retry_kept_archives",
+            Self::ArchiveJob { .. } => WriteLabel::ArchiveJob,
+            Self::ArchiveTorrent { .. } => WriteLabel::ArchiveTorrent,
+            Self::ArchiveTorrents { .. } => WriteLabel::ArchiveTorrents,
+            Self::ArchiveJobs { .. } => WriteLabel::ArchiveJobs,
+            Self::InsertJobEvents { .. } => WriteLabel::InsertJobEvents,
+            Self::Write { label, .. } | Self::LanesWrite { label, .. } => *label,
+            Self::GraphCheckpoint { .. } => WriteLabel::SaveGraphCheckpoint,
+            Self::Flush { .. } => WriteLabel::Flush,
+            Self::RetryKeptArchives { .. } => WriteLabel::RetryKeptArchives,
         }
     }
 }
@@ -1925,11 +1913,10 @@ impl Database {
             job_id,
             history: Box::new(history),
             typed_terminal_cause: None,
-            failure_kind: None,
             incomplete_files: None,
             committed: None,
         };
-        self.try_send_with_retry(command, "archive")
+        self.try_send_with_retry(command, WriteLabel::Archive)
     }
 
     // Queue the durable history archive and hand back a signal that fires once
@@ -1941,9 +1928,8 @@ impl Database {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: crate::history::JobHistoryRow,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
     ) -> Result<oneshot::Receiver<()>, StateError> {
-        self.try_queue_delivered_archive(job_id, history, typed_terminal_cause, failure_kind, None)
+        self.try_queue_delivered_archive(job_id, history, typed_terminal_cause, None)
     }
 
     // As `try_queue_archive_job_with_terminal_cause`, with the files the job
@@ -1954,7 +1940,6 @@ impl Database {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: crate::history::JobHistoryRow,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
         incomplete_files: Option<Arc<[String]>>,
     ) -> Result<oneshot::Receiver<()>, StateError> {
         let (committed_tx, committed_rx) = oneshot::channel();
@@ -1963,11 +1948,10 @@ impl Database {
                 job_id,
                 history: Box::new(history),
                 typed_terminal_cause,
-                failure_kind,
                 incomplete_files,
                 committed: Some(committed_tx),
             },
-            "archive",
+            WriteLabel::Archive,
         )?;
         Ok(committed_rx)
     }
@@ -2001,7 +1985,7 @@ impl Database {
                 committed,
                 kept,
             },
-            "archive",
+            WriteLabel::Archive,
         )?;
         Ok((written, held))
     }
@@ -2030,7 +2014,10 @@ impl Database {
             });
             waits.push((written, held));
         }
-        self.try_send_with_retry(DbWriteCommand::ArchiveTorrents { archives }, "archive")?;
+        self.try_send_with_retry(
+            DbWriteCommand::ArchiveTorrents { archives },
+            WriteLabel::Archive,
+        )?;
         Ok(waits)
     }
 
@@ -2056,9 +2043,10 @@ impl Database {
     // ordered write behind the writes already waiting. The caller counts
     // the kept archives and calls this only while it counts any.
     pub fn retry_kept_archives(&self, from: usize) {
-        if let Err(error) =
-            self.try_send_with_retry(DbWriteCommand::RetryKeptArchives { from }, "archive")
-        {
+        if let Err(error) = self.try_send_with_retry(
+            DbWriteCommand::RetryKeptArchives { from },
+            WriteLabel::Archive,
+        ) {
             tracing::warn!(error = %error, "failed to queue the kept history archives");
         }
     }
@@ -2072,17 +2060,17 @@ impl Database {
             weaver_server_base::jobs::ids::JobId,
             crate::history::JobHistoryRow,
         )>,
-        failure_kind: Option<crate::history::HistoryFailureKind>,
-    ) -> Result<oneshot::Receiver<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>, StateError>
-    {
+    ) -> Result<
+        oneshot::Receiver<BTreeMap<weaver_server_base::jobs::ids::JobId, StateError>>,
+        StateError,
+    > {
         let (committed_tx, committed_rx) = oneshot::channel();
         self.try_send_with_retry(
             DbWriteCommand::ArchiveJobs {
                 jobs,
-                failure_kind,
                 committed: committed_tx,
             },
-            "archive",
+            WriteLabel::Archive,
         )?;
         Ok(committed_rx)
     }
@@ -2097,7 +2085,7 @@ impl Database {
     // task; use it to call methods that live on `Database`.
     pub fn try_queue_write(
         &self,
-        label: &'static str,
+        label: WriteLabel,
         op: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
     ) -> Result<(), StateError> {
         let command = DbWriteCommand::Write {
@@ -2115,7 +2103,7 @@ impl Database {
     pub fn try_queue_job_write(
         &self,
         job_id: weaver_server_base::jobs::ids::JobId,
-        label: &'static str,
+        label: WriteLabel,
         op: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
     ) -> Result<(), StateError> {
         self.queue_job_write(job_id, label, op, None)
@@ -2127,7 +2115,7 @@ impl Database {
     pub fn try_queue_job_write_committed(
         &self,
         job_id: weaver_server_base::jobs::ids::JobId,
-        label: &'static str,
+        label: WriteLabel,
         op: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
     ) -> Result<oneshot::Receiver<Result<(), super::error::WriteFailed>>, StateError> {
         let (committed, rx) = oneshot::channel();
@@ -2138,7 +2126,7 @@ impl Database {
     fn queue_job_write(
         &self,
         job_id: weaver_server_base::jobs::ids::JobId,
-        label: &'static str,
+        label: WriteLabel,
         op: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
         committed: Option<oneshot::Sender<Result<(), super::error::WriteFailed>>>,
     ) -> Result<(), StateError> {
@@ -2160,7 +2148,7 @@ impl Database {
         job_id: weaver_server_base::jobs::ids::JobId,
     ) -> Result<oneshot::Receiver<()>, StateError> {
         let (reached, rx) = oneshot::channel();
-        self.try_queue_job_write(job_id, "job_writes_committed", move |_| {
+        self.try_queue_job_write(job_id, WriteLabel::JobWritesCommitted, move |_| {
             let _ = reached.send(());
             Ok(())
         })?;
@@ -2179,7 +2167,7 @@ impl Database {
                 job_id,
                 prepare: Box::new(prepare),
             },
-            "save_graph_checkpoint",
+            WriteLabel::SaveGraphCheckpoint,
         )
     }
 
@@ -2193,7 +2181,7 @@ impl Database {
     pub fn try_queue_jobs_write(
         &self,
         job_ids: &[weaver_server_base::jobs::ids::JobId],
-        label: &'static str,
+        label: WriteLabel,
         op: impl FnOnce(
             &Database,
             &BTreeSet<weaver_server_base::jobs::ids::JobId>,
@@ -2241,14 +2229,14 @@ impl Database {
         &self,
         op: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
     ) -> Result<(), StateError> {
-        const LABEL: &str = "active_server_attribution";
+        let label = WriteLabel::ActiveServerAttribution;
         let command = DbWriteCommand::Write {
-            label: LABEL,
+            label,
             lane: Some(WriteLane::ServerAttribution),
             op: Box::new(op),
             committed: None,
         };
-        self.try_send_with_retry(command, LABEL)
+        self.try_send_with_retry(command, label)
     }
 
     // Shared enqueue path for ordered writer commands. A write goes straight
@@ -2265,7 +2253,7 @@ impl Database {
     fn try_send_with_retry(
         &self,
         command: DbWriteCommand,
-        context: &'static str,
+        context: WriteLabel,
     ) -> Result<(), StateError> {
         let command = self.enqueue_write(command);
         let mut overflow = self
@@ -2389,7 +2377,10 @@ impl Database {
         &self,
         events: Vec<crate::history::JobEvent>,
     ) -> Result<(), StateError> {
-        self.try_send_with_retry(DbWriteCommand::InsertJobEvents { events }, "job_events")
+        self.try_send_with_retry(
+            DbWriteCommand::InsertJobEvents { events },
+            WriteLabel::JobEvents,
+        )
     }
 
     pub async fn flush_write_queue(&self) -> Result<(), StateError> {
@@ -2474,9 +2465,9 @@ fn next_in_line(overflow: &Mutex<Option<VecDeque<QueuedWrite>>>) -> Option<Queue
 }
 
 // No writer is left to take what still waits in the overflow line.
-fn close_line(overflow: &Mutex<Option<VecDeque<QueuedWrite>>>, context: &'static str) {
+fn close_line(overflow: &Mutex<Option<VecDeque<QueuedWrite>>>, context: WriteLabel) {
     tracing::warn!(
-        context,
+        context = context.as_str(),
         "database writer queue closed while retrying enqueue"
     );
     *overflow

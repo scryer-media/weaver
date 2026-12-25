@@ -6,11 +6,12 @@ use crate::history::model::{HistoryFilter, HistoryOrder, HistoryOrderKey};
 use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::record::JobHistoryRow;
+use crate::jobs::model::HistoryStatus;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlEngine, SqlRuntime};
 use weaver_server_history::history::queries::{
-    append_history_row_filter_predicates, archived_history_files_sql, history_completed_by_sql,
-    history_order_sql, history_status_ids_sql,
+    SentFiles, append_history_row_filter_predicates, archived_history_files_sql,
+    history_completed_by_sql, history_order_sql, history_status_ids_sql, sent_files_sql,
 };
 
 fn pair(key: &str, value: &str) -> (String, String) {
@@ -105,18 +106,45 @@ fn the_archived_files_page_is_served_by_the_primary_key() {
     }
 }
 
+// So is a page of what a job put on its share, whichever files it is of.
+#[test]
+fn the_sent_files_page_is_served_by_the_primary_key() {
+    let db = Database::open_in_memory().unwrap();
+    for which in [SentFiles::All, SentFiles::Whole] {
+        let (sql, args) = sent_files_sql(7, which, 4_000, 100);
+        let sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let datastore = db.datastore();
+        let detail = db
+            .run_sql_blocking_read(async move {
+                let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+                rows.iter()
+                    .map(|row| row.text("detail"))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .join("; ");
+        println!("sent files page plan, {which:?}: {detail}");
+        assert!(
+            detail.contains("SEARCH job_sent_files USING PRIMARY KEY (job_id=? AND ordinal>?)"),
+            "{detail}"
+        );
+        assert!(!detail.contains("SCAN"), "{detail}");
+        assert!(!detail.contains("TEMP B-TREE"), "{detail}");
+    }
+}
+
 // The id-only status read returns the ids, in the order, that decoding
 // whole rows did.
 #[test]
 fn the_status_id_read_matches_the_full_row_read() {
     let db = Database::open_in_memory().unwrap();
     for (job_id, status, completed_at) in [
-        (1, "complete", 50),
-        (2, "failed", 50),
-        (3, "partial", 10),
-        (4, "cancelled", 70),
-        (5, "complete", 90),
-        (6, "failed", 5),
+        (1, crate::jobs::model::HistoryStatus::Complete, 50),
+        (2, crate::jobs::model::HistoryStatus::Failed, 50),
+        (3, crate::jobs::model::HistoryStatus::Partial, 10),
+        (4, crate::jobs::model::HistoryStatus::Cancelled, 70),
+        (5, crate::jobs::model::HistoryStatus::Complete, 90),
+        (6, crate::jobs::model::HistoryStatus::Failed, 5),
     ] {
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
@@ -124,7 +152,8 @@ fn the_status_id_read_matches_the_full_row_read() {
             job_id,
             job_hash: None,
             name: format!("status-{job_id}"),
-            status: status.into(),
+            status,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,
@@ -146,13 +175,18 @@ fn the_status_id_read_matches_the_full_row_read() {
     }
     db.set_nzbget_history_hidden(2, true).unwrap();
     for statuses in [
-        vec!["failed", "partial"],
-        vec!["complete"],
-        vec!["failed", "partial", "complete", "cancelled"],
+        vec![HistoryStatus::Failed, HistoryStatus::Partial],
+        vec![HistoryStatus::Complete],
+        vec![
+            HistoryStatus::Failed,
+            HistoryStatus::Partial,
+            HistoryStatus::Complete,
+            HistoryStatus::Cancelled,
+        ],
     ] {
         let full = db
             .list_job_history(&HistoryFilter {
-                statuses: Some(statuses.iter().map(|status| status.to_string()).collect()),
+                statuses: Some(statuses.clone()),
                 ..Default::default()
             })
             .unwrap()
@@ -237,7 +271,12 @@ fn sort_history_rows_matches_the_database_order() {
         "",
     ];
     let statuses = [
-        "complete", "Paused", "failed", "COMPLETE", "partial", "weird",
+        "complete",
+        "cancelled",
+        "failed",
+        "complete",
+        "partial",
+        "weird",
     ];
     let categories = [
         None,
@@ -248,14 +287,15 @@ fn sort_history_rows_matches_the_database_order() {
         Some("anime"),
     ];
     for job_id in 1..=48u64 {
-        // As stored: no writer uses most of these words.
-        db.insert_stored_job_history(&JobHistoryRow {
+        // As stored: no writer uses `weird`.
+        let row = JobHistoryRow {
             output_share: None,
             failure: None,
             job_id,
             job_hash: None,
             name: names[(job_id % 8) as usize].to_string(),
-            status: statuses[(job_id % 6) as usize].to_string(),
+            status: crate::jobs::model::HistoryStatus::Failed,
+            failure_cause: None,
             error_message: None,
             total_bytes: job_id % 5,
             downloaded_bytes: 0,
@@ -282,8 +322,9 @@ fn sort_history_rows_matches_the_database_order() {
             server_attribution: None,
             archived_at: None,
             protocol: crate::jobs::Protocol::Nzb,
-        })
-        .unwrap();
+        };
+        db.insert_stored_job_history(&row, statuses[(job_id % 6) as usize])
+            .unwrap();
     }
     // Each row's stored full release name, which the merge sorts by.
     let datastore = db.datastore();

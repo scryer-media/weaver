@@ -226,7 +226,7 @@ export function I2pPanel() {
           </SecondaryButton>
         </div>
       ) : (
-        <p className="px-4 py-3 sm:px-6">{t("next.settings.loadingBody")}</p>
+        <p className="px-4 py-3 sm:px-6">{t("next.common.loading")}</p>
       )}
     </>
   );

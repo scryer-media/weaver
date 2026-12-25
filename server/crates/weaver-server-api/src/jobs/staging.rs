@@ -12,6 +12,7 @@ use async_graphql::UploadValue;
 use weaver_nzb::Nzb;
 
 use crate::auth::CallerIdentity;
+use crate::refusal_code::RefusalCode;
 use weaver_server_core::MAX_TORRENT_FILE_BYTES;
 use weaver_server_core::auth::generate_api_key;
 use weaver_server_core::ingest::classify::{
@@ -462,12 +463,19 @@ pub(crate) fn is_upload_too_large(error: &Error) -> bool {
 // anything else is bad input.
 pub(crate) fn upload_refusal(error: SubmitNzbError) -> async_graphql::Error {
     let code = match &error {
-        SubmitNzbError::Upload(io) if is_upload_too_large(io) => "UPLOAD_TOO_LARGE",
-        SubmitNzbError::Save(_) => "INTERNAL",
-        SubmitNzbError::Fetch(_) => "FETCH_FAILED",
+        SubmitNzbError::Upload(io) if is_upload_too_large(io) => RefusalCode::UploadTooLarge,
+        SubmitNzbError::Save(_) => RefusalCode::Internal,
+        SubmitNzbError::Fetch(_) => RefusalCode::FetchFailed,
         SubmitNzbError::State(state) => crate::observability::state_code(state),
         SubmitNzbError::Scheduler(scheduler) => crate::observability::scheduler_code(scheduler),
-        _ => "INVALID_INPUT",
+        SubmitNzbError::Parse(_)
+        | SubmitNzbError::Empty
+        | SubmitNzbError::Upload(_)
+        | SubmitNzbError::NotXml
+        | SubmitNzbError::Invalid(_)
+        | SubmitNzbError::InvalidCategory(_)
+        | SubmitNzbError::DuplicateBlocked { .. }
+        | SubmitNzbError::IdempotencyConflict { .. } => RefusalCode::InvalidInput,
     };
     crate::auth::graphql_error(code, error.to_string())
 }
@@ -731,7 +739,7 @@ mod tests {
                 "INTERNAL",
             ),
             (
-                SubmitNzbError::Fetch("connection refused".into()),
+                weaver_server_core::ingest::NzbFetchFault::Empty.into(),
                 "FETCH_FAILED",
             ),
         ];

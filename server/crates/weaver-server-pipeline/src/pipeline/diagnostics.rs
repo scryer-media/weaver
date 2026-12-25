@@ -425,7 +425,7 @@ impl Pipeline {
                         .unwrap_or(0),
                     in_download_pass: self.active_download_passes.contains(job_id),
                     finalizing_download: self.jobs_finalizing_download.contains(job_id),
-                    download_wait_reason: wait.map(|wait| wait.reason.to_string()),
+                    download_wait_reason: wait.map(|wait| wait.reason.as_str().to_string()),
                     download_wait_pending: wait.map(|wait| wait.pending_count),
                     slot: slots.get(job_id).map(|slot| slot.code().to_string()),
                     slot_disk_need_bytes: slots.get(job_id).and_then(|slot| slot.disk_figures().0),

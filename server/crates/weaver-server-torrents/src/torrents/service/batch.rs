@@ -5,6 +5,7 @@
 //! the batch changes, one pass of the queue and one publish, ending where
 //! the same actions taken one at a time end.
 
+use super::cause::InvalidCause;
 use super::disk_room::DiskHeld;
 use super::fault::Shared;
 use super::intake::Resolving;
@@ -73,16 +74,15 @@ impl TorrentSetting {
                     .flatten()
                     .find(|limit| i64::try_from(*limit).is_err())
                 {
-                    return Err(ActionError::Invalid(format!(
-                        "a limit of {limit} bytes a second is past the largest, {}",
-                        i64::MAX
-                    )));
+                    return Err(ActionError::Invalid(InvalidCause::RateLimit(limit)));
                 }
                 Ok(self)
             }
             Self::Policy(policy) => {
                 if let Some(policy) = &policy {
-                    policy.validate().map_err(ActionError::Invalid)?;
+                    policy
+                        .validate()
+                        .map_err(|why| ActionError::Invalid(InvalidCause::SeedingPolicy(why)))?;
                 }
                 Ok(Self::Policy(SeedingPolicy::kept(policy)))
             }
@@ -458,9 +458,7 @@ impl TorrentService {
             if update.name.is_some() || !matches!(update.password, FieldUpdate::Unchanged) {
                 outcome.insert(
                     job_id,
-                    Err(ActionError::Invalid(
-                        "a torrent keeps its name and has no password".into(),
-                    )),
+                    Err(ActionError::Invalid(InvalidCause::KeepsItsName)),
                 );
                 continue;
             }
@@ -486,7 +484,9 @@ impl TorrentService {
                         None => {
                             outcome.insert(
                                 job_id,
-                                Err(ActionError::Invalid(format!("no category {name}"))),
+                                Err(ActionError::Invalid(InvalidCause::NoCategory(
+                                    name.to_owned(),
+                                ))),
                             );
                             continue;
                         }

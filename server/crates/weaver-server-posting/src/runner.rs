@@ -9,23 +9,27 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use weaver_server_disk::store::Location;
 
 use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
     ArchivePassword, CHECKPOINT_FORMAT_VERSION, CHECKPOINT_FORMATS_READ, JobContext, JobError,
-    JobPlan, PLAN_FORMATS_READ, PostCheckpoint, PostJobError, PostingBuffer, ResumeSink,
-    RunOptions, decode_plan, run_job,
+    JobPlan, PLAN_FORMATS_READ, PostCheckpoint, PostJobError, PostingBuffer, ResumeError,
+    ResumeSink, RunOptions, SaveFault, SourceFiles, decode_plan, run_job,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{OnDemandSpace, StorageCapacity, StorageRoot};
 use weaver_server_disk::operations::room_wait::Disk;
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
-use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::store::StartedQueued;
-use weaver_server_posting_store::{JobFailure, Settle, UploadCounters, UploadKind, UploadStatus};
+use weaver_server_posting_store::{
+    JobFailure, JobFailureReason, PostingCode, Settle, UploadCounters, UploadErrorCode, UploadKind,
+    UploadStatus,
+};
 
 use crate::files;
 use crate::lanes::{LiveLanes, job_servers};
@@ -33,6 +37,7 @@ use crate::service::{
     Inner, LiveJob, StopReason, delete_staging, failure, failure_detail, staging_of,
 };
 use crate::sizing::{PlanSize, held_on_disk, staging_left};
+use crate::sources::{JobFolder, StagingFolder};
 
 // What a look at the queue came to.
 enum Turn {
@@ -61,6 +66,9 @@ struct Ready {
     recorded: u64,
     // The staging folder its row records, for a job that started before.
     staging: Option<PathBuf>,
+    // Where a first start stages now, when not under the intermediate
+    // folder.
+    aside: Option<PathBuf>,
     client: Arc<NntpClient>,
     connections: usize,
     // The ids of the servers the job chose, in its order; empty for every
@@ -78,7 +86,7 @@ enum Pick {
 pub(crate) enum Failure {
     Job(JobError),
     Nzb(std::io::Error),
-    Panicked(String),
+    Panicked(tokio::task::JoinError),
 }
 
 pub(crate) struct RunEnd {
@@ -106,7 +114,7 @@ struct DiskWait {
     capacity: Option<Arc<StorageCapacity>>,
     reserve: u64,
     roots: HashMap<StorageRoot, RootWait>,
-    paths: HashMap<PathBuf, PathWait>,
+    paths: HashMap<Location, PathWait>,
 }
 
 // The wait on one root's disk, and whether the walk under way kept a job
@@ -297,7 +305,7 @@ struct Walk {
     fresh: Option<Option<u64>>,
     started: VecDeque<StartedQueued>,
     started_end: bool,
-    keys: Vec<(PathBuf, Option<Disk>)>,
+    keys: Vec<(Location, Option<Disk>)>,
     refusals: Vec<(Disk, StartRefused)>,
 }
 
@@ -373,13 +381,13 @@ impl Walk {
     // The disk the folder holding `staging` lies on, looked up once per
     // walk; `None` while that is not known.
     async fn key(&mut self, capacity: &StorageCapacity, staging: &str) -> Option<DiskKey> {
-        let staging = Path::new(staging);
+        let staging = Location::from_text(staging);
         let folder = staging.parent().unwrap_or(staging);
-        if let Some((_, disk)) = self.keys.iter().find(|(held, _)| held == folder) {
+        if let Some((_, disk)) = self.keys.iter().find(|(held, _)| *held == folder) {
             return disk.clone().map(DiskKey);
         }
-        let disk = Disk::look_up(capacity, folder).await;
-        self.keys.push((folder.to_path_buf(), disk.clone()));
+        let disk = Disk::look_up(capacity, &folder).await;
+        self.keys.push((folder, disk.clone()));
         disk.map(DiskKey)
     }
 
@@ -429,20 +437,24 @@ impl DiskKey {
     fn job_disk(&self, staging: &str) -> Disk {
         match &self.0 {
             Disk::Root(root) => Disk::Root(*root),
-            Disk::Path(_) => Disk::Path(PathBuf::from(staging)),
+            Disk::Path(_) => Disk::Path(Location::from_text(staging)),
         }
     }
 }
 
-// The disk a job's staging lands on: the intermediate root's for a job that
-// never started, else the disk its recorded folder lies on, a root's or its
-// own. A folder whose disk cannot be told now is read on its own.
+// The disk a job's staging lands on: with no folder given the intermediate
+// root's, where a job that never started stages, else the disk that folder
+// lies on, a root's or its own. A folder whose disk cannot be told now is
+// read on its own.
 async fn staging_disk(capacity: &StorageCapacity, staging: Option<&Path>) -> Disk {
     match staging {
         None => Disk::Root(StorageRoot::Intermediate),
-        Some(dir) => Disk::look_up(capacity, dir)
-            .await
-            .unwrap_or_else(|| Disk::Path(dir.to_path_buf())),
+        Some(dir) => {
+            let dir = Location::local(dir);
+            Disk::look_up(capacity, &dir)
+                .await
+                .unwrap_or(Disk::Path(dir))
+        }
     }
 }
 
@@ -635,7 +647,11 @@ async fn turn(
         let Some(capacity) = disk.capacity.clone() else {
             break (ready, disk.rule_on(StorageRoot::Intermediate), (0, 0));
         };
-        let on = staging_disk(&capacity, ready.staging.as_deref()).await;
+        let on = staging_disk(
+            &capacity,
+            ready.staging.as_deref().or(ready.aside.as_deref()),
+        )
+        .await;
         match book(disk, &capacity, &on, need).await {
             Ok((rule, booked)) => {
                 disk.release();
@@ -674,7 +690,7 @@ async fn turn(
                         return Turn::WaitDisk;
                     }
                 }
-                if on != staging_disk(&capacity, None).await {
+                if on != staging_disk(&capacity, ready.aside.as_deref()).await {
                     continue;
                 }
                 let bound = match refused {
@@ -715,7 +731,7 @@ async fn turn(
         // life; a later change of the intermediate folder moves only jobs
         // that have not started.
         let folders = (starting.env.folders)();
-        let fresh = files::staging_dir(&folders.intermediate, id);
+        let fresh = folders.staging_dir(id);
         let Some(staging) =
             starting
                 .store
@@ -826,7 +842,7 @@ async fn turn(
         }
     };
     let end = end.unwrap_or_else(|error| RunEnd {
-        outcome: Err(Failure::Panicked(error.to_string())),
+        outcome: Err(Failure::Panicked(error)),
         failed_nzb: None,
         failed_articles: 0,
     });
@@ -876,7 +892,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
                 &[UploadStatus::Queued],
                 UploadStatus::Held,
                 Some((
-                    codes::POSTING_NO_SERVER.to_owned(),
+                    PostingCode::NoServer.into(),
                     "none of the news servers the job chose may be posted to".to_owned(),
                 )),
             )?;
@@ -890,7 +906,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
             &[UploadStatus::Queued],
             UploadStatus::Held,
             Some((
-                codes::POSTING_NO_SERVER.to_owned(),
+                PostingCode::NoServer.into(),
                 "no news server may be posted to".to_owned(),
             )),
             None,
@@ -901,12 +917,12 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
     };
     let state = match inner.store.load_state(id)? {
         Some(saved) => decode_saved(saved),
-        None => Err("the job has no saved state".to_owned()),
+        None => Err(StateUnreadable::Missing),
     };
     let (plan, checkpoint) = match state {
         Ok(state) => state,
-        Err(text) => {
-            settle_unreadable(inner, id, text)?;
+        Err(why) => {
+            settle_unreadable(inner, id, &why)?;
             return Ok(Pick::Again);
         }
     };
@@ -947,6 +963,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
         need,
         recorded,
         staging: staging.map(PathBuf::from),
+        aside: (inner.env.folders)().staging_aside(),
         client,
         connections,
         chosen,
@@ -956,7 +973,11 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
 // Job `id`, picked, has a saved state that does not decode: it fails as
 // POSTING_STATE_UNREADABLE. A job cancelled, paused or removed since it
 // was picked is no longer the pick's to settle, and is left as it is.
-pub(crate) fn settle_unreadable(inner: &Inner, id: u64, text: String) -> Result<(), StateError> {
+pub(crate) fn settle_unreadable(
+    inner: &Inner,
+    id: u64,
+    why: &StateUnreadable,
+) -> Result<(), StateError> {
     let control = inner.control();
     let row = inner.store.job(id)?;
     let Some(row) = row.filter(|row| row.status == UploadStatus::Queued) else {
@@ -974,7 +995,7 @@ pub(crate) fn settle_unreadable(inner: &Inner, id: u64, text: String) -> Result<
             settled_at: inner.env.clock.unix_ms(),
             counters: row.counters,
             totals: None,
-            error: Some((codes::POSTING_STATE_UNREADABLE.to_owned(), text)),
+            error: Some((PostingCode::StateUnreadable.into(), why.to_string())),
             failure: None,
             nzb: None,
         },
@@ -984,18 +1005,33 @@ pub(crate) fn settle_unreadable(inner: &Inner, id: u64, text: String) -> Result<
     Ok(())
 }
 
+// Why a job's saved state cannot be resumed from.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum StateUnreadable {
+    #[error("the job has no saved state")]
+    Missing,
+    #[error("the saved plan is format {0}")]
+    PlanFormat(i64),
+    #[error("the saved plan: {0}")]
+    Plan(#[source] ResumeError),
+    #[error("the saved checkpoint is format {0}")]
+    CheckpointFormat(i64),
+    #[error("the saved checkpoint: {0}")]
+    Checkpoint(#[source] ResumeError),
+}
+
 // A job's saved plan and checkpoint, each decoded under its own format
 // version. Either one unreadable leaves the job unable to resume.
 fn decode_saved(
     saved: weaver_server_posting_store::SavedState,
-) -> Result<(JobPlan, Option<PostCheckpoint>), String> {
+) -> Result<(JobPlan, Option<PostCheckpoint>), StateUnreadable> {
     if !PLAN_FORMATS_READ
         .iter()
         .any(|&format| i64::from(format) == saved.plan_format)
     {
-        return Err(format!("the saved plan is format {}", saved.plan_format));
+        return Err(StateUnreadable::PlanFormat(saved.plan_format));
     }
-    let plan = decode_plan(&saved.plan).map_err(|error| format!("the saved plan: {error}"))?;
+    let plan = decode_plan(&saved.plan).map_err(StateUnreadable::Plan)?;
     let checkpoint = match saved.checkpoint {
         None => None,
         Some((format, _))
@@ -1003,12 +1039,11 @@ fn decode_saved(
                 .iter()
                 .any(|&read| i64::from(read) == format) =>
         {
-            return Err(format!("the saved checkpoint is format {format}"));
+            return Err(StateUnreadable::CheckpointFormat(format));
         }
-        Some((_, bytes)) => Some(
-            PostCheckpoint::decode(&bytes, &plan)
-                .map_err(|error| format!("the saved checkpoint: {error}"))?,
-        ),
+        Some((_, bytes)) => {
+            Some(PostCheckpoint::decode(&bytes, &plan).map_err(StateUnreadable::Checkpoint)?)
+        }
     };
     Ok((plan, checkpoint))
 }
@@ -1025,7 +1060,7 @@ fn sink(inner: Arc<Inner>, live: Arc<LiveJob>) -> ResumeSink {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
-                return Err("the state could not be encoded".to_owned());
+                return Err(SaveFault::Encode);
             }
         };
         let counters = live.counters(&inner.env.clock);
@@ -1038,7 +1073,7 @@ fn sink(inner: Arc<Inner>, live: Arc<LiveJob>) -> ResumeSink {
         }
         saved.map_err(|error| {
             tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
-            "the state could not be written".to_owned()
+            SaveFault::Write
         })
     })
 }
@@ -1080,7 +1115,8 @@ fn execute(
             ],
         );
     }
-    let mut options = RunOptions::new(folders.staging.clone(), par2_bytes);
+    let staging = Arc::new(StagingFolder::new(&folders.staging));
+    let mut options = RunOptions::new(staging, par2_bytes);
     options.resume_from = checkpoint;
     options.archive_password = password;
     options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live)));
@@ -1091,7 +1127,8 @@ fn execute(
         progress: &live.progress,
         cancel: &live.cancel,
     };
-    let run = run_job(&plan, &options, &context);
+    let source: Arc<dyn SourceFiles> = Arc::new(JobFolder::new(&plan.base));
+    let run = run_job(&plan, &source, &options, &context);
     let mut failed_nzb = None;
     let outcome = match run.outcome {
         Ok(posted) => files::write_nzb(&folders.data, live.id, &posted.nzb).map_err(Failure::Nzb),
@@ -1148,7 +1185,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     let totals = live.totals();
     let now = inner.env.clock.unix_ms();
     let staging = &folders.staging;
-    let settle = |status, error, failure, nzb| {
+    let settle = |status, error: Option<(UploadErrorCode, String)>, failure, nzb| {
         inner.store.settle(
             id,
             Settle {
@@ -1254,20 +1291,20 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             settle(
                 UploadStatus::Failed,
                 Some((
-                    codes::POSTING_NZB_FAILED.to_owned(),
+                    PostingCode::NzbFailed.into(),
                     format!("the NZB could not be written: {error}"),
                 )),
                 None,
                 None,
             )
         }
-        Err(Failure::Panicked(text)) => {
+        Err(Failure::Panicked(error)) => {
             delete_staging(inner, id, staging);
             settle(
                 UploadStatus::Failed,
-                Some((codes::POSTING_POST_FAILED.to_owned(), text)),
+                Some((PostingCode::PostFailed.into(), error.to_string())),
                 Some(JobFailure {
-                    reason: "PANICKED".to_owned(),
+                    reason: JobFailureReason::Panicked,
                     last_try: None,
                 }),
                 None,
@@ -1289,16 +1326,16 @@ fn warn_failed(id: u64, failure: &JobFailure) {
     match &failure.last_try {
         Some(last) => tracing::warn!(
             id,
-            reason = %failure.reason,
+            reason = failure.reason.code(),
             server = last.server.as_deref().unwrap_or("-"),
             message_id = last.message_id.as_deref().unwrap_or("-"),
-            stage = %last.stage,
+            stage = last.stage.code(),
             reply_code = last.reply_code,
             reply_text = last.reply_text.as_deref().unwrap_or(""),
             sends = last.sends,
             message_ids = last.message_ids,
             "a posting job's part was not delivered"
         ),
-        None => tracing::warn!(id, reason = %failure.reason, "a posting job failed"),
+        None => tracing::warn!(id, reason = failure.reason.code(), "a posting job failed"),
     }
 }

@@ -9,11 +9,80 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use weaver_graph::{Member, MemberId, NodeId, Sniff, Tree, VolumeIndex, Why, known_type};
 
+use crate::jobs::job_failure::{JobFailure, JobFailureCode, PASSWORD_REQUIRED_MARKER};
 use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::leaf::Leaf;
 use crate::post_processing::model::PipelineFailureStage;
 
 use super::Failure;
+
+// Why a job delivers nothing: what its delivery holds, told apart by what
+// left it without a usable file.
+struct Undeliverable<'a> {
+    delivery: &'a Delivery,
+    why: NothingUsable<'a>,
+}
+
+enum NothingUsable<'a> {
+    // The job had failed.
+    Failed(&'a Failure),
+    // Its objects refused what was withheld.
+    Withheld,
+    NoneWhole,
+    // Files came whole, and none of a type people open.
+    NoneKnown,
+}
+
+impl Undeliverable<'_> {
+    fn failure(&self) -> JobFailure {
+        let delivery = self.delivery;
+        let code = match self.why {
+            NothingUsable::Failed(failure) => failure.code(),
+            NothingUsable::Withheld => delivery
+                .withheld_cause()
+                .unwrap_or(JobFailureCode::ArchiveUnreadable),
+            NothingUsable::NoneWhole | NothingUsable::NoneKnown => delivery.short_cause(),
+        };
+        JobFailure::of(code, self)
+    }
+}
+
+impl std::fmt::Display for Undeliverable<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let delivery = self.delivery;
+        let nothing = match self.why {
+            NothingUsable::Failed(failure) => {
+                failure.fmt(formatter)?;
+                None
+            }
+            NothingUsable::Withheld => {
+                formatter.write_str(&delivery.withheld_error().unwrap_or_default())?;
+                None
+            }
+            NothingUsable::NoneWhole => Some("no file was delivered whole"),
+            NothingUsable::NoneKnown => Some("no usable file was delivered whole"),
+        };
+        if let Some(nothing) = nothing {
+            formatter.write_str(nothing)?;
+            let short: Vec<&str> = delivery
+                .damaged
+                .iter()
+                .chain(&delivery.unrepaired)
+                .chain(&delivery.unnamed)
+                .chain(&delivery.unchecked)
+                .map(String::as_str)
+                .collect();
+            if !short.is_empty() {
+                write!(formatter, "; {} short: {}", short.len(), short.join(", "))?;
+            }
+        }
+        // What the policy left out is said beside why nothing usable is left.
+        match delivery.removed_error() {
+            Some(removed) => write!(formatter, "; {removed}"),
+            None => Ok(()),
+        }
+    }
+}
 
 // Below this share of its length, a member has produced no delivery
 // evidence: what is on disk for it is a rounding error, not a short
@@ -186,6 +255,9 @@ pub struct Delivery {
     // (`GraphJob::has_passwords`): a member withheld for a password then
     // needs one that none given opens, not one never given.
     pub password_given: bool,
+    // Articles of the job were given up: a file that is short then lacks
+    // what never came, and is not only damaged.
+    pub articles_lost: bool,
 }
 
 // What the recovery sets of a member's namespace say of it, the one answer
@@ -316,43 +388,85 @@ impl Delivery {
             && self.withheld.is_empty()
             && self.removed.is_empty()
             && (self.unnamed.is_empty() || self.extracted()));
-        if !self.whole.is_empty() && !short && failure.is_none_or(|failure| failure.from_feed) {
+        if !self.whole.is_empty() && !short && failure.is_none_or(Failure::from_feed) {
             return JobStatus::Complete;
         }
         if self.whole.iter().any(|name| known_type(name)) {
             return JobStatus::Partial;
         }
-        let nothing = if self.whole.is_empty() {
-            "no file was delivered whole"
-        } else {
-            "no usable file was delivered whole"
+        let why = match failure {
+            Some(failure) => NothingUsable::Failed(failure),
+            None if !self.withheld.is_empty() => NothingUsable::Withheld,
+            None if self.whole.is_empty() => NothingUsable::NoneWhole,
+            None => NothingUsable::NoneKnown,
         };
-        let error = match failure
-            .map(|failure| failure.message.clone())
-            .or_else(|| self.withheld_error())
-        {
-            Some(error) => error,
-            None => {
-                let short: Vec<&str> = self
-                    .damaged
-                    .iter()
-                    .chain(&self.unrepaired)
-                    .chain(&self.unnamed)
-                    .chain(&self.unchecked)
-                    .map(String::as_str)
-                    .collect();
-                match short.len() {
-                    0 => nothing.to_owned(),
-                    count => format!("{nothing}; {count} short: {}", short.join(", ")),
-                }
+        JobStatus::Failed {
+            error: Undeliverable {
+                delivery: self,
+                why,
             }
+            .failure(),
+        }
+    }
+
+    // Why nothing usable came whole, when no set ruled and no object
+    // refused: articles that never came, damage in the ones that did, or
+    // the policy, when it removed all there was.
+    fn short_cause(&self) -> JobFailureCode {
+        let short = [
+            &self.damaged,
+            &self.unrepaired,
+            &self.unnamed,
+            &self.unchecked,
+        ]
+        .into_iter()
+        .any(|names| !names.is_empty());
+        if self.articles_lost && short || !self.unnamed.is_empty() {
+            JobFailureCode::MissingArticles
+        } else if short || self.removed.is_empty() {
+            JobFailureCode::FilesDamaged
+        } else {
+            JobFailureCode::UnwantedContent
+        }
+    }
+
+    // Why the objects refused what they withheld: a password that is needed
+    // before anything else, and otherwise the first they gave.
+    fn withheld_cause(&self) -> Option<JobFailureCode> {
+        refusal_cause(self.withheld.iter().map(|(_, why)| *why))
+    }
+
+    // What a job that delivered in part failed to deliver the rest for, in
+    // the order its reason names them.
+    pub(crate) fn partial_failure(&self, failure: Option<&Failure>) -> JobFailure {
+        let unmade = refusal_cause(self.unmade.iter().map(|(_, _, why)| *why));
+        let withheld = self.withheld_cause();
+        let password = [withheld, unmade].contains(&Some(JobFailureCode::PasswordRequired));
+        let unnamed = !self.extracted() && !self.unnamed.is_empty();
+        let code = if password {
+            JobFailureCode::PasswordRequired
+        } else if let Some(failure) = failure.filter(|failure| !failure.from_feed()) {
+            failure.code()
+        } else if !self.unrepaired.is_empty() {
+            JobFailureCode::RepairFailed
+        } else if unnamed || (!self.damaged.is_empty() && self.articles_lost) {
+            JobFailureCode::MissingArticles
+        } else if !self.damaged.is_empty() {
+            JobFailureCode::FilesDamaged
+        } else {
+            withheld
+                .or(unmade)
+                .unwrap_or(JobFailureCode::UnwantedContent)
         };
-        // What the policy left out is said beside why nothing usable is left.
-        let error = match self.removed_error() {
-            Some(removed) => format!("{error}; {removed}"),
-            None => error,
-        };
-        JobStatus::Failed { error }
+        JobFailure::of(code, self.partial_error())
+    }
+
+    // What was withheld as the job's failure, `None` when nothing was.
+    pub(crate) fn withheld_failure(&self) -> Option<JobFailure> {
+        Some(JobFailure::of(
+            self.withheld_cause()?,
+            self.withheld_error()?,
+        ))
     }
 
     // Leave out of the delivery every file whose name `removes` says has an
@@ -416,9 +530,9 @@ impl Delivery {
             .iter()
             .any(|(_, why)| matches!(why, Why::Encrypted | Why::EncryptedHeader))
         {
-            crate::pipeline::extraction::error::PASSWORD_REQUIRED_MARKER
+            format!("{PASSWORD_REQUIRED_MARKER}: ")
         } else {
-            ""
+            String::new()
         };
         let mut reasons: Vec<(String, Vec<&str>)> = Vec::new();
         for (name, why) in &self.withheld {
@@ -451,9 +565,9 @@ impl Delivery {
         let marker = if self.withheld.iter().any(|(_, why)| password(why))
             || self.unmade.iter().any(|(_, _, why)| password(why))
         {
-            crate::pipeline::extraction::error::PASSWORD_REQUIRED_MARKER
+            format!("{PASSWORD_REQUIRED_MARKER}: ")
         } else {
-            ""
+            String::new()
         };
         let withheld: Vec<&str> = self
             .withheld
@@ -792,6 +906,40 @@ impl<F: Fn(&str) -> bool, R: Fn(NodeId, MemberId) -> Described> Walk<'_, F, R> {
                 Claim::of(volume) != Claim::Complete
                     && (self.described)(parent, volume.id) == Described::Unrepaired
             })
+    }
+}
+
+// What a job whose objects refused members for `reasons` failed for.
+fn refusal_cause(reasons: impl Iterator<Item = Why>) -> Option<JobFailureCode> {
+    let mut first = None;
+    for why in reasons {
+        let code = why_code(why);
+        if code == JobFailureCode::PasswordRequired {
+            return Some(code);
+        }
+        first.get_or_insert(code);
+    }
+    first
+}
+
+fn why_code(why: Why) -> JobFailureCode {
+    match why {
+        Why::Encrypted | Why::EncryptedHeader => JobFailureCode::PasswordRequired,
+        Why::TooLarge { .. } | Why::OverMachine { .. } => JobFailureCode::MemoryLimit,
+        Why::Unrepairable => JobFailureCode::RepairFailed,
+        Why::FirstBytesLost => JobFailureCode::MissingArticles,
+        Why::HoldsBreached => JobFailureCode::ExtractionLimit,
+        Why::Compressed
+        | Why::TailUnreachable
+        | Why::UnboundedEntry
+        | Why::NotAFile
+        | Why::Unsupported
+        | Why::Unmapped
+        | Why::Unfound { .. }
+        | Why::TooDeep
+        | Why::Packed
+        | Why::InvalidArchive
+        | Why::Scattered => JobFailureCode::ArchiveUnreadable,
     }
 }
 

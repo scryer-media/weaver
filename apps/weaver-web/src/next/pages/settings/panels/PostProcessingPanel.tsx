@@ -55,8 +55,12 @@ import {
   formatTimeout,
   groupInstances,
   inputFromInstance,
+  readInstance,
+  readScript,
   reorderedIds,
   triggerTitle,
+  type AnsweredInstance,
+  type AnsweredScript,
   type DiscoveredScript,
   type InstanceGroup,
   type ScriptInstance,
@@ -74,7 +78,6 @@ import {
   InterpreterField,
   useScriptRuntimes,
 } from "../../../features/ScriptRuntimes";
-import { useTouchLayout } from "../../../components/use-touch-layout";
 import { countLabel } from "../../../i18n/labels";
 import {
   PanelControls,
@@ -274,7 +277,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "executionEnabled",
           label: t("next.postProcessing.runScripts"),
-          help: t("next.postProcessing.runScriptsHelp"),
           control: {
             kind: "toggle",
             value: values.executionEnabled,
@@ -284,7 +286,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "globalScriptsRun",
           label: t("next.postProcessing.globalScriptsRun"),
-          help: t("next.postProcessing.globalScriptsRunHelp"),
           control: {
             kind: "select",
             value: values.globalScriptsRun,
@@ -303,7 +304,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "concurrency",
           label: t("next.postProcessing.concurrency"),
-          help: t("next.postProcessing.concurrencyHelp"),
           control: {
             kind: "number",
             value: values.concurrency,
@@ -380,8 +380,6 @@ export function ScriptConfigurationPanel() {
       kind: "section",
       id: "interpreters",
       title: t("next.postProcessing.interpreters"),
-      noteIsHelp: true,
-      note: t("next.postProcessing.interpretersNote"),
       fields: [
         {
           id: "pythonInterpreter",
@@ -457,13 +455,10 @@ export function ScriptConfigurationPanel() {
       kind: "section",
       id: "directory",
       title: t("next.postProcessing.directory"),
-      noteIsHelp: true,
-      note: t("next.postProcessing.directoryNote"),
       fields: [
         {
           id: "scriptDirectory",
           label: t("next.postProcessing.directoryLabel"),
-          help: t("next.postProcessing.directoryHelp"),
           keywords: scriptDirectory,
           control: {
             kind: "custom",
@@ -507,13 +502,13 @@ interface InstancesData {
     scriptDirectory: string;
     globalScriptsRun: GlobalScriptsRun;
   };
-  scriptInstances: ScriptInstance[];
+  scriptInstances: AnsweredInstance[];
   categories: { id: number; name: string }[];
 }
 
 interface DiscoveredData {
   discoveredScripts: {
-    scripts: DiscoveredScript[];
+    scripts: AnsweredScript[];
     problems: { name: string; message: string }[];
   };
 }
@@ -560,7 +555,6 @@ function RowAction({
  */
 export function ScriptListPanel() {
   const t = useTranslate();
-  const touch = useTouchLayout();
   const [{ data, fetching, error: instancesError }, reloadInstances] =
     useQuery<InstancesData>({
       query: SCRIPT_INSTANCES_QUERY,
@@ -574,10 +568,10 @@ export function ScriptListPanel() {
   const [, updateInstance] = useMutation(UPDATE_SCRIPT_INSTANCE_MUTATION);
   const [, deleteInstance] = useMutation(DELETE_SCRIPT_INSTANCE_MUTATION);
   const [, reorderInstances] = useMutation<{
-    reorderScriptInstances: ScriptInstance[];
+    reorderScriptInstances: AnsweredInstance[];
   }>(REORDER_SCRIPT_INSTANCES_MUTATION);
   const [, setUpFromHeader] = useMutation<{
-    setUpScriptFromHeader: ScriptInstance[];
+    setUpScriptFromHeader: AnsweredInstance[];
   }>(SET_UP_SCRIPT_FROM_HEADER_MUTATION);
   const [, reapplyHeader] = useMutation(REAPPLY_SCRIPT_HEADER_MUTATION);
 
@@ -600,7 +594,10 @@ export function ScriptListPanel() {
     value: ScriptInstance[];
   } | null>(null);
 
-  const fetched = data?.scriptInstances;
+  const fetched = useMemo(
+    () => data?.scriptInstances.map(readInstance),
+    [data?.scriptInstances],
+  );
   // The list as last read, for an answer that lands after a newer read than the one it was asked under.
   const fetchedRef = useRef(fetched);
   useLayoutEffect(() => {
@@ -610,7 +607,10 @@ export function ScriptListPanel() {
     reordered && reordered.base === fetched
       ? reordered.value
       : (fetched ?? NO_INSTANCES);
-  const scripts = discovered?.discoveredScripts.scripts ?? NO_SCRIPTS;
+  const scripts = useMemo(
+    () => discovered?.discoveredScripts.scripts.map(readScript) ?? NO_SCRIPTS,
+    [discovered?.discoveredScripts.scripts],
+  );
   const problems = discovered?.discoveredScripts.problems ?? [];
   const categories = useMemo(
     () =>
@@ -660,7 +660,7 @@ export function ScriptListPanel() {
       if (result.data) {
         setReordered({
           base: fetchedRef.current,
-          value: result.data.reorderScriptInstances,
+          value: result.data.reorderScriptInstances.map(readInstance),
         });
       }
     }
@@ -952,26 +952,12 @@ export function ScriptListPanel() {
     };
   };
 
-  // The feed group's note explains, so the touch layout leaves it out.
-  const groupNote = (group: InstanceGroup): string | undefined =>
-    group.trigger === "FEED" && !touch
-      ? t("next.postProcessing.feedGroupNote")
-      : undefined;
-
   const blocks: SettingsBlock[] = [
     {
       kind: "table",
       id: "instances",
       title: t("next.postProcessing.instances"),
       touchCards: true,
-      noteIsHelp: true,
-      // Which of the two holds is a setting, so the note says the one in force.
-      note: t(
-        data?.postProcessingSettings.globalScriptsRun ===
-          "ONLY_WITHOUT_CATEGORY_SCRIPTS"
-          ? "next.postProcessing.instancesNoteOnlyWithout"
-          : "next.postProcessing.instancesNote",
-      ),
       columns:
         "minmax(150px, 1.3fr) minmax(100px, 1fr) minmax(84px, 0.9fr) 136px 76px 72px 172px",
       columnsSm:
@@ -1000,7 +986,6 @@ export function ScriptListPanel() {
       groups: groups.map((group) => ({
         id: group.id,
         title: triggerTitle(t, group.trigger, group.queueEvent),
-        note: groupNote(group),
         rows: group.instances.map((instance, index) =>
           instanceRow(group, instance, index),
         ),

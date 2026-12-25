@@ -466,7 +466,7 @@ fn a_wireguard_proxy_reaches_one_egress_by_only_one_path() {
         ),
     ] {
         let refusal = check(&routes).unwrap_err();
-        assert_eq!(refusal.code(), "WIREGUARD_PROXY_PATH_CONFLICT");
+        assert_eq!(refusal.code().as_str(), "WIREGUARD_PROXY_PATH_CONFLICT");
         let error = refusal.to_string();
         assert!(
             error.starts_with("WireGuard proxy 2 is used on egress 0 by two different paths"),

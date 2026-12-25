@@ -4,7 +4,7 @@
 use crate::post_processing::admission_persistence::JobsPersistenceInternalQueries;
 use crate::post_processing::callbacks::PostProcessingCallbacksQueries;
 use crate::post_processing::database::PostprocDatabase;
-use crate::post_processing::effects::PostProcessingEffectsQueries;
+use crate::post_processing::effects::{DirectiveRefused, PostProcessingEffectsQueries};
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -12,12 +12,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_history::history::event_kind::EventKind;
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
+use weaver_server_disk::store::{Disk, Location};
 
-use super::callbacks::{RunAction, RunRequest, RunRequests};
+use super::callbacks::{RequestRefused, RunAction, RunRequest, RunRequests};
 use super::confinement::Confinement;
 use super::deliveries::{DeliveryCause, HANDLER_FAULT_DELAY_MS};
 use super::directives::{Directive, ScriptLogLevel, ScriptOutputEvent};
@@ -30,10 +33,10 @@ use super::handlers::{
     RunEnd, RuntimeClock, handlers,
 };
 use super::instances::{InstanceTrigger, ScriptInstance};
-use super::listing::DiscoveredScript;
+use super::listing::{DiscoveredScript, ListingError};
 use super::model::{
-    PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptResult,
-    ScriptStatus, vars,
+    DirectoryKind, PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel,
+    ScriptResult, ScriptStatus, vars,
 };
 use super::offer::{ExecutionRefusal, ScriptOffer, launch_refusal};
 use super::runner::{
@@ -41,6 +44,7 @@ use super::runner::{
     JobExecutionContext, ManagedInterpreters, RunIdentity, execute_spec,
 };
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::error::ScriptStoreFault;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_posting_store::{UploadJobRow, UploadKind};
 
@@ -470,7 +474,10 @@ impl EventContext {
             category: None,
             cwd: PathBuf::from(&job.base_dir),
             env,
-            facts: CompatibilityFacts::default(),
+            facts: CompatibilityFacts {
+                directory_kind: DirectoryKind::of(&Location::from_text(&job.base_dir)),
+                ..Default::default()
+            },
             instances: None,
             scratch: None,
         }
@@ -763,17 +770,17 @@ pub async fn launch_event<D: PostprocDatabase>(
             break;
         }
         if context.event == ScriptEventLabel::Scan
-            && context
-                .env
-                .get("NZBNP_FILENAME")
-                .is_some_and(|path| !std::path::Path::new(path).exists())
+            && context.env.get("NZBNP_FILENAME").is_some_and(|path| {
+                !Disk::local()
+                    .exists_blocking(&Location::local(path))
+                    .unwrap_or(false)
+            })
         {
             break;
         }
         // The instance says what runs and when; nothing the script declares
         // about itself is consulted.
-        let script =
-            super::listing::resolve_script(&root, &entry.script).map_err(|error| error.to_string());
+        let script = super::listing::resolve_script(&root, &entry.script);
         if let Some(job_id) = context.job_id {
             let effects = db.job_script_effects(job_id)?;
             effects.merge_parameters(&mut context.facts.parameters);
@@ -845,7 +852,7 @@ pub async fn launch_event<D: PostprocDatabase>(
 // its script is not in the scripts directory.
 struct EntryRun {
     entry: ScriptInstance,
-    script: Result<DiscoveredScript, String>,
+    script: Result<DiscoveredScript, ListingError>,
     settings: PostProcessingSettings,
     run_id: String,
     supervisor_executable: Option<PathBuf>,
@@ -914,7 +921,7 @@ async fn run_entry<D: PostprocDatabase>(
                 None,
                 (Vec::new(), 0),
                 false,
-                Some(error),
+                Some(error.to_string()),
             ),
             Ok(script) => {
                 let adapter = script.manifest.adapter();
@@ -1064,7 +1071,7 @@ async fn run_entry<D: PostprocDatabase>(
         && let Err(error) = db.insert_job_event(
             job_id,
             result.finished_at_epoch_ms,
-            "ScriptWarning",
+            EventKind::ScriptWarning,
             &format!(
                 "{} {}: {}",
                 result.event,
@@ -1112,7 +1119,7 @@ async fn consume_events<D: PostprocDatabase>(
             request = requests.next() => {
                 let RunRequest { action, reply } = request;
                 let outcome = match action {
-                    RunAction::Command(directive) => apply_to_context(db, context, directive).await,
+                    RunAction::Command(directive) => apply_to_context(db, context, directive).await.map_err(RequestRefused::from),
                     RunAction::Log { level, text } => requests.log(&text).map(|text| {
                         severity = severity.max(level);
                         append_log(&mut logs, &format!("{level:?}: {text}"));
@@ -1137,16 +1144,14 @@ async fn apply_to_context<D: PostprocDatabase>(
     db: &D,
     context: &mut EventContext,
     directive: Directive,
-) -> Result<(), String> {
+) -> Result<(), DirectiveRefused> {
     let worker_db = db.clone();
     let mut next_context = context.clone();
     *context = tokio::task::spawn_blocking(move || {
         apply_directive(&worker_db, &mut next_context, directive)?;
-        Ok::<_, String>(next_context)
+        Ok::<_, DirectiveRefused>(next_context)
     })
-    .await
-    .map_err(|error| error.to_string())
-    .and_then(std::convert::identity)?;
+    .await??;
     Ok(())
 }
 
@@ -1219,7 +1224,7 @@ pub fn apply_directive<D: PostprocDatabase>(
     db: &D,
     context: &mut EventContext,
     directive: Directive,
-) -> Result<(), String> {
+) -> Result<(), DirectiveRefused> {
     if let Some(job_id) = context.job_id {
         let mut job = JobExecutionContext {
             job_id,
@@ -1241,6 +1246,8 @@ pub fn apply_directive<D: PostprocDatabase>(
             directive
         };
         super::effects::apply_queue_directive(db, &mut job, directive)?;
+        // The event's own folders stay where they are.
+        job.compatibility.directory_kind = context.facts.directory_kind;
         context.facts = job.compatibility;
         return Ok(());
     }
@@ -1294,7 +1301,9 @@ pub fn apply_directive<D: PostprocDatabase>(
                 format!("{value:?}").to_ascii_uppercase(),
             );
         }
-        _ => return Err("command requires a job".into()),
+        Directive::Directory(_) | Directive::FinalDirectory(_) | Directive::MarkBad => {
+            return Err(DirectiveRefused::NeedsJob);
+        }
     }
     Ok(())
 }
@@ -1932,7 +1941,7 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
             {
                 return Ok(None);
             }
-            SqlRuntime::run_in_transaction(&datastore, "claim_script_event", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ClaimScriptEvent, |tx| {
                 let runtime = runtime.clone();
                 Box::pin(async move {
                 tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;
@@ -2008,7 +2017,7 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
         let datastore = self.datastore();
         let finished_run = run_id.to_string();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "finish_script_event", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::FinishScriptEvent, |tx| {
                 let run_id = finished_run.clone();
                 let error = error.clone();
                 Box::pin(async move {
@@ -2137,7 +2146,7 @@ impl<D: PostprocDatabase> PostProcessingEventsCancelEventScriptsQueries for D {
     fn recover_script_events(&self) -> Result<(), StateError> {
         let datastore = self.datastore();
         let seen = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "recover_script_events", |tx| Box::pin(async move {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RecoverScriptEvents, |tx| Box::pin(async move {
                 // A script cut off is never run again. Any other call is owed
                 // until it is known to have been made.
                 tx.execute("UPDATE script_event_queue SET state = 'interrupted' WHERE handler = 'script' AND state = 'started'", &[]).await?;
@@ -2197,10 +2206,10 @@ pub async fn wait_for_event<D: PostprocDatabase>(db: &D, run_id: &str) -> Result
             ))
         })
         .await
-        .map_err(|error| StateError::Database(error.to_string()))??;
+        .map_err(StateError::TaskEnded)??;
         if !db.script_run_active(run_id) {
             if let Some(error) = error {
-                return Err(StateError::Database(error));
+                return Err(ScriptStoreFault::RunFailed(error).into());
             }
             if finished {
                 return Ok(());

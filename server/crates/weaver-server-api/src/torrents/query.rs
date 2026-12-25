@@ -2,11 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use async_graphql::{Context, Object, Result};
-use weaver_server_core::torrents::service::listing::{CategoryPick, Pick, Shown, page};
+use weaver_server_core::torrents::service::listing::{CategoryPick, Pick, page};
 
 use super::cross_seed::{self, CrossSeedSnatchPageGql};
 use super::types::{ScheduleSeedingGql, TorrentGql, TorrentPageGql, TorrentRouteGql, page_args};
-use super::{read_torrent, refuse_detail_only, service};
+use super::{TorrentField, read_torrent, refuse_detail_only, service, shown_of};
 use crate::auth::ReadGuard;
 use crate::jobs::types::encode_offset_cursor;
 
@@ -81,7 +81,7 @@ impl TorrentsQuery {
         first: Option<u32>,
         after: Option<String>,
     ) -> Result<TorrentPageGql> {
-        let field = ctx.look_ahead().field("items");
+        let field = TorrentPageField::Items.within(&ctx.look_ahead());
         refuse_detail_only(&field, "torrents")?;
         let (offset, limit) = page_args(
             first,
@@ -99,6 +99,13 @@ impl TorrentsQuery {
     }
 }
 
+// What a page of torrents is read for.
+crate::selected_field::selected_fields! {
+    TorrentPageField of "TorrentPage" {
+        Items => "items",
+    }
+}
+
 // The `limit` torrents after `offset`, reading only what `field`, the
 // selection of one torrent, shows.
 async fn read_page(
@@ -108,19 +115,14 @@ async fn read_page(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<TorrentGql>> {
-    let shown = Shown {
-        files: false,
-        trackers: field.field("trackers").exists(),
-        tags: field.field("tags").exists(),
-        attributes: false,
-    };
+    let shown = shown_of(&field);
     let pick = Pick {
         category: category.as_deref().map(CategoryPick::Named),
         ..Pick::default()
     };
     // The save path is read from the files: without them, from their
     // totals, which say whether it is one file with no folder.
-    let mut items: Vec<TorrentGql> = if field.field("savePath").exists() {
+    let mut items: Vec<TorrentGql> = if TorrentField::SavePath.asked(&field) {
         service(ctx)?
             .picked_rows(pick, page(offset, limit), shown)
             .await

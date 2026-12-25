@@ -8,28 +8,19 @@ import { cn } from "@/lib/utils";
 
 export function StepBody({
   title,
-  body,
   children,
   footer,
 }: {
   title: string;
-  body?: string;
-  children: ReactNode;
+  children?: ReactNode;
   footer: ReactNode;
 }) {
   return (
     <>
       <div className="flex flex-col gap-5 px-5 py-6 sm:px-7">
-        <div className="flex flex-col gap-1.5">
-          <h1 className="font-wv-title text-[19px] font-semibold text-wv-strong">
-            {title}
-          </h1>
-          {body ? (
-            <p className="text-[13px] leading-[1.55] text-wv-muted wv-touch:hidden">
-              {body}
-            </p>
-          ) : null}
-        </div>
+        <h1 className="font-wv-title text-[19px] font-semibold text-wv-strong">
+          {title}
+        </h1>
         {children}
       </div>
       <div className="flex flex-wrap items-center gap-3 border-t border-wv-hairline px-5 py-4 sm:px-7">
@@ -41,12 +32,10 @@ export function StepBody({
 
 export function FormField({
   label,
-  help,
   children,
   className,
 }: {
   label: string;
-  help?: string;
   children: ReactNode;
   className?: string;
 }) {
@@ -54,11 +43,6 @@ export function FormField({
     <div className={cn("flex min-w-0 flex-col gap-[7px]", className)}>
       <span className="text-[12px] font-medium text-wv-secondary">{label}</span>
       {children}
-      {help ? (
-        <span className="text-[11.5px] leading-[1.45] text-wv-muted wv-touch:hidden">
-          {help}
-        </span>
-      ) : null}
     </div>
   );
 }

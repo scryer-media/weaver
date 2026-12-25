@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::persistence::{Database, StateError};
 use crate::proxies::{
     BodyError, Consumer, FetchFailure, FetchFailureKind, FetchOptions, ProxyRuntime, RoutedBody,
-    read_bounded_body, routed_fetch,
+    read_body, routed_fetch,
 };
 use crate::script_runtimes::{Archive, FetchError, Platform, ScriptRuntimes, Source};
 
@@ -47,7 +48,11 @@ pub fn open_for_scripts(
 ) -> Result<ScriptRuntimes, StateError> {
     let runtimes = ScriptRuntimes::open(
         data_dir,
-        Platform::current(in_container(), Path::exists),
+        Platform::current(in_container(), |at| {
+            Disk::local()
+                .exists_blocking(&Location::local(at))
+                .unwrap_or(false)
+        }),
         Arc::new(RoutedSource::new(proxies)),
         Arc::new(weaver_server_db::persistence::connection::Database::clone(
             db,
@@ -105,7 +110,7 @@ impl Source for RoutedSource {
         let response = self
             .get(url, "script toolchain listing", LISTING_TIMEOUT)
             .await?;
-        read_bounded_body(response, limit)
+        read_body(response, limit)
             .await
             .map_err(|error| match error {
                 BodyError::TooLarge { limit } => FetchError::TooLarge { limit },

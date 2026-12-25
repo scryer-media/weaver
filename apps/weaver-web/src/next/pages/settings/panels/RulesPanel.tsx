@@ -8,7 +8,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { SecondaryButton } from "@/next/components/controls";
 import { PanelTabs } from "@/next/components/panel-tabs";
-import { onTv } from "@/next/components/tv";
+import { onTv } from "@/next/components/tv-frame";
 import { leaveFromFocus, useReturnToRow } from "@/next/components/tv-page";
 import {
   rulesPlace,

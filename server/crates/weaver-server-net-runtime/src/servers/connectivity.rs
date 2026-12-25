@@ -3,7 +3,11 @@
 
 use std::time::Duration;
 
+use weaver_nntp::NntpError;
+
+use crate::proxies::{Held, RouteError};
 use crate::servers::ServerConfig;
+use crate::servers::latency_band::LatencyBand;
 
 // How long a server connection may take to dial, for the pool's routes and
 // for the connectivity probe alike.
@@ -11,17 +15,17 @@ pub(crate) const SERVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct ServerConnectivityResult {
-    pub success: bool,
-    pub message: String,
+    // Why the server could not be used. None: it answered.
+    pub fault: Option<ConnectionFault>,
     pub latency_ms: Option<u64>,
     // Command-to-status-line round trip on the established session, which is
     // what BODY pipelining actually has to hide. Taken from the CAPABILITIES
     // exchange setup already sends; no extra command is issued for it. `latency_ms` above is the
     // whole connect — TCP, TLS and authentication — and is far larger.
     pub first_byte_latency_ms: Option<u64>,
-    // "good", "moderate" or "slow" for `first_byte_latency_ms`. Descriptive
-    // only: nothing the operator has to act on follows from it.
-    pub first_byte_latency_band: Option<String>,
+    // The band of `first_byte_latency_ms`. Descriptive only: nothing the
+    // operator has to act on follows from it.
+    pub first_byte_latency_band: Option<LatencyBand>,
     pub supports_pipelining: bool,
     pub adoptable_tls_name_mismatch_certificate_der: Option<Vec<u8>>,
     // IANA name of the TLS suite negotiated with weaver's CPU-preferred
@@ -33,10 +37,9 @@ pub struct ServerConnectivityResult {
 }
 
 impl ServerConnectivityResult {
-    pub fn failed(message: String) -> Self {
+    pub fn failed(fault: ConnectionFault) -> Self {
         Self {
-            success: false,
-            message,
+            fault: Some(fault),
             latency_ms: None,
             first_byte_latency_ms: None,
             first_byte_latency_band: None,
@@ -47,11 +50,23 @@ impl ServerConnectivityResult {
         }
     }
 
+    pub fn success(&self) -> bool {
+        self.fault.is_none()
+    }
+
+    // The sentence the operator reads.
+    pub fn message(&self) -> String {
+        match &self.fault {
+            None => "Connected successfully".to_owned(),
+            Some(fault) => fault.to_string(),
+        }
+    }
+
     // Whether the probe failed because the server's certificate names another
     // host: the handshake was refused for that alone, and the certificate it
     // presented is held for the operator to review.
     pub fn certificate_names_another_host(&self) -> bool {
-        !self.success && self.adoptable_tls_name_mismatch_certificate_der.is_some()
+        !self.success() && self.adoptable_tls_name_mismatch_certificate_der.is_some()
     }
 }
 
@@ -60,7 +75,7 @@ impl ServerConnectivityResult {
 pub async fn probe_server_route(
     config: &ServerConfig,
     route: &crate::proxies::DraftNetworkRoute,
-) -> Result<Vec<ServerConnectivityResult>, String> {
+) -> Result<Vec<ServerConnectivityResult>, crate::proxies::RouteError> {
     let mut results = Vec::new();
     for position in 0..route.leg_count() {
         match route.nntp_dialer_for_leg(position, config.id) {
@@ -89,17 +104,15 @@ pub async fn probe_unsaved_server(
         SERVER_CONNECT_TIMEOUT,
     ) {
         Ok(route) => probe_server_route(config, &route).await,
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error),
     };
     match probed {
-        Ok(mut results) => match results.iter().position(|result| result.success) {
+        Ok(mut results) => match results.iter().position(ServerConnectivityResult::success) {
             Some(answered) => results.swap_remove(answered),
-            None if results.is_empty() => {
-                ServerConnectivityResult::failed("route has no legs to test".into())
-            }
+            None if results.is_empty() => ServerConnectivityResult::failed(ConnectionFault::NoLegs),
             None => results.swap_remove(0),
         },
-        Err(message) => ServerConnectivityResult::failed(message),
+        Err(error) => ServerConnectivityResult::failed(ConnectionFault::Route(error)),
     }
 }
 
@@ -138,12 +151,10 @@ pub async fn probe_server_connection(
                 .as_deref()
                 .map(|suite| nntp_config.tls_cipher_preference.leads_with(suite));
             ServerConnectivityResult {
-                success: true,
-                message: "Connected successfully".to_string(),
+                fault: None,
                 latency_ms: Some(latency),
                 first_byte_latency_ms: first_byte_latency.map(|latency| latency.as_millis() as u64),
-                first_byte_latency_band: first_byte_latency
-                    .map(|latency| latency_band_label(latency).to_string()),
+                first_byte_latency_band: first_byte_latency.map(LatencyBand::from_latency),
                 supports_pipelining: pipelining,
                 adoptable_tls_name_mismatch_certificate_der: None,
                 tls_cipher_suite,
@@ -164,21 +175,14 @@ pub async fn probe_server_connection(
             } else {
                 None
             };
-            let message = if adoptable_tls_name_mismatch_certificate_der.is_some() {
-                "We reached the server securely, but its certificate belongs to a different hostname. Review the certificate below only if you recognise this provider.".to_string()
+            let fault = if adoptable_tls_name_mismatch_certificate_der.is_some() {
+                ConnectionFault::NamesAnotherHost
             } else {
-                user_facing_connection_error(&error)
+                ConnectionFault::from(error)
             };
             ServerConnectivityResult {
-                success: false,
-                message,
-                latency_ms: None,
-                first_byte_latency_ms: None,
-                first_byte_latency_band: None,
-                supports_pipelining: false,
                 adoptable_tls_name_mismatch_certificate_der,
-                tls_cipher_suite: None,
-                tls_honors_client_cipher_order: None,
+                ..ServerConnectivityResult::failed(fault)
             }
         }
     }
@@ -215,7 +219,7 @@ async fn dial_blocking(
     });
     match tokio::time::timeout(deadline, dial).await {
         Ok(Ok(result)) => result,
-        Ok(Err(join)) => Err(weaver_nntp::NntpError::Io(std::io::Error::other(join))),
+        Ok(Err(join)) => Err(weaver_nntp::NntpError::from(std::io::Error::other(join))),
         Err(_) => Err(weaver_nntp::NntpError::Timeout),
     }
 }
@@ -223,21 +227,56 @@ async fn dial_blocking(
 // The floor the connection setup clamps its timeout to.
 const MIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
-// Descriptive label for a first-byte latency, on the same thresholds the
-// download depth explorer uses.
-fn latency_band_label(latency: Duration) -> &'static str {
-    crate::servers::latency_band::LatencyBand::from_latency(latency).label()
+// Why a server test, or the start-up probe of a seeded server, got no usable
+// connection, one variant per cause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionFault {
+    // The drafted route has no leg.
+    NoLegs,
+    Route(RouteError),
+    // The certificate names another host, and is on offer for review.
+    NamesAnotherHost,
+    // The certificate names another host, and none could be offered.
+    NameUnverified,
+    // What answered the TLS handshake was not TLS.
+    NotTls,
+    // The start-up probe got no answer in the time it has.
+    NoAnswer(Duration),
+    // Anything else the connection's setup failed of.
+    Setup(Held<NntpError>),
 }
 
-pub fn user_facing_connection_error(error: &weaver_nntp::NntpError) -> String {
-    let diagnostic = error.to_string();
-    if diagnostic.contains("certificate") && diagnostic.contains("not valid for name") {
-        "We could not verify that this certificate belongs to the hostname you entered. Check the hostname with your provider, or review the presented certificate if one is available."
-            .to_string()
-    } else if diagnostic.contains("received corrupt message of type InvalidContentType") {
-        "The configured port doesn't seem to accept TLS. Try another port or check your server's connection guidance."
-            .to_string()
-    } else {
-        diagnostic
+impl From<NntpError> for ConnectionFault {
+    fn from(error: NntpError) -> Self {
+        use tokio_rustls::rustls::{CertificateError, Error, InvalidMessage};
+        match weaver_nntp::tls::handshake_error(&error) {
+            Some(Error::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+            )) => Self::NameUnverified,
+            Some(Error::InvalidMessage(InvalidMessage::InvalidContentType)) => Self::NotTls,
+            _ => Self::Setup(Held::new(error)),
+        }
     }
 }
+
+impl std::fmt::Display for ConnectionFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoLegs => f.write_str("route has no legs to test"),
+            Self::Route(error) => write!(f, "{error}"),
+            Self::NamesAnotherHost => f.write_str(
+                "We reached the server securely, but its certificate belongs to a different hostname. Review the certificate below only if you recognise this provider.",
+            ),
+            Self::NameUnverified => f.write_str(
+                "We could not verify that this certificate belongs to the hostname you entered. Check the hostname with your provider, or review the presented certificate if one is available.",
+            ),
+            Self::NotTls => f.write_str(
+                "The configured port doesn't seem to accept TLS. Try another port or check your server's connection guidance.",
+            ),
+            Self::NoAnswer(within) => write!(f, "no answer within {} seconds", within.as_secs()),
+            Self::Setup(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectionFault {}

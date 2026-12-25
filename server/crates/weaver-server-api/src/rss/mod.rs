@@ -3,6 +3,8 @@
 
 pub mod types;
 
+#[cfg(test)]
+pub(crate) use weaver_server_core::rss::{FeedUnfetched, FeedUnread};
 pub use weaver_server_core::rss::{RssFeedSyncReport, RssService, RssServiceError, RssSyncReport};
 
 pub use crate::schema::rss_mutation as mutation;

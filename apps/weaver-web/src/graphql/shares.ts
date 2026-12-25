@@ -58,6 +58,7 @@ export const TEST_SMB_SHARE_MUTATION = gql`
       outcome
       freeBytes
       totalBytes
+      folder
     }
   }
 `;

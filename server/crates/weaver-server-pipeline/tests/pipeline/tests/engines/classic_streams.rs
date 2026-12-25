@@ -10,7 +10,7 @@
 
 use super::harness::{Outcome, Post, Scenario, run};
 use super::stream_fixtures::{brotli, bzip2, deflate, gzip, prose, tar, xz, zstd};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 fn delivered(name: &str) -> String {
     format!("lantern beacon/{name}")

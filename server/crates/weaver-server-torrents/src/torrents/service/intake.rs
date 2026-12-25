@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::checkpoints::LaneSave;
+use super::cause::{AddInvalid, ForbiddenCause, NoNetworkCause};
 use super::live::Live;
 use super::retire::{held_at, held_tops};
 use super::settings::TorrentSettings;
 use super::{
-    Asked, FailCause, NEEDS_DHT, PeerTerms, StateFault, TorrentService, give_back, hashes_of,
-    held_by, identity_of, in_table_order, locked, once_a_tier, queued, state_error, take_turn,
+    Asked, FailCause, PeerTerms, StateFault, TorrentService, give_back, hashes_of, held_by,
+    identity_of, in_table_order, locked, once_a_tier, queued, state_error, take_turn,
     tidy_trackers, tracker_tiers,
 };
 use crate::ingest::{TorrentFetchError, fetch_torrent_url};
 use crate::jobs::JobId;
 use crate::persistence::Database;
+use crate::persistence::WriteLabel;
 use crate::persistence::sql_runtime::Commit;
 use crate::pipeline::claim_complete_destination_path;
 use crate::post_processing::model::QueueEvent;
@@ -43,21 +44,24 @@ use crate::torrents::{
     TorrentRecord, TorrentSource, TrackerEntry, admission, files, status,
 };
 use bytes::Bytes;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::oneshot;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::operations::disk::name_rules;
+use weaver_server_disk::store::{Disk, DiskError, Location, LocationRefused, Stat};
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::{
     completion_parent, may_place, resolve_category_config, validate_category_path_component,
 };
-use weaver_server_torrent_store::torrents::metainfo::same_web_seed_url;
 use weaver_server_torrent_store::torrents::metainfo::{self, tracker};
 pub use weaver_server_torrent_store::torrents::metainfo::{About, Parsed, with_web_seeds};
+use weaver_server_torrent_store::torrents::metainfo::{names_in, names_under, same_web_seed_url};
 use weaver_server_torrent_store::torrents::model::{
-    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
+    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed, current_name,
 };
 use weaver_torrent::core::InfoHashes;
 use weaver_torrent::tracker::Tracker;
@@ -118,7 +122,7 @@ impl AddRequest {
     /// place a submission becomes a torrent's add.
     pub fn of(submission: crate::jobs::class::Submission) -> Result<Self, AddError> {
         let source = AddSource::of(submission.kind, submission.bytes)
-            .map_err(|_| AddError::Invalid("not a torrent".into()))?;
+            .map_err(|_| AddError::Invalid(AddInvalid::NotATorrent))?;
         Ok(Self {
             source,
             category: submission.category,
@@ -191,29 +195,70 @@ impl AddedIn {
 // moves to the default save path once complete. A relative download path is
 // under the default download path, which weaver has none of, so under the
 // save path.
-pub fn absolute_placement(placement: &Placement, default_save: &Path) -> Placement {
-    let under = |base: &Path, path: &str| {
-        if Path::new(path).is_absolute() {
+pub fn absolute_placement(placement: &Placement, default_save: &Location) -> Placement {
+    let under = |base: &Location, path: &str| {
+        if is_whole(path) {
             path.to_owned()
         } else {
-            base.join(path).to_string_lossy().into_owned()
+            base.join(path).to_string()
         }
     };
     let save_path = match (&placement.save_path, &placement.download_path) {
         (Some(path), _) => Some(under(default_save, path)),
-        (None, Some(_)) => Some(default_save.to_string_lossy().into_owned()),
+        (None, Some(_)) => Some(default_save.to_string()),
         (None, None) => None,
     };
-    let download_base = save_path.as_deref().map_or(default_save, Path::new);
+    let download_base = save_path
+        .as_deref()
+        .map_or_else(|| default_save.clone(), Location::from_text);
     let download_path = placement
         .download_path
         .as_deref()
-        .map(|path| under(download_base, path));
+        .map(|path| under(&download_base, path));
     Placement {
         save_path,
         download_path,
         ..placement.clone()
     }
+}
+
+// Whether `path` names a place whole: a location on a share, or an absolute
+// path on this machine.
+pub(super) fn is_whole(path: &str) -> bool {
+    Location::from_text(path).share_key().is_some() || Path::new(path).is_absolute()
+}
+
+// The place an operator or a client names as `text`. One that names a share
+// may end in a separator, as a folder's name often does. A name on the share
+// that no server can hold is refused; a text that names no share is the path
+// on this machine it always was.
+pub fn named_place(text: &str) -> Result<Location, LocationRefused> {
+    let named = Location::parse(text).or_else(|refused| match text.trim_end_matches('/') {
+        bare if bare.len() < text.len() => Location::parse(bare),
+        _ => Err(refused),
+    });
+    named.or_else(|refused| match refused {
+        LocationRefused::NameInvalid(_) => Err(refused),
+        LocationRefused::HostMissing
+        | LocationRefused::HostInvalid
+        | LocationRefused::PortInvalid
+        | LocationRefused::ShareMissing
+        | LocationRefused::ShareInvalid(_) => Ok(Location::local(text)),
+    })
+}
+
+// `path` as a torrent keeps it: a place on a share in its one spelling, and
+// a path on this machine exactly as it was given.
+fn kept_place(path: Option<String>) -> Result<Option<String>, AddError> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let place = named_place(path.trim())
+        .map_err(|refused| AddError::Invalid(AddInvalid::Place(refused)))?;
+    Ok(Some(match place.share_key() {
+        Some(_) => place.to_string(),
+        None => path,
+    }))
 }
 
 // The category an add settled on before its source is read.
@@ -235,6 +280,19 @@ impl Admitted {
     }
 }
 
+// The folder `category`'s torrents go under.
+fn category_folder(
+    settings: &TorrentSettings,
+    category: Option<&CategoryConfig>,
+) -> Result<Location, AddError> {
+    completion_parent(
+        &settings.complete_root(),
+        &settings.categories,
+        category.map(|category| category.name.as_str()),
+    )
+    .map_err(|why| AddError::Invalid(AddInvalid::SaveFolder(why)))
+}
+
 // Where `placement` puts a torrent of `category` added by `caller`: a path
 // that is not absolute resolved under the folder the torrent would save in
 // (`absolute_placement`), and every path one the caller may save at
@@ -246,23 +304,20 @@ fn placement_as(
     category: Option<&CategoryConfig>,
     placement: &Placement,
 ) -> Result<Placement, AddError> {
-    let relative = |path: &Option<String>| {
-        path.as_deref()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-    };
+    let relative = |path: &Option<String>| path.as_deref().is_some_and(|path| !is_whole(path));
     let placement = if relative(&placement.save_path)
         || relative(&placement.download_path)
         || (placement.download_path.is_some() && placement.save_path.is_none())
     {
-        let parent = completion_parent(
-            &settings.complete_dir,
-            &settings.categories,
-            category.map(|category| category.name.as_str()),
-        )
-        .map_err(AddError::Invalid)?;
+        let parent = category_folder(settings, category)?;
         absolute_placement(placement, &parent)
     } else {
         placement.clone()
+    };
+    let placement = Placement {
+        save_path: kept_place(placement.save_path)?,
+        download_path: kept_place(placement.download_path)?,
+        ..placement
     };
     if [&placement.save_path, &placement.download_path]
         .into_iter()
@@ -276,7 +331,7 @@ fn placement_as(
             )
         })
     {
-        return Err(AddError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()));
+        return Err(AddError::Forbidden(ForbiddenCause::OutsideSaveFolders));
     }
     // The layout the add names, else its category's, else the global one;
     // none of them leaves it as weaver's own.
@@ -293,7 +348,7 @@ fn placement_as(
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AddError {
     #[error("{0}")]
-    Invalid(String),
+    Invalid(AddInvalid),
     #[error("{0}")]
     Refused(#[from] Refusal),
     #[error("already added as job {}", .0.0)]
@@ -303,14 +358,40 @@ pub enum AddError {
     #[error("{}", weaver_torrent::AddEnded::Duplicate)]
     EndedFor(JobId),
     #[error("no network for this torrent: {0}")]
-    NoNetwork(String),
+    NoNetwork(NoNetworkCause),
     #[error("{}", status::TORRENTS_OFF)]
     Off,
     #[error("{0}")]
     State(StateFault),
     // The caller may not save there (`may_place`).
     #[error("{0}")]
-    Forbidden(String),
+    Forbidden(ForbiddenCause),
+}
+
+// Why a magnet's fetched metainfo does not go into its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum MetadataUnused {
+    #[error("the magnet's fetch was ended")]
+    FetchEnded,
+    #[error("the magnet was removed")]
+    Removed,
+    #[error("the magnet's metainfo was refused")]
+    Refused,
+    #[error("the magnet's add was let go: {0}")]
+    LetGo(LetGo),
+}
+
+// What lets a magnet's add go once its metainfo is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum LetGo {
+    #[error("removed")]
+    Removed,
+    #[error("paused")]
+    Paused,
+    #[error("its route changed")]
+    RouteChanged,
+    #[error("its network changed")]
+    NetworkChanged,
 }
 
 // What a torrent has from its add, written with it.
@@ -369,7 +450,7 @@ fn infohashes(hashes: InfoHashes) -> Vec<Infohash> {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Parsed, AddError> {
-    metainfo::parse(bytes).map_err(AddError::Invalid)
+    metainfo::parse(bytes).map_err(|fault| AddError::Invalid(AddInvalid::Metainfo(fault)))
 }
 
 // `parse` off the runtime: a large metainfo's decode and hashing are work
@@ -453,7 +534,6 @@ struct Taking {
     // Its peers to write with the metainfo, none when they are its own.
     peers: Option<ResumePeers>,
     saved: Arc<std::sync::Mutex<crate::torrents::saved_peers::PeersSaved>>,
-    renamed: Arc<Renamed>,
 }
 
 // What a magnet's metadata step got to, for `took` to set on the torrent:
@@ -462,6 +542,8 @@ struct Taking {
 // metainfo made of it.
 struct Took {
     record: TorrentRecord,
+    // The names its files have on disk, where the metainfo has others.
+    renamed: Arc<Renamed>,
     metainfo: bool,
     written: Option<Written>,
     made: Option<super::restore::MetainfoMade>,
@@ -583,7 +665,7 @@ impl TorrentService {
     pub async fn ip_filter(
         &self,
         torrent: &TorrentConfig,
-    ) -> Result<weaver_torrent::IpFilter, String> {
+    ) -> Result<weaver_torrent::IpFilter, crate::torrents::sessions::BlocklistFault> {
         self.inner.sessions.ip_filter(torrent).await
     }
 
@@ -648,7 +730,7 @@ impl TorrentService {
                         {
                             return Err(refused);
                         }
-                        return Err(AddError::Invalid(format!("no category {name}")));
+                        return Err(AddError::Invalid(AddInvalid::NoCategory(name.to_owned())));
                     }
                     Err(_) => Admitted::None,
                 },
@@ -673,7 +755,7 @@ impl TorrentService {
             Admitted::ToMake(category) => category,
         };
         let Some(config) = self.inner.categories.get() else {
-            return Err(AddError::Invalid(format!("no category {}", category.name)));
+            return Err(AddError::Invalid(AddInvalid::NoCategory(category.name)));
         };
         let held = weaver_server_settings::categories::category_writes().await;
         let made = weaver_server_settings::categories::make_category(
@@ -733,7 +815,7 @@ impl TorrentService {
                         &settings,
                         category.as_ref(),
                         &request.placement,
-                        Some(&parsed.manifest),
+                        Some((&bytes, &parsed)),
                         job_id,
                     )
                     .await?;
@@ -771,16 +853,27 @@ impl TorrentService {
                     }
                 };
                 folder.put_on(&mut record);
-                record.seed_mode =
-                    request.placement.seed_mode && whole_there(&record, &parsed.layout).await;
+                let renamed = match names_of(&record, &parsed.layout).await {
+                    Ok(renamed) => renamed,
+                    Err(error) => {
+                        folder.give_back(job_id).await;
+                        if let Some(download_dir) = &download_dir {
+                            give_back(download_dir, job_id).await;
+                        }
+                        return Err(error);
+                    }
+                };
+                record.seed_mode = request.placement.seed_mode
+                    && whole_there(&record, &parsed.layout, &renamed).await;
                 record.private = parsed.private;
-                let held = held_at(
-                    &record,
-                    held_tops(parsed.manifest.paths.iter().map(String::as_str)),
-                )
-                .await;
+                let held =
+                    held_at(&record, held_tops(current_names(&parsed.layout, &renamed))).await;
+                let begins = Begins {
+                    renamed,
+                    ..Begins::default()
+                };
                 let torrent = match self
-                    .insert(record, &parsed.trackers, Some(held), Begins::default())
+                    .insert(record, &parsed.trackers, Some(held), begins)
                     .await
                 {
                     Ok(torrent) => torrent,
@@ -801,12 +894,10 @@ impl TorrentService {
                 // Measured before it is read: a link past the bound costs
                 // no parse.
                 if uri.len() > MAX_MAGNET_LINK_BYTES {
-                    return Err(AddError::Invalid(
-                        weaver_server_composition::ingest::classify::magnet_too_long(),
-                    ));
+                    return Err(AddError::Invalid(AddInvalid::MagnetTooLong));
                 }
                 let magnet = Magnet::parse(&uri)
-                    .map_err(|error| AddError::Invalid(format!("not a magnet: {error}")))?;
+                    .map_err(|error| AddError::Invalid(AddInvalid::NotAMagnet(error.into())))?;
                 let hashes = magnet.info_hashes();
                 self.duplicate(hashes).await?;
                 let (settings, category) = self.made(settings, category).await?;
@@ -835,7 +926,7 @@ impl TorrentService {
                     && let Some(session) = self.inner.sessions.running_session(&plan).await
                     && !self.inner.sessions.runs_dht(&session)
                 {
-                    return Err(AddError::NoNetwork(NEEDS_DHT.into()));
+                    return Err(AddError::NoNetwork(NoNetworkCause::NeedsDht));
                 }
                 let job_id = self.reserve().await?;
                 let incomplete = self
@@ -1226,7 +1317,7 @@ impl TorrentService {
         settings: &TorrentSettings,
         category: Option<&CategoryConfig>,
         placement: &Placement,
-        manifest: Option<&Manifest>,
+        metainfo: Option<(&Bytes, &Parsed)>,
         job_id: JobId,
     ) -> Result<Option<Placement>, AddError> {
         if placement.download_path.is_some() || placement.no_download_path || placement.seed_mode {
@@ -1237,27 +1328,24 @@ impl TorrentService {
             Some(category) => category
                 .incomplete
                 .resolve(&category.name, global)
-                .map_err(|error| AddError::Invalid(error.to_string()))?,
+                .map_err(|error| AddError::Invalid(AddInvalid::IncompleteFolder(error)))?,
             None => global.map(Path::to_path_buf),
         };
         let Some(incomplete) = incomplete else {
             return Ok(None);
         };
+        let incomplete = Location::from_text(&incomplete.to_string_lossy());
         let (save_path, layout) = match (&placement.save_path, placement.layout) {
-            (Some(save_path), layout) => (PathBuf::from(save_path), layout),
+            (Some(save_path), layout) => (Location::from_text(save_path), layout),
             (None, layout) => (
-                completion_parent(
-                    &settings.complete_dir,
-                    &settings.categories,
-                    category.map(|category| category.name.as_str()),
-                )
-                .map_err(AddError::Invalid)?,
+                category_folder(settings, category)?,
                 layout.or(Some(ContentLayout::Subfolder)),
             ),
         };
         // Files already where they go are checked there, not fetched again
         // elsewhere. A folder weaver claims is new, and holds none.
-        if let Some(manifest) = manifest {
+        if let Some((bytes, parsed)) = metainfo {
+            let manifest = &parsed.manifest;
             let foldered = layout
                 .unwrap_or(ContentLayout::Original)
                 .foldered(manifest.single_file);
@@ -1267,10 +1355,16 @@ impl TorrentService {
                 (_, false) => Some(save_path.clone()),
             };
             if let Some(there) = there {
-                let names = manifest.paths.clone();
-                let any = tokio::task::spawn_blocking(move || files::any_there(&there, &names))
-                    .await
-                    .map_err(|error| AddError::State(error.into()))?;
+                let mut names = manifest.paths.clone();
+                let (bytes, layout) = (bytes.clone(), Arc::clone(&parsed.layout));
+                let any = tokio::task::spawn_blocking(move || {
+                    let under = names_under(&bytes, &layout, name_rules(&there))?;
+                    names.extend(under.into_values());
+                    Ok(files::any_there(&there, &names))
+                })
+                .await
+                .map_err(|error| AddError::State(error.into()))?
+                .map_err(|why| AddError::Invalid(AddInvalid::Metainfo(why)))?;
                 if any {
                     return Ok(None);
                 }
@@ -1290,9 +1384,9 @@ impl TorrentService {
             .await
             .map_err(|error| AddError::State(error.into()))?;
         Ok(Some(Placement {
-            save_path: Some(save_path.to_string_lossy().into_owned()),
+            save_path: Some(save_path.to_string()),
             layout,
-            download_path: Some(dir.to_string_lossy().into_owned()),
+            download_path: Some(dir.to_string()),
             ..placement.clone()
         }))
     }
@@ -1306,12 +1400,7 @@ impl TorrentService {
         manifest: &Manifest,
         job_id: JobId,
     ) -> Result<String, AddError> {
-        let parent = completion_parent(
-            &settings.complete_dir,
-            &settings.categories,
-            category.map(|category| category.name.as_str()),
-        )
-        .map_err(AddError::Invalid)?;
+        let parent = category_folder(settings, category)?;
         let dir = claim_complete_destination_path(
             &parent,
             &admission::output_name(manifest),
@@ -1325,7 +1414,7 @@ impl TorrentService {
         tokio::task::spawn_blocking(move || mark_storage(&db, &marked, job_id, false))
             .await
             .map_err(|error| AddError::State(error.into()))?;
-        Ok(dir.to_string_lossy().into_owned())
+        Ok(dir.to_string())
     }
 
     // Where a torrent's files go, as `record` asks. Without a save path or a
@@ -1345,49 +1434,50 @@ impl TorrentService {
         job_id: JobId,
     ) -> Result<AddedIn, AddError> {
         let layout = record.content_layout;
-        let category_parent = || {
-            completion_parent(
-                &settings.complete_dir,
-                &settings.categories,
-                category.map(|category| category.name.as_str()),
-            )
-            .map_err(AddError::Invalid)
-        };
         // Absolute: `add` resolved a relative one.
-        let parent = record.save_path.as_deref().map(PathBuf::from);
+        let parent = record.save_path.as_deref().map(Location::from_text);
         let foldered = layout
             .unwrap_or(ContentLayout::Original)
             .foldered(manifest.single_file);
         // Made off the async runtime: on the blocking pool where the folder
-        // is marked with it, through `tokio::fs` where it is made alone.
-        let unmade = |error: std::io::Error| AddError::State(StateFault::Directory(error.into()));
+        // is marked with it, by the disk owner's async call where it is made alone.
+        let unmade = |error: DiskError| {
+            AddError::State(StateFault::Directory(std::io::Error::from(error).into()))
+        };
         match parent {
             Some(parent) if foldered => {
                 let dir = parent.join(admission::output_name(manifest));
                 let db = self.inner.db.clone();
-                let marked = dir.clone();
+                let at = dir.clone();
                 tokio::task::spawn_blocking(move || {
-                    let existed = std::fs::symlink_metadata(&marked).is_ok();
-                    std::fs::create_dir_all(&marked).map_err(unmade)?;
-                    mark_storage(&db, &marked, job_id, existed);
+                    let disk = Disk::local();
+                    let existed = disk.stat_entry_blocking(&at).is_ok();
+                    disk.create_dir_all_blocking(&at).map_err(unmade)?;
+                    mark_storage(&db, &at, job_id, existed);
                     Ok::<_, AddError>(())
                 })
                 .await
                 .map_err(|error| AddError::State(error.into()))??;
-                Ok(AddedIn::Own(dir.to_string_lossy().into_owned()))
+                Ok(AddedIn::Own(dir.to_string()))
             }
             Some(parent) => {
-                tokio::fs::create_dir_all(&parent).await.map_err(unmade)?;
-                Ok(AddedIn::Shared(parent.to_string_lossy().into_owned()))
+                Disk::local()
+                    .create_dir_all(parent.clone())
+                    .await
+                    .map_err(unmade)?;
+                Ok(AddedIn::Shared(parent.to_string()))
             }
             None if layout.is_none_or(|layout| layout.foldered(manifest.single_file)) => self
                 .claim_dir(settings, category, manifest, job_id)
                 .await
                 .map(AddedIn::Own),
             None => {
-                let parent = category_parent()?;
-                tokio::fs::create_dir_all(&parent).await.map_err(unmade)?;
-                Ok(AddedIn::Shared(parent.to_string_lossy().into_owned()))
+                let parent = category_folder(settings, category)?;
+                Disk::local()
+                    .create_dir_all(parent.clone())
+                    .await
+                    .map_err(unmade)?;
+                Ok(AddedIn::Shared(parent.to_string()))
             }
         }
     }
@@ -1792,10 +1882,10 @@ impl TorrentService {
         {
             let mut live = self.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id) else {
-                anyhow::bail!("the magnet's fetch was ended");
+                return Err(MetadataUnused::FetchEnded.into());
             };
             let Some(Resolving::Fetching(task)) = &torrent.resolving else {
-                anyhow::bail!("the magnet's fetch was ended");
+                return Err(MetadataUnused::FetchEnded.into());
             };
             torrent.adding_done = Some(task.ended.clone());
             torrent.resolving = Some(Resolving::Adding);
@@ -1818,20 +1908,20 @@ impl TorrentService {
             Ok(Prepared::Ready(web_seeds)) => web_seeds,
             Ok(Prepared::Gone) => {
                 ended(AddEnd::Done);
-                anyhow::bail!("the magnet was removed");
+                return Err(MetadataUnused::Removed.into());
             }
             Err(error) => {
                 ended(AddEnd::Failed(error));
-                anyhow::bail!("the magnet's metainfo was refused");
+                return Err(MetadataUnused::Refused.into());
             }
         };
         // Its start is judged with its disk known, so a look still out does
         // not build it paused and send its trackers `stopped` and `started`
         // again.
         self.placed_before_joining(job_id).await;
-        let let_go = |why: &str| {
+        let let_go = |why: LetGo| {
             ended(AddEnd::LetGo);
-            anyhow::anyhow!("the magnet's add was let go: {why}")
+            anyhow::Error::from(MetadataUnused::LetGo(why))
         };
         let Some(gate) = self
             .inner
@@ -1841,7 +1931,7 @@ impl TorrentService {
             .get(&job_id)
             .map(|torrent| Arc::clone(&torrent.gate))
         else {
-            return Err(let_go("removed"));
+            return Err(let_go(LetGo::Removed));
         };
         let gate = gate.lock_owned().await;
         if !self
@@ -1852,10 +1942,10 @@ impl TorrentService {
             .get(&job_id)
             .is_some_and(Live::resumed)
         {
-            return Err(let_go("paused"));
+            return Err(let_go(LetGo::Paused));
         }
         let Some(joining) = self.joining(job_id, true).await else {
-            return Err(let_go("removed"));
+            return Err(let_go(LetGo::Removed));
         };
         let same = joining.plan.down.is_none()
             && self
@@ -1867,7 +1957,7 @@ impl TorrentService {
             && joining.identity == fetch.identity
             && joining.terms == fetch.terms;
         if !same {
-            return Err(let_go("its route changed"));
+            return Err(let_go(LetGo::RouteChanged));
         }
         // The fetch's live clients follow the torrent into its run. The
         // new metadata can select different naming on the same exit.
@@ -1892,7 +1982,7 @@ impl TorrentService {
                 .as_deref()
                 .is_some_and(AddTorrentOptions::on_i2p)
         {
-            return Err(let_go("its network changed"));
+            return Err(let_go(LetGo::NetworkChanged));
         }
         join.saved = fetch.saved;
         let after = AfterMetadata {
@@ -2116,14 +2206,19 @@ impl TorrentService {
                 job_id,
             )
             .await?;
-        let held = {
+        let (held, renamed) = {
             let mut placed = record.clone();
             folder.put_on(&mut placed);
-            held_at(
-                &placed,
-                held_tops(parsed.manifest.paths.iter().map(String::as_str)),
-            )
-            .await
+            placed.metainfo = Some(bytes.clone());
+            let renamed = match names_of(&placed, &parsed.layout).await {
+                Ok(renamed) => renamed,
+                Err(error) => {
+                    folder.give_back(job_id).await;
+                    return Err(error);
+                }
+            };
+            let tops = held_tops(current_names(&parsed.layout, &renamed));
+            (held_at(&placed, tops).await, Arc::new(renamed))
         };
         #[cfg(any(test, feature = "test-support"))]
         self.inner.holds.prepare.wait().await;
@@ -2156,7 +2251,6 @@ impl TorrentService {
                 trackers: torrent.trackers.to_vec(),
                 peers,
                 saved: torrent.peers_saved(),
-                renamed: Arc::clone(&torrent.renamed),
             };
             (taking, torrent.unlocked.begin())
         };
@@ -2169,6 +2263,7 @@ impl TorrentService {
         folder.put_on(&mut record);
         let mut took = Took {
             record,
+            renamed: Arc::clone(&renamed),
             metainfo: false,
             written: None,
             made: None,
@@ -2224,9 +2319,10 @@ impl TorrentService {
             );
             let peers = peers.clone();
             let operator = operator.clone();
+            let named = Arc::clone(&renamed);
             // On the torrent's lane, as each save of its peers is.
             let saved = taking.saved;
-            self.queue_save(job_id, LaneSave::Metainfo, move |db| {
+            self.queue_save(job_id, WriteLabel::TorrentMetainfo, move |db| {
                 let mut paths = PathsWritten::NoTorrent;
                 super::checkpoints::save_peers_whole(&saved, peers.as_ref(), || {
                     paths = db.set_torrent_metainfo(
@@ -2242,6 +2338,7 @@ impl TorrentService {
                         &held,
                         peers.as_ref(),
                         &operator,
+                        &named,
                     )?;
                     Ok(paths == PathsWritten::Written)
                 })
@@ -2300,7 +2397,7 @@ impl TorrentService {
             }
         }
         took.made = Some(
-            self.metainfo_made(&took.record, rule_id, &taking.renamed, &parsed, &left_out)
+            self.metainfo_made(&took.record, rule_id, &renamed, &parsed, &left_out)
                 .await,
         );
         self.took(job_id, step, took, Ok(web_seeds))
@@ -2333,6 +2430,7 @@ impl TorrentService {
                 if took.metainfo {
                     torrent.record.metainfo = record.metainfo;
                     torrent.record.private = record.private;
+                    torrent.renamed = took.renamed;
                 }
                 if let Some(written) = took.written {
                     torrent.record.i2p |= record.i2p;
@@ -2481,7 +2579,7 @@ impl TorrentService {
 // again over them. An unmarked folder that was there, an NZB job's, or one
 // a live torrent's marker holds, stays as it is. A read that fails takes
 // nothing.
-fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
+fn mark_storage(db: &Database, dir: &Location, job_id: JobId, existed: bool) {
     use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner};
     let take = !existed
         || match output_dir_owner(dir) {
@@ -2496,26 +2594,94 @@ fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
         };
     if take && let Err(error) = crate::jobs::working_dir::mark_weaver_owned_output_dir(dir, job_id)
     {
-        tracing::warn!(job_id = job_id.0, dir = %dir.display(), error = %error, "could not mark a torrent's folder; the folder may stay when its files go");
+        tracing::warn!(job_id = job_id.0, dir = %dir, error = %error, "could not mark a torrent's folder; the folder may stay when its files go");
     }
+}
+
+// The names the files of `record`'s metainfo, read as `layout`, are given
+// where it places them, and where they go once complete.
+async fn names_of(record: &TorrentRecord, layout: &Arc<PieceLayout>) -> Result<Renamed, AddError> {
+    let base = record.files_dir.as_ref().or(record.storage_dir.as_ref());
+    let (Some(base), Some(metainfo)) = (base, record.metainfo.clone()) else {
+        return Ok(Renamed::new());
+    };
+    let base = Location::from_text(base);
+    let then = record.move_to.as_deref().map(Location::from_text);
+    let layout = Arc::clone(layout);
+    tokio::task::spawn_blocking(move || names_in(&metainfo, &layout, &base, then.as_ref()))
+        .await
+        .map_err(|error| AddError::State(error.into()))?
+        .map_err(|why| AddError::Invalid(AddInvalid::Metainfo(why)))
+}
+
+// The name each file of `layout` but padding has on disk.
+pub(super) fn current_names<'a>(
+    layout: &'a PieceLayout,
+    renamed: &'a Renamed,
+) -> impl Iterator<Item = &'a str> {
+    layout
+        .files()
+        .enumerate()
+        .filter(|(_, file)| !file.padding)
+        .map(|(index, file)| current_name(renamed, index, &file.name))
 }
 
 // Whether every file of `layout` is there at its length or longer, where
 // `record` places them: one short or missing ends the seed mode it was added
 // in, and its files are checked instead (libtorrent
 // `aux::verify_resume_data`).
-async fn whole_there(record: &TorrentRecord, layout: &Arc<PieceLayout>) -> bool {
+async fn whole_there(record: &TorrentRecord, layout: &Arc<PieceLayout>, renamed: &Renamed) -> bool {
     let base = record.files_dir.as_ref().or(record.storage_dir.as_ref());
-    let Some(base) = base.map(PathBuf::from) else {
+    let Some(base) = base.map(|base| Location::from_text(base)) else {
         return false;
     };
-    let layout = Arc::clone(layout);
+    let (layout, renamed) = (Arc::clone(layout), renamed.clone());
     tokio::task::spawn_blocking(move || {
-        layout.files().filter(|file| !file.padding).all(|file| {
-            std::fs::metadata(base.join(&file.name))
-                .is_ok_and(|there| there.is_file() && there.len() >= file.length)
-        })
+        // Each file's length by the folder it is in: a folder's listing on a
+        // share says them all in one trip.
+        let mut folders: HashMap<Location, HashMap<OsString, u64>> = HashMap::new();
+        for (index, file) in layout.files().enumerate() {
+            if file.padding {
+                continue;
+            }
+            let at = base.join(current_name(&renamed, index, &file.name));
+            let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {
+                return false;
+            };
+            let files = folders.entry(folder).or_default();
+            let length = files.entry(name.to_owned()).or_default();
+            *length = file.length.max(*length);
+        }
+        folders
+            .into_iter()
+            .all(|(folder, files)| all_whole(&folder, files))
     })
     .await
     .unwrap_or(false)
+}
+
+// Whether each of `files` is a file in `folder` of its length or longer,
+// through a link too. One the listing says nothing of is looked at itself.
+fn all_whole(folder: &Location, mut files: HashMap<OsString, u64>) -> bool {
+    let disk = Disk::local();
+    let whole = |stat: &Stat, length: u64| stat.is_plain_file() && stat.len >= length;
+    if folder.share_key().is_some() {
+        let Ok(listing) = disk.list_blocking(folder) else {
+            return false;
+        };
+        for entry in listing.flatten() {
+            let Some(told) = entry.told().filter(|told| !told.is_link()) else {
+                continue;
+            };
+            if let Some(length) = files.remove(&*entry.name())
+                && !whole(&told, length)
+            {
+                return false;
+            }
+        }
+    }
+    files.into_iter().all(|(name, length)| {
+        disk.stat_blocking(&folder.join(name))
+            .is_ok_and(|there| whole(&there, length))
+    })
 }

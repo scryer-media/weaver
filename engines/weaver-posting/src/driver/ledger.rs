@@ -23,20 +23,23 @@ use weaver_nntp::{NntpError, PostDisposition, PostFailure, PostPoint, PostVerdic
 use super::checkpoint::SaveState;
 use super::stack::{ReadyArticle, Stack};
 use super::{
-    CHECK_BATCH, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, PartFailure, PostJob, PostJobError,
-    PostProgress, PostStage, Run, ServerRefusal, WholeFileHashes, reply_line, reply_text,
+    CHECK_BATCH, CheckpointMisfit, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, PartFailure, PostJob,
+    PostJobError, PostProgress, PostStage, Run, ServerRefusal, WholeFileHashes, reply_line,
+    reply_text,
 };
 use crate::archive::ArchiveCheckpoint;
 use crate::buffer::Reservation;
 use crate::cancel::StopSignal;
 use crate::clock::{Clock, Woken};
 use crate::delivered::DeliveredParts;
+use crate::files::{EntryKind, SourceFiles};
 use crate::geometry::FileParts;
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::FileRef;
 use crate::lanes::PostingLanes;
 use crate::resume::RecoveryFile;
 use crate::send_limits::send_limits;
+use crate::walk::not_a_file;
 
 // How often a part has been tried, carried with it from try to try.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1175,30 +1178,33 @@ impl State {
             .filter(|saved| saved.delivered.parts() > 0)
         {
             if saved.delivered.parts() != count {
-                return Err(PostJobError::Checkpoint(format!(
-                    "{name} has {count} parts, the checkpoint {}",
-                    saved.delivered.parts()
-                )));
+                return Err(PostJobError::Checkpoint(CheckpointMisfit::Parts {
+                    name: name.clone(),
+                    count,
+                    saved: saved.delivered.parts(),
+                }));
             }
             if saved.mark > count {
-                return Err(PostJobError::Checkpoint(format!(
-                    "mark {} past the {count} parts of {name}",
-                    saved.mark
-                )));
+                return Err(PostJobError::Checkpoint(CheckpointMisfit::Mark {
+                    name: name.clone(),
+                    count,
+                    mark: saved.mark,
+                }));
             }
             for exception in &saved.exceptions {
                 if exception.part >= count {
-                    return Err(PostJobError::Checkpoint(format!(
-                        "part {} of {name} is past its {count}",
-                        exception.part + 1,
-                    )));
+                    return Err(PostJobError::Checkpoint(CheckpointMisfit::ExceptionPart {
+                        name: name.clone(),
+                        count,
+                        part: exception.part,
+                    }));
                 }
                 if exception.attempt > job.limits.max_attempt() {
-                    return Err(PostJobError::Checkpoint(format!(
-                        "part {} of {name} is on try {}, past the job's reposts",
-                        exception.part + 1,
-                        exception.attempt
-                    )));
+                    return Err(PostJobError::Checkpoint(CheckpointMisfit::Attempt {
+                        name: name.clone(),
+                        part: exception.part,
+                        attempt: exception.attempt,
+                    }));
                 }
                 if exception.attempt > 0 {
                     file.attempts.insert(exception.part, exception.attempt);
@@ -1209,10 +1215,11 @@ impl State {
             }
             for &(part, stable) in &saved.owed {
                 if part >= count {
-                    return Err(PostJobError::Checkpoint(format!(
-                        "part {} of {name} owes a check past its {count}",
-                        part + 1,
-                    )));
+                    return Err(PostJobError::Checkpoint(CheckpointMisfit::OwedPart {
+                        name: name.clone(),
+                        count,
+                        part,
+                    }));
                 }
                 if !saved.delivered.get(part) {
                     file.owed.insert(part, stable);
@@ -1316,10 +1323,9 @@ impl State {
         }
         let saved = file.prior.take().and_then(|prior| prior.hashes);
         if saved.is_some_and(|saved| saved != hashes) {
-            self.stop_with(PostJobError::Checkpoint(format!(
-                "{} does not hash as it did when it was posted",
-                job.files[index as usize].name
-            )));
+            self.stop_with(PostJobError::Checkpoint(CheckpointMisfit::Hash {
+                name: job.files[index as usize].name.clone(),
+            }));
             return;
         }
         file.hashes = Some(hashes);
@@ -2695,26 +2701,27 @@ pub(super) fn next_work<L: PostingLanes, C: Clock>(
     work
 }
 
-// A file is read through its path only as `open_walked` checks it.
-pub(super) fn check_regular(name: &str, path: &Path, size: u64) -> Result<(), PostJobError> {
-    // Read only through the open handle, which `open_walked` checks; a link
-    // here is refused before it is opened.
-    let metadata = std::fs::symlink_metadata(path).map_err(|source| PostJobError::Open {
+// A file is looked at by its name only here; it is read through the open
+// file, which `open_walked` checks. A link is refused before it is opened.
+pub(super) fn check_regular(
+    name: &str,
+    files: &dyn SourceFiles,
+    at: &Path,
+    size: u64,
+) -> Result<(), PostJobError> {
+    let open = |source| PostJobError::Open {
         name: name.to_owned(),
         source,
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(PostJobError::Open {
-            name: name.to_owned(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file"),
-        });
+    };
+    let entry = files.look(at).map_err(open)?;
+    if entry.kind != EntryKind::File {
+        return Err(open(not_a_file()));
     }
-    let found = metadata.len();
-    if found != size {
+    if entry.len != size {
         return Err(PostJobError::SizeChanged {
             name: name.to_owned(),
             expected: size,
-            found,
+            found: entry.len,
         });
     }
     Ok(())

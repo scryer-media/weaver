@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::Path;
+use weaver_server_disk::store::Location;
 
 use super::{TerminalPostProcessingEvent, settle_script_admissions};
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
@@ -85,21 +86,25 @@ pub fn queue_context(pipeline: &Pipeline, id: JobId, event: QueueEvent) -> Optio
     pipeline.queue_script_context(id, event)
 }
 
-pub fn claim_started_run(db: &Database, run_id: &str, tag: &'static str) {
+pub fn claim_started_run(db: &Database, run_id: &str) {
     let datastore = db.datastore();
     let claimed_run = run_id.to_owned();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, tag, |tx| {
-            let claimed_run = claimed_run.clone();
-            Box::pin(async move {
-                tx.execute(
-                    "UPDATE script_event_queue SET state = 'started' WHERE run_id = {}",
-                    &[SqlArg::Text(claimed_run)],
-                )
-                .await?;
-                Ok(())
-            })
-        })
+        SqlRuntime::run_in_transaction(
+            &datastore,
+            weaver_server_db::persistence::WriteLabel::Test,
+            |tx| {
+                let claimed_run = claimed_run.clone();
+                Box::pin(async move {
+                    tx.execute(
+                        "UPDATE script_event_queue SET state = 'started' WHERE run_id = {}",
+                        &[SqlArg::Text(claimed_run)],
+                    )
+                    .await?;
+                    Ok(())
+                })
+            },
+        )
         .await
     })
     .unwrap();
@@ -111,7 +116,13 @@ pub async fn cleanup_cancelled_dirs(
     dir: &Path,
     staging: Option<&Path>,
 ) -> Result<bool, StateError> {
-    Pipeline::cleanup_cancelled_job_directories(db, id, dir, staging).await
+    Pipeline::cleanup_cancelled_job_directories(
+        db,
+        id,
+        &Location::local(dir),
+        staging.map(Location::local).as_ref(),
+    )
+    .await
 }
 
 pub fn finish_event(db: &Database, run_id: &str) {

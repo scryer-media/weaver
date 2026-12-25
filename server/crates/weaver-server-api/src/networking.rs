@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::refusal_code::RefusalCode;
 use crate::{
     auth::{AdminGuard, ControlGuard, ReadGuard},
     observability::{refusal_error, spawn_blocking_db},
@@ -22,6 +23,81 @@ use weaver_server_core::{
     Database,
     proxies::{self as core, NetworkRefusal, ProxyRuntime},
 };
+use weaver_server_disk::store::{Disk, Location};
+
+// Whether an egress carries.
+crate::wire_word::wire_words! {
+    EgressHealthWord {
+        Up => "UP",
+        Down => "DOWN",
+        Unknown => "UNKNOWN",
+    }
+}
+
+// What one leg of a route is doing.
+crate::wire_word::wire_words! {
+    LegState {
+        Up => "UP",
+        Down => "DOWN",
+        Idle => "IDLE",
+        Opening => "OPENING",
+        Probing => "PROBING",
+        Blocked => "BLOCKED",
+    }
+}
+
+// What a pool makes of one of its members.
+crate::wire_word::wire_words! {
+    PoolMemberState {
+        Blocked => "BLOCKED",
+        Disabled => "DISABLED",
+        Holdoff => "HOLDOFF",
+        Suspect => "SUSPECT",
+        Probing => "PROBING",
+        Pinned => "PINNED",
+        Leader => "LEADER",
+        Challenger => "CHALLENGER",
+        Failing => "FAILING",
+        Unmeasured => "UNMEASURED",
+        Healthy => "HEALTHY",
+    }
+}
+
+impl From<weaver_nntp::candidate_plan::CandidateState> for PoolMemberState {
+    fn from(state: weaver_nntp::candidate_plan::CandidateState) -> Self {
+        use weaver_nntp::candidate_plan::CandidateState;
+        match state {
+            CandidateState::Holdoff => Self::Holdoff,
+            CandidateState::Suspect => Self::Suspect,
+            CandidateState::Probing => Self::Probing,
+            CandidateState::Pinned => Self::Pinned,
+            CandidateState::Leader => Self::Leader,
+            CandidateState::Challenger => Self::Challenger,
+            CandidateState::Failing => Self::Failing,
+            CandidateState::Unmeasured => Self::Unmeasured,
+            CandidateState::Healthy => Self::Healthy,
+        }
+    }
+}
+
+// What a leg's ladder makes of one of its rungs.
+crate::wire_word::wire_words! {
+    RungStateWord {
+        Standby => "STANDBY",
+        Failing => "FAILING",
+        Cooldown => "COOLDOWN",
+    }
+}
+
+impl From<core::RungState> for RungStateWord {
+    fn from(state: core::RungState) -> Self {
+        match state {
+            core::RungState::Standby => Self::Standby,
+            core::RungState::Failing => Self::Failing,
+            core::RungState::Cooldown => Self::Cooldown,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Enum)]
 pub enum RouteFailover {
@@ -338,7 +414,7 @@ pub struct EgressInterfaceGql {
     pub quota: EgressQuotaGql,
     /// Null while this Weaver is not tracking usage.
     pub quota_usage: Option<EgressQuotaUsageGql>,
-    pub health: String,
+    pub health: EgressHealthWord,
     pub reason: Option<String>,
 }
 fn egress_gql(
@@ -348,12 +424,16 @@ fn egress_gql(
 ) -> EgressInterfaceGql {
     let usage = network.egress_quota_usage(e.id);
     let (health, reason) = match interfaces.health(&e, None) {
-        core::EgressHealth::Down(reason) => ("DOWN", Some(reason)),
-        _ if usage.as_ref().is_some_and(|usage| usage.blocked) => {
-            ("DOWN", Some(core::QUOTA_REACHED.to_owned()))
-        }
-        core::EgressHealth::Up => ("UP", None),
-        core::EgressHealth::Unknown => ("UNKNOWN", interfaces.error.clone()),
+        core::EgressHealth::Down(reason) => (EgressHealthWord::Down, Some(reason.to_string())),
+        _ if usage.as_ref().is_some_and(|usage| usage.blocked) => (
+            EgressHealthWord::Down,
+            Some(core::LegDown::QuotaReached.to_string()),
+        ),
+        core::EgressHealth::Up => (EgressHealthWord::Up, None),
+        core::EgressHealth::Unknown => (
+            EgressHealthWord::Unknown,
+            interfaces.error.as_ref().map(ToString::to_string),
+        ),
     };
     let quota_usage = network.egress_usage(e.id).map(Into::into);
     let addresses = interfaces
@@ -397,7 +477,7 @@ fn egress_gql(
         upload_bps: e.upload_bps,
         quota: e.quota.into(),
         quota_usage,
-        health: health.into(),
+        health,
         reason,
     }
 }
@@ -705,7 +785,7 @@ pub struct PathTestResult {
     // The pool under test, when it carried the target.
     pub pool_id: Option<u32>,
     pub success: bool,
-    pub code: String,
+    pub code: &'static str,
     // The outcome in English, for a client with no sentence for its code.
     pub message: String,
     // The values the client's sentence for the code may name.
@@ -769,11 +849,11 @@ impl From<weaver_server_core::speed_test::P2pReport> for P2pTestResult {
                 .into_iter()
                 .map(|rung| {
                     let (outcome, message) = match rung.outcome {
-                        speed::P2pOutcome::Passed(message) => {
-                            (P2pRungOutcome::Passed, Some(message))
+                        speed::P2pOutcome::Passed(finding) => {
+                            (P2pRungOutcome::Passed, Some(finding.to_string()))
                         }
-                        speed::P2pOutcome::Failed(message) => {
-                            (P2pRungOutcome::Failed, Some(message))
+                        speed::P2pOutcome::Failed(cause) => {
+                            (P2pRungOutcome::Failed, Some(cause.to_string()))
                         }
                         speed::P2pOutcome::NotReached => (P2pRungOutcome::NotReached, None),
                     };
@@ -933,7 +1013,7 @@ impl From<core::PathTest> for PathTestResult {
             proxy_id: test.proxy_id,
             pool_id: test.pool_id,
             success,
-            code: code.into(),
+            code,
             message,
             params: async_graphql::Json(params),
             failing_proxy_id: test.failing_proxy,
@@ -1156,7 +1236,7 @@ pub struct NetworkLegFlow {
     pub target: u16,
     pub open: u16,
     pub opening: u16,
-    pub state: String,
+    pub state: LegState,
     pub reason: Option<String>,
     pub path: LegPathGql,
     pub pinned_address: Option<String>,
@@ -1168,7 +1248,7 @@ pub struct NetworkLegFlow {
     pub bytes_per_second: u64,
     pub selected_rung: Option<usize>,
     pub selected_proxy_id: Option<u32>,
-    pub rung_states: Vec<String>,
+    pub rung_states: Vec<RungStateWord>,
     pub failing_hops: Vec<NetworkFailingHop>,
 }
 /// The first proxy hop on one of a leg's ladder rungs known to be failing.
@@ -1179,7 +1259,7 @@ pub struct NetworkFailingHop {
     pub proxy_id: u32,
     // The failure in English, for a client with no sentence for its code.
     pub reason: String,
-    pub code: String,
+    pub code: &'static str,
     // The values the client's sentence for the code may name.
     pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
 }
@@ -1236,7 +1316,7 @@ pub struct NetworkPoolFlow {
 #[derive(Clone, PartialEq, SimpleObject)]
 pub struct NetworkPoolMemberFlow {
     pub id: u32,
-    pub state: String,
+    pub state: PoolMemberState,
     pub open: u32,
     pub opening: u32,
     pub warmed: bool,
@@ -1258,7 +1338,7 @@ pub struct NetworkPoolMemberFlow {
 // for its first failing hop. Short of that, a leg a torrent session is
 // being built on is opening, as that session's route and torrents read.
 fn settle_unused(leg: &mut NetworkLegFlow, sessions_opening: u64) {
-    if leg.state != "UP" || leg.open != 0 || leg.opening != 0 {
+    if leg.state != LegState::Up || leg.open != 0 || leg.opening != 0 {
         return;
     }
     let failing = (!leg.rung_states.is_empty() && leg.failing_hops.len() == leg.rung_states.len())
@@ -1267,10 +1347,10 @@ fn settle_unused(leg: &mut NetworkLegFlow, sessions_opening: u64) {
     match failing {
         Some(hop) => {
             leg.reason = Some(format!("proxy {}: {}", hop.proxy_id, hop.reason));
-            leg.state = "DOWN".into();
+            leg.state = LegState::Down;
         }
-        None if sessions_opening > 0 => leg.state = "OPENING".into(),
-        None => leg.state = "IDLE".into(),
+        None if sessions_opening > 0 => leg.state = LegState::Opening,
+        None => leg.state = LegState::Idle,
     }
 }
 // Attach the shared router's status only to a leg using it. A mixed
@@ -1299,17 +1379,17 @@ fn router_health(
         return;
     }
     let (status, note) = match state {
-        State::Off => ("BLOCKED", "off"),
-        State::Idle => ("IDLE", "idle"),
-        State::Bootstrapping => ("OPENING", "bootstrapping"),
-        State::Connecting => ("OPENING", "connecting"),
-        State::Building => ("OPENING", "building tunnels"),
-        State::Ready => ("UP", "ready"),
-        State::Degraded => ("UP", "degraded"),
-        State::RouteDown => ("DOWN", "route down"),
-        State::Stopping => ("BLOCKED", "stopping"),
+        State::Off => (LegState::Blocked, "off"),
+        State::Idle => (LegState::Idle, "idle"),
+        State::Bootstrapping => (LegState::Opening, "bootstrapping"),
+        State::Connecting => (LegState::Opening, "connecting"),
+        State::Building => (LegState::Opening, "building tunnels"),
+        State::Ready => (LegState::Up, "ready"),
+        State::Degraded => (LegState::Up, "degraded"),
+        State::RouteDown => (LegState::Down, "route down"),
+        State::Stopping => (LegState::Blocked, "stopping"),
         State::Blocked(reason) => (
-            "BLOCKED",
+            LegState::Blocked,
             match reason {
                 Reason::NeedsSources => "needs a bootstrap source",
                 Reason::InvalidSources => "invalid bootstrap sources",
@@ -1322,8 +1402,8 @@ fn router_health(
             },
         ),
     };
-    if !matches!(leg.state.as_str(), "DOWN" | "BLOCKED") && status != "UP" {
-        leg.state = status.into();
+    if !matches!(leg.state, LegState::Down | LegState::Blocked) && status != LegState::Up {
+        leg.state = status;
     }
     let reachability = if outbound_only {
         " (outbound only)"
@@ -1357,13 +1437,14 @@ fn pool_flow(
                 NetworkPoolMemberFlow {
                     id: m.id,
                     state: if m.blocked.is_some() {
-                        "BLOCKED"
+                        PoolMemberState::Blocked
                     } else if m.opening > 0 {
-                        "PROBING"
+                        PoolMemberState::Probing
                     } else {
-                        evidence.map_or("UNMEASURED", |candidate| candidate.state)
-                    }
-                    .into(),
+                        evidence.map_or(PoolMemberState::Unmeasured, |candidate| {
+                            candidate.state.into()
+                        })
+                    },
                     open: m.open,
                     opening: m.opening,
                     warmed: m.warmed,
@@ -1401,15 +1482,20 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             .collect();
         let unusable: Vec<_> = paths
             .iter()
-            .map(|path| runtime.network.path_unusable(path))
+            .map(|path| {
+                runtime
+                    .network
+                    .path_unusable(path)
+                    .map(|down| down.to_string())
+            })
             .collect();
         let definitions = route.legs.read().expect("route legs");
         for allocation in route.weighted.allocations() {
             let Some(leg) = definitions.get(allocation.position) else {
                 continue;
             };
-            let rung_states: Vec<String> =
-                leg.rung_states().into_iter().map(str::to_owned).collect();
+            let rung_states: Vec<RungStateWord> =
+                leg.rung_states().into_iter().map(Into::into).collect();
             // A leg counts two failed dials before it cools, but its ladder
             // cools each rung on the first. With no connection open and every
             // rung cooling the leg has no path it may dial until one lapses,
@@ -1417,21 +1503,26 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             let ladder_cooling = allocation.open == 0
                 && allocation.opening == 0
                 && !rung_states.is_empty()
-                && rung_states.iter().all(|state| state == "COOLDOWN");
+                && rung_states
+                    .iter()
+                    .all(|state| *state == RungStateWord::Cooldown);
             let unusable = unusable
                 .get(allocation.position)
                 .cloned()
                 .flatten()
                 .filter(|_| paths.get(allocation.position) == Some(&leg.definition.path));
             let (state, reason) = match allocation.health {
-                core::LegHealthState::Up if unusable.is_some() => ("DOWN", unusable),
-                core::LegHealthState::Up if ladder_cooling => {
-                    ("DOWN", Some("every rung is cooling down".to_owned()))
+                core::LegHealthState::Up if unusable.is_some() => (LegState::Down, unusable),
+                core::LegHealthState::Up if ladder_cooling => (
+                    LegState::Down,
+                    Some("every rung is cooling down".to_owned()),
+                ),
+                core::LegHealthState::Up => (LegState::Up, None),
+                core::LegHealthState::Probing => (LegState::Probing, None),
+                core::LegHealthState::Down(reason) => (LegState::Down, Some(reason.to_string())),
+                core::LegHealthState::Blocked(reason) => {
+                    (LegState::Blocked, Some(reason.to_string()))
                 }
-                core::LegHealthState::Up => ("UP", None),
-                core::LegHealthState::Probing => ("PROBING", None),
-                core::LegHealthState::Down(reason) => ("DOWN", Some(reason)),
-                core::LegHealthState::Blocked(reason) => ("BLOCKED", Some(reason)),
             };
             legs.push(NetworkLegFlow {
                 consumer: route.consumer.key(),
@@ -1441,8 +1532,8 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                 target: allocation.target,
                 open: allocation.open,
                 opening: allocation.opening,
-                state: state.into(),
-                reason: reason.or_else(|| leg.warning.clone()),
+                state,
+                reason: reason.or_else(|| leg.warning.as_ref().map(ToString::to_string)),
                 path: RouteLegGql::from(leg.definition.clone()).path,
                 pinned_address: leg
                     .address_plan
@@ -1467,7 +1558,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                             rung,
                             proxy_id: hop.proxy,
                             reason: hop.fault.to_string(),
-                            code: hop.fault.code().into(),
+                            code: hop.fault.code(),
                             params: async_graphql::Json(core::fault_params(&hop.fault)),
                         })
                     })
@@ -1479,14 +1570,17 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
     // inactive server, are part of the picture too: the operator configured
     // them, and an egress they depend on may already be missing.
     for leg in runtime.network.dormant_legs() {
-        let unusable = runtime.network.path_unusable(&leg.definition.path);
+        let unusable = runtime
+            .network
+            .path_unusable(&leg.definition.path)
+            .map(|down| down.to_string());
         let (state, reason) = match leg.health {
             core::LegHealthState::Up | core::LegHealthState::Probing if unusable.is_some() => {
-                ("DOWN", unusable)
+                (LegState::Down, unusable)
             }
-            core::LegHealthState::Up | core::LegHealthState::Probing => ("UP", None),
-            core::LegHealthState::Down(reason) => ("DOWN", Some(reason)),
-            core::LegHealthState::Blocked(reason) => ("BLOCKED", Some(reason)),
+            core::LegHealthState::Up | core::LegHealthState::Probing => (LegState::Up, None),
+            core::LegHealthState::Down(reason) => (LegState::Down, Some(reason.to_string())),
+            core::LegHealthState::Blocked(reason) => (LegState::Blocked, Some(reason.to_string())),
         };
         legs.push(NetworkLegFlow {
             consumer: leg.consumer.key(),
@@ -1496,7 +1590,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             target: 0,
             open: 0,
             opening: 0,
-            state: state.into(),
+            state,
             reason,
             path: RouteLegGql::from(leg.definition).path,
             pinned_address: None,
@@ -1566,11 +1660,10 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                     pool.members.push(NetworkPoolMemberFlow {
                         id: *id,
                         state: if profiles.iter().any(|p| p.id == *id && p.enabled) {
-                            "UNMEASURED"
+                            PoolMemberState::Unmeasured
                         } else {
-                            "DISABLED"
-                        }
-                        .into(),
+                            PoolMemberState::Disabled
+                        },
                         open: 0,
                         opening: 0,
                         warmed: false,
@@ -1669,8 +1762,11 @@ impl NetworkingQuery {
     }
     #[graphql(guard = "AdminGuard")]
     async fn platform_networking(&self, ctx: &Context<'_>) -> Result<PlatformNetworking> {
-        let container = std::path::Path::new("/.dockerenv").exists()
-            || std::path::Path::new("/run/.containerenv").exists();
+        let present = async |path| {
+            let at = Location::local(path);
+            Disk::local().exists(at).await.unwrap_or(false)
+        };
+        let container = present("/.dockerenv").await || present("/run/.containerenv").await;
         let interfaces = runtime(ctx)?.network.interfaces();
         let visible: Vec<_> = interfaces
             .interfaces
@@ -1779,10 +1875,9 @@ impl NetworkingMutation {
             db.create_egress_interface(&egress)
         })
         .await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1814,10 +1909,9 @@ impl NetworkingMutation {
             db.update_egress_interface(&egress)
         })
         .await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1845,10 +1939,9 @@ impl NetworkingMutation {
             db.update_egress_interface(&egress)
         })
         .await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1893,10 +1986,9 @@ impl NetworkingMutation {
             .await?;
         }
         drop(schedules_guard);
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1911,10 +2003,9 @@ impl NetworkingMutation {
         let pool = input.pool(1);
         let saved =
             spawn_blocking_db("network.create_pool", move || db.create_proxy_pool(&pool)).await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1930,10 +2021,9 @@ impl NetworkingMutation {
         let pool = input.pool(id);
         let saved =
             spawn_blocking_db("network.update_pool", move || db.update_proxy_pool(&pool)).await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1942,10 +2032,9 @@ impl NetworkingMutation {
         let _guard = runtime.mutations.lock().await;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_db("network.delete_pool", move || db.delete_proxy_pool(id)).await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1995,10 +2084,9 @@ impl NetworkingMutation {
             db.proxy_routing_policy(consumer)
         })
         .await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         // A posting route saved here gives its server a posting route of its
         // own, which only a new pool generation puts in force, as a server
         // save does.
@@ -2007,7 +2095,9 @@ impl NetworkingMutation {
             let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
             crate::system::runtime::rebuild_nntp_from_config(config, handle)
                 .await
-                .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+                .map_err(|error| {
+                    crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+                })?;
         }
         let rss = ctx.data::<crate::rss::RssService>()?;
         rss.routes_changed();
@@ -2070,7 +2160,7 @@ impl NetworkingMutation {
         let runtime = runtime(ctx)?;
         let answer = core::public_address(&runtime, consumer, position)
             .await
-            .map_err(async_graphql::Error::new)?;
+            .map_err(|fault| async_graphql::Error::new(fault.to_string()))?;
         Ok(LegPublicAddressGql {
             address: answer.address.to_string(),
             proxy_id: answer.proxy_id,
@@ -2101,7 +2191,7 @@ impl NetworkingMutation {
         .into_iter()
         .next()
         .map(Into::into)
-        .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "the test tried no path"))
+        .ok_or_else(|| crate::auth::graphql_error(RefusalCode::Internal, "the test tried no path"))
     }
     #[graphql(
         guard = "AdminGuard",

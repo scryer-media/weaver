@@ -26,7 +26,7 @@ import {
   JOB_QUERY,
   TV_JOB_QUERY,
   TV_JOB_UPDATES_SUBSCRIPTION,
-  UPDATE_JOBS_MUTATION,
+  MOVE_JOB_TO_TOP_MUTATION,
   PAUSE_JOB_MUTATION,
   RECHECK_TORRENT_MUTATION,
   REDOWNLOAD_JOB_MUTATION,
@@ -59,7 +59,7 @@ import {
   type GraphqlJobData,
   type JobData,
 } from "@/lib/job-types";
-import { jobFailureText, shareLocation } from "@/lib/smb-shares";
+import { jobFailureText, sentFile, shareLocation } from "@/lib/smb-shares";
 import { statusToken } from "@/lib/status-tokens";
 import { cn } from "@/lib/utils";
 import { torrentStateLabelKey } from "@/lib/torrents";
@@ -83,7 +83,7 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from "../components/controls";
-import { Icon } from "../components/icons";
+import { Icon, type IconName } from "../components/icons";
 import { Menu } from "../components/Menu";
 import { TagEditor } from "../components/Tags";
 import { PhaseBars, useJobProgress } from "../components/PhaseBars";
@@ -149,7 +149,7 @@ import {
 } from "../data/support-report";
 import { useTorrentRouteName } from "../features/torrents/route-name";
 import { TorrentDetail, useTorrent } from "../features/torrents/TorrentDetail";
-import { onTv } from "../components/tv";
+import { onTv } from "../components/tv-frame";
 import { TvAction, TvEmpty } from "../components/tv-page";
 import { TvJobDetail, TvJobFrame } from "./TvJobDetail";
 import { tvView } from "./tv-job-view";
@@ -239,6 +239,8 @@ interface OutputFilesPage {
   totalCount: number;
   /** The entry was archived; the list is the record kept of its files. */
   archived: boolean;
+  /** The files are the ones the job sent to an SMB share, listed under `outputDir` there. */
+  onShare: boolean;
   nextCursor: string | null;
 }
 
@@ -287,6 +289,8 @@ const MORE_BELOW_SM = "hidden sm:flex";
 
 interface MoreAction {
   label: string;
+  /** The icon of the same action's button, where that has one. */
+  icon?: IconName;
   disabled: boolean;
   onSelect: () => void;
   testId?: string;
@@ -414,12 +418,17 @@ function HeaderMoreMenu({
               action.onSelect();
             }}
             className={cn(
-              "flex items-baseline px-3 py-[9px] text-left text-[12.5px] wv-touch:min-h-12 wv-touch:items-center wv-touch:px-4 wv-touch:text-[14px]",
+              "flex items-center gap-[10px] px-3 py-[9px] text-left text-[12.5px] wv-touch:min-h-12 wv-touch:px-4 wv-touch:text-[14px]",
               action.disabled
                 ? "cursor-default text-wv-disabled"
                 : "cursor-pointer text-wv-secondary hover:bg-wv-menu-hover",
             )}
           >
+            <span className="flex w-[15px] flex-none justify-center">
+              {action.icon === undefined ? null : (
+                <Icon name={action.icon} size={15} />
+              )}
+            </span>
             {action.label}
           </button>
         ))}
@@ -580,7 +589,7 @@ export function JobDetail({
   const [, forgetDuplicateIdentity] = useMutation(
     FORGET_DUPLICATE_IDENTITY_MUTATION,
   );
-  const [, updateJobs] = useMutation(UPDATE_JOBS_MUTATION);
+  const [, moveToTop] = useMutation(MOVE_JOB_TO_TOP_MUTATION);
   const [, pauseJob] = useMutation(PAUSE_JOB_MUTATION);
   const [, resumeJob] = useMutation(RESUME_JOB_MUTATION);
   const [, cancelJob] = useMutation(CANCEL_JOB_MUTATION);
@@ -769,15 +778,21 @@ export function JobDetail({
   // totals. Pages read past the first belong to the first they continue.
   const firstFiles = filesData?.jobOutputFiles ?? null;
   const more = moreFiles && moreFiles.first === firstFiles ? moreFiles : null;
-  const files = useMemo(
-    () => [...(firstFiles?.files ?? []), ...(more?.files ?? [])],
-    [firstFiles, more],
-  );
+  const filesShare = firstFiles?.onShare ? (job?.outputShare ?? null) : null;
+  const files = useMemo(() => {
+    const listed = [...(firstFiles?.files ?? []), ...(more?.files ?? [])];
+    const folder = firstFiles?.outputDir;
+    return filesShare && folder
+      ? listed.map((file) => sentFile(filesShare, folder, file))
+      : listed;
+  }, [firstFiles, more, filesShare]);
   const nextFilesCursor = more
     ? more.nextCursor
     : (firstFiles?.nextCursor ?? null);
   const fileTotal = Math.max(firstFiles?.totalCount ?? 0, files.length);
   const entryArchived = firstFiles?.archived ?? false;
+  // An archive removes nothing from a share.
+  const filesRemoved = entryArchived && !firstFiles?.onShare;
   const outputDir = job?.outputShare
     ? shareLocation(job.outputShare)
     : firstFiles?.outputDir || job?.outputDir || null;
@@ -868,9 +883,7 @@ export function JobDetail({
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-app">
             <EmptyState
               centered
-              help
               title={t("next.job.missingTitle")}
-              body={t("next.job.missingBody")}
               action={
                 list === null ? undefined : (
                   <SecondaryButton icon="back" onClick={onBack}>
@@ -886,10 +899,7 @@ export function JobDetail({
     return (
       <Frame title={t("next.job.title")} note={`#${jobId}`}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
-          <EmptyState
-            title={t("next.job.missingTitle")}
-            body={t("next.job.missingBody")}
-          />
+          <EmptyState title={t("next.job.missingTitle")} />
           <div className="px-4 sm:px-6">
             <SecondaryButton icon="back" onClick={() => navigate("/history")}>
               {t("next.job.backToHistory")}
@@ -932,11 +942,7 @@ export function JobDetail({
     return (
       <Frame title={t("next.job.title")} note={`#${jobId}`}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
-          <EmptyState
-            loading
-            title={t("next.common.loading")}
-            body={t("next.job.loadingBody")}
-          />
+          <EmptyState loading title={t("next.common.loading")} />
         </div>
       </Frame>
     );
@@ -1193,6 +1199,7 @@ export function JobDetail({
     : [
         {
           label: t("next.job.downloadNzb"),
+          icon: "downloadFile",
           disabled: busy,
           onSelect: () => void downloadNzb(),
         },
@@ -1201,6 +1208,7 @@ export function JobDetail({
     ? [
         {
           label: t("next.completed.rerunScripts"),
+          icon: "postProcessing",
           disabled: busy,
           onSelect: rerunScripts,
         },
@@ -1221,6 +1229,7 @@ export function JobDetail({
           },
           {
             label: t("next.torrent.recheck"),
+            icon: "refresh",
             disabled: busy || torrent === null,
             onSelect: () => setConfirm("recheck"),
           },
@@ -1255,6 +1264,7 @@ export function JobDetail({
               : [
                   {
                     label: t("next.job.reprocess"),
+                    icon: "reprocess" as const,
                     disabled: busy,
                     onSelect: () => setRetryAction("reprocess"),
                   },
@@ -1263,6 +1273,7 @@ export function JobDetail({
               ? [
                   {
                     label: t("next.job.retryNoLimit"),
+                    icon: "reprocess" as const,
                     disabled: busy,
                     onSelect: () => setRetryAction("retryNoLimit"),
                   },
@@ -1360,6 +1371,7 @@ export function JobDetail({
               : t("next.torrent.force")}
           </SecondaryButton>
           <SecondaryButton
+            icon="refresh"
             size="compact"
             disabled={busy || torrent === null}
             className={MORE_BELOW_SM}
@@ -1590,6 +1602,7 @@ export function JobDetail({
       ? [
           {
             label: t("next.inspector.stopScripts"),
+            icon: "stopScripts",
             disabled: busy,
             onSelect: () => {
               void run(t("next.job.report.stoppedScripts"), () =>
@@ -1628,6 +1641,7 @@ export function JobDetail({
                   operation === "archiving"
                     ? t("next.historyArchive.pending")
                     : t("next.historyArchive.action"),
+                icon: "remove" as const,
                 disabled:
                   busy || (operation !== null && operation !== "archiveFailed"),
                 testId: jobIds.jobArchive,
@@ -1636,6 +1650,7 @@ export function JobDetail({
             ]),
         {
           label: t("next.job.deleteSaveFiles"),
+          icon: "remove",
           disabled: busy,
           onSelect: () => setConfirm("delete"),
         },
@@ -1738,7 +1753,8 @@ export function JobDetail({
       fileTotal={fileTotal}
       totalBytes={firstFiles?.totalBytes ?? 0}
       outputDir={outputDir}
-      archived={entryArchived}
+      archived={filesRemoved}
+      onShare={firstFiles?.onShare ?? false}
       touch={touch}
       more={
         showsMore(fileTotal, files.length, nextFilesCursor !== null) ? (
@@ -2050,7 +2066,6 @@ export function JobDetail({
                     {
                       id: "name",
                       label: t("table.name"),
-                      help: t("next.torrent.nameHelp"),
                       under:
                         renaming.name.trim() === torrent.originalName
                           ? undefined
@@ -2072,7 +2087,6 @@ export function JobDetail({
                           {
                             id: "folder",
                             label: t("next.torrent.folder"),
-                            help: t("next.torrent.folderHelp"),
                             control: {
                               kind: "text" as const,
                               value: renaming.folder,
@@ -2181,7 +2195,7 @@ export function JobDetail({
                     disabled: busy,
                     onSelect: () =>
                       void run(t("next.inspector.topOfQueue"), () =>
-                        updateJobs({ ids: [job.id], priority: "HIGH" }),
+                        moveToTop({ id: job.id }),
                       ),
                   },
                 ]),
@@ -2244,12 +2258,13 @@ export function JobDetail({
         view={view}
         torrent={inQueue ? torrent : null}
         files={files}
+        outputDir={outputDir}
         fileTotal={fileTotal}
         openable={
           !job.outputShare &&
           (!running || (torrent !== null && torrent.progress >= 1))
         }
-        archived={entryArchived}
+        archived={filesRemoved}
         onMoreFiles={
           showsMore(fileTotal, files.length, nextFilesCursor !== null) &&
           loadingMore === null

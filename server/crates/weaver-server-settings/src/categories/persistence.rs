@@ -4,6 +4,7 @@
 use crate::categories::CategoryConfig;
 use crate::categories::record::{CATEGORY_COLUMNS, CategoryRecord};
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_tx};
 use weaver_server_net::proxies::{Consumer, TorrentScope};
@@ -66,7 +67,7 @@ impl CategoriesPersistenceQueries for Database {
         let datastore = self.datastore();
         let ids = ids.to_vec();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_categories", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteCategories, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move {
                     let mut changed = 0;

@@ -2,16 +2,22 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import { isOneOf } from "../../data/named.ts";
+import { isQueueEvent, type QueueEvent } from "../../data/script-instances.ts";
 import { unknownLabel } from "../../i18n/labels.ts";
-import type {
-  WebhookContentType,
-  WebhookEvent,
-  WebhookFailure,
-  WebhookHeaderProblem,
-  WebhookHeaderProblemCode,
-  WebhookOutcome,
-  WebhookTemplateProblem,
-  WebhookTemplateProblemCode,
+import {
+  WEBHOOK_FAILURES,
+  WEBHOOK_OUTCOMES,
+  WEBHOOK_TEMPLATE_PROBLEMS,
+  type Named,
+  type WebhookContentType,
+  type WebhookEvent,
+  type WebhookFailure,
+  type WebhookHeaderProblem,
+  type WebhookHeaderProblemCode,
+  type WebhookOutcome,
+  type WebhookTemplateProblem,
+  type WebhookTemplateProblemCode,
 } from "./types.ts";
 
 /** What each webhook value reads as: its translation key. */
@@ -22,7 +28,7 @@ export const CONTENT_TYPE_LABELS: Record<WebhookContentType, string> = {
   TEXT: "next.webhooks.contentType.TEXT",
 };
 
-const EVENT_LABELS: Record<WebhookEvent, string> = {
+const EVENT_LABELS: Record<QueueEvent, string> = {
   JOB_ADDED: "next.webhooks.eventName.JOB_ADDED",
   JOB_DOWNLOADED: "next.webhooks.eventName.JOB_DOWNLOADED",
   JOB_FINISHED: "next.webhooks.eventName.JOB_FINISHED",
@@ -111,27 +117,36 @@ const HEADER_PROBLEM_LABELS: Record<WebhookHeaderProblemCode, string> = {
 
 /** What an event is called; one newer than this page is told as unknown. */
 export function eventLabel(t: Translate, event: WebhookEvent): string {
-  return Object.hasOwn(EVENT_LABELS, event)
-    ? t(EVENT_LABELS[event])
-    : unknownLabel(t, event);
+  return isQueueEvent(event) ? t(EVENT_LABELS[event]) : unknownLabel(t, event);
 }
+
+/** How a delivery stands. */
+export const outcomeLabel = (t: Translate, outcome: Named<WebhookOutcome>) =>
+  isOneOf(WEBHOOK_OUTCOMES, outcome)
+    ? t(OUTCOME_LABELS[outcome])
+    : unknownLabel(t, outcome);
 
 /** Why a delivery failed or waits; an answer with a refusing status names the status. */
 export const failureText = (
   t: Translate,
-  cause: WebhookFailure,
+  cause: Named<WebhookFailure>,
   httpStatus: number | null,
-) => t(FAILURE_LABELS[cause], { status: httpStatus ?? "" });
+) =>
+  isOneOf(WEBHOOK_FAILURES, cause)
+    ? t(FAILURE_LABELS[cause], { status: httpStatus ?? "" })
+    : unknownLabel(t, cause);
 
 export const templateProblemText = (
   t: Translate,
   { code, limit, filter, name }: WebhookTemplateProblem,
 ) =>
-  t(TEMPLATE_PROBLEM_LABELS[code], {
-    limit: limit ?? "",
-    filter: filter ?? "",
-    name: name ?? "",
-  });
+  isOneOf(WEBHOOK_TEMPLATE_PROBLEMS, code)
+    ? t(TEMPLATE_PROBLEM_LABELS[code], {
+        limit: limit ?? "",
+        filter: filter ?? "",
+        name: name ?? "",
+      })
+    : unknownLabel(t, code);
 
 export const headerProblemText = (
   t: Translate,

@@ -7,12 +7,13 @@
 // whether the tracker answered is not known.
 
 use std::collections::HashMap;
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_torrent::core::hash_id::InfoHashes;
 
 use super::indexers::AskedIndexer;
@@ -235,8 +236,8 @@ fn snatch_from_row(row: &SqlRow) -> Result<Snatch, StateError> {
         decision: row
             .opt_text("decision")?
             .map(|code| SnatchDecision::of_code(&code)),
-        info_hash_v1: hash(row, "info_hash_v1")?,
-        info_hash_v2: hash(row, "info_hash_v2")?,
+        info_hash_v1: hash(row, TorrentColumn::InfoHashV1)?,
+        info_hash_v2: hash(row, TorrentColumn::InfoHashV2)?,
         at: row.i64("at")?,
         attempts: attempts(row)?,
         next_attempt_at: row.opt_i64("next_attempt_at")?,
@@ -245,12 +246,12 @@ fn snatch_from_row(row: &SqlRow) -> Result<Snatch, StateError> {
 
 fn guid_of(row: &SqlRow) -> Result<[u8; 32], StateError> {
     let guid = row.bytes("guid_hash")?;
-    <[u8; 32]>::try_from(guid.as_slice()).map_err(|_| corrupt("guid_hash", guid.len()))
+    <[u8; 32]>::try_from(guid.as_slice()).map_err(|_| corrupt(TorrentColumn::GuidHash, guid.len()))
 }
 
 fn attempts(row: &SqlRow) -> Result<u32, StateError> {
     let attempts = row.i64("attempts")?;
-    u32::try_from(attempts).map_err(|_| corrupt("attempts", attempts))
+    u32::try_from(attempts).map_err(|_| corrupt(TorrentColumn::Attempts, attempts))
 }
 
 /// The rows written at or before the first bind, the newest first; then the
@@ -549,7 +550,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
     fn begin_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<Snatch>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "begin_cross_seed_snatch", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::BeginCrossSeedSnatch, |tx| {
                 Box::pin(async move {
                     if put_tx(tx, &key, SnatchState::Fetching, None, true, at).await? {
                         return Ok(None);
@@ -574,7 +575,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         };
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "begin_indexer_snatch", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::BeginIndexerSnatch, |tx| {
                 Box::pin(async move {
                     // Holds the indexer's row to the end of the transaction:
                     // no edit of it comes between.
@@ -611,7 +612,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
     ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "skip_cross_seed_snatch", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SkipCrossSeedSnatch, |tx| {
                 Box::pin(async move {
                     put_tx(tx, &key, SnatchState::Skipped, Some(decision), false, at)
                         .await
@@ -625,7 +626,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
     fn fail_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<i64>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "fail_cross_seed_snatch", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::FailCrossSeedSnatch, |tx| {
                 Box::pin(async move {
                     // Its feed was removed while it was fetched.
                     let Some(was) = snatch_tx(tx, &key).await? else {
@@ -687,7 +688,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
     fn retake_snatch(&self, key: SnatchKey, at: i64) -> Result<bool, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "retake_cross_seed_snatch", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RetakeCrossSeedSnatch, |tx| {
                 Box::pin(async move {
                     let was = snatch_tx(tx, &key).await?;
                     let Some(was) = was.filter(|was| was.state == SnatchState::Fetching) else {
@@ -723,14 +724,12 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
 
     fn keep_snatch(&self, key: SnatchKey, metainfo: &[u8], at: i64) -> Result<(), StateError> {
         if metainfo.len() > MAX_TORRENT_FILE_BYTES {
-            return Err(StateError::Database(format!(
-                "a .torrent over {MAX_TORRENT_FILE_BYTES} bytes is not kept"
-            )));
+            return Err(super::row_fault::TorrentRowFault::MetainfoTooLarge.into());
         }
         let sealed = seal_metainfo(self.borrow().encryption_key(), metainfo)?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "keep_cross_seed_snatch", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::KeepCrossSeedSnatch, |tx| {
                 let sealed = sealed.clone();
                 Box::pin(async move {
                     let kept = tx
@@ -769,7 +768,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
     ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "decide_cross_seed_snatch", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DecideCrossSeedSnatch, |tx| {
                 Box::pin(async move { decide_tx(tx, &key, decision, hashes, None).await })
             })
             .await
@@ -790,7 +789,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
             .await?;
             made.map(|row| {
                 Ok((
-                    JobId(count(&row, "made_job_id")?),
+                    JobId(count(&row, TorrentColumn::MadeJobId)?),
                     SnatchDecision::of_code(&row.text("decision")?),
                 ))
             })
@@ -830,7 +829,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                     Ok(ListedSnatch {
                         origin: CrossSeedOrigin::of_code(&row.text("origin")?),
                         origin_id: u32::try_from(origin_id)
-                            .map_err(|_| corrupt("origin_id", origin_id))?,
+                            .map_err(|_| corrupt(TorrentColumn::OriginId, origin_id))?,
                         snatch: snatch_from_row(row)?,
                     })
                 })
@@ -921,7 +920,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                     key: SnatchKey {
                         origin,
                         origin_id: u32::try_from(origin_id)
-                            .map_err(|_| corrupt("origin_id", origin_id))?,
+                            .map_err(|_| corrupt(TorrentColumn::OriginId, origin_id))?,
                         guid_hash: guid_of(row)?,
                     },
                 });

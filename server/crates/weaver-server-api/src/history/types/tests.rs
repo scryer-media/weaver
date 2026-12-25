@@ -14,7 +14,8 @@ fn history_item_roundtrips_attributes_and_client_request_id() {
         job_id: 77,
         job_hash: None,
         name: "History Test".to_string(),
-        status: "failed".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Failed,
+        failure_cause: None,
         error_message: Some("extract failed".to_string()),
         total_bytes: 2_000,
         downloaded_bytes: 1_500,
@@ -61,7 +62,8 @@ fn an_ended_jobs_progress_leaves_out_recovery_it_did_not_fetch() {
         job_id: 79,
         job_hash: None,
         name: "History Test".to_string(),
-        status: "failed".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Failed,
+        failure_cause: None,
         error_message: Some("extract failed".to_string()),
         total_bytes: 2_000,
         downloaded_bytes: downloaded,
@@ -96,7 +98,8 @@ fn history_item_builds_for_a_name_that_is_not_media() {
         job_id: 78,
         job_hash: None,
         name: "ubuntu-24.04.2-live-server-amd64".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -128,7 +131,8 @@ fn history_filter_supports_exact_attribute_matches() {
         job_id: 88,
         job_hash: None,
         name: "History Match".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -180,7 +184,8 @@ fn history_item_has_password_for_a_submitted_or_validated_password() {
         job_id: 79,
         job_hash: None,
         name: "Password History".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -223,7 +228,8 @@ async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
         job_hash: None,
         protocol: weaver_server_core::Protocol::Nzb,
         name: "Posted Names".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -283,13 +289,15 @@ async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
 // did not fail does not.
 #[tokio::test]
 async fn history_item_says_whether_it_failed_for_memory() {
-    let row = |status: &str, error: Option<&str>, marked: bool| JobHistoryRow {
+    use weaver_server_core::jobs::model::HistoryStatus;
+    let row = |status: HistoryStatus, error: Option<&str>, marked: bool| JobHistoryRow {
         output_share: None,
         failure: None,
         job_id: 80,
         job_hash: None,
         name: "Wide".to_string(),
-        status: status.to_string(),
+        status,
+        failure_cause: None,
         error_message: error.map(str::to_string),
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -327,25 +335,25 @@ async fn history_item_says_whether_it_failed_for_memory() {
 
     for (status, error, marked, expected) in [
         (
-            "failed",
+            HistoryStatus::Failed,
             Some("lantern.7z needs 4.0 GiB of decode memory, 512.0 MiB allowed"),
             true,
             true,
         ),
         (
-            "failed",
+            HistoryStatus::Failed,
             Some("lantern.7z needs 4.0 GiB of decode memory, 512.0 MiB allowed"),
             false,
             false,
         ),
         (
-            "failed",
+            HistoryStatus::Failed,
             Some("lantern.mkv.zst needs 2.0 TiB of decode memory, this machine has 8.0 GiB"),
             false,
             false,
         ),
-        ("failed", Some("extract failed"), false, false),
-        ("complete", None, true, false),
+        (HistoryStatus::Failed, Some("extract failed"), false, false),
+        (HistoryStatus::Complete, None, true, false),
     ] {
         let schema = async_graphql::Schema::new(
             Query(history_item_from_row(&row(status, error, marked), None)),
@@ -357,7 +365,7 @@ async fn history_item_says_whether_it_failed_for_memory() {
         assert_eq!(
             response.data.into_json().unwrap(),
             serde_json::json!({ "item": { "failedForMemory": expected } }),
-            "{status} {error:?} {marked}"
+            "{status:?} {error:?} {marked}"
         );
     }
 }
@@ -370,7 +378,7 @@ async fn history_item_says_whether_it_failed_for_memory() {
 async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
     use crate::jobs::types::{HideRssLinks, Job, QueueItem, queue_item_from_job};
     use weaver_server_core::auth::CallerScope;
-    use weaver_server_core::persistence::encryption::{EncryptionKey, encrypt_value};
+    use weaver_server_core::persistence::encryption::{EncryptionKey, seal_value};
 
     const LINK: &str = "https://tracker.invalid/dl/1?passkey=f00d";
     let key = EncryptionKey::generate();
@@ -382,7 +390,8 @@ async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
         job_id: 81,
         job_hash: None,
         name: "Linked".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -397,8 +406,8 @@ async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
         completed_at: 1_700_000_100,
         metadata: [
             ("rss.feed_name", "feed".to_string()),
-            ("rss.item_id", encrypt_value(&key, LINK).unwrap()),
-            ("rss.item_url", encrypt_value(&key, LINK).unwrap()),
+            ("rss.item_id", seal_value(&key, LINK).unwrap()),
+            ("rss.item_url", seal_value(&key, LINK).unwrap()),
         ]
         .map(|(key, value)| (key.to_string(), value))
         .into(),
@@ -493,7 +502,8 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
         job_id: 82,
         job_hash: None,
         name: "Lantern".to_string(),
-        status: "partial".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Partial,
+        failure_cause: None,
         error_message: Some(SAID.to_string()),
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -593,7 +603,8 @@ async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
             job_id: 83,
             job_hash: None,
             name: "Lantern".to_string(),
-            status: "complete".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 2_000,
             downloaded_bytes: 2_000,

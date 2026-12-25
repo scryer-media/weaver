@@ -235,7 +235,7 @@ async fn a_move_that_fails_is_made_at_the_next_start() {
     let shown = rig.service.torrent(places.job_id).await.unwrap();
     assert_eq!(shown.state, TorrentState::Seeding);
     assert_eq!(
-        shown.detail,
+        shown.detail_words(),
         observed.move_failed.map(|error| error.to_string())
     );
     rig.service.stop().await;
@@ -679,7 +679,7 @@ async fn a_landing_waits_for_the_placing_of_unpacked_files() {
     let (reached, placing) = oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let mut reached = Some(reached);
-    *locked(&rig.service.inner.holds.seams.output_meets) = Some(Box::new(move |_: &Path| {
+    *locked(&rig.service.inner.holds.seams.output_meets) = Some(Box::new(move |_: &Location| {
         if let Some(reached) = reached.take() {
             reached.send(()).unwrap();
             released.recv().unwrap();

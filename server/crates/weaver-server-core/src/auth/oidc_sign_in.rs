@@ -16,6 +16,7 @@ use weaver_server_composition::proxies::ProxyRuntime;
 use weaver_server_composition::sign_in::{RoutedOidcHttp, UnreadableCertificates};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
+use weaver_server_db::persistence::refusal_code::{ProviderRefusalCode, RefusalCode};
 use weaver_server_oidc::claims::{GroupsClaim, GroupsClaimName, MAX_GROUP_LEN};
 use weaver_server_oidc::pkce::random_urlsafe;
 use weaver_server_oidc::{
@@ -23,7 +24,7 @@ use weaver_server_oidc::{
     ProviderSettings, RandomSource, Reason, Secret,
 };
 
-use super::oidc_reason::SignInReason;
+use super::oidc_reason::{SignInReason, oidc_code};
 use super::repository::AuthRepositoryQueries;
 use super::{
     MAX_CA_PEM_BYTES, OidcProviderQueries, SignInMethod, StoredOidcProvider, hash_api_key,
@@ -229,14 +230,16 @@ impl DraftField {
 }
 
 impl ProviderRefusal {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> RefusalCode {
         match self {
-            Self::NameInvalid => "OIDC_NAME_INVALID",
-            Self::TooLong(_) => "OIDC_SETTING_TOO_LONG",
-            Self::GateRequired => "OIDC_GATE_REQUIRED",
-            Self::ProviderSessionRequired => "OIDC_SESSION_REQUIRED",
-            Self::Provider(error) => error.reason().code(),
-            Self::Storage(_) | Self::Stopped => "INTERNAL",
+            Self::NameInvalid => RefusalCode::Provider(ProviderRefusalCode::NameInvalid),
+            Self::TooLong(_) => RefusalCode::Provider(ProviderRefusalCode::SettingTooLong),
+            Self::GateRequired => RefusalCode::Provider(ProviderRefusalCode::GateRequired),
+            Self::ProviderSessionRequired => {
+                RefusalCode::Provider(ProviderRefusalCode::SessionRequired)
+            }
+            Self::Provider(error) => RefusalCode::Oidc(oidc_code(error.reason())),
+            Self::Storage(_) | Self::Stopped => RefusalCode::Internal,
         }
     }
 }

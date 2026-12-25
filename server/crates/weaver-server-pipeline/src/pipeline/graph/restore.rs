@@ -8,9 +8,10 @@
 // checkpoint this build does not restore: to this build it has none.
 
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
+use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -35,6 +36,7 @@ use weaver_graph::names::{INTERNAL_DIR, key};
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
 use weaver_server_base::operations::metrics::PipelineMetrics;
 use weaver_server_disk::operations::disk::CapacityReader;
+use weaver_server_disk::store::{Disk, EntryKind, Location};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GraphRestoreError {
@@ -51,7 +53,7 @@ pub enum GraphRestoreError {
     #[error("graph job storage could not be inspected: {0}")]
     Storage(#[from] super::leaf::LeafError),
     #[error("graph job restore stopped: {0}")]
-    Join(String),
+    Join(tokio::task::JoinError),
 }
 
 impl From<LoadError> for GraphRestoreError {
@@ -112,11 +114,17 @@ pub(crate) static RESTORES: std::sync::atomic::AtomicUsize = std::sync::atomic::
 
 pub(crate) struct RestoreSeat {
     db: crate::Database,
-    working_dir: PathBuf,
+    working_dir: Location,
     // The job's staging directory on the complete device, when its
     // delivered files lie there, and the free space of that device.
-    output: Option<(PathBuf, CapacityReader)>,
+    output: Option<(Location, CapacityReader)>,
     output_free_disk: CapacityReader,
+    // Where the job is delivered, by its category.
+    category: Option<String>,
+    complete_dir: Location,
+    config: crate::settings::SharedConfig,
+    // That folder, once it is resolved.
+    lands_in: Option<Location>,
     accountant: Arc<HoldsAccountant>,
     decode: Arc<DecodePool>,
     free_disk: CapacityReader,
@@ -126,11 +134,11 @@ pub(crate) struct RestoreSeat {
     metrics: Arc<PipelineMetrics>,
     extraction_limits: Arc<ExtractionLimits>,
     spec_password: Option<String>,
-    data_dir: Option<(
-        PathBuf,
+    data_dir: (
+        std::path::PathBuf,
         CapacityReader,
         weaver_server_disk::scratch::ScratchLedger,
-    )>,
+    ),
     window_ledger: weaver_server_disk::scratch::ScratchLedger,
     // The volume writers and the disk owner the restored job's files are
     // written through.
@@ -146,15 +154,19 @@ impl Pipeline {
     pub(crate) fn graph_restore_seat(
         &self,
         spec_password: Option<String>,
-        working_dir: &Path,
+        working_dir: &Location,
     ) -> RestoreSeat {
         RestoreSeat {
             db: self.db.clone(),
-            working_dir: working_dir.to_path_buf(),
+            working_dir: working_dir.clone(),
             output: None,
             output_free_disk: self
                 .storage_capacity
                 .reader(crate::operations::StorageRoot::Complete),
+            category: None,
+            complete_dir: self.complete_dir.clone(),
+            config: Arc::clone(&self.config),
+            lands_in: None,
             accountant: Arc::clone(&self.graph_holds),
             decode: Arc::clone(&self.graph_decode),
             free_disk: self
@@ -172,7 +184,7 @@ impl Pipeline {
             metrics: Arc::clone(&self.metrics),
             extraction_limits: Arc::clone(&self.extraction_limits),
             spec_password,
-            data_dir: Some(self.window_data_dir()),
+            data_dir: self.window_data_dir(),
             window_ledger: self.window_ledgers.intermediate.clone(),
             volumes: (
                 Arc::clone(&self.volume_writers),
@@ -199,30 +211,68 @@ pub(crate) fn root_files(spec: &JobSpec) -> Vec<RootFile> {
         .collect()
 }
 
+// The volume a job is delivered to: that of the folder its script named, or
+// else of `root`, its category's. For a thread that may wait on a disk.
+pub(crate) fn delivery_volume(
+    db: &crate::Database,
+    storage: &crate::operations::StorageCapacity,
+    job_id: JobId,
+    root: &Location,
+) -> Arc<weaver_server_disk::operations::disk::volume::Volume> {
+    let named = db
+        .job_script_effects(job_id.0)
+        .inspect_err(|error| {
+            tracing::warn!(job_id = job_id.0, %error, "could not read the folder the job's script named; its names follow its category's folder");
+        })
+        .ok()
+        .and_then(|effects| effects.final_directory)
+        .map(Location::local);
+    storage.read_volume(named.as_ref().unwrap_or(root))
+}
+
 impl RestoreSeat {
-    // The seat for one job: its password, its working directory as its
+    // The seat for one job: its password, its category, its working directory as its
     // install found it, and its staging directory when one was found: then
     // the files it delivers lie there.
     pub(crate) fn for_job(
         mut self,
         spec_password: Option<String>,
-        working_dir: &Path,
-        staging_dir: Option<&Path>,
+        category: Option<String>,
+        working_dir: &Location,
+        staging_dir: Option<&Location>,
     ) -> Self {
         self.spec_password = spec_password;
-        self.working_dir = working_dir.to_path_buf();
-        self.output = staging_dir.map(|dir| (dir.to_path_buf(), self.output_free_disk.clone()));
+        self.category = category;
+        self.working_dir = working_dir.clone();
+        self.output = staging_dir.map(|dir| (dir.clone(), self.output_free_disk.clone()));
+        self
+    }
+
+    // The seat with the folder the job's category delivers into, from the
+    // settings as they stand now.
+    pub(crate) async fn destined(mut self) -> Self {
+        self.lands_in = Some(crate::pipeline::queue::destination_root(
+            &self.complete_dir,
+            &self.config.read().await.categories,
+            self.category.as_deref(),
+        ));
         self
     }
 
     // The volumes of the job's directories, read on this thread when memory
     // does not cover them: a job admitted afresh, with no checkpoint to
     // rebuild, writes through these. For a thread that may wait on a disk.
-    pub(crate) fn read_volumes(&self) -> super::disk::ReadVolumes {
-        std::iter::once(self.working_dir.as_path())
-            .chain(self.output.as_ref().map(|(dir, _)| dir.as_path()))
-            .map(|dir| (dir.to_path_buf(), self.volumes.1.read_volume(dir)))
-            .collect()
+    pub(crate) fn read_volumes(&self, job_id: JobId) -> super::disk::ReadVolumes {
+        super::disk::ReadVolumes {
+            at: std::iter::once(&self.working_dir)
+                .chain(self.output.as_ref().map(|(dir, _)| dir))
+                .map(|dir| (dir.clone(), self.volumes.1.read_volume(dir)))
+                .collect(),
+            lands_on: self
+                .lands_in
+                .as_ref()
+                .map(|root| delivery_volume(&self.db, &self.volumes.1, job_id, root)),
+        }
     }
 
     // The seat for a job whose metadata asks for no memory limit: its runs
@@ -235,12 +285,13 @@ impl RestoreSeat {
         self
     }
 
-    pub(crate) fn working_dir(&self) -> &Path {
-        &self.working_dir
+    // The folder of this machine the job's repeated articles are kept in.
+    pub(crate) fn article_cache_dir(&self) -> std::path::PathBuf {
+        crate::pipeline::download::repeated::cache_dir(&self.working_dir, &self.data_dir.0)
     }
 
     // The seat for a job whose working directory moved before it started.
-    pub(crate) fn moved_to(mut self, working_dir: PathBuf) -> Self {
+    pub(crate) fn moved_to(mut self, working_dir: Location) -> Self {
         self.working_dir = working_dir;
         self
     }
@@ -262,7 +313,7 @@ impl RestoreSeat {
         RESTORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // A restore replays the job's own facts: a panic in it is the job's.
         let _job = weaver_server_base::runtime::panic_trap::JobScope::enter(job_id);
-        let roots: Vec<PathBuf> = std::iter::once(self.working_dir.clone())
+        let roots: Vec<Location> = std::iter::once(self.working_dir.clone())
             .chain(self.output.as_ref().map(|(dir, _)| dir.clone()))
             .collect();
         let loaded = self.db.load_graph_checkpoint(job_id);
@@ -304,20 +355,14 @@ impl RestoreSeat {
         // This thread may wait on a disk: the volumes of the job's
         // directories are read here when memory does not cover them, so the
         // job's disk is never given the volume of an unknown device.
-        let mut read = vec![(
-            self.working_dir.clone(),
-            self.volumes.1.read_volume(&self.working_dir),
-        )];
-        if let Some((output_dir, _)) = &self.output {
-            read.push((output_dir.clone(), self.volumes.1.read_volume(output_dir)));
-        }
+        let read = self.read_volumes(job_id);
         let disk = super::disk::job_disk(
             &self.volumes.0,
             &self.volumes.1,
             &self.volumes.2,
             job_id.0,
             &self.working_dir,
-            self.output.as_ref().map(|(dir, _)| dir.as_path()),
+            self.output.as_ref().map(|(dir, _)| dir),
             &self.volumes.3,
             &read,
         );
@@ -335,7 +380,7 @@ impl RestoreSeat {
             nesting: super::limits::NESTING,
             hardware: self.hardware,
             metrics: Some(self.metrics),
-            data_dir: self.data_dir,
+            data_dir: Some(self.data_dir),
             window_ledger: self.window_ledger,
         };
         let limit = storage.slots;
@@ -390,7 +435,7 @@ impl RestoreSeat {
 // job's, and stay. A file that cannot be removed stays; the job does not
 // read it.
 pub fn sweep_unnamed(
-    working_dir: &Path,
+    working_dir: &Location,
     snapshot: &checkpoint::Snapshot,
     held_parts: &[crate::jobs::graph_checkpoint::HeldPartRow],
 ) -> Result<(), super::leaf::LeafError> {
@@ -446,20 +491,22 @@ pub fn sweep_unnamed(
 // A job with no checkpoint to come back to has nothing in its directory:
 // every file a step wrote goes, as `sweep_unnamed` takes what no
 // checkpoint names. The directory's own marker and the run's cache stay.
-fn sweep_all(dir: &Path) {
+fn sweep_all(dir: &Location) {
     let within = HashSet::from([key(INTERNAL_DIR)]);
     sweep_within(dir, Path::new(""), &HashSet::new(), &within);
 }
 
-fn sweep_within(dir: &Path, at: &Path, named: &HashSet<String>, within: &HashSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir.join(at)) else {
+fn sweep_within(dir: &Location, at: &Path, named: &HashSet<String>, within: &HashSet<String>) {
+    let disk = Disk::local();
+    let Ok(entries) = disk.list_blocking(&dir.join(at)) else {
         return;
     };
     for entry in entries.flatten() {
-        let name = at.join(entry.file_name());
+        let name = at.join(entry.name());
         let path_key = key(&name.to_string_lossy().replace('\\', "/"));
-        let kind = entry.file_type();
-        let directory = kind.as_ref().is_ok_and(std::fs::FileType::is_dir);
+        let directory = entry
+            .kind_blocking()
+            .is_ok_and(|kind| kind == EntryKind::Folder);
         if at.is_empty() && the_directorys(&name) {
             continue;
         }
@@ -471,15 +518,15 @@ fn sweep_within(dir: &Path, at: &Path, named: &HashSet<String>, within: &HashSet
         if named.contains(&path_key) {
             continue;
         }
-        let path = entry.path();
+        let found = entry.at();
         let removed = if directory {
-            std::fs::remove_dir_all(&path)
+            disk.remove_dir_all_blocking(&found)
         } else {
-            std::fs::remove_file(&path)
+            disk.remove_file_blocking(&found)
         };
         if let Err(error) = removed {
             tracing::warn!(
-                path = %path.display(),
+                path = %found,
                 %error,
                 "a file the restored checkpoint does not name could not be removed"
             );

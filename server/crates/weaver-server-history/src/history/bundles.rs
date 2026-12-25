@@ -71,9 +71,10 @@ pub async fn delete_job_history_bundles_tx(
             &args,
         )
         .await?;
-        // The stored NZB goes with the history row, unless the job is in the
-        // queue again.
+        // The stored NZB and the list of files on a share go with the history
+        // row, unless the job is in the queue again.
         weaver_server_jobs::jobs::nzb_persistence::delete_unowned_job_nzbs_tx(tx, &present).await?;
+        weaver_server_jobs::jobs::child_rows::delete_unowned_sent_files_tx(tx, &present).await?;
         deleted.extend(present.into_iter().map(|id| JobId(id as u64)));
     }
     Ok(deleted)

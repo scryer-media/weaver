@@ -10,6 +10,8 @@ use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternal
 use crate::{ActiveJob, JobId};
 use std::path::PathBuf;
 use std::time::Duration;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 fn maintenance_snapshot(db: &Database) -> DbMaintenanceSnapshot {
     let datastore = db.datastore();
@@ -57,7 +59,7 @@ fn create_free_pages(db: &Database, rows: usize) {
         )
         .await?;
 
-        SqlRuntime::run_in_transaction(&datastore, "maintenance_test_blob_insert", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let blob = blob.clone();
             Box::pin(async move {
                 for id in 0..rows {
@@ -99,14 +101,14 @@ fn sample_active_job(id: u64) -> ActiveJob {
         nzb_hash: [0xBC; 32],
         nzb_path: PathBuf::from(format!("/tmp/job-{id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: PathBuf::from(format!("/tmp/job-{id}")),
+        output_dir: Location::local(PathBuf::from(format!("/tmp/job-{id}"))),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -394,7 +396,8 @@ fn recorded_job_ids_among_matches_the_full_read() {
         job_id: 40_001,
         job_hash: None,
         name: "Kept".to_string(),
-        status: "complete".to_string(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

@@ -37,7 +37,7 @@ fn staging_cleanup_removes_orphaned_direct_unpack_dirs() {
 
     let active_ids = HashSet::from([20_u64]);
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &active_ids,
         Duration::ZERO,
         SystemTime::now() + Duration::from_secs(1),
@@ -69,7 +69,7 @@ fn staging_cleanup_removes_only_inactive_expired_dirs() {
 
     let active_ids = HashSet::from([10_u64]);
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &active_ids,
         Duration::ZERO,
         SystemTime::now() + Duration::from_secs(1),
@@ -95,8 +95,13 @@ fn staging_cleanup_preserves_old_dir_with_recent_child_file() {
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
     let ttl = child_modified.duration_since(root_modified).unwrap();
 
-    let report =
-        cleanup_stale_staging_dirs_at(temp.path(), &HashSet::new(), ttl, child_modified).unwrap();
+    let report = cleanup_stale_staging_dirs_at(
+        &Location::local(temp.path()),
+        &HashSet::new(),
+        ttl,
+        child_modified,
+    )
+    .unwrap();
 
     assert_eq!(report.removed_count, 0);
     assert!(staging.exists());
@@ -116,8 +121,13 @@ fn staging_cleanup_preserves_old_dir_with_recent_nested_child() {
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
     let ttl = child_modified.duration_since(root_modified).unwrap();
 
-    let report =
-        cleanup_stale_staging_dirs_at(temp.path(), &HashSet::new(), ttl, child_modified).unwrap();
+    let report = cleanup_stale_staging_dirs_at(
+        &Location::local(temp.path()),
+        &HashSet::new(),
+        ttl,
+        child_modified,
+    )
+    .unwrap();
 
     assert_eq!(report.removed_count, 0);
     assert!(staging.exists());
@@ -130,7 +140,7 @@ fn staging_cleanup_preserves_recent_dirs() {
     std::fs::create_dir_all(&staging).unwrap();
 
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &HashSet::new(),
         Duration::from_secs(24 * 60 * 60),
         SystemTime::now(),
@@ -148,7 +158,7 @@ fn staging_cleanup_ignores_par2_backup_names() {
     std::fs::create_dir_all(&backup).unwrap();
 
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &HashSet::new(),
         Duration::ZERO,
         SystemTime::now(),
@@ -166,7 +176,7 @@ fn staging_cleanup_preserves_non_numeric_staging_dirs() {
     std::fs::create_dir_all(&staging).unwrap();
 
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &HashSet::new(),
         Duration::ZERO,
         SystemTime::now() + Duration::from_secs(1),
@@ -194,7 +204,8 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
         job_id: 31,
         job_hash: None,
         name: "Silver Horizon".to_string(),
-        status: "failed".to_string(),
+        status: crate::jobs::model::HistoryStatus::Failed,
+        failure_cause: None,
         error_message: Some("a volume could not be repaired".to_string()),
         total_bytes: 9,
         downloaded_bytes: 9,
@@ -216,7 +227,7 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
     let past_the_ttl = SystemTime::now() + STALE_STAGING_TTL * 2;
 
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &db.recorded_job_ids().unwrap(),
         STALE_STAGING_TTL,
         past_the_ttl,
@@ -231,7 +242,7 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
     db.delete_job_histories_and_forget_duplicate_identities(&[crate::JobId(31)])
         .unwrap();
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &db.recorded_job_ids().unwrap(),
         STALE_STAGING_TTL,
         past_the_ttl,

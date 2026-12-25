@@ -268,6 +268,10 @@ async fn disabling_execution_stops_an_event_waiting_for_capacity() {
 }
 
 fn history(db: &Database, job_id: u64) {
+    history_at(db, job_id, None);
+}
+
+fn history_at(db: &Database, job_id: u64, output_dir: Option<String>) {
     db.insert_job_history(&crate::JobHistoryRow {
         output_share: None,
         failure: None,
@@ -275,7 +279,8 @@ fn history(db: &Database, job_id: u64) {
         job_id,
         job_hash: None,
         name: "script-history".into(),
-        status: "cancelled".into(),
+        status: crate::jobs::model::HistoryStatus::Cancelled,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -284,7 +289,7 @@ fn history(db: &Database, job_id: u64) {
         failed_bytes: 0,
         health: 1000,
         category: None,
-        output_dir: None,
+        output_dir,
         nzb_path: None,
         created_at: 1,
         completed_at: 1,
@@ -1009,7 +1014,7 @@ async fn the_queue_runs_a_route_down_that_belongs_to_no_job() {
         egress_id: 2,
         kind: crate::proxies::RouteKind::WireGuard,
         name: "Home VPN".into(),
-        reason: "the handshake timed out".into(),
+        reason: Some(crate::proxies::LegDown::InterfaceDown),
     };
     let context = super::super::route_events::route_event(&down, &dirs);
     db.enqueue_script_event(&context, 1).unwrap().unwrap();
@@ -1054,7 +1059,7 @@ async fn a_queue_script_gets_route_up_with_its_route() {
         egress_id: 2,
         kind: crate::proxies::RouteKind::Pool,
         name: "Exits".into(),
-        reason: String::new(),
+        reason: None,
     };
     let context = super::super::route_events::route_event(&up, &dirs);
     db.enqueue_script_event(&context, 1).unwrap().unwrap();
@@ -1162,7 +1167,8 @@ async fn a_mark_raises_the_marked_event_of_its_jobs_kind() {
             job_id,
             job_hash: None,
             name: format!("marked-{job_id}"),
-            status: "complete".into(),
+            status: crate::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,
@@ -1307,4 +1313,57 @@ async fn jobs_with_live_script_events_match_the_job_by_job_checks() {
     db.script_runtime.admissions.lock().unwrap().active_job = None;
     drain_admissions(db.clone()).await;
     let _ = pending.await;
+}
+
+// Where an event's folders are is kept while it is queued, and an event
+// queued without it is about folders on this machine.
+#[test]
+fn a_queued_event_keeps_where_its_folders_are() {
+    use super::super::model::DirectoryKind;
+
+    let (db, _data) = configured();
+    for (job_id, kind) in [(51, DirectoryKind::Local), (52, DirectoryKind::Share)] {
+        let mut queued = event(job_id, QueueEvent::NzbAdded);
+        queued.facts.directory_kind = kind;
+        db.enqueue_script_event(&queued, 1).unwrap().unwrap();
+        let (_, claimed, _claim) = db.claim_script_event().unwrap().unwrap();
+        assert_eq!(claimed.job_id, Some(job_id));
+        assert_eq!(claimed.facts.directory_kind, kind);
+
+        let mut stored = serde_json::to_value(&queued).unwrap();
+        let facts = stored["facts"].as_object_mut().unwrap();
+        assert!(facts.remove("directory_kind").is_some());
+        let before: EventContext = serde_json::from_value(stored).unwrap();
+        assert_eq!(before.facts.directory_kind, DirectoryKind::Local);
+    }
+}
+
+// A marked download's script is told of the folder it was delivered to, and
+// of whether that is on a share.
+#[test]
+fn a_marked_download_says_where_its_output_is() {
+    use super::super::model::DirectoryKind;
+    use crate::history::nzbget_state::NzbgetMarkStatus;
+
+    let (db, data) = configured();
+    // No worker takes the events: each stays as it was queued.
+    db.script_runtime
+        .worker_active
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let here = data.path().to_str().unwrap();
+    for (job_id, output, kind) in [
+        (61, here, DirectoryKind::Local),
+        (62, "/smb/nas/media/complete/job", DirectoryKind::Share),
+    ] {
+        history_at(&db, job_id, Some(output.into()));
+        super::super::hooks::mark_history(&db, crate::JobId(job_id), NzbgetMarkStatus::Good)
+            .unwrap();
+        let marked = db
+            .queued_script_events(QueueEvent::NzbMarked)
+            .into_iter()
+            .find(|context| context.job_id == Some(job_id))
+            .unwrap();
+        assert_eq!(marked.env["NZBNA_DIRECTORY"], output);
+        assert_eq!(marked.facts.directory_kind, kind);
+    }
 }

@@ -9,8 +9,10 @@ use crate::history::delete_queue::HistoryDeleteQueueQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryInternalQueries;
 use crate::history::queries::HistoryQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
+use crate::persistence::WriteLabel;
 use crate::torrents::persistence::OwedMove;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
@@ -19,6 +21,8 @@ use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQuerie
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::InvalidCause;
+use weaver_server_disk::store::Location;
 use weaver_server_torrent_store::torrents::relocate::Carried;
 
 // A torrent removed while the database's disk has no room for its history
@@ -70,7 +74,7 @@ async fn a_torrent_history_row_the_disk_has_no_room_for_waits_and_is_written() {
     );
     retired.wait_for(|retired| *retired >= 1).await.unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(history.status, HistoryStatus::Cancelled);
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     assert!(rig.db.kept_archive_jobs().is_empty());
     rig.service.stop().await;
@@ -118,8 +122,11 @@ async fn a_removed_torrent_whose_history_waits_shows_the_disk_space_wait() {
         .find(|job| job.job_id == job_id)
         .expect("the retiring torrent stays in the queue");
     assert_eq!(
-        row.download_wait_reason.as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        row.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 
     rig.db.retry_kept_archives(0);
@@ -173,12 +180,15 @@ async fn a_torrent_whose_history_still_waits_at_a_stop_is_archived_by_the_next_s
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let recovered =
-        crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-            .await
-            .unwrap();
+    let recovered = crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(history.status, HistoryStatus::Cancelled);
     assert_eq!(history.name, "ember");
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     assert!(
@@ -214,9 +224,13 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
     assert!(rig.db.get_torrent(job_id).unwrap().is_some());
 
     let work = rig.dir.path().join("work");
-    let unpacking =
-        crate::jobs::working_dir::own_named_dir(&work, &format!("torrent-{}", job_id.0), job_id);
-    crate::jobs::working_dir::claim_named_working_dir(&work, &unpacking, job_id).unwrap();
+    let unpacking = crate::jobs::working_dir::own_named_dir(
+        &Location::local(&work),
+        &format!("torrent-{}", job_id.0),
+        job_id,
+    );
+    crate::jobs::working_dir::claim_named_working_dir(&Location::local(&work), &unpacking, job_id)
+        .unwrap();
     std::fs::write(unpacking.join("set.part1.rar"), b"held").unwrap();
     rig.db
         .insert_job_history(&crate::JobHistoryRow {
@@ -225,7 +239,8 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
             job_id: job_id.0,
             job_hash: None,
             name: "ember".to_owned(),
-            status: "failed".to_owned(),
+            status: HistoryStatus::Failed,
+            failure_cause: None,
             error_message: Some("unpacking failed".to_owned()),
             total_bytes: 300,
             downloaded_bytes: 300,
@@ -256,7 +271,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
     );
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &work)
+    crate::operations::recover_server_state(&rig.db, &data, &Location::local(&work))
         .await
         .unwrap();
     assert!(
@@ -266,7 +281,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
 
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &work,
+        &Location::local(&work),
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
@@ -311,7 +326,7 @@ async fn an_archive_of_a_removed_torrent_takes_exactly_the_files_it_listed() {
     let work = rig.dir.path().join("work");
     let archived = crate::history::delete_files::archive_history(
         &rig.db,
-        &work,
+        &Location::local(&work),
         &[],
         std::collections::BTreeSet::from([job_id]),
         5,
@@ -338,7 +353,7 @@ async fn an_archive_of_a_removed_torrent_takes_exactly_the_files_it_listed() {
 
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &work,
+        &Location::local(&work),
         &[],
         std::collections::BTreeSet::from([job_id]),
         false,
@@ -365,7 +380,7 @@ async fn a_history_delete_with_files_of_a_removed_torrent_takes_what_it_listed()
 
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &rig.dir.path().join("work"),
+        &Location::local(rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
@@ -408,12 +423,13 @@ fn a_listed_path_outside_its_folder_is_never_removed() {
         listed(Path::new("outside.bin"), false),
         listed(&dir, true),
     ];
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     let removal = remove_history_files(
         JobId(1),
-        &root.path().join("work"),
-        &dir,
-        &dir,
+        &Location::local(root.path().join("work")),
+        &Location::local(&dir),
+        &Location::local(&dir),
         &files,
         &LiveHeld::default(),
         &Default::default(),
@@ -446,7 +462,8 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
         job_id: job_id.0,
         job_hash: None,
         name: "many".to_owned(),
-        status: "complete".to_owned(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -476,7 +493,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
         .queue_torrent_history(
             job_id,
             row.clone(),
-            crate::jobs::model::CopiedHistoryStatus::of_stored(row.status),
+            crate::jobs::model::CopiedHistoryStatus::from(row.status),
             false,
             files,
             None,
@@ -494,7 +511,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
 pub(super) async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryResult {
     crate::history::delete_files::archive_history(
         &rig.db,
-        &rig.dir.path().join("work"),
+        &Location::local(rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         5,
@@ -510,7 +527,7 @@ pub(super) async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryRe
 async fn delete_entry(rig: &Rig, job_id: JobId, files: bool) {
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &rig.dir.path().join("work"),
+        &Location::local(rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         files,
@@ -704,7 +721,8 @@ async fn an_archive_of_a_live_torrents_entry_is_not_managed_and_not_stamped() {
             job_id: job_id.0,
             job_hash: None,
             name: "set".to_owned(),
-            status: "complete".to_owned(),
+            status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 3000,
             downloaded_bytes: 3000,
@@ -829,7 +847,7 @@ async fn a_removal_finished_at_the_next_start_leaves_the_shared_folder() {
         assert!(save.join("sub/a.bin").is_file());
         rig.service.stop().await;
         rig.db.mark_torrent_retiring(job_id, true).unwrap();
-        let (db, work) = (rig.db.clone(), rig.dir.path().join("work"));
+        let (db, work) = (rig.db.clone(), Location::local(rig.dir.path().join("work")));
         let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
             .await
             .unwrap()
@@ -989,10 +1007,12 @@ async fn a_folder_there_before_the_torrent_goes_once_its_files_empty_it() {
                 rig.service.stop().await;
                 rig.db.mark_torrent_retiring(job_id, true).unwrap();
                 let (db, work) = (rig.db.clone(), rig.dir.path().join("work"));
-                let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let finished = tokio::task::spawn_blocking(move || {
+                    finish_retiring(&db, &Location::local(&work))
+                })
+                .await
+                .unwrap()
+                .unwrap();
                 assert_eq!(finished.len(), 1);
             }
             By::Entry => {
@@ -1021,16 +1041,17 @@ fn a_listed_file_under_a_linked_folder_stays() {
     std::fs::write(elsewhere.join("a.bin"), b"a").unwrap();
     std::fs::write(dir.join("b.bin"), b"b").unwrap();
     std::os::unix::fs::symlink(&elsewhere, dir.join("linked")).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     let listed = |path: PathBuf| HistoryFile {
         path: path.to_string_lossy().into_owned(),
         whole: false,
     };
     let removal = remove_history_files(
         JobId(1),
-        &root.path().join("work"),
-        &dir,
-        &dir,
+        &Location::local(root.path().join("work")),
+        &Location::local(&dir),
+        &Location::local(&dir),
         &[listed(dir.join("linked/a.bin")), listed(dir.join("b.bin"))],
         &LiveHeld::default(),
         &Default::default(),
@@ -1057,21 +1078,22 @@ async fn a_removed_torrents_kept_unpacking_folder_outlives_the_start_up_sweep() 
         .await
         .unwrap();
     let work = rig.dir.path().join("work");
-    let unpacking = unpacking_dir(&work, job_id);
-    crate::jobs::working_dir::claim_named_working_dir(&work, &unpacking, job_id).unwrap();
+    let unpacking = unpacking_dir(&Location::local(&work), job_id);
+    crate::jobs::working_dir::claim_named_working_dir(&Location::local(&work), &unpacking, job_id)
+        .unwrap();
     std::fs::write(unpacking.join("set.part1.rar"), b"kept").unwrap();
     rig.service.remove(job_id, false).await.unwrap();
     rig.service.stop().await;
     assert!(
         rig.db.job_history_files(&[job_id]).unwrap()[&job_id]
             .iter()
-            .any(|file| file.whole && Path::new(&file.path) == unpacking),
+            .any(|file| file.whole && *file.path == unpacking.to_string()),
         "its entry lists it"
     );
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &work)
+    crate::operations::recover_server_state(&rig.db, &data, &Location::local(&work))
         .await
         .unwrap();
     assert!(
@@ -1132,9 +1154,13 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
         .push(refused);
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-        .await
-        .unwrap();
+    crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     crate::torrents::persistence::RETIRING_REFUSED
         .lock()
         .unwrap()
@@ -1170,8 +1196,11 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
         .find(|job| job.job_id == refused)
         .expect("shown while it waits");
     assert_eq!(
-        row.download_wait_reason.as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        row.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 
     rig.db.retry_kept_archives(0);
@@ -1185,7 +1214,7 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
     assert!(rig.db.get_torrent(refused).unwrap().is_none());
     assert_eq!(
         rig.db.get_job_history(refused.0).unwrap().unwrap().status,
-        "cancelled"
+        HistoryStatus::Cancelled
     );
     restarted.stop().await;
 }
@@ -1202,7 +1231,8 @@ pub(super) fn history_row(
         job_id: job_id.0,
         job_hash: None,
         name: "set".to_owned(),
-        status: "complete".to_owned(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 3000,
         downloaded_bytes: 3000,
@@ -1343,7 +1373,7 @@ async fn a_torrent_added_over_an_nzb_jobs_folder_leaves_it_the_nzb_jobs() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("movie.mkv"), b"nzb").unwrap();
     let nzb = JobId(9_000);
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, nzb).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), nzb).unwrap();
     rig.db
         .insert_job_history(&history_row(nzb, &dir, crate::jobs::Protocol::Nzb))
         .unwrap();
@@ -1377,7 +1407,7 @@ async fn a_torrent_added_over_an_nzb_jobs_folder_leaves_it_the_nzb_jobs() {
         dir
     );
     assert!(
-        matches!(output_dir_owner(&dir), Some(OutputDirOwner::Job(owner)) if owner == nzb),
+        matches!(output_dir_owner(&Location::local(&dir)), Some(OutputDirOwner::Job(owner)) if owner == nzb),
         "the NZB job's marker stays"
     );
     rig.service.stop().await;
@@ -1467,7 +1497,7 @@ async fn a_removal_whose_mark_finds_no_room_goes_on() {
     retired.wait_for(|retired| *retired >= 1).await.unwrap();
     assert_eq!(
         rig.db.get_job_history(job_id.0).unwrap().unwrap().status,
-        "complete"
+        HistoryStatus::Complete
     );
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     rig.service.stop().await;
@@ -1503,12 +1533,16 @@ async fn a_stop_after_a_removals_files_went_brings_it_back_retiring() {
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-        .await
-        .unwrap();
+    crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         rig.db.get_job_history(job_id.0).unwrap().unwrap().status,
-        "complete",
+        HistoryStatus::Complete,
         "the status its row records"
     );
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
@@ -1538,8 +1572,9 @@ async fn a_start_that_cannot_read_the_retiring_torrents_keeps_their_unpacking_fo
         .await
         .unwrap();
     let work = rig.dir.path().join("work");
-    let unpacking = unpacking_dir(&work, job_id);
-    crate::jobs::working_dir::claim_named_working_dir(&work, &unpacking, job_id).unwrap();
+    let unpacking = unpacking_dir(&Location::local(&work), job_id);
+    crate::jobs::working_dir::claim_named_working_dir(&Location::local(&work), &unpacking, job_id)
+        .unwrap();
     std::fs::write(unpacking.join("set.part1.rar"), b"kept").unwrap();
     crate::persistence::connection::ARCHIVE_REFUSED
         .lock()
@@ -1554,7 +1589,8 @@ async fn a_start_that_cannot_read_the_retiring_torrents_keeps_their_unpacking_fo
     crate::torrents::persistence::RETIRING_READ_FAILS.store(true, Ordering::Relaxed);
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let recovered = crate::operations::recover_server_state(&rig.db, &data, &work).await;
+    let recovered =
+        crate::operations::recover_server_state(&rig.db, &data, &Location::local(&work)).await;
     crate::torrents::persistence::RETIRING_READ_FAILS.store(false, Ordering::Relaxed);
     recovered.unwrap();
     assert!(
@@ -1580,16 +1616,17 @@ fn a_listed_file_under_a_link_two_folders_down_stays() {
     std::fs::write(elsewhere.join("c/x.bin"), b"x").unwrap();
     std::fs::write(dir.join("a/own.bin"), b"o").unwrap();
     std::os::unix::fs::symlink(&elsewhere, dir.join("a/b")).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     let listed = |path: PathBuf, whole: bool| HistoryFile {
         path: path.to_string_lossy().into_owned(),
         whole,
     };
     let removal = remove_history_files(
         JobId(1),
-        &root.path().join("work"),
-        &dir,
-        &dir,
+        &Location::local(root.path().join("work")),
+        &Location::local(&dir),
+        &Location::local(&dir),
         &[
             listed(dir.join("a/b/c/x.bin"), false),
             listed(dir.join("a/b/c"), true),
@@ -1616,12 +1653,13 @@ fn a_listed_whole_folder_that_is_a_link_leaves_its_target() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("x.bin"), b"x").unwrap();
     std::os::unix::fs::symlink(&elsewhere, dir.join("made")).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     remove_history_files(
         JobId(1),
-        &root.path().join("work"),
-        &dir,
-        &dir,
+        &Location::local(root.path().join("work")),
+        &Location::local(&dir),
+        &Location::local(&dir),
         &[HistoryFile {
             path: dir.join("made").to_string_lossy().into_owned(),
             whole: true,
@@ -1641,14 +1679,15 @@ fn a_recorded_folder_that_is_a_link_is_not_managed() {
     let real = root.path().join("real");
     std::fs::create_dir_all(&real).unwrap();
     std::fs::write(real.join("a.bin"), b"a").unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&real, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&real), JobId(1))
+        .unwrap();
     let dir = root.path().join("torrent");
     std::os::unix::fs::symlink(&real, &dir).unwrap();
     let removal = remove_history_files(
         JobId(1),
-        &root.path().join("work"),
-        &dir,
-        &dir,
+        &Location::local(root.path().join("work")),
+        &Location::local(&dir),
+        &Location::local(&dir),
         &[HistoryFile {
             path: dir.join("a.bin").to_string_lossy().into_owned(),
             whole: false,
@@ -1677,16 +1716,17 @@ fn a_history_removal_sweeps_the_copies_its_jobs_moves_left() {
     std::fs::write(dir.join(copy(1, 3)), b"left").unwrap();
     std::fs::write(dir.join(copy(2, 0)), b"another job's").unwrap();
     std::fs::create_dir_all(dir.join(copy(1, 1))).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     let listed = |name: &str| HistoryFile {
         path: dir.join(name).to_string_lossy().into_owned(),
         whole: false,
     };
     let removal = remove_history_files(
         JobId(1),
-        &root.path().join("work"),
-        &dir,
-        &dir,
+        &Location::local(root.path().join("work")),
+        &Location::local(&dir),
+        &Location::local(&dir),
         &[listed("a/own.bin"), listed("top.bin")],
         &LiveHeld::default(),
         &Default::default(),
@@ -1711,9 +1751,9 @@ fn held_over(on_disk: &str, top: &str) -> (tempfile::TempDir, LiveHeld) {
     let tops = std::collections::BTreeSet::from([top.to_owned()]);
     let written = held_of(base.path().to_str(), None, Some(&tops));
     let mut held = LiveHeld::default();
-    for path in written.into_iter().map(PathBuf::from) {
+    for path in written.iter().map(|path| Location::from_text(path)) {
         held.above
-            .extend(path.ancestors().skip(1).map(Path::to_path_buf));
+            .extend(std::iter::successors(path.parent(), Location::parent));
         held.paths.insert(path);
     }
     (base, held)
@@ -1728,8 +1768,11 @@ fn an_adopted_top_level_name_in_another_case_is_held_where_case_is_ignored() {
     let (base, held) = held_over("set", "Set");
     let file = base.path().join("set").join("a.bin");
     let same = base.path().join("Set").exists();
-    assert_eq!(held.holds(&file, false), same);
-    assert_eq!(held.holds(&base.path().join("set"), true), same);
+    assert_eq!(held.holds(&Location::local(&file), false), same);
+    assert_eq!(
+        held.holds(&Location::local(base.path().join("set")), true),
+        same
+    );
 }
 
 // An adopted folder whose name is on disk decomposed (NFD), its metainfo
@@ -1741,12 +1784,12 @@ fn an_adopted_top_level_name_in_another_unicode_form_is_held_where_forms_are_one
     let (base, held) = held_over(nfd, nfc);
     let file = base.path().join(nfd).join("a.bin");
     let same = base.path().join(nfc).exists();
-    assert_eq!(held.holds(&file, false), same);
+    assert_eq!(held.holds(&Location::local(&file), false), same);
     // And the other way about.
     let (base, held) = held_over(nfc, nfd);
     let file = base.path().join(nfc).join("a.bin");
     let same = base.path().join(nfd).exists();
-    assert_eq!(held.holds(&file, false), same);
+    assert_eq!(held.holds(&Location::local(&file), false), same);
 }
 
 // A stop after a removal's mark landed and before anything of the torrent
@@ -1777,19 +1820,24 @@ async fn a_crash_after_the_mark_is_finished_at_the_next_start(delete_files: bool
         .unwrap();
     let files = files_under(&dir);
     let work = rig.dir.path().join("work");
-    let unpacking = unpacking_dir(&work, job_id);
-    crate::jobs::working_dir::claim_named_working_dir(&work, &unpacking, job_id).unwrap();
+    let unpacking = unpacking_dir(&Location::local(&work), job_id);
+    crate::jobs::working_dir::claim_named_working_dir(&Location::local(&work), &unpacking, job_id)
+        .unwrap();
     std::fs::write(unpacking.join("set.part1.rar"), b"kept").unwrap();
     rig.service.stop().await;
     rig.db.mark_torrent_retiring(job_id, delete_files).unwrap();
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &work)
+    crate::operations::recover_server_state(&rig.db, &data, &Location::local(&work))
         .await
         .unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "complete", "its row says it completed");
+    assert_eq!(
+        history.status,
+        HistoryStatus::Complete,
+        "its row says it completed"
+    );
     assert_eq!(history.protocol, crate::jobs::Protocol::Torrent);
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     let listed: Vec<PathBuf> = rig
@@ -1879,9 +1927,13 @@ async fn a_crash_after_the_mark_leaves_what_a_live_torrent_holds() {
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-        .await
-        .unwrap();
+    crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     assert!(rig.db.get_job_history(first.0).unwrap().is_some());
     assert_eq!(std::fs::read(inner.join("a.bin")).unwrap(), shared);
     assert!(!inner.join("b.bin").exists());
@@ -1908,10 +1960,11 @@ async fn a_crash_after_the_mark_takes_the_files_a_magnet_beside_them_does_not_li
     assert!(holds_all(&rig, &dir));
     rig.db.mark_torrent_retiring(first, true).unwrap();
     let (db, work) = (rig.db.clone(), rig.dir.path().join("work"));
-    let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
-        .await
-        .unwrap()
-        .unwrap();
+    let finished =
+        tokio::task::spawn_blocking(move || finish_retiring(&db, &Location::local(&work)))
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(finished.len(), 1);
     assert_eq!(files_under(&dir), Vec::<PathBuf>::new());
 }
@@ -1923,23 +1976,23 @@ async fn a_crash_after_the_mark_takes_the_files_a_magnet_beside_them_does_not_li
 fn a_whole_folder_a_live_torrent_holds_something_in_stays() {
     for below in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("set");
+        let dir = Location::local(root.path().join("set"));
         std::fs::create_dir_all(dir.join("made/in")).unwrap();
         for name in ["made/in/a.bin", "c.bin"] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
         let listed = [("made", true), ("c.bin", false)].map(|(name, whole)| HistoryFile {
-            path: dir.join(name).to_string_lossy().into_owned(),
+            path: dir.join(name).to_string(),
             whole,
         });
         let mut held = LiveHeld::default();
         let at = dir.join(if below { "made/in" } else { "made" });
         held.above
-            .extend(at.ancestors().skip(1).map(Path::to_path_buf));
+            .extend(std::iter::successors(at.parent(), Location::parent));
         held.paths.insert(at);
         remove_history_files(
             JobId(1),
-            &root.path().join("work"),
+            &Location::local(root.path().join("work")),
             &dir,
             &dir,
             &listed,
@@ -1963,9 +2016,12 @@ fn held_set(rig: &Rig, job_id: JobId) -> bool {
 // Whether a live torrent holds every file under `dir`, as a history
 // removal from `dir` reads it.
 fn holds_all(rig: &Rig, dir: &Path) -> bool {
-    let held = LiveHeld::under(&rig.db, &[dir.to_path_buf()]).unwrap();
+    let held = LiveHeld::under(&rig.db, &[Location::local(dir.to_path_buf())]).unwrap();
     let files = files_under(dir);
-    !files.is_empty() && files.iter().all(|file| held.holds(file, false))
+    !files.is_empty()
+        && files
+            .iter()
+            .all(|file| held.holds(&Location::local(file), false))
 }
 
 // A magnet before its metainfo arrives holds its whole folder, and its row
@@ -1985,8 +2041,8 @@ async fn a_magnet_before_its_metainfo_holds_its_whole_folder() {
     assert!(!held_set(&rig, job_id));
     if let Some(dir) = rig.db.get_torrent(job_id).unwrap().unwrap().storage_dir {
         let dir = PathBuf::from(dir);
-        let held = LiveHeld::under(&rig.db, std::slice::from_ref(&dir)).unwrap();
-        assert!(held.holds(&dir.join("anything.bin"), false));
+        let held = LiveHeld::under(&rig.db, std::slice::from_ref(&Location::local(&dir))).unwrap();
+        assert!(held.holds(&Location::local(dir.join("anything.bin")), false));
     }
     rig.service.stop().await;
 }
@@ -2135,12 +2191,7 @@ async fn a_move_asked_while_a_removal_writes_its_mark_is_refused() {
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    assert_eq!(
-        moved,
-        Err(ActionError::Invalid(
-            "the torrent is being removed".to_owned()
-        ))
-    );
+    assert_eq!(moved, Err(ActionError::Invalid(InvalidCause::BeingRemoved)));
     release.send(()).unwrap();
     removing.await.unwrap().unwrap();
     assert!(files_under(&dir).is_empty(), "its files went");
@@ -2170,7 +2221,10 @@ async fn a_removal_asked_while_the_files_move_is_refused() {
 
         let removed = rig.service.remove(job_id, true).await;
         assert!(
-            matches!(&removed, Err(ActionError::Invalid(why)) if why.contains("moving")),
+            matches!(
+                &removed,
+                Err(ActionError::Invalid(InvalidCause::MovingItsFiles))
+            ),
             "{removed:?}"
         );
         assert_eq!(
@@ -2218,7 +2272,7 @@ async fn a_failure_while_a_removal_writes_its_mark_leaves_it_to_the_removal() {
         "no mark is left"
     );
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_ne!(history.status, "failed");
+    assert_ne!(history.status, HistoryStatus::Failed);
     assert_eq!(history.error_message, None);
     rig.service.stop().await;
 }
@@ -2294,7 +2348,7 @@ async fn what_a_torrent_holds_is_spelled_as_the_folder_its_files_went_into() {
     let restarted = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
     restarted.open().await.unwrap();
     let spelled = if ignores_case { "SET" } else { "set" };
-    let expected = resolved(&storage)
+    let expected = resolved(&Location::local(&storage))
         .join(spelled)
         .to_string_lossy()
         .into_owned();
@@ -2421,7 +2475,7 @@ async fn a_failure_held_by_a_removal_whose_mark_is_refused_fails_the_torrent() {
     retired.wait_for(|retired| *retired >= 1).await.unwrap();
     assert!(rig.service.torrent(job_id).await.is_none(), "not live");
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, HistoryStatus::Failed);
     assert_eq!(history.error_message.as_deref(), Some("the disk went away"));
     assert_eq!(files_under(&dir), files, "a failure keeps its data");
     rig.service.stop().await;
@@ -2462,7 +2516,7 @@ async fn unpacked_beside_with(
         .unwrap();
     let mut published = rig.service.inner.published.subscribe();
     let whole: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.to_vec()).collect();
-    let mut dir = PathBuf::new();
+    let mut dir = Location::local("");
     fetch_pieces(&rig.service, job_id, &whole, None, |torrent| {
         dir = torrent.store.as_ref().unwrap().files().dir();
         for name in taken {
@@ -2481,7 +2535,7 @@ async fn unpacked_beside_with(
         })
         .await
         .unwrap();
-    (rig, job_id, dir)
+    (rig, job_id, dir.to_path_buf())
 }
 
 // Operator ruling, 2026-11-16 (PR 129 question 10): an unpacked file whose
@@ -2816,12 +2870,12 @@ async fn a_torrent_out_of_its_session_completes_by_its_store() {
 }
 
 // What `job_id` holds, as its rows say.
-fn held_by(rig: &Rig, job_id: JobId) -> std::collections::HashSet<PathBuf> {
+fn held_by(rig: &Rig, job_id: JobId) -> std::collections::HashSet<Location> {
     rig.db
         .held_rows(&[job_id])
         .unwrap()
         .into_iter()
-        .map(|(_, path)| PathBuf::from(path))
+        .map(|(_, path)| Location::from_text(&path))
         .collect()
 }
 
@@ -2848,7 +2902,7 @@ async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
         );
     }
     assert!(names_in(&rig.dir.path().join("complete")).is_empty());
-    let base = resolved(&save);
+    let base = resolved(&Location::local(&save));
     let (firsts, seconds) = (base.join("small.txt"), base.join("small (1).txt"));
     assert_eq!(std::fs::read(&firsts).unwrap(), SMALL_TXT);
     assert_eq!(std::fs::read(&seconds).unwrap(), SMALL_TXT);
@@ -2894,7 +2948,8 @@ async fn each_of_two_torrents_in_one_folder_has_its_own_files_and_outputs_alone(
         (first, ["first.rar", "first.mkv", "small.txt"]),
         (second, ["second.rar", "second.mkv", "small (1).txt"]),
     ];
-    let named = |name: &str| Some((save.clone(), name.to_owned()));
+    let at = Location::local(&save);
+    let named = |name: &str| Some((at.clone(), name.to_owned()));
     for (job_id, own) in jobs {
         let page = rig.service.output_files(job_id, 0, 10).await.unwrap();
         assert_eq!((&page.root, page.next), (&save, None));
@@ -2938,7 +2993,7 @@ async fn each_of_two_torrents_in_one_folder_has_its_own_files_and_outputs_alone(
             for name in names {
                 assert_eq!(
                     rig.db.history_file_named(job_id, name).unwrap(),
-                    own.contains(&name).then(|| (save.clone(), name.to_owned())),
+                    own.contains(&name).then(|| (at.clone(), name.to_owned())),
                     "{name}"
                 );
             }
@@ -2965,7 +3020,7 @@ async fn a_torrent_in_its_own_folder_has_its_own_files_alone() {
     for (_, name, length) in &page.files {
         assert_eq!(std::fs::metadata(dir.join(name)).unwrap().len(), *length);
         let found = rig.service.listed_file(job_id, name.clone()).await;
-        assert_eq!(found.unwrap(), Some((dir.clone(), name.clone())));
+        assert_eq!(found.unwrap(), Some((Location::local(&dir), name.clone())));
     }
     assert!(page.files.iter().all(|(_, name, _)| name != "foreign.mkv"));
     let found = rig.service.listed_file(job_id, "foreign.mkv".to_owned());
@@ -2978,7 +3033,7 @@ async fn a_torrent_in_its_own_folder_has_its_own_files_alone() {
 // before the move.
 fn another_takes(seams: &crate::torrents::service::Seams, name: &'static str) {
     let mut taken = false;
-    *locked(&seams.output_meets) = Some(Box::new(move |to: &Path| {
+    *locked(&seams.output_meets) = Some(Box::new(move |to: &Location| {
         if !taken && to.ends_with(name) {
             taken = true;
             std::fs::write(to, b"another's").unwrap();
@@ -2997,7 +3052,7 @@ async fn a_name_another_writer_takes_before_the_move_is_never_on_the_torrents_ro
     assert_eq!(rig.db.torrent_outputs(job_id).unwrap(), ["small (1).txt"]);
     assert_eq!(std::fs::read(dir.join("small (1).txt")).unwrap(), SMALL_TXT);
     assert_eq!(std::fs::read(dir.join("small.txt")).unwrap(), b"another's");
-    let base = resolved(&dir);
+    let base = resolved(&Location::local(&dir));
     let held = held_by(&rig, job_id);
     assert!(held.contains(&base.join("small (1).txt")), "{held:?}");
     assert!(!held.contains(&base.join("small.txt")), "{held:?}");
@@ -3023,7 +3078,7 @@ async fn outputs_the_row_did_not_keep_go_back_where_unpacking_made_them() {
     assert_eq!(std::fs::read(work.join("small.txt")).unwrap(), SMALL_TXT);
     let held = held_by(&rig, job_id);
     assert!(
-        !held.contains(&resolved(&dir).join("small (1).txt")),
+        !held.contains(&resolved(&Location::local(&dir)).join("small (1).txt")),
         "{held:?}"
     );
     rig.service.stop().await;
@@ -3159,11 +3214,12 @@ async fn a_held_torrents_unpacking_end_waits_and_the_settle_loop_goes_on() {
     let hold = Arc::new(Mutex::new(None));
     {
         let (db, hold, held_dir) = (rig.db.clone(), Arc::clone(&hold), held_dir.clone());
-        *locked(&rig.service.inner.holds.seams.output_meets) = Some(Box::new(move |to: &Path| {
-            if to.starts_with(&held_dir) && locked(&hold).is_none() {
-                *locked(&hold) = Some(hold_graph_checkpoint(&db, held));
-            }
-        }));
+        *locked(&rig.service.inner.holds.seams.output_meets) =
+            Some(Box::new(move |to: &Location| {
+                if to.starts_with(&held_dir) && locked(&hold).is_none() {
+                    *locked(&hold) = Some(hold_graph_checkpoint(&db, held));
+                }
+            }));
     }
     let completed_at = |job_id| rig.db.get_torrent(job_id).unwrap().unwrap().completed_at_ms;
     let mut published = rig.service.inner.published.subscribe();
@@ -3373,7 +3429,7 @@ async fn one_torrents_unpacking_writes_what_it_wrote_when_the_loop_waited() {
         .await
         .unwrap();
     let whole: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.to_vec()).collect();
-    let mut dir = PathBuf::new();
+    let mut dir = Location::local("");
     fetch_pieces(&rig.service, job_id, &whole, None, |torrent| {
         dir = torrent.store.as_ref().unwrap().files().dir();
     })
@@ -3425,7 +3481,7 @@ async fn one_torrents_unpacking_writes_what_it_wrote_when_the_loop_waited() {
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
     let removed = format!(
         "status={:?} torrent={} small={} events={:?}",
-        history.status,
+        history.status.as_str(),
         rig.db.get_torrent(job_id).unwrap().is_some(),
         dir.join("small.txt").exists(),
         events(),
@@ -3458,7 +3514,7 @@ async fn a_placing_that_panicked_names_no_file_on_the_row() {
     })
     .await;
     assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
-    let base = resolved(&dir);
+    let base = resolved(&Location::local(&dir));
     let held = held_by(&rig, job_id);
     assert!(!held.contains(&base.join("small.txt")), "{held:?}");
     assert!(!held.contains(&base.join("small (1).txt")), "{held:?}");
@@ -3693,12 +3749,12 @@ async fn a_moved_torrents_unpacked_file_never_takes_a_name_someone_else_holds() 
         stored.files_dir.as_deref(),
         Some(there.to_string_lossy().as_ref())
     );
-    let base = resolved(&there);
+    let base = resolved(&Location::local(&there));
     let held = held_by(&rig, job_id);
     assert!(held.contains(&base.join("small (1).txt")), "{held:?}");
     assert!(!held.contains(&base.join("small.txt")), "{held:?}");
     assert!(
-        !held.contains(&resolved(&save).join("small.txt")),
+        !held.contains(&resolved(&Location::local(&save)).join("small.txt")),
         "{held:?}"
     );
 
@@ -3861,7 +3917,7 @@ async fn a_failed_move_gives_up_the_names_someone_took_meanwhile() {
     );
     let held = held_by(&rig, job_id);
     assert!(
-        !held.contains(&resolved(&save).join("small.txt")),
+        !held.contains(&resolved(&Location::local(&save)).join("small.txt")),
         "{held:?}"
     );
     // The check after the failed move reads the old place: the pieces of
@@ -4065,7 +4121,7 @@ async fn a_start_without_torrents_leaves_a_retiring_torrent_as_it_is() {
     crate::operations::recover_server_state_with(
         &rig.db,
         &data,
-        &work,
+        &Location::local(&work),
         TorrentAvailability::UNAVAILABLE,
     )
     .await
@@ -4076,7 +4132,7 @@ async fn a_start_without_torrents_leaves_a_retiring_torrent_as_it_is() {
     crate::operations::recover_server_state_with(
         &rig.db,
         &data,
-        &work,
+        &Location::local(&work),
         TorrentAvailability::AVAILABLE,
     )
     .await
@@ -4231,13 +4287,13 @@ async fn a_steps_write_answers_once_whether_it_runs_is_dropped_or_panics() {
     // Through the queue: its own answer.
     let ran = answering(Answer::new(JobId(7), &to), |_| Ok(()));
     rig.db
-        .try_queue_job_write(JobId(7), "test_step", ran)
+        .try_queue_job_write(JobId(7), WriteLabel::Test, ran)
         .unwrap();
     let failed = answering(Answer::new(JobId(7), &to), |_| {
         Err(crate::StateError::Database("refused".to_owned()))
     });
     rig.db
-        .try_queue_job_write(JobId(7), "test_step", failed)
+        .try_queue_job_write(JobId(7), WriteLabel::Test, failed)
         .unwrap();
     let first = answers.recv().await.unwrap();
     assert!(matches!(

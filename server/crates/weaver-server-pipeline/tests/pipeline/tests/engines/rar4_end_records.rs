@@ -7,8 +7,8 @@
 
 use super::harness::{ARTICLE, Scenario, payload, try_run};
 use super::rar::{delivered, posts, with_par2};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::single_member_rar4_old_numbering_set_ending;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const MEMBER: &str = "beacon.bin";
 

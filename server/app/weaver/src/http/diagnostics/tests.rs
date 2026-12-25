@@ -71,19 +71,25 @@ async fn file_tail_reads_only_the_last_whole_lines() {
     let log = b"first line\nSome.Secret.Name.mkv\nlast\n";
     tokio::fs::write(&path, log).await.expect("write log");
 
-    let whole = read_file_tail(&path, 64).await.expect("whole file");
+    let whole = read_file_tail(&Location::local(path.as_path()), 64)
+        .await
+        .expect("whole file");
     assert_eq!(whole, log);
 
     // The last 15 bytes start inside the name; the tail starts after it, so
     // no fragment of it is left for the table to miss.
-    let tail = read_file_tail(&path, 15).await.expect("tail");
+    let tail = read_file_tail(&Location::local(path.as_path()), 15)
+        .await
+        .expect("tail");
     assert_eq!(tail, b"last\n");
 
     let single = dir.path().join("single.log");
     tokio::fs::write(&single, b"Some.Secret.Name.mkv")
         .await
         .expect("write log");
-    let tail = read_file_tail(&single, 8).await.expect("tail");
+    let tail = read_file_tail(&Location::local(single.as_path()), 8)
+        .await
+        .expect("tail");
     assert!(tail.is_empty(), "{tail:?}");
 }
 
@@ -259,14 +265,14 @@ fn seeded_job(
         nzb_hash: [u8::try_from(id % 256).expect("byte"); 32],
         nzb_path: PathBuf::from(path),
         nzb_zstd,
-        output_dir: PathBuf::from(output_dir),
+        output_dir: Location::local(PathBuf::from(output_dir)),
         created_at: 1,
         category: category.map(str::to_string),
         metadata,
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Queued,
+        download_state: weaver_server_core::jobs::model::DownloadState::Queued,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -286,7 +292,8 @@ fn archive_seeded(db: &Database, id: u64, name: &str, metadata: Option<Vec<(Stri
             protocol: Default::default(),
             job_hash: Some(vec![u8::try_from(id % 256).expect("byte"); 32]),
             name: name.to_string(),
-            status: "complete".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,
@@ -937,6 +944,7 @@ fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_
         protocol: weaver_server_core::Protocol::Nzb,
         job_hash: None,
         name: format!("Synthetic.Job.{id}"),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

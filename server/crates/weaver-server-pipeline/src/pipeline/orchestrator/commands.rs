@@ -2,9 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::StateError;
+use crate::jobs::handle::CancellationOrigin;
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
 use crate::post_processing::effects::PostProcessingEffectsInternalQueries;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 impl Pipeline {
     pub(crate) fn activate_nntp(
@@ -121,7 +125,7 @@ impl Pipeline {
             return false;
         }
         let old_dir = state.working_dir.clone();
-        if old_dir.parent() != Some(self.intermediate_dir.as_path()) {
+        if old_dir.parent().as_ref() != Some(&self.intermediate_dir) {
             return true;
         }
         if old_dir.file_name()
@@ -165,26 +169,26 @@ impl Pipeline {
     pub(crate) async fn cleanup_cancelled_job_directories(
         db: &crate::Database,
         job_id: JobId,
-        working_dir: &std::path::Path,
-        staging_dir: Option<&std::path::Path>,
+        working_dir: &Location,
+        staging_dir: Option<&Location>,
     ) -> Result<bool, crate::StateError> {
         // Deletion scripts still need this cwd after archival. A cancelled
         // queue run must also leave its process group before files disappear.
         crate::post_processing::events::wait_for_job_events_stopped(db, job_id.0).await?;
         // Whether every folder is gone.
         let mut removed = true;
-        if let Err(error) = tokio::fs::remove_dir_all(working_dir).await
-            && error.kind() != std::io::ErrorKind::NotFound
+        if let Err(error) = Disk::local().remove_dir_all(working_dir.clone()).await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
-            tracing::warn!(dir = %working_dir.display(), %error, "failed to clean up cancelled job directory");
+            tracing::warn!(dir = %working_dir, %error, "failed to clean up cancelled job directory");
         }
         if let Some(staging) = staging_dir
-            && let Err(error) = tokio::fs::remove_dir_all(staging).await
-            && error.kind() != std::io::ErrorKind::NotFound
+            && let Err(error) = Disk::local().remove_dir_all(staging.clone()).await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
-            tracing::warn!(dir = %staging.display(), %error, "failed to clean up cancelled job staging directory");
+            tracing::warn!(dir = %staging, %error, "failed to clean up cancelled job staging directory");
         }
         Ok(removed)
     }
@@ -216,21 +220,50 @@ impl Pipeline {
     }
 }
 
+// Why a job cancelled from `origin` ended.
+fn cancel_cause(origin: CancellationOrigin) -> JobFailureCode {
+    match origin {
+        CancellationOrigin::User | CancellationOrigin::UserKeepingFiles => {
+            JobFailureCode::OperatorCancelled
+        }
+        CancellationOrigin::UserDuplicate => JobFailureCode::RemovedAsDuplicate,
+        CancellationOrigin::SemanticBad | CancellationOrigin::SemanticSuperseded => {
+            JobFailureCode::Cancelled
+        }
+    }
+}
+
+// What its history row says: an operator's cancel is named as one.
+fn cancel_message(origin: CancellationOrigin) -> Option<String> {
+    origin
+        .is_user()
+        .then(|| JobFailure::OperatorCancelled.to_string())
+}
+
 // What a cancelled job's directory cleanup waits for and removes, carried
 // from the turn that takes the cancel to the turn that handles its archive.
 pub struct CancelledJobCleanup {
     job_id: JobId,
     post_processing_done: Option<tokio::sync::watch::Receiver<bool>>,
-    working_dir: PathBuf,
-    staging_dir: Option<PathBuf>,
+    working_dir: Location,
+    staging_dir: Option<Location>,
     // Takes what a send put on a share back off it.
     share_send: Option<super::super::share_send::SendUndo>,
     // The destination folder a final move held for a full disk had claimed
     // for this job and part filled.
-    destination: Option<PathBuf>,
+    destination: Option<Location>,
     // Whether a script named that folder is not known yet: the cleanup
     // reads it before it removes the folder, and leaves a named one.
     destination_unruled: bool,
+}
+
+// Why a cancelled job's history row was not written.
+#[derive(Debug, thiserror::Error)]
+enum CancelNotArchived {
+    #[error("{0}")]
+    Refused(StateError),
+    #[error("the history writer closed before answering")]
+    WriterClosed,
 }
 
 // A cancel batch's archive outcome, carried back to the actor once the
@@ -239,7 +272,7 @@ pub struct CancelJobsDone {
     cleanups: Vec<CancelledJobCleanup>,
     // The ids whose archive failed and why; an error means the writer closed
     // before answering.
-    archived: Result<BTreeMap<JobId, String>, oneshot::error::RecvError>,
+    archived: Result<BTreeMap<JobId, StateError>, oneshot::error::RecvError>,
     keep_files: bool,
 }
 
@@ -270,9 +303,7 @@ impl Pipeline {
             return;
         }
         let ids: Vec<JobId> = cleanups.iter().map(|cleanup| cleanup.job_id).collect();
-        let failure_kind = (origin == crate::jobs::handle::CancellationOrigin::UserDuplicate)
-            .then_some(crate::history::HistoryFailureKind::Duplicate);
-        let committed = match self.db.try_queue_archive_jobs(archives, failure_kind) {
+        let committed = match self.db.try_queue_archive_jobs(archives) {
             Ok(committed) => committed,
             Err(error) => {
                 // Nothing was archived: every job stays live and recoverable,
@@ -317,16 +348,16 @@ impl Pipeline {
     pub fn handle_cancel_jobs_done(&mut self, done: CancelJobsDone) {
         let CancelJobsDone {
             cleanups,
-            archived,
+            mut archived,
             keep_files,
         } = done;
         let mut failed = Vec::new();
         let mut cancelled = Vec::new();
         for cleanup in cleanups {
             let job_id = cleanup.job_id;
-            let failure = match &archived {
-                Ok(errors) => errors.get(&job_id).cloned(),
-                Err(_) => Some("the history writer closed before answering".to_string()),
+            let failure = match &mut archived {
+                Ok(errors) => errors.remove(&job_id).map(CancelNotArchived::Refused),
+                Err(_) => Some(CancelNotArchived::WriterClosed),
             };
             if let Some(error) = failure {
                 tracing::error!(job_id = job_id.0, %error, "failed to durably archive cancelled job");
@@ -589,14 +620,10 @@ impl Pipeline {
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
             name: state.spec.name.clone(),
-            status: crate::jobs::model::HistoryStatus::Cancelled
-                .as_str()
-                .to_string(),
-            // History has no Cancelled state: the row reads Failed, so it
-            // names who ended it.
-            error_message: origin
-                .is_user()
-                .then(|| crate::jobs::model::OPERATOR_CANCELLED_ERROR.to_string()),
+            status: crate::jobs::model::HistoryStatus::Cancelled,
+            // The row names who ended it, when an operator did.
+            failure_cause: Some(cancel_cause(origin).into()),
+            error_message: cancel_message(origin),
             total_bytes: total,
             downloaded_bytes: Self::effective_downloaded_bytes(state),
             optional_recovery_bytes,
@@ -604,7 +631,7 @@ impl Pipeline {
             failed_bytes: state.failed_bytes,
             health,
             category: state.spec.category.clone(),
-            output_dir: Some(state.working_dir.display().to_string()),
+            output_dir: Some(state.working_dir.to_string()),
             nzb_path: None,
             created_at,
             completed_at: now,
@@ -650,7 +677,7 @@ impl Pipeline {
         let working_dir = info
             .output_dir
             .clone()
-            .map(PathBuf::from)
+            .map(|dir| Location::from_text(&dir))
             .ok_or(crate::SchedulerError::JobNotFound(job_id))?;
         self.db.cancel_event_scripts(job_id.0);
         let row = crate::JobHistoryRow {
@@ -659,12 +686,9 @@ impl Pipeline {
             job_id: job_id.0,
             job_hash: info.job_hash.map(|hash| hash.to_vec()),
             name: info.name,
-            status: crate::jobs::model::HistoryStatus::Cancelled
-                .as_str()
-                .to_string(),
-            error_message: origin
-                .is_user()
-                .then(|| crate::jobs::model::OPERATOR_CANCELLED_ERROR.to_string()),
+            status: crate::jobs::model::HistoryStatus::Cancelled,
+            failure_cause: Some(cancel_cause(origin).into()),
+            error_message: cancel_message(origin),
             total_bytes: info.total_bytes,
             downloaded_bytes: info.downloaded_bytes,
             optional_recovery_bytes: info.optional_recovery_bytes,
@@ -764,7 +788,7 @@ impl Pipeline {
             &db,
             job_id,
             &cleanup.working_dir,
-            cleanup.staging_dir.as_deref(),
+            cleanup.staging_dir.as_ref(),
         )
         .await
         {
@@ -783,12 +807,30 @@ impl Pipeline {
                 .is_ok_and(|effects| effects.is_ok_and(|effects| effects.final_directory.is_none()))
         };
         if let Some(destination) = cleanup.destination.filter(|_| own)
-            && let Err(error) = tokio::fs::remove_dir_all(&destination).await
-            && error.kind() != std::io::ErrorKind::NotFound
+            && let Err(error) = Disk::local().remove_dir_all(destination.clone()).await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
-            tracing::warn!(dir = %destination.display(), %error, "failed to clean up the part-filled destination of a cancelled job");
+            tracing::warn!(dir = %destination, %error, "failed to clean up the part-filled destination of a cancelled job");
         }
         removed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancel_left_unarchived_says_why() {
+        assert_eq!(
+            CancelNotArchived::Refused(StateError::Conflict("the job is being moved".into()))
+                .to_string(),
+            StateError::Conflict("the job is being moved".into()).to_string()
+        );
+        assert_eq!(
+            CancelNotArchived::WriterClosed.to_string(),
+            "the history writer closed before answering"
+        );
     }
 }

@@ -48,17 +48,6 @@ interface ScheduleOptionFields {
   onChange: (value: ScheduleOptionsForm) => void;
 }
 
-/** What the chosen action does, for the line under the action picker. */
-export function scheduleActionHelp(
-  t: Translate,
-  action: string,
-): string | undefined {
-  if (action === "pause_all") return t("next.schedules.pauseAllHelp");
-  if (action === "pause_post_processing" || action === "resume_post_processing")
-    return t("next.schedules.postHelp");
-  return isOneShot(action) ? t("next.schedules.oneShotHelp") : undefined;
-}
-
 /** The times a rule fires at beyond its single time: every hour, or a list. */
 export function scheduleTimingFields({
   t,
@@ -99,7 +88,6 @@ export function scheduleTimingFields({
       : {
           id: "times",
           label: t("next.schedules.multipleTimes"),
-          help: t("next.schedules.multipleTimesHelp"),
           control: {
             kind: "text",
             value: value.timesText,
@@ -167,7 +155,6 @@ export function scheduleActionFields({
       {
         id: "serverActive",
         label: t("next.schedules.serverEnabled"),
-        help: t("next.schedules.serverHelp"),
         control: {
           kind: "toggle",
           value: value.serverActive ?? true,
@@ -181,7 +168,6 @@ export function scheduleActionFields({
       {
         id: "quotaMeteringEnabled",
         label: t("next.schedules.quotaCounting"),
-        help: t("next.schedules.quotaHelp"),
         control: {
           kind: "select",
           value: value.quotaMeteringEnabled ? "on" : "off",

@@ -352,7 +352,6 @@ export function dnsServerFields(
     {
       id: "dnsServerAdd",
       label: "",
-      help: t("next.dns.orderHelp", { count: MAX_DNS_SERVERS }),
       control: {
         kind: "custom",
         control: (

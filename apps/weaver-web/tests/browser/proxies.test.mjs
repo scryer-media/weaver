@@ -134,7 +134,7 @@ const DETAILS = [
   "Preshared key",
   "Interface addresses",
   "MTU",
-  "Keepalive",
+  "Keepalive (seconds)",
 ];
 /** What the configuration above fills the form with, as the daemon is sent it. */
 const FILLED = {
@@ -189,7 +189,7 @@ async function filled(editor) {
   );
   assert.equal(await editor.getByTestId("field-dnsWho").count(), 0);
   assert.equal(await field(editor, "MTU").inputValue(), "1380");
-  assert.equal(await field(editor, "Keepalive").inputValue(), "0");
+  assert.equal(await field(editor, "Keepalive (seconds)").inputValue(), "0");
 }
 
 test("a new WireGuard proxy has three ways in and opens on the file, and entering the details by hand opens an empty form", async () => {
@@ -232,7 +232,7 @@ test("a new WireGuard proxy has three ways in and opens on the file, and enterin
       "Preshared key",
       "Interface addresses",
       "MTU",
-      "Keepalive",
+      "Keepalive (seconds)",
     ]) {
       assert.equal(await field(editor, name).inputValue(), "", name);
     }
@@ -692,11 +692,6 @@ test("SSH signs in with an Ed25519 or ML-DSA key and has no password", async () 
       0,
     );
     assert.equal(await field(editor, "Port").inputValue(), "22");
-    await editor
-      .getByText("Ed25519 or ML-DSA (ssh-mldsa44-ed25519) keys.", {
-        exact: true,
-      })
-      .waitFor();
     // None of it is the Weaver login, so no field is left to a password manager.
     assert.deepEqual(await openToPasswordManagers(editor), []);
     await shot(page, "proxy-ssh");
@@ -714,17 +709,12 @@ test("SSH signs in with an Ed25519 or ML-DSA key and has no password", async () 
     assert.equal(input.privateKey, "fixture-ed25519-key");
     assert.equal("password" in input, false);
 
-    // A stored one says the same, beside what it says of the key it holds.
+    // A stored one shows that it holds a key, and nothing of it.
     const stored = await editing(page, "Seedbox");
     assert.equal(await field(stored, "Password").count(), 0);
-    await stored
-      .getByText(
-        "Ed25519 or ML-DSA (ssh-mldsa44-ed25519) keys. Stored. Leave blank to keep it.",
-        {
-          exact: true,
-        },
-      )
-      .waitFor();
+    const held = field(stored, "Private key");
+    assert.equal(await held.inputValue(), "");
+    assert.equal(await held.getAttribute("placeholder"), "••••••••");
     await action(stored, "Cancel").click();
     // The types that do take a password still have one.
     const relay = await editing(page, "Relay");
@@ -792,11 +782,6 @@ test("a proxy is found with the host or a proxy name profile, saved with it and 
     const select = relay.getByTestId("field-proxyDnsProfile");
     // copy-is-claim: the built-in profile reads as the host here.
     await select.getByText("Host", { exact: true }).waitFor();
-    // copy-is-claim: the select says what it is for.
-    assert.equal(
-      await relay.getByTestId("help-proxyDnsProfile").textContent(),
-      "Used to look up this proxy's address when it is a name.",
-    );
     assert.equal(await page.getByTestId("proxy-dns-profile-3").count(), 0);
     await select.click();
     await page

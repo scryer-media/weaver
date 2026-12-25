@@ -33,34 +33,13 @@ fn read_action_cursor(cursor: &str) -> Option<(i64, ActionId)> {
     Some((at_ms.parse().ok()?, ActionId(id.parse().ok()?)))
 }
 
-/// A field of `Rule` that is not in the rule's row.
-#[derive(Clone, Copy)]
-enum StandingField {
-    Matches,
-    LastActionAt,
-    Health,
-    Held,
-}
-
-impl StandingField {
-    const ALL: [Self; 4] = [Self::Matches, Self::LastActionAt, Self::Health, Self::Held];
-
-    /// Its name in the schema.
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Matches => "matches",
-            Self::LastActionAt => "lastActionAt",
-            Self::Health => "health",
-            Self::Held => "held",
-        }
-    }
-
-    /// Whether a field that answers rules was asked for any of them.
-    fn any_selected(ctx: &Context<'_>) -> bool {
-        let asked = ctx.look_ahead();
-        Self::ALL
-            .into_iter()
-            .any(|field| asked.field(field.name()).exists())
+// The fields of `Rule` that are not in the rule's row.
+crate::selected_field::selected_fields! {
+    StandingField of "Rule" {
+        Matches => "matches",
+        LastActionAt => "lastActionAt",
+        Health => "health",
+        Held => "held",
     }
 }
 
@@ -91,7 +70,7 @@ impl RulesQuery {
     /// Every rule, in the order they are heard.
     #[graphql(guard = "AdminGuard")]
     async fn rules(&self, ctx: &Context<'_>) -> Result<Vec<RuleGql>> {
-        rules_of(ctx, StandingField::any_selected(ctx)).await
+        rules_of(ctx, StandingField::any_asked(&ctx.look_ahead())).await
     }
 
     /// One rule with its text; null when there is none.

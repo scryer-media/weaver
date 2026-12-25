@@ -20,7 +20,7 @@ use crate::proxies::ProxiesPersistenceQueries;
 use crate::servers::queries::ServersQueries;
 use crate::settings::service::POSTING_ENABLED_KEY;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
@@ -35,8 +35,8 @@ use weaver_tunnel::{
     i2p::{I2pSessionOptions, I2pTunnelProvider, SamBridge, TunnelShape},
     pipe::{
         DialError, DialPath, Dialed, Dialer, DnsChoice, Egress, Fallback, InnerTransport, Names,
-        NamesSlot, Naming, Revocable, SessionHop, SessionSockets, SocketBudget, Target,
-        TransportHop,
+        NamesRefused, NamesSlot, Naming, Revocable, SessionHop, SessionSockets, SocketBudget,
+        Target, TransportHop,
     },
     transport::{TransportKind, TransportProxy},
 };
@@ -77,17 +77,9 @@ pub use test_via::{
     MAX_TEST_PATHS, PathTest, ProbeLeg, ResolvedBy, TestSubject, TorrentProbe, TrustOutcome,
 };
 
-// The health reason of an egress whose download quota is used up.
-pub const QUOTA_REACHED: &str = "Quota reached";
-
 // How long a listed DNS server is given to accept a connection. The lookup
 // as a whole stays inside the dial or resolve that asked for it.
 const DNS_SERVER_DIAL_TIMEOUT: Duration = Duration::from_secs(30);
-
-// What a stage resolves when no route's DNS profile is in scope. Every dial
-// of a route carries its profile, so nothing reaches this but a mistake, and
-// a mistake fails rather than asking the host.
-const UNSCOPED_NAMES: &str = "no route's DNS profile is in scope for this lookup";
 
 #[derive(Clone)]
 pub struct Configuration {
@@ -97,9 +89,9 @@ pub struct Configuration {
     pub profiles: HashMap<u32, ProxyProfile>,
     pub pools: HashMap<u32, ProxyPool>,
     pub policies: HashMap<String, RoutingPolicy>,
-    pub warnings: HashMap<(String, usize), String>,
+    pub warnings: HashMap<(String, usize), LegWarnings>,
     // Preserve unrelated DNS and egress warnings when the socket allowance changes.
-    before_budget: HashMap<(String, usize), Option<String>>,
+    before_budget: HashMap<(String, usize), Option<LegWarnings>>,
     webrtc_ports: bool,
     // How the routes share each WireGuard session's bytes.
     pub socket_ledger: HashMap<SessionPath, TunnelSockets>,
@@ -172,13 +164,13 @@ impl Configuration {
                 if !configuration.egresses.contains_key(&leg.egress_id) {
                     missing.push((
                         (consumer.clone(), position),
-                        format!("Restored egress {} is missing; this leg is Down until its egress is repaired.", leg.egress_id),
+                        LegWarning::RestoredEgressMissing(leg.egress_id),
                     ));
                 }
                 if let Some(reason) = &dns {
                     missing.push((
                         (consumer.clone(), position),
-                        format!("The route's DNS cannot be used: {reason}. Nothing this leg dials by name is resolved until it is repaired."),
+                        LegWarning::DnsUnusable(reason.clone()),
                     ));
                 }
             }
@@ -233,7 +225,7 @@ impl Configuration {
     fn dns_choice(&self, id: u32) -> DnsChoice {
         self.dns
             .choice(id)
-            .unwrap_or_else(|| DnsChoice::Refused(format!("DNS profile {id} does not exist")))
+            .unwrap_or_else(|| DnsChoice::Refused(NamesRefused::ProfileMissing(id)))
     }
     // Hand route health the routes of every consumer that still exists.
     fn configure_health(&self, health: &RouteHealth) {
@@ -248,14 +240,13 @@ impl Configuration {
         );
     }
     // Add `warning` to the leg's, after any it already carries.
-    fn warn(&mut self, slot: (String, usize), warning: String) {
-        self.warnings
-            .entry(slot)
-            .and_modify(|held| {
-                held.push(' ');
-                held.push_str(&warning);
-            })
-            .or_insert(warning);
+    fn warn(&mut self, slot: (String, usize), warning: LegWarning) {
+        match self.warnings.entry(slot) {
+            Entry::Occupied(mut held) => held.get_mut().add(warning),
+            Entry::Vacant(none) => {
+                none.insert(warning.into());
+            }
+        }
     }
     // The WireGuard sessions under each leg of a ladder.
     fn leg_sessions(&self) -> Vec<((String, usize), SessionPath)> {
@@ -283,8 +274,8 @@ impl Configuration {
     pub fn warn_over_budget(&mut self) {
         for (slot, prior) in self.before_budget.drain() {
             match prior {
-                Some(text) => {
-                    self.warnings.insert(slot, text);
+                Some(warnings) => {
+                    self.warnings.insert(slot, warnings);
                 }
                 None => {
                     self.warnings.remove(&slot);
@@ -296,7 +287,7 @@ impl Configuration {
             let Some(tunnel) = self.socket_ledger.get(&path).filter(|t| t.over_budget()) else {
                 continue;
             };
-            over.push((slot, tunnel.over_budget_warning()));
+            over.push((slot, LegWarning::OverBudget(tunnel.over_budget_warning())));
         }
         for (slot, warning) in over {
             self.before_budget
@@ -400,7 +391,7 @@ impl Configuration {
     // their connections to the legs that can still download.
     fn egress_health(
         &self,
-        consumer: &str,
+        consumer: Consumer,
         position: usize,
         egress_id: u32,
         snapshot: &InterfaceSnapshot,
@@ -410,37 +401,40 @@ impl Configuration {
             Some(egress) => match snapshot.health(egress, None) {
                 EgressHealth::Down(reason) => EgressHealth::Down(reason),
                 _ if quota_blocked.contains(&egress_id) => {
-                    EgressHealth::Down(QUOTA_REACHED.to_owned())
+                    EgressHealth::Down(LegDown::QuotaReached)
                 }
                 health => health,
             },
-            None => EgressHealth::Down(self.missing_egress_warning(consumer, position, egress_id)),
+            None => EgressHealth::Down(self.missing_egress(consumer, position, egress_id)),
         }
     }
     // The slot of the saved leg that live leg `position` of `consumer`'s
     // route runs: its own, but a torrent route's every exit runs its one
     // saved leg.
-    fn saved_slot(consumer: &str, position: usize) -> (String, usize) {
-        let position = if consumer.starts_with("torrent:") {
-            0
-        } else {
-            position
+    fn saved_slot(consumer: Consumer, position: usize) -> (String, usize) {
+        let position = match consumer {
+            Consumer::Torrent(_) => 0,
+            Consumer::Server(_)
+            | Consumer::Post(_)
+            | Consumer::Rss(_)
+            | Consumer::Outbound
+            | Consumer::SignIn
+            | Consumer::CrossSeedSearch
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery => position,
         };
-        (consumer.to_owned(), position)
+        (consumer.key(), position)
     }
     // The warnings of the saved leg live leg `position` of `consumer`'s
     // route runs.
-    fn leg_warning(&self, consumer: &str, position: usize) -> Option<&String> {
+    fn leg_warning(&self, consumer: Consumer, position: usize) -> Option<&LegWarnings> {
         self.warnings.get(&Self::saved_slot(consumer, position))
     }
-    fn missing_egress_warning(&self, consumer: &str, position: usize, egress_id: u32) -> String {
-        self.leg_warning(consumer, position)
-            .cloned()
-            .unwrap_or_else(|| {
-                format!(
-                    "Egress {egress_id} is missing; this leg is Down until its egress is repaired."
-                )
-            })
+    fn missing_egress(&self, consumer: Consumer, position: usize, egress_id: u32) -> LegDown {
+        LegDown::EgressMissing {
+            egress_id,
+            warning: self.leg_warning(consumer, position).cloned(),
+        }
     }
 }
 
@@ -458,12 +452,29 @@ pub struct DormantLeg {
 #[derive(Clone)]
 pub struct LiveLeg {
     pub definition: RouteLeg,
-    pub warning: Option<String>,
+    pub warning: Option<LegWarnings>,
     pub stage: Arc<Revocable>,
     pub address_plan: Option<Arc<AddressPlanned>>,
     ladder: Option<Arc<Fallback>>,
-    signature: String,
+    signature: LegSignature,
 }
+// What a leg was built of. Two legs of one signature dial alike.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum LegSignature {
+    MissingEgress(u32),
+    Built {
+        egress_id: u32,
+        binding: SocketEgress,
+        path: LegPath,
+        // Each proxy it names, with the revision saved of it.
+        proxies: Vec<(u32, Option<u64>)>,
+        // Each pool it names, and whether it is enabled.
+        pools: Vec<(u32, bool)>,
+        // The built-in I2P router's epoch, for a leg that dials through it.
+        built_in: Option<u64>,
+    },
+}
+
 impl LiveLeg {
     // Ride `other`'s stage, which dials the same leg.
     fn share(&mut self, other: &LiveLeg) {
@@ -471,7 +482,7 @@ impl LiveLeg {
         self.address_plan = other.address_plan.clone();
         self.ladder = other.ladder.clone();
     }
-    pub fn rung_states(&self) -> Vec<&'static str> {
+    pub fn rung_states(&self) -> Vec<weaver_tunnel::pipe::RungState> {
         self.ladder
             .as_ref()
             .map_or_else(Vec::new, |ladder| ladder.rung_states())
@@ -1033,7 +1044,7 @@ impl NetworkRuntime {
         consumer: Consumer,
         id: u32,
         timeout: Duration,
-    ) -> Result<Arc<dyn Dialer>, String> {
+    ) -> Result<Arc<dyn Dialer>, RouteError> {
         let config = self.configuration.read().expect("network configuration");
         let bottom = Self::bottom(&config, id, timeout)?;
         let names = self.leg_names(&config, consumer, id, &LegPath::Direct, None);
@@ -1085,7 +1096,7 @@ impl NetworkRuntime {
         let mut held = self.route_names.lock().expect("route names");
         let Some(egress) = config.egresses.get(&egress_id) else {
             return Arc::new(NamesSlot::new(Names::new(
-                DnsChoice::Refused(format!("egress {egress_id} does not exist")),
+                DnsChoice::Refused(NamesRefused::EgressMissing(egress_id)),
                 None,
             )));
         };
@@ -1163,7 +1174,7 @@ impl NetworkRuntime {
                 .route();
             for (position, leg) in definition.legs.into_iter().enumerate() {
                 let health = LegHealthState::of_egress(config.egress_health(
-                    &key,
+                    *consumer,
                     position,
                     leg.egress_id,
                     &snapshot,
@@ -1260,7 +1271,7 @@ impl NetworkRuntime {
         for route in self.routes.lock().expect("network routes").values() {
             for (position, leg) in route.legs.read().expect("route legs").iter().enumerate() {
                 let health = config.egress_health(
-                    &route.consumer.key(),
+                    route.consumer,
                     position,
                     leg.definition.egress_id,
                     &snapshot,
@@ -1277,10 +1288,7 @@ impl NetworkRuntime {
         id: u32,
         timeout: Duration,
     ) -> Result<Arc<Egress>, RouteError> {
-        let egress = config
-            .egresses
-            .get(&id)
-            .ok_or(RouteError::Missing("egress does not exist"))?;
+        let egress = config.egresses.get(&id).ok_or(MissingPart::Egress)?;
         Ok(Arc::new(Self::socket_egress(egress, timeout)))
     }
     // The saved egress's sockets, naming what they dial by the DNS profile
@@ -1296,7 +1304,7 @@ impl NetworkRuntime {
             reason = "the runtime builds a route's egress from the saved egress"
         )]
         let socket = Egress::new(egress.id, binding, timeout);
-        socket.with_naming(Naming::Refused(UNSCOPED_NAMES.into()))
+        socket.with_naming(Naming::Refused(NamesRefused::Unscoped))
     }
     // Proxy `id` above `inner`, for a route on DNS profile `dns`. A session
     // it opens names its own endpoint, when it looks one up, by the names of
@@ -1310,10 +1318,7 @@ impl NetworkRuntime {
         bottom: Arc<Egress>,
         prefix: &[u32],
     ) -> Result<Arc<dyn Dialer>, RouteError> {
-        let profile = config
-            .profiles
-            .get(&id)
-            .ok_or(RouteError::Missing("proxy does not exist"))?;
+        let profile = config.profiles.get(&id).ok_or(MissingPart::Proxy)?;
         if !profile.enabled {
             return Ok(Arc::new(Unavailable(weaver_tunnel::Skip::ProxyDisabled(
                 id,
@@ -1327,7 +1332,7 @@ impl NetworkRuntime {
             reason = "a hop's egress is the leg's, with the profile's timeout"
         )]
         let socket = Egress::new(bottom.id(), bottom.binding().clone(), profile.timeout());
-        let bottom = Arc::new(socket.with_naming(Naming::Refused(UNSCOPED_NAMES.into())));
+        let bottom = Arc::new(socket.with_naming(Naming::Refused(NamesRefused::Unscoped)));
         let inner: Arc<dyn Dialer> = if prefix.is_empty() {
             bottom.clone()
         } else {
@@ -1406,7 +1411,7 @@ impl NetworkRuntime {
                 },
                 inner,
                 profile.timeout(),
-                Naming::Refused(UNSCOPED_NAMES.into()),
+                Naming::Refused(NamesRefused::Unscoped),
                 names.clone(),
                 failure(),
             )),
@@ -1474,9 +1479,7 @@ impl NetworkRuntime {
                         // The carrier's capacity stays at its configured MTU.
                         // The provider sizes a carried tunnel to fit after
                         // resolving its endpoint through that carrier.
-                        let spec = profile
-                            .wireguard_spec()
-                            .map_err(|e| RouteError::Invalid(e.to_string()))?;
+                        let spec = profile.wireguard_spec().map_err(RouteError::settings)?;
                         let provider = WireGuardTunnelProvider::new(spec, observer);
                         let provider = match tunnel_capture_path(
                             std::env::var_os(TUNNEL_CAPTURE_DIR_ENV).as_deref(),
@@ -1498,14 +1501,16 @@ impl NetworkRuntime {
                                 if config.profiles.get(beneath).map(|p| p.kind)
                                     != Some(ProxyKind::WireGuard)
                                 {
-                                    return Err(RouteError::Invalid("WireGuard must be the first hop on an egress or sit directly on another WireGuard hop".into()));
+                                    return Err(RouteError::Invalid(HopInvalid::WireGuardBeneath));
                                 }
                                 let Some(carrier) = inner.clone().carrier_datagrams() else {
                                     return Ok(Arc::new(Unavailable(
                                         weaver_tunnel::Skip::CannotCarry {
                                             beneath: *beneath,
                                             proxy: id,
-                                            carrier: inner.describe(),
+                                            carrier: weaver_tunnel::pipe::NoCarrier::of(
+                                                inner.as_ref(),
+                                            ),
                                         },
                                     )));
                                 };
@@ -1525,17 +1530,13 @@ impl NetworkRuntime {
                     }
                     ProxyKind::Http3Connect => {
                         if !prefix.is_empty() {
-                            return Err(RouteError::Invalid(
-                                "HTTP/3 must be the first hop on an egress".into(),
-                            ));
+                            return Err(RouteError::Invalid(HopInvalid::Http3NotFirst));
                         }
                         Arc::new(
                             Http3TunnelProvider::new(
-                                profile
-                                    .http3_spec()
-                                    .map_err(|e| RouteError::Invalid(e.to_string()))?,
+                                profile.http3_spec().map_err(RouteError::settings)?,
                             )
-                            .map_err(|e| RouteError::Fault(e.to_string()))?
+                            .map_err(|e| RouteError::Fault(RouteFault::Http3(Held::new(e))))?
                             .with_udp_factory(bottom.clone())
                             .with_endpoint_resolver(Arc::new(EndpointNames(
                                 bottom.clone(),
@@ -1607,7 +1608,7 @@ impl NetworkRuntime {
                     naming: if profile.kind == ProxyKind::I2p {
                         Naming::ProxyOnly { suffix: ".i2p" }
                     } else {
-                        Naming::Refused(UNSCOPED_NAMES.into())
+                        Naming::Refused(NamesRefused::Unscoped)
                     },
                     tunnel_dns: profile.tunnel_dns(),
                     resolver,
@@ -1628,10 +1629,7 @@ impl NetworkRuntime {
         bottom: Arc<Egress>,
         whole: bool,
     ) -> Result<Arc<dyn Dialer>, RouteError> {
-        let pool = config
-            .pools
-            .get(&id)
-            .ok_or(RouteError::Missing("proxy pool does not exist"))?;
+        let pool = config.pools.get(&id).ok_or(MissingPart::Pool)?;
         let key = (id, bottom.id());
         if !pool.enabled {
             if let Some(stage) = self.pools.lock().expect("network pools").get(&key) {
@@ -1700,16 +1698,19 @@ impl NetworkRuntime {
         profile: Option<u32>,
     ) -> Result<LiveLeg, RouteError> {
         if !config.egresses.contains_key(&leg.egress_id) {
-            let warning = config.missing_egress_warning(&consumer.key(), position, leg.egress_id);
+            let warning = config
+                .leg_warning(consumer, position)
+                .cloned()
+                .unwrap_or_else(|| LegWarning::EgressMissing(leg.egress_id).into());
             return Ok(LiveLeg {
                 definition: leg.clone(),
-                warning: Some(warning.clone()),
+                warning: Some(warning),
                 stage: Arc::new(Revocable::new(Arc::new(Unavailable(
                     weaver_tunnel::Skip::EgressMissing(leg.egress_id),
                 )))),
                 address_plan: None,
                 ladder: None,
-                signature: format!("missing:{}", leg.egress_id),
+                signature: LegSignature::MissingEgress(leg.egress_id),
             });
         }
         let bottom = Self::bottom(config, leg.egress_id, timeout)?;
@@ -1747,10 +1748,7 @@ impl NetworkRuntime {
                             self.hop(config, *id, bottom.clone(), bottom.clone(), &[])?
                         }
                         Rung::Pool { id } => {
-                            let pool = config
-                                .pools
-                                .get(id)
-                                .ok_or(RouteError::Missing("proxy pool does not exist"))?;
+                            let pool = config.pools.get(id).ok_or(MissingPart::Pool)?;
                             // An edit to the pool's members reaches, through
                             // the pool's stage, only the members it touches,
                             // so it keeps the leg: every other member keeps
@@ -1785,13 +1783,7 @@ impl NetworkRuntime {
                 fallback
             }
         };
-        let mut signature = format!(
-            "{}:{:?}:{}:{versions:?}:{pool_versions:?}",
-            leg.egress_id,
-            bottom.binding(),
-            serde_json::to_string(&leg.path).map_err(|e| RouteError::Fault(e.to_string()))?
-        );
-        if versions.iter().any(|(id, _)| {
+        let built_in = versions.iter().any(|(id, _)| {
             config
                 .profiles
                 .get(id)
@@ -1801,20 +1793,25 @@ impl NetworkRuntime {
                 .pools
                 .get(id)
                 .is_some_and(|p| p.kind == ProxyKind::I2p)
-        }) {
-            signature.push_str(&format!(
-                ":built-in:{}",
+        });
+        let signature = LegSignature::Built {
+            egress_id: leg.egress_id,
+            binding: bottom.binding().clone(),
+            path: leg.path.clone(),
+            proxies: versions,
+            pools: pool_versions,
+            built_in: built_in.then(|| {
                 self.embedded
                     .epoch
                     .load(std::sync::atomic::Ordering::Acquire)
-            ));
-        }
+            }),
+        };
         // A DNS change rebuilds no leg: the leg reads its names from the slot
         // at each dial, and a torrent leg is shared whatever its routes'
         // profiles.
         Ok(LiveLeg {
             definition: leg.clone(),
-            warning: config.leg_warning(&consumer.key(), position).cloned(),
+            warning: config.leg_warning(consumer, position).cloned(),
             stage: Arc::new(Revocable::named(stage, names)),
             address_plan,
             ladder,
@@ -1826,11 +1823,11 @@ impl NetworkRuntime {
         consumer: Consumer,
         cap: u16,
         timeout: Duration,
-    ) -> Result<Arc<LiveNetworkRoute>, String> {
+    ) -> Result<Arc<LiveNetworkRoute>, RouteError> {
         let config = self.configuration.read().expect("network configuration");
         let mut routes = self.routes.lock().expect("network routes");
         if !config.consumers.contains(&consumer.key()) {
-            return Err("routing consumer no longer exists".into());
+            return Err(RouteError::ConsumerGone);
         }
         let saved = config
             .policies
@@ -1839,9 +1836,7 @@ impl NetworkRuntime {
             .unwrap_or_else(|| RoutingPolicy::unsaved(consumer))
             .route();
         // A route its consumer may not run on gives no path at all.
-        consumer
-            .validate_route(&saved)
-            .map_err(|refusal| refusal.to_string())?;
+        consumer.validate_route(&saved)?;
         // A torrent route runs a leg of its own for each of its exits.
         let definition = consumer.exits(&saved);
         if let Some(route) = routes.get(&consumer.key()) {
@@ -1870,15 +1865,14 @@ impl NetworkRuntime {
                 .collect(),
             cap,
             &self.handle,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         let snapshot = self.interfaces();
         let quota_blocked = self.quota_blocked_egresses();
         for (position, leg) in legs.iter().enumerate() {
             weighted.set_egress_health(
                 position,
                 config.egress_health(
-                    &consumer.key(),
+                    consumer,
                     position,
                     leg.definition.egress_id,
                     &snapshot,
@@ -1901,7 +1895,7 @@ impl NetworkRuntime {
         id: u32,
         cap: u16,
         timeout: Duration,
-    ) -> Result<Arc<RouteDialer>, String> {
+    ) -> Result<Arc<RouteDialer>, RouteError> {
         let route = self.route(Consumer::Server(id), cap, timeout)?;
         let plan = route
             .legs
@@ -1926,7 +1920,7 @@ impl NetworkRuntime {
         id: u32,
         cap: u16,
         timeout: Duration,
-    ) -> Result<Option<Arc<RouteDialer>>, String> {
+    ) -> Result<Option<Arc<RouteDialer>>, RouteError> {
         let saved = self
             .configuration
             .read()
@@ -2034,7 +2028,6 @@ impl NetworkRuntime {
         config.set_webrtc_ports(enabled);
         self.rebudget_sessions(&config);
         for route in self.live_routes() {
-            let key = route.consumer.key();
             for (position, leg) in route
                 .legs
                 .write()
@@ -2042,7 +2035,7 @@ impl NetworkRuntime {
                 .iter_mut()
                 .enumerate()
             {
-                leg.warning = config.leg_warning(&key, position).cloned();
+                leg.warning = config.leg_warning(route.consumer, position).cloned();
             }
         }
     }
@@ -2093,7 +2086,7 @@ impl NetworkRuntime {
         let mut routes = self.live_routes();
         routes.sort_by_key(|route| route.consumer.key());
         // Legs a sharing consumer took up this reload, by signature.
-        let mut shared: HashMap<String, LiveLeg> = HashMap::new();
+        let mut shared: HashMap<LegSignature, LiveLeg> = HashMap::new();
         for route in routes {
             let saved = next
                 .policies
@@ -2196,7 +2189,7 @@ impl NetworkRuntime {
                 route.weighted.set_egress_health(
                     position,
                     next.egress_health(
-                        &route.consumer.key(),
+                        route.consumer,
                         position,
                         leg.definition.egress_id,
                         &snapshot,
@@ -2401,7 +2394,7 @@ impl Drop for NetworkRuntime {
 
 // Download rates alone, for a runtime without download policies.
 // The leg with `signature` that a sharing consumer's live route dials.
-fn shared_leg(routes: &[Arc<LiveNetworkRoute>], signature: &str) -> Option<LiveLeg> {
+fn shared_leg(routes: &[Arc<LiveNetworkRoute>], signature: &LegSignature) -> Option<LiveLeg> {
     routes
         .iter()
         .filter(|route| route.consumer.shares_legs())
@@ -2411,7 +2404,7 @@ fn shared_leg(routes: &[Arc<LiveNetworkRoute>], signature: &str) -> Option<LiveL
                 .read()
                 .expect("route legs")
                 .iter()
-                .find(|leg| leg.signature == signature)
+                .find(|leg| leg.signature == *signature)
                 .cloned()
         })
 }
@@ -2478,7 +2471,7 @@ impl NetworkRuntime {
 fn i2p_session_options(tunnels: I2pTunnels) -> Result<I2pSessionOptions, RouteError> {
     let shape = |quantity: u8, length: u8, variance: i8| {
         TunnelShape::new(quantity.into(), length.into(), variance.into())
-            .map_err(|error| RouteError::Invalid(error.to_string()))
+            .map_err(RouteError::settings)
     };
     Ok(I2pSessionOptions {
         inbound: shape(
@@ -2512,6 +2505,9 @@ impl Dialer for Unavailable {
     }
     fn describe(&self) -> String {
         self.0.to_string()
+    }
+    fn unavailable(&self) -> Option<&weaver_tunnel::Skip> {
+        Some(&self.0)
     }
 }
 

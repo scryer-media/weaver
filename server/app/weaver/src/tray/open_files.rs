@@ -22,12 +22,11 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use weaver_server_disk::store::{Disk, DiskError, Location, OpenMode};
 
 /// The largest file the tray reads. The page refuses more than this in one
 /// open message, so a larger file could not be handed over anyway.
@@ -105,7 +104,7 @@ pub(crate) enum OpenRefusal {
     NotAFile,
     TooLarge,
     QueueFull,
-    Read(std::io::Error),
+    Read(DiskError),
 }
 
 impl fmt::Display for OpenRefusal {
@@ -180,21 +179,24 @@ pub(crate) fn read_open_file(path: &Path) -> Result<OpenedItem, OpenRefusal> {
         .ok_or(OpenRefusal::NotSupported)?;
     // Checked before opening, so a pipe or device is never opened, and again
     // on the open file, so the path cannot be swapped in between.
-    let metadata = std::fs::metadata(path).map_err(OpenRefusal::Read)?;
-    if !metadata.is_file() {
+    let disk = Disk::local();
+    let at = Location::local(path);
+    let stat = disk.stat_blocking(&at).map_err(OpenRefusal::Read)?;
+    if !stat.is_plain_file() {
         return Err(OpenRefusal::NotAFile);
     }
-    if metadata.len() > MAX_OPEN_FILE_BYTES {
+    if stat.len > MAX_OPEN_FILE_BYTES {
         return Err(OpenRefusal::TooLarge);
     }
-    let file = File::open(path).map_err(OpenRefusal::Read)?;
-    let opened = file.metadata().map_err(OpenRefusal::Read)?;
-    if !opened.is_file() {
+    let file = disk
+        .open_blocking(&at, OpenMode::Read)
+        .map_err(OpenRefusal::Read)?;
+    let opened = file.stat().map_err(OpenRefusal::Read)?;
+    if !opened.is_plain_file() {
         return Err(OpenRefusal::NotAFile);
     }
-    let mut bytes = Vec::with_capacity(opened.len().min(MAX_OPEN_FILE_BYTES) as usize);
-    file.take(MAX_OPEN_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
+    let bytes = file
+        .read_up_to(MAX_OPEN_FILE_BYTES + 1)
         .map_err(OpenRefusal::Read)?;
     if bytes.len() as u64 > MAX_OPEN_FILE_BYTES {
         return Err(OpenRefusal::TooLarge);

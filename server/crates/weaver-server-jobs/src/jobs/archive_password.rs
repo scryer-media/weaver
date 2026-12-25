@@ -5,7 +5,7 @@
 use super::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::encryption::encrypt_value;
+use weaver_server_db::persistence::encryption::seal_value;
 use weaver_server_db::persistence::sql_runtime::SqlRuntime;
 
 // The sealed password an archive opened with, of every queued job that
@@ -49,7 +49,7 @@ impl JobsArchivePasswordInternalQueries for SqlDatabase {
         let key = self
             .encryption_key()
             .ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
-        encrypt_value(key, password)
+        seal_value(key, password)
             .map_err(|_| StateError::Conflict("could not encrypt archive password".into()))
     }
 

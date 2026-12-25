@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 use weaver_server_core::jobs::queries::JobsQueries;
+use weaver_server_disk::store::Location;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tempfile::TempDir;
@@ -117,8 +118,8 @@ impl Harness {
             backlog_base_bytes,
             profile,
             data_dir,
-            intermediate_dir,
-            complete_dir,
+            Location::local(intermediate_dir),
+            Location::local(complete_dir),
             0,
             4,
             vec![],
@@ -318,7 +319,7 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
     assert_eq!(current_owner.source.metadata, source_metadata());
 
     let work_dir = compute_working_dir(
-        &harness.temp_dir.path().join("intermediate"),
+        &Location::local(harness.temp_dir.path().join("intermediate")),
         fallback_job,
         "fallback-source",
     );

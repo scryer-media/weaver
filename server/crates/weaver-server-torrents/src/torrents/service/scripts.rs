@@ -11,9 +11,10 @@
 use crate::jobs::JobId;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use super::retire::whole_files;
-use super::{Live, TorrentService, TorrentView};
+use super::{FailCause, Live, TorrentService, TorrentView};
 use crate::jobs::model::{HistoryStatus, Protocol};
 use crate::post_processing::events::EventContext;
 pub(super) use crate::post_processing::facts::StoppedSeeding;
@@ -21,7 +22,7 @@ use crate::post_processing::facts::{
     DeliveredFiles, JobFacts, JobFinishedFacts, TorrentFacts, origin,
 };
 use crate::post_processing::handlers::RaisedEvent;
-use crate::post_processing::model::{PipelineOutcome, QueueEvent, vars};
+use crate::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent, vars};
 use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 
 /// Where the scripts a torrent's job runs are told weaver keeps its data,
@@ -30,7 +31,7 @@ use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 pub struct ScriptDirs {
     pub data: Option<PathBuf>,
     pub intermediate: Option<PathBuf>,
-    pub complete: Option<PathBuf>,
+    pub complete: Option<Location>,
 }
 
 // The event as a torrent's job raises it. The job's directory is the
@@ -53,8 +54,11 @@ fn torrent_context(
     dirs: &ScriptDirs,
     of_job: impl FnOnce(&JobExecutionContext) -> EventContext,
 ) -> EventContext {
-    let (holds, content) = view.places();
-    let content = PathBuf::from(content);
+    let told = |at: &Location| PathBuf::from(at.to_string());
+    let (holds, content) = view.places().unzip();
+    // The folder its scripts run in; what it holds is where it is.
+    let folder = holds.as_ref().or(dirs.complete.as_ref());
+    let content = content.as_ref().map_or_default(told);
     let mut context = of_job(&JobExecutionContext {
         job_id: view.job_id.0,
         name: view.name.clone(),
@@ -74,14 +78,13 @@ fn torrent_context(
             downloaded_bytes: view.wanted_have_bytes,
             data_dir: dirs.data.clone(),
             intermediate_dir: dirs.intermediate.clone(),
-            complete_dir: dirs.complete.clone(),
+            complete_dir: dirs.complete.as_ref().map(told),
+            directory_kind: folder.map_or_default(DirectoryKind::of),
             ..Default::default()
         },
     });
-    if !holds.is_empty() {
-        context.cwd = PathBuf::from(holds);
-    } else if let Some(complete) = &dirs.complete {
-        context.cwd = complete.clone();
+    if let Some(folder) = folder {
+        context.cwd = told(folder);
     }
     let tracker = view
         .current_tracker()
@@ -133,9 +136,9 @@ pub(super) enum Ending {
 
 // How a torrent's job came out, as JOB_FINISHED tells it: complete once its
 // download is, whatever its unpacking did, whose outputs are more files of it.
-enum CameOut {
+enum CameOut<'a> {
     Complete,
-    Failed { why: String },
+    Failed(&'a FailCause),
 }
 
 impl TorrentService {
@@ -200,14 +203,14 @@ impl TorrentService {
     fn finished_event(
         &self,
         view: &TorrentView,
-        came: CameOut,
+        came: CameOut<'_>,
         files: Option<DeliveredFiles>,
     ) -> RaisedEvent {
         let (save, content) = view.paths();
         let folder = if view.is_one_file() { save } else { content };
         let (status, message) = match came {
             CameOut::Complete => (HistoryStatus::Complete, None),
-            CameOut::Failed { why } => (HistoryStatus::Failed, Some(why)),
+            CameOut::Failed(cause) => (HistoryStatus::Failed, Some(cause.to_string())),
         };
         let lived = self
             .inner
@@ -228,17 +231,14 @@ impl TorrentService {
         )
     }
 
-    // JOB_FINISHED for `torrent`, failed for `error` short of complete; none
+    // JOB_FINISHED for `torrent`, failed for `cause` short of complete; none
     // for one that was complete, whose end was told as its download ended.
-    pub(super) fn failed_event(&self, torrent: &Live, error: &str) -> Option<RaisedEvent> {
+    pub(super) fn failed_event(&self, torrent: &Live, cause: &FailCause) -> Option<RaisedEvent> {
         if torrent.complete() {
             return None;
         }
         let view = self.raising_view(torrent)?;
-        let came = CameOut::Failed {
-            why: error.to_owned(),
-        };
-        Some(self.finished_event(&view, came, None))
+        Some(self.finished_event(&view, CameOut::Failed(cause), None))
     }
 
     // SEEDING_STOPPED for `torrent`, ended for `reason` before its goals

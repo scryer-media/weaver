@@ -17,7 +17,7 @@ use super::priority::Asked;
 use super::reply::{self, ApiError};
 use super::request::{Call, Params};
 use super::{SabnzbdFacadeContext, filter, ids};
-use crate::http::facade_shared::{append_rejection_kind, record_submitted_category};
+use crate::http::facade_shared::{AppendRejection, record_submitted_category};
 
 // An NZB to add and where it came from.
 struct Nzb<'a> {
@@ -46,7 +46,7 @@ pub(super) async fn url(ctx: &SabnzbdFacadeContext, params: &Params) -> Result<R
     // The fetch leaves on the route saved for it, or not at all.
     let fetched = match ctx.handle.proxy_runtime() {
         Some(runtime) => fetch_nzb_from_url(&runtime, url).await,
-        None => Err(SubmitNzbError::Fetch("NZB request has no route".into())),
+        None => Err(weaver_server_core::ingest::NzbFetchFault::NoRoute.into()),
     };
     let (added, status) = match fetched {
         Ok(fetched) => {
@@ -93,7 +93,7 @@ fn answer(added: Option<JobId>) -> Response {
 
 // The release is named by its file name only: a URL can carry credentials.
 fn rejected(release: &str, error: &SubmitNzbError) {
-    let kind = append_rejection_kind(error);
+    let kind = AppendRejection::of(error).as_str();
     if matches!(error, SubmitNzbError::DuplicateBlocked { .. }) {
         tracing::info!(target: "weaver::sabnzbd_facade", release, kind, %error, "rejected NZB");
     } else {

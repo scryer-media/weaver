@@ -6,6 +6,7 @@ use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
+use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 
@@ -36,7 +37,8 @@ fn history_row(job_id: u64) -> crate::JobHistoryRow {
         job_id,
         job_hash: None,
         name: format!("Invented.Release.{job_id}"),
-        status: "complete".to_string(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -62,14 +64,14 @@ fn active_job(job_id: u64) -> crate::ActiveJob {
         nzb_hash: [0xBC; 32],
         nzb_path: PathBuf::from(format!("/invented/job-{job_id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: PathBuf::from(format!("/invented/job-{job_id}")),
+        output_dir: Location::local(PathBuf::from(format!("/invented/job-{job_id}"))),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,

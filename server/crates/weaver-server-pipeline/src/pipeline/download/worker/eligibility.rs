@@ -2,6 +2,29 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::wait_reason::{RefusingServer, WaitCode, WaitReason};
+
+// The gate a job that holds no lane is stopped at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DispatchHold {
+    BytePressure,
+    NoServer,
+    Checkpoint,
+    // Posting fills every server the job may use.
+    Posting,
+}
+
+impl DispatchHold {
+    // The wait reason the queue reports.
+    fn reason(self) -> WaitCode {
+        match self {
+            Self::BytePressure => WaitCode::BytePressure,
+            Self::NoServer => WaitCode::NoServer,
+            Self::Checkpoint => WaitCode::Checkpoint,
+            Self::Posting => WaitCode::ConnectionsPosting,
+        }
+    }
+}
 
 impl Pipeline {
     pub(in crate::pipeline::download) fn status_allows_download_dispatch(
@@ -113,13 +136,14 @@ impl Pipeline {
     // None while a lane holds the job or none of its queued work is gated, so
     // a job only waiting its turn behind another reads as plain queued.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn job_dispatch_hold_reason(&self, job_id: JobId) -> Option<&'static str> {
+    pub fn job_dispatch_hold_reason(&self, job_id: JobId) -> Option<WaitCode> {
         self.jobs
             .get(&job_id)
-            .and_then(|state| self.hold_reason_of(job_id, state))
+            .and_then(|state| self.hold_of(job_id, state))
+            .map(DispatchHold::reason)
     }
 
-    fn hold_reason_of(&self, job_id: JobId, state: &JobState) -> Option<&'static str> {
+    fn hold_of(&self, job_id: JobId, state: &JobState) -> Option<DispatchHold> {
         if !Self::has_dispatchable_work(state) || self.job_has_current_download_activity(job_id) {
             return None;
         }
@@ -128,18 +152,18 @@ impl Pipeline {
             self.metrics.download_pressure_state.load(Ordering::Relaxed),
         ) == crate::DownloadPressureState::Hard
         {
-            return Some("byte_pressure");
+            return Some(DispatchHold::BytePressure);
         }
         if self.nntp.pool().server_count() == 0 {
-            return Some("no_server");
+            return Some(DispatchHold::NoServer);
         }
         // The job's own checkpoint holds it whatever the servers do; only
         // work the checkpoint lets through can be waiting on a server.
-        if let Some(hold) = self.checkpoint_hold_of(job_id, state) {
-            return Some(hold);
+        if self.held_by_checkpoint(job_id, state) {
+            return Some(DispatchHold::Checkpoint);
         }
         self.waits_for_posting_of(job_id, state)
-            .then_some(crate::pipeline::CONNECTIONS_POSTING_WAIT_REASON)
+            .then_some(DispatchHold::Posting)
     }
 
     // Whether every server that may serve the job's queued download work is
@@ -191,19 +215,21 @@ impl Pipeline {
             })
     }
 
-    // The restart checkpoint holding every queued article the job could
-    // dispatch, if it does.
-    fn checkpoint_hold_of(&self, job_id: JobId, state: &JobState) -> Option<&'static str> {
+    // Whether the restart checkpoint holds every queued article the job
+    // could dispatch.
+    fn held_by_checkpoint(&self, job_id: JobId, state: &JobState) -> bool {
         let checkpoint = self.checkpoint_admission(job_id);
         if !checkpoint.enforced {
-            return None;
+            return false;
         }
-        let queue = state.articles.download_queue()?;
+        let Some(queue) = state.articles.download_queue() else {
+            return false;
+        };
         // A checkpoint holding every payload article admits only recovery,
         // and the queue counts its recovery articles, so a queue of payload
         // alone is held without reading an article.
         if checkpoint.holds_every_payload_article() && queue.recovery_work_count() == 0 {
-            return Some("checkpoint");
+            return true;
         }
         let open = queue.peek_first_matching(|work| {
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -211,11 +237,7 @@ impl Pipeline {
                 .fetch_add(1, Ordering::Relaxed);
             checkpoint.decision(work, &[]).allows()
         });
-        if open.is_some() {
-            None
-        } else {
-            Some("checkpoint")
-        }
+        open.is_none()
     }
 
     // The dispatcher's word on a job: the wait it recorded, else the gate
@@ -245,28 +267,27 @@ impl Pipeline {
         &self,
         job_id: JobId,
         login_refusals: LoginRefusalView,
-    ) -> Option<std::borrow::Cow<'static, str>> {
-        use std::borrow::Cow;
+    ) -> Option<WaitReason> {
         let mut login = None;
         if let Some(wait) = self.download_wait_by_job.get(&job_id) {
-            if wait.reason != crate::pipeline::AUTH_WAIT_REASON {
-                return Some(Cow::Borrowed(wait.reason));
+            if wait.reason != WaitCode::LoginBlocked {
+                return Some(wait.reason.into());
             }
             login = self
                 .job_login_refusal_wait(job_id, login_refusals, Some(wait.exclude_servers))
                 .map(|wait| wait.servers);
             if login.is_none() {
-                return Some(Cow::Borrowed(wait.reason));
+                return Some(wait.reason.into());
             }
         }
         let state = self.jobs.get(&job_id)?;
-        if let Some(reason) = self.hold_reason_of(job_id, state) {
-            return Some(Cow::Borrowed(reason));
+        if let Some(hold) = self.hold_of(job_id, state) {
+            return Some(hold.reason().into());
         }
         if (!self.disk_waiting.is_empty() && self.disk_waiting.contains(&job_id))
             || self.held_for_full_disk(job_id)
         {
-            return Some(Cow::Borrowed(crate::jobs::handle::DISK_SPACE_WAIT_REASON));
+            return Some(WaitCode::DiskSpace.into());
         }
         if login.is_none()
             && !login_refusals.waiting.is_empty()
@@ -276,29 +297,22 @@ impl Pipeline {
                 .job_login_refusal_wait(job_id, login_refusals, None)
                 .map(|wait| wait.servers);
         }
-        login.map(|servers| Cow::Owned(self.login_refused_wait_words(servers)))
+        login.map(|servers| self.login_refused_wait(servers))
     }
 
-    // `login_refused:` and the servers named, as `host:port` (`[host]:port`
-    // for an IPv6 address, whose own colons would run into the port), read
-    // from the configuration of those servers alone.
-    pub fn login_refused_wait_words(&self, servers: weaver_nntp::ServerSet) -> String {
+    // The servers named, read from the configuration of those servers alone.
+    pub fn login_refused_wait(&self, servers: weaver_nntp::ServerSet) -> WaitReason {
         let configs = self.nntp.pool().server_configs();
-        let mut words = String::from(crate::jobs::handle::LOGIN_REFUSED_WAIT_REASON);
-        for (n, server) in servers
-            .iter()
-            .filter_map(|idx| configs.get(idx))
-            .enumerate()
-        {
-            use std::fmt::Write as _;
-            words.push_str(if n == 0 { ":" } else { ", " });
-            let _ = if server.host.contains(':') && !server.host.starts_with('[') {
-                write!(words, "[{}]:{}", server.host, server.port)
-            } else {
-                write!(words, "{}:{}", server.host, server.port)
-            };
-        }
-        words
+        WaitReason::LoginRefused(
+            servers
+                .iter()
+                .filter_map(|idx| configs.get(idx))
+                .map(|server| RefusingServer {
+                    host: server.host.clone(),
+                    port: server.port,
+                })
+                .collect(),
+        )
     }
 
     // A hold lands or lifts, and a job gains or loses its lanes, with no job
@@ -337,8 +351,8 @@ impl Pipeline {
                 .filter(|job_id| {
                     self.jobs.contains_key(job_id)
                         && inner.job(*job_id).is_some_and(|row| {
-                            row.report.job.download_wait_reason.as_deref()
-                                != self.stored_wait_reason(row, login_refusals).as_deref()
+                            row.report.job.download_wait_reason
+                                != self.stored_wait_reason(row, login_refusals)
                                 || row.report.download_active
                                     != self.job_has_current_download_activity(*job_id)
                         })

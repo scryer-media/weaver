@@ -74,7 +74,7 @@ impl ShareDial for ShareRouteDial {
         .await
         .unwrap_or_else(|_| {
             Err(DialError::Timeout {
-                stage: TimedOut::Stage("network route".into()),
+                stage: TimedOut::NetworkRoute,
             })
         })
         .map_err(|error| refused(&error))?;
@@ -204,6 +204,22 @@ impl AsyncWrite for ShareStream {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+// How a caller gets a connection to a saved share.
+#[async_trait::async_trait]
+pub trait ShareConnector: Send + Sync {
+    async fn connect(&self, share: &ShareConfig) -> Result<Share, ShareError>;
+}
+
+// Connects over the share's saved route.
+pub struct RoutedConnector(pub Arc<NetworkRuntime>);
+
+#[async_trait::async_trait]
+impl ShareConnector for RoutedConnector {
+    async fn connect(&self, share: &ShareConfig) -> Result<Share, ShareError> {
+        connect_share(Arc::clone(&self.0), share).await
     }
 }
 

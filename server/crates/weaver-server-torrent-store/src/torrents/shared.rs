@@ -23,26 +23,30 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlEngine, SqlRuntime, StoreDatastore, max_rows_for_engine,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_disk::store::{Cause, Disk, Location};
 use weaver_server_jobs::jobs::working_dir::{
     OutputDirOwner, mark_weaver_owned_output_dir, output_dir_owner, remove_emptied_output_dir_but,
 };
 
 use super::file_index::{IndexedFile, backfill_place};
-use super::file_paths::{BACKFILL_KEY, PathHash, PathOf, StoredLayout, path_hash, stored_layouts};
+use super::file_paths::{
+    BACKFILL_KEY, FilesUnread, PathHash, PathOf, StoredLayout, path_hash, stored_layouts,
+};
 use super::files::Files;
 use super::history_persistence::HistoryFile;
 use super::metainfo;
 use super::persistence::stored;
 use super::protected::{Protected, Roots};
 use super::queries::{TorrentDatabase, count};
-use super::relocate::{Shares, key_of};
+use super::relocate::{Shares, place_key};
+use super::row_fault::TorrentRowFault;
 use super::service::{Deletion, LiveHeld, resolved};
 
 // Who lists a file at one of the paths asked for, other than the torrent
@@ -82,27 +86,20 @@ const LAYOUTS_AT_ONCE: usize = 16;
 
 /// Why it is not known which files another torrent lists. Every file is
 /// then taken as shared.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum Doubt {
     /// A stored torrent's paths are not indexed yet, so it may list any.
     #[error("torrent {} is not indexed by its files' paths yet", .0.0)]
     NotIndexed(JobId),
     #[error("the torrents at the same paths could not be read ({0})")]
-    LookupFailed(#[from] StateError),
+    LookupFailed(super::fault::Shared<StateError>),
     #[error("more torrents list these paths than are looked at")]
     TooMany,
 }
 
-impl Doubt {
-    // The same doubt, for another it holds for too.
-    fn again(&self) -> Self {
-        match self {
-            Self::NotIndexed(job_id) => Self::NotIndexed(*job_id),
-            Self::LookupFailed(error) => {
-                Self::LookupFailed(StateError::Database(error.to_string()))
-            }
-            Self::TooMany => Self::TooMany,
-        }
+impl From<StateError> for Doubt {
+    fn from(error: StateError) -> Self {
+        Self::LookupFailed(error.into())
     }
 }
 
@@ -118,15 +115,15 @@ pub struct Shared {
     kept: BTreeMap<usize, BTreeSet<JobId>>,
     // The folder each of those that list any has its files in, as the
     // filesystem spells it, for a hand-over.
-    folders: HashMap<JobId, PathBuf>,
+    folders: HashMap<JobId, Location>,
 }
 
 /// The files of one job asked about: `paths`, under `dir`.
 #[derive(Clone, Copy, Debug)]
 pub struct Asked<'a> {
     pub job_id: JobId,
-    pub dir: &'a Path,
-    pub paths: &'a [PathBuf],
+    pub dir: &'a Location,
+    pub paths: &'a [Location],
 }
 
 /// Whose lists a question goes by.
@@ -167,8 +164,8 @@ impl Shared {
 struct Sharer {
     // The folder its files are in, as its row has it and as the filesystem
     // spells it.
-    dir: PathBuf,
-    base: PathBuf,
+    dir: Location,
+    base: Location,
     names: std::sync::Arc<Vec<Option<PathBuf>>>,
 }
 
@@ -182,7 +179,7 @@ pub fn shared_files<D: TorrentDatabase>(
 ) -> Result<BTreeMap<u32, Vec<IndexedFile>>, Doubt> {
     let names = layout.names();
     let dir = layout.dir();
-    let (asked, paths): (Vec<u32>, Vec<PathBuf>) = files
+    let (asked, paths): (Vec<u32>, Vec<Location>) = files
         .iter()
         .filter_map(|file| {
             let name = names.get(usize::try_from(*file).ok()?)?.as_ref()?;
@@ -202,8 +199,8 @@ pub fn shared_files<D: TorrentDatabase>(
 pub fn shared_paths<D: TorrentDatabase>(
     db: &D,
     job_id: JobId,
-    dir: &Path,
-    paths: &[PathBuf],
+    dir: &Location,
+    paths: &[Location],
 ) -> Result<Shared, Doubt> {
     shared_among(db, &[Asked { job_id, dir, paths }], Listers::Stored)
         .map(|mut shared| shared.pop().unwrap_or_default())
@@ -228,15 +225,15 @@ pub fn shared_among<D: TorrentDatabase>(
     }
     // Each path as given and with its folder as the filesystem spells it,
     // as the rows were written.
-    let mut bases: HashMap<&Path, PathBuf> = HashMap::new();
-    let spelled: Vec<Vec<Option<PathBuf>>> = asks
+    let mut bases: HashMap<&Location, Location> = HashMap::new();
+    let spelled: Vec<Vec<Option<Location>>> = asks
         .iter()
         .map(|ask| {
             let base = bases.entry(ask.dir).or_insert_with(|| resolved(ask.dir));
             ask.paths
                 .iter()
                 .map(|path| {
-                    let found = base.join(path.strip_prefix(ask.dir).ok()?);
+                    let found = base.join(path.strip_prefix(ask.dir)?);
                     (found != *path).then_some(found)
                 })
                 .collect()
@@ -255,18 +252,17 @@ pub fn shared_among<D: TorrentDatabase>(
     let mut asked: HashMap<PathHash, Vec<Place>> = HashMap::new();
     // The folders the paths are in, each once: a torrent whose files do not
     // read may list any file under its own.
-    let mut folders: HashMap<&Path, PathHash> = HashMap::new();
+    let mut folders: HashMap<Location, PathHash> = HashMap::new();
+    let mut folder = Location::local("");
     for (place, path) in spellings() {
         let places = asked.entry(path_hash(path)).or_default();
         if places.last() != Some(&place) {
             places.push(place);
         }
-        for folder in path.ancestors().skip(1) {
-            // Those above one already met were met with it.
-            if folders.contains_key(folder) {
-                break;
-            }
-            folders.insert(folder, path_hash(folder));
+        folder.clone_from(path);
+        // Those above one already met were met with it.
+        while folder.pop() && !folders.contains_key(&folder) {
+            folders.insert(folder.clone(), path_hash(&folder));
         }
     }
     // One torrent asked about is left out by the lookup. A job in history
@@ -302,18 +298,22 @@ pub fn shared_among<D: TorrentDatabase>(
         }
     }
     if !unread.is_empty() {
-        let unread: HashMap<&Path, &Vec<JobId>> = folders
+        let unread: HashMap<&Location, &Vec<JobId>> = folders
             .iter()
-            .filter_map(|(folder, hash)| Some((*folder, unread.get(hash)?)))
+            .filter_map(|(folder, hash)| Some((folder, unread.get(hash)?)))
             .collect();
         for ((ask, at), path) in spellings() {
-            let another = |folder: &Path| {
+            let another = |folder: &Location| {
                 unread
                     .get(folder)
                     .is_some_and(|by| by.iter().any(|by| *by != asks[ask].job_id))
             };
-            if path.ancestors().skip(1).any(another) {
-                shared[ask].files.entry(at).or_default();
+            folder.clone_from(path);
+            while folder.pop() {
+                if another(&folder) {
+                    shared[ask].files.entry(at).or_default();
+                    break;
+                }
             }
         }
     }
@@ -370,9 +370,9 @@ pub fn shared_among<D: TorrentDatabase>(
     // What unpacking placed is found by the first part of its path, which its
     // torrent holds as written.
     let tops: Vec<String> = spellings()
-        .map(|(_, path)| path.as_path())
-        .chain(folders.keys().copied())
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|(_, path)| path)
+        .chain(folders.keys())
+        .map(Location::to_string)
         .filter(|path| !path.is_empty())
         .collect::<HashSet<_>>()
         .into_iter()
@@ -382,14 +382,14 @@ pub fn shared_among<D: TorrentDatabase>(
         .borrow()
         .run_sql_blocking_read(async move { placed_rows(&datastore, &tops).await })?
         .ok_or(Doubt::TooMany)?;
-    let mut bases: HashMap<String, PathBuf> = HashMap::new();
+    let mut bases: HashMap<String, Location> = HashMap::new();
     for row in placed {
         let Some(dir) = row.dir else {
             continue;
         };
         let base = bases
             .entry(dir)
-            .or_insert_with_key(|dir| resolved(Path::new(dir)));
+            .or_insert_with_key(|dir| resolved(&Location::from_text(dir)));
         let places = asked.get(&path_hash(&base.join(&row.name)));
         for &(ask, at) in places.into_iter().flatten() {
             if asks[ask].job_id == row.job_id {
@@ -450,7 +450,7 @@ async fn placed_rows(
             .collect();
         for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
             found.push(PlacedRow {
-                job_id: JobId(count(&row, "job_id")?),
+                job_id: JobId(count(&row, TorrentColumn::JobId)?),
                 name: row.text("name")?,
                 dir: row.opt_text("dir")?,
             });
@@ -477,7 +477,10 @@ async fn listed(
         )
         .await?;
         if let Some(row) = unindexed {
-            return Ok(Err(Doubt::NotIndexed(JobId(count(&row, "job_id")?))));
+            return Ok(Err(Doubt::NotIndexed(JobId(count(
+                &row,
+                TorrentColumn::JobId,
+            )?))));
         }
     }
     let mut hits = Vec::new();
@@ -499,11 +502,10 @@ async fn listed(
             .collect();
         for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
             let hash = PathHash::try_from(row.bytes("path_hash")?.as_slice())
-                .map_err(|_| StateError::Database("a path digest is not 16 bytes".to_owned()))?;
+                .map_err(|_| TorrentRowFault::PathDigest)?;
             let index = row.i64("file_index")?;
-            let of = PathOf::of_index(index)
-                .ok_or_else(|| StateError::Database(format!("file {index} is out of range")))?;
-            hits.push((hash, JobId(count(&row, "job_id")?), of));
+            let of = PathOf::of_index(index).ok_or(TorrentRowFault::FileOutOfRange(index))?;
+            hits.push((hash, JobId(count(&row, TorrentColumn::JobId)?), of));
         }
         if hits.len() > HITS_AT_MOST {
             return Ok(Err(Doubt::TooMany));
@@ -512,14 +514,13 @@ async fn listed(
     Ok(Ok(hits))
 }
 
-fn sharer<D: TorrentDatabase>(db: &D, mut layout: StoredLayout) -> Result<Sharer, String> {
-    let sealed = layout.metainfo.take().ok_or("it has no metainfo")?;
-    let dir = layout.base().ok_or("it has no folder")?.to_path_buf();
+fn sharer<D: TorrentDatabase>(db: &D, mut layout: StoredLayout) -> Result<Sharer, FilesUnread> {
+    let sealed = layout.metainfo.take().ok_or(FilesUnread::NoMetainfo)?;
+    let dir = layout.base().ok_or(FilesUnread::NoFolder)?;
     let metainfo = super::sealed::open_metainfo(db.borrow().encryption_key(), sealed)?;
     let parsed = metainfo::parse(&metainfo)?;
     let base = resolved(&dir);
-    let files = Files::new(&parsed.layout, &layout.renamed, base.clone())
-        .map_err(|error| error.to_string())?;
+    let files = Files::new(&parsed.layout, &layout.renamed, base.clone())?;
     Ok(Sharer {
         dir,
         base,
@@ -530,7 +531,7 @@ fn sharer<D: TorrentDatabase>(db: &D, mut layout: StoredLayout) -> Result<Sharer
 impl Sharer {
     // Whether its file `file` is the one at any of `ours`, spellings of one
     // path whose digest is that file's.
-    fn lists<'a>(&self, file: u32, ours: impl Iterator<Item = &'a PathBuf>) -> bool {
+    fn lists<'a>(&self, file: u32, ours: impl Iterator<Item = &'a Location>) -> bool {
         let Some(name) = usize::try_from(file)
             .ok()
             .and_then(|file| self.names.get(file)?.as_ref())
@@ -538,7 +539,7 @@ impl Sharer {
             return false;
         };
         let (given, found) = (self.dir.join(name), self.base.join(name));
-        let ours: Vec<&PathBuf> = ours.collect();
+        let ours: Vec<&Location> = ours.collect();
         if ours.iter().any(|path| **path == given || **path == found) {
             return true;
         }
@@ -570,9 +571,9 @@ pub struct Kept(HashMap<JobId, Result<KeptFiles, Doubt>>);
 #[derive(Debug, Default)]
 struct KeptFiles {
     // Who lists each, as `Shared` has it.
-    files: HashMap<PathBuf, Vec<IndexedFile>>,
-    placed: HashMap<PathBuf, BTreeSet<JobId>>,
-    folders: HashMap<JobId, PathBuf>,
+    files: HashMap<Location, Vec<IndexedFile>>,
+    placed: HashMap<Location, BTreeSet<JobId>>,
+    folders: HashMap<JobId, Location>,
 }
 
 impl Kept {
@@ -584,6 +585,8 @@ impl Kept {
         keepers: &BTreeSet<JobId>,
         going: impl IntoIterator<Item = (JobId, Deletion)>,
     ) -> Self {
+        // One with no folder has no file to ask after.
+        let nowhere = Location::local("");
         let mut kept = HashMap::new();
         let mut going = going.into_iter();
         loop {
@@ -591,7 +594,7 @@ impl Kept {
             if run.is_empty() {
                 return Self(kept);
             }
-            let paths: Vec<Vec<PathBuf>> = run
+            let paths: Vec<Vec<Location>> = run
                 .iter_mut()
                 .map(|(job_id, deletion)| asked_of(*job_id, deletion))
                 .collect();
@@ -600,7 +603,7 @@ impl Kept {
                 .zip(&paths)
                 .map(|((job_id, deletion), paths)| Asked {
                     job_id: *job_id,
-                    dir: &deletion.dir,
+                    dir: deletion.dir.as_ref().unwrap_or(&nowhere),
                     paths,
                 })
                 .collect();
@@ -616,12 +619,12 @@ impl Kept {
 
     /// Every file of each of `going` stays: what is kept of them could not
     /// be read.
-    pub fn unread(going: impl IntoIterator<Item = JobId>, error: &str) -> Self {
-        let doubt = Doubt::LookupFailed(StateError::Database(error.to_owned()));
+    pub fn unread(going: impl IntoIterator<Item = JobId>, error: StateError) -> Self {
+        let doubt = Doubt::from(error);
         Self(
             going
                 .into_iter()
-                .map(|job_id| (job_id, Err(doubt.again())))
+                .map(|job_id| (job_id, Err(doubt.clone())))
                 .collect(),
         )
     }
@@ -631,13 +634,13 @@ impl Kept {
     fn and(
         &self,
         job_id: JobId,
-        asked: &[PathBuf],
+        asked: &[Location],
         shared: Result<Shared, Doubt>,
     ) -> Result<Shared, Doubt> {
         let Some(kept) = self.0.get(&job_id) else {
             return shared;
         };
-        let kept = kept.as_ref().map_err(Doubt::again)?;
+        let kept = kept.as_ref().map_err(Doubt::clone)?;
         let mut shared = shared?;
         for (at, path) in asked.iter().enumerate() {
             if let Some(by) = kept.files.get(path) {
@@ -665,7 +668,7 @@ impl Kept {
 impl KeptFiles {
     // What of `shared`, places in `paths`, is one of `keepers`'. A file whose
     // lister could not be confirmed may be.
-    fn of(shared: Shared, paths: &[PathBuf], keepers: &BTreeSet<JobId>) -> Self {
+    fn of(shared: Shared, paths: &[Location], keepers: &BTreeSet<JobId>) -> Self {
         let Shared {
             files,
             kept,
@@ -726,9 +729,11 @@ pub(super) fn spare_shared_all<D: TorrentDatabase>(
     deletions: &mut [(JobId, &mut Deletion)],
     kept: &Kept,
 ) -> Vec<bool> {
+    // One with no folder has no file to ask after.
+    let nowhere = Location::local("");
     let mut read = Vec::with_capacity(deletions.len());
     for run in deletions.chunks_mut(REMOVALS_AT_ONCE) {
-        let paths: Vec<Vec<PathBuf>> = run
+        let paths: Vec<Vec<Location>> = run
             .iter_mut()
             .map(|(job_id, deletion)| asked_of(*job_id, deletion))
             .collect();
@@ -737,7 +742,7 @@ pub(super) fn spare_shared_all<D: TorrentDatabase>(
             .zip(&paths)
             .map(|((job_id, deletion), paths)| Asked {
                 job_id: *job_id,
-                dir: &deletion.dir,
+                dir: deletion.dir.as_ref().unwrap_or(&nowhere),
                 paths,
             })
             .collect();
@@ -767,11 +772,11 @@ fn each_shared<D: TorrentDatabase>(db: &D, asks: &[Asked<'_>]) -> Vec<Result<Sha
             shared.extend(each_shared(db, other));
             shared
         }
-        Err(doubt) => asks.iter().map(|_| Err(doubt.again())).collect(),
+        Err(doubt) => asks.iter().map(|_| Err(doubt.clone())).collect(),
     }
 }
 
-fn asked_of(job_id: JobId, deletion: &mut Deletion) -> Vec<PathBuf> {
+fn asked_of(job_id: JobId, deletion: &mut Deletion) -> Vec<Location> {
     own_handed(job_id, deletion);
     deletion
         .paths
@@ -785,7 +790,7 @@ fn asked_of(job_id: JobId, deletion: &mut Deletion) -> Vec<PathBuf> {
 fn spare(
     job_id: JobId,
     deletion: &mut Deletion,
-    asked: Vec<PathBuf>,
+    asked: Vec<Location>,
     shared: Result<Shared, Doubt>,
 ) {
     let shared = match shared {
@@ -806,13 +811,13 @@ fn spare(
         tracing::warn!(job_id = job_id.0, %error, "the folder a removed torrent leaves to another could not be marked as that one's; its own removal will leave the folder on disk");
     }
     let mut at = 0..;
-    let mut keep = |_: &PathBuf| at.next().is_some_and(|at| !shared.holds(at));
+    let mut keep = |_: &Location| at.next().is_some_and(|at| !shared.holds(at));
     deletion.paths.retain(&mut keep);
     deletion.made.retain(&mut keep);
 }
 
 // Every one of `asked`, the files of `deletion`, stays.
-fn spare_every(deletion: &mut Deletion, asked: Vec<PathBuf>) {
+fn spare_every(deletion: &mut Deletion, asked: Vec<Location>) {
     deletion.spared = asked;
     deletion.paths.clear();
     deletion.made.clear();
@@ -822,8 +827,8 @@ fn spare_every(deletion: &mut Deletion, asked: Vec<PathBuf>) {
 #[derive(Debug)]
 pub struct Left {
     pub job_id: JobId,
-    pub dir: PathBuf,
-    pub paths: Vec<PathBuf>,
+    pub dir: Location,
+    pub paths: Vec<Location>,
 }
 
 /// Which files of each of `left` a torrent stored lists; what another
@@ -851,7 +856,7 @@ pub fn history_shared<D: TorrentDatabase>(db: &D, left: &[Left]) -> Vec<Result<S
 // a thread that may block.
 pub fn remove_unshared<R>(
     job_id: JobId,
-    dir: &Path,
+    dir: &Location,
     files: Vec<HistoryFile>,
     shared: &Shared,
     remove: impl FnOnce(&[HistoryFile]) -> R,
@@ -864,7 +869,10 @@ pub fn remove_unshared<R>(
         files = shared.count(),
         "files history lists for a removed torrent stay: another torrent lists them"
     );
-    let paths: Vec<PathBuf> = files.iter().map(|file| PathBuf::from(&file.path)).collect();
+    let paths: Vec<Location> = files
+        .iter()
+        .map(|file| Location::from_text(&file.path))
+        .collect();
     let its: Vec<HistoryFile> = files
         .into_iter()
         .enumerate()
@@ -876,7 +884,7 @@ pub fn remove_unshared<R>(
         let left = Deletion {
             owner: Some(job_id),
             paths: paths.clone(),
-            dir: dir.to_path_buf(),
+            dir: Some(dir.clone()),
             own: true,
             ..Deletion::default()
         };
@@ -890,25 +898,26 @@ pub fn remove_unshared<R>(
 // Whether a torrent may have files in `dir`, a folder about to go whole that
 // is no torrent's: one holds something in it, or cannot be ruled out. For a
 // thread that may block.
-pub fn torrent_in<D: TorrentDatabase>(db: &D, dir: &Path) -> bool {
+pub fn torrent_in<D: TorrentDatabase>(db: &D, dir: &Location) -> bool {
     another_in(db, None, dir)
 }
 
 // Whether a torrent other than `but` may have files in `dir`: it holds the
 // folder or one above it, or something in it that is on disk. What it only
 // means to write there is not taken from it. For a thread that may block.
-fn another_in<D: TorrentDatabase>(db: &D, but: Option<JobId>, dir: &Path) -> bool {
-    match LiveHeld::under_but(db, &[dir.to_path_buf()], but) {
+fn another_in<D: TorrentDatabase>(db: &D, but: Option<JobId>, dir: &Location) -> bool {
+    match LiveHeld::under_but(db, std::slice::from_ref(dir), but) {
         Ok(held) => {
             held.holds(dir, false)
                 || held.paths.iter().any(|path| {
-                    let missing = std::fs::symlink_metadata(path)
-                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+                    let missing = Disk::local()
+                        .stat_entry_blocking(path)
+                        .is_err_and(|error| error.cause() == Cause::NotFound);
                     !missing
                 })
         }
         Err(error) => {
-            tracing::warn!(dir = %dir.display(), %error, "could not read what torrents hold; the folder is taken to hold a torrent's files");
+            tracing::warn!(dir = %dir, %error, "could not read what torrents hold; the folder is taken to hold a torrent's files");
             true
         }
     }
@@ -917,9 +926,15 @@ fn another_in<D: TorrentDatabase>(db: &D, but: Option<JobId>, dir: &Path) -> boo
 // A folder that is not the torrent's by its row, but was handed to it with
 // another's files, is its own.
 fn own_handed(job_id: JobId, deletion: &mut Deletion) {
-    if !deletion.own && output_dir_owner(&deletion.dir) == Some(OutputDirOwner::Job(job_id)) {
+    if !deletion.own && marked_for(deletion, job_id).is_some() {
         deletion.own = true;
     }
+}
+
+// The folder of `deletion`, while its marker names `job_id`.
+fn marked_for(deletion: &Deletion, job_id: JobId) -> Option<&Location> {
+    let dir = deletion.dir.as_ref()?;
+    (output_dir_owner(dir) == Some(OutputDirOwner::Job(job_id))).then_some(dir)
 }
 
 /// What a move of a torrent's files leaves to the others that list them:
@@ -927,7 +942,7 @@ fn own_handed(job_id: JobId, deletion: &mut Deletion) {
 #[derive(Debug, Default)]
 pub struct Leaving {
     pub shares: Shares,
-    asked: Vec<PathBuf>,
+    asked: Vec<Location>,
     // None while it is not known who lists what.
     shared: Option<Shared>,
 }
@@ -941,20 +956,26 @@ impl Leaving {
         db: &D,
         roots: Roots<'_>,
         job_id: JobId,
-        dir: &Path,
-        files: Vec<PathBuf>,
-        to: &Path,
+        dir: &Location,
+        files: Vec<Location>,
+        to: &Location,
         replaces: bool,
     ) -> Self {
         let mut leaving = Self::default();
-        let emptied = files.iter().filter_map(|file| file.parent());
-        let emptied = emptied.chain([dir]).map(Path::to_path_buf);
+        // Each folder once, whatever number of the files is in it.
+        let mut seen = HashSet::new();
+        let emptied = files
+            .iter()
+            .filter_map(Location::above)
+            .filter(|at| seen.insert(*at))
+            .map(|at| at.to_location())
+            .chain([dir.clone()]);
         let folders = Protected::read(db, roots, &[job_id], emptied);
         // What the move may replace, by where it is.
-        let there: Vec<PathBuf> = match replaces {
+        let there: Vec<Location> = match replaces {
             true => files
                 .iter()
-                .filter_map(|file| Some(to.join(file.strip_prefix(dir).ok()?)))
+                .filter_map(|file| Some(to.join(file.strip_prefix(dir)?)))
                 .collect(),
             false => Vec::new(),
         };
@@ -962,7 +983,7 @@ impl Leaving {
             .and_then(|shared| Ok((shared, shared_paths(db, job_id, to, &there)?)));
         match found {
             Ok((shared, met)) => {
-                let of = |shared: &Shared, paths: &[PathBuf]| {
+                let of = |shared: &Shared, paths: &[Location]| {
                     shared.files().map(|(at, _)| paths[at].clone()).collect()
                 };
                 leaving.shares = Shares {
@@ -989,7 +1010,7 @@ impl Leaving {
     /// another torrent has files in it, these or others, or may have, or it
     /// or a folder in it is there for something else. For a thread that may
     /// block.
-    pub fn stays<D: TorrentDatabase>(&self, db: &D, job_id: JobId, dir: &Path) -> bool {
+    pub fn stays<D: TorrentDatabase>(&self, db: &D, job_id: JobId, dir: &Location) -> bool {
         !self.shares.copied.is_empty()
             || self.shares.folders.keeps_any_in(dir)
             || another_in(db, Some(job_id), dir)
@@ -1007,12 +1028,11 @@ impl Leaving {
             tracing::warn!(job_id = job_id.0, %error, "the folder a moved torrent leaves to another could not be marked as that one's; its own removal will leave the folder on disk");
         }
         if deletion.own
-            && output_dir_owner(&deletion.dir) == Some(OutputDirOwner::Job(job_id))
-            && let Err(error) = remove_emptied_output_dir_but(&deletion.dir, job_id, |at| {
-                self.shares.folders.keeps(at)
-            })
+            && let Some(dir) = marked_for(&deletion, job_id)
+            && let Err(error) =
+                remove_emptied_output_dir_but(dir, job_id, |at| self.shares.folders.keeps(at))
         {
-            tracing::debug!(dir = %deletion.dir.display(), %error, "the folder a torrent moved out of stays");
+            tracing::debug!(dir = %dir, %error, "the folder a torrent moved out of stays");
         }
     }
 }
@@ -1024,14 +1044,14 @@ impl Leaving {
 fn hand_over(
     job_id: JobId,
     deletion: &Deletion,
-    asked: &[PathBuf],
+    asked: &[Location],
     shared: &Shared,
 ) -> io::Result<()> {
-    if !deletion.own || output_dir_owner(&deletion.dir) != Some(OutputDirOwner::Job(job_id)) {
+    let Some(dir) = marked_for(deletion, job_id).filter(|_| deletion.own) else {
         return Ok(());
-    }
-    let its: HashSet<&PathBuf> = deletion.paths.iter().chain(&deletion.made).collect();
-    let root = key_of(&resolved(&deletion.dir));
+    };
+    let its: HashSet<&Location> = deletion.paths.iter().chain(&deletion.made).collect();
+    let root = place_key(&resolved(dir));
     // One that lists a file takes it before one whose unpacking placed one.
     let listing = shared
         .files()
@@ -1048,10 +1068,10 @@ fn hand_over(
         shared
             .folders
             .get(other)
-            .is_some_and(|folder| key_of(folder) == root)
+            .is_some_and(|folder| place_key(folder) == root)
     });
     if let Some(next) = next {
-        mark_weaver_owned_output_dir(&deletion.dir, next)?;
+        mark_weaver_owned_output_dir(dir, next)?;
     }
     Ok(())
 }

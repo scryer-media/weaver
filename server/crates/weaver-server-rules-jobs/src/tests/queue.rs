@@ -9,9 +9,12 @@ use tokio::time::advance;
 use weaver_rules::job::{JobFact, JobField};
 use weaver_rules::{Observation, Scalar};
 use weaver_server_composition::Database;
+use weaver_server_disk::store::Location;
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::control::{RestartRead, RestoreJobRequest, StoredRuntimeValues};
-use weaver_server_jobs::jobs::model::{JobSpec, JobStatus, Protocol};
+use weaver_server_jobs::jobs::model::{
+    ActiveStatus, JobSpec, JobStatus, Protocol, StoredState, StoredStatus,
+};
 use weaver_server_jobs::jobs::record::RecoveredJob;
 use weaver_server_pipeline::{SchedulerHandle, SharedPipelineState};
 use weaver_server_rules::{FactMask, JobFacts, JobSource};
@@ -217,21 +220,22 @@ fn restored(id: u64, outline_pending: bool, on_disk: bool) -> RestoreJobRequest 
         job_id: JobId(id),
         nzb_hash: [0; 32],
         nzb_path: "restored.nzb".into(),
-        output_dir: "restored".into(),
+        output_dir: Location::local("restored"),
         detected_archives: Default::default(),
         file_identities: Default::default(),
         complete_files: Default::default(),
-        status: "queued".to_owned(),
-        download_state: None,
-        post_state: None,
-        run_state: None,
+        status: StoredStatus::Known(ActiveStatus::Queued),
+        download_state: StoredState::Unset,
+        post_state: StoredState::Unset,
+        run_state: StoredState::Unset,
         error: None,
+        failure_cause: None,
         created_at: 0,
         queued_repair_at_epoch_ms: None,
         queued_extract_at_epoch_ms: None,
         paused_resume_status: None,
-        paused_resume_download_state: None,
-        paused_resume_post_state: None,
+        paused_resume_download_state: StoredState::Unset,
+        paused_resume_post_state: StoredState::Unset,
         category: None,
         metadata: Vec::new(),
         queue_position: None,
@@ -259,7 +263,7 @@ fn restored(id: u64, outline_pending: bool, on_disk: bool) -> RestoreJobRequest 
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
-        working_dir: "restored".into(),
+        working_dir: Location::local("restored"),
         restart: Some(RestartRead {
             runtime: StoredRuntimeValues::of(&row),
             summaries: Default::default(),

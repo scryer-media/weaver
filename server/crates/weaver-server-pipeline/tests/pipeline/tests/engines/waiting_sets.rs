@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_volumes, par3_set, payload, run};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // The file, a PAR2 index with up to three volumes sharing `par2_blocks`, and a
 // PAR3 set of `par3_blocks`.
@@ -243,7 +243,7 @@ async fn two_par2_sets_with_nothing_left_to_wait_for_fail() {
         assert_eq!(
             graph.status,
             Some(JobStatus::Failed {
-                error: words.to_string()
+                error: crate::jobs::job_failure::JobFailure::repair_failed(words)
             }),
             "backwards {backwards}: {}",
             summary(&graph)
@@ -330,11 +330,11 @@ async fn two_sets_over_two_files_that_both_fail_name_each_set() {
         let graph = run(&scenario).await;
         let named = match &graph.status {
             Some(JobStatus::Failed { error }) => {
-                error.starts_with("PAR2 recovery failed for 2 set(s): ")
-                    && error.contains(
+                error.to_string().starts_with("PAR2 recovery failed for 2 set(s): ")
+                    && error.to_string().contains(
                         "ember.par2 (ember.mkv): not repairable: 2 damaged slices, only 1 recovery blocks reachable",
                     )
-                    && error.contains("quill.par2 (quill.mkv): not repairable: ")
+                    && error.to_string().contains("quill.par2 (quill.mkv): not repairable: ")
             }
             _ => false,
         };

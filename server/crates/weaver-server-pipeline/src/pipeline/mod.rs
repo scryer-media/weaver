@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
+use weaver_server_disk::store::Location;
 pub mod activation;
 pub mod adoption;
 pub(crate) use activation::read_stored_spec_and_passwords;
+pub use completion::finalize::RuntimeRow;
+use completion::finalize::fault::{
+    MoveFault, MoveNoRoom, MoveNotRecorded, NameRefused, SourceUnread, UnsafeDelivery,
+};
 pub(crate) use completion::finalize::{ActiveRuntimeValues, RestoredPostProcessing};
 pub mod archive;
 mod capacity;
@@ -614,7 +620,7 @@ impl RetryWork {
 
 #[derive(Debug, Clone)]
 pub struct DownloadWaitStatus {
-    pub reason: &'static str,
+    pub reason: crate::jobs::wait_reason::WaitCode,
     pub retry_at_epoch_ms: Option<f64>,
     pub pending_count: usize,
     // The servers the article parked last under this wait excludes, so a
@@ -710,28 +716,22 @@ impl DownloadFailureKind {
         )
     }
 
-    fn infrastructure_wait_reason(&self) -> Option<&'static str> {
+    fn infrastructure_wait_reason(&self) -> Option<crate::jobs::wait_reason::WaitCode> {
+        use crate::jobs::wait_reason::WaitCode;
+
         match self {
-            Self::CapacityUnavailable => Some("provider connection capacity unavailable"),
-            Self::ServerQuota => Some("NNTP server quota blocked"),
-            Self::LaneUnavailable => Some("no eligible NNTP server"),
-            Self::RouteCapacity => Some("NNTP server's network route is full"),
-            Self::Unrequested => Some("NNTP lane replaced"),
-            Self::ConnectionEstablishment => Some("NNTP connection unavailable"),
-            Self::EstablishedTransport | Self::Unanswered => {
-                Some("NNTP BODY transport unavailable")
-            }
-            Self::Auth => Some(AUTH_WAIT_REASON),
+            Self::CapacityUnavailable => Some(WaitCode::ConnectionCapacity),
+            Self::ServerQuota => Some(WaitCode::ServerQuota),
+            Self::LaneUnavailable => Some(WaitCode::NoEligibleServer),
+            Self::RouteCapacity => Some(WaitCode::RouteFull),
+            Self::Unrequested => Some(WaitCode::LaneReplaced),
+            Self::ConnectionEstablishment => Some(WaitCode::Connecting),
+            Self::EstablishedTransport | Self::Unanswered => Some(WaitCode::Transport),
+            Self::Auth => Some(WaitCode::LoginBlocked),
             Self::ArticleNotFound | Self::ContentOrProtocol => None,
         }
     }
 }
-
-// The wait an article refused for the login records for its one-second retry.
-pub const AUTH_WAIT_REASON: &str = "NNTP authentication blocked";
-
-// The wait of a job every server of which posting has filled.
-pub const CONNECTIONS_POSTING_WAIT_REASON: &str = "connections_posting";
 
 // What a refusal for want of a selected group (412) says about the article.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -749,20 +749,52 @@ pub enum GroupRefusal {
     Settled,
 }
 
+// Why an article was not fetched: what the server or its connection said, or
+// what the lane decided before asking.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum FetchFault {
+    #[error("{0}")]
+    Nntp(Arc<weaver_nntp::NntpError>),
+    #[error("failed to acquire BODY lane")]
+    NoLane,
+    #[error("BODY not requested because the lease's first work exceeded server quota")]
+    LeaseOverQuota,
+    #[error("lane pipeline faulted before this article's response")]
+    LaneFaulted,
+    // What a test stages.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    #[error("{0}")]
+    Staged(String),
+}
+
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+impl From<&str> for FetchFault {
+    fn from(said: &str) -> Self {
+        Self::Staged(said.to_owned())
+    }
+}
+
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+impl From<String> for FetchFault {
+    fn from(said: String) -> Self {
+        Self::Staged(said)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DownloadFailure {
     pub kind: DownloadFailureKind,
-    pub(super) message: String,
+    pub(super) fault: FetchFault,
     pub(super) retry_after: Option<Duration>,
     pub(super) quota_rejection: Option<weaver_nntp::transfer::QuotaRejection>,
     pub group_refusal: GroupRefusal,
 }
 
 impl DownloadFailure {
-    pub fn new(kind: DownloadFailureKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: DownloadFailureKind, fault: impl Into<FetchFault>) -> Self {
         Self {
             kind,
-            message: message.into(),
+            fault: fault.into(),
             retry_after: None,
             quota_rejection: None,
             group_refusal: GroupRefusal::None,
@@ -783,16 +815,13 @@ impl DownloadFailure {
         }
     }
 
-    pub(super) fn server_quota(
-        message: impl Into<String>,
-        rejection: weaver_nntp::transfer::QuotaRejection,
-    ) -> Self {
+    fn server_quota(fault: FetchFault, rejection: weaver_nntp::transfer::QuotaRejection) -> Self {
         let retry_after = rejection
             .retry_at
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         Self {
             kind: DownloadFailureKind::ServerQuota,
-            message: message.into(),
+            fault,
             retry_after,
             quota_rejection: Some(rejection),
             group_refusal: GroupRefusal::None,
@@ -843,20 +872,21 @@ impl DownloadFailure {
         }
     }
 
-    pub(super) fn from_lane_acquire_failure(error: Option<&weaver_nntp::NntpError>) -> Self {
+    pub(super) fn from_lane_acquire_failure(error: Option<weaver_nntp::NntpError>) -> Self {
         use weaver_nntp::NntpError;
 
         let Some(error) = error else {
-            return Self::new(
-                DownloadFailureKind::LaneUnavailable,
-                "failed to acquire BODY lane",
-            );
+            return Self::new(DownloadFailureKind::LaneUnavailable, FetchFault::NoLane);
         };
-        if let NntpError::QuotaBlocked(rejection) = error {
-            return Self::server_quota(error.to_string(), rejection.as_ref().clone());
+        if let NntpError::QuotaBlocked(rejection) = &error {
+            let rejection = rejection.as_ref().clone();
+            return Self::server_quota(FetchFault::Nntp(Arc::new(error)), rejection);
         }
         if error.is_route_capacity() {
-            return Self::new(DownloadFailureKind::RouteCapacity, error.to_string());
+            return Self::new(
+                DownloadFailureKind::RouteCapacity,
+                FetchFault::Nntp(Arc::new(error)),
+            );
         }
 
         // Nothing read before a lane is open is an answer about an article.
@@ -866,8 +896,8 @@ impl DownloadFailure {
         // odd greeting, a 483, an unknown AUTHINFO reply, a line that does not
         // parse) is the server refusing the connection: the dial has cooled
         // it, and the articles wait like any refused connect.
-        let kind = Self::infrastructure_kind(error, DownloadFailureKind::ConnectionEstablishment)
-            .unwrap_or(match error {
+        let kind = Self::infrastructure_kind(&error, DownloadFailureKind::ConnectionEstablishment)
+            .unwrap_or(match &error {
                 NntpError::NoSuchGroup => DownloadFailureKind::ArticleNotFound,
                 error if error.is_unclassed_setup_answer() => {
                     DownloadFailureKind::ConnectionEstablishment
@@ -875,17 +905,21 @@ impl DownloadFailure {
                 _ => DownloadFailureKind::LaneUnavailable,
             });
 
-        Self::new(kind, error.to_string())
+        Self::new(kind, FetchFault::Nntp(Arc::new(error)))
     }
 
     pub fn from_nntp(error: weaver_nntp::NntpError) -> Self {
         use weaver_nntp::NntpError;
 
         if let NntpError::QuotaBlocked(rejection) = &error {
-            return Self::server_quota(error.to_string(), rejection.as_ref().clone());
+            let rejection = rejection.as_ref().clone();
+            return Self::server_quota(FetchFault::Nntp(Arc::new(error)), rejection);
         }
         if matches!(&error, NntpError::BodyNotRequestedDueToQuota { .. }) {
-            return Self::new(DownloadFailureKind::Unrequested, error.to_string());
+            return Self::new(
+                DownloadFailureKind::Unrequested,
+                FetchFault::Nntp(Arc::new(error)),
+            );
         }
 
         let kind = match &error {
@@ -896,8 +930,9 @@ impl DownloadFailure {
                 .unwrap_or(DownloadFailureKind::ContentOrProtocol),
         };
 
-        let mut failure = Self::new(kind, error.to_string());
-        if matches!(error, NntpError::NoGroupSelected) {
+        let no_group = matches!(error, NntpError::NoGroupSelected);
+        let mut failure = Self::new(kind, FetchFault::Nntp(Arc::new(error)));
+        if no_group {
             failure.group_refusal = GroupRefusal::Learning;
         }
         failure
@@ -908,17 +943,23 @@ impl DownloadFailure {
 pub enum DownloadError {
     Fetch(DownloadFailure),
     // Local cache or resource failure; never evidence that an article is missing.
-    Local { raw_size: u64, error: String },
-    Decode { raw_size: u64, error: String },
+    Local {
+        raw_size: u64,
+        error: download::repeated::ArticleCacheFault,
+    },
+    Decode {
+        raw_size: u64,
+        error: Arc<weaver_yenc::YencError>,
+    },
 }
 
 impl DownloadError {
-    pub(super) fn local(error: String) -> Self {
+    pub(super) fn local(error: download::repeated::ArticleCacheFault) -> Self {
         Self::Local { raw_size: 0, error }
     }
 
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(super) fn fetch(kind: DownloadFailureKind, message: impl Into<String>) -> Self {
+    pub(super) fn fetch(kind: DownloadFailureKind, message: impl Into<FetchFault>) -> Self {
         Self::Fetch(DownloadFailure::new(kind, message))
     }
 
@@ -987,6 +1028,8 @@ pub(super) struct PendingDecodeWork {
 #[derive(Debug)]
 pub struct MoveToCompleteResult {
     pub moved_entries: u32,
+    // By which step they were placed.
+    pub tally: completion::finalize::output::MoveTally,
     // Delivered files the deobfuscation pass renamed on the way out.
     pub renamed_members: Vec<crate::ingest::FileRename>,
 }
@@ -995,12 +1038,21 @@ pub struct MoveToCompleteResult {
 // an ordinary move failure, whose legacy script handling remains intact.
 #[derive(Debug)]
 pub enum MoveToCompleteFailure {
-    Security(String),
-    Operational(String),
+    Security(UnsafeDelivery),
+    Operational(MoveFault),
+    // An operational failure whose cause is known: the destination refused
+    // an entry for its name.
+    NameRefused(NameRefused),
+    // Part of the delivery could not be read by the scan before the move:
+    // nothing moved, and nothing says the delivery is safe.
+    Unscanned(SourceUnread),
+    // Part of the delivery could not be read as it was to move. What moved
+    // stays in the destination, the rest where it was.
+    Unread(SourceUnread),
     // The row that says the move began could not be written for want of
     // room on the database's disk: nothing moved, and the job waits for
     // room on the data folder's disk.
-    RowFull(String),
+    RowFull(MoveNotRecorded),
     // An operational failure whose cause is known: the disk `path` lies on
     // had no room for an entry. The job waits for room there.
     // `needs` is what the entries whose copy found no room still have to
@@ -1009,10 +1061,10 @@ pub enum MoveToCompleteFailure {
     // destination those copies were writing: a copy removes what it wrote as
     // it fails, but not on every mount, so the move replaces them.
     OutOfSpace {
-        path: PathBuf,
-        message: String,
+        path: Location,
+        why: Box<MoveNoRoom>,
         needs: u64,
-        again: Vec<PathBuf>,
+        again: Vec<Location>,
         // An entry was refused by a quota, not by the disk.
         quota: bool,
     },
@@ -1021,10 +1073,12 @@ pub enum MoveToCompleteFailure {
 impl std::fmt::Display for MoveToCompleteFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Security(message)
-            | Self::Operational(message)
-            | Self::RowFull(message)
-            | Self::OutOfSpace { message, .. } => formatter.write_str(message),
+            Self::Security(refusal) => refusal.fmt(formatter),
+            Self::Operational(fault) => fault.fmt(formatter),
+            Self::NameRefused(refused) => refused.fmt(formatter),
+            Self::Unscanned(unread) | Self::Unread(unread) => unread.fmt(formatter),
+            Self::RowFull(not_recorded) => not_recorded.fmt(formatter),
+            Self::OutOfSpace { why, .. } => why.fmt(formatter),
         }
     }
 }
@@ -1033,12 +1087,14 @@ impl std::fmt::Display for MoveToCompleteFailure {
 // is recorded once this comes back.
 pub struct FailedJobReleased {
     pub(super) job_id: JobId,
-    pub(super) error: String,
+    pub(super) failure: JobFailure,
+    // Why part of its delivery is still staged, when it is.
+    pub(super) left: Option<weaver_server_base::events::model::StagedLeft>,
 }
 
 pub struct MoveToCompleteDone {
     pub(super) job_id: JobId,
-    pub(super) dest: PathBuf,
+    pub(super) dest: Location,
     pub result: Result<MoveToCompleteResult, MoveToCompleteFailure>,
 }
 
@@ -1057,7 +1113,7 @@ pub enum TerminalPostProcessingEvent {
 pub struct TerminalScriptsAdmitted {
     pub(super) job_id: JobId,
     pub(super) facts: crate::post_processing::model::PostProcessingFacts,
-    pub(super) primary_failure: Option<String>,
+    pub(super) primary_failure: Option<JobFailure>,
     pub(super) admission: Result<
         Option<crate::post_processing::executor::PostProcessingJobAdmission>,
         crate::StateError,
@@ -1069,7 +1125,7 @@ pub struct TerminalScriptsAdmitted {
 
 pub struct TerminalPostProcessingDone {
     pub(super) job_id: JobId,
-    pub(super) primary_failure: Option<String>,
+    pub(super) primary_failure: Option<JobFailure>,
     pub(super) result: Result<
         crate::post_processing::executor::JobPostProcessingReport,
         crate::post_processing::executor::PostProcessingExecutorError,
@@ -1181,7 +1237,10 @@ impl SegmentEncoding {
 // one the process stops with stays for the job's restart to take back.
 pub(super) enum ParkedBytes {
     Memory(DecodedChunk),
-    Spilled { path: PathBuf, decoded_bytes: usize },
+    Spilled {
+        path: Location,
+        decoded_bytes: usize,
+    },
 }
 
 impl ParkedBytes {
@@ -1629,6 +1688,7 @@ impl DecodedChunk {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn write_to<W>(&self, writer: &mut W) -> std::io::Result<()>
     where
         W: std::io::Write,
@@ -2010,9 +2070,9 @@ pub struct Pipeline {
     // an egress download quota rather than a server quota parked it.
     pub(super) egress_quota_parked: HashMap<SegmentId, u32>,
     // Directory for active downloads (per-job subdirectories).
-    pub intermediate_dir: PathBuf,
+    pub intermediate_dir: Location,
     // Directory for completed downloads (category subdirectories).
-    pub complete_dir: PathBuf,
+    pub complete_dir: Location,
     // Legacy logical NZB path base retained for compatibility with existing rows and tests.
     pub(super) nzb_dir: PathBuf,
     // Jobs whose provider shares have moved since the last checkpoint.
@@ -2493,7 +2553,7 @@ pub struct Pipeline {
     // does not.
     pub moves_awaiting_disk: HashMap<JobId, crate::pipeline::graph::disk::JobBarrier>,
     // Complete destinations reserved for in-flight moves so concurrent jobs do not collide.
-    pub(super) reserved_complete_destinations: HashMap<JobId, PathBuf>,
+    pub(super) reserved_complete_destinations: HashMap<JobId, Location>,
     // The renames the final move made in a job's delivery, kept until its
     // history row is written: the files it left not whole are listed under
     // the names they have.

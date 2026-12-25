@@ -127,7 +127,7 @@ fn the_payload_posts_while_a_recovery_file_is_still_made() {
     let payload_worker: PipelineWorker<'_, '_, ManualClock, PostJobError> = Box::new(|feed| {
         feed.raise(Gate::PayloadInputs);
         feed.written(u64::MAX);
-        if feed.open(0, &payload.path, payload.size)? {
+        if feed.open(0, &ANYWHERE, &payload.path, payload.size)? {
             feed.post();
         }
         Ok(())
@@ -143,7 +143,7 @@ fn the_payload_posts_while_a_recovery_file_is_still_made() {
         );
         std::fs::write(&recovery.path, &made).unwrap();
         feed.written(u64::MAX);
-        if feed.open(1, &recovery.path, recovery.size)? {
+        if feed.open(1, &ANYWHERE, &recovery.path, recovery.size)? {
             feed.post();
         }
         Ok(())
@@ -193,7 +193,7 @@ fn a_worker_failing_after_the_cancel_leaves_the_run_cancelled() {
     let opened_changed = Condvar::new();
     let worker: PipelineWorker<'_, '_, ManualClock, &'static str> = Box::new(|feed| {
         feed.written(u64::MAX);
-        feed.open(0, &payload.path, payload.size)
+        feed.open(0, &ANYWHERE, &payload.path, payload.size)
             .map_err(|_| "open")?;
         *opened.lock().unwrap() = true;
         opened_changed.notify_all();
@@ -335,7 +335,7 @@ fn a_resumed_run_asks_below_each_files_mark_and_posts_nothing_twice() {
     };
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     let posted = post_files_resumable(
-        &job,
+        on_disk(&job),
         &lanes,
         &harness.clock,
         &harness.buffer,
@@ -527,7 +527,7 @@ fn a_resumed_run_counts_the_parts_delivered_before_it_once() {
         archive: None,
     };
     post_files_resumable(
-        &job,
+        on_disk(&job),
         &PoolLanes::new(&harness.client, ServerId(0)),
         &harness.clock,
         &harness.buffer,
@@ -627,7 +627,7 @@ fn a_failed_resumed_run_lists_the_saved_hashes_of_a_file_it_did_not_read_again()
     let data = &files.data[0];
     let worker: PipelineWorker<'_, '_, ManualClock, PostJobError> = Box::new(move |feed| {
         feed.written(u64::MAX);
-        if !feed.open(0, &file.path, file.size)? {
+        if !feed.open(0, &ANYWHERE, &file.path, file.size)? {
             return Ok(());
         }
         let parts = FileParts::new(file.size, job.article_bytes).unwrap();
@@ -641,7 +641,10 @@ fn a_failed_resumed_run_lists_the_saved_hashes_of_a_file_it_did_not_read_again()
                 _ => panic!("a delivered part is skipped"),
             }
         }
-        Err(PostJobError::Checkpoint("the worker stops".to_owned()))
+        Err(PostJobError::Checkpoint(CheckpointMisfit::Files {
+            saved: 0,
+            job: 1,
+        }))
     });
     let mut accepted = None;
     let result = run.post_keeping_accepted(&[0], vec![worker], Some(&mut accepted));

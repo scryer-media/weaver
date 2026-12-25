@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+use weaver_server_disk::store::{Disk, Location};
 
 pub(crate) const DEFAULT_CONFIG_FILE: &str = "weaver.toml";
 pub(crate) const DEFAULT_SERVE_PORT: u16 = 9090;
@@ -75,12 +77,20 @@ impl Cli {
     }
 }
 
+// Whether the working directory has `name`.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn is_there(name: &str) -> bool {
+    Disk::local()
+        .exists_blocking(&Location::local(name))
+        .unwrap_or(false)
+}
+
 fn default_implicit_config_path() -> PathBuf {
     #[cfg(windows)]
     {
         windows_implicit_config_path(
-            PathBuf::from(DEFAULT_CONFIG_FILE).exists(),
-            PathBuf::from("weaver.db").exists(),
+            is_there(DEFAULT_CONFIG_FILE),
+            is_there("weaver.db"),
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
             std::env::var_os("APPDATA").map(PathBuf::from),
         )
@@ -89,8 +99,8 @@ fn default_implicit_config_path() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         macos_implicit_config_path(
-            PathBuf::from(DEFAULT_CONFIG_FILE).exists(),
-            PathBuf::from("weaver.db").exists(),
+            is_there(DEFAULT_CONFIG_FILE),
+            is_there("weaver.db"),
             std::env::var_os("HOME").map(PathBuf::from),
         )
     }
@@ -98,8 +108,8 @@ fn default_implicit_config_path() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
         linux_implicit_config_path(
-            PathBuf::from(DEFAULT_CONFIG_FILE).exists(),
-            PathBuf::from("weaver.db").exists(),
+            is_there(DEFAULT_CONFIG_FILE),
+            is_there("weaver.db"),
             std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
             std::env::var_os("HOME").map(PathBuf::from),
         )

@@ -4,6 +4,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use weaver_server_disk::store::Location;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -203,8 +204,39 @@ impl QueueEvent {
     }
 }
 
+// Where the folders a script is handed are: all of them on this machine, or
+// at least one on a share, whose path is then the share's written form and
+// opens nothing here.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryKind {
+    #[default]
+    Local,
+    Share,
+}
+
+impl DirectoryKind {
+    pub fn of(folder: &Location) -> Self {
+        match folder.share_key() {
+            None => Self::Local,
+            Some(_) => Self::Share,
+        }
+    }
+
+    // As a script reads it in `WEAVER_DIRECTORY_KIND`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Share => "share",
+        }
+    }
+}
+
 // The variables Weaver's own events give a script, beside NZBGet's.
 pub mod vars {
+    // Every script: whether a folder it is handed is on a share, `share`, or
+    // all are on this machine, `local`.
+    pub const DIRECTORY_KIND: &str = "WEAVER_DIRECTORY_KIND";
     // `torrent` for a torrent's job.
     pub const PROTOCOL: &str = "WEAVER_PROTOCOL";
     // A torrent's hashes in hex, empty when it has none of that version.
@@ -366,5 +398,39 @@ impl<'de> Deserialize<'de> for ScriptEventLabel {
             }),
         };
         event.ok_or_else(|| serde::de::Error::custom("invalid script event"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_label_is_written_as_its_kind_and_what_it_ran_for_and_read_back() {
+        let labels = [
+            (
+                ScriptEventLabel::PostProcessing,
+                "post_processing".to_owned(),
+            ),
+            (ScriptEventLabel::Scan, "scan".to_owned()),
+            (ScriptEventLabel::Rule, "rule".to_owned()),
+            (ScriptEventLabel::Scheduler(7), "scheduler:7".to_owned()),
+            (ScriptEventLabel::Feed(9), "feed:9".to_owned()),
+        ];
+        let queue = QueueEvent::ALL.map(|event| {
+            (
+                ScriptEventLabel::Queue(event),
+                format!("queue:{}", event.as_str()),
+            )
+        });
+        for (label, text) in labels.into_iter().chain(queue) {
+            assert_eq!(label.to_string(), text);
+            let stored = serde_json::to_string(&text).unwrap();
+            assert_eq!(serde_json::to_string(&label).unwrap(), stored);
+            assert_eq!(
+                serde_json::from_str::<ScriptEventLabel>(&stored).unwrap(),
+                label
+            );
+        }
     }
 }

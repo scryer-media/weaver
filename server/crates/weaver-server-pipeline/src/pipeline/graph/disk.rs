@@ -7,8 +7,8 @@
 // checkpoint, a read of a file by its path, a move or the job's end, waits
 // for the job's barrier first.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_disk::operations::disk::NameRules;
 use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use crate::JobId;
@@ -25,6 +25,7 @@ use weaver_server_disk::operations::disk::volume::{Reservation, Volume};
 use weaver_server_disk::operations::disk::writer::{
     Barrier, Credit, DiskOwner, Failure, Owner, Prepaid, Stand, Submitter, VolumeWriters,
 };
+use weaver_server_disk::store::{Disk, Location};
 
 // The volumes' writers as the pipeline writes through them: the writers
 // the process shares, and the pipeline's place among their owners. Every
@@ -131,8 +132,17 @@ impl DiskOwner for PipelineOwner {
     }
 }
 
-// The volumes of a job's directories as a thread off the loop read them.
-pub(crate) type ReadVolumes = Vec<(PathBuf, Arc<Volume>)>;
+// The volumes of a job as a thread off the loop read them: none, for a job
+// whose directories are asked after from memory.
+#[derive(Default)]
+pub struct ReadVolumes {
+    // Those of the directories it writes to.
+    pub at: Vec<(Location, Arc<Volume>)>,
+    // That of the folder it delivers into, as that is known now. The job
+    // writes nothing there before its move, so it only has a say in the
+    // names the job's files take.
+    pub lands_on: Option<Arc<Volume>>,
+}
 
 // The writers of the volumes `working_dir` and `output_dir` lie on, for the
 // job `key`. `buffers` counts the job among those writing to each volume
@@ -148,13 +158,14 @@ pub fn job_disk(
     capacity: &StorageCapacity,
     probes: &VolumeProbes,
     key: u64,
-    working_dir: &Path,
-    output_dir: Option<&Path>,
+    working_dir: &Location,
+    output_dir: Option<&Location>,
     buffers: &Arc<VolumeBuffers>,
-    read: &[(PathBuf, Arc<Volume>)],
+    read: &ReadVolumes,
 ) -> JobDisk {
-    let volume_of = |dir: &Path| {
-        read.iter()
+    let volume_of = |dir: &Location| {
+        read.at
+            .iter()
             .find(|(at, _)| at == dir)
             .map_or_else(|| capacity.volume(dir), |(_, volume)| Arc::clone(volume))
     };
@@ -179,12 +190,13 @@ pub fn job_disk(
             capacity.volume_reads(&other);
             let output = writers.submitter(&other, key);
             probes.first_seen(writers, &writers.owner, &other, dir);
-            (dir.to_path_buf(), output)
+            (dir.clone(), output)
         })
     });
     JobDisk {
         working,
         output,
+        lands_on: read.lands_on.clone(),
         _writing: Some(Arc::new(writing)),
     }
 }
@@ -222,7 +234,7 @@ impl std::fmt::Debug for Writing {
 type Probe = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
 
 // What makes a volume's probe, given a directory on it that is there.
-type MakeProbe = dyn Fn(Arc<Volume>, PathBuf) -> Probe + Send + Sync;
+type MakeProbe = dyn Fn(Arc<Volume>, Location) -> Probe + Send + Sync;
 
 // What gives each volume its first write rate: the first time a job is
 // given a volume's writer, the volume's probe is left with that writer for
@@ -249,7 +261,7 @@ impl VolumeProbes {
         })
     }
 
-    pub fn with(probe: impl Fn(Arc<Volume>, PathBuf) -> Probe + Send + Sync + 'static) -> Self {
+    pub fn with(probe: impl Fn(Arc<Volume>, Location) -> Probe + Send + Sync + 'static) -> Self {
         Self {
             probe: Some(Arc::new(probe)),
             seen: Default::default(),
@@ -269,11 +281,16 @@ impl VolumeProbes {
         writers: &VolumeWriters,
         owner: &Owner,
         volume: &Arc<Volume>,
-        dir: &Path,
+        dir: &Location,
     ) {
         let Some(probe) = &self.probe else {
             return;
         };
+        // What the network gives a share now says nothing of what it gives
+        // later, so none is measured.
+        if dir.share_key().is_some() {
+            return;
+        }
         {
             let mut seen = self
                 .seen
@@ -284,10 +301,11 @@ impl VolumeProbes {
             }
             seen.push(Arc::clone(volume));
         }
-        let (probe, probed, under) = (Arc::clone(probe), Arc::clone(volume), dir.to_path_buf());
+        let (probe, probed, under) = (Arc::clone(probe), Arc::clone(volume), dir.clone());
         writers.volume_submitter(volume, owner).when_idle(move || {
+            // The probe writes through a path of its own.
             if let Some(dir) = probed_dir(&under) {
-                let _ = probe(probed, dir.to_path_buf())();
+                let _ = probe(probed, dir)();
             }
         });
     }
@@ -300,8 +318,17 @@ impl VolumeProbes {
 // one of the intermediate root, or of a destination's `.weaver-staging`,
 // so this is that root or that staging root, on the volume the job writes
 // to, and as writable as the job's folder had to be to be made there.
-pub fn probed_dir(job_dir: &Path) -> Option<&Path> {
-    job_dir.parent()?.ancestors().find(|dir| dir.is_dir())
+pub fn probed_dir(job_dir: &Location) -> Option<Location> {
+    let mut dir = job_dir.clone();
+    while dir.pop() {
+        if Disk::local()
+            .stat_blocking(&dir)
+            .is_ok_and(|found| found.is_folder())
+        {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 // A test's say over how the pipelines it builds write: one thread per
@@ -426,7 +453,7 @@ impl Pipeline {
         // nothing out.
         self.wake_full_disk();
         match self.pending_graph_terminals.remove(&job_id) {
-            Some(crate::pipeline::health::PendingGraphTerminal::Failed(failure)) => {
+            Some(crate::pipeline::health::PendingGraphTerminal::Failed(pending)) => {
                 let cancelling = self.shared_state.queue.read(|inner| {
                     inner
                         .jobs
@@ -436,7 +463,7 @@ impl Pipeline {
                 // Retirement blocks readmission; never apply an old
                 // failure to a job that no longer has its failed state.
                 if self.jobs.get(&job_id).is_some_and(|state| {
-                    matches!(&state.status, JobStatus::Failed { error } if error == &failure.error)
+                    matches!(&state.status, JobStatus::Failed { error } if error == &pending.failure)
                 }) {
                     if let Some(graph) = graph {
                         self.graph_jobs.insert(job_id, graph);
@@ -447,10 +474,10 @@ impl Pipeline {
                         // failure cleanup or a second history write.
                         self.pending_graph_terminals.insert(
                             job_id,
-                            crate::pipeline::health::PendingGraphTerminal::Failed(failure),
+                            crate::pipeline::health::PendingGraphTerminal::Failed(pending),
                         );
                     } else {
-                        self.continue_job_failure(job_id, failure);
+                        self.continue_job_failure(job_id, pending);
                     }
                 }
             }
@@ -556,7 +583,7 @@ impl Pipeline {
         let device = graph.device_of(&failure.path);
         tracing::warn!(
             job_id = job_id.0,
-            path = %failure.path.display(),
+            path = %failure.path,
             error = %failure.error,
             "a volume's writer could not complete a file operation"
         );
@@ -584,12 +611,12 @@ impl Pipeline {
         }
         tracing::warn!(
             job_id = job_id.0,
-            path = %failure.path.display(),
+            path = %failure.path,
             error = %failure.error,
             "a volume's writer could not complete a file operation of a stopped job"
         );
         let device = graph.device_of(&failure.path);
-        self.fail_job_on_extraction_error(job_id, disk_error(failure, device).to_extraction());
+        self.fail_job_on_extraction_error(job_id, disk_error(failure, device).into_extraction());
     }
 
     // A delivery that waited for the job's file operations looks again:
@@ -629,7 +656,9 @@ pub struct JobDisk {
     // The volume the working directory lies on.
     working: Arc<Submitter>,
     // Where the delivered files lie and their volume, when it is another.
-    output: Option<(PathBuf, Arc<Submitter>)>,
+    output: Option<(Location, Arc<Submitter>)>,
+    // The volume of the folder the job delivers into, as its disk was made.
+    lands_on: Option<Arc<Volume>>,
     // The job's place among those writing to its volumes, when the volumes'
     // buffer limits are kept for it.
     _writing: Option<Arc<Writing>>,
@@ -637,10 +666,11 @@ pub struct JobDisk {
 
 impl JobDisk {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn new(working: Arc<Submitter>, output: Option<(PathBuf, Arc<Submitter>)>) -> Self {
+    pub fn new(working: Arc<Submitter>, output: Option<(Location, Arc<Submitter>)>) -> Self {
         Self {
             working,
             output,
+            lands_on: None,
             _writing: None,
         }
     }
@@ -661,9 +691,9 @@ impl JobDisk {
     }
 
     // The writer of the volume a file under `root` lies on.
-    pub fn under(&self, root: &Path) -> &Arc<Submitter> {
+    pub fn under(&self, root: &Location) -> &Arc<Submitter> {
         match &self.output {
-            Some((output, submitter)) if root.starts_with(output) => submitter,
+            Some((output, submitter)) if root.lies_in(output) => submitter,
             _ => &self.working,
         }
     }
@@ -674,6 +704,21 @@ impl JobDisk {
 
     pub(crate) fn each(&self) -> impl Iterator<Item = &Arc<Submitter>> {
         std::iter::once(&self.working).chain(self.output.iter().map(|(_, submitter)| submitter))
+    }
+
+    // The names the job's folders take: those of the strictest of the
+    // volumes it writes to and the one it delivers to, from memory.
+    pub fn name_rules(&self) -> weaver_graph::NameRules {
+        let rules = self
+            .each()
+            .map(|submitter| submitter.volume())
+            .chain(&self.lands_on)
+            .map(|volume| volume.name_rules())
+            .fold(NameRules::HOST, NameRules::stricter);
+        match rules {
+            NameRules::Portable => weaver_graph::NameRules::Portable,
+            NameRules::Windows => weaver_graph::NameRules::Windows,
+        }
     }
 
     // Everything the job submitted so far, on every volume it writes to.
@@ -733,7 +778,7 @@ impl JobDisk {
         self.each().any(|submitter| submitter.failed())
     }
 
-    pub(crate) fn heard_refusal(&self, root: &Path) {
+    pub(crate) fn heard_refusal(&self, root: &Location) {
         self.under(root).heard_refusal();
     }
 

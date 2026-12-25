@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_jobs::jobs::working_dir::{
@@ -332,12 +333,17 @@ async fn the_folders_weaver_marked_are_still_its_own_after_a_move() {
             .unwrap();
         let working = old.join("data/intermediate/job");
         std::fs::create_dir_all(&working).unwrap();
-        mark_weaver_owned_working_dir(&old.join("data/intermediate"), &working, JobId(9)).unwrap();
+        mark_weaver_owned_working_dir(
+            &Location::local(old.join("data/intermediate")),
+            &Location::local(&working),
+            JobId(9),
+        )
+        .unwrap();
         // More delivered folders than a page takes, and one that is gone.
         for id in 1..=5 {
             let delivered = old.join(format!("complete/{id}"));
             std::fs::create_dir_all(&delivered).unwrap();
-            mark_weaver_owned_output_dir(&delivered, JobId(id)).unwrap();
+            mark_weaver_owned_output_dir(&Location::local(&delivered), JobId(id)).unwrap();
             history(db, id as i64, delivered.to_str().unwrap(), None);
         }
         std::fs::remove_dir_all(old.join("complete/2")).unwrap();
@@ -347,11 +353,11 @@ async fn the_folders_weaver_marked_are_still_its_own_after_a_move() {
             db.follow_app_root_in(&app_root(&new), 2).unwrap(),
             AppRootOutcome::Moved(vec![moved("settings", 1), moved("job_history", 5)])
         );
-        let intermediate = new.join("data/intermediate");
+        let intermediate = Location::local(new.join("data/intermediate"));
         assert!(owned_working_directory(&intermediate, &intermediate.join("job")).is_ok());
         for id in [1, 3, 4, 5] {
             assert_eq!(
-                output_dir_owner(&new.join(format!("complete/{id}"))),
+                output_dir_owner(&Location::local(new.join(format!("complete/{id}")))),
                 Some(OutputDirOwner::Job(JobId(id)))
             );
         }
@@ -388,6 +394,8 @@ const NOT_APP_PATHS: &[(&str, &str)] = &[
     ("job_history", "output_share_path"),
     ("job_share_sends", "dest_dir"),
     ("job_share_sends", "file_rel"),
+    // Below the folder on the share the job was sent to.
+    ("job_sent_files", "rel_path"),
     // Below the job's own folder.
     ("graph_held_parts", "spool_path"),
     ("job_history_archived_files", "rel_path"),

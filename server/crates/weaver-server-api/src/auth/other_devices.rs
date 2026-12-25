@@ -12,6 +12,7 @@ use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 
 use crate::auth::{graphql_error, internal_error};
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 fn refused(code: PairingErrorCode) -> Error {
     let message = match code {
@@ -26,7 +27,7 @@ fn refused(code: PairingErrorCode) -> Error {
         | PairingErrorCode::TooManyDevices
         | PairingErrorCode::Internal => "the device could not be paired",
     };
-    graphql_error(code.as_str(), message)
+    graphql_error(RefusalCode::Pairing(code), message)
 }
 
 /// What kind of device is paired.
@@ -117,10 +118,16 @@ impl From<Pairing> for PairingState {
     }
 }
 
+crate::selected_field::selected_fields! {
+    OtherDevicesField of "OtherDevices" {
+        Devices => "devices",
+    }
+}
+
 pub(crate) async fn list(ctx: &Context<'_>) -> Result<OtherDevices> {
     let enabled = ctx.data::<RuntimeSecurityConfig>()?.other_devices_allowed();
     // The rows are read only when they are asked for.
-    let devices = if ctx.look_ahead().field("devices").exists() {
+    let devices = if OtherDevicesField::Devices.asked(&ctx.look_ahead()) {
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(move || db.paired_devices(), state_error).await?
     } else {

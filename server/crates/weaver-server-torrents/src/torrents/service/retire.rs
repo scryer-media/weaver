@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::checkpoints::LaneSave;
+use super::cause::InvalidCause;
 use super::fault::Shared;
 use super::intake::Resolving;
 use super::live::Live;
@@ -13,9 +13,10 @@ use super::{
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::JobInfo;
-use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus, job_status_from_persisted_str};
+use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus};
 use crate::jobs::report::JobReport;
 use crate::persistence::Database;
+use crate::persistence::WriteLabel;
 use crate::post_processing::facts::DeletionReason;
 use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::model::QueueEvent;
@@ -32,9 +33,9 @@ use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::Tee;
 use crate::torrents::{TorrentRecord, status};
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use weaver_server_disk::store::Location;
 pub use weaver_server_pipeline::torrents::service::resolved;
 pub(in crate::torrents) use weaver_server_pipeline::torrents::service::{
     Deletion, FilesFolder, delete_written, deletion, listed_files,
@@ -86,8 +87,6 @@ impl TorrentService {
             return;
         };
         self.fail_hold().await;
-        // The words its history and its scripts keep.
-        let error = cause.to_string();
         // What its start promised and did not land goes back.
         if let Some(intake) = &torrent.intake {
             intake.room().release_start();
@@ -95,7 +94,7 @@ impl TorrentService {
         let ended = self
             .seeding_stopped(&torrent, StoppedSeeding::Failed)
             .into_iter()
-            .chain(self.failed_event(&torrent, &error))
+            .chain(self.failed_event(&torrent, &cause))
             .collect();
         // Its slot and rank go to the torrents after it.
         self.inner.signal.want_pass();
@@ -107,7 +106,7 @@ impl TorrentService {
                 torrent,
                 leaving,
                 HistoryEnd::Failed,
-                Some(error),
+                Some(&cause),
                 written,
                 false,
                 Shown::Now,
@@ -156,7 +155,7 @@ impl TorrentService {
         tee.stop().await;
         tee.stop_checkpoints();
         drop(
-            self.queue_save(job_id, LaneSave::CheckpointLetGo, move |db| {
+            self.queue_save(job_id, WriteLabel::TorrentCheckpointLetGo, move |db| {
                 db.forget_checkpoint_failure(job_id);
                 Ok(())
             }),
@@ -175,7 +174,7 @@ impl TorrentService {
         mut torrent: Live,
         leaving: Leaving,
         status: HistoryEnd,
-        error: Option<String>,
+        cause: Option<&FailCause>,
         written: Wrote,
         deleted: bool,
         shown: Shown,
@@ -200,7 +199,7 @@ impl TorrentService {
                 }
             }
         }
-        let (report, row) = self.history_of(&torrent, status, error);
+        let (report, row) = self.history_of(&torrent, status, cause);
         Retired {
             row,
             status: status.status(),
@@ -310,18 +309,19 @@ impl TorrentService {
         &self,
         torrent: &Live,
         status: HistoryEnd,
-        error: Option<String>,
+        cause: Option<&FailCause>,
     ) -> (JobReport, crate::history::JobHistoryRow) {
         let settings = self.settings();
         let now = self.inner.clock.unix_ms();
+        let failure = cause.map(FailCause::job_failure);
         let mut report = report(
             self.view(&settings, torrent, now),
-            job_status_from_persisted_str(status.as_str(), error.as_deref()),
+            status.status().job_status(failure.clone()),
             now,
         );
-        report.shortfall = error;
+        report.shortfall = failure;
         let row = report.history_row(
-            status.as_str(),
+            status.status(),
             Some(hashes_of(&torrent.record).best().0.to_vec()),
             now,
         );
@@ -469,7 +469,7 @@ impl TorrentService {
     // waits for disk space, until the row is written.
     fn show_retiring(&self, job: &JobInfo) {
         let mut job = job.clone();
-        job.download_wait_reason = Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON.to_owned());
+        job.download_wait_reason = Some(crate::jobs::wait_reason::WaitCode::DiskSpace.into());
         self.inner
             .retiring
             .lock()
@@ -632,9 +632,7 @@ impl TorrentService {
         // A move of its files and its removal never overlap: one under way
         // refuses the other, each seen under the live lock.
         if torrent.moving.is_some() {
-            return Err(ActionError::Invalid(
-                "the torrent's files are moving; remove it once the move ends".to_owned(),
-            ));
+            return Err(ActionError::Invalid(InvalidCause::MovingItsFiles));
         }
         torrent.removing = true;
         Ok(())
@@ -705,7 +703,7 @@ impl TorrentService {
         let moves = torrent.record.move_to.as_ref().filter(|_| delete_files);
         written.deletion.download_dir = moves
             .and(torrent.record.save_path.as_deref())
-            .map(PathBuf::from);
+            .map(Location::from_text);
         // The job's outcome: complete, or cut short. Its unpacking's never
         // changes it.
         let status = if torrent.complete() {
@@ -783,7 +781,7 @@ impl TorrentService {
         });
         read.await.unwrap_or_else(|error| {
             tracing::warn!(error = %error, "could not read which files the torrents removed keep; those they may share stay");
-            Kept::unread(going, &error.to_string())
+            Kept::unread(going, StateError::TaskEnded(error))
         })
     }
 
@@ -1014,7 +1012,7 @@ pub(in crate::torrents) struct WrittenOf {
     job_id: JobId,
     store: Option<Arc<TorrentStore>>,
     folder: FilesFolder,
-    work: PathBuf,
+    work: Location,
     // What its row says its unpacking placed, when its batch read that for
     // all of them at once (`Database::torrents_made`); read here otherwise.
     made: Option<MadeRead>,
@@ -1051,7 +1049,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
     let Some(store) = &of.store else {
         let outputs = match of.made.take() {
             Some(outputs) => outputs,
-            None => of.db.torrent_outputs(job_id),
+            None => of.db.torrent_outputs(job_id).map_err(Shared::from),
         };
         return Wrote {
             outputs: outputs.unwrap_or_default(),
@@ -1060,7 +1058,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
     };
     let outputs = match of.made.take() {
         Some(outputs) => outputs,
-        None => of.db.torrent_outputs(job_id),
+        None => of.db.torrent_outputs(job_id).map_err(Shared::from),
     };
     let outputs = outputs.unwrap_or_else(|error| {
         tracing::warn!(job_id = job_id.0, error = %error, "could not read what a torrent unpacked");
@@ -1080,7 +1078,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
 // them once its files were `deleted`. Its unpacking's names are listed as
 // its row keeps them; a reader looks at each on disk.
 fn completed_list(torrent: &Live, outputs: &[String], deleted: bool) -> CompletedList {
-    let root = super::files_dir(torrent).to_string_lossy().into_owned();
+    let root = super::files_dir(torrent).to_string();
     if deleted {
         return CompletedList {
             root,

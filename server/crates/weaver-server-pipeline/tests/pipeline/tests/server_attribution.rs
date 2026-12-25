@@ -90,8 +90,12 @@ async fn attribution_checkpoint_cannot_recreate_a_removed_job() {
     note_article(&mut pipeline, id, 7, 900);
     flush(&mut pipeline);
     database(&pipeline).flush_write_queue().await.unwrap();
-    let row =
-        history_row_with_output_dir(id, "Attribution removal", "complete", temp.path().into());
+    let row = history_row_with_output_dir(
+        id,
+        "Attribution removal",
+        weaver_server_pipeline::jobs::model::HistoryStatus::Complete,
+        temp.path().into(),
+    );
     database(&pipeline).archive_job(id, &row).unwrap();
     clear_floor(&mut pipeline, id);
     assert!(!dirty_jobs(&pipeline).contains(&id));

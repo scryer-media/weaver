@@ -3,6 +3,7 @@
 
 use async_graphql::{InputObject, MaybeUndefined, SimpleObject};
 
+use crate::refusal_code::RefusalCode;
 use crate::settings::types::{
     LeafGql, LeafInput, SeedingPolicyInput, SeedingPolicySettings, TorrentContentLayoutGql,
 };
@@ -146,6 +147,18 @@ impl CategoryInput {
             MaybeUndefined::Null => None,
             MaybeUndefined::Value(layout) => Some(layout.into()),
         };
+        if let MaybeUndefined::Value(dir) = &self.incomplete_dir {
+            weaver_server_core::settings::folders::take_folder_here(
+                dir.trim(),
+                current.and_then(|category| category.incomplete.dir()),
+            )
+            .map_err(|refused| {
+                crate::auth::graphql_error(
+                    crate::refusal_code::RefusalCode::InvalidInput,
+                    refused.to_string(),
+                )
+            })?;
+        }
         let incomplete_dir = match &self.incomplete_dir {
             MaybeUndefined::Undefined => {
                 current.and_then(|category| category.incomplete.dir().map(str::to_owned))
@@ -160,9 +173,9 @@ impl CategoryInput {
             incomplete_dir,
             incomplete_off,
         );
-        incomplete
-            .check(name)
-            .map_err(|error| crate::auth::graphql_error("INVALID_INPUT", error.to_string()))?;
+        incomplete.check(name).map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::InvalidInput, error.to_string())
+        })?;
         Ok(CategoryTorrentFields {
             seeding,
             torrent_route,

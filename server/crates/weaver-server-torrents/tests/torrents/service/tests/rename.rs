@@ -7,6 +7,7 @@ use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQuer
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::rename::RenameCode;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::store::Location;
 
 // The code a refused rename gave, or none for anything else.
 fn code(result: Result<(), ActionError>) -> Option<RenameCode> {
@@ -250,7 +251,7 @@ async fn a_folder_renamed_takes_every_file_under_it() {
 
     let missing = refusal(rig.service.rename_folder(job_id, "sub", "x").await);
     assert_eq!(
-        (missing.code, missing.message.as_str()),
+        (missing.code, missing.to_string().as_str()),
         (RenameCode::NoSuchPath, "No such folder: 'sub'.")
     );
     rig.service
@@ -259,7 +260,7 @@ async fn a_folder_renamed_takes_every_file_under_it() {
         .unwrap();
     let taken = refusal(rig.service.rename_folder(job_id, "deeper", "other").await);
     assert_eq!(
-        (taken.code, taken.message.as_str()),
+        (taken.code, taken.to_string().as_str()),
         (RenameCode::NameTaken, "The folder already exists: 'other'.")
     );
     assert_eq!(
@@ -303,7 +304,10 @@ async fn a_rename_and_a_move_refuse_each_other() {
             .moving = moving;
     };
 
-    set_moving(Some(Moving::Dir(rig.dir.path().join("elsewhere")))).await;
+    set_moving(Some(Moving::Dir(Location::local(
+        rig.dir.path().join("elsewhere"),
+    ))))
+    .await;
     for refused in [
         rig.service.rename_file(job_id, 0, "x.bin").await,
         rig.service.rename_folder(job_id, "sub", "x").await,
@@ -626,7 +630,7 @@ async fn a_written_file_renamed_is_deleted_at_its_new_name() {
     rig.service.stop().await;
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &rig.dir.path().join("work"),
+        &Location::local(rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
@@ -654,9 +658,13 @@ async fn names_given_stay_through_a_retiring_start_and_go_with_the_row() {
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-        .await
-        .unwrap();
+    crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     assert!(rig.db.get_job_history(job_id.0).unwrap().is_some());
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     assert!(files_under(&dir).is_empty(), "{:?}", files_under(&dir));

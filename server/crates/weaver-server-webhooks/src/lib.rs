@@ -22,7 +22,7 @@ pub use model::{
 };
 pub use refusal::{
     BasicField, HeaderProblem, HeaderReason, TemplateField, TemplateProblem, TemplateProblemCode,
-    WebhookRefusal,
+    WebhookRefusal, WebhookRefusalCode,
 };
 pub use service::{Preview, RouteChoice, TestResult, WebhookService, new_signing_secret};
 pub use store::webhook_identities;

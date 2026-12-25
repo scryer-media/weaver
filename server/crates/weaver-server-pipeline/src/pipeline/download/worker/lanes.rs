@@ -924,10 +924,10 @@ impl Pipeline {
                         1,
                     );
                 }
-                let failure = DownloadFailure::from_lane_acquire_failure(error.nntp_error());
                 // A refusal one server gave is that server's answer for the
                 // articles, so the result names it the way a fetch would.
                 let source_server_idx = error.server().map(|server| server.0);
+                let failure = DownloadFailure::from_lane_acquire_failure(refusal_of(error));
                 let policy_blocked = failure.kind == DownloadFailureKind::ServerQuota;
                 let DownloadBatchLease {
                     lane_id,
@@ -1254,5 +1254,25 @@ impl Pipeline {
         self.publish_active_stage_metrics();
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         self.audit_lane_holdings();
+    }
+}
+
+// What the server or its connection answered a lane that did not open.
+// Capacity, selection and an empty candidate list are the lane's own.
+fn refusal_of(
+    error: weaver_nntp::client::BlockingBodyLaneAcquireError,
+) -> Option<weaver_nntp::NntpError> {
+    use weaver_nntp::client::BlockingBodyLaneAcquireError as Refused;
+
+    match error {
+        Refused::ProviderCapacity(error)
+        | Refused::RouteCapacity(error)
+        | Refused::Other(error)
+        | Refused::CredentialsRefused { error, .. }
+        | Refused::GroupsNotCarried { error, .. } => Some(error),
+        Refused::LocalCapacity
+        | Refused::ServerRecovering
+        | Refused::NoEligibleServer
+        | Refused::SelectionContended => None,
     }
 }

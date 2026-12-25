@@ -172,8 +172,10 @@ pub(super) fn canonical(name: &str) -> Result<String> {
 fn refused(refusal: store::NameRefusal) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
     let (message, reason) = match refusal {
-        store::NameRefusal::Name => ("Enter a local .i2p name.", "I2P_NAME_INVALID"),
-        store::NameRefusal::Destination => ("Invalid I2P destination.", "I2P_DESTINATION_INVALID"),
+        store::NameRefusal::Name => ("Enter a local .i2p name.", I2pReason::NameInvalid),
+        store::NameRefusal::Destination => {
+            ("Invalid I2P destination.", I2pReason::DestinationInvalid)
+        }
     };
     invalid_input(message).extend_with(|_, extensions| extensions.set("reason", reason))
 }
@@ -192,6 +194,21 @@ struct I2pName {
     address_base64: String,
 }
 
+// What a page of names is read for.
+crate::selected_field::selected_fields! {
+    I2pNamesPageField of "I2pNamesPage" {
+        Items => "items",
+        More => "more",
+    }
+}
+
+// What a name is read for beside its key.
+crate::selected_field::selected_fields! {
+    I2pNameField of "I2pName" {
+        AddressBase64 => "addressBase64",
+    }
+}
+
 pub(super) async fn read_names(
     ctx: &Context<'_>,
     after: Option<String>,
@@ -200,17 +217,17 @@ pub(super) async fn read_names(
     let after = after.as_deref().map(canonical).transpose()?;
     let after = after.as_deref();
     let limit = limit as usize;
-    let items = ctx.look_ahead().field("items");
+    let items = I2pNamesPageField::Items.within(&ctx.look_ahead());
     let db = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
     if !items.exists() {
-        let more = ctx.look_ahead().field("more").exists()
+        let more = I2pNamesPageField::More.asked(&ctx.look_ahead())
             && db.more_names(after, limit).await.map_err(unavailable)?;
         return Ok(I2pNamesPage {
             items: Vec::new(),
             more,
         });
     }
-    if !items.field("addressBase64").exists() {
+    if !I2pNameField::AddressBase64.asked(&items) {
         let page = db.name_keys(after, limit).await.map_err(unavailable)?;
         return Ok(I2pNamesPage {
             items: page

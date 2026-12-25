@@ -5,8 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
-import { PrimaryButton, SecondaryButton } from "../../components/controls";
-import { Dialog } from "../../components/Dialog";
+import { PrimaryButton } from "../../components/controls";
+import { Dialog, DismissButton } from "../../components/Dialog";
 import { EM_DASH } from "../../data/format";
 import { useTorrentsAvailable } from "../../data/use-torrents-shown";
 import { formatRunDuration } from "../../data/script-runs";
@@ -149,9 +149,9 @@ export function WebhookTestDialog({
       onDismiss={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose}>
+          <DismissButton onClick={onClose}>
             {t("next.networking.close")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             icon="test"
             disabled={sending || event === null}

@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use crate::persistence::WriteLabel;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection};
 use tracing::log::LevelFilter;
 use weaver_server_base::runtime::hardware_profile::{AndroidMemory, SMALL_DEVICE};
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::persistence::database_target::DatabaseTarget;
 
@@ -160,7 +162,7 @@ impl SqliteServices {
         if let Some(parent) = path.parent()
             && !parent.is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            Disk::local().create_dir_all_blocking(&Location::local(parent))?;
         }
         Self::new_url(
             sqlite_url_with_create(&path.to_string_lossy()),
@@ -297,7 +299,7 @@ impl SqliteServices {
     )]
     pub async fn vacuum_into(&self, dest_path: &str) -> Result<(), StateError> {
         let dest_path = dest_path.to_string();
-        SqlRuntime::run_serialized_sqlite(&self.datastore(), "vacuum_into", move |pool| {
+        SqlRuntime::run_serialized_sqlite(&self.datastore(), WriteLabel::VacuumInto, move |pool| {
             let dest_path = dest_path.clone();
             async move {
                 sqlx::query("VACUUM INTO ?")

@@ -17,7 +17,7 @@ import {
   type OidcProviderForm,
 } from "@/lib/oidc-provider";
 import { SecondaryButton } from "../components/controls";
-import { onTv } from "../components/tv";
+import { onTv } from "../components/tv-frame";
 import type { FieldSpec } from "../pages/settings/framework";
 import { settingsIds } from "../testids";
 import { needsPasswordCheck } from "./PasswordCheckDialog";

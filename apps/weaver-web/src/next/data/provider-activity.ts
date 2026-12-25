@@ -104,11 +104,16 @@ export function providerActivityLabel(
         fraction: counts,
         tone: "accent",
       };
-    // A server the daemon has not classified is not worth inventing a word
-    // for; idle is what the rail said before any of this existed.
-    default:
+    case "idle":
       return {
         word: t("next.rail.idle"),
+        cause: null,
+        fraction: counts,
+        tone: "inert",
+      };
+    default:
+      return {
+        word: t("next.security.unknown"),
         cause: null,
         fraction: counts,
         tone: "inert",

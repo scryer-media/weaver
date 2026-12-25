@@ -22,6 +22,7 @@ use weaver_server_core::runtime::shutdown_steps::{
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, Pipeline, SchedulerHandle};
+use weaver_server_disk::store::Location;
 
 pub(crate) async fn run(
     config: Config,
@@ -79,7 +80,8 @@ pub(crate) async fn run(
         || (db
             .get_setting(weaver_server_core::security::SETTING_INSTALL_GENERATION)?
             .as_deref()
-            == Some(weaver_server_core::security::AUTHENTICATED_INSTALL_GENERATION)
+            .and_then(weaver_server_core::security::InstallGeneration::from_stored)
+            == Some(weaver_server_core::security::InstallGeneration::Authenticated)
             && stored_revision.is_none()
             && stored_mode.is_none());
     security.apply_stored_access_policy_revision(
@@ -125,10 +127,7 @@ pub(crate) async fn run(
             // eligibility before serving so later credential damage cannot
             // accidentally reopen first-run setup.
             db.delete_setting(weaver_server_core::auth::repository::SETUP_PENDING_SETTING_KEY)?;
-            db.set_setting(
-                weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY,
-                "configured",
-            )?;
+            db.mark_initial_setup_completed(chrono::Utc::now().timestamp())?;
             db.set_setting(
                 weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
                 weaver_server_core::security::PolicyRevision::Authenticated.as_str(),
@@ -148,8 +147,8 @@ pub(crate) async fn run(
         );
     }
     let data_dir = PathBuf::from(&config.data_dir);
-    let intermediate_dir = PathBuf::from(config.intermediate_dir());
-    let complete_dir = PathBuf::from(config.complete_dir());
+    let intermediate_dir = Location::from_text(&config.intermediate_dir());
+    let complete_dir = Location::from_text(&config.complete_dir());
 
     // Normalize: ensure leading slash, strip trailing slashes.
     let base_url = format!("/{}", base_url.trim_matches('/'));
@@ -160,7 +159,7 @@ pub(crate) async fn run(
     };
 
     let (profile, late_classification) =
-        weaver_server_core::runtime::detect_startup_profile(&data_dir).await;
+        weaver_server_core::runtime::detect_startup_profile(&Location::local(&data_dir)).await;
     let wiring::RuntimeContext { profile, backlog } = wiring::build_runtime_context(profile);
     let system_profile = Arc::new(std::sync::RwLock::new(profile.clone()));
 
@@ -182,8 +181,8 @@ pub(crate) async fn run(
         db.clone(),
         weaver_server_core::post_processing::quota_events::QuotaEventDirs {
             data: data_dir.clone(),
-            intermediate: intermediate_dir.clone(),
-            complete: complete_dir.clone(),
+            intermediate: PathBuf::from(intermediate_dir.to_string()),
+            complete: PathBuf::from(complete_dir.to_string()),
         },
     );
     let proxy_db = db.clone();
@@ -219,8 +218,8 @@ pub(crate) async fn run(
             db.clone(),
             weaver_server_core::post_processing::quota_events::QuotaEventDirs {
                 data: data_dir.clone(),
-                intermediate: intermediate_dir.clone(),
-                complete: complete_dir.clone(),
+                intermediate: PathBuf::from(intermediate_dir.to_string()),
+                complete: PathBuf::from(complete_dir.to_string()),
             },
         )
     });
@@ -837,7 +836,7 @@ pub(crate) async fn run(
     let _disk_probe_task = {
         let handle = handle.clone();
         let system_profile = Arc::clone(&system_profile);
-        let probe_dir = disk_probe_dir;
+        let probe_dir = Location::local(disk_probe_dir);
         // Opens the gate however this task ends, a failed probe included,
         // so nothing waits on it forever.
         let opener = weaver_server_core::runtime::StartupDiskGateOpener::new(startup_disk_work);
@@ -1172,7 +1171,10 @@ mod restore_ticket_tests {
                     paused_resume_status: None,
                     paused_resume_download_state: None,
                     paused_resume_post_state: None,
-                    working_dir: PathBuf::from(format!("restore-fixture/{}", job_id.0)),
+                    working_dir: Location::local(PathBuf::from(format!(
+                        "restore-fixture/{}",
+                        job_id.0
+                    ))),
                     restart: None,
                 },
             });
@@ -1184,11 +1186,10 @@ mod restore_ticket_tests {
             first_view.iter().map(|job| job.job_id).collect::<Vec<_>>(),
             vec![JobId(42), JobId(7)]
         );
-        assert!(
-            first_view
-                .iter()
-                .all(|job| { job.download_wait_reason.as_deref() == Some("Restoring saved job") })
-        );
+        assert!(first_view.iter().all(|job| {
+            job.download_wait_reason
+                == Some(weaver_server_core::jobs::wait_reason::WaitCode::Restoring.into())
+        }));
         handle.pause_job(JobId(42)).await.unwrap();
         handle.cancel_job(JobId(7)).await.unwrap();
         // Still listed: a cancelled job leaves the queue only once its
@@ -1249,7 +1250,6 @@ fn prepare_credentialless_legacy_migration(
     db: &Database,
     explicit_migration: bool,
 ) -> Result<(), weaver_server_core::StateError> {
-    use weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY;
     use weaver_server_core::security::{PolicyRevision, SETTING_SECURITY_POLICY_REVISION};
 
     if explicit_migration
@@ -1259,7 +1259,8 @@ fn prepare_credentialless_legacy_migration(
                 .map(PolicyRevision::from_stored),
             None | Some(Some(PolicyRevision::Legacy))
         )
-        && db.get_setting(SETUP_COMPLETED_SETTING_KEY)?.is_none()
+        && db.initial_setup_completion()?
+            == weaver_server_core::auth::repository::SetupCompletion::NotCompleted
         && db.get_auth_credentials()?.is_none()
     {
         // This persists the authenticated revision and pending claim together,
@@ -1326,7 +1327,7 @@ mod migration_tests {
                             .unwrap();
                     }
                     if completed {
-                        db.set_setting(SETUP_COMPLETED_SETTING_KEY, "configured")
+                        db.set_setting(SETUP_COMPLETED_SETTING_KEY, "1700000000")
                             .unwrap();
                     }
                     prepare_credentialless_legacy_migration(&db, explicit).unwrap();

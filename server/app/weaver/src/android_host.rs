@@ -25,7 +25,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use weaver_server_core::auth::{RandomSource, hash_api_key};
-use weaver_server_core::jobs::model::{OPERATOR_CANCELLED_ERROR, job_status_from_persisted_str};
+#[cfg(test)]
+use weaver_server_core::jobs::job_failure::JobFailure;
+#[cfg(test)]
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::jobs::{JobStatus, Protocol};
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
@@ -105,9 +108,7 @@ fn finished_status(protocol: Protocol, status: &JobStatus) -> Option<FinishedSta
         JobStatus::Complete if protocol != Protocol::Torrent => Some(FinishedStatus::Complete),
         JobStatus::Partial if protocol != Protocol::Torrent => Some(FinishedStatus::Partial),
         JobStatus::Failed { error } => {
-            let cancelled = error == OPERATOR_CANCELLED_ERROR
-                || *status == job_status_from_persisted_str("cancelled", None);
-            (!cancelled).then_some(FinishedStatus::Failed)
+            (!error.code().is_cancel()).then_some(FinishedStatus::Failed)
         }
         _ => None,
     }
@@ -718,6 +719,8 @@ mod wiring {
     use weaver_server_core::jobs::JobId;
     use weaver_server_core::jobs::handle::{Hold, HoldOrigin, HoldOwner};
     use weaver_server_core::torrents::service::{FinishedTorrent, TorrentService};
+    #[cfg(target_os = "android")]
+    use weaver_server_disk::store::{Disk, Location};
 
     use super::*;
 
@@ -1069,7 +1072,7 @@ mod wiring {
                 .ok()
                 .and_then(|fd| fd.parse().ok());
             let file = tokio::task::spawn_blocking(move || {
-                std::fs::create_dir_all(&dir)?;
+                Disk::local().create_dir_all_blocking(&Location::local(dir.as_path()))?;
                 instance_lock::acquire(&dir, inherited, || {
                     info!("waiting for the previous Weaver server to finish shutting down");
                 })
@@ -1479,11 +1482,11 @@ mod tests {
     #[test]
     fn a_failure_is_reported_and_a_cancelled_download_is_not() {
         let failed = JobStatus::Failed {
-            error: "too many articles missing".into(),
+            error: JobFailure::missing_articles("too many articles missing"),
         };
         let cancelled = [
-            job_status_from_persisted_str("cancelled", None),
-            job_status_from_persisted_str("cancelled", Some(OPERATOR_CANCELLED_ERROR)),
+            HistoryStatus::Cancelled.job_status(None),
+            HistoryStatus::Cancelled.job_status(Some(JobFailure::OperatorCancelled)),
         ];
         for protocol in [Protocol::Nzb, Protocol::Torrent] {
             assert_eq!(

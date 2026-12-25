@@ -387,20 +387,24 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_port_mappers_vote_as_one_router() {
-        use crate::upnp::{PortmapProtocol::Tcp, PortmapTransport};
+        use crate::upnp::{PortmapProtocol::Tcp, PortmapTransport, Unmapped};
         let now = Instant::now();
         let ips = ExternalIps::new(now);
-        let mapped = |transport, external_ip, error: Option<&str>| PortMapped {
+        let mapped = |transport, external_ip, error| PortMapped {
             transport,
             protocol: Tcp,
             local_port: 6881,
             external_port: Some(6881),
             external_ip: Some(ip(external_ip)),
-            error: error.map(str::to_owned),
+            error,
         };
         // A failed mapping says nothing of our address.
         ips.on_port_mapping(
-            &mapped(PortmapTransport::Upnp, "203.0.113.9", Some("refused")),
+            &mapped(
+                PortmapTransport::Upnp,
+                "203.0.113.9",
+                Some(Unmapped::GaveUp),
+            ),
             now,
         );
         assert_eq!(ips.get(), [] as [IpAddr; 0]);

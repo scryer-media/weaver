@@ -16,25 +16,16 @@ import {
 } from "../src/lib/oidc.ts";
 import { nextEn as english } from "../src/next/i18n/en.ts";
 import { englishTranslate as t } from "./english-translate.ts";
-
-const read = (path: string) =>
-  readFileSync(
-    new URL(`../../../server/${path}`, import.meta.url),
-    "utf8",
-  ).split("#[cfg(test)]")[0]!;
+import { serverCodes } from "./refusal-codes.ts";
 
 test("every reason the server gives has its text", () => {
-  const codes = (path: string, prefix: RegExp) =>
-    [...read(path).matchAll(/"([A-Z]+(?:_[A-Z]+)+)"/g)]
-      .map((match) => match[1]!)
-      .filter((code) => prefix.test(code));
-  const served = new Set([
-    ...codes("crates/weaver-server-oidc/src/error.rs", /^(OAUTH|OIDC)_/),
-    ...codes("crates/weaver-server-core/src/auth/oidc_reason.rs", /^SIGN_IN_/),
-    ...codes("crates/weaver-server-core/src/auth/oidc_sign_in.rs", /^OIDC_/),
-  ]);
+  const served = [
+    ...serverCodes("OidcCode").values(),
+    ...serverCodes("SignInCode").values(),
+    ...serverCodes("ProviderRefusalCode").values(),
+  ];
   // The logout notice is the provider's own request; no page shows its answer.
-  const shown = [...served].filter((code) => !code.startsWith("OIDC_LOGOUT_"));
+  const shown = served.filter((code) => !code.startsWith("OIDC_LOGOUT_"));
   assert.ok(shown.length > 50);
   assert.deepEqual(shown.sort(), [...OIDC_REASONS].sort());
   for (const code of OIDC_REASONS) {

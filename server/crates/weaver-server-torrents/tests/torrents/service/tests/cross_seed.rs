@@ -4,12 +4,12 @@
 // Cross-seeds from a held torrent's files: matched, proven, linked and
 // seeded under their own identity, and refused with nothing left behind.
 
-use std::fs::File;
 use std::io;
 
 use weaver_server_cross_seed::matcher::{self, Mode};
 use weaver_server_cross_seed::prover::{self, Proof};
 use weaver_server_disk::runtime::fs::{Linked, clone_exclusive, hard_link_exclusive};
+use weaver_server_disk::store::DiskFile;
 use weaver_server_torrent_store::torrents::cross_place::{self, Links};
 use weaver_server_torrent_store::torrents::model::{
     CrossSeed, CrossSeedOrigin, LinkKind, WritePolicy,
@@ -38,7 +38,7 @@ struct Mount {
 }
 
 impl Links for Mount {
-    fn clone_file(&self, source: &File, to: &Path) -> io::Result<Linked> {
+    fn clone_file(&self, source: &DiskFile, to: &Location) -> io::Result<Linked> {
         if self.clones {
             clone_exclusive(source, to)
         } else {
@@ -46,7 +46,7 @@ impl Links for Mount {
         }
     }
 
-    fn hard_link(&self, source: &Path, to: &Path) -> io::Result<Linked> {
+    fn hard_link(&self, source: &Location, to: &Location) -> io::Result<Linked> {
         if self.hard_links {
             hard_link_exclusive(source, to)
         } else {
@@ -811,7 +811,7 @@ async fn a_linked_file_that_changed_stops_its_cross_seed_and_is_not_written() {
     let stopped = |view: &TorrentView| {
         view.state == TorrentState::Stopped
             && view.stated == Some(Stated::Linked(LinkedFault::Changed { piece: 0 }))
-            && view.detail.as_deref() == Some(&*changed)
+            && view.detail_words().as_deref() == Some(&*changed)
     };
     view_once(service, job_id, stopped).await;
     let source_file = held.dir.join("sub/b.bin");
@@ -845,11 +845,11 @@ struct Overtaken {
 }
 
 impl Links for Overtaken {
-    fn clone_file(&self, _: &File, _: &Path) -> io::Result<Linked> {
+    fn clone_file(&self, _: &DiskFile, _: &Location) -> io::Result<Linked> {
         Ok(Linked::Unsupported)
     }
 
-    fn hard_link(&self, source: &Path, to: &Path) -> io::Result<Linked> {
+    fn hard_link(&self, source: &Location, to: &Location) -> io::Result<Linked> {
         if let Some(record) = self.first.lock().unwrap().take() {
             self.db.insert_torrent(&record, &[]).unwrap();
         }

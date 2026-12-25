@@ -3,7 +3,7 @@
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
-use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 
@@ -148,10 +148,10 @@ async fn jobs_finished_in_the_range_count_by_how_they_ended() {
         .unwrap()
         .timestamp();
     for (id, status, at) in [
-        (1, "complete", start),
-        (2, "partial", start + 60),
-        (3, "failed", start + 120),
-        (4, "complete", start - 3 * 86_400),
+        (1, HistoryStatus::Complete, start),
+        (2, HistoryStatus::Partial, start + 60),
+        (3, HistoryStatus::Failed, start + 120),
+        (4, HistoryStatus::Complete, start - 3 * 86_400),
     ] {
         harness.insert_history_row(&finished_row(id, status, at));
     }
@@ -216,7 +216,7 @@ async fn an_empty_ledger_reads_as_zero() {
     );
 }
 
-fn finished_row(id: u64, status: &str, at: i64) -> weaver_server_core::JobHistoryRow {
+fn finished_row(id: u64, status: HistoryStatus, at: i64) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
         output_share: None,
         failure: None,
@@ -224,7 +224,8 @@ fn finished_row(id: u64, status: &str, at: i64) -> weaver_server_core::JobHistor
         job_id: id,
         job_hash: None,
         name: format!("job-{id}"),
-        status: status.to_string(),
+        status,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -244,8 +245,7 @@ fn finished_row(id: u64, status: &str, at: i64) -> weaver_server_core::JobHistor
 }
 
 // The Overview's finished count links to History from the same start; the
-// two must agree. History shows a cancelled job as failed, and a paused row
-// has not finished.
+// two must agree. History shows a cancelled job as failed.
 #[tokio::test]
 async fn the_finished_count_matches_the_history_it_links_to() {
     let harness = TestHarness::new().await;
@@ -256,13 +256,11 @@ async fn the_finished_count_matches_the_history_it_links_to() {
         .unwrap()
         .timestamp();
     for (id, status) in [
-        (1, "complete"),
-        (2, "failed"),
-        (3, "cancelled"),
-        (4, "paused"),
+        (1, HistoryStatus::Complete),
+        (2, HistoryStatus::Failed),
+        (3, HistoryStatus::Cancelled),
     ] {
-        // As stored: no writer uses `paused`.
-        harness.insert_stored_history_row(&finished_row(id, status, start + 3_600 + id as i64));
+        harness.insert_history_row(&finished_row(id, status, start + 3_600 + id as i64));
     }
     let response = harness
         .execute_with_variables(
@@ -369,22 +367,17 @@ async fn integrity_reads_the_job_ledger_and_the_history() {
         .unwrap()
         .timestamp();
     for (id, status, at, available, fetched) in [
-        (1, "complete", noon, 100, 0),
-        (2, "failed", noon + 60, 40, 40),
-        (3, "failed", noon - 30 * 86_400, 7, 7),
+        (1, HistoryStatus::Complete, noon, 100, 0),
+        (2, HistoryStatus::Failed, noon + 60, 40, 40),
+        (3, HistoryStatus::Failed, noon - 30 * 86_400, 7, 7),
     ] {
         let mut row = finished_row(id, status, at);
         row.optional_recovery_bytes = available;
         row.optional_recovery_downloaded_bytes = fetched;
+        row.failure_cause = (id == 2)
+            .then(|| weaver_server_core::jobs::job_failure::JobFailureCode::RepairFailed.into());
         harness.insert_history_row(&row);
     }
-    harness
-        .db
-        .set_history_failure_kind(
-            2,
-            Some(weaver_server_core::history::HistoryFailureKind::Repair),
-        )
-        .unwrap();
     let response = harness
         .execute_with_variables(
             INTEGRITY,
@@ -457,7 +450,7 @@ async fn integrity_history_figures_start_where_the_ledger_does() {
         (2, noon(day(2024, 5, 1).unwrap()), 5),
         (3, noon(day(2024, 5, 2).unwrap()), 40),
     ] {
-        let mut row = finished_row(id, "failed", at);
+        let mut row = finished_row(id, HistoryStatus::Failed, at);
         row.optional_recovery_bytes = recovery;
         harness.insert_history_row(&row);
     }

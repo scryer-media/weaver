@@ -44,6 +44,7 @@ use crate::torrents::{ContentLayout, TorrentSource, TorrentTracker};
 use crate::torrents::{UnpackCause, UnpackEnd, UnpackResult};
 use bytes::Bytes;
 use weaver_server_base::clock::{ManualClock, RuntimeClock};
+use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::{ResumePeers, Session, TorrentVersion, TrackerAnnounce};
@@ -63,6 +64,7 @@ mod magnet;
 mod magnet_metadata;
 mod memory;
 mod moves;
+mod on_a_share;
 mod one_add;
 mod pass;
 mod pass_old;
@@ -215,7 +217,18 @@ fn service_over(
 ) -> TorrentService {
     // Its working root lies under `dir`, as the daemon's lies under its data
     // directory: a restart over `dir` finds what the last run left there.
-    job_env.work = dir.join("work");
+    job_env.work = Location::local(dir.join("work"));
+    service_working_in(db, dir, routes, job_env, clock)
+}
+
+// `service_over`, its working root the one `job_env` names.
+fn service_working_in(
+    db: &Database,
+    dir: &Path,
+    routes: Arc<dyn Routes>,
+    job_env: JobEnv,
+    clock: Arc<dyn Clock>,
+) -> TorrentService {
     let sessions = Sessions::new(routes, env(&dir.join("sessions")), db.clone());
     let settings = TorrentSettings {
         upload_cap: None,
@@ -279,13 +292,13 @@ fn names_in(dir: &Path) -> Vec<String> {
 // beside it.
 fn finish_retiring(
     db: &Database,
-    work: &Path,
+    work: &Location,
 ) -> Result<
     Vec<weaver_server_torrent_store::torrents::history_persistence::RetiringHistory>,
     crate::StateError,
 > {
     let roots = weaver_server_torrent_store::torrents::protected::Roots {
-        complete: &work.with_file_name("complete"),
+        complete: &work.parent().unwrap().join("complete"),
         work,
     };
     weaver_server_torrent_store::torrents::service::finish_retiring(db, roots)
@@ -340,7 +353,7 @@ impl Routes for Counted {
         &self,
         plan: &crate::torrents::sessions::RoutePlan,
         peers: usize,
-    ) -> Result<crate::torrents::sessions::OpenLeg, String> {
+    ) -> Result<crate::torrents::sessions::OpenLeg, crate::torrents::leg_fault::LegFault> {
         self.routes.open(plan, peers).await
     }
 
@@ -351,7 +364,8 @@ impl Routes for Counted {
     async fn fetch_blocklist(
         &self,
         url: &reqwest::Url,
-    ) -> Result<crate::torrents::sessions::IpRanges, String> {
+    ) -> Result<crate::torrents::sessions::IpRanges, crate::torrents::leg_fault::BlocklistFetchFault>
+    {
         self.routes.fetch_blocklist(url).await
     }
 }

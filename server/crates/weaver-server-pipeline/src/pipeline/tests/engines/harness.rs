@@ -10,7 +10,6 @@
 // or failed; a round that changes nothing ends it too, with the job's state
 // in the panic.
 
-use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::JobsArchivePasswordInternalQueries;
 use crate::jobs::JobsDownloadSummaryPersistenceInternalQueries;
@@ -27,7 +26,7 @@ use super::super::{
     checkpoint_plan, insert_active_job, job_status_for_assert, new_direct_pipeline_with_backlog,
     pump_pipeline_runtime_queues, retire_pipeline_database,
 };
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::jobs::model::{FileSpec, JobSpec, JobStatus, SegmentSpec};
 use crate::pipeline::download::DownloadWork;
 use crate::pipeline::extraction::ExtractionLimits;
@@ -37,6 +36,7 @@ use crate::pipeline::{
     YencLayoutAssertions,
 };
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+use weaver_server_disk::store::{Disk, Location};
 
 pub fn health_milli(total: u64, failed_bytes: u64) -> u32 {
     crate::pipeline::health_milli(total, failed_bytes)
@@ -1198,7 +1198,7 @@ pub struct GraphView {
     // kind of object it was.
     pub shelved_by: BTreeMap<weaver_graph::NodeId, (String, u64)>,
     // Every file each object's envelopes lay in at any look, by node.
-    pub shelf_files: BTreeMap<weaver_graph::NodeId, BTreeSet<std::path::PathBuf>>,
+    pub shelf_files: BTreeMap<weaver_graph::NodeId, BTreeSet<Location>>,
     // The time the looks themselves took, which a run's time is not.
     pub observed: std::time::Duration,
     // What the job's report showed at each look, its status and whether it
@@ -1327,17 +1327,6 @@ fn tree_look(job: &crate::pipeline::graph::job::GraphJob, files: &[FileSpec]) ->
     }
 }
 
-// The file a path names: its inode, where the platform has one.
-#[cfg(unix)]
-fn file_id(meta: &std::fs::Metadata) -> u64 {
-    std::os::unix::fs::MetadataExt::ino(meta)
-}
-
-#[cfg(not(unix))]
-fn file_id(_meta: &std::fs::Metadata) -> u64 {
-    0
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemberFile {
     pub inodes: BTreeSet<u64>,
@@ -1416,7 +1405,7 @@ impl GraphView {
 pub struct Outcome {
     pub status: Option<JobStatus>,
     pub failure: Option<String>,
-    pub failure_kind: Option<HistoryFailureKind>,
+    pub failure_cause: Option<JobFailureCode>,
     // The reason the job's history row keeps: a failed job's error, or why
     // a partial one is short.
     pub history_error: Option<String>,
@@ -1569,7 +1558,112 @@ async fn try_run_then(
     scenario: &Scenario,
     after: impl AsyncFnOnce(&mut Pipeline, &Path),
 ) -> Result<Outcome, Stall> {
-    let (_temp_dir, mut pipeline, complete_dir) = admit(scenario).await;
+    let (_temp_dir, pipeline, complete_dir) = admit(scenario).await;
+    drive_out(scenario, pipeline, &complete_dir, after).await
+}
+
+// Where a run keeps its things: the two roots, each as a setting names it,
+// and on this machine the folder of the database and the data folder.
+pub struct Roots<'a> {
+    pub beside: &'a Path,
+    pub intermediate: std::path::PathBuf,
+    pub complete: std::path::PathBuf,
+}
+
+impl Roots<'_> {
+    async fn pipeline(&self, scenario: &Scenario) -> Pipeline {
+        let (mut pipeline, _, _) = super::super::new_direct_pipeline_at_roots(
+            self.beside.join("data"),
+            self.intermediate.clone(),
+            self.complete.clone(),
+            self.beside.join("weaver.db"),
+            16 * 1024 * 1024,
+            1,
+            None,
+        )
+        .await;
+        scenario.prepare(&mut pipeline);
+        pipeline
+    }
+
+    // The job admitted and activated as the queue does it, folder, marker
+    // and all.
+    async fn admitted(&self, scenario: &Scenario) -> Pipeline {
+        let mut pipeline = self.pipeline(scenario).await;
+        let spec = scenario.spec();
+        let nzb_zstd = super::super::nzb_zstd_for(&spec);
+        pipeline
+            .add_job(
+                JOB,
+                spec,
+                std::path::PathBuf::from("lantern.nzb"),
+                nzb_zstd,
+                crate::jobs::AddJobOptions::default(),
+            )
+            .await
+            .unwrap();
+        super::super::activate_job(&mut pipeline, JOB).await;
+        pipeline
+    }
+}
+
+// A run on `roots`. Each volume writes on a thread of its own, as a running
+// server's do.
+pub async fn run_at(scenario: &Scenario, roots: Roots<'_>) -> Outcome {
+    let _threads = crate::pipeline::graph::disk::threads::real();
+    let pipeline = roots.admitted(scenario).await;
+    drive_out(scenario, pipeline, &roots.complete, async |_, _| {})
+        .await
+        .unwrap_or_else(|stall| panic!("job stalled at {:?}: {}", stall.status, stall.state))
+}
+
+// [`run_at`], the server shut down once `served` articles arrived and
+// started again over the same roots. Also the articles served before it.
+pub async fn run_restarted_at(
+    scenario: &Scenario,
+    roots: Roots<'_>,
+    served: usize,
+) -> (Outcome, Vec<(u32, u32)>) {
+    let _threads = crate::pipeline::graph::disk::threads::real();
+    let mut pipeline = roots.admitted(scenario).await;
+    let mut before = Vec::new();
+    while before.len() < served {
+        let work = super::restart_fixtures::next_work(&mut pipeline, scenario)
+            .expect("an article is still queued");
+        serve_work(&mut pipeline, scenario, &work).await;
+        before.push((
+            work.segment_id.file_id.file_index,
+            work.segment_id.segment_number,
+        ));
+    }
+    pipeline.drain().await;
+    let intermediate_dir = pipeline.intermediate_dir.clone();
+    retire_pipeline_database(pipeline).await;
+
+    let mut pipeline = roots.pipeline(scenario).await;
+    let recovered = crate::operations::recover_server_state(
+        &pipeline.db,
+        &roots.beside.join("data"),
+        &intermediate_dir,
+    )
+    .await
+    .unwrap();
+    for candidate in recovered.to_restore {
+        pipeline.restore_job(candidate.request).await.unwrap();
+    }
+    super::super::hear_rewalks(&mut pipeline, JOB).await;
+    let outcome = drive_out(scenario, pipeline, &roots.complete, async |_, _| {})
+        .await
+        .unwrap_or_else(|stall| panic!("job stalled at {:?}: {}", stall.status, stall.state));
+    (outcome, before)
+}
+
+async fn drive_out(
+    scenario: &Scenario,
+    mut pipeline: Pipeline,
+    complete_dir: &Path,
+    after: impl AsyncFnOnce(&mut Pipeline, &Path),
+) -> Result<Outcome, Stall> {
     // Events the run sends are heard from admission on; nothing sent before
     // the job was admitted belongs to it.
     let (heard, kept) = hear(pipeline.event_tx.subscribe());
@@ -1675,31 +1769,28 @@ async fn try_run_then(
     super::super::settle_failed_releases(&mut pipeline).await;
     let status = job_status_for_assert(&pipeline, JOB);
     let failure = match &status {
-        Some(JobStatus::Failed { error }) => Some(error.clone()),
+        Some(JobStatus::Failed { error }) => Some(error.to_string()),
         _ => None,
     };
     pipeline.db.flush_write_queue().await.unwrap();
-    let failure_kind = pipeline
+    let failure_cause = pipeline
         .db
-        .nzbget_history_states(&[JOB.0])
+        .get_job_history(JOB.0)
         .unwrap()
-        .get(&JOB.0)
-        .and_then(|state| state.failure_kind);
+        .and_then(|row| row.failure_code());
     let history_error = pipeline
         .db
         .get_job_history(JOB.0)
         .unwrap()
         .and_then(|row| row.error_message);
     let mut files = BTreeMap::new();
-    collect(&complete_dir, &complete_dir, &mut files);
+    collect(complete_dir, complete_dir, &mut files);
     let mut retained_files = BTreeMap::new();
-    collect(
-        &pipeline.intermediate_dir,
-        &pipeline.intermediate_dir,
-        &mut retained_files,
-    );
+    if let Some(intermediate_dir) = pipeline.intermediate_dir.local_path() {
+        collect(intermediate_dir, intermediate_dir, &mut retained_files);
+    }
     let mut empty = BTreeSet::new();
-    collect_empty(&complete_dir, &complete_dir, &mut empty);
+    collect_empty(complete_dir, complete_dir, &mut empty);
     let claims = scenario
         .posts
         .iter()
@@ -1731,12 +1822,12 @@ async fn try_run_then(
         Some(finished) => Some(finished),
         None => pipeline.job_report(JOB),
     };
-    after(&mut pipeline, &complete_dir).await;
+    after(&mut pipeline, complete_dir).await;
     retire_pipeline_database(pipeline).await;
     Ok(Outcome {
         status,
         failure,
-        failure_kind,
+        failure_cause,
         history_error,
         files,
         retained_files,
@@ -2293,7 +2384,9 @@ pub(in crate::pipeline::tests) fn observe(
     };
     view.looked = Some((key, members));
     view.offered = job.passwords_offered();
-    view.scratch = view.scratch.max(tree_bytes(&state.working_dir));
+    view.scratch = view
+        .scratch
+        .max(state.working_dir.local_path().map_or(0, tree_bytes));
     view.shelved = view.shelved.max(job.writer().kept_bytes());
     for (node, kept, files) in job.writer().kept_by_node() {
         let kind = tree.kind(node).map_or_default(|kind| kind.to_string());
@@ -2335,13 +2428,13 @@ pub(in crate::pipeline::tests) fn observe(
             continue;
         }
         for (member, path) in job.writer().files(node) {
-            let Ok(meta) = std::fs::metadata(path) else {
+            let Ok(look) = Disk::local().stat_blocking(path) else {
                 continue;
             };
             let seen = view.member_files.entry((node, member)).or_default();
-            seen.inodes.insert(file_id(&meta));
-            seen.shrank |= meta.len() < seen.longest;
-            seen.longest = seen.longest.max(meta.len());
+            seen.inodes.insert(look.id.map_or(0, |id| id.file));
+            seen.shrank |= look.len < seen.longest;
+            seen.longest = seen.longest.max(look.len);
         }
     }
     view.checkpoints = job.pending().tally();

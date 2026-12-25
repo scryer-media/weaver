@@ -3,6 +3,7 @@
 
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
+import { NextDataContext, type NextData } from "@/next/data/next-data";
 import { Client, CombinedError, Provider } from "urql";
 import { fromPromise, fromValue, mergeMap, pipe } from "wonka";
 import {
@@ -291,7 +292,9 @@ createRoot(document.getElementById("root")!).render(
       <MemoryRouter>
         <SettingsShellProvider {...shell}>
           <main className="mx-auto max-w-[1400px] p-8">
-            <GeneralPanel />
+            <NextDataContext.Provider value={{ torrents: "on" } as NextData}>
+              <GeneralPanel />
+            </NextDataContext.Provider>
             <div
               data-testid="appearance-list-sample"
               className="bg-wv-list text-wv-fg"

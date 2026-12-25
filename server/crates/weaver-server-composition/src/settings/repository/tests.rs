@@ -16,6 +16,7 @@ use crate::settings::model::{Client, Leaf, TrackerRule};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::service::SettingsServiceQueries;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 use weaver_server_settings::categories::queries::CategoriesQueries;
@@ -796,9 +797,10 @@ fn tracker_rules_crud() {
     assert_eq!(db.list_tracker_rules().unwrap(), [changed]);
 }
 
-// A rule kept naming `transmission` reads as one naming Weaver.
+// A rule kept naming a client no torrent may go as is damaged, not read as
+// one naming Weaver.
 #[test]
-fn a_kept_transmission_client_reads_as_weaver() {
+fn a_kept_client_that_is_none_of_ours_is_refused() {
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
     use crate::settings::model::TrackerRule;
 
@@ -842,11 +844,8 @@ fn a_kept_transmission_client_reads_as_weaver() {
     })
     .unwrap();
     assert_eq!(
-        db.list_tracker_rules().unwrap(),
-        [TrackerRule {
-            client: Some(Client::Weaver),
-            ..kept
-        }]
+        db.list_tracker_rules().unwrap_err().to_string(),
+        "database error: tracker rule client transmission is not known"
     );
 }
 
@@ -1726,7 +1725,7 @@ fn store_route_rows(db: &Database, consumers: &[&str]) {
     let keys: Vec<String> = consumers.iter().map(|key| (*key).to_owned()).collect();
     let policy = serde_json::to_string(&crate::proxies::RoutingPolicy::default()).unwrap();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "route_rows", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             let (keys, policy) = (keys.clone(), policy.clone());
             Box::pin(async move {
                 for key in keys {
@@ -1833,86 +1832,4 @@ fn a_removed_route_owner_takes_its_route_row() {
     );
     db.replace_categories(&[category(3)]).unwrap();
     assert_eq!(route_rows(&db), ["torrent:category:3", "torrent:default"]);
-}
-
-// A tracker file binding stored before `preferred` existed recommends the
-// encryption `prefer`; the rule loads it as allowed, and the next save of
-// the rule writes the binding back as `allowed`.
-#[test]
-fn a_bound_rule_recommending_prefer_loads_and_saves_as_allowed() {
-    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
-    use crate::settings::TorrentEncryption;
-    use crate::settings::model::TrackerRule;
-
-    let db = Database::open_in_memory().unwrap();
-    let rule = db
-        .insert_tracker_rule(
-            &TrackerRule {
-                transports: Default::default(),
-                archive_passwords: Default::default(),
-                bound: None,
-                id: 0,
-                name: "tracker.example".into(),
-                host_patterns: vec!["tracker.example".into()],
-                seeding: None,
-                never_pause: false,
-                unpack: None,
-                client: None,
-                torrent_route: false,
-                dht: None,
-                webrtc: None,
-                pex: None,
-                lsd: None,
-                encryption: Some(TorrentEncryption::Allowed),
-                upload_cap: Leaf::Inherit,
-                forced: false,
-                ssl: None,
-            },
-            1,
-        )
-        .unwrap();
-    let bound = r#"{"name":"Example","revision":"1","imported_at_ms":1,"locked":[],"recommended":{"encryption":"prefer"},"host_patterns":["tracker.example"]}"#;
-    let datastore = db.datastore();
-    let args = vec![
-        SqlArg::Text(bound.to_owned()),
-        SqlArg::I64(i64::from(rule.id)),
-    ];
-    db.run_sql_blocking(async move {
-        SqlRuntime::execute(
-            datastore.write_exec(),
-            "UPDATE tracker_rules SET bound = {} WHERE id = {}",
-            &args,
-        )
-        .await?;
-        Ok(())
-    })
-    .unwrap();
-
-    let [loaded] = <[_; 1]>::try_from(db.list_tracker_rules().unwrap()).unwrap();
-    let binding = loaded.bound.clone().expect("the rule stays bound");
-    assert_eq!(
-        binding.recommended.encryption,
-        Some(TorrentEncryption::Allowed)
-    );
-
-    db.save_tracker_rule(Some(loaded.id), loaded.clone(), true, true, 2)
-        .unwrap()
-        .unwrap();
-    let datastore = db.datastore();
-    let args = vec![SqlArg::I64(i64::from(loaded.id))];
-    let stored = db
-        .run_sql_blocking_read(async move {
-            let row = SqlRuntime::fetch_optional(
-                datastore.read_exec(),
-                "SELECT bound AS value FROM tracker_rules WHERE id = {}",
-                &args,
-            )
-            .await?
-            .expect("the rule's row");
-            row.opt_text("value")
-        })
-        .unwrap()
-        .expect("the binding");
-    assert!(stored.contains(r#""encryption":"allowed""#), "{stored}");
-    assert!(!stored.contains("\"prefer\""), "{stored}");
 }

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::history::event_kind::StoredEventKind;
 use crate::history::timeline::HistoryTimelineQueries;
 use crate::jobs::JobsSupportFactsPersistenceQueries;
+use crate::jobs::job_failure::JobFailureCode;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
 use std::path::PathBuf;
@@ -57,14 +60,14 @@ fn active_job(id: u64) -> ActiveJob {
         nzb_hash: [0x11; 32],
         nzb_path: PathBuf::from(format!("/srv/{SENTINEL}/{id}.nzb")),
         nzb_zstd: crate::ingest::compress_nzb_bytes(&sentinel_nzb()).unwrap(),
-        output_dir: PathBuf::from(format!("/srv/{SENTINEL}/out")),
+        output_dir: Location::local(PathBuf::from(format!("/srv/{SENTINEL}/out"))),
         created_at: 1_767_000_000,
         category: Some(SENTINEL.to_string()),
         metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())],
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Downloading,
+        download_state: crate::jobs::model::DownloadState::Downloading,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -78,7 +81,7 @@ fn record_events(db: &Database, job_id: u64, kinds: &[&str]) {
         db.insert_job_event(
             job_id,
             1_767_000_000 + index as i64,
-            kind,
+            StoredEventKind::of_stored(*kind),
             &format!("{SENTINEL} message for {kind}"),
             Some(SENTINEL),
         )
@@ -130,7 +133,8 @@ fn history_report_carries_the_outcome_and_no_names() {
             job_id: 7,
             job_hash: None,
             name: SENTINEL.to_string(),
-            status: "failed".to_string(),
+            status: HistoryStatus::Failed,
+            failure_cause: Some(JobFailureCode::RepairFailed.into()),
             error_message: Some(format!("PAR2 repair failed for {SENTINEL}.part1.rar")),
             total_bytes: 2_100,
             downloaded_bytes: 1_100,
@@ -217,8 +221,13 @@ fn live_info(id: u64) -> JobInfo {
         category: None,
         metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())].into(),
         output_dir: Some(format!("C:\\{SENTINEL}\\out")),
+        failure_cause: None,
         error: None,
-        download_wait_reason: Some(SENTINEL.to_string()),
+        download_wait_reason: Some(crate::jobs::wait_reason::WaitReason::TorrentDetail(
+            crate::jobs::wait_reason::TorrentSays::new(
+                crate::torrents::status::TorrentDetail::said(SENTINEL),
+            ),
+        )),
         download_retry_at_epoch_ms: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -280,27 +289,54 @@ fn standalone_analysis_has_no_job_section() {
 }
 
 #[test]
-fn failure_messages_reduce_to_a_cause() {
-    for (message, verdict) in [
-        ("Cancelled by user", FailureVerdict::Cancelled),
-        ("wrong password for archive", FailureVerdict::Password),
-        ("PAR3 verification incomplete", FailureVerdict::Par3),
-        ("not enough recovery blocks", FailureVerdict::Repair),
-        ("extraction of member failed", FailureVerdict::Extraction),
-        ("No space left on device", FailureVerdict::Disk),
-        ("post-processing script exited 1", FailureVerdict::Script),
-        ("CRC check failed", FailureVerdict::Checksum),
-        (
-            "articles missing on every server",
-            FailureVerdict::MissingArticles,
-        ),
-        ("something else", FailureVerdict::Other),
+fn each_failure_code_reduces_to_a_cause() {
+    for (code, verdict) in [
+        (JobFailureCode::OperatorCancelled, "cancelled"),
+        (JobFailureCode::PasswordRequired, "password"),
+        (JobFailureCode::RepairFailed, "repair"),
+        (JobFailureCode::ExtractionLimit, "extraction"),
+        (JobFailureCode::DiskFull, "disk"),
+        (JobFailureCode::ScriptsFailed, "script"),
+        (JobFailureCode::CorruptArticles, "checksum"),
+        (JobFailureCode::MissingArticles, "missing_articles"),
+        (JobFailureCode::RemovedAsDuplicate, "duplicate"),
+        (JobFailureCode::TorrentFailed, "other"),
+        (JobFailureCode::Unrecorded, "other"),
+        (JobFailureCode::TorrentMetadataMissing, "metadata"),
+        (JobFailureCode::TorrentInvalid, "metadata"),
+        (JobFailureCode::TorrentConflict, "duplicate"),
+        (JobFailureCode::TorrentFolderUnusable, "disk"),
+        (JobFailureCode::TorrentTrackerFailed, "tracker"),
+        (JobFailureCode::TorrentNoRoute, "route"),
+        (JobFailureCode::TorrentSessionFailed, "session"),
+        (JobFailureCode::SecretUnreadable, "secret"),
     ] {
-        assert_eq!(FailureVerdict::classify(message), verdict, "{message}");
+        assert_eq!(FailureVerdict::of(code).as_str(), verdict, "{code:?}");
     }
 }
 
-fn history_row(id: u64, status: &str) -> JobHistoryRow {
+// A row's cause is the code it keeps. What its message says does not count.
+#[test]
+fn a_history_row_is_judged_by_its_code_and_not_its_words() {
+    let mut row = history_row(3, HistoryStatus::Failed);
+    row.error_message = Some("wrong password for archive".to_owned());
+    assert_eq!(
+        FailureVerdict::of_history(&row),
+        Some(FailureVerdict::Other)
+    );
+    row.failure_cause = Some(JobFailureCode::DiskFull.into());
+    assert_eq!(FailureVerdict::of_history(&row), Some(FailureVerdict::Disk));
+    row.status = HistoryStatus::Cancelled;
+    assert_eq!(
+        FailureVerdict::of_history(&row),
+        Some(FailureVerdict::Cancelled)
+    );
+    let mut whole = history_row(4, HistoryStatus::Complete);
+    whole.error_message = Some("cancelled".to_owned());
+    assert_eq!(FailureVerdict::of_history(&whole), None);
+}
+
+fn history_row(id: u64, status: HistoryStatus) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
         failure: None,
@@ -308,7 +344,8 @@ fn history_row(id: u64, status: &str) -> JobHistoryRow {
         job_id: id,
         job_hash: None,
         name: SENTINEL.to_string(),
-        status: status.to_string(),
+        status,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_100,
         downloaded_bytes: 2_100,
@@ -357,7 +394,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
     );
 
     // Finished: the archive copies the column onto the history row.
-    db.archive_job(JobId(11), &history_row(11, "failed"))
+    db.archive_job(JobId(11), &history_row(11, HistoryStatus::Failed))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 11, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
@@ -396,7 +433,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
 fn a_job_without_facts_reports_no_demotion_or_gap_lines() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(12)).unwrap();
-    db.archive_job(JobId(12), &history_row(12, "complete"))
+    db.archive_job(JobId(12), &history_row(12, HistoryStatus::Complete))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 12, &ENVIRONMENT, NOW).unwrap();
     let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
@@ -429,7 +466,7 @@ fn a_hand_edited_row_cannot_carry_names_into_the_report() {
 fn a_cached_finished_job_reports_from_history() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(14)).unwrap();
-    db.archive_job(JobId(14), &history_row(14, "failed"))
+    db.archive_job(JobId(14), &history_row(14, HistoryStatus::Failed))
         .unwrap();
     let report =
         build_job_support_report(&db, Some(live_info(14)), None, 14, &ENVIRONMENT, NOW).unwrap();
@@ -557,7 +594,7 @@ fn a_torrent_file_and_its_magnet_report_without_names() {
 fn torrent_history_row(
     id: u64,
     hash: [u8; 20],
-    status: &str,
+    status: HistoryStatus,
     error: Option<&str>,
 ) -> JobHistoryRow {
     JobHistoryRow {
@@ -566,7 +603,7 @@ fn torrent_history_row(
         error_message: error.map(str::to_owned),
         output_dir: Some(format!("/srv/{SENTINEL}/out")),
         category: Some(SENTINEL.to_string()),
-        status: status.to_string(),
+        status,
         ..history_row(id, status)
     }
 }
@@ -582,7 +619,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         &torrent_history_row(
             21,
             hash,
-            "failed",
+            HistoryStatus::Failed,
             Some(&format!("tracker {SENTINEL} refused the announce")),
         ),
     )
@@ -594,7 +631,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
     let job = &json["job"];
     assert_eq!(job["source"], "history");
     assert_eq!(job["status"], "failed");
-    assert_eq!(job["failure"], "tracker");
+    assert_eq!(job["failure"], "other");
     assert_eq!(job["output"]["kind"], "absolute");
     assert_eq!(job["category_set"], true);
     assert_eq!(job["checkpoint_in_hand"], false);
@@ -612,7 +649,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         "{}",
         report.text
     );
-    assert!(report.text.contains("verdict tracker"), "{}", report.text);
+    assert!(report.text.contains("verdict other"), "{}", report.text);
 
     // A torrent row without its hash has nothing left to report.
     db.create_active_job(&active_job(22)).unwrap();
@@ -620,7 +657,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         JobId(22),
         &JobHistoryRow {
             job_hash: None,
-            ..torrent_history_row(22, hash, "complete", None)
+            ..torrent_history_row(22, hash, HistoryStatus::Complete, None)
         },
     )
     .unwrap();
@@ -893,7 +930,7 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
     }
 }
 
-// A stop for a fault is the torrent's failure, by the words it stopped
+// A stop for a fault is the torrent's failure, by the cause it stopped
 // with; a stop for anything else is none.
 #[test]
 fn only_a_stop_for_a_fault_is_a_failure() {
@@ -914,11 +951,11 @@ fn only_a_stop_for_a_fault_is_a_failure() {
         let mut held = held_torrent(None, hash);
         held.view.state = TorrentState::Stopped;
         held.view.stop_cause = Some(stop_cause);
-        held.view.detail = detail.map(str::to_owned);
+        held.view.detail = detail.map(crate::torrents::status::TorrentDetail::said);
         let section = super::torrent::TorrentJobSection::from_held(&held, NOW as i64 * 1000);
         assert_eq!(
             section.failure,
-            failure.then(|| FailureVerdict::classify(words)),
+            failure.then_some(FailureVerdict::Disk),
             "{stop_cause:?}"
         );
     }
@@ -932,19 +969,18 @@ fn a_failed_copy_is_a_disk_failure_whatever_its_words() {
     use crate::torrents::status::{Stated, StopCause};
 
     let words = "a tracker's script was cancelled";
-    assert_ne!(FailureVerdict::classify(words), FailureVerdict::Disk);
     let (_, hash) = sentinel_torrent();
     let db = Database::open_in_memory().unwrap();
     let mut held = held_torrent(None, hash);
     held.view.state = TorrentState::Stopped;
     held.view.stop_cause = Some(StopCause::CopyFailed);
     held.view.stated = Some(Stated::CopyFailed);
-    held.view.detail = Some(words.to_owned());
+    held.view.detail = Some(crate::torrents::status::TorrentDetail::said(words));
     let status = crate::torrents::service::views::job_status(&held.view);
     assert_eq!(
         status,
         crate::jobs::JobStatus::Failed {
-            error: words.to_owned()
+            error: crate::jobs::job_failure::JobFailure::move_failed(words)
         }
     );
     let live =
@@ -1049,15 +1085,36 @@ fn a_held_torrent_reports_what_the_service_holds() {
 }
 
 #[test]
-fn torrent_failures_reduce_to_a_cause() {
-    for (message, verdict) in [
-        ("certificate verify failed", FailureVerdict::Certificate),
-        ("metadata never arrived", FailureVerdict::Metadata),
-        ("tracker refused the announce", FailureVerdict::Tracker),
-        ("no route: egress down", FailureVerdict::Route),
-        ("listen port unavailable", FailureVerdict::Session),
+fn a_torrents_fault_reduces_to_a_cause_by_its_kind() {
+    use crate::torrents::service::cause::{EngineFault, RestoreHeld, Sealed, Secret};
+    use crate::torrents::status::{Fault, TorrentDetail};
+    use weaver_server_composition::torrents::sealed::Unopened;
+    use weaver_torrent::TorrentFault;
+
+    let engine = |fault| TorrentDetail::Fault(Fault::Engine(fault));
+    for (detail, verdict) in [
+        (TorrentDetail::CopyFailed, FailureVerdict::Disk),
+        (engine(EngineFault::Unsaid), FailureVerdict::Session),
+        (
+            engine(EngineFault::Session(TorrentFault::NoState)),
+            FailureVerdict::Session,
+        ),
+        (
+            TorrentDetail::Fault(Fault::RestoreHeld(RestoreHeld::Sealed(
+                Sealed::UnknownTrackers,
+            ))),
+            FailureVerdict::Tracker,
+        ),
+        // Neither the operator's password nor an unnamed cause.
+        (
+            TorrentDetail::Fault(Fault::RestoreHeld(RestoreHeld::Sealed(Sealed::Unopened(
+                Secret::TrackerUrl,
+                Unopened::NoUrlKey,
+            )))),
+            FailureVerdict::Secret,
+        ),
     ] {
-        assert_eq!(FailureVerdict::classify(message), verdict, "{message}");
+        assert_eq!(super::torrent::verdict_of(&detail), verdict, "{detail:?}");
     }
 }
 
@@ -1107,13 +1164,13 @@ fn event_kind_counts_give_what_every_event_gives() {
             .map(|(at, kind)| JobEvent {
                 job_id,
                 timestamp: 1_000 + at as i64,
-                kind: (*kind).to_string(),
+                kind: StoredEventKind::of_stored(*kind),
                 message: String::new(),
                 file_id: None,
             })
             .collect();
         db.insert_job_events(&events).unwrap();
-        let row = history_row(job_id, "complete");
+        let row = history_row(job_id, HistoryStatus::Complete);
         let mut every = JobSection::from_history(&row);
         every.apply_events(&db.get_job_events(job_id).unwrap());
         let mut counted = JobSection::from_history(&row);
@@ -1138,7 +1195,7 @@ fn active_report_jobs_choose_started_work_in_report_order() {
         at(
             3,
             JobStatus::Failed {
-                error: "repair failed".to_string(),
+                error: crate::jobs::job_failure::JobFailure::repair_failed("repair failed"),
             },
         ),
         at(4, JobStatus::Paused),

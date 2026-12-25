@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cause::{AddInvalid, ForbiddenCause, InvalidCause};
 use super::disk_room::OwedLanding;
 use super::file_work::Working;
-use super::intake::OUTSIDE_SAVE_FOLDERS;
+use super::intake::{AddError, is_whole, named_place};
 use super::retire::{Shown, held_of, held_tops};
 use super::{ActionError, StateFault, TorrentService, files_dir, give_back, locked, state_error};
 use crate::StateError;
@@ -19,7 +20,7 @@ use crate::torrents::persistence::{
 use crate::torrents::protected::Roots;
 use crate::torrents::relocate;
 use crate::torrents::relocate::{Carried, Existing, MoveError, Shares};
-use crate::torrents::rename::{RenameCode, RenameRefusal};
+use crate::torrents::rename::RenameCause;
 use crate::torrents::shared::{Leaving, shared_paths};
 use crate::torrents::storage::Pieces;
 use crate::torrents::store::TorrentStore;
@@ -28,8 +29,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::operations::disk::{NameRules, name_rules};
 use weaver_server_disk::runtime::fs::JobMoves;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model;
+use weaver_server_torrent_store::torrents::metainfo::names_moved;
 use weaver_server_torrent_store::torrents::service::{Deletion, FilesFolder, Links, deletion};
 
 impl TorrentService {
@@ -65,7 +69,7 @@ impl TorrentService {
         parent: String,
     ) -> Result<(), ActionError> {
         if !self.may_place(caller, Path::new(parent.trim())) {
-            return Err(ActionError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()));
+            return Err(ActionError::Forbidden(ForbiddenCause::OutsideSaveFolders));
         }
         self.set_location(job_id, parent).await
     }
@@ -117,7 +121,7 @@ impl TorrentService {
                         Err(refused) => Err(refused),
                     }
                 } else {
-                    Err(ActionError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()))
+                    Err(ActionError::Forbidden(ForbiddenCause::OutsideSaveFolders))
                 };
                 let ends =
                     matches!(&moved, Err(error) if !matches!(error, ActionError::NotFound(_)));
@@ -228,18 +232,24 @@ impl TorrentService {
         made_for: MoveFor,
         owed: &mut Owed,
     ) -> Result<(), ActionError> {
-        let parent = PathBuf::from(parent.trim());
-        if !parent.is_absolute() {
-            return Err(ActionError::Invalid(
-                "the location must be an absolute path".to_owned(),
-            ));
+        let parent = parent.trim();
+        if !is_whole(parent) {
+            return Err(ActionError::Invalid(InvalidCause::RelativeLocation));
         }
+        let parent = named_place(parent)
+            .map_err(|refused| ActionError::Invalid(InvalidCause::Place(refused)))?;
         // Its files are its job's: a job still waiting for the tick is
         // restored first, as a removal restores it.
         self.restore_job(job_id).await;
+        let mut named = matches!(made_for, MoveFor::Name(_));
         let (at, download_dir) = loop {
             let asked = self.asked(job_id, &made_for).await?;
             match asked {
+                // A rename changes what was read of its files: asked again.
+                Asked::Moves(..) if !named => {
+                    self.name_for(job_id, &parent).await?;
+                    named = true;
+                }
                 Asked::Moves(at, download_dir) => break (at, download_dir),
                 // One that completed meanwhile moves now.
                 Asked::LandsThere => {
@@ -259,6 +269,59 @@ impl TorrentService {
         Ok(())
     }
 
+    // The files of a torrent about to move to `parent` take the names it
+    // keeps, where they are and in the record of its renamed files, when it
+    // refuses names the folder they are in takes: one added before, or for
+    // another place. A rename that is refused, as of a file another torrent
+    // has too, leaves every name and refuses the move by its cause.
+    async fn name_for(&self, job_id: JobId, parent: &Location) -> Result<(), ActionError> {
+        let found = self
+            .with_torrent(job_id, |torrent| {
+                Ok((
+                    torrent.store.clone().filter(|_| !torrent.files_missing),
+                    torrent.layout.clone(),
+                    torrent.record.metainfo.clone(),
+                ))
+            })
+            .await?;
+        let (Some(store), Some(layout), Some(metainfo)) = found else {
+            return Ok(());
+        };
+        let to = parent.clone();
+        let changes = tokio::task::spawn_blocking(move || {
+            let files = store.files();
+            // The folder they are in is looked at only where the other is the
+            // stricter.
+            match name_rules(&to) {
+                NameRules::Portable => Ok(Vec::new()),
+                NameRules::Windows => match name_rules(&files.dir()) {
+                    NameRules::Portable => {
+                        names_moved(&metainfo, &layout, &files.names(), NameRules::Windows)
+                    }
+                    NameRules::Windows => Ok(Vec::new()),
+                },
+            }
+        })
+        .await
+        .map_err(|error| ActionError::State(StateFault::NamesEnded(error.into())))?
+        .map_err(|error| {
+            ActionError::State(StateFault::NamesUnread(Box::new(AddError::Invalid(
+                AddInvalid::Metainfo(error),
+            ))))
+        })?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.rename_files_now(job_id, None, move |_| Ok(changes))
+            .await
+            .map_err(|error| match error {
+                ActionError::Rename(refusal) => {
+                    ActionError::Rename(RenameCause::ForMove(Box::new(refusal.cause)).into())
+                }
+                other => other,
+            })
+    }
+
     // What a move made for `made_for` comes to, by how the torrent stands.
     async fn asked(&self, job_id: JobId, made_for: &MoveFor) -> Result<Asked, ActionError> {
         self.with_torrent(job_id, |torrent| {
@@ -266,16 +329,12 @@ impl TorrentService {
                 return Err(ActionError::Moving);
             }
             if torrent.removing {
-                return Err(ActionError::Invalid(
-                    "the torrent is being removed".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
             }
             // The row of a held one could follow a move that moves
             // nothing: the one it owes waits for its files.
             if torrent.files_missing && *made_for == MoveFor::Landing {
-                return Err(ActionError::Invalid(
-                    "the torrent's files are not where they were".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::FilesMissing));
             }
             // A complete torrent's move to its save folder is over once
             // it is anywhere else it was asked to be.
@@ -287,8 +346,8 @@ impl TorrentService {
             };
             let record = &torrent.record;
             let from = match (&record.files_dir, &record.storage_dir) {
-                (Some(shared), _) => Some(FilesAt::Shared(PathBuf::from(shared))),
-                (None, Some(own)) => Some(FilesAt::Own(PathBuf::from(own))),
+                (Some(shared), _) => Some(FilesAt::Shared(Location::from_text(shared))),
+                (None, Some(own)) => Some(FilesAt::Own(Location::from_text(own))),
                 (None, None) => None,
             };
             match (torrent.store.clone(), from) {
@@ -308,9 +367,7 @@ impl TorrentService {
                         .clone()
                         .filter(|_| ends == OwedMove::Done),
                 )),
-                _ => Err(ActionError::Invalid(
-                    "the torrent has no files to move yet".to_owned(),
-                )),
+                _ => Err(ActionError::Invalid(InvalidCause::NoFilesToMove)),
             }
         })
         .await
@@ -321,18 +378,18 @@ impl TorrentService {
     // no file moves now. Its row's save path goes on naming the folder it
     // downloads in, which goes once it has left it. False when it completed
     // since it was asked.
-    async fn land_under(&self, job_id: JobId, parent: &Path) -> Result<bool, ActionError> {
+    async fn land_under(&self, job_id: JobId, parent: &Location) -> Result<bool, ActionError> {
         // As a location is made for a torrent that moves now, so one that
         // cannot be made is refused here and not when it completes.
-        tokio::fs::create_dir_all(parent).await.map_err(|error| {
-            ActionError::Invalid(format!("could not make the torrent's directory: {error}"))
-        })?;
+        Disk::local()
+            .create_dir_all(parent.clone())
+            .await
+            .map_err(|error| ActionError::Invalid(InvalidCause::directory(error.into())))?;
         // Spelled as the folders a removal asks about are (`Protected`).
-        let to = parent
-            .components()
-            .collect::<PathBuf>()
-            .to_string_lossy()
-            .into_owned();
+        let to = match parent.local_path() {
+            Some(path) => Location::local(path.components().collect::<PathBuf>()).to_string(),
+            None => parent.to_string(),
+        };
         self.ensure(&[job_id]).await;
         let mut live = self.live_for_edit(&[job_id]).await;
         let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
@@ -340,9 +397,7 @@ impl TorrentService {
             return Err(ActionError::Moving);
         }
         if torrent.removing {
-            return Err(ActionError::Invalid(
-                "the torrent is being removed".to_owned(),
-            ));
+            return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
         }
         if !torrent.lands_later() {
             return Ok(false);
@@ -367,7 +422,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         at: MovedFrom,
-        parent: PathBuf,
+        parent: Location,
         made_for: MoveFor,
         owed: &mut Owed,
     ) -> Result<(), ActionError> {
@@ -400,7 +455,7 @@ impl TorrentService {
             MoveFor::Name(name) => (name.as_str(), true),
             MoveFor::Location | MoveFor::Landing => (current, false),
         };
-        if from.parent() == Some(parent.as_path()) && name == current {
+        if from.above().is_some_and(|at| at == parent) && name == current {
             return self.there_already(job_id, ends).await;
         }
         if renames {
@@ -425,18 +480,14 @@ impl TorrentService {
         // answers "Cannot make save path" as a conflict).
         let to = claim_complete_destination_path(&parent, name, job_id, &HashSet::new())
             .await
-            .map_err(|error| {
-                ActionError::Invalid(format!("could not make the torrent's directory: {error}"))
-            })?;
+            .map_err(|error| ActionError::Invalid(InvalidCause::directory(error)))?;
         let started = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() {
                     return Err(ActionError::Moving);
                 }
                 if torrent.removing {
-                    return Err(ActionError::Invalid(
-                        "the torrent is being removed".to_owned(),
-                    ));
+                    return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
                 }
                 torrent.settle(self.inner.clock.unix_ms());
                 torrent.moving = Some(Moving::Dir(to.clone()));
@@ -444,16 +495,16 @@ impl TorrentService {
             })
             .await;
         if let Err(error) = started {
-            give_back(&to.to_string_lossy(), job_id).await;
+            give_back(&to.to_string(), job_id).await;
             return Err(error);
         }
         // The queue shows the torrent moving (qBittorrent's `moving` state)
         // until `moved` or `move_refused` ends it and the job shows again.
         self.publish_job(job_id).await;
-        let destination = (Some(to.to_string_lossy().into_owned()), None);
+        let destination = (Some(to.to_string()), None);
         if let Err(error) = self.hold_destination(job_id, destination).await {
             self.move_refused(job_id, owed).await;
-            give_back(&to.to_string_lossy(), job_id).await;
+            give_back(&to.to_string(), job_id).await;
             return Err(ActionError::State(StateFault::MoveUnheld(Box::new(error))));
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -468,15 +519,16 @@ impl TorrentService {
             // Its row follows before any read or write is let through at the
             // new place, and before the runtime could end between the two. A
             // row that cannot be written fails the move, its files put back.
-            let record = |to: &Path, carried: Carried| {
+            let record = |to: &Location, carried: Carried| {
                 #[cfg(any(test, feature = "test-support"))]
                 if seams.move_record_fails.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     return Err(StateError::Database("refused".to_owned()));
                 }
-                db.record_torrent_dir_move(job_id, &to.to_string_lossy(), carried, ends)
+                db.record_torrent_dir_move(job_id, &to.to_string(), carried, ends)
                     .map(|_| ())
             };
-            if left.leaving.stays(&db, job_id, &left.deletion.dir) {
+            let dir = left.deletion.dir.as_ref();
+            if dir.is_some_and(|dir| left.leaving.stays(&db, job_id, dir)) {
                 return left.move_out(job_id, &store, to, |moved| record(&moved.to, moved.carried));
             }
             store.relocate(|dir| {
@@ -497,7 +549,7 @@ impl TorrentService {
                     && let Err(error) =
                         crate::jobs::working_dir::mark_weaver_owned_output_dir(&to, job_id)
                 {
-                    tracing::warn!(job_id = job_id.0, dir = %to.display(), error = %error, "could not mark a torrent's moved folder; the folder stays when it goes");
+                    tracing::warn!(job_id = job_id.0, dir = %to, error = %error, "could not mark a torrent's moved folder; the folder stays when it goes");
                 }
                 if let Err(error) = record(&to, carried) {
                     match relocate::put_directory_back(&to, dir) {
@@ -506,7 +558,7 @@ impl TorrentService {
                                 && let Err(error) =
                                     crate::jobs::working_dir::mark_weaver_owned_output_dir(dir, job_id)
                             {
-                                tracing::warn!(job_id = job_id.0, dir = %dir.display(), error = %error, "could not mark a torrent's folder again; the folder stays when it goes");
+                                tracing::warn!(job_id = job_id.0, dir = %dir, error = %error, "could not mark a torrent's folder again; the folder stays when it goes");
                             }
                             return Err(MoveError::unrecorded(&to, error));
                         }
@@ -540,8 +592,8 @@ impl TorrentService {
         &self,
         job_id: JobId,
         store: Arc<TorrentStore>,
-        from: &Path,
-        to: PathBuf,
+        from: &Location,
+        to: Location,
         owed: &mut Owed,
     ) -> Result<(), ActionError> {
         self.with_torrent(job_id, |torrent| {
@@ -549,9 +601,7 @@ impl TorrentService {
                 return Err(ActionError::Moving);
             }
             if torrent.removing {
-                return Err(ActionError::Invalid(
-                    "the torrent is being removed".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
             }
             torrent.settle(self.inner.clock.unix_ms());
             torrent.moving = Some(Moving::Dir(to.clone()));
@@ -559,7 +609,7 @@ impl TorrentService {
         })
         .await?;
         self.publish_job(job_id).await;
-        let destination = (Some(to.to_string_lossy().into_owned()), None);
+        let destination = (Some(to.to_string()), None);
         if let Err(error) = self.hold_destination(job_id, destination).await {
             self.move_refused(job_id, owed).await;
             return Err(ActionError::State(StateFault::RenameUnheld(Box::new(
@@ -574,23 +624,19 @@ impl TorrentService {
             store.relocate(
                 |_| {
                     if !anothers_at(&db, job_id, &names, &to) {
-                        return Err(ActionError::Rename(RenameRefusal::new(
-                            RenameCode::NameTaken,
-                            "something is already at that name",
-                        )));
+                        return Err(ActionError::Rename(RenameCause::OnDiskSince.into()));
                     }
                     match db
-                        .take_up_torrent_dir(job_id, &to.to_string_lossy())
+                        .take_up_torrent_dir(job_id, &to.to_string())
                         .map_err(|error| ActionError::State(state_error(error)))?
                     {
                         PathsWritten::Written => {
                             Ok((to.clone(), Moved::of_dir(to, Carried::Renamed)))
                         }
                         PathsWritten::NoTorrent => Err(ActionError::NotFound(job_id)),
-                        PathsWritten::Leaving(_) => Err(ActionError::Rename(RenameRefusal::new(
-                            RenameCode::NameTaken,
-                            super::rename::LEAVING_WITH_FILES,
-                        ))),
+                        PathsWritten::Leaving(_) => {
+                            Err(ActionError::Rename(RenameCause::LeavingWithFiles.into()))
+                        }
                     }
                 },
                 |_| false,
@@ -603,7 +649,7 @@ impl TorrentService {
                 let moved = self
                     .moved(job_id, Ok(moved), false, OwedMove::Stays, owed)
                     .await;
-                give_back(&from.to_string_lossy(), job_id).await;
+                give_back(&from.to_string(), job_id).await;
                 moved
             }
             Err(error) => {
@@ -646,11 +692,11 @@ impl TorrentService {
         &self,
         job_id: JobId,
         store: &Arc<TorrentStore>,
-        to: PathBuf,
+        to: Location,
         ends: OwedMove,
         owed: &mut Owed,
     ) -> Result<(), ActionError> {
-        let dir = to.to_string_lossy().into_owned();
+        let dir = to.to_string();
         {
             self.ensure(&[job_id]).await;
             let mut live = self.live_for_edit(&[job_id]).await;
@@ -659,9 +705,7 @@ impl TorrentService {
                 return Err(ActionError::Moving);
             }
             if torrent.removing {
-                return Err(ActionError::Invalid(
-                    "the torrent is being removed".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
             }
             let still_held = torrent.files_missing
                 && torrent
@@ -669,9 +713,7 @@ impl TorrentService {
                     .as_ref()
                     .is_some_and(|held| Arc::ptr_eq(held, store));
             if !still_held {
-                return Err(ActionError::Invalid(
-                    "the torrent's files were found while it was moved; move it again".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::FoundWhileMoved));
             }
             let stored = dir.clone();
             self.db(move |db| db.record_torrent_dir_move(job_id, &stored, Carried::Renamed, ends))
@@ -702,31 +744,30 @@ impl TorrentService {
         &self,
         job_id: JobId,
         store: Arc<TorrentStore>,
-        from: &Path,
-        to: PathBuf,
+        from: &Location,
+        to: Location,
         (existing, ends): (Existing, OwedMove),
         owed: &mut Owed,
     ) -> Result<(), ActionError> {
-        if from == to {
+        if *from == to {
             return self.there_already(job_id, ends).await;
         }
         // Whether the new place is there is looked at before it is made: a
         // folder this move makes was not there before the torrent.
-        let to_made = tokio::fs::symlink_metadata(&to).await.is_err();
+        let (disk, place) = (Disk::local(), to.clone());
+        let to_made = disk.stat_entry(place.clone()).await.is_err();
         // qBittorrent `TorrentsController::setLocationAction` makes the
         // location first, and answers a conflict when it cannot.
-        tokio::fs::create_dir_all(&to).await.map_err(|error| {
-            ActionError::Invalid(format!("could not make the torrent's directory: {error}"))
-        })?;
+        disk.create_dir_all(place)
+            .await
+            .map_err(|error| ActionError::Invalid(InvalidCause::directory(error.into())))?;
         let storage = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() {
                     return Err(ActionError::Moving);
                 }
                 if torrent.removing {
-                    return Err(ActionError::Invalid(
-                        "the torrent is being removed".to_owned(),
-                    ));
+                    return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
                 }
                 torrent.settle(self.inner.clock.unix_ms());
                 torrent.moving = Some(Moving::Files);
@@ -736,7 +777,7 @@ impl TorrentService {
         let claimed = storage.clone();
         // Shown moving until the move ends, as a move of its directory is.
         self.publish_job(job_id).await;
-        let destination = (storage, Some(to.to_string_lossy().into_owned()));
+        let destination = (storage, Some(to.to_string()));
         if let Err(error) = self.hold_destination(job_id, destination).await {
             self.move_refused(job_id, owed).await;
             return Err(ActionError::State(StateFault::MoveUnheld(Box::new(error))));
@@ -757,7 +798,7 @@ impl TorrentService {
                     .names()
                     .iter()
                     .flatten()
-                    .any(|name| std::fs::symlink_metadata(at.join(name)).is_ok())
+                    .any(|name| disk.stat_entry_blocking(&at.join(name)).is_ok())
             })
             .await
             .unwrap_or(true)
@@ -772,7 +813,7 @@ impl TorrentService {
         if forgot {
             self.inner.holds.move_forgot.wait().await;
         }
-        let from = from.to_path_buf();
+        let from = from.clone();
         let db = self.inner.db.clone();
         let kept = self.roots();
         #[cfg(any(test, feature = "test-support"))]
@@ -850,7 +891,7 @@ impl TorrentService {
                 let recorded = db.record_torrent_files_move(
                     job_id,
                     FilesMove {
-                        to: &moved.to.to_string_lossy(),
+                        to: &moved.to.to_string(),
                         outputs: &moved.outputs,
                         held: &moved.held,
                         checking: store.unvouched(),
@@ -893,7 +934,7 @@ impl TorrentService {
         .await
         .unwrap_or_else(|error| {
             Err(NotMoved::from(MoveError {
-                path: PathBuf::new(),
+                path: Location::local(""),
                 source: std::io::Error::other(error),
             }))
         });
@@ -1033,9 +1074,10 @@ impl TorrentService {
             if torrent.moving.is_some() {
                 return Err(ActionError::Moving);
             }
-            let attached = torrent.attached.as_ref().ok_or_else(|| {
-                ActionError::Invalid("the torrent is in no session to check it".into())
-            })?;
+            let attached = torrent
+                .attached
+                .as_ref()
+                .ok_or_else(|| ActionError::Invalid(InvalidCause::InNoSession))?;
             attached
                 .session
                 .force_recheck(&attached.handle)
@@ -1136,7 +1178,7 @@ impl TorrentService {
                 }
                 let kept_existing = !moved.kept.is_empty();
                 let carried = moved.carried;
-                let to = moved.to.to_string_lossy().into_owned();
+                let to = moved.to.to_string();
                 let files = matches!(moving, Some(Moving::Files));
                 let look = 'look: {
                     self.ensure(&[job_id]).await;
@@ -1206,7 +1248,7 @@ impl TorrentService {
             }) => {
                 tracing::warn!(job_id = job_id.0, error = %error, "a torrent's move failed; it stays where it was");
                 if let Some(Moving::Dir(claimed)) = moving {
-                    give_back(&claimed.to_string_lossy(), job_id).await;
+                    give_back(&claimed.to_string(), job_id).await;
                 }
                 if !stranded.is_empty() {
                     tracing::warn!(job_id = job_id.0, files = ?stranded, "files of a torrent could not be put back after its failed move: their names were taken meanwhile. What is at those names is not the torrent's; it is kept, and the torrent is checked again");
@@ -1345,7 +1387,7 @@ impl TorrentService {
         owed: &mut Owed,
         job_id: JobId,
         intake: Arc<crate::torrents::intake::Intake>,
-        dir: PathBuf,
+        dir: Location,
     ) {
         match owed.shown {
             Shown::Now => self.spawn_place(job_id, &intake, dir, false),
@@ -1417,9 +1459,9 @@ impl MoveFor {
 // The folder a torrent's files are in.
 enum FilesAt {
     // Its own, which moves with them.
-    Own(PathBuf),
+    Own(Location),
     // One it shares, which they leave.
-    Shared(PathBuf),
+    Shared(Location),
 }
 
 // What a move asked of a torrent comes to.
@@ -1448,7 +1490,7 @@ struct Owed {
     shown: Shown,
     pass: bool,
     attach: Vec<JobId>,
-    places: Vec<(JobId, Arc<crate::torrents::intake::Intake>, PathBuf)>,
+    places: Vec<(JobId, Arc<crate::torrents::intake::Intake>, Location)>,
     publish: bool,
 }
 
@@ -1468,7 +1510,7 @@ impl Owed {
 #[derive(Debug, Clone)]
 pub enum Moving {
     // Its directory, to the directory claimed for it.
-    Dir(PathBuf),
+    Dir(Location),
     // Its files placed outside its directory.
     Files,
     // What its unpacking made, going beside its files.
@@ -1479,10 +1521,10 @@ pub enum Moving {
 }
 
 // What a move of a torrent's files came to.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(in crate::torrents) struct Moved {
     // Where its files are now.
-    pub(in crate::torrents) to: PathBuf,
+    pub(in crate::torrents) to: Location,
     // Its own files, as its metainfo names them, that did not move: a file
     // already at the new place was kept in place of each.
     pub(in crate::torrents) kept: Vec<String>,
@@ -1526,18 +1568,20 @@ fn with(names: &[String], more: impl IntoIterator<Item = String>) -> Vec<String>
 
 impl Moved {
     // A move of its whole directory, which meets no file.
-    fn of_dir(to: PathBuf, carried: Carried) -> Self {
+    fn of_dir(to: Location, carried: Carried) -> Self {
         Self {
             to,
             carried,
-            ..Self::default()
+            kept: Vec::new(),
+            outputs: Vec::new(),
+            held: Vec::new(),
         }
     }
 }
 
 // A torrent's files as a look at another folder for them takes them.
 struct Names {
-    dir: PathBuf,
+    dir: Location,
     names: Arc<Vec<Option<PathBuf>>>,
 }
 
@@ -1553,9 +1597,9 @@ fn names_of(store: &TorrentStore) -> Names {
 // torrent's, while the torrent itself has nothing on disk where it is: its
 // folder may then become `to` with nothing moved. False when it is not
 // known. Reads the database and the filesystem: for a thread that may block.
-fn anothers_at(db: &crate::Database, job_id: JobId, files: &Names, to: &Path) -> bool {
-    let there = |path: &Path| std::fs::symlink_metadata(path).ok();
-    if !there(to).is_some_and(|to| to.is_dir())
+fn anothers_at(db: &crate::Database, job_id: JobId, files: &Names, to: &Location) -> bool {
+    let there = |path: &Location| Disk::local().stat_entry_blocking(path).ok();
+    if !there(to).is_some_and(|to| to.is_folder())
         || !db
             .torrent_outputs(job_id)
             .is_ok_and(|outputs| outputs.is_empty())
@@ -1573,7 +1617,7 @@ fn anothers_at(db: &crate::Database, job_id: JobId, files: &Names, to: &Path) ->
             return false;
         }
         if let Some(at) = there(&path) {
-            if !at.is_file() {
+            if !at.is_plain_file() {
                 return false;
             }
             paths.push(path);
@@ -1591,14 +1635,18 @@ fn anothers_at(db: &crate::Database, job_id: JobId, files: &Names, to: &Path) ->
     }
 }
 
-fn not_begun(at: &Path, error: StateError) -> NotMoved {
+fn not_begun(at: &Location, error: StateError) -> NotMoved {
     NotMoved::from(MoveError {
-        path: at.to_path_buf(),
-        source: std::io::Error::other(format!(
-            "what the torrent made could not be read or set aside ({error})"
-        )),
+        path: at.clone(),
+        source: std::io::Error::other(OutputsUnread(error)),
     })
 }
+
+// Why a move did not begin: the database did not give what the torrent
+// made, or did not take what of it was set aside.
+#[derive(Debug, thiserror::Error)]
+#[error("what the torrent made could not be read or set aside ({0})")]
+struct OutputsUnread(StateError);
 
 // What a torrent about to move has where it is, and what of it another
 // lists.
@@ -1618,7 +1666,7 @@ impl Left {
         roots: Roots<'_>,
         job_id: JobId,
         store: &TorrentStore,
-        to: &Path,
+        to: &Location,
         existing: Existing,
     ) -> Result<Self, NotMoved> {
         let files = store.files();
@@ -1658,10 +1706,10 @@ impl Left {
         self,
         job_id: JobId,
         store: &TorrentStore,
-        to: PathBuf,
+        to: Location,
         record: impl FnOnce(&Moved) -> Result<(), StateError>,
     ) -> Result<Moved, NotMoved> {
-        let storage = to.to_string_lossy().into_owned();
+        let storage = to.to_string();
         let moving = Listed {
             job_id,
             storage: Some(&storage),
@@ -1675,7 +1723,7 @@ impl Left {
         if let Err(error) =
             crate::jobs::working_dir::mark_weaver_owned_output_dir(&moved.to, job_id)
         {
-            tracing::warn!(job_id = job_id.0, dir = %moved.to.display(), error = %error, "could not mark a torrent's moved folder; the folder stays when it goes");
+            tracing::warn!(job_id = job_id.0, dir = %moved.to, error = %error, "could not mark a torrent's moved folder; the folder stays when it goes");
         }
         self.leaving.left(job_id, self.deletion);
         Ok(moved)
@@ -1733,7 +1781,7 @@ pub(in crate::torrents) struct Listed<'a> {
 pub(in crate::torrents) fn move_listed(
     store: &TorrentStore,
     moving: Listed<'_>,
-    to: PathBuf,
+    to: Location,
     record: impl FnOnce(&Moved) -> Result<(), StateError>,
 ) -> Result<Moved, NotMoved> {
     let names: Vec<PathBuf> = store.files().names().iter().flatten().cloned().collect();
@@ -1758,38 +1806,39 @@ pub(in crate::torrents) fn move_listed(
                 Err(not_moved) => !not_moved.stranded.is_empty(),
             }
     };
-    let moved = |dir: &Path| {
+    let moved = |dir: &Location| {
         // What is at the new place before any file of the torrent's is,
         // and before any folder is made there for one.
         let mut dirs = files::folders_there(&to, &named);
         if moving.to_made {
             dirs.retain(|folder| !folder.is_empty());
         }
-        let moves: Vec<(PathBuf, PathBuf)> = names
+        let moves: Vec<(Location, Location)> = names
             .iter()
             .map(|name| (dir.join(name), to.join(name)))
             .collect();
         let targets: HashSet<String> = moves
             .iter()
-            .map(|(_, target)| crate::torrents::tee::key_of(target))
+            .map(|(_, target)| relocate::place_key(target))
             .collect();
-        let in_way = |source: &Path| targets.contains(&crate::torrents::tee::key_of(source));
+        let in_way = |source: &Location| targets.contains(&relocate::place_key(source));
         let job_moves = JobMoves::of(moving.job_id.0);
         let shares = moving.shares;
-        let move_file = |from: &Path, to: &Path| match shares.copied.contains(from) {
+        let move_file = |from: &Location, to: &Location| match shares.copied.contains(from) {
             true => job_moves.copy_file(from, to),
             false => job_moves.move_file(from, to),
         };
         // One copied is still where it was, and its copy goes.
-        let move_back = |from: &Path, to: &Path| {
-            let stayed = shares.copied.contains(to) && std::fs::symlink_metadata(to).is_ok();
+        let move_back = |from: &Location, to: &Location| {
+            let disk = Disk::local();
+            let stayed = shares.copied.contains(to) && disk.stat_entry_blocking(to).is_ok();
             match stayed {
-                true => std::fs::remove_file(from),
+                true => Ok(disk.remove_file_blocking(from)?),
                 false => job_moves.move_file(from, to),
             }
         };
         let own: HashSet<PathBuf> = names.iter().cloned().collect();
-        let move_outputs = |only: &dyn Fn(&Path) -> bool| {
+        let move_outputs = |only: &dyn Fn(&Location) -> bool| {
             crate::torrents::tee::move_outputs(dir, &to, &own, moving.outputs, only, move_file)
         };
 
@@ -1824,7 +1873,7 @@ pub(in crate::torrents) fn move_listed(
             None => {
                 // The outputs under the names they are at now, in the
                 // order the row had them.
-                let now: HashMap<&Path, &String> = first
+                let now: HashMap<&Location, &String> = first
                     .sources()
                     .zip(&first.names)
                     .chain(rest.iter().flat_map(|rest| rest.sources().zip(&rest.names)))
@@ -1832,7 +1881,7 @@ pub(in crate::torrents) fn move_listed(
                 let outputs: Vec<String> = moving
                     .outputs
                     .iter()
-                    .filter_map(|output| now.get(dir.join(output).as_path()).copied().cloned())
+                    .filter_map(|output| now.get(&dir.join(output)).copied().cloned())
                     .collect();
                 let tops = held_tops(named.iter().chain(&outputs).map(String::as_str));
                 let kept = listed.as_ref().map_or(&[][..], |listed| &listed.kept);
@@ -1840,7 +1889,7 @@ pub(in crate::torrents) fn move_listed(
                     to: to.clone(),
                     kept: kept.iter().map(|at| originals[*at].clone()).collect(),
                     outputs,
-                    held: held_of(moving.storage, Some(&to.to_string_lossy()), tops.as_ref()),
+                    held: held_of(moving.storage, Some(&to.to_string()), tops.as_ref()),
                     carried: listed
                         .as_ref()
                         .map(|listed| listed.carried)
@@ -1865,17 +1914,17 @@ pub(in crate::torrents) fn move_listed(
                 // those files, then the outputs that moved out of their
                 // way. The folders made for them at the new place go when
                 // that leaves them empty.
-                let there: HashSet<PathBuf> = dirs.iter().map(|folder| to.join(folder)).collect();
+                let there: HashSet<Location> = dirs.iter().map(|folder| to.join(folder)).collect();
                 let mut stayed = HashSet::new();
                 let mut back = |outputs: Placed| {
-                    let made: Vec<PathBuf> = outputs.targets().map(Path::to_path_buf).collect();
+                    let made: Vec<Location> = outputs.targets().cloned().collect();
                     stayed.extend(
                         outputs
                             .put_back(move_back)
                             .into_iter()
                             .map(|(from, _)| from),
                     );
-                    relocate::remove_emptied_but(&to, made.iter().map(PathBuf::as_path), &there);
+                    relocate::remove_emptied_but(&to, made.iter(), &there);
                 };
                 if let Some(rest) = rest {
                     back(rest);

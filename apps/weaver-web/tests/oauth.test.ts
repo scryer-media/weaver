@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -13,6 +12,7 @@ import {
   sendDecision,
 } from "../src/lib/oauth.ts";
 import { englishTranslate as t } from "./english-translate.ts";
+import { serverCodes } from "./refusal-codes.ts";
 
 test("the address is read as it was sent", () => {
   assert.deepEqual(
@@ -53,16 +53,10 @@ test("each access level has its label, and any other is shown as asked", () => {
 });
 
 test("the codes the server refuses an app with have their text", () => {
-  const api = readFileSync(
-    new URL(
-      "../../../server/crates/weaver-server-api/src/auth/oauth.rs",
-      import.meta.url,
-    ),
-    "utf8",
-  );
+  const served = [...serverCodes("RefusalCode").values()];
   const failed = t("next.oauth.failed");
   for (const code of ["OAUTH_CLIENT_UNKNOWN", "OAUTH_REDIRECT_MISMATCH"]) {
-    assert.ok(api.includes(`"${code}"`), code);
+    assert.ok(served.includes(code), code);
     assert.notEqual(oauthProblemText(t, code), failed);
   }
   assert.notEqual(oauthProblemText(t, "invalid_client"), failed);

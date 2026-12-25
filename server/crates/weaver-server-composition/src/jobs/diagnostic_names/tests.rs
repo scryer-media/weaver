@@ -4,6 +4,7 @@
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use super::reference::*;
 use super::*;
@@ -15,14 +16,14 @@ fn active_job(id: u64, metadata: Vec<(String, String)>) -> ActiveJob {
         nzb_hash: [0xBC; 32],
         nzb_path: PathBuf::from(format!("/srv/nzbs/Job.{id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: PathBuf::from(format!("/srv/complete/Job.{id}")),
+        output_dir: Location::local(PathBuf::from(format!("/srv/complete/Job.{id}"))),
         created_at: 1,
         category: None,
         metadata,
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -191,7 +192,8 @@ fn every_name_table_reaches_its_job() {
             protocol: Default::default(),
             job_hash: None,
             name: "History.Name".to_string(),
-            status: "complete".to_string(),
+            status: crate::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,

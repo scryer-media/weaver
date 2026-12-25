@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use crate::proxies::{
-    BodyError, Consumer, FetchFailure, FetchOptions, ProxyRuntime, TorrentScope, read_bounded_body,
+    BodyError, Consumer, FetchFailure, FetchOptions, ProxyRuntime, TorrentScope, read_body,
     routed_fetch,
 };
 use crate::torrents::sessions::RouteFailure;
@@ -108,7 +108,7 @@ pub async fn fetch_torrent_url(
         return Err(TorrentFetchError::Status(response.status()));
     }
     let limit = weaver_torrent::MAX_TORRENT_FILE_BYTES as u64;
-    let bytes = read_bounded_body(response, limit)
+    let bytes = read_body(response, limit)
         .await
         .map_err(|error| match error {
             BodyError::TooLarge { .. } => TorrentFetchError::TooLarge(error),

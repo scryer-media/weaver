@@ -104,9 +104,10 @@ impl BusyTurns {
             .move_done_tx
             .send(MoveToCompleteDone {
                 job_id: id,
-                dest: self.complete.join(name),
+                dest: Location::local(self.complete.join(name)),
                 result: Ok(MoveToCompleteResult {
                     moved_entries: 0,
+                    tally: Default::default(),
                     renamed_members: Vec::new(),
                 }),
             })

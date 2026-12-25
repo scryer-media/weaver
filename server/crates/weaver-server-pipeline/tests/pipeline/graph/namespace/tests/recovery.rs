@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 use super::super::super::hardware::Shutdown;
 use super::*;
@@ -1028,10 +1029,10 @@ fn repaired(store: Store, body_order: Body) -> (Repaired, usize) {
             // The file as a restore hands it back: its bytes, no fold.
             let inner = job.tree.namespace(node).expect("its namespace");
             let large = inner.find_by_name("large.bin").expect("the member").id;
-            job.writer
-                .files_mut(node)
-                .leaves
-                .insert(large, Leaf::at(job.dir.path(), "large.bin"));
+            job.writer.files_mut(node).leaves.insert(
+                large,
+                Leaf::at(&Location::local(job.dir.path()), "large.bin"),
+            );
         }
         let end = match body_order {
             Body::Whole => body.end,

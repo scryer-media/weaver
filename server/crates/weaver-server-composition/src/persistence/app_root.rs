@@ -8,9 +8,9 @@
 // the old one, then records the new one.
 
 use std::ffi::OsString;
-use std::path::Path;
 use std::time::Instant;
 
+use weaver_server_disk::store::Location;
 use weaver_server_jobs::jobs::attributes::EXISTING_DIR_ATTRIBUTE_KEY;
 use weaver_server_jobs::jobs::working_dir::{
     OutputMarkerMove, WorkingMarkersMoved, move_output_marker, move_working_markers,
@@ -371,7 +371,10 @@ impl Database {
         if let Some(intermediate) = self.saved_intermediate_dir()?
             && let Some(before) = root.path_under(old, &intermediate)
         {
-            match move_working_markers(Path::new(&intermediate), Path::new(&before)) {
+            match move_working_markers(
+                &Location::from_text(&intermediate),
+                &Location::from_text(&before),
+            ) {
                 Ok(markers) => moved.markers = markers,
                 Err(_) => moved.unreadable_roots += 1,
             }
@@ -417,7 +420,13 @@ impl Database {
                     let Some(before) = root.path_under(old, dir) else {
                         continue;
                     };
-                    moved.count(move_output_marker(Path::new(dir), Path::new(&before)).ok());
+                    moved.count(
+                        move_output_marker(
+                            &Location::from_text(dir),
+                            &Location::from_text(&before),
+                        )
+                        .ok(),
+                    );
                 }
             }
         }

@@ -19,7 +19,7 @@ use crate::deliver::{Emit, Handed, Provenance, Why};
 use crate::engine::{Engine, Extraction};
 use crate::evidence::Evidenced;
 use crate::member::{Coverage, FIRST_BYTES, Member, MemberId, Namespace};
-use crate::names::{Moved, NameLedger, Position};
+use crate::names::{Moved, NameLedger, NameRules, Position};
 use crate::object::{
     Carried, Claim, Clean, Extent, Kind, Located, Object, ObjectId, Placement, Posting, WANTS_MOST,
 };
@@ -117,6 +117,21 @@ pub struct NodeId(pub u32);
 
 impl NodeId {
     pub const ROOT: NodeId = NodeId(0);
+}
+
+// How often each bound object is named in a namespace, and how many of each
+// kind are bound there.
+#[cfg(any(test, feature = "test-support"))]
+type BoundKinds = (BTreeMap<NodeId, u32>, BTreeMap<String, u32>);
+
+// A node whose kept count of bound objects is not what is bound in it.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{node:?}: kept {kept:?}, recounted {recounted:?}")]
+pub struct Miscounted {
+    pub node: NodeId,
+    pub kept: BoundKinds,
+    pub recounted: BoundKinds,
 }
 
 // Where a node sits: which members of which namespace are its volumes, by
@@ -926,6 +941,16 @@ impl Tree {
         }
     }
 
+    // The names the job's folders take. The owner sets it, as it sets the
+    // nesting; a tree it never set gives the names the machine itself takes.
+    // Members a rebuilt tree already named keep their names.
+    pub fn name_rules(&mut self, rules: NameRules) {
+        if self.names.rules() != rules {
+            self.names.follow(rules);
+            self.rebuild_names();
+        }
+    }
+
     // Members whose names `never_open` says are never opened: no object is
     // founded on one, or offered one, whatever its bytes are. The owner sets
     // it, as it sets the nesting; a tree it never set opens any member.
@@ -1411,7 +1436,7 @@ impl Tree {
     // and how many owned members and windows name each. The first node
     // where they differ, with both.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn bound_kinds_recounted(&self) -> Result<(), String> {
+    pub fn bound_kinds_recounted(&self) -> Result<(), Miscounted> {
         for (node, found) in self.nodes.iter() {
             let mut refs: BTreeMap<NodeId, u32> = BTreeMap::new();
             let owners = found.children.values().map(|(child, _)| child);
@@ -1424,10 +1449,11 @@ impl Tree {
             }
             let kept = (found.bound.refs(), found.bound.counts());
             if kept != (refs.clone(), kinds.clone()) {
-                return Err(format!(
-                    "{node:?}: kept {kept:?}, recounted {:?}",
-                    (refs, kinds)
-                ));
+                return Err(Miscounted {
+                    node: *node,
+                    kept,
+                    recounted: (refs, kinds),
+                });
             }
         }
         Ok(())

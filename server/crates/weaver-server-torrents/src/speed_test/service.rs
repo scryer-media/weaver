@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use weaver_server_base::operations::speed_test::LeaseRefusal;
 
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -13,7 +14,8 @@ use weaver_nntp::socket_budget::ConnectionLoan;
 use weaver_nntp::transfer::{ServerTransferControl, StableServerId};
 
 use super::bandwidth::{self, BandwidthLeg, BandwidthPlan};
-use super::failure::SpeedTestFailure;
+use super::cause::{FastComFault, PathFault, RunFault, RunInvalid, ServeFault, ServerListFault};
+use super::failure::{Cause, SpeedTestFailure};
 use super::http::{HttpLeg, HttpOptions, fetch_test_nzb, read_capped, routed_get};
 use super::model::*;
 use super::nearest::{Nearest, nearest};
@@ -29,8 +31,8 @@ use super::usenet::{self, UsenetLeg, UsenetPlan};
 use crate::jobs::HeldSpeedTest;
 use crate::jobs::{Hold, HoldOrigin, HoldOwner, HoldScope};
 use crate::proxies::{
-    Consumer, DraftNetworkRoute, LegPath, NetworkRefusal, ProxyPool, ProxyProfile, ProxyRuntime,
-    RoutingPolicy, Rung, SpeedTestQuotaHolder, TorrentScope,
+    Consumer, DraftNetworkRoute, Held, LegPath, NetworkRefusal, ProxyPool, ProxyProfile,
+    ProxyRuntime, RoutingPolicy, Rung, SpeedTestQuotaHolder, TorrentScope,
 };
 use crate::settings::SharedConfig;
 use crate::{Database, SchedulerHandle};
@@ -47,15 +49,21 @@ pub enum SpeedTestError {
     // Refused with a stable code.
     Refused(NetworkRefusal),
     // The request cannot be run as given.
-    Invalid(String),
+    Invalid(RunInvalid),
 }
 
 impl std::fmt::Display for SpeedTestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(refusal) => refusal.fmt(f),
-            Self::Invalid(message) => f.write_str(message),
+            Self::Invalid(invalid) => invalid.fmt(f),
         }
+    }
+}
+
+impl From<RunInvalid> for SpeedTestError {
+    fn from(invalid: RunInvalid) -> Self {
+        Self::Invalid(invalid)
     }
 }
 
@@ -198,7 +206,7 @@ impl SpeedTestService {
     pub async fn ip_filter(
         &self,
         torrent: &crate::settings::TorrentConfig,
-    ) -> Result<weaver_torrent::IpFilter, String> {
+    ) -> Result<weaver_torrent::IpFilter, crate::torrents::sessions::BlocklistFault> {
         self.inner.ip_filter(torrent).await
     }
 
@@ -338,7 +346,7 @@ impl SpeedTestService {
                 } => Some(nzb.clone()),
                 _ => None,
             })
-            .ok_or_else(|| SpeedTestError::Invalid(format!("run {run} holds no uploaded NZB")))
+            .ok_or_else(|| RunInvalid::NoHeldNzb(run).into())
     }
 
     // Cancel a running run. False when no run with this id is running.
@@ -360,9 +368,8 @@ impl SpeedTestService {
         provider_id: &str,
         consumer: Consumer,
     ) -> Result<Vec<ProviderServer>, SpeedTestError> {
-        let provider = providers::provider(provider_id).ok_or_else(|| {
-            SpeedTestError::Invalid(format!("no bandwidth provider is called {provider_id}"))
-        })?;
+        let provider = providers::provider(provider_id)
+            .ok_or_else(|| RunInvalid::UnknownProvider(provider_id.to_owned()))?;
         if !provider.needs_server() {
             return Ok(Vec::new());
         }
@@ -371,20 +378,20 @@ impl SpeedTestService {
         let (_, _, pools) = runtime.network.configuration_snapshot();
         let tested = PathOverride::default()
             .apply(&policy.route(), &pool_map(pools))
-            .map_err(SpeedTestError::Invalid)?;
+            .map_err(RunInvalid::Overrides)?;
         let draft = runtime
             .network
             .draft_route(consumer, policy, DRAFT_TIMEOUT)
-            .map_err(|error| SpeedTestError::Invalid(error.to_string()))?;
+            .map_err(RunInvalid::Route)?;
         let leg = first_leg_up(&tested).ok_or(NetworkRefusal::SpeedTestLegDownAll)?;
         let http = HttpLeg {
-            stage: draft.leg_stage(leg).map_err(SpeedTestError::Invalid)?,
+            stage: draft.leg_stage(leg).map_err(RunInvalid::Leg)?,
         };
         let servers = self
             .inner
             .list_servers(provider_id, &http)
             .await
-            .map_err(SpeedTestError::Invalid);
+            .map_err(|fault| RunInvalid::ServerList(fault).into());
         draft.revoke().await;
         servers
     }
@@ -410,9 +417,7 @@ impl SpeedTestService {
                     .iter()
                     .find(|server| server.id == id)
                     .cloned()
-                    .ok_or_else(|| {
-                        SpeedTestError::Invalid(format!("server {id} does not exist"))
-                    })?,
+                    .ok_or(RunInvalid::UnknownServer(id))?,
             ),
             Consumer::Post(_)
             | Consumer::Rss(_)
@@ -468,7 +473,7 @@ impl SpeedTestService {
         let tested = request
             .overrides
             .apply(&route, &pools)
-            .map_err(SpeedTestError::Invalid)?;
+            .map_err(RunInvalid::Overrides)?;
         if !tested.any_up() {
             return Err(NetworkRefusal::SpeedTestLegDownAll.into());
         }
@@ -479,18 +484,13 @@ impl SpeedTestService {
             (SpeedTestKind::Usenet { connections, .. }, Some(server)) => {
                 let connections = connections.unwrap_or(server.connections);
                 if connections == 0 || connections > server.connections {
-                    return Err(SpeedTestError::Invalid(format!(
-                        "a Usenet run uses 1 to {} connections on this server",
-                        server.connections
-                    )));
+                    return Err(RunInvalid::Connections(server.connections).into());
                 }
                 let targets = tested
                     .connection_targets(connections)
-                    .map_err(SpeedTestError::Invalid)?;
+                    .map_err(RunInvalid::Split)?;
                 if targets.iter().all(|target| *target == 0) {
-                    return Err(SpeedTestError::Invalid(
-                        "no leg that is up gets a connection; raise the connection count".into(),
-                    ));
+                    return Err(RunInvalid::NoLegConnection.into());
                 }
                 targets
             }
@@ -566,19 +566,18 @@ impl SpeedTestService {
                 provider: BandwidthProvider::Builtin { id, .. },
                 ..
             } => {
-                let provider = providers::provider(id).ok_or_else(|| {
-                    SpeedTestError::Invalid(format!("no bandwidth provider is called {id}"))
-                })?;
+                let provider = providers::provider(id)
+                    .ok_or_else(|| RunInvalid::UnknownProvider(id.clone()))?;
                 if provider.discovered() {
                     None
                 } else {
-                    Some(providers::fixed_endpoints(provider).map_err(SpeedTestError::Invalid)?)
+                    Some(providers::fixed_endpoints(provider).map_err(RunInvalid::Endpoints)?)
                 }
             }
             SpeedTestKind::Usenet { .. } | SpeedTestKind::Torrent { .. } => None,
         };
         let nzb_url = match &request.kind {
-            SpeedTestKind::Usenet { nzb, .. } => nzb.url().map_err(SpeedTestError::Invalid)?,
+            SpeedTestKind::Usenet { nzb, .. } => nzb.url().map_err(RunInvalid::NzbSource)?,
             SpeedTestKind::Bandwidth { .. } | SpeedTestKind::Torrent { .. } => None,
         };
 
@@ -610,7 +609,7 @@ impl SpeedTestService {
                 DRAFT_TIMEOUT,
                 &request.overrides.down_proxies,
             )
-            .map_err(|error| SpeedTestError::Invalid(error.to_string()))?;
+            .map_err(RunInvalid::Route)?;
         let tested_stages = (targets.iter().enumerate())
             .filter(|(_, target)| **target > 0)
             .filter_map(|(position, _)| draft.leg_stage(position).ok());
@@ -725,24 +724,20 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
         ) => Err(NetworkRefusal::SpeedTestTorrentNeedsTorrentRoute.into()),
         (SpeedTestKind::Torrent { max_duration, .. }, Consumer::Torrent(_)) => {
             if max_duration.is_zero() || *max_duration > MAX_DURATION {
-                return Err(SpeedTestError::Invalid(format!(
-                    "a torrent run measures for 1 to {} seconds",
-                    MAX_DURATION.as_secs()
-                )));
+                return Err(RunInvalid::TorrentDuration.into());
             }
             Ok(())
         }
         (SpeedTestKind::Bandwidth { provider, upload }, _) => {
-            upload::validate(upload).map_err(SpeedTestError::Invalid)?;
+            upload::validate(upload)?;
             match provider {
-                BandwidthProvider::Custom { url } if url.scheme() != "https" => Err(
-                    SpeedTestError::Invalid("a custom bandwidth URL must use https".into()),
-                ),
+                BandwidthProvider::Custom { url } if url.scheme() != "https" => {
+                    Err(RunInvalid::CustomUrl.into())
+                }
                 // A list provider run without a server takes the nearest one.
                 BandwidthProvider::Builtin { id, .. } => {
-                    providers::provider(id).ok_or_else(|| {
-                        SpeedTestError::Invalid(format!("no bandwidth provider is called {id}"))
-                    })?;
+                    providers::provider(id)
+                        .ok_or_else(|| RunInvalid::UnknownProvider(id.clone()))?;
                     Ok(())
                 }
                 BandwidthProvider::Custom { .. } => Ok(()),
@@ -755,15 +750,12 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
             Consumer::Server(_),
         ) => {
             if max_duration.is_zero() || *max_duration > MAX_DURATION {
-                return Err(SpeedTestError::Invalid(format!(
-                    "a Usenet run measures for 1 to {} seconds",
-                    MAX_DURATION.as_secs()
-                )));
+                return Err(RunInvalid::UsenetDuration.into());
             }
             match nzb {
-                TestNzbSource::Url(url) if !matches!(url.scheme(), "http" | "https") => Err(
-                    SpeedTestError::Invalid("a test NZB URL must use http or https".into()),
-                ),
+                TestNzbSource::Url(url) if !matches!(url.scheme(), "http" | "https") => {
+                    Err(RunInvalid::NzbUrl.into())
+                }
                 _ => Ok(()),
             }
         }
@@ -898,8 +890,8 @@ struct RunPlan {
 enum Outcome {
     Completed,
     Cancelled,
-    // A cause with no variant of its own, in the daemon's words.
-    Failed(String),
+    // A cause with no variant of its own on the wire, told in its words.
+    Failed(RunFault),
     FailedWith(SpeedTestFailure),
 }
 
@@ -925,7 +917,7 @@ impl ServiceInner {
     fn runtime(&self) -> Result<Arc<ProxyRuntime>, SpeedTestError> {
         self.handle
             .proxy_runtime()
-            .ok_or_else(|| SpeedTestError::Invalid("proxy runtime unavailable".into()))
+            .ok_or_else(|| RunInvalid::NoProxyRuntime.into())
     }
 
     fn bump(&self) {
@@ -955,11 +947,11 @@ impl ServiceInner {
     }
 
     // Why the live pool cannot lend this server's connections, if it cannot.
-    async fn lease_refusal(&self, server: u32) -> Option<String> {
+    async fn lease_refusal(&self, server: u32) -> Option<LeaseRefusal> {
         let pool = self.handle.nntp_pool()?;
         let index = pool.server_for_stable_id(StableServerId(server))?;
         let available = pool.health().lock().await.is_available(index.0);
-        (!available).then(|| "its health tracker has it out of service".to_string())
+        (!available).then_some(LeaseRefusal::OutOfService)
     }
 
     fn options(&self) -> HttpOptions {
@@ -973,7 +965,7 @@ impl ServiceInner {
         &self,
         provider_id: &str,
         leg: &HttpLeg,
-    ) -> Result<Vec<ProviderServer>, String> {
+    ) -> Result<Vec<ProviderServer>, ServerListFault> {
         let mut lists = self.server_lists.lock().await;
         if let Some((fetched, servers)) = lists.get(provider_id)
             && fetched.elapsed() < SERVER_LIST_TTL
@@ -987,20 +979,22 @@ impl ServiceInner {
             .clone();
         let url = match overridden {
             Some(url) => url,
-            None => {
-                reqwest::Url::parse(providers::LIBRESPEED_SERVER_LIST).map_err(|e| e.to_string())?
-            }
+            None => reqwest::Url::parse(providers::LIBRESPEED_SERVER_LIST)
+                .map_err(ServerListFault::Url)?,
         };
         let routed = routed_get(leg, &url, &self.options())
             .await
-            .map_err(|error| format!("fetching the server list failed: {error}"))?;
-        let body = read_capped(routed, 4 * 1024 * 1024).await?;
-        let servers = providers::parse_librespeed_servers(&body)?;
+            .map_err(ServerListFault::Fetch)?;
+        let body = read_capped(routed, 4 * 1024 * 1024)
+            .await
+            .map_err(ServerListFault::Read)?;
+        let servers = providers::parse_librespeed_servers(&body)
+            .map_err(|error| ServerListFault::Parse(Held::new(error)))?;
         lists.insert(provider_id.to_owned(), (Instant::now(), servers.clone()));
         Ok(servers)
     }
 
-    async fn discover_fast_com(&self, leg: &HttpLeg) -> Result<Endpoints, String> {
+    async fn discover_fast_com(&self, leg: &HttpLeg) -> Result<Endpoints, FastComFault> {
         let overridden = self
             .fast_com_urls
             .lock()
@@ -1009,11 +1003,13 @@ impl ServiceInner {
         let (page, api) = match overridden {
             Some(urls) => urls,
             None => (
-                reqwest::Url::parse(providers::FAST_COM_PAGE).map_err(|e| e.to_string())?,
-                reqwest::Url::parse(providers::FAST_COM_API).map_err(|e| e.to_string())?,
+                reqwest::Url::parse(providers::FAST_COM_PAGE).map_err(FastComFault::Url)?,
+                reqwest::Url::parse(providers::FAST_COM_API).map_err(FastComFault::Url)?,
             ),
         };
-        providers::discover_fast_com(leg, &self.options(), &page, &api).await
+        providers::discover_fast_com(leg, &self.options(), &page, &api)
+            .await
+            .map_err(FastComFault::Discover)
     }
 
     fn snapshot(&self, cell: &RunCell) -> SpeedTestRun {
@@ -1070,15 +1066,14 @@ impl ServiceInner {
     async fn ip_filter(
         &self,
         torrent: &crate::settings::TorrentConfig,
-    ) -> Result<weaver_torrent::IpFilter, String> {
+    ) -> Result<weaver_torrent::IpFilter, crate::torrents::sessions::BlocklistFault> {
         let torrents = self.torrents.lock().expect("torrent filter loader").clone();
         match torrents {
             Some(torrents) => torrents.ip_filter(torrent).await,
             // With no torrent client to load it, a blocklist the settings
             // name does not load.
-            None => crate::torrents::sessions::unlisted_filter(torrent).ok_or_else(|| {
-                "the blocklist did not load: the torrent client is not running".to_owned()
-            }),
+            None => crate::torrents::sessions::unlisted_filter(torrent)
+                .ok_or(crate::torrents::sessions::BlocklistFault::NoClient),
         }
     }
 
@@ -1092,20 +1087,20 @@ impl ServiceInner {
         &self,
         draft: &DraftNetworkRoute,
         position: usize,
-    ) -> Result<P2pPath, String> {
-        let (kind, down, names) = draft.torrent_leg(position)?;
+    ) -> Result<P2pPath, PathFault> {
+        let (kind, down, names) = draft.torrent_leg(position).map_err(PathFault::Route)?;
         let torrent = self.config.read().await.torrent.clone();
         let ip_filter = self.ip_filter(&torrent).await;
         P2pPath::open(P2pLeg {
             kind,
-            stage: draft.leg_stage(position)?,
+            stage: draft.leg_stage(position).map_err(PathFault::Route)?,
             down,
             names,
             torrent,
             ip_filter,
             allow_private_network: self
                 .runtime()
-                .map_err(|error| error.to_string())?
+                .map_err(PathFault::NoRuntime)?
                 .allow_private_network(),
             clock: self.clock(),
         })
@@ -1128,15 +1123,14 @@ impl ServiceInner {
         let stopped = std::pin::pin!(stop.stopped());
         let report = super::torrent::probe(path, &plan, stopped).await;
         report.upload.unwrap_or_else(|| {
-            let error = report
+            report
                 .rungs
                 .into_iter()
                 .find_map(|rung| match rung.outcome {
-                    P2pOutcome::Failed(error) => Some(error),
-                    _ => None,
+                    P2pOutcome::Failed(cause) => Some(PeerUpload::Failed(cause)),
+                    P2pOutcome::Passed(_) | P2pOutcome::NotReached => None,
                 })
-                .unwrap_or_else(|| "the test torrent did not run".into());
-            PeerUpload::Failed(error)
+                .unwrap_or_else(|| ServeFault::NotRun.told())
         })
     }
 
@@ -1246,7 +1240,10 @@ async fn finish(inner: Arc<ServiceInner>, cell: Arc<RunCell>, gate: Arc<Gate>, o
     let (status, error) = match outcome {
         Outcome::Completed => (SpeedTestStatus::Completed, None),
         Outcome::Cancelled => (SpeedTestStatus::Cancelled, None),
-        Outcome::Failed(error) => (SpeedTestStatus::Failed, Some(error.into())),
+        Outcome::Failed(fault) => (
+            SpeedTestStatus::Failed,
+            Some(SpeedTestFailure::other(fault)),
+        ),
         Outcome::FailedWith(failure) => (SpeedTestStatus::Failed, Some(failure)),
     };
     let result = {
@@ -1301,9 +1298,9 @@ async fn execute(
 ) -> Outcome {
     let mut stop = Stop::new(cell.cancel.subscribe());
     let options = inner.options();
-    let http_leg = |leg: &PlannedLeg| -> Result<HttpLeg, String> {
+    let http_leg = |leg: &PlannedLeg| -> Result<HttpLeg, RunFault> {
         Ok(HttpLeg {
-            stage: plan.draft.leg_stage(leg.position)?,
+            stage: plan.draft.leg_stage(leg.position).map_err(RunFault::Leg)?,
         })
     };
     let Some(first) = plan.legs.first() else {
@@ -1315,14 +1312,14 @@ async fn execute(
         (Some(url), _) => {
             let leg = match http_leg(first) {
                 Ok(leg) => leg,
-                Err(error) => return Outcome::Failed(error),
+                Err(fault) => return Outcome::Failed(fault),
             };
             tokio::select! {
                 biased;
                 _ = stop.stopped() => return Outcome::Cancelled,
                 fetched = fetch_test_nzb(&leg, url, &options) => match fetched {
                     Ok(articles) => Some(articles),
-                    Err(error) => return Outcome::Failed(error),
+                    Err(error) => return Outcome::Failed(RunFault::Nzb(error)),
                 },
             }
         }
@@ -1334,7 +1331,7 @@ async fn execute(
             },
         ) => match nzb.articles() {
             Ok(articles) => Some(articles),
-            Err(error) => return Outcome::Failed(error),
+            Err(error) => return Outcome::Failed(RunFault::Nzb(error)),
         },
         _ => None,
     };
@@ -1354,7 +1351,7 @@ async fn execute(
             (None, Some(info)) if info.needs_server() => {
                 let leg = match http_leg(first) {
                     Ok(leg) => leg,
-                    Err(error) => return Outcome::Failed(error),
+                    Err(fault) => return Outcome::Failed(fault),
                 };
                 let listed = tokio::select! {
                     biased;
@@ -1363,16 +1360,16 @@ async fn execute(
                 };
                 let servers = match listed {
                     Ok(servers) => servers,
-                    Err(error) => return Outcome::Failed(error),
+                    Err(fault) => return Outcome::Failed(RunFault::ServerList(fault)),
                 };
                 let found = match &server {
                     Some(server) => match servers.into_iter().find(|s| &s.id == server) {
                         Some(found) => found,
                         None => {
-                            return Outcome::Failed(format!(
-                                "{} lists no server {server}",
-                                info.id
-                            ));
+                            return Outcome::Failed(RunFault::NoSuchServer {
+                                provider: info.id,
+                                server: server.clone(),
+                            });
                         }
                     },
                     None => match nearest(&leg, servers, &options, &mut stop).await {
@@ -1387,20 +1384,20 @@ async fn execute(
                         }
                         Nearest::Cancelled => return Outcome::Cancelled,
                         Nearest::NoneAnswered => {
-                            return Outcome::Failed(format!("no {} server answered", info.name));
+                            return Outcome::Failed(RunFault::NoServerAnswered(info.name));
                         }
                     },
                 };
                 chosen = Some(found.id.clone());
                 match providers::list_server_endpoints(&found) {
                     Ok(endpoints) => endpoints,
-                    Err(error) => return Outcome::Failed(error),
+                    Err(error) => return Outcome::Failed(RunFault::Endpoints(error)),
                 }
             }
             (None, Some(_)) => {
                 let leg = match http_leg(first) {
                     Ok(leg) => leg,
-                    Err(error) => return Outcome::Failed(error),
+                    Err(fault) => return Outcome::Failed(fault),
                 };
                 let found = tokio::select! {
                     biased;
@@ -1409,10 +1406,10 @@ async fn execute(
                 };
                 match found {
                     Ok(endpoints) => endpoints,
-                    Err(error) => return Outcome::Failed(error),
+                    Err(fault) => return Outcome::Failed(RunFault::FastCom(fault)),
                 }
             }
-            (None, None) => return Outcome::Failed("the bandwidth run has no URL".into()),
+            (None, None) => return Outcome::Failed(RunFault::NoUrl),
         };
         let result = BandwidthResult {
             provider_id,
@@ -1434,7 +1431,7 @@ async fn execute(
         };
         let path = match opened {
             Ok(path) => path,
-            Err(error) => return Outcome::Failed(error),
+            Err(fault) => return Outcome::Failed(RunFault::Path(fault)),
         };
         let source = inner
             .torrent_source
@@ -1451,7 +1448,7 @@ async fn execute(
             Ok(torrent) => Some((torrent, path)),
             Err(error) => {
                 path.close().await;
-                return Outcome::Failed(error);
+                return Outcome::Failed(RunFault::Torrent(error));
             }
         }
     } else {
@@ -1469,7 +1466,7 @@ async fn execute(
         })
         .await
     {
-        return Outcome::Failed(format!("could not pause downloads: {error}"));
+        return Outcome::Failed(RunFault::NotPaused(error));
     }
 
     // Drain: the in-flight gauge is the condition.
@@ -1485,7 +1482,7 @@ async fn execute(
     match (articles, &plan.server, &endpoints, &torrent) {
         (Some(articles), Some(server), _, _) => {
             let SpeedTestKind::Usenet { max_duration, .. } = cell.request.kind else {
-                return Outcome::Failed("the run has nothing to measure".into());
+                return Outcome::Failed(RunFault::NothingToMeasure);
             };
             // Lease: the live pool gives the server's connections back.
             inner.set_phase(&cell, SpeedTestPhase::Leasing);
@@ -1514,9 +1511,10 @@ async fn execute(
                     return Outcome::FailedWith(SpeedTestFailure::LeaseRefused {
                         server: server.id,
                         name: cell.consumer_name.clone(),
-                        reason: format!(
-                            "it has {configured} connections, fewer than the {connections} the run planned"
-                        ),
+                        reason: LeaseRefusal::TooFewConnections {
+                            configured,
+                            planned: connections,
+                        },
                     });
                 }
                 let Some(loan) = pool.lend_connections(index, lent) else {
@@ -1560,13 +1558,13 @@ async fn execute(
             );
             let runtime = match inner.runtime() {
                 Ok(runtime) => runtime,
-                Err(error) => return Outcome::Failed(error.to_string()),
+                Err(error) => return Outcome::Failed(RunFault::NoRuntime(error)),
             };
             let mut legs = Vec::new();
             for leg in &plan.legs {
                 let stage = match plan.draft.leg_stage(leg.position) {
                     Ok(stage) => stage,
-                    Err(error) => return Outcome::Failed(error),
+                    Err(error) => return Outcome::Failed(RunFault::Leg(error)),
                 };
                 legs.push(UsenetLeg {
                     position: leg.position,
@@ -1601,13 +1599,13 @@ async fn execute(
         (None, _, Some(endpoints), _) => {
             let runtime = match inner.runtime() {
                 Ok(runtime) => runtime,
-                Err(error) => return Outcome::Failed(error.to_string()),
+                Err(error) => return Outcome::Failed(RunFault::NoRuntime(error)),
             };
             let mut legs: Vec<Option<Arc<BandwidthLeg>>> = vec![None; cell.tested.legs.len()];
             for leg in &plan.legs {
                 let http = match http_leg(leg) {
                     Ok(http) => http,
-                    Err(error) => return Outcome::Failed(error),
+                    Err(fault) => return Outcome::Failed(fault),
                 };
                 legs[leg.position] = Some(Arc::new(BandwidthLeg {
                     http,
@@ -1643,7 +1641,7 @@ async fn execute(
         }
         (None, _, None, Some((torrent, path))) => {
             let SpeedTestKind::Torrent { max_duration, .. } = cell.request.kind else {
-                return Outcome::Failed("the run has nothing to measure".into());
+                return Outcome::Failed(RunFault::NothingToMeasure);
             };
             inner.set_phase(&cell, SpeedTestPhase::Measuring);
             cell.progress.start();
@@ -1663,7 +1661,7 @@ async fn execute(
             );
             drop(sampler);
         }
-        _ => return Outcome::Failed("the run has nothing to measure".into()),
+        _ => return Outcome::Failed(RunFault::NothingToMeasure),
     }
     cell.progress.finish();
     cell.progress.sample();
@@ -1673,22 +1671,20 @@ async fn execute(
     if cell.progress.bytes() == 0 {
         // A pull that moved nothing says why in the step that stopped it.
         if let Some(pulled) = &pulled {
-            return Outcome::Failed(
-                pulled
-                    .failure
-                    .clone()
-                    .unwrap_or_else(|| "no peer sent a piece".into()),
-            );
+            return match &pulled.failure {
+                Some(failure) => Outcome::FailedWith(failure.clone()),
+                None => Outcome::Failed(RunFault::NoPiece),
+            };
         }
         // What ended the first connection is why nothing came; a cause of its
         // own stands as the run's, any other is told as the empty run's.
-        return Outcome::FailedWith(match cell.progress.first_failure() {
-            Some(SpeedTestFailure::Other(error)) => {
-                SpeedTestFailure::Other(format!("no bytes were received: {error}"))
+        return match cell.progress.first_failure() {
+            Some(SpeedTestFailure::Other(cause)) => {
+                Outcome::Failed(RunFault::NothingReceived(cause))
             }
-            Some(failure) => failure,
-            None => SpeedTestFailure::NoBytes,
-        });
+            Some(failure) => Outcome::FailedWith(failure),
+            None => Outcome::FailedWith(SpeedTestFailure::NoBytes),
+        };
     }
     if let (SpeedTestKind::Bandwidth { provider, upload }, Some(endpoints)) =
         (&cell.request.kind, &endpoints)
@@ -1698,7 +1694,7 @@ async fn execute(
         inner.set_phase(&cell, SpeedTestPhase::Uploading);
         let stage = match plan.draft.leg_stage(first.position) {
             Ok(stage) => stage,
-            Err(error) => return Outcome::Failed(error),
+            Err(error) => return Outcome::Failed(RunFault::Leg(error)),
         };
         let leg = HttpLeg {
             stage: stage.clone(),
@@ -1728,7 +1724,7 @@ async fn execute(
             };
             let peers = match opened {
                 Ok(path) => inner.serve_test_torrent(path, &mut stop).await,
-                Err(error) => PeerUpload::Failed(error),
+                Err(fault) => PeerUpload::Failed(Cause::new(fault)),
             };
             if stop.cancelled() {
                 return Outcome::Cancelled;

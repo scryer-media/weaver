@@ -14,7 +14,7 @@ fn written(dir: &tempfile::TempDir, name: &str, body: &str) -> std::path::PathBu
 fn refusal(path: &std::path::Path) -> String {
     match extra_roots(Some(path.as_os_str())) {
         Ok(roots) => panic!("{} was taken with {} roots", path.display(), roots.len()),
-        Err(error) => error,
+        Err(error) => error.to_string(),
     }
 }
 

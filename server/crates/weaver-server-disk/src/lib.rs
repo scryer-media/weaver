@@ -36,3 +36,4 @@ pub mod runtime {
     pub use system_probe::{StartupDiskGate, StartupDiskGateOpener};
 }
 pub mod scratch;
+pub mod store;

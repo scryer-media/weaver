@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
@@ -18,10 +17,11 @@ use weaver_server_cross_seed::prover::{
     Checked, Proof, ReadCause, SearcheeFiles, SearcheeState, prove,
 };
 use weaver_server_cross_seed::torrent::Torrent;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_server_disk::operations::disk::beneath::BeneathError;
 use weaver_server_disk::operations::disk::reader::TurnStop;
+use weaver_server_disk::store::Location;
 use weaver_torrent::core::Id32;
 use weaver_torrent::storage::FilesShut;
 
@@ -89,8 +89,8 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
                 .await?;
                 for row in &rows {
                     sources.insert(
-                        JobId(count(row, "job_id")?),
-                        JobId(count(row, "source_job_id")?),
+                        JobId(count(row, TorrentColumn::JobId)?),
+                        JobId(count(row, TorrentColumn::SourceJobId)?),
                     );
                 }
             }
@@ -114,7 +114,7 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
             SqlRuntime::fetch_all(datastore.read_exec(), MADE_FROM_SQL, &args)
                 .await?
                 .iter()
-                .map(|row| count(row, "job_id").map(JobId))
+                .map(|row| count(row, TorrentColumn::JobId).map(JobId))
                 .collect()
         })
     }
@@ -125,7 +125,7 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
         self.borrow().run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(datastore.read_exec(), COUNT_MADE_FROM_SQL, &args)
                 .await?
-                .map_or(Ok(0), |row| count(&row, "made"))
+                .map_or(Ok(0), |row| count(&row, TorrentColumn::Made))
         })
     }
 }
@@ -240,7 +240,7 @@ impl<T: TorrentDatabase> StoredTorrents<'_, T> {
 // whether a torrent here has files under `dir`, one being removed too: by
 // its key, and by the index of what each holds.
 impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
-    fn known(&self, owner: Option<JobId>, dir: &Path) -> Result<bool, StateError> {
+    fn known(&self, owner: Option<JobId>, dir: &Location) -> Result<bool, StateError> {
         if let Some(owner) = owner {
             let id = SqlArg::I64(stored(owner.0)?);
             let datastore = self.0.borrow().datastore();
@@ -262,7 +262,7 @@ impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
         LiveHeld::any_under(self.0, dir)
     }
 
-    fn listed(&self, owner: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt> {
+    fn listed(&self, owner: JobId, dir: &Location, files: &[Location]) -> Result<bool, Doubt> {
         shared_paths(self.0, owner, dir, files).map(|shared| !shared.is_empty())
     }
 }
@@ -475,7 +475,7 @@ mod tests {
             .unwrap();
             let renamed = Renamed::from([(0, "renamed.bin".to_owned())]);
             Self {
-                files: Arc::new(Files::new(&layout, &renamed, dir).unwrap()),
+                files: Arc::new(Files::new(&layout, &renamed, Location::local(dir)).unwrap()),
                 _temp: temp,
                 file,
                 disk: TorrentDisk::alone(),

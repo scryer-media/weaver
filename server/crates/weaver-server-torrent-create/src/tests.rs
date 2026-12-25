@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 use weaver_server_base::clock::SystemClock;
 use weaver_server_base::jobs::ids::JobId;
@@ -453,7 +455,7 @@ async fn a_seeding_add_that_fails_leaves_the_job_created() {
     let row = rig.settled(second.id).await;
     assert_eq!(row.status, UploadStatus::Created);
     assert_eq!(
-        row.error_code.as_deref(),
+        row.error_code.as_ref().map(|code| code.as_str()),
         Some(TorrentCode::SeedFailed.as_str())
     );
     let torrent = rig.service.store().torrent(second.id).unwrap().unwrap();
@@ -596,7 +598,7 @@ fn a_source_that_changed_since_the_job_was_made_is_refused() {
     let kept = snapshot::decode(state.plan_format, &state.plan).unwrap();
     let texts = TorrentTexts::default();
     let error = make(&options, &texts, Some(kept), &live, None, 1, 0).unwrap_err();
-    assert_eq!(error.code(), "SOURCE_CHANGED");
+    assert_eq!(error.code(), create::CreateErrorCode::SourceChanged);
 }
 
 #[tokio::test]
@@ -757,7 +759,10 @@ async fn a_job_whose_saved_listing_is_unreadable_fails_and_the_next_runs() {
 
     let row = rig.settled(old).await;
     assert_eq!(
-        (row.status, row.error_code.as_deref()),
+        (
+            row.status,
+            row.error_code.as_ref().map(|code| code.as_str())
+        ),
         (
             UploadStatus::Failed,
             Some(TorrentCode::StateUnreadable.as_str())
@@ -766,7 +771,7 @@ async fn a_job_whose_saved_listing_is_unreadable_fails_and_the_next_runs() {
     let row = rig.settled(broken).await;
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(
-        row.error_code.as_deref(),
+        row.error_code.as_ref().map(|code| code.as_str()),
         Some(TorrentCode::StateUnreadable.as_str())
     );
     assert!(
@@ -791,7 +796,7 @@ async fn a_job_whose_saved_trackers_are_unreadable_fails_and_the_next_runs() {
     let datastore = rig.db.datastore();
     rig.db
         .run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "test.break_trackers", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
                 Box::pin(async move {
                     tx.execute(
                         "UPDATE upload_torrent_texts SET trackers = {} WHERE job_id = {}",
@@ -812,7 +817,10 @@ async fn a_job_whose_saved_trackers_are_unreadable_fails_and_the_next_runs() {
 
     let row = rig.settled(broken).await;
     assert_eq!(
-        (row.status, row.error_code.as_deref()),
+        (
+            row.status,
+            row.error_code.as_ref().map(|code| code.as_str())
+        ),
         (
             UploadStatus::Failed,
             Some(TorrentCode::StateUnreadable.as_str())
@@ -909,9 +917,9 @@ async fn waiting_for_a_turn() -> (Rig, UploadJobRow, tokio::sync::OwnedSemaphore
     let dir = tempfile::tempdir().unwrap();
     let capacity = Arc::new(StorageCapacity::with_probe(
         [
-            dir.path().join("a"),
-            dir.path().join("b"),
-            dir.path().join("c"),
+            Location::local(dir.path().join("a")),
+            Location::local(dir.path().join("b")),
+            Location::local(dir.path().join("c")),
         ],
         Duration::from_secs(365 * 24 * 60 * 60),
         Arc::new(|_| {
@@ -926,7 +934,7 @@ async fn waiting_for_a_turn() -> (Rig, UploadJobRow, tokio::sync::OwnedSemaphore
     let source = rig.source("Waiting");
     // The volume the hash takes its turns on, read now so the run finds
     // the same one; every one of its turns held.
-    let volume = capacity.read_volume(&source);
+    let volume = capacity.read_volume(&Location::local(&source));
     let reads = capacity.volume_reads(&volume);
     let turns = Arc::clone(reads.turns());
     let all = u32::try_from(turns.available_permits()).unwrap();

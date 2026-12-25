@@ -4,12 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use weaver_server_disk::store::{Disk, Location};
 use weaver_tunnel::bridge::Bridge;
 use weaver_tunnel::pipe::{DialError, Dialer};
 
-use super::failure::SpeedTestFailure;
+use super::failure::{Cause, SpeedTestFailure};
+pub use super::http_fault::{CappedFault, HttpFault, RootsFault, TestNzbFault, get_failed};
 use super::progress::{LegRecorder, StreamProvider};
-use crate::proxies::{AdmitError, Admitted, admit, pinned, start_bridge, through_bridge};
+use crate::proxies::{AdmitError, Admitted, Held, admit, pinned, start_bridge, through_bridge};
 
 // The test NZB may be no larger than this.
 pub const NZB_LIMIT: usize = 16 * 1024 * 1024;
@@ -52,10 +54,10 @@ pub async fn routed_get(
     leg: &HttpLeg,
     url: &reqwest::Url,
     options: &HttpOptions,
-) -> Result<RoutedResponse, String> {
+) -> Result<RoutedResponse, SpeedTestFailure> {
     let client = RoutedClient::connect(leg, url, options, None)
         .await
-        .map_err(|(_, error)| error.to_string())?;
+        .map_err(|(_, error)| error)?;
     match client.get(url).await {
         Ok(response) => Ok(RoutedResponse {
             response,
@@ -63,7 +65,7 @@ pub async fn routed_get(
         }),
         Err(error) => {
             client.bridge.revoke().await;
-            Err(error.to_string())
+            Err(error)
         }
     }
 }
@@ -97,22 +99,22 @@ impl RoutedClient {
                     .trim_matches(['[', ']'])
                     .to_owned();
                 let failure = match error {
-                    AdmitError::Url(message) => message.into(),
+                    AdmitError::Url(refused) => HttpFault::Url(refused).into(),
                     // The local resolver found nothing for the host.
                     AdmitError::Resolve(DialError::Destination(error)) => {
                         SpeedTestFailure::Unresolved {
                             host,
-                            reason: Some(error.to_string()),
+                            reason: Some(Cause::new(error)),
                         }
                     }
-                    AdmitError::Resolve(error) => error.to_string().into(),
+                    AdmitError::Resolve(error) => HttpFault::Dial(error).into(),
                     AdmitError::Empty => SpeedTestFailure::Unresolved { host, reason: None },
                     AdmitError::Private => SpeedTestFailure::AddressNotAllowed { host },
                 };
                 (None, failure)
             })?;
         let bridge = start_bridge(provider.clone())
-            .map_err(|error| (Some(provider.clone()), error.into()))?;
+            .map_err(|fault| (Some(provider.clone()), HttpFault::Bridge(fault).into()))?;
         match Self::build(&bridge, &admitted, options) {
             Ok(client) => Ok(Self {
                 client,
@@ -135,7 +137,7 @@ impl RoutedClient {
         bridge: &Bridge,
         admitted: &Admitted,
         options: &HttpOptions,
-    ) -> Result<reqwest::Client, String> {
+    ) -> Result<reqwest::Client, HttpFault> {
         let same_host = admitted.host.clone();
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("weaver/", env!("CARGO_PKG_VERSION")))
@@ -168,28 +170,29 @@ impl RoutedClient {
                     attempt.stop()
                 }
             }));
-        builder = through_bridge(builder, bridge)?;
+        builder = through_bridge(builder, bridge).map_err(HttpFault::Bridge)?;
         if !options.roots.is_empty() {
             let roots = options
                 .roots
                 .iter()
                 .map(|der| reqwest::Certificate::from_der(der))
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
+                .map_err(HttpFault::Client)?;
             builder = builder.tls_certs_only(roots);
         } else {
             #[cfg(target_os = "android")]
             {
                 builder = crate::proxies::android_tls::configure(builder);
             }
-            let extra = extra_roots(std::env::var_os(EXTRA_ROOTS_ENV).as_deref())?;
+            let extra = extra_roots(std::env::var_os(EXTRA_ROOTS_ENV).as_deref())
+                .map_err(HttpFault::Roots)?;
             if !extra.is_empty() {
                 builder = builder.tls_certs_merge(extra);
             }
         }
         pinned(builder, &admitted.host, admitted.port, &admitted.addresses)
             .build()
-            .map_err(|e| e.to_string())
+            .map_err(HttpFault::Client)
     }
 
     // One GET, refused unless it answers with a success status.
@@ -200,7 +203,11 @@ impl RoutedClient {
                     host: self.host.clone(),
                 }
             } else {
-                get_failed(url, &error).into()
+                HttpFault::Get {
+                    url: url.clone(),
+                    error,
+                }
+                .into()
             }
         })?;
         if !response.status().is_success() {
@@ -227,7 +234,11 @@ impl RoutedClient {
                         host: self.host.clone(),
                     }
                 } else {
-                    format!("POST {url} failed: {error}").into()
+                    HttpFault::Post {
+                        url: url.clone(),
+                        error,
+                    }
+                    .into()
                 }
             })?;
         if !response.status().is_success() {
@@ -242,28 +253,12 @@ impl RoutedClient {
     }
 }
 
-// A failed GET, named with the error's whole source chain: the request
-// error alone says only "error sending request for url", and the cause, a
-// refused connection or a reset, is in its sources. A source whose text the
-// message already carries is not repeated.
-pub fn get_failed(url: &reqwest::Url, error: &(dyn std::error::Error + 'static)) -> String {
-    let mut message = format!("GET {url} failed: {error}");
-    let mut source = error.source();
-    while let Some(cause) = source {
-        let cause_text = cause.to_string();
-        if !message.contains(&cause_text) {
-            message.push_str(": ");
-            message.push_str(&cause_text);
-        }
-        source = cause.source();
-    }
-    message
-}
-
 // The roots the PEM file at `path` holds, each checked to be a certificate a
 // TLS client can anchor on. No path trusts the platform's roots alone; a path
 // that cannot be read, or holds no certificate or a broken one, is refused.
-pub fn extra_roots(path: Option<&std::ffi::OsStr>) -> Result<Vec<reqwest::Certificate>, String> {
+pub fn extra_roots(
+    path: Option<&std::ffi::OsStr>,
+) -> Result<Vec<reqwest::Certificate>, RootsFault> {
     use tokio_rustls::rustls::RootCertStore;
     use tokio_rustls::rustls::pki_types::CertificateDer;
     use tokio_rustls::rustls::pki_types::pem::PemObject;
@@ -271,35 +266,36 @@ pub fn extra_roots(path: Option<&std::ffi::OsStr>) -> Result<Vec<reqwest::Certif
     let Some(path) = path.filter(|path| !path.is_empty()) else {
         return Ok(Vec::new());
     };
-    let shown = std::path::Path::new(path).display();
-    let refused = |reason: String| format!("{EXTRA_ROOTS_ENV} file {shown}: {reason}");
-    let pem = std::fs::read(path).map_err(|error| refused(format!("cannot be read: {error}")))?;
+    let shown = || std::path::PathBuf::from(path);
+    let pem = Disk::local()
+        .read_blocking(&Location::local(path))
+        .map_err(|error| RootsFault::Unread(shown(), error.into()))?;
     let ders = CertificateDer::pem_slice_iter(&pem)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| refused(format!("is not readable PEM: {error}")))?;
+        .map_err(|error| RootsFault::NotPem(shown(), error))?;
     if ders.is_empty() {
-        return Err(refused("holds no certificate".into()));
+        return Err(RootsFault::Empty(shown()));
     }
     let mut store = RootCertStore::empty();
     ders.iter()
         .map(|der| {
-            store.add(der.clone()).map_err(|error| {
-                refused(format!("holds a certificate that is not usable: {error}"))
-            })?;
-            reqwest::Certificate::from_der(der).map_err(|error| refused(error.to_string()))
+            store
+                .add(der.clone())
+                .map_err(|error| RootsFault::Unusable(shown(), error))?;
+            reqwest::Certificate::from_der(der).map_err(|error| RootsFault::Refused(shown(), error))
         })
         .collect()
 }
 
 // Read a small body whole, refusing one larger than `limit`.
-pub async fn read_capped(mut routed: RoutedResponse, limit: usize) -> Result<Vec<u8>, String> {
+pub async fn read_capped(mut routed: RoutedResponse, limit: usize) -> Result<Vec<u8>, CappedFault> {
     if routed
         .response
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
         routed.close().await;
-        return Err(format!("the body is larger than {limit} bytes"));
+        return Err(CappedFault::TooLarge { limit });
     }
     let mut body = Vec::new();
     loop {
@@ -307,14 +303,14 @@ pub async fn read_capped(mut routed: RoutedResponse, limit: usize) -> Result<Vec
             Ok(Some(chunk)) => {
                 if body.len() + chunk.len() > limit {
                     routed.close().await;
-                    return Err(format!("the body is larger than {limit} bytes"));
+                    return Err(CappedFault::TooLarge { limit });
                 }
                 body.extend_from_slice(&chunk);
             }
             Ok(None) => break,
             Err(error) => {
                 routed.close().await;
-                return Err(format!("reading the body failed: {error}"));
+                return Err(CappedFault::Unread(Held::new(error)));
             }
         }
     }
@@ -335,21 +331,20 @@ pub async fn fetch_test_nzb(
     leg: &HttpLeg,
     url: &reqwest::Url,
     options: &HttpOptions,
-) -> Result<Vec<TestArticle>, String> {
+) -> Result<Vec<TestArticle>, TestNzbFault> {
     let routed = routed_get(leg, url, options)
         .await
-        .map_err(|error| format!("fetching the test NZB failed: {error}"))?;
+        .map_err(TestNzbFault::Fetch)?;
     let body = read_capped(routed, NZB_LIMIT)
         .await
-        .map_err(|error| format!("fetching the test NZB failed: {error}"))?;
+        .map_err(TestNzbFault::Body)?;
     parse_test_nzb(&body)
 }
 
 // The articles of a test NZB, read the same way whether it was fetched or
 // uploaded.
-pub(crate) fn parse_test_nzb(body: &[u8]) -> Result<Vec<TestArticle>, String> {
-    let nzb = weaver_nzb::parse_nzb(body)
-        .map_err(|error| format!("the test NZB is not readable: {error}"))?;
+pub(crate) fn parse_test_nzb(body: &[u8]) -> Result<Vec<TestArticle>, TestNzbFault> {
+    let nzb = weaver_nzb::parse_nzb(body).map_err(TestNzbFault::Unreadable)?;
     let articles: Vec<TestArticle> = nzb
         .files
         .into_iter()
@@ -363,7 +358,7 @@ pub(crate) fn parse_test_nzb(body: &[u8]) -> Result<Vec<TestArticle>, String> {
         })
         .collect();
     if articles.is_empty() {
-        return Err("the test NZB lists no articles".into());
+        return Err(TestNzbFault::Empty);
     }
     Ok(articles)
 }

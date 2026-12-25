@@ -14,6 +14,7 @@ use weaver_server_core::post_processing::events::PostProcessingEventsCancelEvent
 use weaver_server_core::post_processing::instances::PostProcessingInstancesQueries;
 use weaver_server_core::post_processing::output::PostProcessingOutputQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
+use weaver_server_disk::store::Location;
 
 use weaver_server_core::jobs::record::ActiveJob;
 use weaver_server_core::post_processing::directives::{Directive, ScriptOutputEvent};
@@ -77,14 +78,14 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
         nzb_hash: [42; 32],
         nzb_path: directory.join("source.nzb"),
         nzb_zstd: Vec::new(),
-        output_dir: directory.into(),
+        output_dir: weaver_server_disk::store::Location::local(directory),
         created_at: 1,
         category: None,
         metadata: vec![("seed".into(), "input".into())],
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Downloading,
+        download_state: weaver_server_core::jobs::model::DownloadState::Downloading,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -661,8 +662,8 @@ fn directives_reject_foreign_markers_and_later_user_parameters_win() {
     let foreign = data.path().join("foreign");
     fs::create_dir(&foreign).unwrap();
     weaver_server_core::jobs::working_dir::mark_weaver_owned_working_dir(
-        data.path(),
-        &foreign,
+        &Location::local(data.path()),
+        &Location::local(&foreign),
         JobId(99),
     )
     .unwrap();

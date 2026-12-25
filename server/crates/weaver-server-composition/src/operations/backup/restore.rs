@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::{
-    JobInfo, JobStatus, job_status_from_persisted_str, runtime_lanes_from_status_snapshot,
-};
+use crate::{JobInfo, JobStatus, runtime_lanes_from_status_snapshot};
 
 // A history row as the queue shows a finished job: for a test of a
 // restore, and for a torrent a removal left retiring, written at a start.
 pub fn job_info_from_history(row: crate::JobHistoryRow) -> JobInfo {
-    let status = job_status_from_persisted_str(&row.status, row.error_message.as_deref());
+    let status = row.status.job_status(row.kept_failure());
     let (download_state, post_state, run_state) = runtime_lanes_from_status_snapshot(&status);
 
     JobInfo {
         send_wait: None,
+        failure_cause: row.failure_code(),
         output_share: row.output_share,
         failure: row.failure,
         protocol: crate::jobs::Protocol::Nzb,
@@ -57,7 +56,7 @@ pub fn job_info_from_history(row: crate::JobHistoryRow) -> JobInfo {
             row.server_attribution.as_deref(),
         ),
         error: if let JobStatus::Failed { error } = &status {
-            Some(error.clone())
+            Some(error.to_string())
         } else {
             None
         },

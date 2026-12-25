@@ -401,11 +401,17 @@ impl DispatchFixture {
     }
 
     pub fn dispatch_hold_reason(&self, id: JobId) -> Option<&'static str> {
-        self.0.job_dispatch_hold_reason(id)
+        self.0
+            .job_dispatch_hold_reason(id)
+            .map(|code| code.as_str())
     }
 
     pub fn report_and_read_dispatch_wait(&self, id: JobId) -> Option<String> {
-        self.0.job_report(id).unwrap().download_wait_reason
+        self.0
+            .job_report(id)
+            .unwrap()
+            .download_wait_reason
+            .map(|reason| reason.to_string())
     }
 
     pub fn report_changed_dispatch_holds(&mut self) {

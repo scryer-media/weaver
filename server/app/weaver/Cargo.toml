@@ -30,6 +30,7 @@ e2e-local-trackers = ["weaver-server-core/e2e-local-trackers"]
 
 [dependencies]
 weaver-server-core = { path = "../../crates/weaver-server-core", default-features = false }
+weaver-server-disk = { path = "../../crates/weaver-server-disk" }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../../../engines/weaver-yenc", default-features = false }

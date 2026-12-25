@@ -352,8 +352,8 @@ async fn tracker_failure(case: Failure, expected: &str) {
     }
     let rows = table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
     let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
-    assert!(error.message.contains(expected), "{error}");
-    assert!(!error.message.contains("/announce"));
+    assert!(error.message().contains(expected), "{error}");
+    assert!(!error.message().contains("/announce"));
     drop(held);
     token.cancel();
 }
@@ -400,7 +400,7 @@ async fn socket_admission_preserves_signalling_progress() {
         rows = table_once(&status, &mut peers, |r| r[0].last.is_some()) => rows,
     };
     let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
-    assert!(error.message.contains("budget"), "{error}");
+    assert!(error.message().contains("budget"), "{error}");
     let _answer = budget
         .reserve_with_headroom(Class::Signalling, OUTGOING, SOCKET_SPACE)
         .unwrap();
@@ -439,7 +439,7 @@ async fn concurrent_upgrades_cannot_spend_the_same_read_credit() {
         rows = table_once(&status, &mut peers, |r| r[0].last.is_some()) => rows,
     };
     let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
-    assert!(error.message.contains("budget"), "{error}");
+    assert!(error.message().contains("budget"), "{error}");
     token.cancel();
 }
 
@@ -591,7 +591,7 @@ async fn no_udp_waits_without_failing_and_wakes_on_return() {
     assert!(row.next_announce.is_none());
     let reason = row.last.as_ref().unwrap().result.as_ref().unwrap_err();
     assert_eq!(reason.kind, AnnounceErrorKind::Skipped);
-    assert!(reason.message.contains("UDP"));
+    assert!(reason.message().contains("UDP"));
 
     endpoint.room.send_replace(Some(0));
     let mut stream = tokio::select! {

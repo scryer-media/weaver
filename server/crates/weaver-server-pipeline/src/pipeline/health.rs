@@ -2,10 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
+use crate::pipeline::completion::finalize::StagedReturn;
+use weaver_server_base::events::model::StagedLeft;
+use weaver_server_disk::store::Location;
 
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) type FailedReleaseHook =
-    Box<dyn FnOnce(&std::path::Path, Option<&super::graph::job::GraphJob>) + Send>;
+    Box<dyn FnOnce(&Location, Option<&super::graph::job::GraphJob>) + Send>;
 
 // Runs with a failed job's working directory, and its graph if it has one,
 // as the release of that directory starts.
@@ -14,7 +18,7 @@ pub static BEFORE_FAILED_RELEASE: std::sync::Mutex<Option<FailedReleaseHook>> =
     std::sync::Mutex::new(None);
 
 pub struct PendingGraphFailure {
-    pub(super) error: String,
+    pub(super) failure: JobFailure,
     pub(super) extraction_rejected: bool,
 }
 
@@ -46,15 +50,15 @@ impl Pipeline {
 
     // Reject untrusted delivery content or an incomplete security check
     // without exposing the working tree to terminal scripts or publication.
-    pub(super) fn fail_delivery_security_check(&mut self, job_id: JobId, error: String) {
+    pub(super) fn fail_delivery_security_check(&mut self, job_id: JobId, failure: JobFailure) {
         // Security refusal uses the same ownership barrier and suppresses
         // terminal scripts, as an extraction budget refusal does.
-        self.fail_job_with_rejection(job_id, error, true);
+        self.fail_job_with_rejection(job_id, failure, true);
     }
 
     // Mark a job as failed and purge its queued segments.
-    pub fn fail_job(&mut self, job_id: JobId, error: String) {
-        self.fail_job_with_rejection(job_id, error, false);
+    pub fn fail_job(&mut self, job_id: JobId, failure: JobFailure) {
+        self.fail_job_with_rejection(job_id, failure, false);
     }
 
     // Mark a job as failed because its post failed it: articles were lost
@@ -62,7 +66,7 @@ impl Pipeline {
     // scripts hear the job deleted for health before it fails as any job
     // does. A failure an extraction made is not a deletion and goes through
     // `fail_job` or `fail_job_on_extraction_error` instead.
-    pub(super) fn fail_job_on_health(&mut self, job_id: JobId, error: String) {
+    pub(super) fn fail_job_on_health(&mut self, job_id: JobId, failure: JobFailure) {
         if self.job_failure_started(job_id) {
             return;
         }
@@ -78,25 +82,56 @@ impl Pipeline {
         // server that might have them refuses the login, so it stays a
         // missing-article failure and the job's next duplicate is tried.
         // Every other way a job fails keeps its own reason.
-        let error = match self.login_refusal_words(job_id) {
-            Some(words) => format!("{error}; {words}"),
-            None => error,
+        let failure = match self.login_refusal(job_id) {
+            Some(refused) => failure.adding(refused),
+            None => failure,
         };
-        self.fail_job(job_id, error);
+        self.fail_job(job_id, failure);
     }
 
     // Mark a job as failed on an extraction error, routed on its class.
     pub(super) fn fail_job_on_extraction_error(&mut self, job_id: JobId, error: ExtractionError) {
-        let reason = error.job_failure_reason();
+        let failure = error.job_failure();
         let extraction_rejected = error.rejection().is_some();
-        self.fail_job_with_rejection(job_id, reason, extraction_rejected);
+        self.fail_job_with_rejection(job_id, failure, extraction_rejected);
     }
 
-    fn fail_job_with_rejection(&mut self, job_id: JobId, error: String, extraction_rejected: bool) {
+    // A job that failed for want of articles failed for what its last lost
+    // article was lost to: the servers, or what the articles carry.
+    fn lost_articles_failure(&self, job_id: JobId, failure: JobFailure) -> JobFailure {
+        use crate::jobs::SemanticTerminalCause as Cause;
+        if failure.code() != JobFailureCode::MissingArticles {
+            return failure;
+        }
+        match self.semantic_terminal_causes.get(&job_id) {
+            Some(Cause::ServerAuthQuotaOrOutage) => JobFailure::servers_unavailable(failure),
+            Some(Cause::DecodeOrCorruptData) => JobFailure::corrupt_articles(failure),
+            Some(
+                Cause::Success
+                | Cause::MissingArticlesOrLowHealth
+                | Cause::RepairFailure
+                | Cause::ArchiveOrUnpackFailure
+                | Cause::PasswordFailure
+                | Cause::DiskOrPermissionFailure
+                | Cause::Shutdown
+                | Cause::UserCancelled
+                | Cause::UnknownFailure,
+            )
+            | None => failure,
+        }
+    }
+
+    fn fail_job_with_rejection(
+        &mut self,
+        job_id: JobId,
+        failure: JobFailure,
+        extraction_rejected: bool,
+    ) {
         if self.job_failure_started(job_id) {
             return;
         }
-        tracing::error!(job_id = job_id.0, reason = %error, "job failed");
+        let failure = self.lost_articles_failure(job_id, failure);
+        tracing::error!(job_id = job_id.0, reason = %failure, cause = failure.code().as_str(), "job failed");
         let failure_stage = self
             .jobs
             .get(&job_id)
@@ -143,9 +178,9 @@ impl Pipeline {
             self.transition_postprocessing_status(
                 job_id,
                 JobStatus::Failed {
-                    error: error.clone(),
+                    error: failure.clone(),
                 },
-                None,
+                crate::pipeline::RuntimeRow::Kept,
             );
             if let Some(state) = self.jobs.get_mut(&job_id)
                 && let Some(active) = state.articles.active_mut()
@@ -156,7 +191,7 @@ impl Pipeline {
             self.pending_graph_terminals.insert(
                 job_id,
                 PendingGraphTerminal::Failed(PendingGraphFailure {
-                    error,
+                    failure,
                     extraction_rejected,
                 }),
             );
@@ -165,7 +200,7 @@ impl Pipeline {
         self.continue_job_failure(
             job_id,
             PendingGraphFailure {
-                error,
+                failure,
                 extraction_rejected,
             },
         );
@@ -185,12 +220,12 @@ impl Pipeline {
     pub(in crate::pipeline) fn continue_job_failure(
         &mut self,
         job_id: JobId,
-        failure: PendingGraphFailure,
+        pending: PendingGraphFailure,
     ) {
         let PendingGraphFailure {
-            error,
+            failure,
             extraction_rejected,
-        } = failure;
+        } = pending;
         let failure_stage = self.pipeline_failure_stages[&job_id];
         // Scripts run on failure too, so the job's own failure survives them:
         // the primary failure is carried through and re-applied afterwards.
@@ -209,31 +244,30 @@ impl Pipeline {
             && scripts_may_run
             && self.jobs.contains_key(&job_id)
             && !self.inflight_terminal_post_processing.contains(&job_id);
-        let release = self.prepare_failed_job_runtime(job_id, &error, should_defer);
+        let release = self.prepare_failed_job_runtime(job_id, &failure, should_defer);
 
         if should_defer {
             self.start_terminal_post_processing_with_outcome(
                 job_id,
                 crate::post_processing::model::PipelineOutcome::Failed {
                     stage: failure_stage,
-                    code: "PIPELINE_FAILURE".to_string(),
-                    message: error.clone(),
+                    failure: failure.clone(),
                 },
-                Some(error),
+                Some(failure),
             );
             return;
         }
 
-        self.finish_failed_job(job_id, error, release);
+        self.finish_failed_job(job_id, failure, release);
     }
 
     pub(crate) fn finalize_failed_job_after_terminal_post_processing(
         &mut self,
         job_id: JobId,
-        error: String,
+        failure: JobFailure,
     ) {
-        let release = self.prepare_failed_job_runtime(job_id, &error, false);
-        self.finish_failed_job(job_id, error, release);
+        let release = self.prepare_failed_job_runtime(job_id, &failure, false);
+        self.finish_failed_job(job_id, failure, release);
     }
 
     // Returns the working directory to release, unless the staging is kept
@@ -241,9 +275,9 @@ impl Pipeline {
     fn prepare_failed_job_runtime(
         &mut self,
         job_id: JobId,
-        error: &str,
+        failure: &JobFailure,
         preserve_staging: bool,
-    ) -> Option<(PathBuf, Option<PathBuf>)> {
+    ) -> Option<(Location, Option<Location>)> {
         let (staging_dir, working_dir, released) = if let Some(state) = self.jobs.get_mut(&job_id) {
             let released = state.post_state;
             state.queued_repair_at_epoch_ms = None;
@@ -251,7 +285,7 @@ impl Pipeline {
             state.paused_resume_status = None;
             state.paused_resume_download_state = None;
             state.paused_resume_post_state = None;
-            state.set_failure(error.to_string());
+            state.set_failure(failure.clone());
             // Clear per-job queues to free memory.
             if let Some(active) = state.articles.active_mut() {
                 active.download_queue = DownloadQueue::new();
@@ -269,26 +303,6 @@ impl Pipeline {
         if let Some(released) = released {
             self.metrics
                 .post_state_moved(released, crate::jobs::model::PostState::Failed);
-        }
-        // What the staging directory holds the job delivered: it goes back
-        // to the working directory as that is released. Kept for the
-        // scripts, or with no working directory to return to, it goes.
-        let (staging_dir, returned) = match (staging_dir, working_dir.is_some()) {
-            (Some(staging), true) => (None, Some(staging)),
-            (staging, _) => (staging, None),
-        };
-        if let Some(staging) = staging_dir {
-            tokio::spawn(async move {
-                if let Err(e) = tokio::fs::remove_dir_all(&staging).await
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    tracing::warn!(
-                        dir = %staging.display(),
-                        error = %e,
-                        "failed to clean up staging directory on job failure"
-                    );
-                }
-            });
         }
         self.active_download_passes.remove(&job_id);
         self.jobs_finalizing_download.remove(&job_id);
@@ -309,7 +323,9 @@ impl Pipeline {
         self.clear_job_phase_progress_runtime(job_id);
         self.clear_job_retention_excludes(job_id);
         self.clear_job_write_backlog(job_id);
-        working_dir.map(|dir| (dir, returned))
+        // What the staging directory holds the job delivered: it goes back
+        // to the working directory as that is released.
+        working_dir.map(|dir| (dir, staging_dir))
     }
 
     // What the job leaves in its working directory is what it delivered:
@@ -318,11 +334,11 @@ impl Pipeline {
     fn finish_failed_job(
         &mut self,
         job_id: JobId,
-        error: String,
-        release: Option<(PathBuf, Option<PathBuf>)>,
+        failure: JobFailure,
+        release: Option<(Location, Option<Location>)>,
     ) {
         let Some((working_dir, staging)) = release else {
-            self.record_failed_job(job_id, error);
+            self.record_failed_job(job_id, failure);
             return;
         };
         // Nothing of the job is out on a thread by now, and its decodes are
@@ -351,40 +367,74 @@ impl Pipeline {
                 returned.await;
             }
             let dir = working_dir.clone();
+            let staged = staging.clone();
             let released = tokio::task::spawn_blocking(move || {
                 crate::pipeline::completion::finalize::release_failed_delivery(
                     &root,
                     &dir,
-                    staging.as_deref(),
+                    staging.as_ref(),
                     job_id,
                 )
             })
             .await;
-            let failure = match released {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(error) => Some(error.to_string()),
+            let (returned, freed) = match released {
+                Ok(released) => (released.returned, released.freed),
+                // The worker failed: what it had moved by then is unknown.
+                Err(error) => (Err(std::io::Error::other(error)), Ok(())),
             };
-            if let Some(failure) = failure {
+            let left = match returned {
+                Ok(StagedReturn::Whole) => None,
+                Ok(StagedReturn::Left { entries }) => Some(StagedLeft::NamesTaken { entries }),
+                Err(error) => {
+                    tracing::warn!(
+                        job_id = job_id.0,
+                        dir = %working_dir,
+                        %error,
+                        "a failed job's staged delivery did not go back to its working directory"
+                    );
+                    staged.is_some().then_some(StagedLeft::MoveFailed)
+                }
+            };
+            if let (Some(left), Some(staged)) = (left, staged) {
                 tracing::warn!(
                     job_id = job_id.0,
-                    dir = %working_dir.display(),
-                    error = %failure,
+                    dir = %staged,
+                    ?left,
+                    "a failed job's staging directory stays with what is left in it"
+                );
+            }
+            if let Err(error) = freed {
+                tracing::warn!(
+                    job_id = job_id.0,
+                    dir = %working_dir,
+                    %error,
                     "failed to release a failed job's working directory"
                 );
             }
             // A closed channel means the pipeline is gone.
-            let _ = done.send(super::FailedJobReleased { job_id, error }).await;
+            let _ = done
+                .send(super::FailedJobReleased {
+                    job_id,
+                    failure,
+                    left,
+                })
+                .await;
         });
     }
 
     pub fn handle_failed_job_released(&mut self, released: super::FailedJobReleased) {
         self.releasing_failed_jobs.remove(&released.job_id);
-        self.record_failed_job(released.job_id, released.error);
+        if let Some(left) = released.left {
+            self.emit_job_event(PipelineEvent::StagedDeliveryLeft {
+                job_id: released.job_id,
+                left,
+            });
+        }
+        self.record_failed_job(released.job_id, released.failure);
     }
 
-    fn record_failed_job(&mut self, job_id: JobId, error: String) {
-        self.record_job_history(job_id, Some(PipelineEvent::JobFailed { job_id, error }));
+    fn record_failed_job(&mut self, job_id: JobId, failure: JobFailure) {
+        self.record_job_history(job_id, Some(PipelineEvent::JobFailed { job_id, failure }));
         self.job_order.retain(|id| *id != job_id);
         self.report_job(job_id);
     }

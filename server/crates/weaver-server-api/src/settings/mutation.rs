@@ -22,10 +22,13 @@ use crate::settings::types::{
     DuplicatePolicySettingsInput, GeneralSettings, GeneralSettingsInput, WatchFolderScanReport,
     WatchFolderSettingsInput,
 };
+use weaver_server_core::posting::PostingRefusalCode;
 use weaver_server_core::settings::SharedConfig;
+use weaver_server_core::settings::folders::{take_folder_here, take_job_folder};
 use weaver_server_core::settings::tracker_file;
 use weaver_server_core::watch_folder::{WatchFolderConfig, WatchFolderMode, WatchFolderService};
 use weaver_server_core::{Database, SchedulerHandle};
+use weaver_server_disk::store::Location;
 
 // The refusal of another torrent listen port while the environment pins it.
 pub(crate) const TORRENT_PORT_PINNED: &str = "WEAVER_TORRENT_PORT is set in this deployment's \
@@ -41,7 +44,7 @@ async fn validate_schedule_input(
     let probe = system
         .profile
         .read()
-        .map_err(|_| graphql_error("INTERNAL", "system profile unavailable"))?
+        .map_err(|_| graphql_error(RefusalCode::Internal, "system profile unavailable"))?
         .clone();
     input.validate(&probe).map_err(invalid_input)?;
     Ok(())
@@ -105,6 +108,12 @@ pub(crate) async fn save_general_settings(
     let db = ctx.data::<Database>()?;
     let normalized_intermediate_dir = normalize_settings_path_update(&input.intermediate_dir);
     let normalized_complete_dir = normalize_settings_path_update(&input.complete_dir);
+    check_job_folders(
+        config,
+        &normalized_intermediate_dir,
+        &normalized_complete_dir,
+    )
+    .await?;
     let cleanup_after_extract = input.cleanup_after_extract;
     let delete_failed_job_files = input.delete_failed_job_files;
     let history_retention_days = input
@@ -115,7 +124,7 @@ pub(crate) async fn save_general_settings(
                 .filter(|days| *days <= weaver_server_core::settings::MAX_HISTORY_RETENTION_DAYS)
                 .ok_or_else(|| {
                     crate::auth::graphql_error(
-                        "INVALID_INPUT",
+                        RefusalCode::InvalidInput,
                         format!(
                             "historyRetentionDays must be between 0 and {}",
                             weaver_server_core::settings::MAX_HISTORY_RETENTION_DAYS
@@ -141,8 +150,14 @@ pub(crate) async fn save_general_settings(
             let cfg = config.read().await;
             cfg.watch_folder.clone()
         };
+        if let MaybeUndefined::Value(path) = &watch.path {
+            take_folder_here(path, candidate.path.as_deref())
+                .map_err(|refused| invalid_input(refused.to_string()))?;
+        }
         apply_watch_folder_update(&mut candidate, watch);
-        candidate.validate().map_err(invalid_input)?;
+        candidate
+            .validate()
+            .map_err(|fault| invalid_input(fault.to_string()))?;
     }
     let seeding_update = match input.seeding {
         MaybeUndefined::Undefined => None,
@@ -170,7 +185,7 @@ pub(crate) async fn save_general_settings(
                 ctx.data::<weaver_server_core::torrents::TorrentAvailability>()?
                     .may_turn_on()
                     .map_err(|refusal| {
-                        crate::auth::graphql_error("TORRENTS_UNAVAILABLE", refusal)
+                        crate::auth::graphql_error(RefusalCode::TorrentsUnavailable, refusal)
                     })?;
             }
             let mut torrent = config.read().await.torrent.clone();
@@ -187,10 +202,20 @@ pub(crate) async fn save_general_settings(
             {
                 wind_down = Some(update.when_disabled.unwrap_or_default().wind_down());
             }
+            for (dir, saved) in [
+                (&update.session_dir, &torrent.session_dir),
+                (&update.incomplete_dir, &torrent.incomplete_dir),
+            ] {
+                if let MaybeUndefined::Value(dir) = dir {
+                    let saved = saved.as_deref().and_then(std::path::Path::to_str);
+                    take_folder_here(dir.trim(), saved)
+                        .map_err(|refused| invalid_input(refused.to_string()))?;
+                }
+            }
             update.apply(&mut torrent);
             let torrent = torrent
                 .checked()
-                .map_err(|errors| invalid_input(errors.join("; ")))?;
+                .map_err(|faults| invalid_input(joined(&faults)))?;
             Some(torrent)
         }
         None => None,
@@ -205,7 +230,7 @@ pub(crate) async fn save_general_settings(
                 .is_some_and(|uploads| !uploads.available()) =>
         {
             return Err(graphql_error(
-                weaver_server_core::posting::UPLOADS_UNAVAILABLE,
+                RefusalCode::Posting(PostingRefusalCode::UploadsUnavailable),
                 "this server has no uploads",
             ));
         }
@@ -422,8 +447,8 @@ pub(crate) async fn save_general_settings(
             let runtime_paths = should_update_paths.then(|| {
                 (
                     PathBuf::from(&cfg.data_dir),
-                    PathBuf::from(cfg.intermediate_dir()),
-                    PathBuf::from(cfg.complete_dir()),
+                    Location::from_text(&cfg.intermediate_dir()),
+                    Location::from_text(&cfg.complete_dir()),
                 )
             });
             let settings = GeneralSettings::from(&*cfg);
@@ -585,7 +610,7 @@ impl SettingsMutation {
         let detected = system
             .profile
             .read()
-            .map_err(|_| graphql_error("INTERNAL", "system profile unavailable"))?
+            .map_err(|_| graphql_error(RefusalCode::Internal, "system profile unavailable"))?
             .clone();
         let chosen: HardwareProfile = profile.into();
         if let Some(requirement) = chosen.unmet_requirement(&detected) {
@@ -628,7 +653,7 @@ impl SettingsMutation {
             Some(chosen),
             &detected,
             handle,
-            ctx.look_ahead().field("options").exists(),
+            crate::schema::settings_query::HardwareProfileField::Options.asked(&ctx.look_ahead()),
         ))
     }
 
@@ -822,7 +847,9 @@ impl SettingsMutation {
         // The rule's transports, resolved over the global ones, leave one
         // on; its preferences are kept as set.
         let global = ctx.data::<SharedConfig>()?.read().await.torrent.transports;
-        rule.transports.checked(global).map_err(invalid_input)?;
+        rule.transports
+            .checked(global)
+            .map_err(|fault| invalid_input(fault.to_string()))?;
         let (routed, rules) = spawn_blocking_with(
             move || {
                 let routed = previous_routes(&db)?;
@@ -874,12 +901,12 @@ impl SettingsMutation {
                 let read = tracker_file::read(&bytes, password.as_deref());
                 let file = match read {
                     Ok(file) => file,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(refusal.to_string())),
                 };
                 let rules = db.list_tracker_rules()?;
                 let rule = match file.rule_in(&rules) {
                     Ok(rule) => rule,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(refusal.to_string())),
                 };
                 let fingerprint = tracker_file::fingerprint(&bytes, rule);
                 Ok::<_, weaver_server_core::StateError>(Ok(file.preview(rule, fingerprint)))
@@ -887,7 +914,7 @@ impl SettingsMutation {
             state_error,
         )
         .await?
-        .map_err(|refusal| graphql_error("CONFLICT", refusal))?;
+        .map_err(|refusal| graphql_error(RefusalCode::Conflict, refusal))?;
         Ok(preview.into())
     }
 
@@ -908,12 +935,12 @@ impl SettingsMutation {
             move || {
                 let file = match tracker_file::read(&bytes, password.as_deref()) {
                     Ok(file) => file,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(refusal.to_string())),
                 };
                 let mut rules = db.list_tracker_rules()?;
                 let rule = match file.rule_in(&rules) {
                     Ok(rule) => rule,
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(refusal.to_string())),
                 };
                 if tracker_file::fingerprint(&bytes, rule) != fingerprint {
                     return Ok(Err("stale preview".to_owned()));
@@ -931,7 +958,7 @@ impl SettingsMutation {
             state_error,
         )
         .await?
-        .map_err(|refusal| graphql_error("CONFLICT", refusal))?;
+        .map_err(|refusal| graphql_error(RefusalCode::Conflict, refusal))?;
         let (routed, rules) = rules;
         tracker_rules_saved(ctx, &routed, rules).await
     }
@@ -971,9 +998,9 @@ fn tracker_rule_refusal(
 ) -> async_graphql::Error {
     use weaver_server_core::settings::repository::TrackerRuleRefusal;
     let code = match &refusal {
-        TrackerRuleRefusal::Locked(_) | TrackerRuleRefusal::Covered { .. } => "CONFLICT",
-        TrackerRuleRefusal::NameTaken(_) => "NAME_TAKEN",
-        TrackerRuleRefusal::NotFound(_) => "NOT_FOUND",
+        TrackerRuleRefusal::Locked(_) | TrackerRuleRefusal::Covered { .. } => RefusalCode::Conflict,
+        TrackerRuleRefusal::NameTaken(_) => RefusalCode::NameTaken,
+        TrackerRuleRefusal::NotFound(_) => RefusalCode::NotFound,
     };
     graphql_error(code, refusal.to_string())
 }
@@ -1025,6 +1052,15 @@ async fn tracker_rules_saved(
     routes.map(|_| response)
 }
 
+// Every fault of the torrent settings, as one sentence.
+fn joined(faults: &[weaver_server_core::settings::faults::TorrentSettingsFault]) -> String {
+    faults
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 // The bytes of an uploaded tracker file, refused past the largest a tracker
 // file may be before any of it is decoded.
 fn decode_tracker_file(file: &str) -> Result<Vec<u8>> {
@@ -1032,7 +1068,7 @@ fn decode_tracker_file(file: &str) -> Result<Vec<u8>> {
     let limit = tracker_file::MAX_UPLOAD_BYTES;
     if file.len() > limit.div_ceil(3) * 4 {
         return Err(graphql_error(
-            "UPLOAD_TOO_LARGE",
+            RefusalCode::UploadTooLarge,
             format!("The tracker file is larger than {} KiB.", limit / 1024),
         ));
     }
@@ -1092,7 +1128,7 @@ impl PostingSwitchSteps for LivePostingSwitch<'_> {
             posting
                 .set_enabled(true)
                 .await
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
         }
         Ok(())
     }
@@ -1102,7 +1138,7 @@ impl PostingSwitchSteps for LivePostingSwitch<'_> {
             posting
                 .set_enabled(false)
                 .await
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
             posting.run_ended().await;
         }
         Ok(())
@@ -1165,11 +1201,11 @@ async fn rebuild_posting_dialers(config: &SharedConfig, handle: &SchedulerHandle
         runtime
             .reload()
             .await
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
     }
     crate::system::runtime::rebuild_nntp_from_config(config, handle)
         .await
-        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
     Ok(())
 }
 
@@ -1201,6 +1237,30 @@ fn normalize_settings_path_update(input: &MaybeUndefined<String>) -> MaybeUndefi
             }
         }
     }
+}
+
+// The working and complete folders a save names, each in place of the one
+// saved now.
+async fn check_job_folders(
+    config: &SharedConfig,
+    intermediate: &MaybeUndefined<String>,
+    complete: &MaybeUndefined<String>,
+) -> Result<()> {
+    let (saved_intermediate, saved_complete) = {
+        let config = config.read().await;
+        (config.intermediate_dir(), config.complete_dir())
+    };
+    for (named, saved) in [
+        (intermediate, saved_intermediate),
+        (complete, saved_complete),
+    ] {
+        if let MaybeUndefined::Value(named) = named {
+            take_job_folder(named, Some(saved.as_str()))
+                .await
+                .map_err(|refused| invalid_input(refused.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -1307,7 +1367,13 @@ mod tests {
     fn each_tracker_rule_refusal_carries_the_code_of_its_kind() {
         use weaver_server_core::settings::repository::TrackerRuleRefusal;
         let cases = [
-            (TrackerRuleRefusal::Locked("locked".into()), "CONFLICT"),
+            (
+                TrackerRuleRefusal::Locked(tracker_file::LockFault::Field {
+                    field: "pex".into(),
+                    tracker: "Example".into(),
+                }),
+                "CONFLICT",
+            ),
             (TrackerRuleRefusal::NameTaken("Linux".into()), "NAME_TAKEN"),
             (
                 TrackerRuleRefusal::Covered {
@@ -1367,7 +1433,10 @@ mod tests {
             let first = !state.calls.contains(&name);
             state.calls.push(name);
             if first && self.fail == Some(name) {
-                return Err(graphql_error("INTERNAL", format!("{name} failed")));
+                return Err(graphql_error(
+                    RefusalCode::Internal,
+                    format!("{name} failed"),
+                ));
             }
             apply(&mut state);
             Ok(())

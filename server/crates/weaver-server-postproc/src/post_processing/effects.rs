@@ -5,14 +5,20 @@ use crate::post_processing::database::PostprocDatabase;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
 use serde::{Deserialize, Serialize};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
+use super::canonical;
 use super::directives::Directive;
+use super::model::DirectoryKind;
 use super::runner::JobExecutionContext;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::error::ScriptStoreFault;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_jobs::jobs::working_dir::DirectoryOwnerFault;
 
 // Applied directives survive process termination independently of runner results.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -35,6 +41,7 @@ impl JobScriptEffects {
         if let Some(path) = &self.directory {
             context.working_directory = path.clone();
             context.final_directory = path.clone();
+            context.compatibility.directory_kind = DirectoryKind::Local;
         }
         context.compatibility.final_directory_override = self.final_directory.clone();
         context.compatibility.marked_bad |= self.marked_bad;
@@ -87,7 +94,7 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let saved = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "apply_script_directive", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ApplyScriptDirective, |tx| {
                 let state = state.clone();
                 Box::pin(async move {
                     tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;
@@ -98,7 +105,7 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
                         .map(|row| serde_json::from_str(&row.text("state")?).map_err(|error| StateError::Database(error.to_string()))).transpose()?.unwrap_or_default();
                     let change: JobScriptEffects = serde_json::from_str(&state).map_err(|error| StateError::Database(error.to_string()))?;
                     current.parameters.extend(change.parameters);
-                    super::directives::validate_parameter_size(current.parameters.iter().map(|(name, value)| (name.as_str(), value.as_str()))).map_err(StateError::Database)?;
+                    super::directives::validate_parameter_size(current.parameters.iter().map(|(name, value)| (name.as_str(), value.as_str())))?;
                     if let Some(directory) = change.directory {
                         current.directory = Some(directory);
                         current.final_directory = None;
@@ -108,7 +115,7 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
                     let stored = weaver_server_jobs::jobs::attribute_store::load_one(weaver_server_db::persistence::attribute_rows::AttributeReader::Tx(&mut *tx), job_id as i64).await?;
                     let mut metadata = stored.clone().list();
                     current.merge_parameters(&mut metadata);
-                    super::directives::validate_parameter_size(metadata.iter().map(|(name, value)| (name.as_str(), value.as_str()))).map_err(StateError::Database)?;
+                    super::directives::validate_parameter_size(metadata.iter().map(|(name, value)| (name.as_str(), value.as_str())))?;
                     weaver_server_jobs::jobs::attribute_store::write(tx, job_id as i64, &stored, &metadata).await?;
                     if let Some(directory) = &current.directory {
                         tx.execute("UPDATE active_jobs SET output_dir = {} WHERE job_id = {}", &[SqlArg::Text(directory.to_string_lossy().into_owned()), SqlArg::I64(job_id as i64)]).await?;
@@ -247,11 +254,29 @@ impl<D: PostprocDatabase> PostProcessingEffectsInternalQueries for D {
     }
 }
 
+// Why a command a script gave was not applied.
+#[derive(Debug, thiserror::Error)]
+pub enum DirectiveRefused {
+    #[error("command is not valid for a persisted job")]
+    NotForJob,
+    #[error("command requires a job")]
+    NeedsJob,
+    #[error("{0}")]
+    Directory(#[from] ScriptDirectoryFault),
+    #[error("{0}")]
+    Parameters(#[from] ScriptStoreFault),
+    #[error("{0}")]
+    NotSaved(StateError),
+    // The task that applied it did not finish.
+    #[error("{0}")]
+    Ended(#[from] tokio::task::JoinError),
+}
+
 pub fn apply_job_directive<D: PostprocDatabase>(
     db: &D,
     context: &mut JobExecutionContext,
     directive: Directive,
-) -> Result<(), String> {
+) -> Result<(), DirectiveRefused> {
     apply_persisted_directive(db, context, directive, false)
 }
 
@@ -259,7 +284,7 @@ pub fn apply_queue_directive<D: PostprocDatabase>(
     db: &D,
     context: &mut JobExecutionContext,
     directive: Directive,
-) -> Result<(), String> {
+) -> Result<(), DirectiveRefused> {
     apply_persisted_directive(db, context, directive, true)
 }
 
@@ -268,7 +293,7 @@ fn apply_persisted_directive<D: PostprocDatabase>(
     context: &mut JobExecutionContext,
     directive: Directive,
     final_destination: bool,
-) -> Result<(), String> {
+) -> Result<(), DirectiveRefused> {
     let mut effects = JobScriptEffects::default();
     match directive {
         Directive::Parameter { name, value } => {
@@ -276,34 +301,100 @@ fn apply_persisted_directive<D: PostprocDatabase>(
         }
         Directive::MarkBad => effects.marked_bad = true,
         Directive::Directory(path) => {
-            effects.directory = Some(validate_postprocessing_directory(
+            effects.directory = Some(on_this_machine(validate_postprocessing_directory(
                 db,
                 context,
-                Path::new(&path),
-            )?)
+                &Location::local(path),
+            )?)?)
         }
         Directive::FinalDirectory(path) => {
-            effects.final_directory = Some(if final_destination {
-                validate_directory(db, context, Path::new(&path))?
+            let path = Location::local(path);
+            effects.final_directory = Some(on_this_machine(if final_destination {
+                validate_directory(db, context, &path)?
             } else {
-                validate_postprocessing_directory(db, context, Path::new(&path))?
-            })
+                validate_postprocessing_directory(db, context, &path)?
+            })?)
         }
-        _ => return Err("command is not valid for a persisted job".into()),
+        Directive::Name(_)
+        | Directive::Category(_)
+        | Directive::Priority(_)
+        | Directive::Top(_)
+        | Directive::Paused(_)
+        | Directive::DupeKey(_)
+        | Directive::DupeScore(_)
+        | Directive::DupeMode(_) => return Err(DirectiveRefused::NotForJob),
     }
     let effects = db
         .save_job_script_effects(context.job_id, &effects)
-        .map_err(|error| error.to_string())?;
+        .map_err(DirectiveRefused::NotSaved)?;
     db.notify_script_effects(context.job_id);
     effects.apply_to_context(context);
     Ok(())
 }
 
-fn configured_destination_root(path: &Path) -> Result<PathBuf, String> {
-    let mut prefix = std::path::absolute(path).map_err(|error| error.to_string())?;
+// Why a directory a script names is not one its job may use.
+#[derive(Debug, thiserror::Error)]
+pub enum ScriptDirectoryFault {
+    #[error("script directory must be absolute")]
+    NotAbsolute,
+    #[error("script directory must exist")]
+    Missing,
+    #[error("script directory is not a directory")]
+    NotDirectory,
+    #[error("script directory contains a configured complete or category root")]
+    HoldsRoot,
+    #[error("script directory is outside the complete and category roots")]
+    OutsideRoots,
+    #[error("script directory has an existing output ownership marker")]
+    OwnedOutput,
+    #[error("script directory belongs to another job")]
+    ForeignJob,
+    #[error("post-processing directory must be this job's current or relocated owned output")]
+    NotOwnOutput,
+    // It is on a share, where no script of the job can work.
+    #[error("{0}")]
+    NotOnThisMachine(std::io::Error),
+    // A configured complete or category folder did not resolve on disk.
+    #[error("{0}")]
+    RootUnresolved(std::io::Error),
+    // The ownership marker of it, or of a folder above it, was not read, or
+    // names another job.
+    #[error("{0}")]
+    OwnerUnread(DirectoryOwnerFault),
+    #[error("{0}")]
+    NotMarked(std::io::Error),
+    #[error("{0}")]
+    CategoriesUnread(Box<StateError>),
+    // The outputs of the other jobs were not read.
+    #[error("{0}")]
+    OutputsUnread(Box<StateError>),
+}
+
+// A script answers with a path on this machine, and its effects keep one.
+fn on_this_machine(path: Location) -> Result<PathBuf, ScriptDirectoryFault> {
+    path.into_local()
+        .map_err(ScriptDirectoryFault::NotOnThisMachine)
+}
+
+// The place a script was told of as `path`.
+pub(super) fn told(path: &Path) -> Location {
+    path.to_str()
+        .map_or_else(|| Location::local(path), Location::from_text)
+}
+
+fn resolved(at: &Location) -> weaver_server_disk::store::Result<Location> {
+    Disk::local().canonicalize_blocking(at)
+}
+
+fn configured_destination_root(root: &Location) -> std::io::Result<Location> {
+    // The names on a share lead nowhere else, there or not.
+    let Some(path) = root.local_path() else {
+        return Ok(root.clone());
+    };
+    let mut prefix = std::path::absolute(path)?;
     let mut suffix = Vec::new();
     loop {
-        match prefix.canonicalize() {
+        match canonical(&prefix) {
             Ok(mut resolved) => {
                 for component in suffix.into_iter().rev() {
                     if component == ".." {
@@ -312,22 +403,22 @@ fn configured_destination_root(path: &Path) -> Result<PathBuf, String> {
                         resolved.push(component);
                     }
                 }
-                return Ok(resolved);
+                return Ok(Location::local(resolved));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.cause() == Cause::NotFound => {
                 let Some(component) = prefix.components().next_back() else {
-                    return Err(error.to_string());
+                    return Err(error.into());
                 };
                 if !matches!(
                     component,
                     std::path::Component::Normal(_) | std::path::Component::ParentDir
                 ) {
-                    return Err(error.to_string());
+                    return Err(error.into());
                 }
                 suffix.push(component.as_os_str().to_os_string());
                 prefix.pop();
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -335,33 +426,31 @@ fn configured_destination_root(path: &Path) -> Result<PathBuf, String> {
 pub fn validate_directory<D: PostprocDatabase>(
     db: &D,
     context: &JobExecutionContext,
-    path: &Path,
-) -> Result<PathBuf, String> {
+    path: &Location,
+) -> Result<Location, ScriptDirectoryFault> {
     validate_directory_owner(db, context, path, false)
 }
 
 pub fn validate_postprocessing_directory<D: PostprocDatabase>(
     db: &D,
     context: &JobExecutionContext,
-    path: &Path,
-) -> Result<PathBuf, String> {
+    path: &Location,
+) -> Result<Location, ScriptDirectoryFault> {
     let relocated = weaver_server_jobs::jobs::working_dir::is_relocated_output_dir(
         path,
-        &context.working_directory,
+        &told(&context.working_directory),
         weaver_server_base::jobs::ids::JobId(context.job_id),
     );
     let path = validate_directory_owner(db, context, path, relocated)?;
-    if context.working_directory.canonicalize().ok().as_ref() != Some(&path) && !relocated {
-        return Err(
-            "post-processing directory must be this job's current or relocated owned output".into(),
-        );
+    if resolved(&told(&context.working_directory)).ok().as_ref() != Some(&path) && !relocated {
+        return Err(ScriptDirectoryFault::NotOwnOutput);
     }
     if relocated {
         weaver_server_jobs::jobs::working_dir::mark_weaver_owned_output_dir(
             &path,
             weaver_server_base::jobs::ids::JobId(context.job_id),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(ScriptDirectoryFault::NotMarked)?;
     }
     Ok(path)
 }
@@ -369,63 +458,65 @@ pub fn validate_postprocessing_directory<D: PostprocDatabase>(
 fn validate_directory_owner<D: PostprocDatabase>(
     db: &D,
     context: &JobExecutionContext,
-    path: &Path,
+    path: &Location,
     relocated: bool,
-) -> Result<PathBuf, String> {
-    if !path.is_absolute() {
-        return Err("script directory must be absolute".into());
+) -> Result<Location, ScriptDirectoryFault> {
+    if path.local_path().is_some_and(|path| !path.is_absolute()) {
+        return Err(ScriptDirectoryFault::NotAbsolute);
     }
-    let path = path
-        .canonicalize()
-        .map_err(|_| "script directory must exist")?;
-    if !path.is_dir() {
-        return Err("script directory is not a directory".into());
+    let path = resolved(path).map_err(|_| ScriptDirectoryFault::Missing)?;
+    let is_directory = Disk::local()
+        .stat_blocking(&path)
+        .is_ok_and(|stat| stat.is_folder());
+    if !is_directory {
+        return Err(ScriptDirectoryFault::NotDirectory);
     }
-    let mut roots: Vec<PathBuf> = context
-        .compatibility
-        .complete_dir
+    let complete_dir = context.compatibility.complete_dir.as_deref().map(told);
+    let mut roots: Vec<Location> = complete_dir
         .as_ref()
-        .map(|root| configured_destination_root(root))
-        .transpose()?
+        .map(configured_destination_root)
+        .transpose()
+        .map_err(ScriptDirectoryFault::RootUnresolved)?
         .into_iter()
         .collect();
     roots.extend(
         db.list_categories()
-            .map_err(|error| error.to_string())?
+            .map_err(|error| ScriptDirectoryFault::CategoriesUnread(Box::new(error)))?
             .into_iter()
             .filter_map(|category| {
-                category.dest_dir.map(PathBuf::from).or_else(|| {
-                    context
-                        .compatibility
-                        .complete_dir
-                        .as_ref()
-                        .map(|root| root.join(category.name))
-                })
+                category
+                    .dest_dir
+                    .map(|root| Location::from_text(&root))
+                    .or_else(|| complete_dir.as_ref().map(|root| root.join(category.name)))
             })
             .map(|root| configured_destination_root(&root))
-            .collect::<Result<Vec<_>, _>>()?,
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(ScriptDirectoryFault::RootUnresolved)?,
     );
-    if roots.iter().any(|root| root.starts_with(&path)) {
-        return Err("script directory contains a configured complete or category root".into());
+    if roots.iter().any(|root| root.lies_in(&path)) {
+        return Err(ScriptDirectoryFault::HoldsRoot);
     }
     let root = roots
         .iter()
-        .find(|root| path.starts_with(root))
-        .ok_or("script directory is outside the complete and category roots")?;
-    let current = context.working_directory.canonicalize().ok();
-    for ancestor in path.ancestors().take_while(|ancestor| *ancestor != root) {
+        .find(|root| path.lies_in(root))
+        .ok_or(ScriptDirectoryFault::OutsideRoots)?;
+    let current = resolved(&told(&context.working_directory)).ok();
+    let mut ancestor = path.clone();
+    while ancestor != *root {
         weaver_server_jobs::jobs::working_dir::check_script_directory_owner(
-            ancestor,
+            &ancestor,
             weaver_server_base::jobs::ids::JobId(context.job_id),
         )
-        .map_err(|error| error.to_string())?;
-        if ancestor
-            .join(weaver_server_jobs::jobs::working_dir::OUTPUT_DIR_MARKER)
-            .exists()
-            && current.as_deref() != Some(ancestor)
+        .map_err(ScriptDirectoryFault::OwnerUnread)?;
+        let marker = ancestor.join(weaver_server_jobs::jobs::working_dir::OUTPUT_DIR_MARKER);
+        if Disk::local().exists_blocking(&marker).unwrap_or(false)
+            && current.as_ref() != Some(&ancestor)
             && !(relocated && ancestor == path)
         {
-            return Err("script directory has an existing output ownership marker".into());
+            return Err(ScriptDirectoryFault::OwnedOutput);
+        }
+        if !ancestor.pop() {
+            break;
         }
     }
     // Include ancestors: a subdirectory of another job is not an unowned target.
@@ -434,12 +525,12 @@ fn validate_directory_owner<D: PostprocDatabase>(
     let foreign = db.run_sql_blocking_read(async move {
         SqlRuntime::fetch_all(datastore.read_exec(), "SELECT output_dir FROM active_jobs WHERE job_id <> {} UNION ALL SELECT output_dir FROM job_history WHERE job_id <> {}", &[SqlArg::I64(job_id), SqlArg::I64(job_id)]).await?
             .into_iter().map(|row| row.opt_text("output_dir")).collect::<Result<Vec<_>, _>>()
-    }).map_err(|error| error.to_string())?;
+    }).map_err(|error| ScriptDirectoryFault::OutputsUnread(Box::new(error)))?;
     for owned in foreign.into_iter().flatten() {
-        if let Ok(owned) = Path::new(&owned).canonicalize()
-            && (path.starts_with(&owned) || owned.starts_with(&path))
+        if let Ok(owned) = resolved(&Location::from_text(&owned))
+            && (path.lies_in(&owned) || owned.lies_in(&path))
         {
-            return Err("script directory belongs to another job".into());
+            return Err(ScriptDirectoryFault::ForeignJob);
         }
     }
     Ok(path)

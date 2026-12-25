@@ -52,7 +52,7 @@ fn statuses() -> Vec<JobStatus> {
         JobStatus::Complete,
         JobStatus::Partial,
         JobStatus::Failed {
-            error: "lost".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("lost"),
         },
         JobStatus::Paused,
         JobStatus::FetchingMetadata,

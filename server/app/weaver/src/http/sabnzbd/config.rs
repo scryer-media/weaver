@@ -6,11 +6,11 @@
 //! setting of Weaver's stands behind it.
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use axum::response::Response;
 use serde_json::{Map, Value, json};
 use weaver_server_core::settings::model::Config;
+use weaver_server_disk::store::Location;
 
 use super::SabnzbdFacadeContext;
 use super::config_defaults::defaults;
@@ -33,13 +33,8 @@ struct Category {
 // exact case, so a name is listed in lower case too, and each alias that is
 // one name.
 fn listed(config: &Config) -> Vec<Category> {
-    let complete = config.complete_dir();
-    let folder = |name: &str| {
-        Path::new(&complete)
-            .join(name)
-            .to_string_lossy()
-            .into_owned()
-    };
+    let complete = Location::from_text(&config.complete_dir());
+    let folder = |name: &str| complete.join(name).to_string();
     let mut seen = HashSet::from([NO_CATEGORY.to_string()]);
     let mut listed = Vec::new();
     let mut list = |name: &str, folder: &str| {

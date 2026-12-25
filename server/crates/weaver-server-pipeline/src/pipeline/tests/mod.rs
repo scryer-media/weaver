@@ -99,16 +99,20 @@ impl Pipeline {
             self.db.create_active_job(&crate::ActiveJob {
                 job_id: id,
                 nzb_hash: request.job_hash,
-                nzb_path: request.working_dir.join("restore-fixture.nzb"),
+                nzb_path: request
+                    .working_dir
+                    .join("restore-fixture.nzb")
+                    .into_local()
+                    .unwrap(),
                 nzb_zstd: sample_nzb_zstd(),
                 output_dir: request.working_dir.clone(),
                 created_at: 0,
                 category: request.spec.category.clone(),
                 metadata: request.spec.metadata.to_vec(),
-                status: "queued",
-                download_state: "queued",
-                post_state: "idle",
-                run_state: "active",
+                status: crate::jobs::model::ActiveStatus::Queued,
+                download_state: crate::jobs::model::DownloadState::Queued,
+                post_state: crate::jobs::model::PostState::Idle,
+                run_state: crate::jobs::model::RunState::Active,
                 paused_resume_status: None,
                 paused_resume_download_state: None,
                 paused_resume_post_state: None,
@@ -224,8 +228,8 @@ impl TestHarness {
             16 * 1024 * 1024,
             profile,
             data_dir.clone(),
-            intermediate_dir,
-            complete_dir,
+            Location::local(intermediate_dir),
+            Location::local(complete_dir),
             total_connections,
             4,
             vec![],
@@ -384,7 +388,7 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
         delivery_left_behind: Vec::new(),
         delivery_source: None,
         delivery_recovery_named: None,
-        working_dir,
+        working_dir: Location::local(working_dir),
         downloaded_bytes: 0,
         checkpointed_download_bytes: 0,
         restored_download_floor_bytes: 0,
@@ -411,6 +415,7 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
         job_id,
         job_hash: Some([0; 32]),
         name: format!("finished-{}", job_id.0),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -452,7 +457,7 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
 pub fn history_row_with_output_dir(
     job_id: JobId,
     name: &str,
-    status: &str,
+    status: crate::jobs::model::HistoryStatus,
     output_dir: PathBuf,
 ) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
@@ -462,7 +467,8 @@ pub fn history_row_with_output_dir(
         job_id: job_id.0,
         job_hash: None,
         name: name.to_string(),
-        status: status.to_string(),
+        status,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1024,
         downloaded_bytes: 1024,
@@ -803,8 +809,8 @@ async fn new_direct_pipeline_configured(
         backlog_base_bytes,
         profile,
         data_dir,
-        intermediate_dir.clone(),
-        complete_dir.clone(),
+        Location::from_text(&intermediate_dir.display().to_string()),
+        Location::from_text(&complete_dir.display().to_string()),
         total_connections,
         4,
         vec![],
@@ -1955,16 +1961,16 @@ pub async fn insert_active_job_with_persisted_nzb_named(
         .create_active_job(&crate::ActiveJob {
             job_id,
             nzb_hash: [0; 32],
-            nzb_path: working_dir.join(&nzb_file_name),
+            nzb_path: working_dir.join(&nzb_file_name).into_local().unwrap(),
             nzb_zstd,
             output_dir: working_dir.clone(),
             created_at: 0,
             category: spec.category.clone(),
             metadata: spec.metadata.to_vec(),
-            status: "downloading",
-            download_state: "downloading",
-            post_state: "idle",
-            run_state: "active",
+            status: crate::jobs::model::ActiveStatus::Downloading,
+            download_state: crate::jobs::model::DownloadState::Downloading,
+            post_state: crate::jobs::model::PostState::Idle,
+            run_state: crate::jobs::model::RunState::Active,
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
@@ -2026,11 +2032,11 @@ pub async fn insert_active_job_with_persisted_nzb_named(
         Default::default(),
         None,
         Vec::new(),
-        &[],
+        &Default::default(),
     );
     pipeline.job_order.push(job_id);
     pipeline.report_all_for_test();
-    working_dir
+    working_dir.into_local().unwrap()
 }
 
 // A job of one plain file, `filename`, whose one article carries all of

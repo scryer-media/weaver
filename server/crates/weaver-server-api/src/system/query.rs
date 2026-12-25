@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 use super::*;
 use crate::observability::with_timed_config_read;
@@ -12,11 +13,45 @@ use crate::system::types::{
     MetricsHistoryRangeGql, OperatingSystemGql, ScriptOfferGql, ServerRestartCapability,
     StorageCapacityCaveat, SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
 };
-use std::path::PathBuf;
+use crate::system::types::{ServerActivity, ServerHealthState, ServerTier};
 use std::sync::Arc;
 use weaver_nntp::pool::NntpPool;
+use weaver_server_core::categories::CompletionParentError;
 use weaver_server_core::operations::metrics_store::OperationsMetricsStoreQueries;
 use weaver_server_core::operations::{OnDemandSpace, Reach, StorageCapacity};
+use weaver_server_disk::store::Location;
+
+// What the system's facts are probed for.
+crate::selected_field::selected_fields! {
+    SystemInfoField of "SystemInfo" {
+        ConfiguredStorage => "configuredStorage",
+    }
+}
+
+// What a torrent history's days are read for.
+crate::selected_field::selected_fields! {
+    TorrentHistorySpanField of "TorrentHistory" {
+        Today => "today",
+        RangeStart => "rangeStart",
+        RangeEnd => "rangeEnd",
+        Total => "total",
+    }
+}
+
+// What a torrent history is read for beside its days.
+crate::selected_field::selected_fields! {
+    TorrentHistoryField of "TorrentHistory" {
+        Trackers => "trackers",
+        Live => "live",
+    }
+}
+
+// What a server's health is worked out for.
+crate::selected_field::selected_fields! {
+    ServerHealthField of "ServerHealth" {
+        Activity => "activity",
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct SystemQuery;
@@ -59,7 +94,7 @@ impl SystemQuery {
         let database = ctx.data::<Database>()?;
         // The folders are read and looked at only when the query asks for
         // them: a look can wait on a slow disk.
-        let configured_storage = if ctx.look_ahead().field("configuredStorage").exists() {
+        let configured_storage = if SystemInfoField::ConfiguredStorage.asked(&ctx.look_ahead()) {
             let storage_inputs =
                 with_timed_config_read(config, "system.query.system_info", |cfg| {
                     configured_storage_inputs(cfg)
@@ -132,7 +167,7 @@ impl SystemQuery {
             },
             primary_storage: SystemStorageProfile {
                 storage_class: storage_class_name(&profile.disk.storage_class).to_string(),
-                filesystem: filesystem_name(&profile.disk.filesystem),
+                filesystem: profile.disk.filesystem.label().to_owned(),
                 startup_random_read_iops: profile.disk.random_read_iops,
             },
             configured_storage,
@@ -251,8 +286,8 @@ impl SystemQuery {
             build_metrics_history(history)
         })
         .await
-        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
-        .map_err(|error| graphql_error("INTERNAL", error))
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
+        .map_err(|error| graphql_error(RefusalCode::Internal, error))
     }
     /// Data used per day by each server or category: today, this week (from
     /// Monday), this month, this year, all time and the asked range, each
@@ -267,7 +302,7 @@ impl SystemQuery {
     ) -> Result<crate::system::usage_history::UsageHistory> {
         use crate::system::usage_history::{load_usage_history, local_today, usage_period};
         let period = usage_period(&range)
-            .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
             move || load_usage_history(&db, local_today(), period, kind.map(Into::into)),
@@ -286,7 +321,7 @@ impl SystemQuery {
     ) -> Result<crate::system::usage_history::IntegrityHistory> {
         use crate::system::usage_history::{load_integrity_history, local_today, usage_period};
         let period = usage_period(&range)
-            .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
             move || load_integrity_history(&db, local_today(), period),
@@ -306,15 +341,13 @@ impl SystemQuery {
             TorrentHistoryWants, TorrentLiveTotals, load_torrent_history, local_today, usage_period,
         };
         let period = usage_period(&range)
-            .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         let fields = ctx.look_ahead();
         let wants = TorrentHistoryWants {
-            span: ["today", "rangeStart", "rangeEnd", "total"]
-                .iter()
-                .any(|name| fields.field(name).exists()),
-            trackers: fields.field("trackers").exists(),
+            span: TorrentHistorySpanField::any_asked(&fields),
+            trackers: TorrentHistoryField::Trackers.asked(&fields),
         };
-        let live = match fields.field("live").exists() {
+        let live = match TorrentHistoryField::Live.asked(&fields) {
             true => ctx
                 .data_opt::<weaver_server_core::torrents::service::TorrentService>()
                 .map_or_default(|torrents| TorrentLiveTotals::of(&torrents.metrics().published)),
@@ -350,26 +383,26 @@ impl SystemQuery {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
         let requested_path = if let Some(path) = explicit_path {
-            std::path::PathBuf::from(path)
+            Location::from_text(&path)
         } else {
             absolutize_default_browse_path(default_path)
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
         };
 
-        let listing = tokio::task::spawn_blocking(move || {
+        let at = requested_path.clone();
+        let listing = crate::observability::request_read(ctx, at, move || {
             weaver_server_core::operations::browse_directories(
                 &requested_path,
                 include_files.unwrap_or(false),
             )
         })
-        .await
-        .map_err(crate::observability::join_error)?
+        .await?
         .map_err(|error| match error {
             weaver_server_core::operations::BrowseDirectoryError::InvalidInput(message) => {
-                graphql_error("INVALID_INPUT", message)
+                graphql_error(RefusalCode::InvalidInput, message)
             }
             weaver_server_core::operations::BrowseDirectoryError::Internal(message) => {
-                graphql_error("INTERNAL", message)
+                graphql_error(RefusalCode::Internal, message)
             }
         })?;
 
@@ -384,8 +417,8 @@ impl SystemQuery {
     // look of its own at the folder or the nearest folder above it.
     #[graphql(guard = "AdminGuard")]
     async fn path_storage(&self, ctx: &Context<'_>, path: String) -> ConfiguredStorage {
-        let requested = PathBuf::from(path.trim());
-        let label = requested.display().to_string();
+        let requested = Location::from_text(path.trim());
+        let label = requested.to_string();
         let storage = ctx
             .data_opt::<weaver_server_core::SharedPipelineState>()
             .and_then(|state| state.storage_capacity());
@@ -413,7 +446,7 @@ impl SystemQuery {
             .map(Into::into)
             .ok_or_else(|| {
                 graphql_error(
-                    "INTERNAL",
+                    RefusalCode::Internal,
                     weaver_server_core::runtime::log_filter::LogFilterError::NotInstalled
                         .to_string(),
                 )
@@ -455,7 +488,7 @@ impl SystemQuery {
         // Only `activity` reads it, and only to tell "preparing" from "idle",
         // so a query that does not select `activity` does not look.
         let state = ctx.data::<weaver_server_core::SharedPipelineState>()?;
-        let work_waiting = ctx.look_ahead().field("activity").exists()
+        let work_waiting = ServerHealthField::Activity.asked(&ctx.look_ahead())
             && !handle.is_globally_paused()
             && state.read_queue(|inner| inner.work_waiting());
         match live_pool.or(fallback_pool) {
@@ -491,20 +524,20 @@ impl SystemQuery {
 #[derive(Debug)]
 struct ConfiguredStorageInput {
     labels: Vec<String>,
-    path: PathBuf,
-    error: Option<String>,
+    path: Location,
+    error: Option<CompletionParentError>,
 }
 
 fn configured_storage_inputs(
     config: &weaver_server_core::settings::Config,
 ) -> Vec<ConfiguredStorageInput> {
-    let complete_dir = PathBuf::from(config.complete_dir());
+    let complete_dir = Location::from_text(&config.complete_dir());
     let mut inputs = Vec::new();
-    push_storage_input(&mut inputs, "Data", PathBuf::from(&config.data_dir));
+    push_storage_input(&mut inputs, "Data", Location::local(&config.data_dir));
     push_storage_input(
         &mut inputs,
         "Intermediate downloads",
-        PathBuf::from(config.intermediate_dir()),
+        Location::from_text(&config.intermediate_dir()),
     );
     push_storage_input(&mut inputs, "Complete library", complete_dir.clone());
 
@@ -523,7 +556,7 @@ fn configured_storage_inputs(
                 path: category
                     .dest_dir
                     .as_deref()
-                    .map(PathBuf::from)
+                    .map(Location::from_text)
                     .unwrap_or_else(|| complete_dir.join(&category.name)),
                 error: Some(error),
             }),
@@ -535,7 +568,7 @@ fn configured_storage_inputs(
 fn push_storage_input(
     inputs: &mut Vec<ConfiguredStorageInput>,
     label: impl Into<String>,
-    path: PathBuf,
+    path: Location,
 ) {
     let label = label.into();
     if let Some(existing) = inputs
@@ -560,7 +593,7 @@ async fn configured_storage(
     storage: Option<&StorageCapacity>,
     inputs: Vec<ConfiguredStorageInput>,
 ) -> Vec<ConfiguredStorage> {
-    let asks: Vec<(PathBuf, Reach)> = inputs
+    let asks: Vec<(Location, Reach)> = inputs
         .iter()
         .filter(|input| input.error.is_none())
         .map(|input| (input.path.clone(), Reach::Exact))
@@ -569,13 +602,13 @@ async fn configured_storage(
     inputs
         .into_iter()
         .map(|input| {
-            let path = input.path.display().to_string();
+            let path = input.path.to_string();
             match input.error {
                 Some(error) => ConfiguredStorage {
                     labels: input.labels,
                     path,
                     capacity: None,
-                    error: Some(error),
+                    error: Some(error.to_string()),
                     drive: None,
                     capacity_caveat: None,
                 },
@@ -594,7 +627,7 @@ async fn configured_storage(
 // The drive the disk owner holds `path` on, from its memory alone: a path
 // it has not read yet is queued to be read off this thread and answers
 // null until then.
-fn drive(storage: Option<&StorageCapacity>, path: &std::path::Path) -> Option<String> {
+fn drive(storage: Option<&StorageCapacity>, path: &Location) -> Option<String> {
     let volume = storage?.volume(path);
     volume.disk.is_some().then(|| volume.label.clone())
 }
@@ -603,7 +636,7 @@ fn drive(storage: Option<&StorageCapacity>, path: &std::path::Path) -> Option<St
 // owner's memory alone, as `drive` is.
 fn capacity_caveat(
     storage: Option<&StorageCapacity>,
-    path: &std::path::Path,
+    path: &Location,
 ) -> Option<StorageCapacityCaveat> {
     use weaver_server_core::operations::disk::HostShare;
 
@@ -623,7 +656,7 @@ fn storage_row(
     let (capacity, error) = match space {
         OnDemandSpace::Read(space) => (Some(disk_capacity(space)), None),
         OnDemandSpace::Failed(error) => (None, Some(unavailable(&error))),
-        OnDemandSpace::Lost(error) => (None, Some(error)),
+        OnDemandSpace::Lost(error) => (None, Some(error.to_string())),
         OnDemandSpace::TimedOut => (None, Some(DID_NOT_ANSWER.to_string())),
     };
     ConfiguredStorage {
@@ -646,7 +679,7 @@ fn disk_capacity(space: weaver_server_core::operations::DiskSpace) -> DiskCapaci
     }
 }
 
-fn unavailable(error: &str) -> String {
+fn unavailable(error: &impl std::fmt::Display) -> String {
     format!("Filesystem capacity is unavailable for this path: {error}")
 }
 
@@ -657,9 +690,9 @@ async fn disk_usage_rows(
     storage: Option<&StorageCapacity>,
     dirs: Vec<(String, String)>,
 ) -> Vec<DiskUsage> {
-    let asks: Vec<(PathBuf, Reach)> = dirs
+    let asks: Vec<(Location, Reach)> = dirs
         .iter()
-        .map(|(_, path)| (PathBuf::from(path), Reach::Exact))
+        .map(|(_, path)| (Location::from_text(path), Reach::Exact))
         .collect();
     let spaces = StorageCapacity::spaces(storage, &asks).await;
     dirs.into_iter()
@@ -752,22 +785,6 @@ fn storage_class_name(
     }
 }
 
-fn filesystem_name(value: &weaver_server_core::runtime::system_profile::FilesystemType) -> String {
-    use weaver_server_core::runtime::system_profile::FilesystemType;
-    match value {
-        FilesystemType::Ext4 => "ext4".to_string(),
-        FilesystemType::Xfs => "XFS".to_string(),
-        FilesystemType::Zfs => "ZFS".to_string(),
-        FilesystemType::Btrfs => "Btrfs".to_string(),
-        FilesystemType::Apfs => "APFS".to_string(),
-        FilesystemType::Ntfs => "NTFS".to_string(),
-        FilesystemType::Nfs => "NFS".to_string(),
-        FilesystemType::Smb => "SMB".to_string(),
-        FilesystemType::Unknown(name) if !name.is_empty() => name.clone(),
-        FilesystemType::Unknown(_) => "Unknown".to_string(),
-    }
-}
-
 // Rebase a monotonic deadline on the wall clock, so a browser can count down
 // to it. A deadline already in the past has nothing left to show.
 fn instant_to_epoch_ms(until: std::time::Instant) -> Option<u64> {
@@ -813,7 +830,7 @@ async fn collect_server_health(
     struct ServerLoadSnapshot {
         host: String,
         port: u16,
-        tier: String,
+        tier: ServerTier,
         active: usize,
         configured: usize,
         penalty_until: Option<u64>,
@@ -840,7 +857,7 @@ async fn collect_server_health(
             ServerLoadSnapshot {
                 host: cfg.host.clone(),
                 port: cfg.port,
-                tier: tier.to_string(),
+                tier,
                 active,
                 configured,
                 penalty_until,
@@ -872,10 +889,10 @@ async fn collect_server_health(
             let srv = health.server(idx);
             let body = transport_by_server.get(&idx).copied();
             let state = match srv.state() {
-                weaver_nntp::ServerState::Healthy => "healthy",
-                weaver_nntp::ServerState::Degraded { .. } => "degraded",
-                weaver_nntp::ServerState::CoolingDown { .. } => "cooling_down",
-                weaver_nntp::ServerState::Disabled { .. } => "disabled",
+                weaver_nntp::ServerState::Healthy => ServerHealthState::Healthy,
+                weaver_nntp::ServerState::Degraded { .. } => ServerHealthState::Degraded,
+                weaver_nntp::ServerState::CoolingDown { .. } => ServerHealthState::CoolingDown,
+                weaver_nntp::ServerState::Disabled { .. } => ServerHealthState::Disabled,
             };
             let open = snapshot.open;
             let busy = snapshot.busy;
@@ -891,26 +908,29 @@ async fn collect_server_health(
             // a quarantine carries a monotonic one, which only means anything
             // to the browser once it is rebased on the wall clock here.
             let activity_until = match activity {
-                "over_limit" => snapshot.penalty_until,
-                "cooling_down" => match srv.state() {
+                ServerActivity::OverLimit => snapshot.penalty_until,
+                ServerActivity::CoolingDown => match srv.state() {
                     weaver_nntp::ServerState::CoolingDown { until, .. } => {
                         instant_to_epoch_ms(*until)
                     }
                     _ => None,
                 },
-                "disabled" => match srv.state() {
+                ServerActivity::Disabled => match srv.state() {
                     weaver_nntp::ServerState::Disabled { until, .. } => instant_to_epoch_ms(*until),
                     _ => None,
                 },
-                _ => None,
+                ServerActivity::Downloading
+                | ServerActivity::Idle
+                | ServerActivity::Preparing
+                | ServerActivity::Degraded => None,
             };
             ServerHealth {
                 label: format!("{}:{}", snapshot.host, snapshot.port),
                 host: snapshot.host,
                 port: snapshot.port,
                 tier: snapshot.tier,
-                state: state.to_string(),
-                activity: activity.to_string(),
+                state,
+                activity,
                 activity_until_epoch_ms: activity_until,
                 connections_open: open,
                 connections_busy: busy,
@@ -948,7 +968,7 @@ async fn collect_server_health(
 // priority number any fill server has), "BACKUP" for every other server:
 // lower levels and backfill servers. One pass for the level, one for the
 // labels, whatever the number of servers and levels.
-fn server_tiers(groups: &[u32], backfill: &[bool]) -> Vec<&'static str> {
+fn server_tiers(groups: &[u32], backfill: &[bool]) -> Vec<ServerTier> {
     let top = groups
         .iter()
         .zip(backfill)
@@ -960,26 +980,27 @@ fn server_tiers(groups: &[u32], backfill: &[bool]) -> Vec<&'static str> {
         .zip(backfill)
         .map(|(group, backfill)| {
             if !backfill && Some(*group) == top {
-                "PRIMARY"
+                ServerTier::Primary
             } else {
-                "BACKUP"
+                ServerTier::Backup
             }
         })
         .collect()
 }
 
-fn absolutize_default_browse_path(path: String) -> std::io::Result<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(path);
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        std::env::current_dir().map(|cwd| cwd.join(path))
+fn absolutize_default_browse_path(path: String) -> std::io::Result<Location> {
+    let at = Location::from_text(&path);
+    match at.local_path() {
+        Some(path) if !path.is_absolute() => {
+            std::env::current_dir().map(|cwd| Location::local(cwd.join(path)))
+        }
+        Some(_) | None => Ok(at),
     }
 }
 
 #[cfg(test)]
 mod server_tier_tests {
-    use super::server_tiers;
+    use super::{ServerTier, server_tiers};
 
     // Thirteen servers over five levels, three of them on the top level and
     // one a backfill server placed on it: all three fill servers are
@@ -991,8 +1012,11 @@ mod server_tier_tests {
         backfill[3] = true;
         backfill[12] = true;
         let tiers = server_tiers(&groups, &backfill);
-        assert_eq!(tiers[..3], ["PRIMARY"; 3]);
-        assert!(tiers[3..].iter().all(|tier| *tier == "BACKUP"), "{tiers:?}");
+        assert_eq!(tiers[..3], [ServerTier::Primary; 3]);
+        assert!(
+            tiers[3..].iter().all(|tier| *tier == ServerTier::Backup),
+            "{tiers:?}"
+        );
     }
 
     // The top level is the lowest priority number in use, not zero, and a
@@ -1001,9 +1025,17 @@ mod server_tier_tests {
     fn the_top_level_is_the_lowest_number_a_fill_server_has() {
         assert_eq!(
             server_tiers(&[0, 5, 5, 9], &[true, false, false, false]),
-            ["BACKUP", "PRIMARY", "PRIMARY", "BACKUP"]
+            [
+                ServerTier::Backup,
+                ServerTier::Primary,
+                ServerTier::Primary,
+                ServerTier::Backup
+            ]
         );
-        assert_eq!(server_tiers(&[0, 1], &[true, true]), ["BACKUP", "BACKUP"]);
+        assert_eq!(
+            server_tiers(&[0, 1], &[true, true]),
+            [ServerTier::Backup, ServerTier::Backup]
+        );
         assert!(server_tiers(&[], &[]).is_empty());
     }
 }

@@ -265,6 +265,9 @@ pub struct NameRules {
 impl NameRules {
     /// The rules every platform shares.
     pub const PORTABLE: Self = Self { windows: false };
+    /// Windows' own, which an exFAT, FAT or NTFS disk and an SMB share keep
+    /// on every platform.
+    pub const WINDOWS: Self = Self { windows: true };
     /// The rules of the platform Weaver runs on, which name its files on
     /// disk.
     pub const HOST: Self = Self {
@@ -513,7 +516,7 @@ mod tests {
 
     #[test]
     fn names_are_cleaned_under_windows_rules_on_every_platform() {
-        const WINDOWS: NameRules = NameRules { windows: true };
+        const WINDOWS: NameRules = NameRules::WINDOWS;
         let forced = |raw: &[u8]| sanitize_component_with(raw, WINDOWS);
         let name = |raw: &[u8]| sanitize_name_with(raw, WINDOWS);
         // libtorrent `valid_path_character` on Windows.

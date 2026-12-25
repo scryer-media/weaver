@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use weaver_graph::recovery::{MemberAccess, RepairOutcome};
 use weaver_graph::{
     ByteRange, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId, Namespace,
-    Object, ObjectId, Placement, Pull, Recovery, Seek, Segment, SliceVerdict, Take, VolumeIndex,
+    Object, ObjectId, PartsFault, Placement, Pull, Recovery, Seek, Segment, SliceVerdict, Take,
+    VolumeIndex,
 };
 
 use crate::grid::{crc32, crc32_combine};
@@ -78,11 +79,11 @@ impl Durable for Sfv {
     //    CRC32 the source's checksums gave each member it asked for.
     const VERSION: u16 = 4;
 
-    fn parts(&self, _take: &mut Take) -> Result<(), String> {
+    fn parts(&self, _take: &mut Take) -> Result<(), PartsFault> {
         Ok(())
     }
 
-    fn restore_parts(&mut self, _give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, _give: &mut Give) -> Result<(), PartsFault> {
         Ok(())
     }
 

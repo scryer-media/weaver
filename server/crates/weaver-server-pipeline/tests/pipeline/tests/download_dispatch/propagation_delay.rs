@@ -18,6 +18,7 @@ use weaver_server_composition::{
 use weaver_server_composition::{
     DownloadState, JobSpec, JobStatus, NzbFileId, PostState, RestoreJobRequest, RunState, SegmentId,
 };
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::DownloadQueue;
 use weaver_server_pipeline::bandwidth;
 use weaver_server_pipeline::jobs::{
@@ -468,11 +469,19 @@ async fn redownload_job_rebuilds_failed_history_as_queued_download() {
     tokio::fs::write(staging_dir.join("partial.srt"), b"partial")
         .await
         .unwrap();
-    let mut row =
-        history_row_with_output_dir(job_id, "Failed History Job", "failed", working_dir.clone());
-    stamp_working_dir(&intermediate_dir, &working_dir, job_id)
-        .await
-        .unwrap();
+    let mut row = history_row_with_output_dir(
+        job_id,
+        "Failed History Job",
+        weaver_server_pipeline::jobs::model::HistoryStatus::Failed,
+        working_dir.clone(),
+    );
+    stamp_working_dir(
+        &Location::local(&intermediate_dir),
+        &Location::local(&working_dir),
+        job_id,
+    )
+    .await
+    .unwrap();
     row.category = Some("tv".to_string());
     row.metadata = [("source".to_string(), "history".to_string())].into();
     pipeline.insert_history_with_nzb(&row, &sample_nzb_zstd());
@@ -522,10 +531,10 @@ async fn redownload_job_rebuilds_complete_history_as_queued_download() {
     let mut row = history_row_with_output_dir(
         job_id,
         "Complete History Job",
-        "complete",
+        weaver_server_pipeline::jobs::model::HistoryStatus::Complete,
         working_dir.clone(),
     );
-    mark_weaver_owned_output_dir(&working_dir, job_id).unwrap();
+    mark_weaver_owned_output_dir(&Location::local(&working_dir), job_id).unwrap();
     row.category = Some("tv".to_string());
     row.metadata = [("source".to_string(), "history".to_string())].into();
     pipeline.insert_history_with_nzb(&row, &sample_nzb_zstd());
@@ -559,11 +568,19 @@ async fn redownload_job_uses_history_blob_when_history_path_is_stale() {
 
     tokio::fs::create_dir_all(&working_dir).await.unwrap();
 
-    let mut row =
-        history_row_with_output_dir(job_id, "Stale History Job", "failed", working_dir.clone());
-    stamp_working_dir(&intermediate_dir, &working_dir, job_id)
-        .await
-        .unwrap();
+    let mut row = history_row_with_output_dir(
+        job_id,
+        "Stale History Job",
+        weaver_server_pipeline::jobs::model::HistoryStatus::Failed,
+        working_dir.clone(),
+    );
+    stamp_working_dir(
+        &Location::local(&intermediate_dir),
+        &Location::local(&working_dir),
+        job_id,
+    )
+    .await
+    .unwrap();
     row.category = Some("tv".to_string());
     row.nzb_path = Some(stale_nzb_path.display().to_string());
     row.metadata = [("source".to_string(), "history".to_string())].into();
@@ -672,7 +689,7 @@ async fn restore_paused_postprocessing_target_normalizes_to_downloading() {
             paused_resume_status: Some(JobStatus::QueuedExtract),
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -887,7 +904,11 @@ async fn a_freshly_posted_job_defers_until_its_articles_have_propagated() {
         .find(|job| job.job_id == job_id)
         .unwrap();
     assert_eq!(
-        snapshot.download_wait_reason.as_deref(),
+        snapshot
+            .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
         Some(PROPAGATION_WAIT_REASON)
     );
     assert!(snapshot.download_retry_at_epoch_ms.is_some());
@@ -919,7 +940,10 @@ async fn changing_propagation_delay_updates_the_hold_and_zero_dispatches_immedia
     let held = pipeline.shared_state().get_job(job_id).unwrap();
     assert_eq!(held.download_state, DownloadState::Queued);
     assert_eq!(
-        held.download_wait_reason.as_deref(),
+        held.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
         Some(PROPAGATION_WAIT_REASON)
     );
     let initial_deadline = held.download_retry_at_epoch_ms.unwrap();

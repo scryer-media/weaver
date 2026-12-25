@@ -54,7 +54,7 @@ pub use encode::{
     BodyEncoder, EncodeError, EncoderTier, encode, encode_body, encode_body_append,
     encode_body_with_tier, encode_max_len, encode_part,
 };
-pub use error::YencError;
+pub use error::{ControlLine, HeaderFault, YencError};
 pub use header::extract_filename_from_subject;
 pub use segment::{
     CheckpointCollapseReason, CheckpointPlan, CheckpointPlanBuild, CheckpointPlanDegradation,

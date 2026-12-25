@@ -3,9 +3,8 @@
 
 use super::*;
 
-use weaver_server_core::history::HistoryFailureKind;
-use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_core::history::queries::HistoryQueries;
+use weaver_server_core::jobs::job_failure::JobFailureCode;
 
 // Every key of a slot (`add_active_history`, api.py:2211-2241, the same as
 // `fetch_history`, database.py:445, gives).
@@ -112,21 +111,96 @@ async fn a_failed_job_is_one_an_arr_app_replaces() {
 // delivered in part, and "Completed" would have it imported as whole.
 #[tokio::test]
 async fn a_partial_job_is_failed_whether_live_or_kept() {
+    let mut kept = finished(54, HistoryStatus::Partial);
+    kept.failure_cause = Some(JobFailureCode::ArchiveUnreadable.into());
     let rig = rig(Seed {
         jobs: vec![job(53, JobStatus::Partial)],
-        history: vec![finished(54, HistoryStatus::Partial)],
+        history: vec![kept],
         ..Seed::default()
     })
     .await;
-    rig.db
-        .set_history_failure_kind(54, Some(HistoryFailureKind::Unpack))
-        .unwrap();
     let history = rig.history(&[("start", "0"), ("limit", "60")]).await;
     assert_eq!(sorted_slot_ids(&history), [53, 54]);
     for slot in slots(&history) {
         assert_eq!(status_of(slot), SabStatus::Failed);
         assert_eq!(arr_history_status(slot), ArrStatus::Failed);
         assert_ne!(slot["fail_message"], "", "a reason is given");
+    }
+}
+
+// What a client is told for each cause Weaver can end a job with, when the
+// job kept no words of its own. Sonarr Sabnzbd.cs GetHistory, L141-145, takes
+// the disk's exact words for a warning and any other for a failure.
+#[tokio::test]
+async fn each_failure_cause_has_the_words_a_sabnzbd_client_expects() {
+    let words = |cause| match cause {
+        JobFailureCode::RepairFailed => "Repair failed, not enough repair blocks",
+        JobFailureCode::PasswordRequired => "Unpacking failed, archive requires a password",
+        JobFailureCode::DiskFull => "Unpacking failed, write error or disk is full?",
+        JobFailureCode::RemovedAsDuplicate => "Duplicate NZB",
+        JobFailureCode::ArchiveUnreadable
+        | JobFailureCode::FilesDamaged
+        | JobFailureCode::ExtractionLimit
+        | JobFailureCode::ExtractionDeadline
+        | JobFailureCode::MemoryLimit
+        | JobFailureCode::UnwantedContent
+        | JobFailureCode::DiskError
+        | JobFailureCode::Internal => "Unpacking failed",
+        JobFailureCode::MoveFailed
+        | JobFailureCode::NameRefused
+        | JobFailureCode::UnsafeDelivery
+        | JobFailureCode::ShareSendFailed => "Moving failed",
+        JobFailureCode::MissingArticles
+        | JobFailureCode::CorruptArticles
+        | JobFailureCode::ServersUnavailable
+        | JobFailureCode::OutOfMemory
+        | JobFailureCode::Shutdown
+        | JobFailureCode::NzbUnreadable
+        | JobFailureCode::ScriptsFailed
+        | JobFailureCode::ScriptMarkedBad
+        | JobFailureCode::StoreUnavailable
+        | JobFailureCode::TorrentFailed
+        | JobFailureCode::TorrentMetadataMissing
+        | JobFailureCode::TorrentInvalid
+        | JobFailureCode::TorrentConflict
+        | JobFailureCode::TorrentFolderUnusable
+        | JobFailureCode::TorrentTrackerFailed
+        | JobFailureCode::TorrentNoRoute
+        | JobFailureCode::TorrentSessionFailed
+        | JobFailureCode::SecretUnreadable
+        | JobFailureCode::OperatorCancelled
+        | JobFailureCode::Cancelled
+        | JobFailureCode::Unrecorded
+        | JobFailureCode::Unclassified => "Aborted, cannot be completed",
+    };
+    let rig = rig(Seed {
+        history: (101..)
+            .zip(JobFailureCode::ALL)
+            .map(|(id, cause)| {
+                let mut row = finished(id, HistoryStatus::Failed);
+                row.failure_cause = Some((*cause).into());
+                row.error_message = None;
+                row
+            })
+            .collect(),
+        ..Seed::default()
+    })
+    .await;
+    let history = rig.history(&[("start", "0"), ("limit", "60")]).await;
+    assert_eq!(slots(&history).len(), JobFailureCode::ALL.len());
+    for (id, cause) in (101_u64..).zip(JobFailureCode::ALL) {
+        let slot = slots(&history)
+            .iter()
+            .find(|slot| job_of(&slot["nzo_id"]) == id)
+            .unwrap_or_else(|| panic!("{cause:?} is in the history"));
+        assert_eq!(status_of(slot), SabStatus::Failed, "{cause:?}");
+        assert_eq!(slot["fail_message"], words(*cause), "{cause:?}");
+        let arr = if *cause == JobFailureCode::DiskFull {
+            ArrStatus::Warning
+        } else {
+            ArrStatus::Failed
+        };
+        assert_eq!(arr_history_status(slot), arr, "{cause:?}");
     }
 }
 

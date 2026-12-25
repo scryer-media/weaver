@@ -9,6 +9,7 @@ use crate::history::queries::HistoryQueries;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use weaver_server_disk::store::Location;
 
 use super::*;
 use crate::pipeline::graph::disk::VolumeLeases;
@@ -110,7 +111,7 @@ async fn a_write_that_fails_on_a_volumes_thread_fails_the_job() {
     }
     let status = job_status_for_assert(&pipeline, job_id).unwrap();
     assert!(
-        matches!(&status, JobStatus::Failed { error } if error.contains("the disk said no")),
+        matches!(&status, JobStatus::Failed { error } if error.to_string().contains("the disk said no")),
         "{status:?}"
     );
     settle_failed_releases(&mut pipeline).await;
@@ -147,7 +148,7 @@ async fn a_delivery_that_waited_for_a_failed_write_fails_the_job_once() {
     }
     let status = job_status_for_assert(&pipeline, job_id).unwrap();
     assert!(
-        matches!(&status, JobStatus::Failed { error } if error.contains("the disk said no")),
+        matches!(&status, JobStatus::Failed { error } if error.to_string().contains("the disk said no")),
         "{status:?}"
     );
     settle_failed_releases(&mut pipeline).await;
@@ -414,7 +415,7 @@ async fn a_job_on_two_volumes_is_written_by_each_volumes_own_thread() {
         .await
         .unwrap();
     crate::pipeline::tests::activate_job(&mut pipeline, job_id).await;
-    let staging_dir = crate::pipeline::queue::staging_dir_for(&movies, job_id);
+    let staging_dir = crate::pipeline::queue::staging_dir_for(&Location::local(&movies), job_id);
     assert_eq!(
         pipeline.jobs[&job_id].staging_dir,
         Some(staging_dir.clone())
@@ -643,7 +644,7 @@ async fn a_write_that_fails_after_its_job_stopped_fails_the_job() {
     hear_retirement(&mut pipeline, job_id).await;
     let status = job_status_for_assert(&pipeline, job_id).unwrap();
     assert!(
-        matches!(&status, JobStatus::Failed { error } if error.contains("the disk said no")),
+        matches!(&status, JobStatus::Failed { error } if error.to_string().contains("the disk said no")),
         "{status:?}"
     );
     retire_pipeline_database(pipeline).await;
@@ -694,7 +695,7 @@ async fn a_job_cancelled_with_bytes_queued_ends_once_its_volume_let_go() {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        crate::jobs::model::HistoryStatus::Cancelled
     );
     retire_pipeline_database(pipeline).await;
 }
@@ -715,16 +716,16 @@ async fn a_job_failed_with_operations_queued_runs_them_before_its_release() {
     std::fs::write(&leftover, b"half of a decode").unwrap();
     let (volume, hold) = held(&pipeline, job_id);
     decode_all(&mut pipeline, job_id, &posts, 0).await;
-    let removed = leftover.clone();
     pipeline.graph_jobs[&job_id]
         .disk()
         .unwrap()
         .working()
-        .run(None, leftover.clone(), move || {
-            std::fs::remove_file(&removed)
-        });
+        .remove_file(None, weaver_server_disk::store::Location::local(&leftover));
     hold.wait_held();
-    pipeline.fail_job(job_id, "no file was delivered whole".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::files_damaged("no file was delivered whole"),
+    );
     assert!(pipeline.retiring_graph_jobs.contains_key(&job_id));
     // Asked while the volume stands still: a wait of the loop would not
     // have come back.
@@ -788,7 +789,10 @@ async fn a_job_failed_with_a_commit_owed_behind_its_writer_still_settles() {
         );
         graph.owe_mail(pending.stamp());
     }
-    pipeline.fail_job(job_id, "no file was delivered whole".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::files_damaged("no file was delivered whole"),
+    );
     assert!(pipeline.retiring_graph_jobs.contains_key(&job_id));
     no_loop_waits(&volume);
     hold.open();
@@ -871,7 +875,10 @@ async fn a_job_whose_writer_returns_as_it_fails_still_settles() {
         hold.open();
         disk.barrier().wait_returned();
     });
-    pipeline.fail_job(job_id, "no file was delivered whole".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::files_damaged("no file was delivered whole"),
+    );
     assert!(!pipeline.retiring_graph_jobs.contains_key(&job_id));
     assert!(
         pipeline.releasing_failed_jobs.contains(&job_id),
@@ -905,16 +912,17 @@ async fn a_failed_job_stopped_later_still_runs_what_was_queued_for_it() {
     let disk = pipeline.graph_jobs[&job_id].disk().unwrap().clone();
     disk.barrier().wait_returned();
     let (volume, hold) = held(&pipeline, job_id);
-    pipeline.fail_job(job_id, "no file was delivered whole".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::files_damaged("no file was delivered whole"),
+    );
     // Nothing held the graph, so the failure went straight to its release,
     // which waits for the writer to let the job's handles go.
     assert!(!pipeline.retiring_graph_jobs.contains_key(&job_id));
     assert!(pipeline.releasing_failed_jobs.contains(&job_id));
     assert!(pipeline.graph_jobs.contains_key(&job_id));
-    let removed = leftover.clone();
-    disk.working().run(None, leftover.clone(), move || {
-        std::fs::remove_file(&removed)
-    });
+    disk.working()
+        .remove_file(None, weaver_server_disk::store::Location::local(&leftover));
     pipeline.retire_graph_job(job_id);
     assert!(pipeline.retiring_graph_jobs.contains_key(&job_id));
     no_loop_waits(&volume);
@@ -1023,14 +1031,18 @@ async fn a_draining_job_with_a_stuck_operation_is_dropped_once_its_bytes_are_dow
     // An operation behind the writes that returns only when the test lets
     // it.
     let (unstick, stuck) = std::sync::mpsc::channel::<()>();
-    pipeline.graph_jobs[&job_id].disk().unwrap().working().run(
-        None,
-        temp_dir.path().join("stuck"),
-        move || {
-            let _ = stuck.recv();
-            Ok(())
-        },
-    );
+    pipeline.graph_jobs[&job_id]
+        .disk()
+        .unwrap()
+        .working()
+        .run_for_test(
+            None,
+            weaver_server_disk::store::Location::local(temp_dir.path().join("stuck")),
+            move || {
+                let _ = stuck.recv();
+                Ok(())
+            },
+        );
     pipeline.tally_disk_vote(std::time::Instant::now());
     let write = pipeline
         .shared_state
@@ -1171,7 +1183,7 @@ async fn a_restart_after_a_stop_that_left_writes_held_fetches_them_again() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir: working_dir.clone(),
+            working_dir: Location::local(working_dir.clone()),
             restart: None,
         })
         .await
@@ -1545,7 +1557,7 @@ async fn a_job_on_a_full_volume_stops_while_a_job_on_another_volume_is_dispatche
             .unwrap();
         crate::pipeline::tests::activate_job(&mut pipeline, job_id).await;
     }
-    let staging_dir = crate::pipeline::queue::staging_dir_for(&movies, slow_job);
+    let staging_dir = crate::pipeline::queue::staging_dir_for(&Location::local(&movies), slow_job);
     let disk = pipeline.graph_jobs[&slow_job].disk().unwrap().clone();
     let slow = Arc::clone(disk.under(&staging_dir).volume());
     let shared = Arc::clone(disk.working().volume());
@@ -1619,20 +1631,25 @@ async fn a_volume_shares_the_buffer_pool_only_while_a_job_writes_to_it() {
             &pipeline.storage_capacity,
             &pipeline.volume_probes,
             key,
-            working,
-            Some(output),
+            &Location::local(working),
+            Some(&Location::local(output)),
             &pipeline.volume_buffers,
-            &[],
+            &Default::default(),
         )
     };
     let hard = |disk: &crate::pipeline::graph::disk::JobDisk, under: &std::path::Path| {
-        disk.under(under).volume().buffer_limits().1
+        disk.under(&weaver_server_disk::store::Location::local(under))
+            .volume()
+            .buffer_limits()
+            .1
     };
     let (work_a, out_a) = (intermediate.join("a"), complete.join("a"));
     let first = disk_for(1, &work_a, &out_a);
     assert!(!Arc::ptr_eq(
         first.working().volume(),
-        first.under(&out_a).volume()
+        first
+            .under(&weaver_server_disk::store::Location::local(&out_a))
+            .volume()
     ));
     assert_eq!(
         (hard(&first, &work_a), hard(&first, &out_a)),
@@ -1709,7 +1726,7 @@ async fn a_job_writes_through_the_volumes_read_for_its_directories() {
     let (working, output) = (elsewhere.join("work"), elsewhere.join("out"));
     weaver_server_disk::runtime::fs::test_devices::assign(&elsewhere, 9);
     // Nothing has read either path: memory answers the stand-in.
-    let stand_in = pipeline.storage_capacity.volume(&working);
+    let stand_in = pipeline.storage_capacity.volume(&Location::local(&working));
     assert!(
         stand_in.label.ends_with("(device unknown)"),
         "{}",
@@ -1722,16 +1739,23 @@ async fn a_job_writes_through_the_volumes_read_for_its_directories() {
         &pipeline.storage_capacity,
         &pipeline.volume_probes,
         1,
-        &working,
-        Some(&output),
+        &Location::local(&working),
+        Some(&Location::local(&output)),
         &pipeline.volume_buffers,
-        &[
-            (working.clone(), Arc::clone(&read)),
-            (output.clone(), Arc::clone(&read)),
-        ],
+        &crate::pipeline::graph::disk::ReadVolumes {
+            at: vec![
+                (Location::local(working.clone()), Arc::clone(&read)),
+                (Location::local(output.clone()), Arc::clone(&read)),
+            ],
+            lands_on: None,
+        },
     );
     assert!(Arc::ptr_eq(disk.working().volume(), &read));
-    assert!(Arc::ptr_eq(disk.under(&output).volume(), &read));
+    assert!(Arc::ptr_eq(
+        disk.under(&weaver_server_disk::store::Location::local(&output))
+            .volume(),
+        &read
+    ));
     assert!(!Arc::ptr_eq(disk.working().volume(), &stand_in));
     drop(disk);
     retire_pipeline_database(pipeline).await;
@@ -1931,7 +1955,7 @@ async fn a_volume_short_of_room_leaves_the_lanes_room_to_jobs_on_other_volumes()
         pipeline.download_scheduler_eligible_jobs(),
         [slow_job, other_job]
     );
-    let staging_dir = crate::pipeline::queue::staging_dir_for(&movies, slow_job);
+    let staging_dir = crate::pipeline::queue::staging_dir_for(&Location::local(&movies), slow_job);
     let disk = pipeline.graph_jobs[&slow_job].disk().unwrap().clone();
     let slow = Arc::clone(disk.under(&staging_dir).volume());
     let shared = Arc::clone(disk.working().volume());
@@ -2096,7 +2120,9 @@ async fn a_volume_is_probed_after_its_first_jobs_writes_and_a_slow_one_runs_one_
     )
     .await;
     let working_dir = pipeline.jobs[&job_id].working_dir.clone();
-    job_file.set(working_dir.join("lantern.bin")).unwrap();
+    job_file
+        .set(working_dir.join("lantern.bin").into_local().unwrap())
+        .unwrap();
     let (volume, hold) = held(&pipeline, job_id);
     assert!(Arc::ptr_eq(
         &volume,
@@ -2193,7 +2219,7 @@ async fn a_probe_holding_its_scratch_file_leaves_the_jobs_folder_and_delivery_al
     assert!(!scratch.starts_with(&working_dir), "{}", scratch.display());
     assert_eq!(
         scratch.parent().and_then(Path::parent),
-        Some(pipeline.intermediate_dir.as_path())
+        pipeline.intermediate_dir.local_path()
     );
 
     // Let go, the probe removes its file and its directory.
@@ -2222,7 +2248,7 @@ async fn a_probe_holding_its_scratch_file_leaves_the_jobs_folder_and_delivery_al
         for entry in std::fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
             if entry.file_type().unwrap().is_dir() {
-                dirs.push(entry.path());
+                dirs.push(Location::local(entry.path()));
             } else {
                 delivered.push((
                     entry.file_name().to_string_lossy().into_owned(),
@@ -2358,8 +2384,8 @@ async fn delivered_apart(
         .await
         .unwrap();
     crate::pipeline::tests::activate_job(&mut pipeline, job_id).await;
-    let staging_dir = crate::pipeline::queue::staging_dir_for(&movies, job_id);
-    (pipeline, staging_dir)
+    let staging_dir = crate::pipeline::queue::staging_dir_for(&Location::local(&movies), job_id);
+    (pipeline, staging_dir.into_local().unwrap())
 }
 
 // The job's scratch volume and the volume its delivered files land on,
@@ -2371,7 +2397,10 @@ fn working_and_output(
 ) -> (Arc<Volume>, Arc<Volume>) {
     let disk = pipeline.graph_jobs[&job_id].disk().unwrap();
     let working = Arc::clone(disk.working().volume());
-    let output = Arc::clone(disk.under(staging_dir).volume());
+    let output = Arc::clone(
+        disk.under(&weaver_server_disk::store::Location::local(staging_dir))
+            .volume(),
+    );
     assert!(!Arc::ptr_eq(&working, &output));
     (working, output)
 }
@@ -2622,7 +2651,7 @@ async fn a_repairs_tail_onto_a_full_output_volume_never_stops_the_loop() {
             // whole limit and the writer is said to hold bytes, until a
             // thread stands for room; then both go.
             disk.barrier().wait_aside();
-            let submitter = Arc::clone(disk.under(&staging_dir));
+            let submitter = Arc::clone(disk.under(&Location::local(&staging_dir)));
             let (_, hard) = output.buffer_limits();
             assert!(hard < u64::MAX, "the volume is sized");
             let full = weaver_server_disk::operations::disk::writer::Credit::reserve(
@@ -2736,7 +2765,7 @@ async fn a_repairs_tail_releasing_held_bytes_onto_a_full_output_volume_never_sto
                     > 0,
                 "the body is held behind the header"
             );
-            let submitter = Arc::clone(disk.under(&staging_dir));
+            let submitter = Arc::clone(disk.under(&Location::local(&staging_dir)));
             let (_, hard) = output.buffer_limits();
             assert!(hard < u64::MAX, "the volume is sized");
             let full = weaver_server_disk::operations::disk::writer::Credit::reserve(
@@ -2841,7 +2870,7 @@ async fn stood_release(
     disk.barrier().wait_aside();
     while events.try_recv().is_ok() {}
     let downloaded = budget_waits(&output);
-    let submitter = Arc::clone(disk.under(&staging_dir));
+    let submitter = Arc::clone(disk.under(&Location::local(&staging_dir)));
     let (soft, hard) = output.buffer_limits();
     assert!(hard < u64::MAX, "the volume is sized");
     // Both credits are counted with the limit lifted, so the volume ends

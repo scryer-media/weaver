@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::disk_room::disk_warning;
+use super::disk_room::StandingWarning;
 use super::listing::{CategoryPick, FileTotals, Pick, Shown};
 use super::live::Live;
 use super::settings::{Presence, SeedingLevels, TorrentSettings};
@@ -10,6 +10,7 @@ use super::{
 };
 use crate::jobs::JobId;
 use crate::jobs::handle::{HoldOrigin, JobInfo};
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
 use crate::jobs::model::JobStatus;
 use crate::proxies::TorrentScope;
 use crate::settings::model::TrackerRule;
@@ -32,6 +33,8 @@ use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_disk::operations::disk::StorageCapacity;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
 
@@ -59,7 +62,8 @@ pub struct TorrentView {
     pub magnet: String,
     pub source: TorrentSource,
     pub state: TorrentState,
-    pub detail: Option<String>,
+    /// What it says of its state beside its reason.
+    pub detail: Option<Arc<status::TorrentDetail>>,
     /// The reason the service states itself, when `detail` is its words.
     pub stated: Option<status::Stated>,
     /// What stopped it, while its state is `Stopped`.
@@ -205,6 +209,11 @@ pub struct TorrentView {
 }
 
 impl TorrentView {
+    /// `detail` in words.
+    pub fn detail_words(&self) -> Option<String> {
+        self.detail.as_ref().map(ToString::to_string)
+    }
+
     /// The view a list's row keeps: every field but its files, each file's
     /// bytes in hand, its trackers and its attributes, which are read one
     /// torrent at a time. Those four are never copied.
@@ -519,24 +528,24 @@ impl TorrentView {
 
     /// Its `paths`, given whether it is one file with no folder of its own.
     pub fn paths_as(&self, one_file: bool) -> (String, String) {
-        let (holds, content) = self.places_as(one_file);
-        match &self.move_to {
-            Some(to) if !holds.is_empty() => (to.clone(), content),
-            Some(_) | None => (holds, content),
-        }
+        self.places_as(one_file).map_or_default(|(holds, content)| {
+            let save = self.move_to.clone();
+            (
+                save.unwrap_or_else(|| holds.into_text()),
+                content.into_text(),
+            )
+        })
     }
 
     /// The folder that holds the torrent's output as it is now, and the
-    /// output, as `paths` gives it.
-    pub fn places(&self) -> (String, String) {
+    /// output, where `paths` says it is; none until weaver has placed it.
+    pub fn places(&self) -> Option<(Location, Location)> {
         self.places_as(self.is_one_file())
     }
 
-    fn places_as(&self, one_file: bool) -> (String, String) {
-        let Some(dir) = self.files_dir.as_ref().or(self.storage_dir.as_ref()) else {
-            return (String::new(), String::new());
-        };
-        let dir = PathBuf::from(dir);
+    fn places_as(&self, one_file: bool) -> Option<(Location, Location)> {
+        let dir = self.files_dir.as_ref().or(self.storage_dir.as_ref())?;
+        let dir = Location::from_text(dir);
         // One file's content path is where the file is, whatever folders
         // a rename put it under (qBittorrent `TorrentImpl::contentPath`
         // joins the storage location and the file's whole path). A name
@@ -560,14 +569,9 @@ impl TorrentView {
         // is the save path for files with no root folder).
         let save = match (&self.files_dir, &single) {
             (Some(_), _) | (None, Some(_)) => dir,
-            (None, None) => content
-                .parent()
-                .map_or_else(|| content.clone(), Path::to_path_buf),
+            (None, None) => content.above().unwrap_or(content.view()).to_location(),
         };
-        (
-            save.to_string_lossy().into_owned(),
-            content.to_string_lossy().into_owned(),
-        )
+        Some((save, content))
     }
 
     /// The tracker it goes by (qBittorrent `TorrentImpl::currentTracker`:
@@ -658,7 +662,7 @@ pub struct FilesPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedPage {
     /// The directory its files are in.
-    pub root: std::path::PathBuf,
+    pub root: PathBuf,
     /// Each file's place in the list, its path under `root`, and its length.
     pub files: Vec<(u64, String, u64)>,
     /// The place the next page follows, when files may follow this one.
@@ -950,21 +954,21 @@ impl TorrentService {
 
     /// Warnings that stand: the stored torrents not all loaded, and the
     /// disk filling up under waiting torrents.
-    pub async fn warnings(&self) -> Vec<String> {
-        let mut warnings: Vec<String> = self
+    pub async fn warnings(&self) -> Vec<StandingWarning> {
+        let mut warnings: Vec<StandingWarning> = self
             .load_fault()
-            .map(|why| NotReady::Faulted(why).to_string())
+            .map(|why| StandingWarning::NotLoaded(NotReady::Faulted(why)))
             .into_iter()
             .collect();
         let live = self.inner.live.lock().await;
-        let waiting: Vec<&str> = live
+        let waiting: Vec<String> = live
             .values()
             .filter(|torrent| torrent.upload_mode())
-            .map(|torrent| torrent.record.shown_name())
+            .map(|torrent| torrent.record.shown_name().to_owned())
             .collect();
         if !waiting.is_empty() {
             let volume = self.settings().complete_dir;
-            warnings.push(disk_warning(&volume, &waiting));
+            warnings.push(StandingWarning::DiskFull { volume, waiting });
         }
         warnings
     }
@@ -1019,18 +1023,15 @@ impl TorrentService {
                 .inner
                 .snapshot
                 .row(other)
-                .map(|row| {
-                    format!(
-                        "the torrent \"{}\" has one of the files to be written, and nothing is written to it",
-                        row.view.name
-                    )
+                .map(|row| status::TorrentDetail::ListedByAnother {
+                    name: row.view.name.clone(),
                 })
                 .or(detail),
             // The error the copy failed with, while it is held.
             Some(status::Stated::CopyFailed) => torrent
                 .copy_error
-                .as_ref()
-                .map(|error| format!("{}: {error}", status::COPY_FAILED))
+                .clone()
+                .map(status::TorrentDetail::CopyFailedWith)
                 .or(detail),
             Some(
                 status::Stated::DiskSpace
@@ -1068,7 +1069,7 @@ impl TorrentService {
                 .to_string(),
             source: record.source,
             state,
-            detail,
+            detail: detail.map(Arc::new),
             stated,
             stop_cause: stopped,
             disk_need_bytes: torrent
@@ -1146,7 +1147,8 @@ impl TorrentService {
             files_dir: record.files_dir.clone(),
             move_to: record.move_to.clone(),
             queue_position: torrent.queue_rank,
-            seeding_left: status::goal_left(&policy, counters, have, now),
+            seeding_left: status::goal_left(&policy, counters, have, now)
+                .map(|left| left.to_string()),
             seeding_goal_met: status::goals_met(&policy, &seeding_goals),
             seeding_goals,
             seeding_override: record.policy_override,
@@ -1192,7 +1194,7 @@ impl TorrentService {
                 let db = self.inner.db.clone();
                 tokio::task::spawn_blocking(move || db.tag_snapshot())
                     .await
-                    .map_err(|error| crate::StateError::Database(error.to_string()))
+                    .map_err(crate::StateError::TaskEnded)
                     .and_then(|result| result)
             }
         };
@@ -1376,7 +1378,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         requested: String,
-    ) -> Result<Option<(PathBuf, String)>, ActionError> {
+    ) -> Result<Option<(Location, String)>, ActionError> {
         self.ensure(&[job_id]).await;
         let root = {
             let live = self.inner.live.lock().await;
@@ -1384,16 +1386,18 @@ impl TorrentService {
         };
         let db = self.inner.db.clone();
         let dir = root.clone();
-        let found = tokio::task::spawn_blocking(move || {
+        let look = move || {
             let Some(name) = name_under(&dir, &requested) else {
                 return Ok(None);
             };
             db.torrent_file_named(job_id, &dir, &name)
                 .map(|found| Some((name, found)))
-        })
-        .await
-        .map_err(|error| ActionError::State(error.into()))?
-        .map_err(|error| ActionError::State(error.into()))?;
+        };
+        let found =
+            StorageCapacity::request_read(self.inner.env.capacity.as_deref(), root.clone(), look)
+                .await
+                .map_err(ActionError::Unanswered)?
+                .map_err(|error| ActionError::State(error.into()))?;
         let Some((name, found)) = found else {
             return Ok(None);
         };
@@ -1430,7 +1434,7 @@ impl TorrentService {
             let root = super::files_dir(torrent);
             let Some(layout) = torrent.layout.as_deref() else {
                 return Ok(Some(CompletedPage {
-                    root,
+                    root: PathBuf::from(root.to_string()),
                     files: Vec::new(),
                     next: None,
                 }));
@@ -1464,32 +1468,15 @@ impl TorrentService {
         if files.len() <= limit && unpacked {
             let offset = from.saturating_sub(count);
             let want = limit + 1 - files.len();
-            let db = self.inner.db.clone();
-            let dir = root.clone();
-            let outputs = tokio::task::spawn_blocking(move || {
-                let names = db
-                    .torrent_outputs_page(
-                        job_id,
-                        usize::try_from(offset).unwrap_or(usize::MAX),
-                        want,
-                    )
-                    .map_err(|error| ActionError::State(error.into()))?;
-                let more = names.len() == want;
-                let mut found = Vec::with_capacity(names.len());
-                for (at, name) in names.into_iter().enumerate() {
-                    let Ok(meta) = std::fs::metadata(dir.join(&name)) else {
-                        continue;
-                    };
-                    if meta.is_file() {
-                        found.push((count + offset + at as u64, name, meta.len()));
-                    }
-                }
-                Ok::<_, ActionError>((found, more))
-            })
-            .await
-            .map_err(|error| ActionError::State(error.into()))??;
-            let (found, full) = outputs;
-            files.extend(found);
+            let skip = usize::try_from(offset).unwrap_or(usize::MAX);
+            let names = self.outputs_page(job_id, skip, want).await?;
+            let full = names.len() == want;
+            let found = self.still_there(&root, names).await?;
+            files.extend(
+                found
+                    .into_iter()
+                    .map(|(at, file)| (count + offset + at as u64, file.name, file.length)),
+            );
             // A name gone from the disk leaves the page short of one past
             // it: a full read says more may follow its last name.
             if full {
@@ -1500,7 +1487,11 @@ impl TorrentService {
             files.truncate(limit);
             next = files.last().map(|file| file.0);
         }
-        Ok(Some(CompletedPage { root, files, next }))
+        Ok(Some(CompletedPage {
+            root: PathBuf::from(root.to_string()),
+            files,
+            next,
+        }))
     }
 
     /// One page of the files the torrent's unpacking placed beside its own,
@@ -1523,27 +1514,51 @@ impl TorrentService {
             }
             super::files_dir(torrent)
         };
+        let mut names = self.outputs_page(job_id, offset, limit + 1).await?;
+        let more = names.len() > limit;
+        names.truncate(limit);
+        let found = self.still_there(&dir, names).await?;
+        Ok((found.into_iter().map(|(_, file)| file).collect(), more))
+    }
+
+    // The names its unpacking placed, at most `limit` after the first
+    // `offset`, as its row keeps them.
+    async fn outputs_page(
+        &self,
+        job_id: JobId,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<String>, ActionError> {
         let db = self.inner.db.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut names = db
-                .torrent_outputs_page(job_id, offset, limit + 1)
-                .map_err(|error| ActionError::State(error.into()))?;
-            let more = names.len() > limit;
-            names.truncate(limit);
-            let files = names
-                .into_iter()
-                .filter_map(|name| {
-                    let meta = std::fs::metadata(dir.join(&name)).ok()?;
-                    meta.is_file().then_some(UnpackedFile {
-                        name,
-                        length: meta.len(),
-                    })
-                })
-                .collect();
-            Ok((files, more))
-        })
-        .await
-        .map_err(|error| ActionError::State(error.into()))?
+        tokio::task::spawn_blocking(move || db.torrent_outputs_page(job_id, offset, limit))
+            .await
+            .map_err(|error| ActionError::State(error.into()))?
+            .map_err(|error| ActionError::State(error.into()))
+    }
+
+    // Those of `names` that are files under `dir`, each with its place among
+    // them: one look at each, waited for as a request's read is.
+    async fn still_there(
+        &self,
+        dir: &Location,
+        names: Vec<String>,
+    ) -> Result<Vec<(usize, UnpackedFile)>, ActionError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let at = dir.clone();
+        let look = move || {
+            let looked = names.into_iter().enumerate().filter_map(|(place, name)| {
+                let stat = Disk::local().stat_blocking(&at.join(&name)).ok()?;
+                let length = stat.len;
+                stat.is_plain_file()
+                    .then_some((place, UnpackedFile { name, length }))
+            });
+            looked.collect()
+        };
+        StorageCapacity::request_read(self.inner.env.capacity.as_deref(), dir.clone(), look)
+            .await
+            .map_err(ActionError::Unanswered)
     }
 
     /// The files the torrent's unpacking placed beside its own, which its
@@ -1563,23 +1578,12 @@ impl TorrentService {
             super::files_dir(torrent)
         };
         let db = self.inner.db.clone();
-        tokio::task::spawn_blocking(move || {
-            let names = db
-                .torrent_outputs(job_id)
-                .map_err(|error| ActionError::State(error.into()))?;
-            Ok(names
-                .into_iter()
-                .filter_map(|name| {
-                    let meta = std::fs::metadata(dir.join(&name)).ok()?;
-                    meta.is_file().then_some(UnpackedFile {
-                        name,
-                        length: meta.len(),
-                    })
-                })
-                .collect())
-        })
-        .await
-        .map_err(|error| ActionError::State(error.into()))?
+        let names = tokio::task::spawn_blocking(move || db.torrent_outputs(job_id))
+            .await
+            .map_err(|error| ActionError::State(error.into()))?
+            .map_err(|error| ActionError::State(error.into()))?;
+        let found = self.still_there(&dir, names).await?;
+        Ok(found.into_iter().map(|(_, file)| file).collect())
     }
 
     /// What a support report reads of one torrent: its view, its metainfo,
@@ -2073,7 +2077,12 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
                 | status::StopCause::Linked,
             )
             | None => JobStatus::Failed {
-                error: view.detail.clone().unwrap_or_default(),
+                error: JobFailure::of(
+                    view.detail
+                        .as_deref()
+                        .map_or(JobFailureCode::TorrentFailed, status::TorrentDetail::code),
+                    view.detail_words().unwrap_or_default(),
+                ),
             },
         },
     }

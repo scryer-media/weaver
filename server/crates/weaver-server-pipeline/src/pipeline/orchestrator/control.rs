@@ -6,6 +6,8 @@ use crate::jobs::handle::RestoreJobRequest;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::pipeline::queue::Change;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 // How many restores one turn installs.
 pub(crate) const RESTORE_BATCH: usize = 32;
@@ -515,7 +517,7 @@ impl Pipeline {
     fn queue_pause_release_write(&self, job_id: JobId, pending: bool) {
         if let Err(error) =
             self.db
-                .try_queue_job_write(job_id, "set_nzb_pause_release", move |db| {
+                .try_queue_job_write(job_id, WriteLabel::SetNzbPauseRelease, move |db| {
                     db.set_nzb_pause_release(job_id, pending)
                 })
         {
@@ -530,7 +532,7 @@ impl Pipeline {
             for id in ids {
                 if let Some(mut row) = inner.job_mut(id) {
                     let reason = self.stored_wait_reason(&row, login_refusals);
-                    row.report.job.download_wait_reason = reason.map(std::borrow::Cow::into_owned);
+                    row.report.job.download_wait_reason = reason;
                 }
             }
             Change::changed(())
@@ -637,7 +639,7 @@ impl Pipeline {
             .expect("install rows read panicked");
             let mut rows_of = move |job_id: JobId| {
                 rows.remove(&job_id)
-                    .unwrap_or_else(|| Err("its rows were not read".to_string()))
+                    .unwrap_or(Err(crate::jobs::unread::RowsUnread::Missing))
             };
             let mut entries = Vec::new();
             for (seat, request) in tickets {
@@ -773,7 +775,7 @@ impl Pipeline {
         let lost = Arc::clone(&self.queue_positions_lost);
         match self
             .db
-            .try_queue_write("update_active_job_queue_positions", move |db| {
+            .try_queue_write(WriteLabel::UpdateActiveJobQueuePositions, move |db| {
                 db.update_active_job_queue_positions(&writes)
                     .inspect_err(|_| lost.store(true, std::sync::atomic::Ordering::Release))
             }) {
@@ -825,7 +827,7 @@ impl Pipeline {
         if let Some(update) = update
             && let Err(error) =
                 self.db
-                    .try_queue_job_write(job_id, "update_active_job", move |db| {
+                    .try_queue_job_write(job_id, WriteLabel::UpdateActiveJob, move |db| {
                         db.update_active_job(job_id, &update)
                     })
         {
@@ -958,7 +960,7 @@ impl Pipeline {
         // written the figure in force stays until the next turn.
         if let Ok(config) = self.config.try_read() {
             let storage = &self.storage_capacity;
-            let folders: Vec<PathBuf> = config
+            let folders: Vec<Location> = config
                 .categories
                 .iter()
                 .map(|category| {
@@ -975,10 +977,8 @@ impl Pipeline {
             // they stand, and reads the device of one it had not heard of
             // on a thread of its own.
             storage.set_folders(&folders);
-            let write_mbps = storage.slowest_write_mbps(
-                &[self.intermediate_dir.as_path(), self.complete_dir.as_path()],
-                &folders,
-            );
+            let write_mbps =
+                storage.slowest_write_mbps(&[&self.intermediate_dir, &self.complete_dir], &folders);
             if self.applied_sequential_write_mbps != Some(write_mbps) {
                 self.applied_sequential_write_mbps = Some(write_mbps);
                 self.tuner.set_sequential_write_mbps(write_mbps);
@@ -1018,7 +1018,7 @@ impl Pipeline {
         {
             use crate::operations::StorageRoot;
             self.storage_capacity
-                .retarget(StorageRoot::Data, paths.data.clone());
+                .retarget(StorageRoot::Data, Location::local(&paths.data));
             self.storage_capacity
                 .retarget(StorageRoot::Intermediate, paths.intermediate.clone());
             self.storage_capacity
@@ -1060,7 +1060,7 @@ impl Pipeline {
                 )
             }) && let Err(error) = self.start_move_to_complete(job_id).await
             {
-                self.fail_job(job_id, error);
+                self.fail_job(job_id, error.failure());
             }
         }
         // The pause held every graph job's repair and extraction slots. Each

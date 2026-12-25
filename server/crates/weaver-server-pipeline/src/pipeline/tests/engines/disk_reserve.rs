@@ -19,6 +19,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use weaver_server_disk::operations::disk::DiskLedger;
+use weaver_server_disk::store::Location;
 // A stream the job decodes into a file, on disks that read `room` bytes
 // over `RESERVE` at every reading, the job held to keep `RESERVE` free.
 pub fn on_disk(room: &Arc<AtomicU64>) -> Scenario {
@@ -53,10 +54,8 @@ pub async fn until_waiting(pipeline: &mut Pipeline, scenario: &Scenario) {
     assert!(pipeline.waits_for_disk_room(), "the job waits for room");
     assert!(working(pipeline).waited_on());
     assert_eq!(
-        pipeline
-            .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
-            .as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view()),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.into())
     );
 }
 
@@ -83,6 +82,7 @@ pub fn row_reason(pipeline: &Pipeline, job: JobId) -> Option<String> {
             .iter()
             .find(|row| row.id == job)
             .and_then(|row| row.info(&inner.globals).download_wait_reason)
+            .map(|reason| reason.to_string())
     })
 }
 
@@ -205,8 +205,10 @@ pub fn eligible(pipeline: &Pipeline) -> Vec<JobId> {
 pub fn admitted(pipeline: &Pipeline, id: JobId) -> bool {
     pipeline.nzb_admitted.contains(&id)
 }
-pub fn dispatch_reason(pipeline: &Pipeline) -> Option<std::borrow::Cow<'static, str>> {
-    pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view())
+pub fn dispatch_reason(pipeline: &Pipeline) -> Option<String> {
+    pipeline
+        .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
+        .map(|reason| reason.to_string())
 }
 pub fn has_graph(pipeline: &Pipeline) -> bool {
     pipeline.graph_jobs.contains_key(&JOB)
@@ -278,7 +280,6 @@ pub fn disk_with_room(
     then: u64,
     readings: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> Scenario {
-    use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
@@ -292,13 +293,13 @@ pub fn disk_with_room(
         }))
         .setup(move |pipeline| {
             let roots = [
-                pipeline.script_data_dir.clone(),
+                Location::local(&pipeline.script_data_dir),
                 pipeline.intermediate_dir.clone(),
                 pipeline.complete_dir.clone(),
             ];
             let first = roots.len();
             let readings = Arc::clone(&readings);
-            let probe = Arc::new(move |_: &Path| {
+            let probe = Arc::new(move |_: &Location| {
                 let over = if readings.fetch_add(1, Ordering::AcqRel) < first {
                     room
                 } else {
@@ -400,10 +401,8 @@ pub fn assert_full_disk_held(pipeline: &Pipeline) {
         "the wait hears every reading"
     );
     assert_eq!(
-        pipeline
-            .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
-            .as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view()),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.into())
     );
     assert!(
         !pipeline.download_scheduler_eligible_jobs().contains(&JOB),
@@ -427,9 +426,7 @@ pub async fn full_disk_freed(pipeline: &mut Pipeline, scenario: &Scenario, room:
     assert!(!pipeline.waits_for_disk_room());
     assert!(!working(pipeline).waited_on(), "no one waits on the disk");
     assert_eq!(
-        pipeline
-            .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
-            .as_deref(),
+        pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view()),
         None
     );
 
@@ -607,7 +604,7 @@ pub fn hold_on_root(pipeline: &mut Pipeline, root: StorageRoot) {
 }
 
 pub fn complete_directory(pipeline: &Pipeline) -> std::path::PathBuf {
-    pipeline.complete_dir.clone()
+    pipeline.complete_dir.clone().into_local().unwrap()
 }
 
 pub fn promised_bytes(pipeline: &Pipeline) -> u64 {
@@ -688,7 +685,7 @@ pub fn hold_claim(
     pipeline.hold_move_for_full_disk(
         job,
         Stage::Claim(Default::default()),
-        path,
+        &Location::local(path),
         "no room",
         Wants {
             needs,
@@ -721,7 +718,7 @@ pub fn refuse_spool_write(pipeline: &mut Pipeline, kind: std::io::ErrorKind, byt
     };
     pipeline.fail_job_for_disk_write(
         SegmentWriteError::new(file_id, std::io::Error::from(kind)).of_bytes(bytes),
-        "spooling a part",
+        crate::pipeline::decode::SpoolStep::HeldPartWrite,
     );
 }
 
@@ -758,7 +755,7 @@ pub fn prepare_held_spool(pipeline: &Pipeline) -> std::path::PathBuf {
 
     let spool = held_spool_dir(&pipeline.jobs[&JOB].working_dir);
     prepare_held_spool_dir(&spool).unwrap();
-    spool
+    spool.into_local().unwrap()
 }
 
 fn spool_segment(segment_number: u32) -> weaver_server_base::jobs::ids::SegmentId {
@@ -785,7 +782,7 @@ pub fn spool_part(
     std::fs::write(&path, b"ember").unwrap();
     pipeline.adopt_held_parts(vec![HeldPart {
         segment_id: spool_segment(segment_number),
-        path: path.clone(),
+        path: Location::local(path.clone()),
         decoded_bytes: 5,
         article: None,
     }]);
@@ -838,12 +835,12 @@ pub async fn finish_spool_sweeps(pipeline: &mut Pipeline) {
 }
 
 pub fn stage_on_disk(pipeline: &mut Pipeline, library: &Path) -> std::path::PathBuf {
-    let staging = crate::pipeline::queue::staging_dir_for(library, JOB);
+    let staging = crate::pipeline::queue::staging_dir_for(&Location::local(library), JOB);
     crate::pipeline::queue::make_staging_dir(&staging, JOB).unwrap();
     pipeline.retire_graph_job(JOB);
     pipeline.jobs.get_mut(&JOB).unwrap().staging_dir = Some(staging.clone());
-    pipeline.admit_graph_job(JOB, &[], &std::collections::HashSet::new());
-    staging
+    pipeline.admit_graph_job(JOB, &Default::default(), &std::collections::HashSet::new());
+    staging.into_local().unwrap()
 }
 
 pub async fn drive_until_graph_mail(pipeline: &mut Pipeline, scenario: &Scenario) {
@@ -932,7 +929,7 @@ pub fn on_disk_probe(
         }))
         .setup(move |pipeline| {
             let roots = [
-                pipeline.script_data_dir.clone(),
+                Location::local(&pipeline.script_data_dir),
                 pipeline.intermediate_dir.clone(),
                 pipeline.complete_dir.clone(),
             ];
@@ -973,7 +970,7 @@ impl Hears for Waits {
         true
     }
 
-    fn disk_wait(&self) -> Option<(crate::pipeline::graph::limits::DiskWait, std::path::PathBuf)> {
+    fn disk_wait(&self) -> Option<(crate::pipeline::graph::limits::DiskWait, Location)> {
         Some((
             crate::pipeline::graph::limits::DiskWait {
                 device: crate::pipeline::graph::limits::Device::Working,
@@ -981,7 +978,7 @@ impl Hears for Waits {
                 free: Some(0),
                 reserve: 1,
             },
-            std::path::PathBuf::from(format!("/waits/{}", self.scope)),
+            Location::local(format!("/waits/{}", self.scope)),
         ))
     }
 }

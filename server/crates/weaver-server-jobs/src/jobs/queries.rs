@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::assembly::{DetectedArchiveIdentity, DetectedArchiveKind, FileCoverage};
+use super::job_failure::StoredFailureCause;
+use super::model::{DownloadState, PostState, RunState, StoredState, StoredStatus};
 use super::record::{ActiveFileIdentity, FileIdentitySource, RecoveredJob};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -12,13 +14,14 @@ use weaver_server_db::persistence::{
     connection::Database,
     sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine},
 };
+use weaver_server_disk::store::Location;
 
 type PersistedNzbRecord = (PathBuf, Option<Vec<u8>>);
 
 // What `Database::load_install_row_facts` reads for one job.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InstallRowFacts {
-    pub staging_dir: Option<PathBuf>,
+    pub staging_dir: Option<Location>,
     pub server_attribution: Option<String>,
     pub support_facts: Option<String>,
     pub has_checkpoint: bool,
@@ -231,7 +234,7 @@ pub fn load_install_row_facts(
                         staging_dir: row
                             .opt_text("staging_dir")?
                             .filter(|dir| !dir.is_empty())
-                            .map(PathBuf::from),
+                            .map(|dir| Location::from_text(&dir)),
                         server_attribution: row.opt_text("server_attribution")?,
                         support_facts: row.opt_text("support_facts")?,
                         has_checkpoint: row.bool("has_checkpoint")?,
@@ -575,7 +578,7 @@ impl JobsLocalQueries for SqlDatabase {
                 datastore.read_exec(),
                 &format!(
                     "SELECT job_id, nzb_path, output_dir, status, download_state, post_state, run_state, error,
-                        nzb_hash,
+                        failure_cause, nzb_hash,
                         created_at, queued_repair_at_epoch_ms,
                         queued_extract_at_epoch_ms, paused_resume_status,
                         paused_resume_download_state, paused_resume_post_state,
@@ -591,21 +594,41 @@ impl JobsLocalQueries for SqlDatabase {
                     job_id,
                     nzb_hash: nzb_hash_from_bytes(row.bytes("nzb_hash")?),
                     nzb_path: PathBuf::from(row.text("nzb_path")?),
-                    output_dir: PathBuf::from(row.text("output_dir")?),
+                    output_dir: Location::from_text(&row.text("output_dir")?),
                     detected_archives: HashMap::new(),
                     file_identities: HashMap::new(),
                     complete_files: HashSet::new(),
-                    status: row.text("status")?,
-                    download_state: row.opt_text("download_state")?,
-                    post_state: row.opt_text("post_state")?,
-                    run_state: row.opt_text("run_state")?,
+                    status: StoredStatus::read(row.text("status")?),
+                    download_state: StoredState::read(
+                        row.opt_text("download_state")?.as_deref(),
+                        DownloadState::parse,
+                    ),
+                    post_state: StoredState::read(
+                        row.opt_text("post_state")?.as_deref(),
+                        PostState::parse,
+                    ),
+                    run_state: StoredState::read(
+                        row.opt_text("run_state")?.as_deref(),
+                        RunState::parse,
+                    ),
                     error: row.opt_text("error")?,
+                    failure_cause: row
+                        .opt_text("failure_cause")?
+                        .map(StoredFailureCause::of_stored),
                     created_at: row.i64("created_at")? as u64,
                     queued_repair_at_epoch_ms: row.opt_f64("queued_repair_at_epoch_ms")?,
                     queued_extract_at_epoch_ms: row.opt_f64("queued_extract_at_epoch_ms")?,
-                    paused_resume_status: row.opt_text("paused_resume_status")?,
-                    paused_resume_download_state: row.opt_text("paused_resume_download_state")?,
-                    paused_resume_post_state: row.opt_text("paused_resume_post_state")?,
+                    paused_resume_status: row
+                        .opt_text("paused_resume_status")?
+                        .map(StoredStatus::read),
+                    paused_resume_download_state: StoredState::read(
+                        row.opt_text("paused_resume_download_state")?.as_deref(),
+                        DownloadState::parse,
+                    ),
+                    paused_resume_post_state: StoredState::read(
+                        row.opt_text("paused_resume_post_state")?.as_deref(),
+                        PostState::parse,
+                    ),
                     category: row.opt_text("category")?,
                     metadata: Vec::new(),
                     queue_position: row.opt_i64("queue_position")?,
@@ -752,7 +775,7 @@ pub trait JobsInternalQueries {
         job_ids: &[JobId],
     ) -> Result<HashMap<JobId, InstallRowFacts>, StateError>;
     #[cfg(any(test, feature = "test-support"))]
-    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<PathBuf>, StateError>;
+    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<Location>, StateError>;
 }
 
 impl JobsInternalQueries for SqlDatabase {
@@ -786,7 +809,7 @@ impl JobsInternalQueries for SqlDatabase {
     // Where the job's row says it stages the files it delivers: None when
     // the row names no staging directory, or there is no row.
     #[cfg(any(test, feature = "test-support"))]
-    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<PathBuf>, StateError> {
+    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<Location>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             Ok(SqlRuntime::fetch_optional(
@@ -799,7 +822,7 @@ impl JobsInternalQueries for SqlDatabase {
             .transpose()?
             .flatten()
             .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from))
+            .map(|dir| Location::from_text(&dir)))
         })
     }
 }

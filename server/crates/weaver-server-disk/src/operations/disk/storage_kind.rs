@@ -20,6 +20,10 @@
 // per device once it answered, so each disk is asked once; a disk that did
 // not answer is asked again next time. A disk is never asked twice at
 // once: while one ask is out, every other asker waits for its answer.
+//
+// disk-guard: asks the kernel what a mounted disk is (`/sys`,
+// device numbers). Host inspection of this machine, not work on a stored
+// file.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -159,15 +163,24 @@ fn cached_rotates(disk: Option<String>, ask: impl FnOnce() -> Option<bool>) -> O
     rotates
 }
 
-// Filesystem magic numbers `statfs` reports for shares: NFS, SMB, CIFS,
-// SMB2 and FUSE, which network filesystems such as sshfs and rclone mount
-// through.
-#[cfg(target_os = "linux")]
-const NETWORK_MAGIC: [u64; 5] = [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42, 0x6573_5546];
-// On Android FUSE is how the device's own shared storage is mounted, so it
-// is no share there.
-#[cfg(target_os = "android")]
-const NETWORK_MAGIC: [u64; 4] = [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42];
+// The filesystem numbers `statfs` reports for shares. FUSE is one, as network
+// filesystems such as sshfs and rclone mount through it, but not on Android,
+// where it is how the device's own shared storage is mounted.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NETWORK_MAGIC: &[u64] = &[
+    libc::NFS_SUPER_MAGIC as u64,
+    libc::SMB_SUPER_MAGIC as u64,
+    // CIFS and SMB2, which `libc` has no names for.
+    0xFF53_4D42,
+    0xFE53_4D42,
+    libc::AFS_SUPER_MAGIC as u64,
+    libc::CODA_SUPER_MAGIC as u64,
+    libc::NCP_SUPER_MAGIC as u64,
+    #[cfg(target_os = "linux")]
+    {
+        libc::FUSE_SUPER_MAGIC as u64
+    },
+];
 
 // Whether the open `file` lies on a share, by the filesystem its handle is
 // on: one `fstatfs`, and no path walked. False when the call fails. Asked
@@ -263,17 +276,6 @@ pub(super) fn mount_stat(path: &Path) -> Option<libc::statfs> {
         let mut stat: libc::statfs = std::mem::zeroed();
         (libc::statfs(c_path.as_ptr(), &mut stat) == 0).then_some(stat)
     }
-}
-
-// The name the mount `path` lies on gives its filesystem, such as `apfs`,
-// read at the nearest of its ancestors that exists. The mount's own record
-// answers it, so no helper process is asked.
-#[cfg(target_vendor = "apple")]
-pub(crate) fn filesystem_name(path: &Path) -> Option<String> {
-    let stat = mount_stat(path.ancestors().find(|at| at.exists())?)?;
-    // SAFETY: `f_fstypename` is a NUL-terminated array `statfs` filled.
-    let name = unsafe { std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()) };
-    Some(name.to_string_lossy().into_owned())
 }
 
 #[cfg(target_vendor = "apple")]

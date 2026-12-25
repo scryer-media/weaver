@@ -608,7 +608,8 @@ One page of the files a finished job delivered whole.
 """
 type CompletedFilesPage {
 	"""
-	The job's output folder.
+	The job's output folder; for a job sent to an SMB share, its folder
+	there.
 	"""
 	outputDir: String!
 	"""
@@ -2155,6 +2156,7 @@ enum EventKind {
 	ARCHIVE_DEMOTED
 	RECOVERY_SET_UNUSED
 	SFV_MISMATCH
+	STAGED_DELIVERY_LEFT
 	MOVE_TO_COMPLETE_STARTED
 	MOVE_TO_COMPLETE_FINISHED
 	SEGMENT_RETRY_SCHEDULED
@@ -3304,6 +3306,9 @@ type JobOutputFile {
 One page of a job's output files, and the totals of all of them.
 """
 type JobOutputResult {
+	"""
+	The job's folder; for a job sent to an SMB share, its folder there.
+	"""
 	outputDir: String!
 	"""
 	The bytes of every file, not only of this page.
@@ -3318,6 +3323,11 @@ type JobOutputResult {
 	files.
 	"""
 	archived: Boolean!
+	"""
+	True when the files are the ones the job sent to an SMB share; an
+	archive leaves them there.
+	"""
+	onShare: Boolean!
 	"""
 	The `after` that asks for the next page; null on the last page.
 	"""
@@ -4219,8 +4229,9 @@ type MutationRoot {
 	"""
 	deleteSmbShare(id: Int!): Boolean!
 	"""
-	Sign in to a saved SMB share over its route and ask how much room it
-	has.
+	Sign in to a saved SMB share over its route, ask how much room it has,
+	and write and remove a small file in each folder a category sends its
+	jobs to, or in its root when none does.
 	"""
 	testSmbShare(id: Int!): SmbShareTestResult!
 	"""
@@ -5296,6 +5307,10 @@ type OutputShare {
 	The job's folder on the share, "/"-separated.
 	"""
 	path: String!
+	"""
+	The server's port. Null for a job that was sent before Weaver kept it.
+	"""
+	port: Int
 }
 
 type P2pRung {
@@ -6508,7 +6523,9 @@ type QueryRoot {
 	duplicateSnapshot(id: Int!): DuplicateIdentitySnapshotInfo
 	"""
 	List one page of the files in a job's output directory, in file name
-	order, with the totals of all of them. Once the entry was archived,
+	order, with the totals of all of them. A job sent to an SMB share
+	lists what it put there, in path order, and `outputDir` is its folder
+	on the share, as `//host/share/path`. Once the entry was archived,
 	the list is the record kept of its files and `archived` is true.
 	"""
 	jobOutputFiles(		jobId: Int!,
@@ -6529,11 +6546,13 @@ type QueryRoot {
 	torrent lists, from its own file list, the files it wanted and has
 	whole and what its unpacking placed beside them, under the folder its
 	files are in, in the order the torrent lists them; its cursor is a
-	place in that list. Null while the job has not finished or is not
-	known, for a partial job whose history does not record which files
-	it left not whole, and for a torrent whose history does not record
-	its files. Once the entry was archived, or its folder is gone, the
-	page is empty.
+	place in that list. A job sent to an SMB share lists what it put
+	there, under its folder on the share, by the rules for its outcome.
+	Null while the job has not finished or is not known, for a partial
+	job whose history does not record which files it left not whole, and
+	for a torrent whose history does not record its files. Once the entry
+	was archived, or its folder on this machine is gone, the page is
+	empty.
 	"""
 	completedFiles(		jobId: Int!,
 		"""
@@ -6917,12 +6936,12 @@ type QueryRoot {
 }
 
 type QueueAttention {
+	code: String!
 	message: String!
 	"""
 	The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
 	"""
 	lostBytes: Int
-	code: String!
 }
 
 """
@@ -9147,6 +9166,8 @@ type ShareSendFailure {
 	code: ShareSendFailureCode!
 	"""
 	The file or folder it was about; null for a cause that is about none.
+	Relative to the share for an answer of the server's, and to the job's
+	folder for NAME_INVALID, VERIFY_FAILED and LOCAL_READ.
 	"""
 	file: String
 }
@@ -9452,7 +9473,7 @@ What a test of an SMB share came to.
 """
 enum SmbShareTestOutcome {
 	"""
-	Signed in, and the share answered how much room it has.
+	Signed in, the share answered how much room it has, and it took a file.
 	"""
 	OK
 	"""
@@ -9481,6 +9502,11 @@ enum SmbShareTestOutcome {
 	"""
 	SESSION_REFUSED
 	ACCESS_DENIED
+	"""
+	The account may use the share and not write in a folder a category sends
+	its jobs to.
+	"""
+	WRITE_REFUSED
 	"""
 	Encryption is required and the server does not offer it.
 	"""
@@ -9514,6 +9540,12 @@ type SmbShareTestResult {
 	The size of the share; null unless the outcome is OK.
 	"""
 	totalBytes: Int
+	"""
+	The folder the account may not write in, one of those the categories
+	send to, relative to the share and `/`-separated, and empty for the
+	share's root; null unless the outcome is WRITE_REFUSED.
+	"""
+	folder: String
 }
 
 type SpeedTestFailure {

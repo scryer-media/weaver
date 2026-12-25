@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 
 use super::*;
-use tempfile::Builder;
+use crate::jobs::job_failure::JobFailure;
+use weaver_server_disk::store::{Cause, Disk, OpenMode};
 
 // Where a uuencode part can go right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,35 @@ impl std::error::Error for SegmentWriteError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.source)
     }
+}
+
+// What a decoded part was doing with the disk when it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::pipeline) enum SpoolStep {
+    UuRead,
+    UuWrite,
+    HeldPartWrite,
+    HeldArticleRead,
+}
+
+impl SpoolStep {
+    fn words(self) -> &'static str {
+        match self {
+            Self::UuRead => "UU spool read failed",
+            Self::UuWrite => "UU spool write failed",
+            Self::HeldPartWrite => "held part spool write failed",
+            Self::HeldArticleRead => "held article spool read failed",
+        }
+    }
+}
+
+// The disk failed a job's part: the job fails for it.
+#[derive(Debug, thiserror::Error)]
+#[error("{} for {}: {}", step.words(), error.file_id, error.source)]
+struct SpoolFault {
+    step: SpoolStep,
+    // Not its source: the words name its parts.
+    error: SegmentWriteError,
 }
 
 impl Pipeline {
@@ -510,7 +539,7 @@ impl Pipeline {
             let next = match self.take_next_ready_uu_segment(file_id).await {
                 Ok(next) => next,
                 Err(error) => {
-                    self.fail_job_for_disk_write(error, "UU spool read failed");
+                    self.fail_job_for_disk_write(error, SpoolStep::UuRead);
                     return;
                 }
             };
@@ -604,8 +633,7 @@ impl Pipeline {
             let expected_layout = match expected_layout {
                 Ok(layout) => layout,
                 Err(error) => {
-                    let error = format_authoritative_layout_error(error);
-                    self.fail_job(job_id, error);
+                    self.fail_job(job_id, JobFailure::nzb_unreadable(error));
                     return;
                 }
             };
@@ -662,7 +690,7 @@ impl Pipeline {
                         {
                             Ok(displaced) => displaced,
                             Err(error) => {
-                                self.fail_job_for_disk_write(error, "UU spool write failed");
+                                self.fail_job_for_disk_write(error, SpoolStep::UuWrite);
                                 return;
                             }
                         };
@@ -1100,16 +1128,30 @@ impl Pipeline {
             })?;
         let entry = tokio::task::spawn_blocking(move || {
             crate::pipeline::held::prepare_held_spool_dir(&spool_dir)?;
-            // tempfile creates its file with owner-only permissions, under a
-            // name no other part has. A write that fails removes its file.
-            let mut file = Builder::new()
-                .prefix(crate::pipeline::held::HELD_SPOOL_PREFIX)
-                .tempfile_in(&spool_dir)?;
-            data.write_to(file.as_file_mut())?;
+            // The file is its owner's alone, under a name no other part has.
+            // A write that fails removes its file.
+            let disk = Disk::local();
+            let (path, file) = disk.create_unique_blocking(
+                &spool_dir,
+                crate::pipeline::held::HELD_SPOOL_PREFIX,
+                &mut weaver_server_disk::store::process_unique,
+            )?;
+            let mut at = 0u64;
+            let mut written = Ok(());
+            data.for_each_slice(|bytes| {
+                if written.is_ok() {
+                    written = file.write_all_at(at, bytes);
+                    at += bytes.len() as u64;
+                }
+            });
             // The file is closed before it is published to the park, so a
             // reader only observes a full write; it is not synced, and a
             // restart reads back only a file of the length its row records.
-            let path = file.into_temp_path().keep().map_err(|error| error.error)?;
+            drop(file);
+            if let Err(error) = written {
+                let _ = disk.remove_file_blocking(&path);
+                return Err(error.into());
+            }
             Ok::<_, io::Error>(ParkedBytes::Spilled {
                 path,
                 decoded_bytes,
@@ -1160,7 +1202,7 @@ impl Pipeline {
                     );
                     self.park_spilled_job(job_id);
                 }
-                Err(error) => self.fail_job_for_disk_write(error, "held part spool write failed"),
+                Err(error) => self.fail_job_for_disk_write(error, SpoolStep::HeldPartWrite),
             }
         }
     }
@@ -1253,10 +1295,20 @@ impl Pipeline {
                 decoded_bytes,
             } => {
                 self.release_uu_spooled(decoded_bytes, 1);
-                if let Err(error) = std::fs::remove_file(&path)
-                    && error.kind() != io::ErrorKind::NotFound
-                {
-                    warn!(path = %path.display(), %error, "could not remove a held part's spool file");
+                let on_a_share = path.share_key().is_some();
+                let remove = move || {
+                    if let Err(error) = Disk::local().remove_file_blocking(&path)
+                        && error.cause() != Cause::NotFound
+                    {
+                        warn!(path = %path, %error, "could not remove a held part's spool file");
+                    }
+                };
+                // A share answers over the network, which this thread never
+                // waits for. No later part takes the name.
+                if on_a_share {
+                    drop(tokio::task::spawn_blocking(remove));
+                } else {
+                    remove();
                 }
             }
         }
@@ -1507,7 +1559,7 @@ impl Pipeline {
                 Some((result, source))
             }
             Err(error) => {
-                self.fail_job_for_disk_write(error, "held article spool read failed");
+                self.fail_job_for_disk_write(error, SpoolStep::HeldArticleRead);
                 None
             }
         }
@@ -1728,8 +1780,9 @@ impl Pipeline {
                 // allocation and validates the entire spool contents.
                 self.release_uu_spooled(decoded_bytes, 1);
                 let read_result = tokio::task::spawn_blocking(move || {
+                    let disk = Disk::local();
                     let read_result = (|| -> io::Result<DecodedChunk> {
-                        let mut file = File::open(&path)?;
+                        let file = disk.open_blocking(&path, OpenMode::Read)?;
                         let mut bytes = Vec::new();
                         bytes.try_reserve_exact(decoded_bytes).map_err(|error| {
                             io::Error::other(format!(
@@ -1737,9 +1790,9 @@ impl Pipeline {
                             ))
                         })?;
                         bytes.resize(decoded_bytes, 0);
-                        file.read_exact(&mut bytes)?;
+                        file.read_exact_at(0, &mut bytes)?;
                         let mut extra = [0u8; 1];
-                        if file.read(&mut extra)? != 0 {
+                        if file.read_at(decoded_bytes as u64, &mut extra)? != 0 {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
                                 "UU spool file contains more bytes than recorded",
@@ -1749,10 +1802,10 @@ impl Pipeline {
                     })();
                     // Always remove the spool file, including after a
                     // truncated, oversized, or missing-file read failure.
-                    let remove_result = std::fs::remove_file(&path);
+                    let remove_result = disk.remove_file_blocking(&path);
                     match (read_result, remove_result) {
                         (Err(error), _) => Err(error),
-                        (Ok(_), Err(error)) => Err(error),
+                        (Ok(_), Err(error)) => Err(error.into()),
                         (Ok(data), Ok(())) => Ok(data),
                     }
                 })
@@ -1772,8 +1825,9 @@ impl Pipeline {
     pub(in crate::pipeline) fn fail_job_for_disk_write(
         &mut self,
         error: SegmentWriteError,
-        context: &'static str,
+        step: SpoolStep,
     ) {
+        let context = step.words();
         let job_id = error.file_id.job_id;
         let out_of_space = crate::operations::is_out_of_space(&error.source);
         // A write that found no room holds the job until the disk has room:
@@ -1816,7 +1870,6 @@ impl Pipeline {
             );
             return;
         }
-        let message = format!("{context} for {}: {}", error.file_id, error.source);
         error!(
             job_id = job_id.0,
             file_id = %error.file_id,
@@ -1824,6 +1877,7 @@ impl Pipeline {
             context,
             "disk write failed; failing job"
         );
-        self.fail_job(job_id, message);
+        let fault = SpoolFault { step, error };
+        self.fail_job(job_id, JobFailure::of_io(&fault.error.source, &fault));
     }
 }

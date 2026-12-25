@@ -5,12 +5,8 @@ import { useRef, useState, type ReactNode } from "react";
 import type { CombinedError } from "urql";
 import { authHeaders } from "@/graphql/client";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import { Dialog } from "../components/Dialog";
-import {
-  PrimaryButton,
-  SecondaryButton,
-  TextField,
-} from "../components/controls";
+import { Dialog, DismissButton } from "../components/Dialog";
+import { PrimaryButton, TextField } from "../components/controls";
 
 /**
  * What an attempt reports: finished (it handled its own success or failure),
@@ -107,14 +103,13 @@ export function usePasswordCheck(): {
     <Dialog
       open={open}
       title={t("next.security.checkTitle")}
-      note={t("next.security.checkNote")}
       width={520}
       onDismiss={dismiss}
       footer={
         <>
-          <SecondaryButton onClick={dismiss}>
+          <DismissButton onClick={dismiss}>
             {t("next.security.checkCancel")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             onClick={() => void check()}
             disabled={!password || checking}

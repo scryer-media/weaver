@@ -151,9 +151,58 @@ impl Endpoints {
     }
 }
 
+// Why a provider names no endpoint without asking it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointFault {
+    // The provider, by name, whose endpoints only its own answer names.
+    ThroughRoute(&'static str),
+    Url(url::ParseError),
+}
+
+impl std::fmt::Display for EndpointFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ThroughRoute(name) => {
+                write!(f, "{name} finds its endpoints through the route")
+            }
+            Self::Url(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for EndpointFault {}
+
+// Why what fast.com answered names no target.
+#[derive(Debug)]
+pub enum FastComAnswerFault {
+    NoScript,
+    NoToken,
+    TokenOpen,
+    TokenUnreadable,
+    Unreadable(serde_json::Error),
+    NoTarget,
+}
+
+impl std::fmt::Display for FastComAnswerFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoScript => "the fast.com page loads no app script",
+            Self::NoToken => "the fast.com script carries no token",
+            Self::TokenOpen => "the fast.com token is not closed",
+            Self::TokenUnreadable => "the fast.com token is not readable",
+            Self::Unreadable(error) => {
+                return write!(f, "the fast.com answer is not readable: {error}");
+            }
+            Self::NoTarget => "fast.com handed out no HTTPS target",
+        })
+    }
+}
+
+impl std::error::Error for FastComAnswerFault {}
+
 // The endpoints of a fixed provider. List providers resolve through
 // `list_server_endpoints`, fast.com through `fast_com_endpoints`.
-pub fn fixed_endpoints(provider: &ProviderInfo) -> Result<Endpoints, String> {
+pub fn fixed_endpoints(provider: &ProviderInfo) -> Result<Endpoints, EndpointFault> {
     let (
         Some(host),
         Source::Fixed {
@@ -163,14 +212,10 @@ pub fn fixed_endpoints(provider: &ProviderInfo) -> Result<Endpoints, String> {
         },
     ) = (provider.host, provider.source)
     else {
-        return Err(format!(
-            "{} finds its endpoints through the route",
-            provider.name
-        ));
+        return Err(EndpointFault::ThroughRoute(provider.name));
     };
-    let on_host = |path: &str| {
-        url::Url::parse(&format!("https://{host}{path}")).map_err(|error| error.to_string())
-    };
+    let on_host =
+        |path: &str| url::Url::parse(&format!("https://{host}{path}")).map_err(EndpointFault::Url);
     Ok(Endpoints {
         download: vec![on_host(download)?],
         size: Some(bytes),
@@ -179,7 +224,7 @@ pub fn fixed_endpoints(provider: &ProviderInfo) -> Result<Endpoints, String> {
 }
 
 // The URL every GET of a run on a fixed provider asks for.
-pub fn provider_url(provider: &ProviderInfo) -> Result<url::Url, String> {
+pub fn provider_url(provider: &ProviderInfo) -> Result<url::Url, EndpointFault> {
     fixed_endpoints(provider).map(|endpoints| endpoints.download[0].clone())
 }
 
@@ -216,9 +261,8 @@ struct LibreSpeedEntry {
 
 // Parse the LibreSpeed server list. Entries that do not name an HTTPS
 // endpoint are left out: a run only fetches over HTTPS.
-pub fn parse_librespeed_servers(body: &[u8]) -> Result<Vec<ProviderServer>, String> {
-    let entries: Vec<LibreSpeedEntry> = serde_json::from_slice(body)
-        .map_err(|error| format!("LibreSpeed server list is not readable: {error}"))?;
+pub fn parse_librespeed_servers(body: &[u8]) -> Result<Vec<ProviderServer>, serde_json::Error> {
+    let entries: Vec<LibreSpeedEntry> = serde_json::from_slice(body)?;
     Ok(entries
         .into_iter()
         .filter_map(|entry| {
@@ -276,12 +320,12 @@ pub fn parse_librespeed_servers(body: &[u8]) -> Result<Vec<ProviderServer>, Stri
 
 // The URL every GET of a run on a LibreSpeed server asks for: the most
 // chunks the server serves at once.
-pub fn list_server_url(server: &ProviderServer) -> Result<url::Url, String> {
+pub fn list_server_url(server: &ProviderServer) -> Result<url::Url, EndpointFault> {
     chunked_url(server, LIBRESPEED_MAX_CHUNKS)
 }
 
 // The endpoints of a run on a LibreSpeed server.
-pub fn list_server_endpoints(server: &ProviderServer) -> Result<Endpoints, String> {
+pub fn list_server_endpoints(server: &ProviderServer) -> Result<Endpoints, EndpointFault> {
     Ok(Endpoints {
         download: vec![list_server_url(server)?],
         size: Some(LIBRESPEED_MAX_CHUNKS * MIB),
@@ -290,13 +334,13 @@ pub fn list_server_endpoints(server: &ProviderServer) -> Result<Endpoints, Strin
             .as_deref()
             .map(url::Url::parse)
             .transpose()
-            .map_err(|error| error.to_string())?,
+            .map_err(EndpointFault::Url)?,
     })
 }
 
 // The app script a fast.com page loads: the first script whose file is
 // named `app-<hash>.js`, on the page's own origin.
-pub fn fast_com_script(page: &url::Url, html: &str) -> Result<url::Url, String> {
+pub fn fast_com_script(page: &url::Url, html: &str) -> Result<url::Url, FastComAnswerFault> {
     html.split("src=")
         .skip(1)
         .filter_map(|rest| {
@@ -312,18 +356,18 @@ pub fn fast_com_script(page: &url::Url, html: &str) -> Result<url::Url, String> 
                     .and_then(|mut segments| segments.next_back())
                     .is_some_and(|file| file.starts_with("app-") && file.ends_with(".js"))
         })
-        .ok_or_else(|| "the fast.com page loads no app script".to_owned())
+        .ok_or(FastComAnswerFault::NoScript)
 }
 
 // The token a fast.com app script carries, as its `token:"..."` literal.
-pub fn fast_com_token(script: &str) -> Result<String, String> {
+pub fn fast_com_token(script: &str) -> Result<String, FastComAnswerFault> {
     let rest = script
         .split_once("token:\"")
         .map(|(_, rest)| rest)
-        .ok_or("the fast.com script carries no token")?;
-    let token = &rest[..rest.find('"').ok_or("the fast.com token is not closed")?];
+        .ok_or(FastComAnswerFault::NoToken)?;
+    let token = &rest[..rest.find('"').ok_or(FastComAnswerFault::TokenOpen)?];
     if token.is_empty() || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("the fast.com token is not readable".into());
+        return Err(FastComAnswerFault::TokenUnreadable);
     }
     Ok(token.to_owned())
 }
@@ -350,9 +394,9 @@ struct FastComTarget {
 
 // The targets fast.com handed out. Each is pulled from and posted to; one
 // that is not HTTPS is left out.
-pub fn fast_com_endpoints(body: &[u8]) -> Result<Endpoints, String> {
-    let answer: FastComAnswer = serde_json::from_slice(body)
-        .map_err(|error| format!("the fast.com answer is not readable: {error}"))?;
+pub fn fast_com_endpoints(body: &[u8]) -> Result<Endpoints, FastComAnswerFault> {
+    let answer: FastComAnswer =
+        serde_json::from_slice(body).map_err(FastComAnswerFault::Unreadable)?;
     let download: Vec<url::Url> = answer
         .targets
         .into_iter()
@@ -362,7 +406,7 @@ pub fn fast_com_endpoints(body: &[u8]) -> Result<Endpoints, String> {
     let upload = download
         .first()
         .cloned()
-        .ok_or("fast.com handed out no HTTPS target")?;
+        .ok_or(FastComAnswerFault::NoTarget)?;
     Ok(Endpoints {
         download,
         size: None,
@@ -370,8 +414,8 @@ pub fn fast_com_endpoints(body: &[u8]) -> Result<Endpoints, String> {
     })
 }
 
-pub fn chunked_url(server: &ProviderServer, chunks: u64) -> Result<url::Url, String> {
-    let mut url = url::Url::parse(&server.download_url).map_err(|e| e.to_string())?;
+pub fn chunked_url(server: &ProviderServer, chunks: u64) -> Result<url::Url, EndpointFault> {
+    let mut url = url::Url::parse(&server.download_url).map_err(EndpointFault::Url)?;
     url.query_pairs_mut()
         .append_pair("ckSize", &chunks.to_string());
     Ok(url)
@@ -380,6 +424,48 @@ pub fn chunked_url(server: &ProviderServer, chunks: u64) -> Result<url::Url, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_provider_fault_keeps_its_released_words() {
+        let unreadable = serde_json::from_slice::<u8>(b"x").unwrap_err();
+        let unreadable_words = format!("the fast.com answer is not readable: {unreadable}");
+        for (fault, words) in [
+            (
+                FastComAnswerFault::NoScript,
+                "the fast.com page loads no app script",
+            ),
+            (
+                FastComAnswerFault::NoToken,
+                "the fast.com script carries no token",
+            ),
+            (
+                FastComAnswerFault::TokenOpen,
+                "the fast.com token is not closed",
+            ),
+            (
+                FastComAnswerFault::TokenUnreadable,
+                "the fast.com token is not readable",
+            ),
+            (
+                FastComAnswerFault::Unreadable(unreadable),
+                &*unreadable_words,
+            ),
+            (
+                FastComAnswerFault::NoTarget,
+                "fast.com handed out no HTTPS target",
+            ),
+        ] {
+            assert_eq!(fault.to_string(), words);
+        }
+        assert_eq!(
+            EndpointFault::ThroughRoute("Fast.com").to_string(),
+            "Fast.com finds its endpoints through the route"
+        );
+        assert_eq!(
+            EndpointFault::Url(url::ParseError::EmptyHost).to_string(),
+            url::ParseError::EmptyHost.to_string()
+        );
+    }
 
     #[test]
     fn every_fixed_provider_downloads_from_its_host() {

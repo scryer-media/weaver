@@ -106,7 +106,7 @@ impl Fixture {
 // The API code of a refusal, `None` for anything else.
 fn code<T>(result: Result<T, PasskeyError>) -> Option<&'static str> {
     match result {
-        Err(PasskeyError::Refused(refusal)) => Some(refusal.code()),
+        Err(PasskeyError::Refused(refusal)) => Some(refusal.code().as_str()),
         Ok(_) | Err(_) => None,
     }
 }
@@ -453,7 +453,7 @@ fn passkeys_are_refused_where_a_browser_has_none() {
         "https://192.0.2.7",
         "http://[::1]:9090",
     ] {
-        let refused = Some(PasskeyRefusal::OriginUnsupported.code());
+        let refused = Some(PasskeyRefusal::OriginUnsupported.code().as_str());
         assert_eq!(code(fixture.passkeys.start_sign_in(origin)), refused);
         assert_eq!(
             code(fixture.passkeys.start_registration(&fixture.db, origin)),

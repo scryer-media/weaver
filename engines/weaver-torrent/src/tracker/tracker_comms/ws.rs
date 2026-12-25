@@ -21,6 +21,7 @@ pub(super) mod tests;
 mod upgrade;
 mod wire;
 use crate::webtorrent::{INCOMING, OUTGOING, Remote, SOCKET_SPACE};
+pub(super) use wire::Refusal;
 const MEMBERS: usize = 250;
 const FLOOR: Duration = Duration::from_secs(60);
 

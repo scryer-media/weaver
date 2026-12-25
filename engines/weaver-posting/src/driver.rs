@@ -54,6 +54,7 @@ use crate::buffer::{OverBudget, PostingBuffer};
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
 use crate::delivered::DeliveredParts;
+use crate::files::SourceFiles;
 use crate::geometry::{CutStyle, DEFAULT_ARTICLE_BYTES, GeometryError};
 use crate::holds::LaneHolds;
 use crate::identity::{FileRef, IdentityPlan};
@@ -72,7 +73,7 @@ mod stack;
 
 pub(crate) use ledger::Claim;
 pub(crate) use ledger::FinishedFile;
-pub(crate) use pipeline::{Feed, Gate, read_at};
+pub(crate) use pipeline::{Feed, Gate};
 
 use encoder::Encoder;
 use ledger::{Ended, Ledger};
@@ -176,8 +177,18 @@ pub struct PartException {
     pub server_id: Option<String>,
 }
 
+// Why a job's state could not be saved. The sink that failed logs what the
+// encoder or the store said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SaveFault {
+    #[error("the state could not be encoded")]
+    Encode,
+    #[error("the state could not be written")]
+    Write,
+}
+
 // Saves a checkpoint, or says why it could not.
-pub type CheckpointSink<'a> = dyn Fn(PostCheckpoint) -> Result<(), String> + Sync + 'a;
+pub type CheckpointSink<'a> = dyn Fn(PostCheckpoint) -> Result<(), SaveFault> + Sync + 'a;
 
 // Failed saves in a row that stop a job.
 pub const MAX_SAVE_FAILURES: u32 = 3;
@@ -207,7 +218,7 @@ impl PostResume<'_> {
     };
 }
 
-// One file to post: where it is read from, the name it is posted under, and
+// One file to post: where it is read from, below the folder it is in, the name it is posted under, and
 // its size, which must still be its size on disk. A file a pipeline worker
 // makes during the run is named here, and its path and size are the ones
 // the worker opens it with.
@@ -408,15 +419,91 @@ impl std::fmt::Display for PartFailure {
     }
 }
 
-impl PartFailure {
-    // Why the part failed, as a stable code.
-    pub fn reason(&self) -> &'static str {
+// Why a post failed. The code is what callers store and show; it never
+// changes once released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostFailureReason {
+    // The server refused the article.
+    Rejected,
+    // No check found it on the server.
+    CheckNeverFound,
+    // It was sent too many times.
+    ResendsExhausted,
+    // Its connection was lost too many times.
+    LostSendsExhausted,
+    // The server answered with too many errors.
+    ServerErrorsExhausted,
+    PlanInvalid,
+    InputChanged,
+    InputUnreadable,
+    ArticleUnbuildable,
+    BufferExhausted,
+    ServerRefused,
+    NotPermitted,
+    Cancelled,
+    NzbUnwritable,
+    NzbFaults,
+    CheckpointMismatch,
+    StateSaveFailed,
+}
+
+impl PostFailureReason {
+    pub const ALL: [Self; 17] = [
+        Self::Rejected,
+        Self::CheckNeverFound,
+        Self::ResendsExhausted,
+        Self::LostSendsExhausted,
+        Self::ServerErrorsExhausted,
+        Self::PlanInvalid,
+        Self::InputChanged,
+        Self::InputUnreadable,
+        Self::ArticleUnbuildable,
+        Self::BufferExhausted,
+        Self::ServerRefused,
+        Self::NotPermitted,
+        Self::Cancelled,
+        Self::NzbUnwritable,
+        Self::NzbFaults,
+        Self::CheckpointMismatch,
+        Self::StateSaveFailed,
+    ];
+
+    pub const fn code(self) -> &'static str {
         match self {
-            Self::Rejected(_) => "REJECTED",
-            Self::Missing => "CHECK_NEVER_FOUND",
-            Self::Resends(_) => "RESENDS_EXHAUSTED",
-            Self::ConnectionDrops(_) => "LOST_SENDS_EXHAUSTED",
-            Self::ServerErrors(_) => "SERVER_ERRORS_EXHAUSTED",
+            Self::Rejected => "REJECTED",
+            Self::CheckNeverFound => "CHECK_NEVER_FOUND",
+            Self::ResendsExhausted => "RESENDS_EXHAUSTED",
+            Self::LostSendsExhausted => "LOST_SENDS_EXHAUSTED",
+            Self::ServerErrorsExhausted => "SERVER_ERRORS_EXHAUSTED",
+            Self::PlanInvalid => "PLAN_INVALID",
+            Self::InputChanged => "INPUT_CHANGED",
+            Self::InputUnreadable => "INPUT_UNREADABLE",
+            Self::ArticleUnbuildable => "ARTICLE_UNBUILDABLE",
+            Self::BufferExhausted => "BUFFER_EXHAUSTED",
+            Self::ServerRefused => "SERVER_REFUSED",
+            Self::NotPermitted => "NOT_PERMITTED",
+            Self::Cancelled => "CANCELLED",
+            Self::NzbUnwritable => "NZB_UNWRITABLE",
+            Self::NzbFaults => "NZB_FAULTS",
+            Self::CheckpointMismatch => "CHECKPOINT_MISMATCH",
+            Self::StateSaveFailed => "STATE_SAVE_FAILED",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.code() == code)
+    }
+}
+
+impl PartFailure {
+    // Why the part failed.
+    pub fn reason(&self) -> PostFailureReason {
+        match self {
+            Self::Rejected(_) => PostFailureReason::Rejected,
+            Self::Missing => PostFailureReason::CheckNeverFound,
+            Self::Resends(_) => PostFailureReason::ResendsExhausted,
+            Self::ConnectionDrops(_) => PostFailureReason::LostSendsExhausted,
+            Self::ServerErrors(_) => PostFailureReason::ServerErrorsExhausted,
         }
     }
 }
@@ -439,8 +526,21 @@ pub enum PostStage {
 }
 
 impl PostStage {
+    pub const ALL: [Self; 6] = [
+        Self::Dial,
+        Self::Login,
+        Self::AtPost,
+        Self::Sending,
+        Self::AwaitingReply,
+        Self::Check,
+    ];
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|stage| stage.code() == code)
+    }
+
     // The stage as a stable code.
-    pub fn code(self) -> &'static str {
+    pub const fn code(self) -> &'static str {
         match self {
             Self::Dial => "DIAL",
             Self::Login => "LOGIN",
@@ -502,6 +602,35 @@ impl std::fmt::Display for ServerRefusal {
             Self::NotPermitted => "posting not permitted",
         })
     }
+}
+
+// Where a saved checkpoint does not describe the job it is resumed for.
+// Parts are counted from zero here and from one in the text.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CheckpointMisfit {
+    #[error("{saved} files, the job has {job}")]
+    Files { saved: usize, job: usize },
+    #[error("{name} has {count} parts, the checkpoint {saved}")]
+    Parts {
+        name: String,
+        count: u32,
+        saved: u32,
+    },
+    #[error("mark {mark} past the {count} parts of {name}")]
+    Mark { name: String, count: u32, mark: u32 },
+    #[error("part {} of {name} is past its {count}", u64::from(*.part) + 1)]
+    ExceptionPart { name: String, count: u32, part: u32 },
+    #[error("part {} of {name} is on try {attempt}, past the job's reposts", u64::from(*.part) + 1)]
+    Attempt {
+        name: String,
+        part: u32,
+        attempt: u32,
+    },
+    #[error("part {} of {name} owes a check past its {count}", u64::from(*.part) + 1)]
+    OwedPart { name: String, count: u32, part: u32 },
+    // The file changed since the run that saved the checkpoint.
+    #[error("{name} does not hash as it did when it was posted")]
+    Hash { name: String },
 }
 
 #[derive(Debug, Error)]
@@ -566,37 +695,37 @@ pub enum PostJobError {
     #[error("the written NZB does not describe the post: {} faults", .0.len())]
     NzbFaults(Vec<NzbCheckFault>),
     #[error("the checkpoint does not fit the job: {0}")]
-    Checkpoint(String),
+    Checkpoint(CheckpointMisfit),
     #[error("the job's state could not be saved: {0}")]
-    StateSaveFailed(String),
+    StateSaveFailed(SaveFault),
 }
 
 impl PostJobError {
     // Why the post ended, as a stable code: what a caller decides on beside
     // the job's error code.
-    pub fn reason(&self) -> &'static str {
+    pub fn reason(&self) -> PostFailureReason {
         match self {
             Self::PartFailed { why, .. } => why.reason(),
             Self::NoFiles | Self::NoLanes | Self::LineLength(_) | Self::Geometry { .. } => {
-                "PLAN_INVALID"
+                PostFailureReason::PlanInvalid
             }
-            Self::SizeChanged { .. } | Self::PartChanged { .. } => "INPUT_CHANGED",
-            Self::Open { .. } | Self::Read { .. } => "INPUT_UNREADABLE",
-            Self::Article { .. } => "ARTICLE_UNBUILDABLE",
-            Self::Buffer(_) => "BUFFER_EXHAUSTED",
+            Self::SizeChanged { .. } | Self::PartChanged { .. } => PostFailureReason::InputChanged,
+            Self::Open { .. } | Self::Read { .. } => PostFailureReason::InputUnreadable,
+            Self::Article { .. } => PostFailureReason::ArticleUnbuildable,
+            Self::Buffer(_) => PostFailureReason::BufferExhausted,
             Self::ServersRefused {
                 refusal: ServerRefusal::Account,
                 ..
-            } => "SERVER_REFUSED",
+            } => PostFailureReason::ServerRefused,
             Self::ServersRefused {
                 refusal: ServerRefusal::NotPermitted,
                 ..
-            } => "NOT_PERMITTED",
-            Self::Cancelled => "CANCELLED",
-            Self::NzbUnwritable(_) => "NZB_UNWRITABLE",
-            Self::NzbFaults(_) => "NZB_FAULTS",
-            Self::Checkpoint(_) => "CHECKPOINT_MISMATCH",
-            Self::StateSaveFailed(_) => "STATE_SAVE_FAILED",
+            } => PostFailureReason::NotPermitted,
+            Self::Cancelled => PostFailureReason::Cancelled,
+            Self::NzbUnwritable(_) => PostFailureReason::NzbUnwritable,
+            Self::NzbFaults(_) => PostFailureReason::NzbFaults,
+            Self::Checkpoint(_) => PostFailureReason::CheckpointMismatch,
+            Self::StateSaveFailed(_) => PostFailureReason::StateSaveFailed,
         }
     }
 
@@ -640,7 +769,14 @@ fn longest_name(job: &PostJob) -> usize {
         .max(64)
 }
 
-// Post `job`'s files on lanes from `lanes`, and write their NZB. The NZB is
+// What is posted: a job, and the folder its files are below.
+#[derive(Clone, Copy)]
+pub struct PostInput<'a> {
+    pub job: &'a PostJob,
+    pub source: &'a dyn SourceFiles,
+}
+
+// Post `input`'s files on lanes from `lanes`, and write their NZB. The NZB is
 // returned only when `check_posted_nzb` finds no fault in it. A cancel ends
 // every wait at once; an article being sent is finished and recorded, and
 // nothing new starts. An article whose write waits for its egress's upload
@@ -650,7 +786,7 @@ fn longest_name(job: &PostJob) -> usize {
 // have been sent. No more posting workers are started than the buffer holds
 // articles.
 pub fn post_files<L: PostingLanes, C: Clock>(
-    job: &PostJob,
+    input: PostInput<'_>,
     lanes: &L,
     clock: &C,
     buffer: &PostingBuffer,
@@ -658,7 +794,7 @@ pub fn post_files<L: PostingLanes, C: Clock>(
     cancel: &PostCancel,
 ) -> Result<PostedJob, PostJobError> {
     post_files_resumable(
-        job,
+        input,
         lanes,
         clock,
         buffer,
@@ -669,22 +805,23 @@ pub fn post_files<L: PostingLanes, C: Clock>(
 }
 
 // `post_files`, starting from `resume.prior` and saving to `resume.sink`.
-// One pipeline worker reads every file, in order, from disk.
-pub fn post_files_resumable<L: PostingLanes, C: Clock>(
-    job: &PostJob,
-    lanes: &L,
-    clock: &C,
-    buffer: &PostingBuffer,
-    progress: &PostProgress,
-    cancel: &PostCancel,
-    resume: PostResume<'_>,
+// One pipeline worker reads every file, in order.
+pub fn post_files_resumable<'a, L: PostingLanes, C: Clock>(
+    input: PostInput<'a>,
+    lanes: &'a L,
+    clock: &'a C,
+    buffer: &'a PostingBuffer,
+    progress: &'a PostProgress,
+    cancel: &'a PostCancel,
+    resume: PostResume<'a>,
 ) -> Result<PostedJob, PostJobError> {
+    let PostInput { job, source } = input;
     let owners = vec![0; job.files.len()];
     let files = &job.files;
-    let worker = move |feed: &Feed<'_, '_, C>| -> Result<(), PostJobError> {
+    let worker = move |feed: &Feed<'_, 'a, C>| -> Result<(), PostJobError> {
         feed.written(u64::MAX);
         for (index, file) in files.iter().enumerate() {
-            if !feed.open(index as u32, &file.path, file.size)? {
+            if !feed.open(index as u32, source, &file.path, file.size)? {
                 return Ok(());
             }
         }
@@ -730,6 +867,13 @@ pub(crate) enum Halt<E> {
 pub(crate) type PipelineWorker<'s, 'b, C, E> =
     Box<dyn FnOnce(&Feed<'_, 'b, C>) -> Result<(), E> + Send + 's>;
 
+// `work` as a pipeline worker of a run lent its files for `'b`.
+pub(crate) fn pipeline_worker<'s, 'b, C, E>(
+    work: impl FnOnce(&Feed<'_, 'b, C>) -> Result<(), E> + Send + 's,
+) -> PipelineWorker<'s, 'b, C, E> {
+    Box::new(work)
+}
+
 impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
     // Post the job's files: file `i` belongs to the pipeline worker
     // `owners[i]`, one of `workers`. The ledger, the posting workers and the
@@ -772,11 +916,12 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         if let Some(prior) = self.resume.prior
             && prior.files.len() != job.files.len()
         {
-            return Err(Halt::Post(PostJobError::Checkpoint(format!(
-                "{} files, the job has {}",
-                prior.files.len(),
-                job.files.len()
-            ))));
+            return Err(Halt::Post(PostJobError::Checkpoint(
+                CheckpointMisfit::Files {
+                    saved: prior.files.len(),
+                    job: job.files.len(),
+                },
+            )));
         }
         let posting_workers = usize::try_from(budget / per_article)
             .map_or(job.lane_count, |fit| fit.clamp(1, job.lane_count));

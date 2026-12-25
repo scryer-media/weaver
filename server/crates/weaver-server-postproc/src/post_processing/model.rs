@@ -216,6 +216,7 @@ impl ScriptAdapter {
 }
 
 pub use weaver_server_jobs::jobs::failure_stage::PipelineFailureStage;
+use weaver_server_jobs::jobs::job_failure::JobFailure;
 
 // Pipeline result, which stays independent of the post-processing result.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -224,8 +225,8 @@ pub enum PipelineOutcome {
     Succeeded,
     Failed {
         stage: PipelineFailureStage,
-        code: String,
-        message: String,
+        #[serde(flatten)]
+        failure: JobFailure,
     },
 }
 
@@ -547,7 +548,9 @@ impl<'de> Deserialize<'de> for ScriptOption {
 
 #[path = "script_events.rs"]
 mod script_events;
-pub use script_events::{QueueEvent, ScriptEventLabel, ScriptKind, ScriptTaskTime, vars};
+pub use script_events::{
+    DirectoryKind, QueueEvent, ScriptEventLabel, ScriptKind, ScriptTaskTime, vars,
+};
 
 // Validated internal representation of a discovered script manifest.
 //
@@ -1288,8 +1291,12 @@ pub struct PostProcessingFacts {
     // moment the move begins: a restart goes on from it wherever the temp
     // folder points by then, and takes the move for finished only when it
     // is gone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<std::path::PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "location_text"
+    )]
+    pub source: Option<weaver_server_disk::store::Location>,
     // The delivery-relative path, lowercased, of the largest delivered file
     // a PAR2 or PAR3 set with readable names describes, kept from the moment
     // the final move begins: a resumed move's rename pass keeps that file's
@@ -1302,6 +1309,26 @@ pub struct PostProcessingFacts {
         deserialize_with = "recovery_named_path"
     )]
     pub recovery_named: Option<String>,
+}
+
+// A location as its text form, which a path on this machine always was.
+mod location_text {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, ser};
+    use weaver_server_disk::store::Location;
+
+    pub fn serialize<S: Serializer>(at: &Option<Location>, to: S) -> Result<S::Ok, S::Error> {
+        at.as_ref()
+            .map(|at| {
+                at.exact_text()
+                    .ok_or_else(|| ser::Error::custom("path contains invalid UTF-8 characters"))
+            })
+            .transpose()?
+            .serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Location>, D::Error> {
+        Ok(Option::<String>::deserialize(from)?.map(|text| Location::from_text(&text)))
+    }
 }
 
 // The longest `PostProcessingFacts::recovery_named` kept: PATH_MAX on Linux.
@@ -1331,7 +1358,7 @@ fn recovery_named_path<'de, D: Deserializer<'de>>(
 pub struct DeliveredVerdict {
     pub partial: bool,
     pub shortfall_stage: PipelineFailureStage,
-    pub shortfall_message: Option<String>,
+    pub shortfall: Option<JobFailure>,
     pub recovery_verified: bool,
     pub unpacked: bool,
 }
@@ -1339,9 +1366,9 @@ pub struct DeliveredVerdict {
 impl PostProcessingFacts {
     // The failure the job is finished with after its scripts, when its
     // download failed.
-    pub fn primary_failure(&self) -> Option<String> {
+    pub fn primary_failure(&self) -> Option<JobFailure> {
         match &self.outcome {
-            PipelineOutcome::Failed { message, .. } => Some(message.clone()),
+            PipelineOutcome::Failed { failure, .. } => Some(failure.clone()),
             PipelineOutcome::Succeeded => None,
         }
     }

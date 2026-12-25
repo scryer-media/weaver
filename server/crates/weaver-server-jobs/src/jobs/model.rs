@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::job_failure::JobFailure;
 use serde::{Deserialize, Serialize};
 use weaver_model::files::FileRole;
 
@@ -534,22 +535,7 @@ const _: () = {
     }
 };
 
-/// The code of an add a class cannot take because it is not running or is
-/// turned off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DisabledCode {
-    Nzb,
-    Torrents,
-}
-
-impl DisabledCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Nzb => "NZB_DISABLED",
-            Self::Torrents => "TORRENTS_DISABLED",
-        }
-    }
-}
+pub use weaver_server_db::persistence::refusal_code::DisabledCode;
 
 /// Every name a class of job goes by, and what an operator's hold over it
 /// does: one row per protocol, read in place of a match at each caller.
@@ -593,74 +579,6 @@ const TORRENT_CLASS: ClassNames = ClassNames {
         setting: "torrent_paused",
     }),
 };
-
-/// The GraphQL error code of a posting request refused because the
-/// `posting.enabled` setting is off. Posting is not a download class, so it
-/// has no `ClassNames` of its own.
-pub const POSTING_DISABLED: &str = "POSTING_DISABLED";
-
-// The codes of a posting job refused, held or failed. Stable: a caller
-// decides on the code, never on the words beside it.
-
-/// A setting is outside what can be posted with.
-pub const POSTING_SETTINGS_INVALID: &str = "POSTING_SETTINGS_INVALID";
-/// The job's inputs cannot be planned: none, unreadable, not plain names,
-/// too many, or nothing with bytes.
-pub const POSTING_PLAN_INVALID: &str = "POSTING_PLAN_INVALID";
-/// A job held: no server may be posted to.
-pub const POSTING_NO_SERVER: &str = "POSTING_NO_SERVER";
-/// A job held: every server it may post to refused the account or its
-/// login (481, 482, 452, or a 480 or 502 at login). The text names the
-/// last refusal.
-pub const POSTING_SERVER_REFUSED: &str = "POSTING_SERVER_REFUSED";
-/// A job held: every server it may post to does not allow posting (440,
-/// 500, or 483 to POST). The text names the last refusal.
-pub const POSTING_NOT_PERMITTED: &str = "POSTING_NOT_PERMITTED";
-/// An input changed between the plan and the post; the text names it.
-pub const POSTING_INPUT_CHANGED: &str = "POSTING_INPUT_CHANGED";
-/// An input could not be read during the post.
-pub const POSTING_INPUT_UNREADABLE: &str = "POSTING_INPUT_UNREADABLE";
-/// The staging folder or a file in it could not be written.
-pub const POSTING_STAGING_FAILED: &str = "POSTING_STAGING_FAILED";
-/// The recovery set could not be made.
-pub const POSTING_RECOVERY_FAILED: &str = "POSTING_RECOVERY_FAILED";
-/// A 7z job's archive could not be made.
-pub const POSTING_ARCHIVE_FAILED: &str = "POSTING_ARCHIVE_FAILED";
-/// A 7z job's rebuilt archive differs from the one its posted articles came
-/// from, so it cannot be posted on.
-pub const POSTING_ARCHIVE_CHANGED: &str = "POSTING_ARCHIVE_CHANGED";
-/// The servers did not take the job's articles. The job's failure reason
-/// says why (`REJECTED`, `SERVER_ERRORS_EXHAUSTED`, `LOST_SENDS_EXHAUSTED`,
-/// `CHECK_NEVER_FOUND`, ...),
-/// and a part that was not delivered keeps its last try.
-pub const POSTING_POST_FAILED: &str = "POSTING_POST_FAILED";
-/// The job's saved state could not be read back.
-pub const POSTING_STATE_UNREADABLE: &str = "POSTING_STATE_UNREADABLE";
-/// The NZB could not be written.
-pub const POSTING_NZB_FAILED: &str = "POSTING_NZB_FAILED";
-/// The job's state could not be saved during its run; the job is paused.
-pub const POSTING_SAVE_FAILED: &str = "POSTING_SAVE_FAILED";
-/// A 7z job's archive password cannot be used. The error's reason says why:
-/// `EMPTY`, `TOO_LONG`, `CONTROL_CHARACTER`, or `NEEDS_7Z` for a job that
-/// posts its files as they are.
-pub const POSTING_PASSWORD_INVALID: &str = "POSTING_PASSWORD_INVALID";
-/// An archive password is not stored while the instance's encryption key is
-/// held in memory only.
-pub const POSTING_PASSWORD_NEEDS_KEY: &str = "POSTING_PASSWORD_NEEDS_KEY";
-/// A job's archive is encrypted and its password is gone.
-pub const POSTING_PASSWORD_MISSING: &str = "POSTING_PASSWORD_MISSING";
-/// No posting job has that id.
-pub const POSTING_JOB_NOT_FOUND: &str = "POSTING_JOB_NOT_FOUND";
-/// The job is not in a state the request applies to.
-pub const POSTING_JOB_STATE: &str = "POSTING_JOB_STATE";
-/// No posting profile has that name.
-pub const POSTING_PROFILE_NOT_FOUND: &str = "POSTING_PROFILE_NOT_FOUND";
-/// The most posting profiles there may be exist already.
-pub const POSTING_TOO_MANY_PROFILES: &str = "POSTING_TOO_MANY_PROFILES";
-/// A job's or profile's chosen servers cannot be used: a server listed
-/// twice, a server that does not exist, or too many. The error's reason
-/// says which, and names the server.
-pub const POSTING_SERVERS_INVALID: &str = "POSTING_SERVERS_INVALID";
 
 impl Protocol {
     pub const fn names(self) -> &'static ClassNames {
@@ -804,7 +722,7 @@ pub enum JobStatus {
     // Delivered with what extracted; at least one member is damaged or
     // missing. Terminal like Complete; clients see it as failed.
     Partial,
-    Failed { error: String },
+    Failed { error: JobFailure },
     Paused,
     // A magnet link is asking its peers for the torrent's metainfo.
     FetchingMetadata,
@@ -849,30 +767,35 @@ impl JobStatus {
         matches!(self, Self::Complete | Self::Partial | Self::Failed { .. })
     }
 
-    pub fn persisted_status(&self) -> &'static str {
+    // The status the job's active row stores for this one.
+    pub const fn active(&self) -> ActiveStatus {
         match self {
-            Self::AwaitingQueueScripts => "awaiting_queue_scripts",
-            Self::Queued => "queued",
-            Self::Downloading => "downloading",
-            Self::Checking => "checking",
-            Self::Verifying => "verifying",
-            Self::QueuedRepair => "queued_repair",
-            Self::Repairing => "repairing",
-            Self::QueuedExtract => "queued_extract",
-            Self::Extracting => "extracting",
-            Self::Moving => "moving",
-            Self::QueuedPostProcessing => "queued_post_processing",
-            Self::PostProcessing => "post_processing",
-            Self::Sending => "sending",
-            Self::Complete => "complete",
-            Self::Partial => "partial",
-            Self::Failed { .. } => "failed",
-            Self::Paused => "paused",
-            Self::FetchingMetadata => "fetching_metadata",
-            Self::CheckingFiles => "checking_files",
-            Self::Seeding => "seeding",
-            Self::Stalled => "stalled",
+            Self::AwaitingQueueScripts => ActiveStatus::AwaitingQueueScripts,
+            Self::Queued => ActiveStatus::Queued,
+            Self::Downloading => ActiveStatus::Downloading,
+            Self::Checking => ActiveStatus::Checking,
+            Self::Verifying => ActiveStatus::Verifying,
+            Self::QueuedRepair => ActiveStatus::QueuedRepair,
+            Self::Repairing => ActiveStatus::Repairing,
+            Self::QueuedExtract => ActiveStatus::QueuedExtract,
+            Self::Extracting => ActiveStatus::Extracting,
+            Self::Moving => ActiveStatus::Moving,
+            Self::QueuedPostProcessing => ActiveStatus::QueuedPostProcessing,
+            Self::PostProcessing => ActiveStatus::PostProcessing,
+            Self::Sending => ActiveStatus::Sending,
+            Self::Complete => ActiveStatus::Complete,
+            Self::Partial => ActiveStatus::Partial,
+            Self::Failed { .. } => ActiveStatus::Failed,
+            Self::Paused => ActiveStatus::Paused,
+            Self::FetchingMetadata => ActiveStatus::FetchingMetadata,
+            Self::CheckingFiles => ActiveStatus::CheckingFiles,
+            Self::Seeding => ActiveStatus::Seeding,
+            Self::Stalled => ActiveStatus::Stalled,
         }
+    }
+
+    pub const fn persisted_status(&self) -> &'static str {
+        self.active().as_str()
     }
 
     // The stage a terminal status names as failed by itself, when no step
@@ -914,10 +837,157 @@ impl JobStatus {
     }
 }
 
+// The status a job's active row stores: every status a job reaches, and the
+// cancelled one an old journal's job carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveStatus {
+    AwaitingQueueScripts,
+    Queued,
+    Downloading,
+    Checking,
+    Verifying,
+    QueuedRepair,
+    Repairing,
+    QueuedExtract,
+    Extracting,
+    Moving,
+    QueuedPostProcessing,
+    PostProcessing,
+    Sending,
+    Complete,
+    Partial,
+    Failed,
+    Paused,
+    FetchingMetadata,
+    CheckingFiles,
+    Seeding,
+    Stalled,
+    Cancelled,
+}
+
+impl ActiveStatus {
+    pub const ALL: [Self; 22] = [
+        Self::AwaitingQueueScripts,
+        Self::Queued,
+        Self::Downloading,
+        Self::Checking,
+        Self::Verifying,
+        Self::QueuedRepair,
+        Self::Repairing,
+        Self::QueuedExtract,
+        Self::Extracting,
+        Self::Moving,
+        Self::QueuedPostProcessing,
+        Self::PostProcessing,
+        Self::Sending,
+        Self::Complete,
+        Self::Partial,
+        Self::Failed,
+        Self::Paused,
+        Self::FetchingMetadata,
+        Self::CheckingFiles,
+        Self::Seeding,
+        Self::Stalled,
+        Self::Cancelled,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AwaitingQueueScripts => "awaiting_queue_scripts",
+            Self::Queued => "queued",
+            Self::Downloading => "downloading",
+            Self::Checking => "checking",
+            Self::Verifying => "verifying",
+            Self::QueuedRepair => "queued_repair",
+            Self::Repairing => "repairing",
+            Self::QueuedExtract => "queued_extract",
+            Self::Extracting => "extracting",
+            Self::Moving => "moving",
+            Self::QueuedPostProcessing => "queued_post_processing",
+            Self::PostProcessing => "post_processing",
+            Self::Sending => "sending",
+            Self::Complete => "complete",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+            Self::Paused => "paused",
+            Self::FetchingMetadata => "fetching_metadata",
+            Self::CheckingFiles => "checking_files",
+            Self::Seeding => "seeding",
+            Self::Stalled => "stalled",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+
+    // The history status of a job whose row stores this one, `None` while it
+    // is not over.
+    pub const fn ended(self) -> Option<HistoryStatus> {
+        match self {
+            Self::Complete => Some(HistoryStatus::Complete),
+            Self::Partial => Some(HistoryStatus::Partial),
+            Self::Failed => Some(HistoryStatus::Failed),
+            Self::Cancelled => Some(HistoryStatus::Cancelled),
+            Self::AwaitingQueueScripts
+            | Self::Queued
+            | Self::Downloading
+            | Self::Checking
+            | Self::Verifying
+            | Self::QueuedRepair
+            | Self::Repairing
+            | Self::QueuedExtract
+            | Self::Extracting
+            | Self::Moving
+            | Self::QueuedPostProcessing
+            | Self::PostProcessing
+            | Self::Sending
+            | Self::Paused
+            | Self::FetchingMetadata
+            | Self::CheckingFiles
+            | Self::Seeding
+            | Self::Stalled => None,
+        }
+    }
+
+    // The status a job of a row that stores this one shows, with the row's
+    // `failure`. A cancelled job shows as failed.
+    pub fn job_status(self, failure: Option<JobFailure>) -> JobStatus {
+        match self {
+            Self::AwaitingQueueScripts => JobStatus::AwaitingQueueScripts,
+            Self::Queued => JobStatus::Queued,
+            Self::Downloading => JobStatus::Downloading,
+            Self::Checking => JobStatus::Checking,
+            Self::Verifying => JobStatus::Verifying,
+            Self::QueuedRepair => JobStatus::QueuedRepair,
+            Self::Repairing => JobStatus::Repairing,
+            Self::QueuedExtract => JobStatus::QueuedExtract,
+            Self::Extracting => JobStatus::Extracting,
+            Self::Moving => JobStatus::Moving,
+            Self::QueuedPostProcessing => JobStatus::QueuedPostProcessing,
+            Self::PostProcessing => JobStatus::PostProcessing,
+            Self::Sending => JobStatus::Sending,
+            Self::Complete => JobStatus::Complete,
+            Self::Partial => JobStatus::Partial,
+            Self::Failed => HistoryStatus::Failed.job_status(failure),
+            Self::Paused => JobStatus::Paused,
+            Self::FetchingMetadata => JobStatus::FetchingMetadata,
+            Self::CheckingFiles => JobStatus::CheckingFiles,
+            Self::Seeding => JobStatus::Seeding,
+            Self::Stalled => JobStatus::Stalled,
+            Self::Cancelled => HistoryStatus::Cancelled.job_status(failure),
+        }
+    }
+}
+
 // The outcome a history row records, as its `status` column stores it.
 // Every writer of a history row names one of these; `parse` is the one read
 // of the stored word back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HistoryStatus {
     Complete,
     Partial,
@@ -943,14 +1013,24 @@ impl HistoryStatus {
             .find(|status| status.as_str() == value)
     }
 
-    // `value` as a status a history row may be written with, or the error
-    // that refuses the write.
-    pub fn for_write(value: &str) -> Result<Self, weaver_server_db::persistence::StateError> {
-        Self::parse(value).ok_or_else(|| {
-            weaver_server_db::persistence::StateError::Database(format!(
-                "a history row cannot be written with status {value:?}"
-            ))
-        })
+    // The status of a row that stores `word`. A word no writer uses reads as
+    // a failure.
+    pub fn of_stored(word: &str) -> Self {
+        Self::parse(word).unwrap_or(Self::Failed)
+    }
+
+    // The status a job in history shows, with the row's `failure`. A
+    // cancelled job shows as failed.
+    pub fn job_status(self, failure: Option<JobFailure>) -> JobStatus {
+        let failed = |unsaid: JobFailure| JobStatus::Failed {
+            error: failure.unwrap_or(unsaid),
+        };
+        match self {
+            Self::Complete => JobStatus::Complete,
+            Self::Partial => JobStatus::Partial,
+            Self::Failed => failed(JobFailure::Unrecorded),
+            Self::Cancelled => failed(JobFailure::Cancelled),
+        }
     }
 }
 
@@ -981,6 +1061,14 @@ impl CopiedHistoryStatus {
         match HistoryStatus::parse(&word) {
             Some(status) => Self::Parsed(status),
             None => Self::Kept(KeptHistoryWord(word)),
+        }
+    }
+
+    // The status the row reads as.
+    pub fn recorded(&self) -> HistoryStatus {
+        match self {
+            Self::Parsed(status) => *status,
+            Self::Kept(word) => HistoryStatus::of_stored(word.as_stored()),
         }
     }
 
@@ -1061,7 +1149,7 @@ pub fn derive_legacy_job_status(
     download_state: DownloadState,
     post_state: PostState,
     run_state: RunState,
-    failure_error: Option<&str>,
+    failure: Option<&JobFailure>,
 ) -> JobStatus {
     if matches!(run_state, RunState::Paused) {
         return JobStatus::Paused;
@@ -1069,7 +1157,7 @@ pub fn derive_legacy_job_status(
 
     if matches!(download_state, DownloadState::Failed) || matches!(post_state, PostState::Failed) {
         return JobStatus::Failed {
-            error: failure_error.unwrap_or("unknown error").to_string(),
+            error: failure.cloned().unwrap_or(JobFailure::Unrecorded),
         };
     }
 
@@ -1103,40 +1191,74 @@ pub fn derive_legacy_job_status(
     }
 }
 
-// The error a job the operator cancelled carries in history.
-pub const OPERATOR_CANCELLED_ERROR: &str = "cancelled by operator";
+// The status word of a stored row: the status it names, or the word as it is
+// when no writer uses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredStatus {
+    Known(ActiveStatus),
+    Unknown(String),
+}
 
-pub fn job_status_from_persisted_str(status: &str, error: Option<&str>) -> JobStatus {
-    match status {
-        "awaiting_queue_scripts" => JobStatus::AwaitingQueueScripts,
-        "queued" => JobStatus::Queued,
-        "downloading" => JobStatus::Downloading,
-        "checking" => JobStatus::Checking,
-        "verifying" => JobStatus::Verifying,
-        "queued_repair" => JobStatus::QueuedRepair,
-        "repairing" => JobStatus::Repairing,
-        "queued_extract" => JobStatus::QueuedExtract,
-        "extracting" => JobStatus::Extracting,
-        "moving" => JobStatus::Moving,
-        "queued_post_processing" => JobStatus::QueuedPostProcessing,
-        "post_processing" => JobStatus::PostProcessing,
-        "sending" => JobStatus::Sending,
-        "complete" => JobStatus::Complete,
-        "partial" => JobStatus::Partial,
-        "failed" => JobStatus::Failed {
-            error: error.unwrap_or("unknown error").to_string(),
-        },
-        "paused" => JobStatus::Paused,
-        "fetching_metadata" => JobStatus::FetchingMetadata,
-        "checking_files" => JobStatus::CheckingFiles,
-        "seeding" => JobStatus::Seeding,
-        "stalled" => JobStatus::Stalled,
-        "cancelled" => JobStatus::Failed {
-            error: error.unwrap_or("cancelled").to_string(),
-        },
-        other => JobStatus::Failed {
-            error: format!("unknown status: {other}"),
-        },
+impl StoredStatus {
+    pub fn read(word: String) -> Self {
+        match ActiveStatus::parse(&word) {
+            Some(status) => Self::Known(status),
+            None => Self::Unknown(word),
+        }
+    }
+
+    // The history status of a row whose job is over.
+    pub fn ended(&self) -> Option<HistoryStatus> {
+        match self {
+            Self::Known(status) => status.ended(),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    // The status the row shows, with its `failure`. A cancelled job's row,
+    // and one with an unknown word, show as failed.
+    pub fn job_status(&self, failure: Option<JobFailure>) -> JobStatus {
+        match self {
+            Self::Known(status) => status.job_status(failure),
+            Self::Unknown(word) => JobStatus::Failed {
+                error: JobFailure::unclassified(format_args!("unknown status: {word}")),
+            },
+        }
+    }
+}
+
+// A nullable state word of a stored row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredState<T> {
+    Unset,
+    Known(T),
+    // A word no writer uses: reads as unset, and is not what any value stores.
+    Unknown,
+}
+
+impl<T: Copy + PartialEq> StoredState<T> {
+    pub fn read(word: Option<&str>, parse: fn(&str) -> Option<T>) -> Self {
+        match word.map(parse) {
+            None => Self::Unset,
+            Some(Some(state)) => Self::Known(state),
+            Some(None) => Self::Unknown,
+        }
+    }
+
+    pub fn known(self) -> Option<T> {
+        match self {
+            Self::Known(state) => Some(state),
+            Self::Unset | Self::Unknown => None,
+        }
+    }
+
+    // Whether the row already holds `value`.
+    pub fn holds(self, value: Option<T>) -> bool {
+        match self {
+            Self::Known(state) => value == Some(state),
+            Self::Unset => value.is_none(),
+            Self::Unknown => false,
+        }
     }
 }
 

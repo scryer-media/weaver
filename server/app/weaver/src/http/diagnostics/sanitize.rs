@@ -90,6 +90,7 @@ use weaver_server_core::proxies::{
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::shares::ShareConfig;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_rules_store::RuleId;
 
 use super::archive::{Component, Form};
@@ -220,13 +221,10 @@ impl LocalNames {
 // A directory as configured and as the filesystem resolves it, without a
 // trailing separator.
 fn dir_spellings(dir: &Path) -> Vec<String> {
-    let trim = |dir: &Path| {
-        dir.to_string_lossy()
-            .trim_end_matches(['/', '\\'])
-            .to_string()
-    };
-    let mut spellings = vec![trim(dir)];
-    if let Ok(canonical) = std::fs::canonicalize(dir) {
+    let trim = |dir: &Location| dir.to_string().trim_end_matches(['/', '\\']).to_string();
+    let dir = Location::local(dir);
+    let mut spellings = vec![trim(&dir)];
+    if let Ok(canonical) = Disk::local().canonicalize_blocking(&dir) {
         let canonical = trim(&canonical);
         if !spellings.contains(&canonical) {
             spellings.push(canonical);

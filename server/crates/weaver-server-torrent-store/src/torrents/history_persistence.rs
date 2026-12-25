@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::file_paths::{UnpackedPathRows, add_unpacked_tx, hold_paths_tx, name_under};
 use super::model::HistoryEnd;
@@ -10,13 +11,15 @@ use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among, outputs_among};
 use super::service::resolved;
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
+use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_disk::store::Location;
 use weaver_server_history::history::persistence::{
     delete_by_job_tx, insert_copied_job_histories_tx, unique_runs,
 };
 use weaver_server_history::history::record::JobHistoryRow;
+use weaver_server_jobs::jobs::job_failure::StoredFailureCause;
 use weaver_server_jobs::jobs::model::CopiedHistoryStatus;
 
 pub trait TorrentsPersistenceMarkTorrentRetiringInternalQueries {
@@ -77,7 +80,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
         let rows = std::sync::Arc::new((rows, unpacked));
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "mark_torrents_retiring", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::MarkTorrentsRetiring, |tx| {
                 let rows = std::sync::Arc::clone(&rows);
                 Box::pin(async move {
                     let (marks, unpacked) = &*rows;
@@ -133,7 +136,8 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                         t.storage_dir, t.files_dir, t.added_at_ms, \
                         CASE WHEN t.move_to IS NOT NULL THEN t.save_path END AS download_dir, \
                         t.completed_at_ms, h.status AS had_status, \
-                        h.error_message AS had_error, h.total_bytes AS had_total, \
+                        h.error_message AS had_error, \
+                        h.failure_cause AS had_cause, h.total_bytes AS had_total, \
                         h.downloaded_bytes AS had_downloaded, h.category AS had_category \
                    FROM torrents t LEFT JOIN job_history h ON h.job_id = t.job_id \
                   WHERE t.retiring IS NOT NULL",
@@ -142,7 +146,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             .await?;
             let ids = rows
                 .iter()
-                .map(|row| count(row, "job_id"))
+                .map(|row| count(row, TorrentColumn::JobId))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut metainfo = HashMap::new();
             let mut outputs: HashMap<JobId, Vec<String>> = HashMap::new();
@@ -241,7 +245,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries 
         let rows = rows.to_vec();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "archive_retiring_torrents", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ArchiveRetiringTorrents, |tx| {
                 let rows = rows.clone();
                 Box::pin(async move {
                     for run in unique_runs(&rows, |(job_id, ..)| *job_id) {
@@ -346,7 +350,7 @@ fn retiring_row(
     renamed: super::model::Renamed,
     key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
 ) -> Result<RetiringRow, StateError> {
-    let job_id = JobId(count(row, "job_id")?);
+    let job_id = JobId(count(row, TorrentColumn::JobId)?);
     let completed = row.opt_i64("completed_at_ms")?;
     let added = row.i64("added_at_ms")?;
     let hash = row
@@ -378,7 +382,10 @@ fn retiring_row(
             Some(name) => name,
             None => row.text("name")?,
         },
-        status: status.as_str().to_owned(),
+        status: status.recorded(),
+        failure_cause: row
+            .opt_text("had_cause")?
+            .map(StoredFailureCause::of_stored),
         error_message: if had_row {
             row.opt_text("had_error")?
         } else {
@@ -610,7 +617,7 @@ impl TorrentsPersistenceJobHistoryFilesInternalQueries for SqlDatabase {
                 .await?;
                 for row in rows {
                     files
-                        .entry(JobId(count(&row, "job_id")?))
+                        .entry(JobId(count(&row, TorrentColumn::JobId)?))
                         .or_default()
                         .push(HistoryFile {
                             path: row.text("path")?,
@@ -628,7 +635,7 @@ impl TorrentsPersistenceJobHistoryFilesInternalQueries for SqlDatabase {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryList {
     pub files: Vec<HistoryFile>,
-    pub root: Option<PathBuf>,
+    pub root: Option<Location>,
 }
 
 // The folder a finished torrent's files are in.
@@ -648,13 +655,13 @@ pub trait TorrentsPersistenceTorrentHistoryListsInternalQueries {
     fn history_job_is_torrent(&self, job_id: JobId) -> Result<bool, StateError>;
     fn listed_history_dirs(
         &self,
-        dirs: &[(JobId, PathBuf)],
-    ) -> Result<std::collections::HashSet<PathBuf>, StateError>;
+        dirs: &[(JobId, Location)],
+    ) -> Result<std::collections::HashSet<Location>, StateError>;
     fn history_file_named(
         &self,
         job_id: JobId,
         requested: &str,
-    ) -> Result<Option<(PathBuf, String)>, StateError>;
+    ) -> Result<Option<(Location, String)>, StateError>;
 }
 
 impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
@@ -702,7 +709,10 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                 .await?;
                 for row in rows {
                     let root = row.opt_text("completed_files_root")?;
-                    torrents.push((JobId(count(&row, "job_id")?), root.map(PathBuf::from)));
+                    torrents.push((
+                        JobId(count(&row, TorrentColumn::JobId)?),
+                        root.as_deref().map(Location::from_text),
+                    ));
                 }
             }
             Ok(torrents)
@@ -743,7 +753,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         &self,
         job_id: JobId,
         requested: &str,
-    ) -> Result<Option<(PathBuf, String)>, StateError> {
+    ) -> Result<Option<(Location, String)>, StateError> {
         let id = stored(job_id.0)?;
         let datastore = self.datastore();
         let root = self.run_sql_blocking_read(async move {
@@ -757,7 +767,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
             .transpose()
             .map(Option::flatten)
         })?;
-        let Some(root) = root.map(PathBuf::from) else {
+        let Some(root) = root.as_deref().map(Location::from_text) else {
             return Ok(None);
         };
         let Some(name) = name_under(&root, requested) else {
@@ -769,7 +779,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         let mut args = vec![SqlArg::I64(id)];
         for dir in [root.clone(), resolved(&root)] {
             for path in [dir.join(&parts), dir.join(Path::new(&name))] {
-                args.push(SqlArg::Text(path.to_string_lossy().into_owned()));
+                args.push(SqlArg::Text(path.into_text()));
             }
         }
         args.push(SqlArg::Bool(false));
@@ -787,14 +797,14 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     // the list's key.
     fn listed_history_dirs(
         &self,
-        dirs: &[(JobId, PathBuf)],
-    ) -> Result<std::collections::HashSet<PathBuf>, StateError> {
+        dirs: &[(JobId, Location)],
+    ) -> Result<std::collections::HashSet<Location>, StateError> {
         if dirs.is_empty() {
             return Ok(Default::default());
         }
         let pairs = dirs
             .iter()
-            .map(|(job_id, dir)| Ok((stored(job_id.0)?, dir.to_string_lossy().into_owned())))
+            .map(|(job_id, dir)| Ok((stored(job_id.0)?, dir.to_string())))
             .collect::<Result<Vec<_>, StateError>>()?;
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
@@ -816,7 +826,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                 )
                 .await?;
                 for row in rows {
-                    listed.insert(PathBuf::from(row.text("path")?));
+                    listed.insert(Location::from_text(&row.text("path")?));
                 }
             }
             Ok(listed)

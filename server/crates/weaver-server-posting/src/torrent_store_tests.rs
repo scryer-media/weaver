@@ -4,10 +4,11 @@
 // The upload store's torrent rows and its kind-scoped statements.
 
 use weaver_server_composition::Database;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::encryption::EncryptionKey;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_posting_store::{
-    MAX_TORRENT_TRACKERS, MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError,
+    MAX_TORRENT_TRACKERS, MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentCode,
     TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadKind, UploadStatus,
 };
 
@@ -313,7 +314,7 @@ fn a_torrent_job_can_be_written_failed() {
             texts(),
             DAY_MS,
             (
-                "TORRENT_NO_FILES".to_owned(),
+                TorrentCode::NoFiles.into(),
                 "the source holds no files".to_owned(),
             ),
         )
@@ -322,7 +323,10 @@ fn a_torrent_job_can_be_written_failed() {
     let row = store.job(id).unwrap().unwrap();
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(row.settled_at, Some(DAY_MS));
-    assert_eq!(row.error_code.as_deref(), Some("TORRENT_NO_FILES"));
+    assert_eq!(
+        row.error_code.as_ref().map(|code| code.as_str()),
+        Some("TORRENT_NO_FILES")
+    );
     assert_eq!(row.error_text.as_deref(), Some("the source holds no files"));
     assert_eq!(store.load_state(id).unwrap(), None);
     assert_eq!(
@@ -404,7 +408,7 @@ fn torrent_options_are_bounded() {
                 options(),
                 texts,
                 1,
-                (String::new(), String::new()),
+                (TorrentCode::NoFiles.into(), String::new()),
             ),
             Err(StoreError::TorrentOptions(_))
         ));
@@ -458,7 +462,7 @@ fn tracker_and_web_seed_urls_are_sealed_at_rest() {
             options(),
             secret.clone(),
             1,
-            ("CODE".to_owned(), "text".to_owned()),
+            (TorrentCode::NoFiles.into(), "text".to_owned()),
         )
         .unwrap();
     let bare = store
@@ -480,7 +484,7 @@ fn tracker_and_web_seed_urls_are_sealed_at_rest() {
 
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "test.plain_urls", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(
                     "UPDATE upload_torrent_texts SET trackers = {}, web_seeds = {}",

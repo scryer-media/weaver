@@ -3,6 +3,7 @@
 
 use super::*;
 use tokio::sync::{Semaphore, mpsc};
+use weaver_nntp::candidate_plan::CandidateState;
 use weaver_tunnel::{
     bridge::ConnectionOutcome,
     pipe::{DialPath, DialedStream, Purpose},
@@ -713,10 +714,13 @@ async fn a_member_no_session_opens_on_is_passed_over_while_another_is_up() {
 
     one.opened(false);
     assert_eq!(
-        pool.member_down(1).as_deref(),
+        pool.member_down(1).map(|down| down.to_string()).as_deref(),
         Some("proxy 1 opened no session 2 times in a row")
     );
-    assert_eq!(failures(&pool, 1), (SUSPECT_AFTER_FAILURES, "SUSPECT"));
+    assert_eq!(
+        failures(&pool, 1),
+        (SUSPECT_AFTER_FAILURES, CandidateState::Suspect)
+    );
     assert_eq!(pool.member_down(2), None);
 
     // With no other member to go to, each stays up.
@@ -733,7 +737,7 @@ async fn a_member_no_session_opens_on_is_passed_over_while_another_is_up() {
     assert!(pool.members_down().is_empty());
 }
 
-fn plan_state(pool: &PoolStage, id: u32) -> (u32, &'static str) {
+fn plan_state(pool: &PoolStage, id: u32) -> (u32, CandidateState) {
     pool.snapshot()
         .0
         .candidates
@@ -760,12 +764,15 @@ async fn a_member_passed_over_for_failed_opens_is_tried_again_after_the_replan_i
     assert_eq!(pool.members_down().keys().copied().collect::<Vec<_>>(), [1]);
     tokio::time::advance(Duration::from_millis(1)).await;
     assert!(pool.members_down().is_empty(), "due to be tried again");
-    assert_eq!(plan_state(&pool, 1), (SUSPECT_AFTER_FAILURES, "SUSPECT"));
+    assert_eq!(
+        plan_state(&pool, 1),
+        (SUSPECT_AFTER_FAILURES, CandidateState::Suspect)
+    );
 
     // The try fails: passed over for another interval from that failure.
     one.opened(false);
     assert_eq!(
-        pool.member_down(1).as_deref(),
+        pool.member_down(1).map(|down| down.to_string()).as_deref(),
         Some("proxy 1 opened no session 3 times in a row")
     );
     tokio::time::advance(interval).await;
@@ -775,7 +782,7 @@ async fn a_member_passed_over_for_failed_opens_is_tried_again_after_the_replan_i
     one.opened(true);
     assert!(pool.members_down().is_empty());
     assert_eq!(plan_state(&pool, 1).0, 0);
-    assert_ne!(plan_state(&pool, 1).1, "SUSPECT");
+    assert_ne!(plan_state(&pool, 1).1, CandidateState::Suspect);
 }
 
 // A member whose proxy an edit replaced is a proxy nothing has tried: the
@@ -790,7 +797,10 @@ async fn a_member_an_edit_replaced_starts_untried() {
     one.opened(false);
     one.opened(false);
     two.opened(false);
-    assert_eq!(plan_state(&pool, 1), (SUSPECT_AFTER_FAILURES, "SUSPECT"));
+    assert_eq!(
+        plan_state(&pool, 1),
+        (SUSPECT_AFTER_FAILURES, CandidateState::Suspect)
+    );
     assert!(pool.member_down(1).is_some());
 
     let replacement = fixture(1, opened);
@@ -798,7 +808,7 @@ async fn a_member_an_edit_replaced_starts_untried() {
         (1, replacement as Arc<dyn Dialer>),
         (2, members[1].clone() as Arc<dyn Dialer>),
     ]);
-    assert_eq!(plan_state(&pool, 1), (0, "UNMEASURED"));
+    assert_eq!(plan_state(&pool, 1), (0, CandidateState::Unmeasured));
     assert_eq!(pool.member_down(1), None);
     assert_eq!(
         plan_state(&pool, 2).0,

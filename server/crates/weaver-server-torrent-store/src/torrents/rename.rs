@@ -10,11 +10,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::files::valid_name;
+use super::fault::Shared as Held;
+use super::files::{NameFault, valid_name};
 use super::protected::Protected;
 use super::relocate::key_of;
 use super::service::Links;
 use super::shared::{Doubt, Shared};
+use weaver_server_db::persistence::StateError;
+use weaver_server_disk::store::{Disk, Location, Result as DiskResult};
 
 /// Why a rename was refused, as a caller tells it apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,20 +42,105 @@ pub enum RenameCode {
     RenameFailed,
 }
 
-/// A refused rename, with a message that names paths only as they are
-/// under the torrent's folder.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-pub struct RenameRefusal {
-    pub code: RenameCode,
-    pub message: String,
+/// Why a rename was refused. Its words name paths only as they are under
+/// the torrent's folder.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum RenameCause {
+    #[error("{0}")]
+    Name(NameFault),
+    #[error("Incorrect torrent name")]
+    NoName,
+    #[error("the name {0:?} is not valid: a folder's name is one part")]
+    FolderParts(String),
+    /// The filesystem it would be on writes it another way.
+    #[error("the name {0:?} is not valid: the disk it is on does not keep it")]
+    NotKept(String),
+    #[error("the torrent has no file {0}")]
+    NoFile(usize),
+    /// No file by the index an operator gave.
+    #[error("No such file: '{0}'.")]
+    NoSuchFile(u32),
+    #[error("No such folder: '{0}'.")]
+    NoSuchFolder(String),
+    #[error("The folder already exists: '{0}'.")]
+    FolderExists(String),
+    #[error("something is already at {}", shown(.0))]
+    OnDisk(PathBuf),
+    /// Its names stand and something came to one of them on disk.
+    #[error("something is already at that name")]
+    OnDiskSince,
+    #[error("{} is already taken in the torrent", shown(.0))]
+    Taken(PathBuf),
+    #[error("another torrent has a file at that name, and is being removed with its files")]
+    LeavingWithFiles,
+    #[error("the torrent's file {0} is padding and cannot be renamed")]
+    Padding(usize),
+    #[error("a folder on the way to {} or to {} is a link", shown(.from), shown(.to))]
+    Linked { from: PathBuf, to: PathBuf },
+    #[error("the torrent's files have no folder of their own")]
+    NoRootFolder,
+    #[error("another torrent has the file {} too", shown(.0))]
+    Shared(PathBuf),
+    #[error("another torrent may have the files too, which is not known yet")]
+    MaybeShared,
+    #[error("{} could not be renamed to {}: {error}", shown(.from), shown(.to))]
+    Failed {
+        from: PathBuf,
+        to: PathBuf,
+        error: io::ErrorKind,
+    },
+    #[error("what the torrent holds could not be read ({0})")]
+    HeldUnread(Held<StateError>),
+    #[error("the new names could not be recorded (the torrent has no row)")]
+    NoRow,
+    #[error("the new names could not be recorded ({0})")]
+    Unrecorded(Held<StateError>),
+    /// A move needed the rename, and stopped with it.
+    #[error(
+        "the torrent was not moved: its new folder does not keep all of its files' names, \
+         and they could not be renamed for it ({0})"
+    )]
+    ForMove(Box<RenameCause>),
 }
 
-impl RenameRefusal {
-    pub fn new(code: RenameCode, message: impl Into<String>) -> Self {
+impl RenameCause {
+    /// What a caller tells the cause apart by.
+    pub fn code(&self) -> RenameCode {
+        match self {
+            Self::Name(_) | Self::NoName | Self::FolderParts(_) | Self::NotKept(_) => {
+                RenameCode::InvalidName
+            }
+            Self::NoFile(_) | Self::NoSuchFile(_) | Self::NoSuchFolder(_) => RenameCode::NoSuchPath,
+            Self::FolderExists(_)
+            | Self::OnDisk(_)
+            | Self::OnDiskSince
+            | Self::Taken(_)
+            | Self::LeavingWithFiles => RenameCode::NameTaken,
+            Self::Padding(_) => RenameCode::PaddingFile,
+            Self::Linked { .. } => RenameCode::LinkedPath,
+            Self::NoRootFolder => RenameCode::NoRootFolder,
+            Self::Shared(_) | Self::MaybeShared => RenameCode::SharedFile,
+            Self::Failed { .. } | Self::HeldUnread(_) | Self::NoRow | Self::Unrecorded(_) => {
+                RenameCode::RenameFailed
+            }
+            Self::ForMove(cause) => cause.code(),
+        }
+    }
+}
+
+/// A refused rename: why, and the code of that.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("{cause}")]
+pub struct RenameRefusal {
+    pub code: RenameCode,
+    pub cause: RenameCause,
+}
+
+impl From<RenameCause> for RenameRefusal {
+    fn from(cause: RenameCause) -> Self {
         Self {
-            code,
-            message: message.into(),
+            code: cause.code(),
+            cause,
         }
     }
 }
@@ -68,20 +156,45 @@ pub struct Done<'a> {
 #[derive(Default)]
 struct Undo {
     // Each file renamed, from and to.
-    renamed: Vec<(PathBuf, PathBuf)>,
+    renamed: Vec<(Location, Location)>,
     // Each folder made, in the order made.
-    made: Vec<PathBuf>,
+    made: Vec<Location>,
 }
 
 impl Undo {
     fn undo(self) {
         for (from, to) in self.renamed.into_iter().rev() {
-            if let Err(error) = std::fs::rename(&to, &from) {
+            if let Err(error) = rename_replacing(&to, &from) {
                 tracing::warn!(error = %error, "a renamed file could not be given its name back");
             }
         }
         for folder in self.made.into_iter().rev() {
-            let _ = std::fs::remove_dir(folder);
+            let _ = Disk::local().remove_dir_blocking(&folder);
+        }
+    }
+}
+
+fn rename_replacing(from: &Location, to: &Location) -> io::Result<()> {
+    Ok(Disk::local().rename_blocking(from, to)?)
+}
+
+// Whether anything holds the name `at`, a link there not followed.
+fn held(at: &Location) -> bool {
+    Disk::local().stat_entry_blocking(at).is_ok()
+}
+
+fn canonical(at: &Location) -> DiskResult<Location> {
+    Disk::local().canonicalize_blocking(at)
+}
+
+// Whether two names are one entry on disk: by the path the filesystem spells
+// each as, and on a share, which spells none, by the file each is.
+fn one_entry(name: &Location, other: &Location) -> bool {
+    match name.share_key() {
+        None => canonical(name).ok() == canonical(other).ok(),
+        Some(_) => {
+            let identity = |at| Disk::local().identity_blocking(at).ok();
+            identity(name).is_some_and(|id| id.file != 0 && identity(other) == Some(id))
         }
     }
 }
@@ -96,27 +209,29 @@ fn shown(path: &Path) -> String {
 /// Refused when `shared` finds one of `files`, on disk under `dir`, another
 /// torrent's too, or cannot tell.
 pub fn unshared(
-    dir: &Path,
-    files: &[PathBuf],
-    shared: impl FnOnce(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+    dir: &Location,
+    files: &[Location],
+    shared: impl FnOnce(&Location, &[Location]) -> Result<Shared, Doubt>,
 ) -> Result<(), RenameRefusal> {
     if files.is_empty() {
         return Ok(());
     }
-    let message = match shared(dir, files) {
+    let cause = match shared(dir, files) {
         Ok(shared) => match shared.files().next() {
             Some((at, _)) => {
-                let name = files[at].strip_prefix(dir).unwrap_or(&files[at]);
-                format!("another torrent has the file {} too", shown(name))
+                let name = files[at]
+                    .strip_prefix(dir)
+                    .map_or_default(|name| name.into_owned());
+                RenameCause::Shared(name)
             }
             None => return Ok(()),
         },
         Err(doubt) => {
             tracing::warn!(%doubt, "a rename is refused: another torrent may have the files");
-            "another torrent may have the files too, which is not known yet".to_owned()
+            RenameCause::MaybeShared
         }
     };
-    Err(RenameRefusal::new(RenameCode::SharedFile, message))
+    Err(cause.into())
 }
 
 // Rename each file `changes` names to the name it gives, under `dir`, where
@@ -128,11 +243,11 @@ pub fn unshared(
 // finds that one another torrent's: nothing moves, and both have it. A
 // folder the renames leave empty goes, but for one of `folders`.
 pub(crate) fn rename(
-    dir: &Path,
+    dir: &Location,
     current: &[Option<PathBuf>],
     changes: &[(usize, String)],
     outputs: &[String],
-    shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+    shared: impl Fn(&Location, &[Location]) -> Result<Shared, Doubt>,
     folders: &Protected,
     record: impl FnOnce(&Done<'_>) -> Result<(), RenameRefusal>,
 ) -> Result<Vec<Option<PathBuf>>, RenameRefusal> {
@@ -141,19 +256,12 @@ pub(crate) fn rename(
     let mut wanted = BTreeMap::new();
     for (file, name) in changes {
         let Some(slot) = current.get(*file) else {
-            return Err(RenameRefusal::new(
-                RenameCode::NoSuchPath,
-                format!("the torrent has no file {file}"),
-            ));
+            return Err(RenameCause::NoFile(*file).into());
         };
         if slot.is_none() {
-            return Err(RenameRefusal::new(
-                RenameCode::PaddingFile,
-                format!("the torrent's file {file} is padding and cannot be renamed"),
-            ));
+            return Err(RenameCause::Padding(*file).into());
         }
-        let path = valid_name(name)
-            .map_err(|error| RenameRefusal::new(RenameCode::InvalidName, error.to_string()))?;
+        let path = valid_name(name).map_err(RenameCause::Name)?;
         wanted.insert(*file, path);
     }
     let mut next = current.to_vec();
@@ -180,23 +288,18 @@ pub(crate) fn rename(
         let source = dir.join(from);
         let target = dir.join(to);
         if links.above(&source) || links.above(&target) {
-            return Err(RenameRefusal::new(
-                RenameCode::LinkedPath,
-                format!(
-                    "a folder on the way to {} or to {} is a link",
-                    shown(from),
-                    shown(to)
-                ),
-            ));
+            return Err(RenameCause::Linked {
+                from: from.clone(),
+                to: to.clone(),
+            }
+            .into());
         }
-        let present = std::fs::symlink_metadata(&source).is_ok();
+        let present = held(&source);
         // A rename that changes only the case of a name, on a volume that
         // folds case, finds the file itself at its new name.
-        let itself = present
-            && key_of(from) == key_of(to)
-            && std::fs::canonicalize(&source).ok() == std::fs::canonicalize(&target).ok();
-        if !itself && let Ok(there) = std::fs::symlink_metadata(&target) {
-            if present || !there.is_file() {
+        let itself = present && key_of(from) == key_of(to) && one_entry(&source, &target);
+        if !itself && let Ok(there) = Disk::local().stat_entry_blocking(&target) {
+            if present || !there.is_plain_file() {
                 return Err(on_disk_already(to));
             }
             found_paths.push(target.clone());
@@ -212,14 +315,14 @@ pub(crate) fn rename(
             Shared::default()
         });
         if let Some(at) = (0..found_paths.len()).find(|at| !theirs.confirmed(*at)) {
-            let path = &found_paths[at];
-            return Err(on_disk_already(path.strip_prefix(dir).unwrap_or(path)));
+            let name = found_paths[at].strip_prefix(dir).unwrap_or_default();
+            return Err(on_disk_already(&name));
         }
     }
 
     // Only a file on disk is another's to lose; one not there only takes
     // its new name.
-    let on_disk: Vec<PathBuf> = plan
+    let on_disk: Vec<Location> = plan
         .iter()
         .filter(|(.., present, _)| *present)
         .map(|(_, _, source, ..)| source.clone())
@@ -233,16 +336,16 @@ pub(crate) fn rename(
                 continue;
             }
             let at = dir.join(folder);
-            match std::fs::symlink_metadata(&at) {
-                Ok(_) => {}
+            match held(&at) {
+                true => {}
                 // A file not on disk yet makes no folder: the rest of the
                 // way is made when its pieces come.
-                Err(_) if !present => break,
-                Err(_) => match std::fs::create_dir(&at) {
+                false if !present => break,
+                false => match Disk::local().create_dir_blocking(&at) {
                     Ok(()) => undo.made.push(at),
                     Err(error) => {
                         undo.undo();
-                        return Err(failed(from, to, &error));
+                        return Err(failed(from, to, error.io()));
                     }
                 },
             }
@@ -256,7 +359,7 @@ pub(crate) fn rename(
         // `rename_file` copies across devices: a rename under the torrent's
         // folder that fails, for whatever reason, is refused and undone.
         let renamed = if *itself {
-            std::fs::rename(source, target)
+            rename_replacing(source, target)
         } else {
             weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(source, target)
         };
@@ -272,32 +375,26 @@ pub(crate) fn rename(
         undo.undo();
         return Err(refusal);
     }
-    let sources: Vec<&Path> = plan
+    let sources: Vec<&Location> = plan
         .iter()
         .filter(|(.., present, itself)| *present && !*itself)
-        .map(|(_, _, source, ..)| source.as_path())
+        .map(|(_, _, source, ..)| source)
         .collect();
     super::relocate::remove_emptied(dir, sources.into_iter(), folders);
     Ok(next)
 }
 
 fn on_disk_already(name: &Path) -> RenameRefusal {
-    RenameRefusal::new(
-        RenameCode::NameTaken,
-        format!("something is already at {}", shown(name)),
-    )
+    RenameCause::OnDisk(name.to_path_buf()).into()
 }
 
 fn failed(from: &Path, to: &Path, error: &io::Error) -> RenameRefusal {
-    RenameRefusal::new(
-        RenameCode::RenameFailed,
-        format!(
-            "{} could not be renamed to {}: {}",
-            shown(from),
-            shown(to),
-            error.kind()
-        ),
-    )
+    RenameCause::Failed {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        error: error.kind(),
+    }
+    .into()
 }
 
 // The folders on the way to the name `key` is the key of, nearest first.
@@ -358,10 +455,7 @@ fn taken_by_name(
 }
 
 fn taken(name: &Path) -> RenameRefusal {
-    RenameRefusal::new(
-        RenameCode::NameTaken,
-        format!("{} is already taken in the torrent", shown(name)),
-    )
+    RenameCause::Taken(name.to_path_buf()).into()
 }
 
 #[cfg(test)]
@@ -377,6 +471,25 @@ mod tests {
         taken_by_name(&next, &moving, &outputs).is_ok()
     }
 
+    // A name the disk would not keep is no valid name, and a move that
+    // stopped for want of a rename answers with that rename's code.
+    #[test]
+    fn a_name_the_disk_does_not_keep_reads_as_released() {
+        let not_kept = RenameCause::NotKept("a/b.".to_owned());
+        assert_eq!(not_kept.code(), RenameCode::InvalidName);
+        assert_eq!(
+            not_kept.to_string(),
+            r#"the name "a/b." is not valid: the disk it is on does not keep it"#
+        );
+        let moved = RenameCause::ForMove(Box::new(RenameCause::OnDiskSince));
+        assert_eq!(moved.code(), RenameCode::NameTaken);
+        assert_eq!(
+            moved.to_string(),
+            "the torrent was not moved: its new folder does not keep all of its files' names, and \
+             they could not be renamed for it (something is already at that name)"
+        );
+    }
+
     // Files are renamed under one new folder, which the first makes; one
     // not on disk yet takes its new name, and makes no folder.
     #[test]
@@ -389,7 +502,7 @@ mod tests {
         let changes = [(0, "new/a.bin"), (1, "new/b.bin"), (2, "later/c.bin")]
             .map(|(file, name)| (file, name.to_owned()));
         let names = rename(
-            dir.path(),
+            &Location::local(dir.path()),
             &current,
             &changes,
             &[],
@@ -471,7 +584,7 @@ mod tests {
             Some(PathBuf::from("two.bin")),
         ];
         let refused = rename(
-            dir.path(),
+            &Location::local(dir.path()),
             &current,
             &[(1, "ONE.bin".to_owned())],
             &[],

@@ -14,7 +14,7 @@ use weaver_nntp::transfer::{
 };
 
 use crate::database::NetDb;
-use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::{PolicyOwner, ServerStoreFault, StateError};
 use weaver_server_net::bandwidth::limits::{Direction, QuotaState, RateLimits, effective_rate};
 use weaver_server_net::bandwidth::service::QuotaCalendar;
 use weaver_server_net::bandwidth::upload::PostingUpload;
@@ -783,11 +783,14 @@ impl ServerTransferPolicyRegistry {
         let (usage, upload, result) = {
             let mut policies = book.policies();
             let policy = policies.get_mut(&server_id).ok_or_else(|| {
-                let scope = match scope {
-                    TransferScope::Server => "server",
-                    TransferScope::Egress => "egress",
+                let owner = match scope {
+                    TransferScope::Server => PolicyOwner::Server,
+                    TransferScope::Egress => PolicyOwner::Egress,
                 };
-                StateError::Database(format!("{scope} {server_id} has no transfer policy"))
+                ServerStoreFault::NoTransferPolicy {
+                    owner,
+                    id: server_id,
+                }
             })?;
             policy.generation = policy.generation.wrapping_add(1).max(1);
             policy.window = quota_window(now, policy.quota.calendar);

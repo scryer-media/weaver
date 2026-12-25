@@ -11,11 +11,11 @@
 
 use super::super::scenarios::encrypted_store_set;
 use super::super::single_member_store_set;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::engines::harness::{
     ARTICLE, Outcome, Post, Scenario, par2_volumes, payload, run, without_slice_checksums,
 };
 use crate::pipeline::tests::engines::restart::{Down, Restarted, run_restarting_at};
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const MEMBER: &str = "source.bin";
 const SECRET: &str = "lantern-coverage-secret";

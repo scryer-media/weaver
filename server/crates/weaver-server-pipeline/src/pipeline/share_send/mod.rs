@@ -17,17 +17,19 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use weaver_server_db::persistence::WriteLabel;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{info, warn};
 use weaver_server_composition::jobs::JobsShareSendPersistenceQueries as _;
 use weaver_server_composition::jobs::share_send::{
-    OutputShare, SendWait, ShareSendFailure, ShareSendRow,
+    OutputShare, SendWait, SentFile, ShareSendFailure, ShareSendRow,
 };
 
 use super::*;
 use crate::history::delete_files::DeliveredCopy;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::RunState;
 use crate::shares::{DialRefused, SendFailure, Share, ShareConfig, ShareError, connect_share};
 use source::SourceFile;
@@ -39,13 +41,9 @@ const LAST_RETRY: Duration = Duration::from_secs(10 * 60);
 // How much of one file goes to the share between two checkpoints of it.
 const CHECKPOINT_EVERY: u64 = 64 * 1024 * 1024;
 
-// How a send gets a connection to a saved share.
-#[async_trait::async_trait]
-pub trait ShareConnector: Send + Sync {
-    async fn connect(&self, share: &ShareConfig) -> Result<Share, ShareError>;
-}
+pub use crate::shares::ShareConnector;
 
-// Connects over the share's saved route.
+// Connects over the share's saved route, on the routes as they are then.
 pub(crate) struct RoutedShares(pub(crate) crate::SharedPipelineState);
 
 #[async_trait::async_trait]
@@ -174,24 +172,25 @@ impl SendLedger {
     // last one saved.
     fn save(&self, db: &crate::Database, job_id: JobId, row: ShareSendRow) {
         self.notes().row = Some(row.clone());
-        if let Err(error) = db.try_queue_job_write(job_id, "save_share_send", move |db| {
+        if let Err(error) = db.try_queue_job_write(job_id, WriteLabel::SaveShareSend, move |db| {
             db.save_share_send(job_id, &row)
         }) {
             warn!(job_id = job_id.0, %error, "could not queue the record of a send to a share");
         }
     }
 
-    // As `save`, answering once the row is on disk. `None` when the write
-    // could not be queued.
-    fn save_committed(
+    // Marks the job sent and lists its files, answering once both are on disk.
+    // `None` when the write could not be queued.
+    fn save_sent(
         &self,
         db: &crate::Database,
         job_id: JobId,
         row: ShareSendRow,
+        files: Arc<[SentFile]>,
     ) -> Option<oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>> {
         self.notes().row = Some(row.clone());
-        db.try_queue_job_write_committed(job_id, "save_share_send", move |db| {
-            db.save_share_send(job_id, &row)
+        db.try_queue_job_write_committed(job_id, WriteLabel::SaveShareSent, move |db| {
+            db.save_share_sent(job_id, &row, files)
         })
         .inspect_err(|error| {
             warn!(job_id = job_id.0, %error, "could not queue the record of a send to a share");
@@ -405,7 +404,7 @@ impl Pipeline {
         self.transition_postprocessing_status(
             job_id,
             JobStatus::Sending,
-            Some(Self::persist_active_status_for(&JobStatus::Sending)),
+            crate::pipeline::RuntimeRow::Written,
         );
         self.queue_share_send(job_id, share_id);
         self.report_job(job_id);
@@ -623,7 +622,9 @@ impl Pipeline {
         );
         self.finalize_failed_job_after_terminal_post_processing(
             job_id,
-            format!("could not send the files to the share: {failure}"),
+            JobFailure::share_send_failed(format_args!(
+                "could not send the files to the share: {failure}"
+            )),
         );
         self.report_job(job_id);
     }

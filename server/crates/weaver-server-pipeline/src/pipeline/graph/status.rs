@@ -29,8 +29,11 @@ use weaver_graph::{Kind, MemberId, Namespace, NodeId, ObjectId, Tree};
 
 use super::job::GraphJob;
 use super::root::phase::RootPhase;
+use crate::jobs::feed_verdict::FeedStop;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::jobs::model::JobStatus;
 use crate::pipeline::extraction::ExtractionFailure;
+use crate::pipeline::extraction::error::refusal_code;
 
 pub use crate::pipeline::completion::finalize::check::configured_par2_ignore_extensions;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -39,7 +42,7 @@ pub use claims::Delivered;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use claims::Described;
 pub use claims::{Delivery, Unarrived};
-pub use seams::{Posted, delivery_of, shortfall_message};
+pub use seams::{Posted, Shortfall, delivery_of};
 pub(in crate::pipeline) use seams::{advance, recovery_volume};
 pub use slots::RepairSlots;
 pub(crate) use summary::{RecoverySummary, SetSummary};
@@ -228,21 +231,110 @@ pub(super) fn after_recovery(job: &mut dyn RootJob) -> Step {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub objects: Vec<NodeId>,
-    pub message: String,
-    pub rejection: Option<ExtractionFailure>,
-    // The words are the feed's: it gave the post up.
-    pub from_feed: bool,
+    pub cause: FailureCause,
+}
+
+// Why a delivery is short, told apart by who ruled it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailureCause {
+    // The feed gave the post up, for this.
+    PostGivenUp(FeedStop),
+    // The job's extraction budget, or its content policy, refused it.
+    Refused(ExtractionFailure),
+    // These recovery sets could not rebuild what they found.
+    Unrepairable(Vec<SetShort>),
+}
+
+// One recovery set that could not rebuild what it found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetShort {
+    pub kind: Kind,
+    // As it was posted.
+    pub name: String,
+    // The members still damaged where the set lives, as they are written.
+    // Empty when a check failed on bytes that arrived whole.
+    pub damaged_members: Vec<String>,
+    pub slices: u64,
+    pub reachable: u64,
 }
 
 impl Failure {
     // The feed gave the post up, worded as the job's failure reason.
-    pub fn post_given_up(stop: &crate::jobs::feed_verdict::FeedStop) -> Self {
+    pub fn post_given_up(stop: &FeedStop) -> Self {
         Self {
             objects: Vec::new(),
-            message: stop.to_string(),
-            rejection: None,
-            from_feed: true,
+            cause: FailureCause::PostGivenUp(stop.clone()),
         }
+    }
+
+    pub fn code(&self) -> JobFailureCode {
+        match &self.cause {
+            FailureCause::PostGivenUp(_) => JobFailureCode::MissingArticles,
+            FailureCause::Refused(refusal) => refusal_code(refusal.reason()),
+            FailureCause::Unrepairable(_) => JobFailureCode::RepairFailed,
+        }
+    }
+
+    // The refusal that failed the job, when one did.
+    pub fn refusal(&self) -> Option<&ExtractionFailure> {
+        match &self.cause {
+            FailureCause::Refused(refusal) => Some(refusal),
+            FailureCause::PostGivenUp(_) | FailureCause::Unrepairable(_) => None,
+        }
+    }
+
+    // Whether the feed gave the post up.
+    pub fn from_feed(&self) -> bool {
+        match &self.cause {
+            FailureCause::PostGivenUp(_) => true,
+            FailureCause::Refused(_) | FailureCause::Unrepairable(_) => false,
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.cause.fmt(formatter)
+    }
+}
+
+impl std::fmt::Display for FailureCause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PostGivenUp(stop) => stop.fmt(formatter),
+            Self::Refused(refusal) => formatter.write_str(&refusal.job_failure_reason()),
+            Self::Unrepairable(sets) => {
+                let kinds: BTreeSet<String> = sets.iter().map(|set| label(set.kind)).collect();
+                let described: Vec<String> = sets.iter().map(SetShort::to_string).collect();
+                write!(
+                    formatter,
+                    "{} recovery failed for {} set(s): {}",
+                    kinds.into_iter().collect::<Vec<_>>().join("/"),
+                    described.len(),
+                    described.join("; ")
+                )
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for SetShort {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            kind: _,
+            name,
+            damaged_members,
+            slices,
+            reachable,
+        } = self;
+        formatter.write_str(name)?;
+        if !damaged_members.is_empty() {
+            write!(formatter, " ({})", damaged_members.join(", "))?;
+        }
+        write!(
+            formatter,
+            ": not repairable: {slices} damaged slices, only {reachable} recovery blocks reachable"
+        )
     }
 }
 
@@ -254,9 +346,7 @@ pub fn failure(
     if let Some(rejection) = job.refusal() {
         return Some(Failure {
             objects: Vec::new(),
-            message: rejection.job_failure_reason(),
-            rejection: Some(rejection.clone()),
-            from_feed: false,
+            cause: FailureCause::Refused(rejection.clone()),
         });
     }
     let ruled: Vec<(&SetSummary, RepairOutcome)> =
@@ -299,59 +389,38 @@ pub fn failure(
     if failed.is_empty() {
         return None;
     }
-    let kinds: BTreeSet<String> = failed.iter().map(|(set, _, _)| label(set.kind)).collect();
-    let mut described = Vec::new();
+    let mut short_sets = Vec::new();
     for (set, slices, reachable) in &failed {
         let namespace = job.namespace(set.namespace);
-        let worded = |name: &str, slices: u64, reachable: u64, damaged: String| {
-            // The members still damaged where the set lives, when its
-            // namespace marks any; a check that failed on bytes that
-            // arrived whole leaves none to name.
-            let damaged = Some(damaged)
-                .filter(|names| !names.is_empty())
-                .map_or_default(|names| format!(" ({names})"));
-            format!(
-                "{name}{damaged}: not repairable: {slices} damaged slices, only {reachable} recovery blocks reachable"
-            )
-        };
         // An object that says set by set is worded set by set: each short
         // set by the name it was posted under, over the damaged members it
         // binds and those no short set of the object binds.
         match set.short.as_ref().filter(|short| !short.sets.is_empty()) {
-            Some(short) => described.extend(short.sets.iter().map(|one| {
-                let names = damaged_names(namespace, set.node, |member| {
+            Some(short) => short_sets.extend(short.sets.iter().map(|one| SetShort {
+                kind: set.kind,
+                name: one.name.as_deref().unwrap_or(&set.name).to_owned(),
+                damaged_members: damaged_names(namespace, set.node, |member| {
                     one.members.contains(&member)
                         || !short
                             .sets
                             .iter()
                             .any(|other| other.members.contains(&member))
-                });
-                worded(
-                    one.name.as_deref().unwrap_or(&set.name),
-                    one.damaged,
-                    one.reachable,
-                    names,
-                )
+                }),
+                slices: one.damaged,
+                reachable: one.reachable,
             })),
-            None => described.push(worded(
-                &set.name,
-                *slices,
-                *reachable,
-                damaged_names(namespace, set.node, |_| true),
-            )),
+            None => short_sets.push(SetShort {
+                kind: set.kind,
+                name: set.name.clone(),
+                damaged_members: damaged_names(namespace, set.node, |_| true),
+                slices: *slices,
+                reachable: *reachable,
+            }),
         }
     }
-    let message = format!(
-        "{} recovery failed for {} set(s): {}",
-        kinds.into_iter().collect::<Vec<_>>().join("/"),
-        described.len(),
-        described.join("; ")
-    );
     Some(Failure {
         objects: failed.iter().map(|(set, _, _)| set.node).collect(),
-        message,
-        rejection: None,
-        from_feed: false,
+        cause: FailureCause::Unrepairable(short_sets),
     })
 }
 
@@ -367,7 +436,7 @@ pub(crate) fn ruled_short(job: &GraphJob) -> Option<Failure> {
     let summary = RootJob::recovery_summary(job);
     let outcomes = summary.outcomes();
     let failure =
-        failure(&summary, &outcomes, job).filter(|failure| failure.rejection.is_none())?;
+        failure(&summary, &outcomes, job).filter(|failure| failure.refusal().is_none())?;
     let at_root = summary
         .sets
         .iter()
@@ -439,9 +508,9 @@ fn damaged_names(
     namespace: Option<&Namespace>,
     set: NodeId,
     named: impl Fn(MemberId) -> bool,
-) -> String {
+) -> Vec<String> {
     let Some(namespace) = namespace else {
-        return String::new();
+        return Vec::new();
     };
     let members: BTreeSet<MemberId> = namespace
         .damaged_ranges()
@@ -452,9 +521,8 @@ fn damaged_names(
         .filter(|member| named(*member))
         .filter_map(|member| namespace.get(member))
         .filter(|member| member.bound_to != Some(ObjectId(set.0)))
-        .map(|member| member.output_name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
+        .map(|member| member.output_name.clone())
+        .collect()
 }
 
 // The status a phase shows over the one the job has, when it may replace

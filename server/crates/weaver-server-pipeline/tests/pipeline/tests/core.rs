@@ -11,6 +11,7 @@ use weaver_server_composition::tags::TagsQueries;
 use weaver_server_composition::{
     DownloadPressureReason, DownloadPressureState, JobId, JobPhase, JobStatus,
 };
+use weaver_server_disk::store::Location;
 use weaver_server_orchestration::ingest::submit_nzb_bytes;
 use weaver_server_pipeline::history::queries::HistoryQueries;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
@@ -610,7 +611,7 @@ async fn cancel_mid_download_archives_then_cleans_up() {
     }
     assert_eq!(
         harness.db.get_job_history(id.0).unwrap().unwrap().status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     assert!(path.exists());
     drop(script);
@@ -1033,8 +1034,8 @@ async fn rename_preserves_an_existing_working_directory_collision() {
     let old_dir = intermediate_dir.join("original");
     std::fs::create_dir(&old_dir).unwrap();
     weaver_server_pipeline::jobs::working_dir::mark_weaver_owned_working_dir(
-        &intermediate_dir,
-        &old_dir,
+        &Location::local(&intermediate_dir),
+        &Location::local(&old_dir),
         job_id,
     )
     .unwrap();
@@ -1052,7 +1053,11 @@ async fn rename_preserves_an_existing_working_directory_collision() {
         b"another job's data"
     );
     assert_eq!(*working_dir(&pipeline, job_id), old_dir);
-    assert!(weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(&old_dir));
+    assert!(
+        weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(&Location::local(
+            &old_dir
+        ))
+    );
 }
 
 // Each failure in a row doubles the wait before the next try, up to a cap.
@@ -1078,8 +1083,8 @@ async fn a_failed_rename_waits_out_its_backoff_and_a_busy_one_needs_no_walk() {
     let old_dir = intermediate_dir.join("original");
     std::fs::create_dir(&old_dir).unwrap();
     weaver_server_pipeline::jobs::working_dir::mark_weaver_owned_working_dir(
-        &intermediate_dir,
-        &old_dir,
+        &Location::local(&intermediate_dir),
+        &Location::local(&old_dir),
         job_id,
     )
     .unwrap();
@@ -1219,7 +1224,12 @@ async fn unacceptable_extension_rejection_never_starts_a_final_move_or_scripts()
     let JobStatus::Failed { error } = status else {
         panic!("unacceptable extension must fail the job");
     };
-    assert_eq!(error, "unwanted extension '.exe' in 'nested/payload.EXE'");
+    assert_eq!(
+        error,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unwanted_content(
+            "unwanted extension '.exe' in 'nested/payload.EXE'"
+        )
+    );
     assert!(
         database(&pipeline)
             .job_post_processing_summary(job_id.0)
@@ -1428,7 +1438,10 @@ async fn failed_final_move_marks_job_failed_instead_of_complete() {
     let JobStatus::Failed { error } = &status else {
         unreachable!();
     };
-    assert!(error.contains("no delivery source exists"), "{error}");
+    assert!(
+        error.to_string().contains("no delivery source exists"),
+        "{error}"
+    );
     assert!(
         !complete_dir
             .join(weaver_server_pipeline::jobs::working_dir::sanitize_dirname(

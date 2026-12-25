@@ -10,11 +10,12 @@ use weaver_server_postproc::post_processing::events::PostProcessingEventsInvalid
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::{EventContext, raise_queue_event};
 use weaver_server_postproc::post_processing::facts::{EventFacts, JobFacts, UrlFacts, origin};
 use weaver_server_postproc::post_processing::handlers::RaisedEvent;
-use weaver_server_postproc::post_processing::model::{PipelineOutcome, QueueEvent};
+use weaver_server_postproc::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent};
 use weaver_server_postproc::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 
 pub use weaver_server_postproc::post_processing::facts::UrlStatus;
@@ -135,7 +136,12 @@ pub fn mark_history<D: PostprocDatabase>(
     context.env.insert("NZBNA_NZBNAME".into(), history.name);
     if let Some(path) = history.output_dir {
         context.env.insert("NZBNA_DIRECTORY".into(), path.clone());
-        if std::path::Path::new(&path).is_dir() {
+        context.facts.directory_kind = DirectoryKind::of(&Location::from_text(&path));
+        let at = Location::local(&path);
+        if Disk::local()
+            .stat_blocking(&at)
+            .is_ok_and(|found| found.is_folder())
+        {
             context.cwd = path.into();
         }
     }

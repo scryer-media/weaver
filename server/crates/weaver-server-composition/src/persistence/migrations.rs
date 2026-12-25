@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::job_failure::JobFailure;
+use crate::jobs::model::ActiveStatus;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::settings::service::SettingsServiceInternalQueries;
 use crate::settings::service::SettingsServiceQueries;
@@ -10,6 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::settings::Config;
 use serde::{Deserialize, Serialize};
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::StateError;
 
@@ -179,11 +182,13 @@ impl Database {
             return Ok(false);
         }
 
-        if !toml_path.exists() {
+        let disk = Disk::local();
+        let toml_at = Location::local(toml_path);
+        if !disk.exists_blocking(&toml_at).unwrap_or(false) {
             return Ok(false);
         }
 
-        let contents = std::fs::read_to_string(toml_path).map_err(StateError::Io)?;
+        let contents = disk.read_to_string_blocking(&toml_at)?;
 
         let mut config: Config = toml::from_str(&contents)
             .map_err(|e| StateError::Database(format!("failed to parse TOML: {e}")))?;
@@ -222,7 +227,7 @@ impl Database {
         } else {
             // Rename the TOML file so it's not re-imported.
             let migrated_path = toml_path.with_extension("toml.migrated");
-            std::fs::rename(toml_path, &migrated_path).map_err(StateError::Io)?;
+            disk.rename_blocking(&toml_at, &Location::local(migrated_path.as_path()))?;
 
             tracing::info!(
                 from = %toml_path.display(),
@@ -241,7 +246,9 @@ impl Database {
     // state into SQLite, then renames the journal to `.journal.migrated`.
     // Returns `true` if a migration was performed.
     pub fn migrate_from_journal(&self, journal_path: &Path) -> Result<bool, StateError> {
-        if !journal_path.exists() {
+        let disk = Disk::local();
+        let journal_at = Location::local(journal_path);
+        if !disk.exists_blocking(&journal_at).unwrap_or(false) {
             return Ok(false);
         }
 
@@ -263,11 +270,11 @@ impl Database {
         }
 
         // Read the journal synchronously.
-        let entries = read_journal_sync(journal_path)?;
+        let entries = read_journal_sync(&journal_at)?;
         if entries.is_empty() {
             // Empty journal — just rename and move on.
             let migrated = journal_path.with_extension("journal.migrated");
-            std::fs::rename(journal_path, &migrated).map_err(StateError::Io)?;
+            disk.rename_blocking(&journal_at, &Location::local(migrated.as_path()))?;
             tracing::info!("migrated empty journal to SQLite");
             return Ok(true);
         }
@@ -309,14 +316,14 @@ impl Database {
                 nzb_hash: [0; 32], // hash not stored in journal entries after creation
                 nzb_path: job.nzb_path.clone(),
                 nzb_zstd,
-                output_dir: job.output_dir.clone(),
+                output_dir: weaver_server_disk::store::Location::local(&job.output_dir),
                 created_at: job.created_at,
                 category: job.category.clone(),
                 metadata: job.metadata.clone(),
-                status: "queued",
-                download_state: "queued",
-                post_state: "idle",
-                run_state: "active",
+                status: crate::jobs::model::ActiveStatus::Queued,
+                download_state: crate::jobs::model::DownloadState::Queued,
+                post_state: crate::jobs::model::PostState::Idle,
+                run_state: crate::jobs::model::RunState::Active,
                 paused_resume_status: None,
                 paused_resume_download_state: None,
                 paused_resume_post_state: None,
@@ -324,20 +331,23 @@ impl Database {
                 supplied_password_candidates: Vec::new(),
             })?;
 
-            // Map the PersistedJobStatus to a string for the active table.
-            let (status_str, error_str) = match &job.status {
-                PersistedJobStatus::Downloading => ("downloading", None),
-                PersistedJobStatus::Verifying => ("verifying", None),
-                PersistedJobStatus::QueuedRepair => ("queued_repair", None),
-                PersistedJobStatus::Repairing => ("repairing", None),
-                PersistedJobStatus::QueuedExtract => ("queued_extract", None),
-                PersistedJobStatus::Extracting => ("extracting", None),
-                PersistedJobStatus::Complete => ("complete", None),
-                PersistedJobStatus::Failed { error } => ("failed", Some(error.as_str())),
-                PersistedJobStatus::Paused => ("paused", None),
-                PersistedJobStatus::Cancelled => ("cancelled", None),
+            // The journal's status as the active table stores it.
+            let (status, failure) = match &job.status {
+                PersistedJobStatus::Downloading => (ActiveStatus::Downloading, None),
+                PersistedJobStatus::Verifying => (ActiveStatus::Verifying, None),
+                PersistedJobStatus::QueuedRepair => (ActiveStatus::QueuedRepair, None),
+                PersistedJobStatus::Repairing => (ActiveStatus::Repairing, None),
+                PersistedJobStatus::QueuedExtract => (ActiveStatus::QueuedExtract, None),
+                PersistedJobStatus::Extracting => (ActiveStatus::Extracting, None),
+                PersistedJobStatus::Complete => (ActiveStatus::Complete, None),
+                PersistedJobStatus::Failed { error } => {
+                    // The journal keeps its words alone.
+                    (ActiveStatus::Failed, Some(JobFailure::unclassified(error)))
+                }
+                PersistedJobStatus::Paused => (ActiveStatus::Paused, None),
+                PersistedJobStatus::Cancelled => (ActiveStatus::Cancelled, None),
             };
-            self.set_active_job_status(job.job_id, status_str, error_str)?;
+            self.set_active_job_status(job.job_id, status, failure.as_ref())?;
 
             // Insert completed files.
             for file_id in &job.complete_files {
@@ -352,7 +362,7 @@ impl Database {
 
         // Rename journal so it's not re-imported.
         let migrated = journal_path.with_extension("journal.migrated");
-        std::fs::rename(journal_path, &migrated).map_err(StateError::Io)?;
+        disk.rename_blocking(&journal_at, &Location::local(migrated.as_path()))?;
 
         tracing::info!(
             jobs = recovered_jobs.len(),
@@ -367,8 +377,8 @@ impl Database {
 
 // Read a binary journal file synchronously.
 // Format: repeated [4-byte LE length][payload][4-byte LE CRC32].
-fn read_journal_sync(path: &Path) -> Result<Vec<JournalEntry>, StateError> {
-    let data = std::fs::read(path).map_err(StateError::Io)?;
+fn read_journal_sync(at: &Location) -> Result<Vec<JournalEntry>, StateError> {
+    let data = Disk::local().read_blocking(at)?;
     let mut entries = Vec::new();
     let mut pos = 0;
 

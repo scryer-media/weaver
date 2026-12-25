@@ -10,6 +10,7 @@ use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 use tracing::warn;
 use weaver_graph::holds::HoldBudgets;
@@ -25,6 +26,7 @@ use crate::pipeline::graph::leaf::Leaf;
 use crate::post_processing::model::{PostProcessingSettings, unwanted_extension_reason};
 use weaver_server_disk::operations::disk::{CapacityReader, DiskLedger};
 use weaver_server_disk::operations::spend::Spend;
+use weaver_server_torrent_store::torrents::fault::Shared;
 
 // The hold settings, resolved once at pipeline construction. Each value is
 // read from the environment, then from the `[direct_store]` settings table,
@@ -96,17 +98,14 @@ pub(crate) struct HostFacts {
 impl HostFacts {
     // Probes the real host. `working_dir` may not exist yet at startup, so
     // the nearest existing ancestor answers for its filesystem.
-    pub(crate) fn probe(
-        working_dir: &std::path::Path,
-        resident_default_cap_bytes: Option<u64>,
-    ) -> Self {
+    pub(crate) fn probe(working_dir: &Location, resident_default_cap_bytes: Option<u64>) -> Self {
         let working_fs_total_bytes = match crate::operations::StorageCapacity::read_nearest_now(
             working_dir,
         ) {
             Ok(space) => Some(space.total_bytes),
             Err(error) => {
                 warn!(
-                    path = %working_dir.display(),
+                    path = %working_dir,
                     error = %error,
                     "working directory capacity is unknown; hold limits fall back to their defaults"
                 );
@@ -280,10 +279,13 @@ pub struct Caps {
 // database could not be read. A failed read is the host's, never the
 // post's: it is tried again when the policy is next needed. A stored value
 // that does not parse is no failed read: it answers with the default.
-pub type PolicyRead = Arc<dyn Fn() -> Result<Arc<PostProcessingSettings>, String> + Send + Sync>;
+pub type PolicyRead =
+    Arc<dyn Fn() -> Result<Arc<PostProcessingSettings>, crate::StateError> + Send + Sync>;
 
-// What a failed read of the policy is said as: the setting, never the post.
-const POLICY_UNREAD: &str = "The Unacceptable extensions setting could not be read";
+// The database did not give the policy. Said as the setting, never the post.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("The Unacceptable extensions setting could not be read: {0}")]
+pub struct PolicyUnread(Shared<crate::StateError>);
 
 // A read that always answers with these settings.
 pub fn known_policy(settings: PostProcessingSettings) -> PolicyRead {
@@ -291,11 +293,10 @@ pub fn known_policy(settings: PostProcessingSettings) -> PolicyRead {
     Arc::new(move || Ok(Arc::clone(&settings)))
 }
 
-// The unacceptable extensions as the job knows them: read, or not yet,
-// with why the last read failed.
+// The unacceptable extensions as the job knows them: read, or not yet.
 enum Policy {
     Known(Arc<PostProcessingSettings>),
-    Unknown(String),
+    Unknown,
 }
 
 // The device a write lands on, each judged against its own reading: the
@@ -383,8 +384,8 @@ impl Caps {
                 Policy::Known(settings)
             }
             Err(error) => {
-                warn!(%error, "{POLICY_UNREAD}; names wait to be judged until a read succeeds");
-                Policy::Unknown(error)
+                warn!(%error, "The Unacceptable extensions setting could not be read; names wait to be judged until a read succeeds");
+                Policy::Unknown
             }
         };
         Self {
@@ -530,7 +531,7 @@ impl Caps {
         }
         let policy = match &mut self.policy {
             Policy::Known(policy) => Arc::clone(policy),
-            Policy::Unknown(_) => {
+            Policy::Unknown => {
                 self.waiting.push(name.to_owned());
                 return Ok(());
             }
@@ -547,19 +548,16 @@ impl Caps {
     }
 
     // Read the policy again if it is still unread, and judge every name
-    // that waited for it. The error, worded for the operator, while the
+    // that waited for it. The error while the
     // read still fails; a name the policy refuses stands as the breach.
-    pub(crate) fn learn_policy(&mut self) -> Result<(), String> {
-        if let Policy::Unknown(error) = &mut self.policy {
+    pub(crate) fn learn_policy(&mut self) -> Result<(), PolicyUnread> {
+        if matches!(self.policy, Policy::Unknown) {
             match (self.read_policy)() {
                 Ok(settings) => {
                     let _ = self.known.set(Arc::clone(&settings));
                     self.policy = Policy::Known(settings);
                 }
-                Err(failed) => {
-                    *error = failed;
-                    return Err(format!("{POLICY_UNREAD}: {error}"));
-                }
+                Err(error) => return Err(PolicyUnread(error.into())),
             }
         }
         for name in std::mem::take(&mut self.waiting) {
@@ -1206,7 +1204,7 @@ pub struct GraphBudget {
     pub written: tokio::sync::mpsc::UnboundedSender<super::engine::Said>,
     pub outside: Arc<super::engine::Outside>,
     // The directory the job's own scratch goes under.
-    pub work: std::path::PathBuf,
+    pub work: Location,
     // The decode pool every job shares.
     pub decode: Arc<super::engine::DecodePool>,
     // What decode windows took from the disk `work` is on.
@@ -1230,11 +1228,7 @@ pub fn caps_for(
     let db = db.clone();
     // A stored value that does not parse reads as the default policy; only
     // a failed read leaves the policy unknown.
-    let policy: PolicyRead = Arc::new(move || {
-        db.post_processing_settings()
-            .map(Arc::new)
-            .map_err(|error| error.to_string())
-    });
+    let policy: PolicyRead = Arc::new(move || db.post_processing_settings().map(Arc::new));
     let declared = files
         .iter()
         .map(|file| {

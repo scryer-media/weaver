@@ -4,6 +4,7 @@
 use super::*;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
+use weaver_server_disk::store::Location;
 
 #[test]
 fn working_directory_ownership_is_bound_to_job_and_directory() {
@@ -12,18 +13,34 @@ fn working_directory_ownership_is_bound_to_job_and_directory() {
     let other = temp.path().join("other");
     std::fs::create_dir(&owned).unwrap();
     std::fs::create_dir(&other).unwrap();
-    mark_weaver_owned_working_dir(temp.path(), &owned, JobId(7)).unwrap();
-    assert!(is_weaver_owned_working_dir(&owned));
-    assert!(mark_weaver_owned_working_dir(temp.path(), &owned, JobId(8)).is_err());
-    std::fs::copy(
-        working_dir_marker_path(&owned),
-        working_dir_marker_path(&other),
+    mark_weaver_owned_working_dir(
+        &Location::local(temp.path()),
+        &Location::local(&owned),
+        JobId(7),
     )
     .unwrap();
-    assert!(!is_weaver_owned_working_dir(&other));
-    assert!(remove_weaver_owned_working_dir(temp.path(), &other).is_err());
+    assert!(is_weaver_owned_working_dir(&Location::local(&owned)));
+    assert!(
+        mark_weaver_owned_working_dir(
+            &Location::local(temp.path()),
+            &Location::local(&owned),
+            JobId(8)
+        )
+        .is_err()
+    );
+    std::fs::copy(
+        working_dir_marker_path(&Location::local(&owned)),
+        working_dir_marker_path(&Location::local(&other)),
+    )
+    .unwrap();
+    assert!(!is_weaver_owned_working_dir(&Location::local(&other)));
+    assert!(
+        remove_weaver_owned_working_dir(&Location::local(temp.path()), &Location::local(&other))
+            .is_err()
+    );
     assert!(other.exists());
-    remove_weaver_owned_working_dir(temp.path(), &owned).unwrap();
+    remove_weaver_owned_working_dir(&Location::local(temp.path()), &Location::local(&owned))
+        .unwrap();
     assert!(!owned.exists());
 }
 
@@ -32,88 +49,119 @@ async fn history_cleanup_rejects_a_valid_marker_for_a_replacement_job() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("job");
     std::fs::create_dir(&path).unwrap();
-    mark_weaver_owned_working_dir(temp.path(), &path, JobId(7)).unwrap();
+    mark_weaver_owned_working_dir(
+        &Location::local(temp.path()),
+        &Location::local(&path),
+        JobId(7),
+    )
+    .unwrap();
     assert_eq!(
-        prepare_history_working_dir(temp.path(), &path, JobId(7))
-            .await
-            .unwrap(),
+        prepare_history_working_dir(
+            &Location::local(temp.path()),
+            &Location::local(&path),
+            JobId(7)
+        )
+        .await
+        .unwrap(),
         HistoryWorkingDir::Owned
     );
     std::fs::rename(&path, temp.path().join("previous")).unwrap();
     std::fs::create_dir(&path).unwrap();
-    mark_weaver_owned_working_dir(temp.path(), &path, JobId(8)).unwrap();
+    mark_weaver_owned_working_dir(
+        &Location::local(temp.path()),
+        &Location::local(&path),
+        JobId(8),
+    )
+    .unwrap();
     std::fs::write(path.join("payload"), b"replacement").unwrap();
-    assert!(remove_job_working_dir(temp.path(), &path, JobId(7)).is_err());
+    assert!(
+        remove_job_working_dir(
+            &Location::local(temp.path()),
+            &Location::local(&path),
+            JobId(7)
+        )
+        .is_err()
+    );
     assert_eq!(std::fs::read(path.join("payload")).unwrap(), b"replacement");
-    remove_job_working_dir(temp.path(), &path, JobId(8)).unwrap();
+    remove_job_working_dir(
+        &Location::local(temp.path()),
+        &Location::local(&path),
+        JobId(8),
+    )
+    .unwrap();
     assert!(!path.exists());
 }
 
-#[cfg(unix)]
-// Writes a v1 marker for `path` computed with `dev`, the way a binary that
-// still hashed the device number would have.
-fn write_v1_marker(path: &Path, dev: Option<u64>, job_id: JobId) {
-    let ino = std::fs::metadata(path).unwrap().ino();
+// Writes the marker an older version left: one for `job_id`, its hash of
+// numbers this folder no longer has.
+fn write_older_marker(path: &Path, version: &str, job_id: JobId) {
     std::fs::write(
-        working_dir_marker_path(path),
-        format!(
-            "{MARKER_V1_PREFIX}{}:{}\n",
-            job_id.0,
-            marker_hash(path, dev, ino, job_id)
-        ),
+        working_dir_marker_path(&Location::local(path)),
+        format!("{version}{}:{}\n", job_id.0, "0".repeat(64)),
     )
     .unwrap();
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_v1_marker_for_the_same_directory_is_accepted_and_rewritten_as_v2() {
-    let temp = tempfile::tempdir().unwrap();
-    for (name, with_dev) in [("current-dev", true), ("no-dev", false)] {
-        let path = temp.path().join(name);
-        std::fs::create_dir(&path).unwrap();
-        let dev = with_dev.then(|| std::fs::metadata(&path).unwrap().dev());
-        write_v1_marker(&path, dev, JobId(21));
-
-        assert_eq!(
-            prepare_history_working_dir(temp.path(), &path, JobId(21))
-                .await
-                .unwrap(),
-            HistoryWorkingDir::Owned,
-            "{name}: a v1 marker this directory could have written is its owner"
-        );
-        let rewritten = std::fs::read_to_string(working_dir_marker_path(&path)).unwrap();
-        assert!(
-            rewritten.starts_with(MARKER_V2_PREFIX),
-            "{name}: an accepted v1 marker is rewritten as v2, got {rewritten:?}"
-        );
-        assert!(is_weaver_owned_working_dir(&path));
-        assert_eq!(
-            remove_job_working_dir(temp.path(), &path, JobId(21)).unwrap(),
-            HistoryWorkingDir::Owned
-        );
-        assert!(!path.exists());
-    }
+fn stored_marker(path: &Path) -> String {
+    std::fs::read_to_string(working_dir_marker_path(&Location::local(path))).unwrap()
 }
 
-#[cfg(unix)]
+#[tokio::test]
+async fn an_older_marker_for_the_job_is_accepted_and_rewritten() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = Location::local(temp.path());
+    // As a new folder of the same path and job is marked.
+    let path = temp.path().join("job");
+    let at = Location::local(&path);
+    std::fs::create_dir(&path).unwrap();
+    mark_weaver_owned_working_dir(&root, &at, JobId(21)).unwrap();
+    let current = stored_marker(&path);
+    assert!(current.starts_with(MARKER_V3_PREFIX), "{current:?}");
+
+    for version in [MARKER_V1_PREFIX, MARKER_V2_PREFIX] {
+        write_older_marker(&path, version, JobId(21));
+        assert!(is_job_working_dir(&root, &at, JobId(21)).unwrap());
+        assert_eq!(
+            prepare_history_working_dir(&root, &at, JobId(21))
+                .await
+                .unwrap(),
+            HistoryWorkingDir::Owned
+        );
+        assert_eq!(stored_marker(&path), current);
+        assert!(is_weaver_owned_working_dir(&at));
+
+        write_older_marker(&path, version, JobId(21));
+        mark_weaver_owned_working_dir(&root, &at, JobId(21)).unwrap();
+        assert_eq!(stored_marker(&path), current);
+    }
+    assert_eq!(
+        remove_job_working_dir(&root, &at, JobId(21)).unwrap(),
+        HistoryWorkingDir::Owned
+    );
+    assert!(!path.exists());
+}
+
 #[tokio::test]
 async fn a_temporary_left_by_an_interrupted_upgrade_does_not_block_the_next_one() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("interrupted");
     std::fs::create_dir(&path).unwrap();
-    write_v1_marker(&path, None, JobId(25));
+    write_older_marker(&path, MARKER_V1_PREFIX, JobId(25));
     std::fs::write(path.join(WORKING_DIR_MARKER_UPGRADE), b"partial").unwrap();
 
     assert_eq!(
-        prepare_history_working_dir(temp.path(), &path, JobId(25))
-            .await
-            .unwrap(),
+        prepare_history_working_dir(
+            &Location::local(temp.path()),
+            &Location::local(&path),
+            JobId(25)
+        )
+        .await
+        .unwrap(),
         HistoryWorkingDir::Owned
     );
-    let rewritten = std::fs::read_to_string(working_dir_marker_path(&path)).unwrap();
+    let rewritten = stored_marker(&path);
     assert!(
-        rewritten.starts_with(MARKER_V2_PREFIX),
+        rewritten.starts_with(MARKER_V3_PREFIX),
         "the upgrade completes over the stale temporary, got {rewritten:?}"
     );
     assert!(
@@ -122,76 +170,85 @@ async fn a_temporary_left_by_an_interrupted_upgrade_does_not_block_the_next_one(
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn an_upgrade_that_cannot_write_keeps_the_v1_marker() {
+async fn an_upgrade_that_cannot_write_keeps_the_older_marker() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("unwritable");
     std::fs::create_dir(&path).unwrap();
-    write_v1_marker(&path, None, JobId(26));
-    let original = std::fs::read_to_string(working_dir_marker_path(&path)).unwrap();
+    write_older_marker(&path, MARKER_V1_PREFIX, JobId(26));
+    let original = stored_marker(&path);
     // A directory where the temporary goes cannot be removed as a file,
     // so the upgrade fails before it has written anything.
     std::fs::create_dir(path.join(WORKING_DIR_MARKER_UPGRADE)).unwrap();
 
     assert!(
-        prepare_history_working_dir(temp.path(), &path, JobId(26))
-            .await
-            .is_err()
+        prepare_history_working_dir(
+            &Location::local(temp.path()),
+            &Location::local(&path),
+            JobId(26)
+        )
+        .await
+        .is_err()
     );
     assert_eq!(
-        std::fs::read_to_string(working_dir_marker_path(&path)).unwrap(),
+        stored_marker(&path),
         original,
-        "a failed upgrade leaves the v1 marker as it was"
+        "a failed upgrade leaves the older marker as it was"
     );
-    let dir = open_working_directory(temp.path(), &path).unwrap();
     assert_eq!(
-        match_marker(&dir, &path, &original, JobId(26)).unwrap(),
+        match_marker(&Location::local(&path), &original, JobId(26)),
         MarkerMatch::Legacy
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn a_marker_for_this_job_that_no_longer_matches_leaves_the_directory_in_place() {
-    // A v1 marker written under a device number the filesystem has since
-    // renumbered: it names the right job, and its hash cannot be
-    // reproduced from the directory as it is now.
+async fn a_marker_for_this_job_at_another_path_leaves_the_directory_in_place() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("renumbered");
-    std::fs::create_dir(&path).unwrap();
-    let dev = std::fs::metadata(&path).unwrap().dev();
-    write_v1_marker(&path, Some(dev.wrapping_add(1)), JobId(22));
-    std::fs::write(path.join("payload"), b"kept").unwrap();
+    let root = Location::local(temp.path());
+    let (first, copy) = (temp.path().join("job"), temp.path().join("copy"));
+    let at = Location::local(&copy);
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    mark_weaver_owned_working_dir(&root, &Location::local(&first), JobId(22)).unwrap();
+    std::fs::write(
+        working_dir_marker_path(&Location::local(&copy)),
+        stored_marker(&first),
+    )
+    .unwrap();
+    std::fs::write(copy.join("payload"), b"kept").unwrap();
 
     assert_eq!(
-        prepare_history_working_dir(temp.path(), &path, JobId(22))
+        prepare_history_working_dir(&root, &at, JobId(22))
             .await
             .unwrap(),
         HistoryWorkingDir::LeftInPlace
     );
     assert_eq!(
-        remove_job_working_dir(temp.path(), &path, JobId(22)).unwrap(),
+        remove_job_working_dir(&root, &at, JobId(22)).unwrap(),
         HistoryWorkingDir::LeftInPlace
     );
-    assert_eq!(std::fs::read(path.join("payload")).unwrap(), b"kept");
+    assert_eq!(std::fs::read(copy.join("payload")).unwrap(), b"kept");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_marker_naming_another_job_is_still_refused() {
     let temp = tempfile::tempdir().unwrap();
+    let root = Location::local(temp.path());
     let path = temp.path().join("foreign");
+    let at = Location::local(&path);
     std::fs::create_dir(&path).unwrap();
-    write_v1_marker(&path, None, JobId(23));
     std::fs::write(path.join("payload"), b"not yours").unwrap();
 
-    assert!(
-        prepare_history_working_dir(temp.path(), &path, JobId(24))
-            .await
-            .is_err()
-    );
-    assert!(remove_job_working_dir(temp.path(), &path, JobId(24)).is_err());
+    for version in [MARKER_V1_PREFIX, MARKER_V2_PREFIX, MARKER_V3_PREFIX] {
+        write_older_marker(&path, version, JobId(23));
+        assert!(
+            prepare_history_working_dir(&root, &at, JobId(24))
+                .await
+                .is_err()
+        );
+        assert!(remove_job_working_dir(&root, &at, JobId(24)).is_err());
+        assert!(!is_job_working_dir(&root, &at, JobId(24)).unwrap());
+    }
     assert_eq!(std::fs::read(path.join("payload")).unwrap(), b"not yours");
 }
 
@@ -205,20 +262,20 @@ fn staging_under(destination: &Path, job_id: JobId) -> PathBuf {
 fn a_job_s_staging_directory_is_removed_with_what_it_holds() {
     let temp = tempfile::tempdir().unwrap();
     let staging = staging_under(temp.path(), JobId(31));
-    make_job_staging_dir(&staging, JobId(31)).unwrap();
+    make_job_staging_dir(&Location::local(&staging), JobId(31)).unwrap();
     // The marker alone is not a delivered file.
-    assert!(!job_staging_dir_holds_files(&staging, JobId(31)).unwrap());
+    assert!(!job_staging_dir_holds_files(&Location::local(&staging), JobId(31)).unwrap());
     std::fs::write(staging.join("payload"), b"staged").unwrap();
-    assert!(job_staging_dir_holds_files(&staging, JobId(31)).unwrap());
+    assert!(job_staging_dir_holds_files(&Location::local(&staging), JobId(31)).unwrap());
 
     assert_eq!(
-        remove_job_staging_dir(&staging, JobId(31)).unwrap(),
+        remove_job_staging_dir(&Location::local(&staging), JobId(31)).unwrap(),
         HistoryWorkingDir::Owned
     );
     assert!(!staging.exists());
     // One already gone is removed.
     assert_eq!(
-        remove_job_staging_dir(&staging, JobId(31)).unwrap(),
+        remove_job_staging_dir(&Location::local(&staging), JobId(31)).unwrap(),
         HistoryWorkingDir::Owned
     );
 }
@@ -231,7 +288,7 @@ fn a_staging_directory_that_is_not_the_job_s_keeps_its_files() {
     std::fs::create_dir_all(&unmarked).unwrap();
     std::fs::write(unmarked.join("payload"), b"not yours").unwrap();
     assert_eq!(
-        remove_job_staging_dir(&unmarked, JobId(32)).unwrap(),
+        remove_job_staging_dir(&Location::local(&unmarked), JobId(32)).unwrap(),
         HistoryWorkingDir::LeftInPlace
     );
     assert_eq!(
@@ -243,7 +300,7 @@ fn a_staging_directory_that_is_not_the_job_s_keeps_its_files() {
     let empty = staging_under(temp.path(), JobId(33));
     std::fs::create_dir_all(&empty).unwrap();
     assert_eq!(
-        remove_job_staging_dir(&empty, JobId(33)).unwrap(),
+        remove_job_staging_dir(&Location::local(&empty), JobId(33)).unwrap(),
         HistoryWorkingDir::Owned
     );
     assert!(!empty.exists());
@@ -251,8 +308,8 @@ fn a_staging_directory_that_is_not_the_job_s_keeps_its_files() {
     // A path that is not `<destination>/.weaver-staging/<job id>`.
     let elsewhere = temp.path().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
-    assert!(remove_job_staging_dir(&elsewhere, JobId(34)).is_err());
-    assert!(make_job_staging_dir(&elsewhere, JobId(34)).is_err());
+    assert!(remove_job_staging_dir(&Location::local(&elsewhere), JobId(34)).is_err());
+    assert!(make_job_staging_dir(&Location::local(&elsewhere), JobId(34)).is_err());
     assert!(elsewhere.exists());
 }
 
@@ -266,7 +323,7 @@ fn a_staging_parent_that_is_a_symbolic_link_is_never_followed() {
     // for a link to that location.
     let victim = temp.path().join("victim");
     let victim_job = staging_under(&victim, job_id);
-    make_job_staging_dir(&victim_job, job_id).unwrap();
+    make_job_staging_dir(&Location::local(&victim_job), job_id).unwrap();
     std::fs::write(victim_job.join("payload"), b"keep").unwrap();
     let destination = temp.path().join("complete");
     std::fs::create_dir_all(&destination).unwrap();
@@ -277,13 +334,13 @@ fn a_staging_parent_that_is_a_symbolic_link_is_never_followed() {
     .unwrap();
     let staging = staging_under(&destination, job_id);
 
-    let error = remove_job_staging_dir(&staging, job_id).unwrap_err();
+    let error = remove_job_staging_dir(&Location::local(&staging), job_id).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(std::fs::read(victim_job.join("payload")).unwrap(), b"keep");
     // Nor is what the link points at taken for the job's delivered files.
-    assert!(job_staging_dir_holds_files(&victim_job, job_id).unwrap());
-    assert!(job_staging_dir_holds_files(&staging, job_id).is_err());
-    assert!(make_job_staging_dir(&staging, job_id).is_err());
+    assert!(job_staging_dir_holds_files(&Location::local(&victim_job), job_id).unwrap());
+    assert!(job_staging_dir_holds_files(&Location::local(&staging), job_id).is_err());
+    assert!(make_job_staging_dir(&Location::local(&staging), job_id).is_err());
 }
 
 #[cfg(unix)]
@@ -298,10 +355,10 @@ fn a_staging_directory_that_is_a_symbolic_link_is_never_followed() {
     std::fs::create_dir_all(staging.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&victim, &staging).unwrap();
 
-    let error = remove_job_staging_dir(&staging, job_id).unwrap_err();
+    let error = remove_job_staging_dir(&Location::local(&staging), job_id).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(job_staging_dir_holds_files(&staging, job_id).is_err());
-    assert!(make_job_staging_dir(&staging, job_id).is_err());
+    assert!(job_staging_dir_holds_files(&Location::local(&staging), job_id).is_err());
+    assert!(make_job_staging_dir(&Location::local(&staging), job_id).is_err());
     assert_eq!(std::fs::read(victim.join("payload")).unwrap(), b"keep");
     assert!(!victim.join(WORKING_DIR_MARKER).exists());
 }
@@ -322,10 +379,10 @@ fn sanitize_dirname_disarms_windows_device_names() {
 fn compute_working_dir_bounds_collision_suffix() {
     let temp = tempfile::tempdir().unwrap();
     let long_name = "a".repeat(400);
-    let original = compute_working_dir(temp.path(), JobId(42), &long_name);
+    let original = compute_working_dir(&Location::local(temp.path()), JobId(42), &long_name);
     std::fs::create_dir(&original).unwrap();
 
-    let suffixed = compute_working_dir(temp.path(), JobId(42), &long_name);
+    let suffixed = compute_working_dir(&Location::local(temp.path()), JobId(42), &long_name);
     let file_name = suffixed.file_name().unwrap().to_string_lossy();
 
     assert!(file_name.ends_with(".#42"));
@@ -335,9 +392,9 @@ fn compute_working_dir_bounds_collision_suffix() {
 #[test]
 fn a_claim_takes_the_plain_name_once_and_the_jobs_own_name_after() {
     let temp = tempfile::tempdir().unwrap();
-    let first = claim_working_dir(temp.path(), JobId(1), "same name").unwrap();
-    let second = claim_working_dir(temp.path(), JobId(2), "same name").unwrap();
-    let again = claim_working_dir(temp.path(), JobId(2), "same name").unwrap();
+    let first = claim_working_dir(&Location::local(temp.path()), JobId(1), "same name").unwrap();
+    let second = claim_working_dir(&Location::local(temp.path()), JobId(2), "same name").unwrap();
+    let again = claim_working_dir(&Location::local(temp.path()), JobId(2), "same name").unwrap();
 
     assert_eq!(first.path, temp.path().join("same name"));
     assert!(!first.existed);
@@ -345,8 +402,8 @@ fn a_claim_takes_the_plain_name_once_and_the_jobs_own_name_after() {
     assert!(!second.existed);
     assert_eq!(again.path, second.path);
     assert!(again.existed);
-    mark_weaver_owned_working_dir(temp.path(), &first.path, JobId(1)).unwrap();
-    mark_weaver_owned_working_dir(temp.path(), &second.path, JobId(2)).unwrap();
+    mark_weaver_owned_working_dir(&Location::local(temp.path()), &first.path, JobId(1)).unwrap();
+    mark_weaver_owned_working_dir(&Location::local(temp.path()), &second.path, JobId(2)).unwrap();
 }
 
 #[test]
@@ -359,8 +416,8 @@ fn concurrent_claims_of_one_name_never_share_a_directory() {
         let barrier = barrier.clone();
         std::thread::spawn(move || {
             barrier.wait();
-            let claimed = claim_working_dir(&root, job_id, "same name").unwrap();
-            mark_weaver_owned_working_dir(&root, &claimed.path, job_id).unwrap();
+            let claimed = claim_working_dir(&Location::local(&root), job_id, "same name").unwrap();
+            mark_weaver_owned_working_dir(&Location::local(&root), &claimed.path, job_id).unwrap();
             claimed
         })
     });
@@ -380,11 +437,11 @@ fn output_ownership_marker_is_bound_to_its_directory() {
     let copied = temp.path().join("copied");
     std::fs::create_dir(&owned).unwrap();
     std::fs::create_dir(&copied).unwrap();
-    mark_weaver_owned_output_dir(&owned, JobId(7)).unwrap();
+    mark_weaver_owned_output_dir(&Location::local(&owned), JobId(7)).unwrap();
 
-    assert!(is_weaver_owned_output_dir(&owned));
+    assert!(is_weaver_owned_output_dir(&Location::local(&owned)));
     assert_eq!(
-        output_dir_owner(&owned),
+        output_dir_owner(&Location::local(&owned)),
         Some(OutputDirOwner::Job(JobId(7)))
     );
     std::fs::copy(
@@ -392,7 +449,7 @@ fn output_ownership_marker_is_bound_to_its_directory() {
         copied.join(OUTPUT_DIR_MARKER),
     )
     .unwrap();
-    assert!(!is_weaver_owned_output_dir(&copied));
+    assert!(!is_weaver_owned_output_dir(&Location::local(&copied)));
 }
 
 #[test]
@@ -400,8 +457,11 @@ fn a_marker_names_its_job_and_a_legacy_one_names_none() {
     let temp = tempfile::tempdir().unwrap();
     let legacy = temp.path().join("legacy");
     std::fs::create_dir(&legacy).unwrap();
-    mark_legacy_output_dir(&legacy).unwrap();
-    assert_eq!(output_dir_owner(&legacy), Some(OutputDirOwner::Legacy));
+    mark_legacy_output_dir(&Location::local(&legacy)).unwrap();
+    assert_eq!(
+        output_dir_owner(&Location::local(&legacy)),
+        Some(OutputDirOwner::Legacy)
+    );
 
     let owner = OutputDirOwner::Job(JobId(7));
     assert!(owner.admits(JobId(7), false));
@@ -411,120 +471,122 @@ fn a_marker_names_its_job_and_a_legacy_one_names_none() {
 }
 
 // The one count that is not zero, for a root with one marked directory.
-#[cfg(unix)]
 fn one_working(count: impl FnOnce(&mut WorkingMarkersMoved) -> &mut u64) -> WorkingMarkersMoved {
     let mut moved = WorkingMarkersMoved::default();
     *count(&mut moved) = 1;
     moved
 }
 
-#[cfg(unix)]
 #[test]
 fn a_working_marker_follows_its_root_to_a_new_path() {
-    type Mark = fn(&Path, &Path);
-    let marks: [(&str, Mark); 3] = [
-        ("v2", |root, path| {
-            mark_weaver_owned_working_dir(root, path, JobId(7)).unwrap();
-        }),
-        ("v1 with its device", |_, path| {
-            let dev = std::fs::metadata(path).unwrap().dev();
-            write_v1_marker(path, Some(dev), JobId(7));
-        }),
-        ("v1 with none", |_, path| {
-            write_v1_marker(path, None, JobId(7));
-        }),
-    ];
-    for (name, mark) in marks {
+    let temp = tempfile::tempdir().unwrap();
+    let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+    let (old_root, root) = (Location::local(&old), Location::local(&new));
+    std::fs::create_dir_all(old.join("job")).unwrap();
+    mark_weaver_owned_working_dir(&old_root, &old_root.join("job"), JobId(7)).unwrap();
+    // Neither is a working directory.
+    std::fs::create_dir(old.join("unmarked")).unwrap();
+    std::fs::write(old.join("file"), b"").unwrap();
+    std::fs::rename(&old, &new).unwrap();
+    let job = root.join("job");
+    assert!(owned_working_directory(&root, &job).is_err());
+
+    assert_eq!(
+        move_working_markers(&root, &old_root).unwrap(),
+        one_working(|moved| &mut moved.rewritten)
+    );
+    assert!(owned_working_directory(&root, &job).is_ok());
+    assert_eq!(working_dir_owner(&root, &job).unwrap(), Some(JobId(7)));
+    assert!(!new.join("job").join(WORKING_DIR_MARKER_UPGRADE).exists());
+
+    // A second run changes nothing.
+    let written = stored_marker(&new.join("job"));
+    assert_eq!(
+        move_working_markers(&root, &old_root).unwrap(),
+        one_working(|moved| &mut moved.current)
+    );
+    assert_eq!(stored_marker(&new.join("job")), written);
+}
+
+// An older marker holds where it sits, so its root's move leaves it as it is
+// and the job's next use of the directory brings it up to date.
+#[test]
+fn an_older_working_marker_needs_nothing_to_follow_its_root() {
+    for version in [MARKER_V1_PREFIX, MARKER_V2_PREFIX] {
         let temp = tempfile::tempdir().unwrap();
         let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+        let (old_root, root) = (Location::local(&old), Location::local(&new));
         std::fs::create_dir_all(old.join("job")).unwrap();
-        mark(&old, &old.join("job"));
-        // Neither is a working directory.
-        std::fs::create_dir(old.join("unmarked")).unwrap();
-        std::fs::write(old.join("file"), b"").unwrap();
+        write_older_marker(&old.join("job"), version, JobId(7));
         std::fs::rename(&old, &new).unwrap();
-        let job = new.join("job");
-        assert!(owned_working_directory(&new, &job).is_err(), "{name}");
+        let before = stored_marker(&new.join("job"));
 
         assert_eq!(
-            move_working_markers(&new, &old).unwrap(),
-            one_working(|moved| &mut moved.rewritten),
-            "{name}"
-        );
-        assert!(owned_working_directory(&new, &job).is_ok(), "{name}");
-        assert_eq!(
-            working_dir_owner(&new, &job).unwrap(),
-            Some(JobId(7)),
-            "{name}"
-        );
-        assert!(!job.join(WORKING_DIR_MARKER_UPGRADE).exists());
-
-        let written = std::fs::read(working_dir_marker_path(&job)).unwrap();
-        assert_eq!(
-            move_working_markers(&new, &old).unwrap(),
+            move_working_markers(&root, &old_root).unwrap(),
             one_working(|moved| &mut moved.current),
-            "{name}: a second run changes nothing"
+            "{version}"
         );
-        assert_eq!(
-            std::fs::read(working_dir_marker_path(&job)).unwrap(),
-            written
-        );
+        assert_eq!(stored_marker(&new.join("job")), before);
+        let job = root.join("job");
+        assert_eq!(working_dir_owner(&root, &job).unwrap(), Some(JobId(7)));
+        assert!(owned_working_directory(&root, &job).is_ok());
+        assert!(stored_marker(&new.join("job")).starts_with(MARKER_V3_PREFIX));
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_working_marker_for_another_path_or_job_stays_and_is_refused() {
     let temp = tempfile::tempdir().unwrap();
     let (old, new) = (temp.path().join("old"), temp.path().join("new"));
     let elsewhere = temp.path().join("elsewhere");
-    std::fs::create_dir_all(old.join("path")).unwrap();
-    std::fs::create_dir_all(old.join("job")).unwrap();
-    // The directory's own number and job, under a path it was never at.
-    let ino = std::fs::metadata(old.join("path")).unwrap().ino();
-    let hash = marker_hash(&elsewhere.join("path"), None, ino, JobId(7));
-    std::fs::write(
-        working_dir_marker_path(&old.join("path")),
-        format!("{MARKER_V2_PREFIX}7:{hash}\n"),
+    let (old_root, root) = (Location::local(&old), Location::local(&new));
+    let other_root = Location::local(&elsewhere);
+    for dir in [old.join("path"), old.join("job"), elsewhere.join("path")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    // The directory's own name and job, under a root it was never in.
+    mark_weaver_owned_working_dir(&other_root, &other_root.join("path"), JobId(7)).unwrap();
+    std::fs::copy(
+        working_dir_marker_path(&other_root.join("path")),
+        working_dir_marker_path(&old_root.join("path")),
     )
     .unwrap();
-    // The directory's own path and number, hashed for another job.
-    let ino = std::fs::metadata(old.join("job")).unwrap().ino();
-    let hash = marker_hash(&old.join("job"), None, ino, JobId(8));
+    // The directory's own path, hashed for another job than the one named.
+    mark_weaver_owned_working_dir(&old_root, &old_root.join("job"), JobId(8)).unwrap();
+    let hashed_for_8 = stored_marker(&old.join("job"));
+    let hash = hashed_for_8
+        .strip_prefix(&format!("{MARKER_V3_PREFIX}8:"))
+        .unwrap();
     std::fs::write(
-        working_dir_marker_path(&old.join("job")),
-        format!("{MARKER_V2_PREFIX}7:{hash}\n"),
+        working_dir_marker_path(&old_root.join("job")),
+        format!("{MARKER_V3_PREFIX}7:{hash}"),
     )
     .unwrap();
     std::fs::rename(&old, &new).unwrap();
-    let dirs = [new.join("path"), new.join("job")];
-    let read = || {
-        dirs.each_ref()
-            .map(|dir| std::fs::read(working_dir_marker_path(dir)).unwrap())
-    };
+    let read = || ["path", "job"].map(|name| stored_marker(&new.join(name)));
     let before = read();
 
     assert_eq!(
-        move_working_markers(&new, &old).unwrap(),
+        move_working_markers(&root, &old_root).unwrap(),
         WorkingMarkersMoved {
             left: 2,
             ..WorkingMarkersMoved::default()
         }
     );
     assert_eq!(read(), before);
-    for dir in &dirs {
-        assert!(owned_working_directory(&new, dir).is_err());
+    for name in ["path", "job"] {
+        assert!(owned_working_directory(&root, &root.join(name)).is_err());
     }
     // A root that is not there holds no marker.
     assert_eq!(
-        move_working_markers(&elsewhere, &old).unwrap(),
+        move_working_markers(&Location::local(temp.path().join("gone")), &old_root).unwrap(),
         WorkingMarkersMoved::default()
     );
 }
 
 #[test]
 fn an_output_marker_follows_its_folder_and_keeps_its_owner() {
-    type Mark = fn(&Path);
+    type Mark = fn(&Location);
     let marks: [(OutputDirOwner, Mark); 2] = [
         (OutputDirOwner::Job(JobId(7)), |dir| {
             mark_weaver_owned_output_dir(dir, JobId(7)).unwrap();
@@ -537,20 +599,21 @@ fn an_output_marker_follows_its_folder_and_keeps_its_owner() {
         let temp = tempfile::tempdir().unwrap();
         let old = temp.path().join("old/complete/job");
         let new = temp.path().join("new/complete/job");
+        let (was, at) = (Location::local(&old), Location::local(&new));
         std::fs::create_dir_all(&old).unwrap();
-        mark(&old);
+        mark(&was);
         std::fs::rename(temp.path().join("old"), temp.path().join("new")).unwrap();
-        assert_eq!(output_dir_owner(&new), None);
+        assert_eq!(output_dir_owner(&at), None);
 
         assert_eq!(
-            move_output_marker(&new, &old).unwrap(),
+            move_output_marker(&at, &was).unwrap(),
             OutputMarkerMove::Rewritten
         );
-        assert_eq!(output_dir_owner(&new), Some(owner));
+        assert_eq!(output_dir_owner(&at), Some(owner));
         assert!(!new.join(WORKING_DIR_MARKER_UPGRADE).exists());
         let written = std::fs::read(new.join(OUTPUT_DIR_MARKER)).unwrap();
         assert_eq!(
-            move_output_marker(&new, &old).unwrap(),
+            move_output_marker(&at, &was).unwrap(),
             OutputMarkerMove::Current
         );
         assert_eq!(std::fs::read(new.join(OUTPUT_DIR_MARKER)).unwrap(), written);
@@ -560,26 +623,30 @@ fn an_output_marker_follows_its_folder_and_keeps_its_owner() {
 #[test]
 fn an_output_marker_for_another_folder_stays() {
     let temp = tempfile::tempdir().unwrap();
-    let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+    let new = temp.path().join("new");
     let other = temp.path().join("other");
+    let (was, at) = (
+        Location::local(temp.path().join("old")),
+        Location::local(&new),
+    );
     std::fs::create_dir(&other).unwrap();
     std::fs::create_dir(&new).unwrap();
     assert_eq!(
-        move_output_marker(&new, &old).unwrap(),
+        move_output_marker(&at, &was).unwrap(),
         OutputMarkerMove::NothingToDo
     );
-    mark_weaver_owned_output_dir(&other, JobId(7)).unwrap();
+    mark_weaver_owned_output_dir(&Location::local(&other), JobId(7)).unwrap();
     std::fs::copy(other.join(OUTPUT_DIR_MARKER), new.join(OUTPUT_DIR_MARKER)).unwrap();
     let before = std::fs::read(new.join(OUTPUT_DIR_MARKER)).unwrap();
 
     assert_eq!(
-        move_output_marker(&new, &old).unwrap(),
+        move_output_marker(&at, &was).unwrap(),
         OutputMarkerMove::Left
     );
     assert_eq!(std::fs::read(new.join(OUTPUT_DIR_MARKER)).unwrap(), before);
-    assert_eq!(output_dir_owner(&new), None);
+    assert_eq!(output_dir_owner(&at), None);
     assert_eq!(
-        move_output_marker(&temp.path().join("gone"), &old).unwrap(),
+        move_output_marker(&Location::local(temp.path().join("gone")), &was).unwrap(),
         OutputMarkerMove::NothingToDo
     );
 }
@@ -594,7 +661,7 @@ fn rename_journal_recovers_before_and_after_the_directory_move() {
         let id = JobId(9010);
         let db = crate::Database::open_in_memory().unwrap();
         std::fs::create_dir(&old).unwrap();
-        mark_weaver_owned_working_dir(root, &old, id).unwrap();
+        mark_weaver_owned_working_dir(&Location::local(root), &Location::local(&old), id).unwrap();
         std::fs::write(old.join("payload"), b"kept").unwrap();
         db.set_setting(
             &rename_journal_key(id),
@@ -602,21 +669,143 @@ fn rename_journal_recovers_before_and_after_the_directory_move() {
         )
         .unwrap();
         if moved {
-            weaver_server_disk::runtime::fs::rename_path_exclusive(&old, &new).unwrap();
+            weaver_server_disk::runtime::fs::rename_path_exclusive(
+                &Location::local(&old),
+                &Location::local(&new),
+            )
+            .unwrap();
         }
         assert_eq!(
-            recover_working_dir_rename(&db, root, &old, id).unwrap(),
+            recover_working_dir_rename(&db, &Location::local(root), &Location::local(&old), id)
+                .unwrap(),
             new
         );
         assert!(!old.exists());
         assert_eq!(std::fs::read(new.join("payload")).unwrap(), b"kept");
-        assert!(is_weaver_owned_working_dir(&new));
+        assert!(is_weaver_owned_working_dir(&Location::local(&new)));
         assert!(db.get_setting(&rename_journal_key(id)).unwrap().is_none());
         assert_eq!(
-            recover_working_dir_rename(&db, root, &new, id).unwrap(),
+            recover_working_dir_rename(&db, &Location::local(root), &Location::local(&new), id)
+                .unwrap(),
             new
         );
     }
+}
+
+// Each way a rename finds something that is not the job's, by its cause and
+// in its words.
+#[test]
+fn a_rename_that_meets_what_is_not_the_jobs_says_which() {
+    use weaver_server_jobs::jobs::error::{InternalFault, SchedulerError, WorkingDirRenameFault};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = Location::local(temp.path());
+    let (id, other) = (JobId(9011), JobId(9012));
+    let db = crate::Database::open_in_memory().unwrap();
+    let owned = |name: &str, id| {
+        let dir = root.join(name);
+        std::fs::create_dir(dir.local_path().unwrap()).unwrap();
+        mark_weaver_owned_working_dir(&root, &dir, id).unwrap();
+        dir
+    };
+    let journal = |old: &Location, new: &Location| {
+        let named = (old.exact_text().unwrap(), new.exact_text().unwrap());
+        let journal = serde_json::to_string(&named).unwrap();
+        db.set_setting(&rename_journal_key(id), &journal).unwrap();
+    };
+    let (mine, theirs, gone, new) = (
+        owned("mine", id),
+        owned("theirs", other),
+        root.join("gone"),
+        root.join("new"),
+    );
+
+    let directory = rename_job_working_dir(&db, &root, &theirs, &new, id);
+    journal(&mine, &new);
+    let stray = recover_working_dir_rename(&db, &root, &gone, id);
+    journal(&theirs, &new);
+    let source = recover_working_dir_rename(&db, &root, &theirs, id);
+    journal(&gone, &theirs);
+    let destination = recover_working_dir_rename(&db, &root, &gone, id);
+
+    for (met, fault, words) in [
+        (
+            directory,
+            WorkingDirRenameFault::ForeignDirectory,
+            "I/O error: rename directory belongs to another job or root",
+        ),
+        (
+            stray,
+            WorkingDirRenameFault::ForeignJournal,
+            "I/O error: rename journal does not belong to this working directory",
+        ),
+        (
+            source,
+            WorkingDirRenameFault::ForeignSource,
+            "I/O error: rename source belongs to another job",
+        ),
+        (
+            destination,
+            WorkingDirRenameFault::ForeignDestination,
+            "I/O error: rename destination has a foreign ownership marker",
+        ),
+    ] {
+        let error = met.unwrap_err();
+        assert_eq!(error.to_string(), words);
+        assert!(
+            matches!(
+                error,
+                SchedulerError::Internal(InternalFault::WorkingDirRename(met)) if met == fault
+            ),
+            "{fault:?}"
+        );
+    }
+}
+
+fn a_working_directory_is_renamed_beside_itself(root: Location) {
+    let disk = weaver_server_disk::store::Disk::local();
+    let db = crate::Database::open_in_memory().unwrap();
+    let id = JobId(9011);
+    let (old, new) = (root.join("original"), root.join("renamed"));
+    disk.create_dir_blocking(&old).unwrap();
+    mark_weaver_owned_working_dir(&root, &old, id).unwrap();
+    disk.write_blocking(&old.join("payload"), b"kept").unwrap();
+
+    // Anywhere but beside itself is refused, and another job's never moves.
+    let below = old.join("renamed");
+    assert!(rename_job_working_dir(&db, &root, &old, &below, id).is_err());
+    assert!(rename_job_working_dir(&db, &root, &old, &new, JobId(1)).is_err());
+
+    assert_eq!(
+        rename_job_working_dir(&db, &root, &old, &new, id).unwrap(),
+        new
+    );
+    assert!(!disk.exists_blocking(&old).unwrap());
+    assert_eq!(disk.read_blocking(&new.join("payload")).unwrap(), b"kept");
+    assert!(is_weaver_owned_working_dir(&new));
+    assert!(db.get_setting(&rename_journal_key(id)).unwrap().is_none());
+}
+
+#[test]
+fn a_working_directory_here_is_renamed_beside_itself() {
+    let temp = tempfile::tempdir().unwrap();
+    a_working_directory_is_renamed_beside_itself(Location::local(temp.path()));
+}
+
+// On its own share it is a rename as here, and to other storage it is
+// refused as across volumes.
+#[test]
+fn a_working_directory_on_a_share_is_renamed_beside_itself() {
+    let share = weaver_server_disk::store::test_shares::TestShare::installed(1 << 20);
+    a_working_directory_is_renamed_beside_itself(share.root().clone());
+
+    let temp = tempfile::tempdir().unwrap();
+    let old = share.root().join("renamed");
+    let db = crate::Database::open_in_memory().unwrap();
+    let away = Location::local(temp.path().join("renamed"));
+    assert!(rename_job_working_dir(&db, share.root(), &old, &away, JobId(9011)).is_err());
+    assert!(is_weaver_owned_working_dir(&old));
+    assert!(!temp.path().join("renamed").exists());
 }
 
 // A missing directory under a root that is not there, as under a mount
@@ -629,17 +818,27 @@ fn a_reclaim_under_the_same_root_never_makes_the_root() {
     let current = root.join("job");
 
     assert!(
-        follow_intermediate_dir(&root, &current, JobId(3), "job")
-            .unwrap()
-            .is_none()
+        follow_intermediate_dir(
+            &Location::local(&root),
+            &Location::local(&current),
+            JobId(3),
+            "job"
+        )
+        .unwrap()
+        .is_none()
     );
     assert!(!root.exists());
 
     std::fs::create_dir(&root).unwrap();
-    let followed = follow_intermediate_dir(&root, &current, JobId(3), "job")
-        .unwrap()
-        .unwrap();
-    assert!(is_job_working_dir(&root, &followed.path, JobId(3)).unwrap());
+    let followed = follow_intermediate_dir(
+        &Location::local(&root),
+        &Location::local(&current),
+        JobId(3),
+        "job",
+    )
+    .unwrap()
+    .unwrap();
+    assert!(is_job_working_dir(&Location::local(&root), &followed.path, JobId(3)).unwrap());
 }
 
 // A claim given up removes what it made, and spares a directory that
@@ -648,20 +847,30 @@ fn a_reclaim_under_the_same_root_never_makes_the_root() {
 fn a_claim_given_up_spares_a_directory_that_was_there() {
     let temp = tempfile::tempdir().unwrap();
     let (old_root, root) = (temp.path().join("old"), temp.path().join("new"));
-    let made = follow_intermediate_dir(&root, &old_root.join("job"), JobId(4), "job")
-        .unwrap()
-        .unwrap();
+    let made = follow_intermediate_dir(
+        &Location::local(&root),
+        &Location::local(old_root.join("job")),
+        JobId(4),
+        "job",
+    )
+    .unwrap()
+    .unwrap();
     let made_path = made.path.clone();
     made.abandon();
     assert!(!made_path.exists());
 
     std::fs::create_dir(root.join("job")).unwrap();
-    let earlier = suffixed_working_dir(&root, "job", JobId(4));
+    let earlier = suffixed_working_dir(&Location::local(&root), "job", JobId(4));
     std::fs::create_dir(&earlier).unwrap();
     std::fs::write(earlier.join("kept.bin"), b"kept").unwrap();
-    let found = follow_intermediate_dir(&root, &old_root.join("job"), JobId(4), "job")
-        .unwrap()
-        .unwrap();
+    let found = follow_intermediate_dir(
+        &Location::local(&root),
+        &Location::local(old_root.join("job")),
+        JobId(4),
+        "job",
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(found.path, earlier);
     found.abandon();
     assert!(earlier.join("kept.bin").exists());
@@ -674,9 +883,11 @@ fn a_claim_given_up_spares_a_directory_that_was_there() {
 fn a_claim_given_up_removes_its_folder_with_or_without_its_marker() {
     let temp = tempfile::tempdir().unwrap();
     let (old_root, root) = (temp.path().join("old"), temp.path().join("new"));
-    let old = claim_working_dir(&old_root, JobId(6), "job").unwrap().path;
+    let old = claim_working_dir(&Location::local(&old_root), JobId(6), "job")
+        .unwrap()
+        .path;
 
-    let unmarked = follow_intermediate_dir(&root, &old, JobId(6), "job")
+    let unmarked = follow_intermediate_dir(&Location::local(&root), &old, JobId(6), "job")
         .unwrap()
         .unwrap();
     let path = unmarked.path.clone();
@@ -684,14 +895,14 @@ fn a_claim_given_up_removes_its_folder_with_or_without_its_marker() {
     unmarked.abandon();
     assert!(!path.exists(), "the unmarked folder the claim made is left");
 
-    let marked = follow_intermediate_dir(&root, &old, JobId(6), "job")
+    let marked = follow_intermediate_dir(&Location::local(&root), &old, JobId(6), "job")
         .unwrap()
         .unwrap();
     let path = marked.path.clone();
     marked.abandon();
     assert!(!path.exists(), "the marked folder the claim made is left");
 
-    let filled = follow_intermediate_dir(&root, &old, JobId(6), "job")
+    let filled = follow_intermediate_dir(&Location::local(&root), &old, JobId(6), "job")
         .unwrap()
         .unwrap();
     let path = filled.path.clone();
@@ -709,9 +920,11 @@ fn a_claim_given_up_removes_its_folder_with_or_without_its_marker() {
 fn a_move_that_is_out_holds_nothing_open_of_the_directory_it_leaves() {
     let temp = tempfile::tempdir().unwrap();
     let (old_root, root) = (temp.path().join("old"), temp.path().join("new"));
-    let old = claim_working_dir(&old_root, JobId(9), "job").unwrap().path;
+    let old = claim_working_dir(&Location::local(&old_root), JobId(9), "job")
+        .unwrap()
+        .path;
 
-    let followed = follow_intermediate_dir(&root, &old, JobId(9), "job")
+    let followed = follow_intermediate_dir(&Location::local(&root), &old, JobId(9), "job")
         .unwrap()
         .unwrap();
     std::fs::remove_dir_all(&old).unwrap();
@@ -719,23 +932,29 @@ fn a_move_that_is_out_holds_nothing_open_of_the_directory_it_leaves() {
     followed.abandon();
     assert!(!old.exists());
 
-    let old = claim_working_dir(&old_root, JobId(9), "job").unwrap().path;
-    let followed = follow_intermediate_dir(&root, &old, JobId(9), "job")
+    let old = claim_working_dir(&Location::local(&old_root), JobId(9), "job")
+        .unwrap()
+        .path;
+    let followed = follow_intermediate_dir(&Location::local(&root), &old, JobId(9), "job")
         .unwrap()
         .unwrap();
     std::fs::remove_dir_all(&old).unwrap();
     followed.leave_old();
     assert!(!old.exists());
 
-    let old = claim_working_dir(&old_root, JobId(9), "job").unwrap().path;
-    let followed = follow_intermediate_dir(&root, &old, JobId(9), "job")
+    let old = claim_working_dir(&Location::local(&old_root), JobId(9), "job")
+        .unwrap()
+        .path;
+    let followed = follow_intermediate_dir(&Location::local(&root), &old, JobId(9), "job")
         .unwrap()
         .unwrap();
     std::fs::remove_dir_all(&old).unwrap();
-    let other = claim_working_dir(&old_root, JobId(10), "job").unwrap().path;
+    let other = claim_working_dir(&Location::local(&old_root), JobId(10), "job")
+        .unwrap()
+        .path;
     assert_eq!(other, old);
     followed.leave_old();
-    assert!(is_job_working_dir(&old_root, &other, JobId(10)).unwrap());
+    assert!(is_job_working_dir(&Location::local(&old_root), &other, JobId(10)).unwrap());
 }
 
 // A root that is not there cannot be read, and says so; a root that is
@@ -745,12 +964,12 @@ fn a_move_that_is_out_holds_nothing_open_of_the_directory_it_leaves() {
 fn a_scan_of_a_missing_root_is_an_error_not_an_empty_reading() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("intermediate");
-    assert!(scan_working_dirs(&root).is_err());
+    assert!(scan_working_dirs(&Location::local(&root)).is_err());
 
-    let claimed = claim_working_dir(&root, JobId(5), "job").unwrap();
+    let claimed = claim_working_dir(&Location::local(&root), JobId(5), "job").unwrap();
     std::fs::create_dir(root.join("unmarked")).unwrap();
     std::fs::write(root.join("a-file"), b"x").unwrap();
-    let scan = scan_working_dirs(&root).unwrap();
+    let scan = scan_working_dirs(&Location::local(&root)).unwrap();
     assert_eq!(scan.marked, vec![(JobId(5), claimed.path)]);
     assert_eq!(scan.unreadable, 0);
 }
@@ -775,9 +994,9 @@ fn an_entry_that_is_not_ours_to_judge_does_not_count_against_a_reading() {
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("intermediate");
-    let claimed = claim_working_dir(&root, JobId(6), "job").unwrap();
+    let claimed = claim_working_dir(&Location::local(&root), JobId(6), "job").unwrap();
     std::fs::create_dir_all(root.join("system-folder").join(WORKING_DIR_MARKER)).unwrap();
-    let scan = scan_working_dirs(&root).unwrap();
+    let scan = scan_working_dirs(&Location::local(&root)).unwrap();
     assert_eq!(scan.marked, vec![(JobId(6), claimed.path)]);
     assert_eq!(scan.unreadable, 0);
 }
@@ -788,17 +1007,29 @@ fn an_entry_that_is_not_ours_to_judge_does_not_count_against_a_reading() {
 fn an_unclaimed_directory_that_changed_hands_is_left() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("intermediate");
-    let orphan = claim_working_dir(&root, JobId(7), "job").unwrap().path;
+    let orphan = claim_working_dir(&Location::local(&root), JobId(7), "job")
+        .unwrap()
+        .path;
     // Between the reading and the removal the orphan goes and another
     // job claims the name.
     std::fs::remove_dir_all(&orphan).unwrap();
-    let taken = claim_working_dir(&root, JobId(8), "job").unwrap().path;
+    let taken = claim_working_dir(&Location::local(&root), JobId(8), "job")
+        .unwrap()
+        .path;
     assert_eq!(taken, orphan);
     std::fs::write(taken.join("payload.bin"), b"kept").unwrap();
 
-    assert!(!remove_unclaimed_working_dir(&root, &orphan, JobId(7)));
+    assert!(!remove_unclaimed_working_dir(
+        &Location::local(&root),
+        &orphan,
+        JobId(7)
+    ));
     assert!(taken.join("payload.bin").exists());
-    assert!(remove_unclaimed_working_dir(&root, &taken, JobId(8)));
+    assert!(remove_unclaimed_working_dir(
+        &Location::local(&root),
+        &taken,
+        JobId(8)
+    ));
     assert!(!taken.exists());
 }
 
@@ -809,9 +1040,17 @@ fn a_named_claim_makes_and_marks_the_directory() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("intermediate");
     let path = root.join("named");
-    assert!(!claim_named_working_dir(&root, &path, JobId(6)).unwrap());
-    assert!(is_job_working_dir(&root, &path, JobId(6)).unwrap());
-    assert!(claim_named_working_dir(&root, &path, JobId(6)).unwrap());
+    assert!(
+        !claim_named_working_dir(&Location::local(&root), &Location::local(&path), JobId(6))
+            .unwrap()
+    );
+    assert!(
+        is_job_working_dir(&Location::local(&root), &Location::local(&path), JobId(6)).unwrap()
+    );
+    assert!(
+        claim_named_working_dir(&Location::local(&root), &Location::local(&path), JobId(6))
+            .unwrap()
+    );
 }
 
 // An NZB job named "torrent-7" and torrent 7's unpacking each keep a
@@ -824,31 +1063,35 @@ fn an_nzb_job_named_as_a_torrents_unpacking_and_the_torrent_keep_their_own_folde
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("intermediate");
         let (nzb_dir, torrent_dir) = if nzb_first {
-            let nzb_dir = claim_working_dir(&root, nzb, "torrent-7").unwrap().path;
-            let torrent_dir = own_named_dir(&root, "torrent-7", torrent);
-            claim_named_working_dir(&root, &torrent_dir, torrent).unwrap();
+            let nzb_dir = claim_working_dir(&Location::local(&root), nzb, "torrent-7")
+                .unwrap()
+                .path;
+            let torrent_dir = own_named_dir(&Location::local(&root), "torrent-7", torrent);
+            claim_named_working_dir(&Location::local(&root), &torrent_dir, torrent).unwrap();
             (nzb_dir, torrent_dir)
         } else {
-            let torrent_dir = own_named_dir(&root, "torrent-7", torrent);
-            claim_named_working_dir(&root, &torrent_dir, torrent).unwrap();
-            let nzb_dir = claim_working_dir(&root, nzb, "torrent-7").unwrap().path;
+            let torrent_dir = own_named_dir(&Location::local(&root), "torrent-7", torrent);
+            claim_named_working_dir(&Location::local(&root), &torrent_dir, torrent).unwrap();
+            let nzb_dir = claim_working_dir(&Location::local(&root), nzb, "torrent-7")
+                .unwrap()
+                .path;
             (nzb_dir, torrent_dir)
         };
         assert_ne!(nzb_dir, torrent_dir, "nzb first: {nzb_first}");
         assert_eq!(
-            own_named_dir(&root, "torrent-7", torrent),
+            own_named_dir(&Location::local(&root), "torrent-7", torrent),
             torrent_dir,
             "asked again, the torrent names the same folder"
         );
-        assert!(is_job_working_dir(&root, &nzb_dir, nzb).unwrap());
-        assert!(is_job_working_dir(&root, &torrent_dir, torrent).unwrap());
+        assert!(is_job_working_dir(&Location::local(&root), &nzb_dir, nzb).unwrap());
+        assert!(is_job_working_dir(&Location::local(&root), &torrent_dir, torrent).unwrap());
         std::fs::write(nzb_dir.join("nzb.bin"), b"n").unwrap();
         std::fs::write(torrent_dir.join("torrent.bin"), b"t").unwrap();
 
-        assert!(remove_job_working_dir(&root, &nzb_dir, torrent).is_err());
-        assert!(remove_job_working_dir(&root, &torrent_dir, nzb).is_err());
+        assert!(remove_job_working_dir(&Location::local(&root), &nzb_dir, torrent).is_err());
+        assert!(remove_job_working_dir(&Location::local(&root), &torrent_dir, nzb).is_err());
         assert_eq!(
-            remove_job_working_dir(&root, &torrent_dir, torrent).unwrap(),
+            remove_job_working_dir(&Location::local(&root), &torrent_dir, torrent).unwrap(),
             HistoryWorkingDir::Owned
         );
         assert!(!torrent_dir.exists());
@@ -864,13 +1107,18 @@ fn a_torrents_suffixed_unpacking_folder_keeps_its_name_once_the_plain_one_is_fre
     let (nzb, torrent) = (JobId(9), JobId(7));
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("intermediate");
-    let nzb_dir = claim_working_dir(&root, nzb, "torrent-7").unwrap().path;
-    let torrent_dir = own_named_dir(&root, "torrent-7", torrent);
+    let nzb_dir = claim_working_dir(&Location::local(&root), nzb, "torrent-7")
+        .unwrap()
+        .path;
+    let torrent_dir = own_named_dir(&Location::local(&root), "torrent-7", torrent);
     assert_ne!(torrent_dir, nzb_dir);
-    claim_named_working_dir(&root, &torrent_dir, torrent).unwrap();
-    remove_job_working_dir(&root, &nzb_dir, nzb).unwrap();
+    claim_named_working_dir(&Location::local(&root), &torrent_dir, torrent).unwrap();
+    remove_job_working_dir(&Location::local(&root), &nzb_dir, nzb).unwrap();
     assert!(!nzb_dir.exists());
-    assert_eq!(own_named_dir(&root, "torrent-7", torrent), torrent_dir);
+    assert_eq!(
+        own_named_dir(&Location::local(&root), "torrent-7", torrent),
+        torrent_dir
+    );
 }
 
 // The shared folders above a job's folder are made with it and go with the
@@ -878,7 +1126,7 @@ fn a_torrents_suffixed_unpacking_folder_keeps_its_name_once_the_plain_one_is_fre
 #[test]
 fn a_shared_folder_goes_with_the_last_folder_in_it() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("complete");
+    let root = Location::local(temp.path().join("complete"));
     let one = make_under_shared_dirs(&root, &["shared", "one"], "a", JobId(1)).unwrap();
     let two = make_under_shared_dirs(&root, &["shared", "one"], "b", JobId(2)).unwrap();
     assert_eq!(output_dir_owner(&one), Some(OutputDirOwner::Job(JobId(1))));
@@ -903,7 +1151,7 @@ fn a_shared_folder_goes_with_the_last_folder_in_it() {
 #[test]
 fn a_folder_taken_under_shared_ones_is_refused_and_leaves_nothing_made() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("complete");
+    let root = Location::local(temp.path().join("complete"));
     std::fs::create_dir_all(root.join("shared/a")).unwrap();
     let taken = make_under_shared_dirs(&root, &["shared"], "a", JobId(1)).unwrap_err();
     assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
@@ -922,7 +1170,8 @@ fn a_folder_taken_under_shared_ones_is_refused_and_leaves_nothing_made() {
 #[test]
 fn the_mark_of_an_unfinished_folder_is_its_jobs() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = make_under_shared_dirs(temp.path(), &["shared"], "a", JobId(1)).unwrap();
+    let dir =
+        make_under_shared_dirs(&Location::local(temp.path()), &["shared"], "a", JobId(1)).unwrap();
     assert!(!is_unfinished_output_dir(&dir).unwrap());
     finish_output_dir(&dir, JobId(1)).unwrap();
     mark_unfinished_output_dir(&dir).unwrap();
@@ -943,7 +1192,7 @@ fn the_mark_of_an_unfinished_folder_is_its_jobs() {
     assert!(remove_emptied_output_dir(&dir, JobId(1)).unwrap());
     assert!(!dir.exists());
 
-    let alone = temp.path().join("alone");
+    let alone = Location::local(temp.path().join("alone"));
     std::fs::create_dir(&alone).unwrap();
     mark_unfinished_output_dir(&alone).unwrap();
     assert!(!remove_emptied_output_dir(&alone, JobId(1)).unwrap());

@@ -153,11 +153,13 @@ test("held-open connections read as preparing, with the repair fetch as the caus
   assert.equal(many.tone, "inert");
 });
 
-test("an activity the daemon has not taught the rail falls back to idle", () => {
-  assert.equal(
-    providerActivityLabel(provider({ activity: "" }), t, NOW).word,
-    "idle",
-  );
+test("an activity the rail does not know reads as unknown, not as idle", () => {
+  for (const activity of ["", "rebalancing"]) {
+    const label = providerActivityLabel(provider({ activity }), t, NOW);
+    assert.equal(label.word, "unknown");
+    assert.equal(label.cause, null);
+    assert.equal(label.tone, "inert");
+  }
 });
 
 test("a live maximum of zero falls back to the configured one", () => {

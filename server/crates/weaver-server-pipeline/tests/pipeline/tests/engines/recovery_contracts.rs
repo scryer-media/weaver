@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::harness::{Post, Scenario, par2_volumes_sliced, par3_set, payload, run};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 #[tokio::test]
 async fn repaired_signature_supersedes_an_early_zip_name() {

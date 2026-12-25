@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use weaver_server_disk::store::Location;
 
 use super::disk_archive::{NEVER, RESERVE};
 use super::harness::{JOB, Scenario, admit_with};
@@ -61,7 +62,11 @@ pub fn full_disk_needs(pipeline: &Pipeline) -> Option<u64> {
 }
 
 pub fn cut_short_copies(pipeline: &Pipeline) -> Vec<PathBuf> {
-    pipeline.full_disk_cut_short(JOB)
+    pipeline
+        .full_disk_cut_short(JOB)
+        .into_iter()
+        .map(|copy| copy.into_local().unwrap())
+        .collect()
 }
 
 pub fn intermediate_directory(pipeline: &Pipeline) -> &Path {
@@ -79,12 +84,18 @@ pub fn data_directory(pipeline: &Pipeline) -> &Path {
 pub fn retarget_intermediate(pipeline: &mut Pipeline, path: PathBuf) {
     pipeline
         .storage_capacity
-        .retarget(StorageRoot::Intermediate, path.clone());
-    pipeline.intermediate_dir = path;
+        .retarget(StorageRoot::Intermediate, Location::local(path.clone()));
+    pipeline.intermediate_dir = Location::local(path);
 }
 
 pub fn hold_restored_move(pipeline: &mut Pipeline, path: &Path) {
-    pipeline.hold_move_for_full_disk(JOB, Stage::Restored, path, "no room", None);
+    pipeline.hold_move_for_full_disk(
+        JOB,
+        Stage::Restored,
+        &Location::local(path),
+        "no room",
+        None,
+    );
 }
 
 pub fn delivery_source(pipeline: &Pipeline) -> Option<&Path> {
@@ -102,8 +113,8 @@ pub async fn resume_recorded_move(
 ) {
     pipeline.reserved_complete_destinations.remove(&JOB);
     let state = pipeline.jobs.get_mut(&JOB).unwrap();
-    state.working_dir = destination;
-    state.delivery_source = source;
+    state.working_dir = Location::local(destination);
+    state.delivery_source = source.map(Location::local);
     pipeline.resume_restored_move(JOB).await;
 }
 
@@ -117,7 +128,7 @@ pub fn move_spool_filled(pipeline: &mut Pipeline) {
             file_id,
             std::io::Error::from(std::io::ErrorKind::StorageFull),
         ),
-        "UU spool write failed",
+        crate::pipeline::decode::SpoolStep::UuWrite,
     );
 }
 
@@ -147,11 +158,11 @@ pub async fn admit_library_move(
                 unpack: None,
             }];
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];
-        let probe = Arc::new(move |path: &Path| {
+        let probe = Arc::new(move |path: &Location| {
             let room = if path.starts_with(&library) {
                 &probe_library
             } else {
@@ -189,12 +200,12 @@ pub async fn admit_split_move(
         assign(&pipeline.intermediate_dir, 1);
         assign(&pipeline.complete_dir, 2);
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];
         let complete_dir = pipeline.complete_dir.clone();
-        let probe = Arc::new(move |path: &Path| {
+        let probe = Arc::new(move |path: &Location| {
             let room = if path.starts_with(&complete_dir) {
                 &complete_room
             } else {
@@ -298,12 +309,12 @@ pub async fn admit_database_move(
     admit_with(scenario, move |pipeline, temp| {
         let database = temp.to_path_buf();
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];
-        let probe = Arc::new(move |path: &Path| {
-            let room = if path == database {
+        let probe = Arc::new(move |path: &Location| {
+            let room = if *path == database {
                 &probe_database
             } else {
                 &probe_room

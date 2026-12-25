@@ -10,7 +10,7 @@ use weaver_server_core::operations::{
 };
 
 use crate::history::types::{
-    DOWNLOAD_FINALIZATION_MARKER, EventKind, encode_timeline_member_subject,
+    DOWNLOAD_FINALIZATION_MARKER, EventKindGql, encode_timeline_member_subject,
 };
 use crate::jobs::types::{GlobalQueueState, QueueSummary};
 
@@ -666,7 +666,7 @@ pub struct MetricsHistoryResult {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, SimpleObject)]
 pub struct PipelineEventGql {
-    pub kind: EventKind,
+    pub kind: EventKindGql,
     pub job_id: Option<u64>,
     pub file_id: Option<String>,
     pub message: String,
@@ -683,43 +683,43 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 total_files,
                 total_bytes,
             } => Self {
-                kind: EventKind::JobCreated,
+                kind: EventKindGql::JobCreated,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: format!("{name}: {total_files} files, {total_bytes} bytes"),
             },
             PipelineEvent::JobPaused { job_id } => Self {
-                kind: EventKind::JobPaused,
+                kind: EventKindGql::JobPaused,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "paused".into(),
             },
             PipelineEvent::JobResumed { job_id } => Self {
-                kind: EventKind::JobResumed,
+                kind: EventKindGql::JobResumed,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "resumed".into(),
             },
             PipelineEvent::JobCancelled { job_id } => Self {
-                kind: EventKind::JobCancelled,
+                kind: EventKindGql::JobCancelled,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "cancelled".into(),
             },
             PipelineEvent::JobCompleted { job_id } => Self {
-                kind: EventKind::JobCompleted,
+                kind: EventKindGql::JobCompleted,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "completed".into(),
             },
-            PipelineEvent::JobFailed { job_id, error } => Self {
-                kind: EventKind::JobFailed,
+            PipelineEvent::JobFailed { job_id, failure } => Self {
+                kind: EventKindGql::JobFailed,
                 job_id: Some(job_id.0),
                 file_id: None,
-                message: error.clone(),
+                message: failure.to_string(),
             },
             PipelineEvent::DownloadStarted { job_id } => Self {
-                kind: EventKind::DownloadStarted,
+                kind: EventKindGql::DownloadStarted,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "download started".into(),
@@ -728,13 +728,13 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 job_id,
                 finalization_pending,
             } => Self {
-                kind: EventKind::DownloadFinished,
+                kind: EventKindGql::DownloadFinished,
                 job_id: Some(job_id.0),
                 file_id: finalization_pending.then(|| DOWNLOAD_FINALIZATION_MARKER.to_string()),
                 message: "download finished".into(),
             },
             PipelineEvent::DownloadPipelineDrained { job_id } => Self {
-                kind: EventKind::DownloadPipelineDrained,
+                kind: EventKindGql::DownloadPipelineDrained,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "download pipeline drained".into(),
@@ -749,7 +749,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 error,
                 is_recovery,
             } => Self {
-                kind: EventKind::ServerAttempt,
+                kind: EventKindGql::ServerAttempt,
                 job_id: Some(segment_id.file_id.job_id.0),
                 file_id: Some(segment_id.file_id.to_string()),
                 message: format!(
@@ -767,13 +767,13 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 segment_id,
                 raw_size,
             } => Self {
-                kind: EventKind::ArticleDownloaded,
+                kind: EventKindGql::ArticleDownloaded,
                 job_id: Some(segment_id.file_id.job_id.0),
                 file_id: Some(segment_id.file_id.to_string()),
                 message: format!("{raw_size} bytes"),
             },
             PipelineEvent::ArticleNotFound { segment_id } => Self {
-                kind: EventKind::ArticleNotFound,
+                kind: EventKindGql::ArticleNotFound,
                 job_id: Some(segment_id.file_id.job_id.0),
                 file_id: Some(segment_id.file_id.to_string()),
                 message: format!("segment {} not found", segment_id.segment_number),
@@ -784,13 +784,13 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 crc_valid,
                 ..
             } => Self {
-                kind: EventKind::SegmentDecoded,
+                kind: EventKindGql::SegmentDecoded,
                 job_id: Some(segment_id.file_id.job_id.0),
                 file_id: Some(segment_id.file_id.to_string()),
                 message: format!("{decoded_size} bytes, crc_valid={crc_valid}"),
             },
             PipelineEvent::SegmentCommitted { segment_id } => Self {
-                kind: EventKind::SegmentCommitted,
+                kind: EventKindGql::SegmentCommitted,
                 job_id: Some(segment_id.file_id.job_id.0),
                 file_id: Some(segment_id.file_id.to_string()),
                 message: "committed".into(),
@@ -800,7 +800,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 filename,
                 total_bytes,
             } => Self {
-                kind: EventKind::FileComplete,
+                kind: EventKindGql::FileComplete,
                 job_id: Some(file_id.job_id.0),
                 file_id: Some(file_id.to_string()),
                 message: format!("{filename}: {total_bytes} bytes"),
@@ -810,31 +810,31 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 filename,
                 missing_segments,
             } => Self {
-                kind: EventKind::FileMissing,
+                kind: EventKindGql::FileMissing,
                 job_id: Some(file_id.job_id.0),
                 file_id: Some(file_id.to_string()),
                 message: format!("{filename}: {missing_segments} segments missing"),
             },
             PipelineEvent::VerificationStarted { file_id } => Self {
-                kind: EventKind::VerificationStarted,
+                kind: EventKindGql::VerificationStarted,
                 job_id: Some(file_id.job_id.0),
                 file_id: Some(file_id.to_string()),
                 message: "verification started".into(),
             },
             PipelineEvent::VerificationComplete { file_id, status } => Self {
-                kind: EventKind::VerificationComplete,
+                kind: EventKindGql::VerificationComplete,
                 job_id: Some(file_id.job_id.0),
                 file_id: Some(file_id.to_string()),
                 message: format!("{status:?}"),
             },
             PipelineEvent::JobVerificationStarted { job_id } => Self {
-                kind: EventKind::JobVerificationStarted,
+                kind: EventKindGql::JobVerificationStarted,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "verification started".into(),
             },
             PipelineEvent::JobVerificationComplete { job_id, passed } => Self {
-                kind: EventKind::JobVerificationComplete,
+                kind: EventKindGql::JobVerificationComplete,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: if *passed {
@@ -844,7 +844,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 },
             },
             PipelineEvent::Par3VerificationComplete { job_id, passed } => Self {
-                kind: EventKind::JobVerificationComplete,
+                kind: EventKindGql::JobVerificationComplete,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: if *passed {
@@ -854,7 +854,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 },
             },
             PipelineEvent::RepairStarted { job_id } => Self {
-                kind: EventKind::RepairStarted,
+                kind: EventKindGql::RepairStarted,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "repair started".into(),
@@ -863,7 +863,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 job_id,
                 slices_repaired,
             } => Self {
-                kind: EventKind::RepairComplete,
+                kind: EventKindGql::RepairComplete,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: format!("{slices_repaired} slices repaired"),
@@ -872,7 +872,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 job_id,
                 blocks_repaired,
             } => Self {
-                kind: EventKind::RepairComplete,
+                kind: EventKindGql::RepairComplete,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: format!(
@@ -880,13 +880,13 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 ),
             },
             PipelineEvent::RepairFailed { job_id, error, .. } => Self {
-                kind: EventKind::RepairFailed,
+                kind: EventKindGql::RepairFailed,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: error.clone(),
             },
             PipelineEvent::ExtractionReady { job_id } => Self {
-                kind: EventKind::ExtractionReady,
+                kind: EventKindGql::ExtractionReady,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "extraction ready".into(),
@@ -896,7 +896,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 set_name,
                 member,
             } => Self {
-                kind: EventKind::ExtractionMemberStarted,
+                kind: EventKindGql::ExtractionMemberStarted,
                 job_id: Some(job_id.0),
                 file_id: encode_timeline_member_subject(set_name, member, None),
                 message: format!("{set_name}: {member}"),
@@ -907,7 +907,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 member,
                 volume_index,
             } => Self {
-                kind: EventKind::ExtractionMemberWaitingStarted,
+                kind: EventKindGql::ExtractionMemberWaitingStarted,
                 job_id: Some(job_id.0),
                 file_id: encode_timeline_member_subject(set_name, member, Some(*volume_index)),
                 message: format!("{set_name}: {member} waiting for volume {volume_index}"),
@@ -918,7 +918,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 member,
                 volume_index,
             } => Self {
-                kind: EventKind::ExtractionMemberWaitingFinished,
+                kind: EventKindGql::ExtractionMemberWaitingFinished,
                 job_id: Some(job_id.0),
                 file_id: encode_timeline_member_subject(set_name, member, Some(*volume_index)),
                 message: format!("{set_name}: {member} resumed with volume {volume_index}"),
@@ -928,7 +928,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 set_name,
                 member,
             } => Self {
-                kind: EventKind::ExtractionMemberAppendStarted,
+                kind: EventKindGql::ExtractionMemberAppendStarted,
                 job_id: Some(job_id.0),
                 file_id: encode_timeline_member_subject(set_name, member, None),
                 message: format!("{set_name}: {member}"),
@@ -938,7 +938,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 set_name,
                 member,
             } => Self {
-                kind: EventKind::ExtractionMemberAppendFinished,
+                kind: EventKindGql::ExtractionMemberAppendFinished,
                 job_id: Some(job_id.0),
                 file_id: encode_timeline_member_subject(set_name, member, None),
                 message: format!("{set_name}: {member}"),
@@ -949,13 +949,13 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 bytes_written,
                 total_bytes,
             } => Self {
-                kind: EventKind::ExtractionProgress,
+                kind: EventKindGql::ExtractionProgress,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: format!("{member}: {bytes_written}/{total_bytes}"),
             },
             PipelineEvent::ExtractionComplete { job_id } => Self {
-                kind: EventKind::ExtractionComplete,
+                kind: EventKindGql::ExtractionComplete,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "extraction complete".into(),
@@ -965,7 +965,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 set_name,
                 member,
             } => Self {
-                kind: EventKind::ExtractionMemberFinished,
+                kind: EventKindGql::ExtractionMemberFinished,
                 job_id: Some(job_id.0),
                 file_id: encode_timeline_member_subject(set_name, member, None),
                 message: format!("{set_name}: {member}"),
@@ -976,13 +976,13 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 member,
                 error,
             } => Self {
-                kind: EventKind::ExtractionMemberFailed,
+                kind: EventKindGql::ExtractionMemberFailed,
                 job_id: Some(job_id.0),
                 file_id: encode_timeline_member_subject(set_name, member, None),
                 message: format!("{set_name}: {member} - {error}"),
             },
             PipelineEvent::ExtractionFailed { job_id, error } => Self {
-                kind: EventKind::ExtractionFailed,
+                kind: EventKindGql::ExtractionFailed,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: error.clone(),
@@ -993,7 +993,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 container,
                 reason,
             } => Self {
-                kind: EventKind::ArchiveDemoted,
+                kind: EventKindGql::ArchiveDemoted,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: archive_demoted_message(member, container, reason),
@@ -1003,7 +1003,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 set,
                 reason,
             } => Self {
-                kind: EventKind::RecoverySetUnused,
+                kind: EventKindGql::RecoverySetUnused,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: weaver_server_core::events::model::recovery_set_unused_message(
@@ -1015,19 +1015,25 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 file,
                 listing,
             } => Self {
-                kind: EventKind::SfvMismatch,
+                kind: EventKindGql::SfvMismatch,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: weaver_server_core::events::model::sfv_mismatch_message(file, listing),
             },
+            PipelineEvent::StagedDeliveryLeft { job_id, left } => Self {
+                kind: EventKindGql::StagedDeliveryLeft,
+                job_id: Some(job_id.0),
+                file_id: None,
+                message: weaver_server_core::events::model::staged_delivery_left_message(*left),
+            },
             PipelineEvent::MoveToCompleteStarted { job_id } => Self {
-                kind: EventKind::MoveToCompleteStarted,
+                kind: EventKindGql::MoveToCompleteStarted,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "move to complete started".into(),
             },
             PipelineEvent::MoveToCompleteFinished { job_id } => Self {
-                kind: EventKind::MoveToCompleteFinished,
+                kind: EventKindGql::MoveToCompleteFinished,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "move to complete finished".into(),
@@ -1037,37 +1043,37 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 attempt,
                 delay_secs,
             } => Self {
-                kind: EventKind::SegmentRetryScheduled,
+                kind: EventKindGql::SegmentRetryScheduled,
                 job_id: Some(segment_id.file_id.job_id.0),
                 file_id: Some(segment_id.file_id.to_string()),
                 message: format!("retry attempt {attempt}, backoff {delay_secs:.1}s"),
             },
             PipelineEvent::SegmentFailedPermanent { segment_id, error } => Self {
-                kind: EventKind::SegmentFailedPermanent,
+                kind: EventKindGql::SegmentFailedPermanent,
                 job_id: Some(segment_id.file_id.job_id.0),
                 file_id: Some(segment_id.file_id.to_string()),
                 message: error.clone(),
             },
             PipelineEvent::GlobalPaused => Self {
-                kind: EventKind::GlobalPaused,
+                kind: EventKindGql::GlobalPaused,
                 job_id: None,
                 file_id: None,
                 message: "all downloads paused".into(),
             },
             PipelineEvent::GlobalResumed => Self {
-                kind: EventKind::GlobalResumed,
+                kind: EventKindGql::GlobalResumed,
                 job_id: None,
                 file_id: None,
                 message: "all downloads resumed".into(),
             },
             PipelineEvent::PhaseProgressUpdated { job_id } => Self {
-                kind: EventKind::PhaseProgressUpdated,
+                kind: EventKindGql::PhaseProgressUpdated,
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: "phase progress updated".into(),
             },
             _ => Self {
-                kind: EventKind::SegmentCommitted,
+                kind: EventKindGql::SegmentCommitted,
                 job_id: None,
                 file_id: None,
                 message: format!("{event:?}"),
@@ -1574,6 +1580,49 @@ pub struct DiskUsage {
     pub free_bytes: u64,
 }
 
+// Whether a news server is asked first.
+crate::wire_word::wire_words! {
+    ServerTier {
+        Primary => "PRIMARY",
+        Backup => "BACKUP",
+    }
+}
+
+// How the pool holds a news server.
+crate::wire_word::wire_words! {
+    ServerHealthState {
+        Healthy => "healthy",
+        Degraded => "degraded",
+        CoolingDown => "cooling_down",
+        Disabled => "disabled",
+    }
+}
+
+impl From<weaver_server_core::operations::RecordedServerState> for ServerHealthState {
+    fn from(state: weaver_server_core::operations::RecordedServerState) -> Self {
+        use weaver_server_core::operations::RecordedServerState as Recorded;
+        match state {
+            Recorded::Healthy => Self::Healthy,
+            Recorded::Degraded => Self::Degraded,
+            Recorded::CoolingDown => Self::CoolingDown,
+            Recorded::Disabled => Self::Disabled,
+        }
+    }
+}
+
+// What a news server is doing.
+crate::wire_word::wire_words! {
+    ServerActivity {
+        Downloading => "downloading",
+        Idle => "idle",
+        Preparing => "preparing",
+        OverLimit => "over_limit",
+        CoolingDown => "cooling_down",
+        Degraded => "degraded",
+        Disabled => "disabled",
+    }
+}
+
 /// Live health for one configured news server, derived from the NNTP connection pool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
 #[graphql(complex)]
@@ -1584,15 +1633,15 @@ pub struct ServerHealth {
     pub label: String,
     /// "PRIMARY" for every fill server on the top priority level, "BACKUP"
     /// for every other server (lower levels and backfill servers).
-    pub tier: String,
+    pub tier: ServerTier,
     /// One of "healthy", "degraded", "cooling_down", "disabled".
-    pub state: String,
+    pub state: ServerHealthState,
     /// What this server is doing right now, as one word a rail can lead with:
     /// "downloading", "idle", "preparing", "over_limit", "cooling_down",
     /// "degraded" or "disabled". A bare connection fraction reads as a fault
     /// when the pool is deliberately holding back, so the state is the
     /// headline and the counts are the detail.
-    pub activity: String,
+    pub activity: ServerActivity,
     /// When the current activity is expected to end, if the daemon knows:
     /// the holdoff deadline while "over_limit", the cooldown deadline while
     /// "cooling_down". Absent for every activity that has no deadline.
@@ -1686,7 +1735,7 @@ impl ServerHealth {
             .data_opt::<Option<std::sync::Arc<weaver_server_core::operations::UsageRecorder>>>()?
             .as_ref()?;
         let (state, since) = recorder.server_state_since(self.server_id?)?;
-        if state != self.state {
+        if ServerHealthState::from(state) != self.state {
             return None;
         }
         u64::try_from(since)
@@ -1785,31 +1834,31 @@ pub(crate) fn pinned_address_in(
 // requests: a backup whose sockets sit open behind a busy primary is not
 // preparing anything, the job simply has no work for it yet.
 pub(crate) fn server_activity(
-    state: &str,
+    state: ServerHealthState,
     holdoff_active: bool,
     work_waiting: bool,
     pool_busy: bool,
     connections_open: u32,
     connections_busy: u32,
-) -> &'static str {
+) -> ServerActivity {
     match state {
-        "disabled" => return "disabled",
-        "cooling_down" => return "cooling_down",
-        _ => {}
+        ServerHealthState::Disabled => return ServerActivity::Disabled,
+        ServerHealthState::CoolingDown => return ServerActivity::CoolingDown,
+        ServerHealthState::Healthy | ServerHealthState::Degraded => {}
     }
     if holdoff_active {
-        return "over_limit";
+        return ServerActivity::OverLimit;
     }
-    if state == "degraded" {
-        return "degraded";
+    if state == ServerHealthState::Degraded {
+        return ServerActivity::Degraded;
     }
     if connections_busy > 0 {
-        return "downloading";
+        return ServerActivity::Downloading;
     }
     if connections_open > 0 && work_waiting && !pool_busy {
-        return "preparing";
+        return ServerActivity::Preparing;
     }
-    "idle"
+    ServerActivity::Idle
 }
 
 #[cfg(test)]
@@ -1821,45 +1870,45 @@ mod tests {
     #[test]
     fn a_switched_off_server_outranks_every_other_signal() {
         assert_eq!(
-            server_activity("disabled", true, true, true, 8, 8),
-            "disabled"
+            server_activity(ServerHealthState::Disabled, true, true, true, 8, 8),
+            ServerActivity::Disabled
         );
         assert_eq!(
-            server_activity("cooling_down", true, true, true, 8, 8),
-            "cooling_down"
+            server_activity(ServerHealthState::CoolingDown, true, true, true, 8, 8),
+            ServerActivity::CoolingDown
         );
     }
 
     #[test]
     fn a_running_holdoff_outranks_degraded_and_the_socket_counts() {
         assert_eq!(
-            server_activity("healthy", true, true, true, 1, 0),
-            "over_limit"
+            server_activity(ServerHealthState::Healthy, true, true, true, 1, 0),
+            ServerActivity::OverLimit
         );
         assert_eq!(
-            server_activity("degraded", true, true, true, 4, 4),
-            "over_limit"
+            server_activity(ServerHealthState::Degraded, true, true, true, 4, 4),
+            ServerActivity::OverLimit
         );
     }
 
     #[test]
     fn degraded_outranks_the_socket_counts() {
         assert_eq!(
-            server_activity("degraded", false, true, true, 4, 4),
-            "degraded"
+            server_activity(ServerHealthState::Degraded, false, true, true, 4, 4),
+            ServerActivity::Degraded
         );
     }
 
     #[test]
     fn held_open_sockets_with_no_request_read_as_preparing_only_while_work_waits() {
         assert_eq!(
-            server_activity("healthy", false, true, false, 4, 0),
-            "preparing"
+            server_activity(ServerHealthState::Healthy, false, true, false, 4, 0),
+            ServerActivity::Preparing
         );
         // The pool's keep-alive after a finished download is not preparation.
         assert_eq!(
-            server_activity("healthy", false, false, false, 4, 0),
-            "idle"
+            server_activity(ServerHealthState::Healthy, false, false, false, 4, 0),
+            ServerActivity::Idle
         );
     }
 
@@ -1867,20 +1916,26 @@ mod tests {
     fn idle_sockets_behind_a_busy_server_are_idle_not_preparing() {
         // A backup with open sockets while the primary carries the requests
         // is not fetching anything; the job has no work for it yet.
-        assert_eq!(server_activity("healthy", false, true, true, 8, 0), "idle");
+        assert_eq!(
+            server_activity(ServerHealthState::Healthy, false, true, true, 8, 0),
+            ServerActivity::Idle
+        );
     }
 
     #[test]
     fn busy_sockets_read_as_downloading_and_none_reads_as_idle() {
         assert_eq!(
-            server_activity("healthy", false, true, true, 4, 1),
-            "downloading"
+            server_activity(ServerHealthState::Healthy, false, true, true, 4, 1),
+            ServerActivity::Downloading
         );
         assert_eq!(
-            server_activity("healthy", false, false, true, 4, 1),
-            "downloading"
+            server_activity(ServerHealthState::Healthy, false, false, true, 4, 1),
+            ServerActivity::Downloading
         );
-        assert_eq!(server_activity("healthy", false, true, false, 0, 0), "idle");
+        assert_eq!(
+            server_activity(ServerHealthState::Healthy, false, true, false, 0, 0),
+            ServerActivity::Idle
+        );
     }
 
     #[test]
@@ -1888,7 +1943,7 @@ mod tests {
         let event =
             PipelineEventGql::from(&PipelineEvent::PhaseProgressUpdated { job_id: JobId(42) });
 
-        assert_eq!(event.kind, EventKind::PhaseProgressUpdated);
+        assert_eq!(event.kind, EventKindGql::PhaseProgressUpdated);
         assert_eq!(event.job_id, Some(42));
         assert_eq!(event.file_id, None);
     }

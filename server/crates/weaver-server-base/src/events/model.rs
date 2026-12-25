@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::jobs::ids::{JobId, NzbFileId, SegmentId, ServerId};
+use crate::jobs::job_failure::JobFailure;
 use weaver_model::files::FileRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +59,7 @@ pub enum PipelineEvent {
     // Job failed permanently.
     JobFailed {
         job_id: JobId,
-        error: String,
+        failure: JobFailure,
     },
 
     // ---- Download stage ----
@@ -336,6 +337,14 @@ pub enum PipelineEvent {
         listing: String,
     },
 
+    // A failed job's delivery that could not all go back from its staging
+    // directory to its working directory: what is left stays staged, the
+    // job's for as long as it has a record.
+    StagedDeliveryLeft {
+        job_id: JobId,
+        left: StagedLeft,
+    },
+
     // ---- File classification (discovered during download) ----
     // A file's role was identified or updated.
     FileClassified {
@@ -371,6 +380,32 @@ pub fn recovery_set_unused_message(set: &str, reason: &str) -> String {
         _ => "of an unnamed reason",
     };
     format!("recovery set {set} was not used: {why}")
+}
+
+// Why a failed job's delivery is left in its staging directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedLeft {
+    // Other files hold the names of this many staged entries.
+    NamesTaken { entries: u32 },
+    // The staging directory could not be read, or an entry not moved.
+    MoveFailed,
+}
+
+// What a job's history says of a delivery left in its staging directory.
+pub fn staged_delivery_left_message(left: StagedLeft) -> String {
+    match left {
+        StagedLeft::NamesTaken { entries: 1 } => {
+            "1 delivered entry stays in the staging folder: its name is taken in the working folder"
+                .to_string()
+        }
+        StagedLeft::NamesTaken { entries } => format!(
+            "{entries} delivered entries stay in the staging folder: their names are taken in the working folder"
+        ),
+        StagedLeft::MoveFailed => {
+            "delivered files stay in the staging folder: they could not be moved to the working folder"
+                .to_string()
+        }
+    }
 }
 
 // What a job's history and its log say of a file whose CRC32 disagrees
