@@ -139,7 +139,7 @@ impl Held {
     pub(super) async fn delete_entry_of(&self, job_id: JobId) -> Option<SchedulerError> {
         let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
             &self.rig.db,
-            &self.rig.dir.path().join("work"),
+            &Location::local(self.rig.dir.path().join("work")),
             &[],
             std::collections::BTreeSet::from([job_id]),
             true,
@@ -778,7 +778,7 @@ async fn an_archive_leaves_a_folder_a_torrent_has_files_in() {
     let dir = held.rig.dir.path().join("jobs/set");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.bin"), &a).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, nzb).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), nzb).unwrap();
     held.rig
         .db
         .insert_job_history(&history_row(nzb, &dir, crate::jobs::Protocol::Nzb))
@@ -958,7 +958,7 @@ impl Held {
         let going = going.to_vec();
         tokio::task::spawn_blocking(move || {
             db.mark_torrents_retiring(&going).unwrap();
-            let finished = finish_retiring(&db, &work).unwrap();
+            let finished = finish_retiring(&db, &Location::local(&work)).unwrap();
             assert_eq!(finished.len(), going.len());
             let archived = db.archive_retiring_torrents(finished);
             assert_eq!(archived.written.len(), going.len());
@@ -1094,7 +1094,7 @@ async fn a_file_a_usenet_entry_lists_goes_with_a_torrent_over_it() {
     let file = dir.join("a.bin");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(&file, &a).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, nzb).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), nzb).unwrap();
     let db = &held.rig.db;
     db.insert_job_history(&history_row(nzb, &dir, crate::jobs::Protocol::Nzb))
         .unwrap();
@@ -1151,7 +1151,8 @@ async fn an_entry_takes_the_files_another_entry_lists() {
                 false => vec![vec![held.source], vec![twin]],
             };
             for ids in turns {
-                let (db, work) = (&held.rig.db, held.rig.dir.path().join("work"));
+                let db = &held.rig.db;
+                let work = Location::local(held.rig.dir.path().join("work"));
                 let last = ids.contains(&twin);
                 let ids = ids.into_iter().collect();
                 if archived {

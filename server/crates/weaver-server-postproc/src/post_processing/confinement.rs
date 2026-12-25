@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 // Interpreters Weaver itself keeps, under the data directory.
 pub const RUNTIMES_DIR: &str = "runtimes";
@@ -354,12 +355,14 @@ pub fn path_rules(
 
 // The path the kernel will judge, or the path as given when it is not there.
 pub fn on_disk(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    super::canonical(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 // Whether a file or directory is at `path` itself, and not a link to one.
 pub fn in_place(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|held| held.is_dir() || held.is_file())
+    Disk::local()
+        .stat_entry_blocking(&Location::local(path))
+        .is_ok_and(|held| held.is_folder() || held.is_plain_file())
 }
 
 // The file a bare command name runs, looked up as the spawn will look it up.
@@ -371,7 +374,11 @@ pub fn locate_program(program: &Path, search: Option<&std::ffi::OsStr>) -> PathB
         .into_iter()
         .flat_map(std::env::split_paths)
         .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            Disk::local()
+                .stat_blocking(&Location::local(candidate))
+                .is_ok_and(|held| held.is_plain_file())
+        })
         .unwrap_or_else(|| program.to_path_buf())
 }
 
@@ -452,19 +459,20 @@ pub fn left_over_temp_dirs(data_dir: &Path) -> Vec<PathBuf> {
     if !SUPPORTED {
         return Vec::new();
     }
-    std::fs::read_dir(data_dir.join(SCRIPT_TEMP_DIR))
+    Disk::local()
+        .list_blocking(&Location::local(data_dir.join(SCRIPT_TEMP_DIR)))
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| entry.path())
+        .filter_map(|entry| entry.at().into_owned().into_local().ok())
         .collect()
 }
 
 // Remove a run's temporary directory and everything in it.
 pub fn remove_temp_dir(directory: &Path) {
-    match std::fs::remove_dir_all(directory) {
+    match Disk::local().remove_dir_all_blocking(&Location::local(directory)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => {
             tracing::warn!(%error, "could not remove a script's temporary directory");
         }

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_disk::store::Location;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -54,7 +55,7 @@ const MATROSKA_HEAD: &[u8] =
     b"\x1A\x45\xDF\xA3\xA3\x42\x86\x81\x01\x42\x82\x88matroska\x42\x87\x81\x04";
 
 fn delivered_names(root: &Path) -> Vec<String> {
-    let mut names: Vec<String> = scan_delivery(root, SCAN_BOUNDS)
+    let mut names: Vec<String> = scan_delivery(&Location::local(root), SCAN_BOUNDS)
         .unwrap()
         .into_iter()
         .map(|(name, _)| name)
@@ -175,7 +176,7 @@ async fn an_obfuscated_member_takes_the_job_name() {
 
     let renamed = rename_obfuscated_members(
         JobId(1),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Silver Horizon 2024"),
         &PostProcessingSettings::default(),
     )
@@ -206,7 +207,7 @@ async fn a_folder_that_cannot_be_read_leaves_every_name_as_it_is() {
 
     let renamed = rename_obfuscated_members(
         JobId(1),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Silver Horizon 2024"),
         &PostProcessingSettings::default(),
     )
@@ -245,7 +246,7 @@ async fn a_delivery_past_a_bound_of_the_listing_leaves_every_name_as_it_is() {
         if let Some(past) = past {
             write_file(root.path(), past, 640 * MIB);
         }
-        match (scan_delivery(root.path(), at), bound) {
+        match (scan_delivery(&Location::local(root.path()), at), bound) {
             (Ok(files), None) => assert_eq!(files.len(), 3),
             (Err(NotListed::NotAllSeen(met)), Some(bound)) => assert_eq!(met, bound),
             (other, _) => panic!("{past:?}: {other:?}"),
@@ -255,7 +256,7 @@ async fn a_delivery_past_a_bound_of_the_listing_leaves_every_name_as_it_is() {
         let renamed = rename_obfuscated_members_within(
             at,
             JobId(1),
-            root.path(),
+            &Location::local(root.path()),
             &plan("Silver Horizon 2024"),
             &PostProcessingSettings::default(),
         )
@@ -280,7 +281,7 @@ async fn a_delivery_deeper_than_the_pass_reads_leaves_every_name_as_it_is() {
 
     let renamed = rename_obfuscated_members(
         JobId(1),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Silver Horizon 2024"),
         &PostProcessingSettings::default(),
     )
@@ -298,7 +299,7 @@ async fn a_member_named_after_a_cleaned_job_name_reports_the_full_name() {
 
     let renamed = rename_obfuscated_members(
         JobId(11),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Silver Horizon: Part 2"),
         &PostProcessingSettings::default(),
     )
@@ -322,10 +323,10 @@ async fn a_member_named_after_a_cleaned_job_name_reports_the_full_name() {
 // stopped being copied into each one: the plan built with the job's full
 // name, every rename carrying its `full_to`.
 fn reference_renames(root: &Path, job_display_name: &str) -> Vec<FileRename> {
-    let files = scan_delivery(root, SCAN_BOUNDS).unwrap();
+    let files = scan_delivery(&Location::local(root), SCAN_BOUNDS).unwrap();
     let extensions: Vec<_> = files
         .iter()
-        .map(|(relative_path, _)| content_extension(root, relative_path))
+        .map(|(relative_path, _)| content_extension(&Location::local(root), relative_path))
         .collect();
     let entries: Vec<DeliveredFile<'_>> = files
         .iter()
@@ -374,7 +375,7 @@ async fn full_names_record_as_before_and_an_over_cap_title_is_not_copied_per_fil
         lay_out_full_name_delivery(root.path());
         let renamed = rename_obfuscated_members(
             JobId(31),
-            root.path(),
+            &Location::local(root.path()),
             &plan(title),
             &PostProcessingSettings::default(),
         )
@@ -432,7 +433,7 @@ async fn a_readable_member_is_left_alone() {
 
     let renamed = rename_obfuscated_members(
         JobId(2),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Quiet Harbour"),
         &PostProcessingSettings::default(),
     )
@@ -452,7 +453,7 @@ async fn an_obfuscated_job_name_refuses_the_pass() {
 
     let renamed = rename_obfuscated_members(
         JobId(3),
-        root.path(),
+        &Location::local(root.path()),
         &plan("2c0837e5fa42c8cfb5d5e583168a2af4"),
         &PostProcessingSettings::default(),
     )
@@ -473,7 +474,7 @@ async fn a_disc_structure_delivery_is_never_touched() {
 
     let renamed = rename_obfuscated_members(
         JobId(4),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Silver Horizon"),
         &PostProcessingSettings::default(),
     )
@@ -499,7 +500,7 @@ async fn an_unreachable_release_index_falls_through_to_the_job_name() {
 
     let renamed = rename_obfuscated_members(
         JobId(5),
-        root.path(),
+        &Location::local(root.path()),
         &plan_with_srrdb("Silver Horizon 2024", "Yb5drZSkNi20UCMkb.mkv", 0x1234_5678),
         &PostProcessingSettings::default(),
     )
@@ -565,7 +566,7 @@ async fn a_release_index_hit_outranks_the_job_name() {
 
     let renamed = rename_obfuscated_members(
         JobId(8),
-        root.path(),
+        &Location::local(root.path()),
         &plan,
         &PostProcessingSettings::default(),
     )
@@ -596,7 +597,7 @@ async fn a_job_name_that_is_already_the_member_name_plans_nothing() {
 
     let renamed = rename_obfuscated_members(
         JobId(6),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Yb5drZSkNi20UCMkb"),
         &PostProcessingSettings::default(),
     )
@@ -614,9 +615,13 @@ async fn an_executable_payload_keeps_its_name_with_the_policy_off() {
         ..PostProcessingSettings::default()
     };
 
-    let renamed =
-        rename_obfuscated_members(JobId(9), root.path(), &plan("Silver Horizon"), &policy_off)
-            .await;
+    let renamed = rename_obfuscated_members(
+        JobId(9),
+        &Location::local(root.path()),
+        &plan("Silver Horizon"),
+        &policy_off,
+    )
+    .await;
 
     assert_eq!(renamed.len(), 0);
     assert_eq!(
@@ -634,8 +639,13 @@ async fn a_payload_the_policy_refuses_keeps_its_name() {
         ..PostProcessingSettings::default()
     };
 
-    let renamed =
-        rename_obfuscated_members(JobId(10), root.path(), &plan("Silver Horizon"), &policy).await;
+    let renamed = rename_obfuscated_members(
+        JobId(10),
+        &Location::local(root.path()),
+        &plan("Silver Horizon"),
+        &policy,
+    )
+    .await;
 
     assert_eq!(renamed.len(), 0);
     assert_eq!(
@@ -656,7 +666,7 @@ async fn an_obfuscated_extensionless_member_keeps_its_name_when_the_policy_refus
 
     let renamed = rename_obfuscated_members(
         JobId(14),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Silver Horizon S01E03"),
         &policy,
     )
@@ -688,8 +698,13 @@ async fn a_readable_extensionless_member_keeps_its_name_when_the_policy_refuses_
         ..PostProcessingSettings::default()
     };
 
-    let renamed =
-        rename_obfuscated_members(JobId(15), root.path(), &plan("Quiet Harbour"), &policy).await;
+    let renamed = rename_obfuscated_members(
+        JobId(15),
+        &Location::local(root.path()),
+        &plan("Quiet Harbour"),
+        &policy,
+    )
+    .await;
 
     assert_eq!(renamed.len(), 0);
     assert_eq!(
@@ -705,7 +720,7 @@ async fn an_extensionless_member_takes_the_job_name_and_its_content_extension() 
 
     let renamed = rename_obfuscated_members(
         JobId(12),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Silver Horizon S01E03"),
         &PostProcessingSettings::default(),
     )
@@ -737,7 +752,7 @@ async fn a_readable_extensionless_member_takes_its_content_extension() {
 
     let renamed = rename_obfuscated_members(
         JobId(13),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Quiet Harbour"),
         &PostProcessingSettings::default(),
     )
@@ -762,7 +777,7 @@ async fn an_extensionless_member_of_unknown_content_keeps_its_name() {
 
     let renamed = rename_obfuscated_members(
         JobId(14),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Quiet Harbour"),
         &PostProcessingSettings::default(),
     )
@@ -787,7 +802,7 @@ async fn a_member_with_a_real_extension_keeps_it_whatever_its_content() {
 
     let renamed = rename_obfuscated_members(
         JobId(15),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Quiet Harbour"),
         &PostProcessingSettings::default(),
     )
@@ -809,7 +824,7 @@ async fn weaver_bookkeeping_is_not_part_of_the_delivery() {
 
     let renamed = rename_obfuscated_members(
         JobId(7),
-        root.path(),
+        &Location::local(root.path()),
         &plan("Silver Horizon"),
         &PostProcessingSettings::default(),
     )

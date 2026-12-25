@@ -14,7 +14,7 @@ import { Navigate, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Tabs } from "../../components/Tabs";
 import { PhoneChips } from "../../components/phone-chips";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import { TvTabs } from "../../components/tv-page";
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { withoutTorrentOnly } from "../../data/torrents-shown";
@@ -128,13 +128,12 @@ export function MonitoringRoute() {
     id === undefined
       ? DASHBOARDS[0]!
       : DASHBOARDS.find((entry) => entry.id === id);
-  const [note, setNote] = useState<HTMLElement | null>(null);
   const [controls, setControls] = useState<HTMLElement | null>(null);
   const [strip, setStrip] = useState<HTMLElement | null>(null);
   const [status, setStatus] = useState<HTMLElement | null>(null);
   const hosts = useMemo<ShellHosts>(
-    () => ({ note, controls, strip, status }),
-    [note, controls, strip, status],
+    () => ({ controls, strip, status }),
+    [controls, strip, status],
   );
   useEffect(() => {
     for (const entry of DASHBOARDS) {
@@ -162,7 +161,6 @@ export function MonitoringRoute() {
   return (
     <NextShell
       title={t("next.nav.monitoring")}
-      note={<span ref={setNote} className="contents" />}
       controls={<div ref={setControls} className="contents" />}
       railMiddle={<AttentionBlock />}
       railFooter={<UptimeBlock />}

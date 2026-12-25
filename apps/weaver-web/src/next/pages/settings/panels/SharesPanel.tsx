@@ -24,7 +24,7 @@ import { SecondaryButton, TextField } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RecordEditor } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { WorkingOverlay } from "../../../components/WorkingOverlay";
 import { formatSize } from "../../../data/format";
 import { settingsIds, testIds } from "../../../testids";

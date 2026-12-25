@@ -6,6 +6,7 @@
 // and nothing is read from the environment or a config file.
 
 use std::fmt;
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,7 +18,8 @@ use weaver_nntp::route_dialer::RouteDialer;
 use crate::buffer::PostingBuffer;
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
-use crate::driver::{PostFile, PostJob, PostProgress, post_files};
+use crate::driver::{PostFile, PostInput, PostJob, PostProgress, post_files};
+use crate::files::{Forward, StagingFiles};
 use crate::geometry::DEFAULT_ARTICLE_BYTES;
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
@@ -168,10 +170,14 @@ impl fmt::Display for BenchReport {
 // on `port`, on the direct loopback route, logged in when a login is given.
 // The password is read from its file with its trailing newline trimmed, and
 // no error carries it.
-pub fn bench_client(args: &BenchArgs) -> Result<NntpClient, String> {
+pub fn bench_client(args: &BenchArgs, files: &dyn StagingFiles) -> Result<NntpClient, String> {
     let login = match &args.login {
         Some(login) => {
-            let password = std::fs::read_to_string(&login.password_file).map_err(|error| {
+            let mut password = String::new();
+            let read = files
+                .open(&login.password_file)
+                .and_then(|file| Forward::from(&*file, 0).read_to_string(&mut password));
+            read.map_err(|error| {
                 format!(
                     "the password file {} could not be read: {}",
                     login.password_file.display(),
@@ -198,18 +204,20 @@ pub fn bench_client(args: &BenchArgs) -> Result<NntpClient, String> {
     ))
 }
 
-// Post `args`'s files through `client` on `clock`, write the NZB if asked,
+// Post `args`'s files, paths `files` opens, through `client` on `clock`, write the NZB if asked,
 // and say how long it took.
 pub fn run_bench<C: Clock>(
     args: &BenchArgs,
+    on_disk: &dyn StagingFiles,
     client: &NntpClient,
     clock: &C,
 ) -> Result<BenchReport, String> {
     let mut files = Vec::with_capacity(args.files.len());
     for path in &args.files {
-        let size = std::fs::metadata(path)
+        let size = on_disk
+            .look(path)
             .map_err(|error| format!("{}: {error}", path.display()))?
-            .len();
+            .len;
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -247,12 +255,27 @@ pub fn run_bench<C: Clock>(
     let progress = PostProgress::default();
     let cancel = PostCancel::new();
     let started = Instant::now();
-    let posted = post_files(&job, &lanes, clock, &buffer, &progress, &cancel)
-        .map_err(|error| error.to_string())?;
+    let posted = post_files(
+        PostInput {
+            job: &job,
+            source: on_disk,
+        },
+        &lanes,
+        clock,
+        &buffer,
+        &progress,
+        &cancel,
+    )
+    .map_err(|error| error.to_string())?;
     let wall_seconds = started.elapsed().as_secs_f64();
 
     if let Some(path) = &args.nzb {
-        std::fs::write(path, &posted.nzb)
+        on_disk
+            .open_to_write(path)
+            .and_then(|file| {
+                file.set_len(0)?;
+                file.write_all_at(0, &posted.nzb)
+            })
             .map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(BenchReport {

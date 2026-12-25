@@ -10,7 +10,6 @@
 // job: the one classifier both use tells the two apart.
 
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -28,6 +27,7 @@ use weaver_server_disk::operations::disk::{
 use weaver_server_disk::operations::room_wait::{Disk, Wants};
 use weaver_server_disk::operations::spend::Spend;
 use weaver_server_disk::pipeline::extraction::safety::ExtractionLimits;
+use weaver_server_disk::store::Location;
 use weaver_torrent::storage::HeldRoom;
 
 // Where a torrent's pieces land: the disk the folder they are written to
@@ -39,12 +39,12 @@ use weaver_torrent::storage::HeldRoom;
 pub struct Place {
     pub disk: Disk,
     // The folder the disk was chosen for.
-    pub dir: PathBuf,
+    pub dir: Location,
     reader: Option<CapacityReader>,
 }
 
 impl Place {
-    pub fn new(disk: Disk, dir: PathBuf, reader: Option<CapacityReader>) -> Self {
+    pub fn new(disk: Disk, dir: Location, reader: Option<CapacityReader>) -> Self {
         Self { disk, dir, reader }
     }
 
@@ -79,7 +79,7 @@ pub struct Room {
 // The folder the pieces go to, when it is set, and the disk they land on
 // once known: a place for another folder is no place.
 struct Spot {
-    aim: Option<PathBuf>,
+    aim: Option<Location>,
     place: Option<Place>,
     // What the torrent's start was promised on the place's disk, drawn as
     // its pieces land, by the account every job class keeps its room by.
@@ -97,14 +97,14 @@ impl Room {
             None,
             Some(Place::new(
                 Disk::Root(StorageRoot::Complete),
-                PathBuf::new(),
+                Location::local(""),
                 Some(free_disk),
             )),
         )
     }
 
     // A budget for pieces that go to `dir`, whose disk is not known yet.
-    pub fn aimed(limits: Arc<ExtractionLimits>, dir: PathBuf) -> Self {
+    pub fn aimed(limits: Arc<ExtractionLimits>, dir: Location) -> Self {
         Self::with(limits, Some(dir), None)
     }
 
@@ -113,7 +113,7 @@ impl Room {
         Self::with(limits, Some(place.dir.clone()), Some(place))
     }
 
-    fn with(limits: Arc<ExtractionLimits>, aim: Option<PathBuf>, place: Option<Place>) -> Self {
+    fn with(limits: Arc<ExtractionLimits>, aim: Option<Location>, place: Option<Place>) -> Self {
         Self {
             limits,
             spot: Mutex::new(Spot {
@@ -142,7 +142,7 @@ impl Room {
     // folder the pieces go to. While it is not, the look goes on, for the
     // folder named: one look at a time, and the latest folder wins. A move
     // that names a folder after this ends begins a look of its own.
-    pub fn finish_placing(&self) -> Result<(), PathBuf> {
+    pub fn finish_placing(&self) -> Result<(), Location> {
         let spot = self.locked();
         match &spot.aim {
             Some(aim) if spot.place.as_ref().is_none_or(|place| place.dir != *aim) => {
@@ -172,14 +172,14 @@ impl Room {
     // The pieces go to `dir` from now: a place known for another folder is
     // dropped, with the room in hand on it. Whether the disk of `dir` is to
     // be looked up.
-    pub fn aim(&self, dir: &Path) -> bool {
+    pub fn aim(&self, dir: &Location) -> bool {
         let mut spot = self.locked();
-        if spot.place.as_ref().is_some_and(|place| place.dir != dir) {
+        if spot.place.as_ref().is_some_and(|place| place.dir != *dir) {
             let left = spot.place.take();
             self.give_in_hand(left.as_ref());
             Self::give_start(&mut spot);
         }
-        spot.aim = Some(dir.to_path_buf());
+        spot.aim = Some(dir.clone());
         spot.place.is_none()
     }
 
@@ -710,6 +710,7 @@ impl Pieces for Intake {
 mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use weaver_server_disk::store::Location;
 
     use weaver_torrent::storage::write_refused;
 
@@ -1141,7 +1142,7 @@ mod tests {
             Arc::clone(&disk) as Arc<dyn Pieces>,
             Room::aimed(
                 Arc::new(ExtractionLimits::unbounded()),
-                PathBuf::from("/elsewhere"),
+                Location::local("/elsewhere"),
             ),
             hear,
         );
@@ -1156,8 +1157,8 @@ mod tests {
         assert_eq!(*said.lock().unwrap(), [Heard::NotBooked(4)]);
         let off = |dir: &str| {
             Place::new(
-                weaver_server_disk::operations::room_wait::Disk::Path(PathBuf::from(dir)),
-                PathBuf::from(dir),
+                weaver_server_disk::operations::room_wait::Disk::Path(Location::local(dir)),
+                Location::local(dir),
                 None,
             )
         };
@@ -1169,7 +1170,7 @@ mod tests {
         assert_eq!(reader.ledger().promised(), 0);
         assert_eq!(*disk.took.lock().unwrap(), [(1, 4)]);
         // Aimed at another folder, its place goes until that one is found.
-        assert!(intake.room().aim(Path::new("/moved")));
+        assert!(intake.room().aim(&Location::local("/moved")));
         assert!(intake.room().place().is_none());
     }
 }

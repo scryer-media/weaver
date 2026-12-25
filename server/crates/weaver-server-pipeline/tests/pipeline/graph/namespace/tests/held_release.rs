@@ -56,7 +56,7 @@ fn header_last(pieces: usize, piece: usize) -> HeaderLast {
     let dir = tempfile::tempdir().unwrap();
     let mut writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         Arc::new(HoldsAccountant::new(PLENTY)),
         CapacityReader::unknown(),
     );
@@ -163,7 +163,7 @@ fn placed_behind() -> PlacedBehind {
     let submitter = writers.test_submitter(&volume, 1);
     let mut writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         Arc::new(HoldsAccountant::new(PLENTY)),
         CapacityReader::unknown(),
     );
@@ -549,7 +549,7 @@ fn two_held() -> TwoHeld {
     let submitter = writers.test_submitter(&volume, 1);
     let mut writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         Arc::new(HoldsAccountant::new(PLENTY)),
         CapacityReader::unknown(),
     );
@@ -885,7 +885,7 @@ fn set_run(volumes: &[(String, Vec<u8>)], order: &[usize], pieces: usize) -> Set
     let dir = tempfile::tempdir().unwrap();
     let mut writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         Arc::new(HoldsAccountant::new(PLENTY)),
         CapacityReader::unknown(),
     );

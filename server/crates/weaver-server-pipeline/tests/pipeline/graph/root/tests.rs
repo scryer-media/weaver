@@ -6,6 +6,7 @@ use crate::jobs::queries::JobsQueries;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use weaver_server_disk::store::Location;
 
 use bytes::Bytes;
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant};
@@ -166,7 +167,7 @@ pub(in crate::pipeline::graph) fn job_through(
     }));
     let writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         accountant,
         CapacityReader::unknown(),
     )
@@ -2012,7 +2013,7 @@ async fn a_restored_job_keeps_its_graph_job_and_root_phase() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2404,7 +2405,7 @@ async fn the_field_checkpoint_restores_and_the_job_goes_on() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await

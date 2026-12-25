@@ -40,8 +40,6 @@ export interface PanelEntry {
   group?: PanelGroup;
   /** Translation key of the panel's name. */
   label: string;
-  /** Translation key of the mono subtitle beside the panel's title in the top bar, when it carries something the name does not. */
-  note?: string;
   /** Right-hand rail tag; `"count:providers"` resolves to the server count. */
   tag?: "beta" | "count:providers";
   /** The rail icon, from `ICONS`. */
@@ -73,7 +71,6 @@ export const PANEL_ENTRIES = [
   {
     slug: "servers",
     label: "next.settings.panel.servers",
-    note: "next.settings.panel.serversNote",
     tag: "count:providers",
     icon: "providers",
   },
@@ -102,7 +99,6 @@ export const PANEL_ENTRIES = [
     slug: "torrents/general",
     group: "torrents",
     label: "next.settings.panel.general",
-    note: "next.settings.panel.torrentsNote",
     icon: "general",
     torrentOnly: true,
   },

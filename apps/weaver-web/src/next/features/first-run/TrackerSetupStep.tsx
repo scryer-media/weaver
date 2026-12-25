@@ -227,7 +227,6 @@ export function TrackerSetupStep({
               known={patternsOf(data.trackerHosts)}
               locked={[]}
               lockedBy={null}
-              helperLines={false}
               onChange={(hostPatterns) =>
                 setForm((current) => withHosts(current, hostPatterns))
               }

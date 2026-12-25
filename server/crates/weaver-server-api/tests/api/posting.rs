@@ -1854,3 +1854,88 @@ async fn an_archive_password_is_read_by_an_admin_key_only() {
     assert_no_errors(&page);
     assert!(response_data(&page)["uploadJobs"]["items"][0]["archivePassword"].is_null());
 }
+
+// A base folder on a share is taken where it lies in the complete folder or
+// a category's, and kept as the share's text for it. Anywhere else, or with
+// an input outside it, it is refused as a local one is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_base_folder_on_a_share_is_checked_by_where_it_lies() {
+    use weaver_server_core::categories::CategoryConfig;
+    use weaver_server_disk::store::test_shares::TestShare;
+    use weaver_server_disk::store::{Disk, OpenMode};
+
+    let share = TestShare::installed(1 << 20);
+    for folder in ["complete", "books", "complete-not", "elsewhere"] {
+        let show = share.root().join(folder).join("show");
+        Disk::local().create_dir_all(show.clone()).await.unwrap();
+        let file = Disk::local()
+            .open(show.join("a.bin"), OpenMode::CreateNew)
+            .await
+            .unwrap();
+        tokio::task::spawn_blocking(move || file.write_all_at(0, &[7; 4096]).unwrap())
+            .await
+            .unwrap();
+    }
+    let harness = TestHarness::new_with_posting(true).await;
+    {
+        let mut config = harness.config.write().await;
+        config.complete_dir = Some("/smb/nas/Media/complete".to_owned());
+        let mut books = CategoryConfig::named("books".to_owned());
+        books.dest_dir = Some("/smb/nas/Media/books".to_owned());
+        config.categories = vec![books];
+    }
+    let mutation = |base: &str, input: &str| {
+        format!(
+            r#"mutation {{ createPostingJob(input: {{
+                name: "show", baseDir: {base:?}, inputs: [{input:?}],
+                overrides: {{ groups: ["alt.binaries.test"], from: "p <p@example.invalid>" }}
+            }}) {{ id }} }}"#
+        )
+    };
+
+    for (base, input) in [
+        ("/smb/nas/Media/complete", "show"),
+        ("/smb/nas/Media/complete/show", "./a.bin"),
+        ("/smb/nas/Media/complete/show", "."),
+        ("/smb/nas/Media/books", "/smb/nas/Media/books/show/a.bin"),
+    ] {
+        let response = harness
+            .execute_as(&mutation(base, input), CallerScope::Control)
+            .await;
+        assert_no_errors(&response);
+        let id = response_data(&response)["createPostingJob"]["id"]
+            .as_u64()
+            .unwrap();
+        let service = service(&harness);
+        let row = service.job(id).await.unwrap().unwrap();
+        assert_eq!(row.base_dir, base);
+        assert!(row.total_bytes >= 4096);
+    }
+
+    for (base, input, expected) in [
+        ("/smb/nas/Media/elsewhere", "show", "FORBIDDEN"),
+        ("/smb/nas/Media/complete-not", "show", "FORBIDDEN"),
+        ("/smb/nas/Media", "complete/show", "FORBIDDEN"),
+        ("/smb/nas/Media/complete/gone", "show", "INVALID_INPUT"),
+        ("/smb/nas/Media/complete/show/a.bin", ".", "INVALID_INPUT"),
+        ("/smb/nas/Media/complete/../books", "show", "INVALID_INPUT"),
+        ("/smb/nas/Media/complete", "../books/show", "INVALID_INPUT"),
+        (
+            "/smb/nas/Media/complete",
+            "/smb/nas/Media/books/show",
+            "INVALID_INPUT",
+        ),
+        ("/smb/nas/Media/complete", "/show", "INVALID_INPUT"),
+    ] {
+        let response = harness
+            .execute_as(&mutation(base, input), CallerScope::Control)
+            .await;
+        assert_eq!(code(&response).as_deref(), Some(expected), "{base} {input}");
+    }
+
+    // An administrator may post from any folder, as on this machine.
+    let response = harness
+        .execute(&mutation("/smb/nas/Media/elsewhere", "show"))
+        .await;
+    assert_no_errors(&response);
+}

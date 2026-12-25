@@ -6,6 +6,7 @@ use crate::jobs::handle::RestoreJobRequest;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::pipeline::queue::Change;
+use weaver_server_disk::store::Location;
 
 // How many restores one turn installs.
 pub(crate) const RESTORE_BATCH: usize = 32;
@@ -958,7 +959,7 @@ impl Pipeline {
         // written the figure in force stays until the next turn.
         if let Ok(config) = self.config.try_read() {
             let storage = &self.storage_capacity;
-            let folders: Vec<PathBuf> = config
+            let folders: Vec<Location> = config
                 .categories
                 .iter()
                 .map(|category| {
@@ -975,10 +976,8 @@ impl Pipeline {
             // they stand, and reads the device of one it had not heard of
             // on a thread of its own.
             storage.set_folders(&folders);
-            let write_mbps = storage.slowest_write_mbps(
-                &[self.intermediate_dir.as_path(), self.complete_dir.as_path()],
-                &folders,
-            );
+            let write_mbps =
+                storage.slowest_write_mbps(&[&self.intermediate_dir, &self.complete_dir], &folders);
             if self.applied_sequential_write_mbps != Some(write_mbps) {
                 self.applied_sequential_write_mbps = Some(write_mbps);
                 self.tuner.set_sequential_write_mbps(write_mbps);
@@ -1018,7 +1017,7 @@ impl Pipeline {
         {
             use crate::operations::StorageRoot;
             self.storage_capacity
-                .retarget(StorageRoot::Data, paths.data.clone());
+                .retarget(StorageRoot::Data, Location::local(&paths.data));
             self.storage_capacity
                 .retarget(StorageRoot::Intermediate, paths.intermediate.clone());
             self.storage_capacity

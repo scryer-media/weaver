@@ -43,6 +43,7 @@ use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::shares::SharesPersistenceQueries;
+use weaver_server_disk::store::{Cause, Disk, Location};
 use weaver_server_rules_store::RulesStore;
 
 use super::archive::{ManifestStep, ManifestTable};
@@ -562,17 +563,17 @@ fn script_directory(db: &Database) -> Result<(Option<String>, Vec<String>), Stri
         .map_err(|error| error.to_string())?;
     let mut scripts = Vec::new();
     if let Some(dir) = &dir {
-        match std::fs::read_dir(dir) {
+        match Disk::local().list_blocking(&Location::local(dir.as_str())) {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(|error| error.to_string())?;
-                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let name = entry.name().to_string_lossy().into_owned();
                     if !name.starts_with('.') {
                         scripts.push(name);
                     }
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.cause() == Cause::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
     }

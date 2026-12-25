@@ -10,6 +10,7 @@ use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 use tracing::warn;
 use weaver_graph::holds::HoldBudgets;
@@ -96,17 +97,14 @@ pub(crate) struct HostFacts {
 impl HostFacts {
     // Probes the real host. `working_dir` may not exist yet at startup, so
     // the nearest existing ancestor answers for its filesystem.
-    pub(crate) fn probe(
-        working_dir: &std::path::Path,
-        resident_default_cap_bytes: Option<u64>,
-    ) -> Self {
+    pub(crate) fn probe(working_dir: &Location, resident_default_cap_bytes: Option<u64>) -> Self {
         let working_fs_total_bytes = match crate::operations::StorageCapacity::read_nearest_now(
             working_dir,
         ) {
             Ok(space) => Some(space.total_bytes),
             Err(error) => {
                 warn!(
-                    path = %working_dir.display(),
+                    path = %working_dir,
                     error = %error,
                     "working directory capacity is unknown; hold limits fall back to their defaults"
                 );
@@ -1206,7 +1204,7 @@ pub struct GraphBudget {
     pub written: tokio::sync::mpsc::UnboundedSender<super::engine::Said>,
     pub outside: Arc<super::engine::Outside>,
     // The directory the job's own scratch goes under.
-    pub work: std::path::PathBuf,
+    pub work: Location,
     // The decode pool every job shares.
     pub decode: Arc<super::engine::DecodePool>,
     // What decode windows took from the disk `work` is on.

@@ -33,8 +33,6 @@
 // fetches again, whole, every one of them that is not whole.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -55,6 +53,7 @@ use super::graph::metadata::RecoveryFormat;
 use super::{DecodeResult, DecodedChunk, Pipeline};
 use crate::jobs::model::JobArticles;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
 
 // Bound directory scanning and check-file buffering so a hostile or huge
 // directory or check file cannot exhaust memory or stall activation.
@@ -108,7 +107,7 @@ impl AdoptionGate {
 
 // A test callback given a file's index and its path on disk.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-pub type AdoptionFileHook = Arc<dyn Fn(u32, &Path) + Send + Sync>;
+pub type AdoptionFileHook = Arc<dyn Fn(u32, &Location) + Send + Sync>;
 
 // Deterministic test hook for observing adopted disk reads and gating the
 // reader between chunks without sleeps.
@@ -126,21 +125,21 @@ pub struct AdoptionTestHook {
 // Regular files found in `existing_dir` during activation.
 #[derive(Debug, Clone)]
 pub(crate) struct DiskEntry {
-    pub(crate) path: PathBuf,
+    pub(crate) path: Location,
     pub(crate) name: String,
     pub(crate) len: u64,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct DiskInventory {
-    pub(crate) dir: PathBuf,
+    pub(crate) dir: Location,
     pub(crate) entries: Vec<DiskEntry>,
     exact: HashMap<String, usize>,
     lower: HashMap<String, Option<usize>>,
 }
 
 impl DiskInventory {
-    pub(crate) fn from_entries(dir: PathBuf, entries: Vec<DiskEntry>) -> Self {
+    pub(crate) fn from_entries(dir: Location, entries: Vec<DiskEntry>) -> Self {
         let mut exact = HashMap::with_capacity(entries.len());
         let mut lower: HashMap<String, Option<usize>> = HashMap::with_capacity(entries.len());
         for (idx, entry) in entries.iter().enumerate() {
@@ -180,7 +179,7 @@ impl DiskInventory {
 #[derive(Debug, Clone)]
 pub(crate) struct AdoptedFile {
     pub(crate) file_index: u32,
-    pub(crate) path: PathBuf,
+    pub(crate) path: Location,
     pub(crate) filename: String,
     pub(crate) length: u64,
     // When the verified file was last modified, as its open handle said
@@ -308,7 +307,7 @@ struct SampledArticle {
 struct SampleCandidate {
     file_index: u32,
     filename: String,
-    disk_path: PathBuf,
+    disk_path: Location,
     disk_len: u64,
     ordinals: Vec<u32>,
     required: usize,
@@ -432,7 +431,7 @@ impl GatheredInput {
 struct SampleVerifyCandidate {
     file_index: u32,
     filename: String,
-    disk_path: PathBuf,
+    disk_path: Location,
     disk_len: u64,
     ordinals: Vec<u32>,
     samples: Vec<SampledArticle>,
@@ -440,14 +439,14 @@ struct SampleVerifyCandidate {
 
 // Verify `dir` still resolves to itself (no symlink swap or deletion) and list
 // regular files directly inside it. Runs on a blocking thread.
-pub(crate) fn scan_disk_inventory(dir: &Path) -> Option<DiskInventory> {
+pub(crate) fn scan_disk_inventory(dir: &Location) -> Option<DiskInventory> {
     if !dir_resolves_to_itself(dir) {
         return None;
     }
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match Disk::local().list_blocking(dir) {
         Ok(entries) => entries,
         Err(error) => {
-            warn!(dir = %dir.display(), %error, "could not read existing directory for NZB adoption");
+            warn!(dir = %dir, %error, "could not read existing directory for NZB adoption");
             return None;
         }
     };
@@ -455,50 +454,52 @@ pub(crate) fn scan_disk_inventory(dir: &Path) -> Option<DiskInventory> {
     let mut files = Vec::new();
     for (count, entry) in entries.enumerate() {
         if count >= MAX_SCAN_ENTRIES {
-            warn!(dir = %dir.display(), limit = MAX_SCAN_ENTRIES, "existing directory exceeded scan entry limit");
+            warn!(dir = %dir, limit = MAX_SCAN_ENTRIES, "existing directory exceeded scan entry limit");
             break;
         }
         let Ok(entry) = entry else {
             continue;
         };
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        let Ok(look) = entry.stat_blocking() else {
             continue;
         };
-        if !meta.file_type().is_file() {
+        if !look.is_plain_file() {
             continue;
         }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        let Some(name) = entry.name().to_str().map(str::to_owned) else {
             continue;
         };
         files.push(DiskEntry {
-            path,
+            path: entry.at().into_owned(),
             name,
-            len: meta.len(),
+            len: look.len,
         });
     }
 
     if files.is_empty() {
         return None;
     }
-    Some(DiskInventory::from_entries(dir.to_path_buf(), files))
+    Some(DiskInventory::from_entries(dir.clone(), files))
 }
 
-fn dir_resolves_to_itself(dir: &Path) -> bool {
-    let Ok(resolved) = std::fs::canonicalize(dir) else {
-        warn!(dir = %dir.display(), "existing directory no longer exists or cannot be resolved");
+fn dir_resolves_to_itself(dir: &Location) -> bool {
+    let Ok(resolved) = Disk::local().canonicalize_blocking(dir) else {
+        warn!(dir = %dir, "existing directory no longer exists or cannot be resolved");
         return false;
     };
-    if resolved != dir {
+    if resolved != *dir {
         warn!(
-            dir = %dir.display(),
-            resolved = %resolved.display(),
+            dir = %dir,
+            resolved = %resolved,
             "refusing existing directory: folder no longer resolves to stored path"
         );
         return false;
     }
-    if !std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir()) {
-        warn!(dir = %dir.display(), "refusing existing directory: path is not a directory");
+    if !Disk::local()
+        .stat_blocking(&resolved)
+        .is_ok_and(|look| look.is_folder())
+    {
+        warn!(dir = %dir, "refusing existing directory: path is not a directory");
         return false;
     }
     true
@@ -751,9 +752,10 @@ fn collect_par2_metadata_packets(bytes: &[u8], out: &mut Vec<Par2Packet>) {
     }
 }
 
-fn is_unchanged_regular_file(path: &Path, expected_len: u64) -> bool {
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == expected_len)
+fn is_unchanged_regular_file(path: &Location, expected_len: u64) -> bool {
+    Disk::local()
+        .stat_entry_blocking(path)
+        .is_ok_and(|look| look.is_plain_file() && look.len == expected_len)
 }
 
 // Whether a file of `length` bytes streams as one slice per article within
@@ -763,12 +765,12 @@ fn slice_fits(length: u64, articles: usize) -> bool {
 }
 
 // Length and modification time of an open regular file, from its handle.
-fn handle_stamp(file: &std::fs::File) -> Option<(u64, SystemTime)> {
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() {
+fn handle_stamp(file: &DiskFile) -> Option<(u64, SystemTime)> {
+    let look = file.stat().ok()?;
+    if !look.is_plain_file() {
         return None;
     }
-    Some((meta.len(), meta.modified().ok()?))
+    Some((look.len, look.modified?))
 }
 
 // Open a candidate once and run `check` on that handle. The candidate is
@@ -776,25 +778,25 @@ fn handle_stamp(file: &std::fs::File) -> Option<(u64, SystemTime)> {
 // the handle's length and modification time after the check are those
 // before it; then its modification time is returned, for the reader.
 fn verify_on_one_handle(
-    path: &Path,
+    path: &Location,
     expected_len: u64,
-    check: impl FnOnce(&mut std::fs::File) -> bool,
+    check: impl FnOnce(&DiskFile) -> bool,
 ) -> Option<SystemTime> {
     if !is_unchanged_regular_file(path, expected_len) {
         return None;
     }
-    let mut file = std::fs::File::open(path).ok()?;
+    let file = Disk::local().open_blocking(path, OpenMode::Read).ok()?;
     let before = handle_stamp(&file)?;
-    if before.0 != expected_len || !check(&mut file) {
+    if before.0 != expected_len || !check(&file) {
         return None;
     }
     (handle_stamp(&file)? == before).then_some(before.1)
 }
 
-// Feed exactly `expected_len` bytes of `file` from where it stands to
+// Feed exactly `expected_len` bytes of `file` from its start to
 // `update`, failing when it ends early or holds more.
 fn read_whole(
-    file: &mut std::fs::File,
+    file: &DiskFile,
     expected_len: u64,
     mut update: impl FnMut(&[u8]),
 ) -> std::io::Result<()> {
@@ -804,7 +806,7 @@ fn read_whole(
         let want = usize::try_from(remaining)
             .unwrap_or(usize::MAX)
             .min(buf.len());
-        let read = file.read(&mut buf[..want])?;
+        let read = file.read_at(expected_len - remaining, &mut buf[..want])?;
         if read == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -814,7 +816,7 @@ fn read_whole(
         update(&buf[..read]);
         remaining -= read as u64;
     }
-    if file.read(&mut buf[..1])? != 0 {
+    if file.read_at(expected_len, &mut buf[..1])? != 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "existing file grew past expected length while hashing",
@@ -823,31 +825,33 @@ fn read_whole(
     Ok(())
 }
 
-fn hash_md5_16k(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<[u8; 16]> {
+fn hash_md5_16k(file: &DiskFile, expected_len: u64) -> std::io::Result<[u8; 16]> {
     let want = usize::try_from(expected_len)
         .unwrap_or(usize::MAX)
         .min(PAR2_PREFIX_BYTES);
     let mut buf = vec![0u8; want];
-    file.read_exact(&mut buf)?;
+    file.read_exact_at(0, &mut buf)?;
     Ok(par2_rs::checksum::md5(&buf))
 }
 
 // The 16 KiB hash of a file by path: a prefilter among same-length
 // candidates only, never what verifies one.
-fn hash_path_md5_16k(path: &Path, expected_len: u64) -> std::io::Result<[u8; 16]> {
-    hash_md5_16k(&mut std::fs::File::open(path)?, expected_len)
+fn hash_path_md5_16k(path: &Location, expected_len: u64) -> std::io::Result<[u8; 16]> {
+    hash_md5_16k(
+        &Disk::local().open_blocking(path, OpenMode::Read)?,
+        expected_len,
+    )
 }
 
-fn hash_md5(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<[u8; 16]> {
+fn hash_md5(file: &DiskFile, expected_len: u64) -> std::io::Result<[u8; 16]> {
     let mut hasher = FileHashState::new();
     read_whole(file, expected_len, |bytes| hasher.update(bytes))?;
     Ok(hasher.finalize())
 }
 
 // A PAR2 file description's hashes, both read on the one handle.
-fn par2_hashes_match(file: &mut std::fs::File, exp: &Par2Expectation) -> bool {
+fn par2_hashes_match(file: &DiskFile, exp: &Par2Expectation) -> bool {
     hash_md5_16k(file, exp.length).is_ok_and(|h| h == exp.hash_16k)
-        && file.rewind().is_ok()
         && hash_md5(file, exp.length).is_ok_and(|h| h == exp.hash_full)
 }
 
@@ -942,10 +946,7 @@ impl DiskPar2Hashes {
     }
 }
 
-fn hash_par3_fingerprint(
-    file: &mut std::fs::File,
-    expected_len: u64,
-) -> std::io::Result<Fingerprint> {
+fn hash_par3_fingerprint(file: &DiskFile, expected_len: u64) -> std::io::Result<Fingerprint> {
     let mut hasher = FingerprintHasher::new();
     read_whole(file, expected_len, |bytes| hasher.update(bytes))?;
     Ok(hasher.finalize())
@@ -1018,7 +1019,7 @@ impl DiskFingerprints {
     }
 }
 
-fn hash_crc32(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<u32> {
+fn hash_crc32(file: &DiskFile, expected_len: u64) -> std::io::Result<u32> {
     let mut hasher = crc_turbo::Digest::new(crc_turbo::CrcAlgorithm::Crc32IsoHdlc);
     read_whole(file, expected_len, |bytes| hasher.update(bytes))?;
     Ok(hasher.finalize() as u32)
@@ -1035,7 +1036,7 @@ fn verify_samples_on_disk(candidate: &SampleVerifyCandidate) -> Option<SystemTim
     })
 }
 
-fn samples_match(file: &mut std::fs::File, candidate: &SampleVerifyCandidate) -> bool {
+fn samples_match(file: &DiskFile, candidate: &SampleVerifyCandidate) -> bool {
     for sample in &candidate.samples {
         let Some(end) = sample.offset.checked_add(sample.bytes.len() as u64) else {
             return false;
@@ -1046,11 +1047,8 @@ fn samples_match(file: &mut std::fs::File, candidate: &SampleVerifyCandidate) ->
         if sample.is_last && end != candidate.disk_len {
             return false;
         }
-        if file.seek(SeekFrom::Start(sample.offset)).is_err() {
-            return false;
-        }
         let mut buf = vec![0u8; sample.bytes.len()];
-        if file.read_exact(&mut buf).is_err() {
+        if file.read_exact_at(sample.offset, &mut buf).is_err() {
             return false;
         }
         if buf != sample.bytes.as_ref() {
@@ -1105,7 +1103,7 @@ fn verify_candidates_blocking(
                     if exp.length == 0 || !slice_fits(exp.length, ordinals.len()) {
                         continue;
                     }
-                    let mut matched: Option<(PathBuf, SystemTime)> = None;
+                    let mut matched: Option<(Location, SystemTime)> = None;
 
                     // 1. Try matching by name first (exact, then unambiguous case-insensitive).
                     if let Some(entry) = inventory.find_by_name(filename)
@@ -1149,7 +1147,7 @@ fn verify_candidates_blocking(
                     if exp.length == 0 || !slice_fits(exp.length, ordinals.len()) {
                         continue;
                     }
-                    let mut matched: Option<(PathBuf, SystemTime)> = None;
+                    let mut matched: Option<(Location, SystemTime)> = None;
 
                     // 1. The file of that name, when its fingerprint is the one.
                     if let Some(idx) = inventory.index_by_name(filename)
@@ -1230,7 +1228,7 @@ fn verify_candidates_blocking(
                             false
                         }
                         Err(error) => {
-                            warn!(path = %entry.path.display(), %error, "failed to hash existing file for SFV verification");
+                            warn!(path = %entry.path, %error, "failed to hash existing file for SFV verification");
                             false
                         }
                     },
@@ -1281,7 +1279,7 @@ fn verify_candidates_blocking(
     if !adopted.is_empty() {
         let total_bytes: u64 = adopted.iter().map(|file| file.length).sum();
         info!(
-            dir = %inventory.dir.display(),
+            dir = %inventory.dir,
             adopted_files = adopted.len(),
             total_files = file_specs.len(),
             adopted_bytes = total_bytes,
@@ -1316,7 +1314,7 @@ pub(crate) fn spawn_adopted_reader(
                 continue;
             }
             let verified = Some((file.length, file.modified));
-            let mut reader = match std::fs::File::open(&file.path) {
+            let reader = match Disk::local().open_blocking(&file.path, OpenMode::Read) {
                 Ok(reader) if handle_stamp(&reader) == verified => reader,
                 Ok(_) => {
                     let _ = tx.blocking_send(AdoptedMessage::ReadFailed {
@@ -1359,7 +1357,7 @@ pub(crate) fn spawn_adopted_reader(
                 let chunk_len = base + u64::from((idx as u64) < rem);
                 let mut buf = vec![0u8; chunk_len as usize];
                 if chunk_len > 0
-                    && let Err(error) = reader.read_exact(&mut buf)
+                    && let Err(error) = reader.read_exact_at(offset, &mut buf)
                 {
                     let _ = tx.blocking_send(AdoptedMessage::ReadFailed {
                         job_id,
@@ -2181,6 +2179,7 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn make_par2_index(files: &[(&str, &[u8])]) -> Vec<u8> {
         let slice_size = 4096u64;
@@ -2237,24 +2236,28 @@ mod tests {
         out
     }
 
+    fn open(at: &Location) -> DiskFile {
+        Disk::local().open_blocking(at, OpenMode::Read).unwrap()
+    }
+
     #[test]
     fn exact_name_match_prefers_exact_and_rejects_ambiguous_case() {
         let dir = PathBuf::from("/tmp/test");
         let inv = DiskInventory::from_entries(
-            dir,
+            Location::local(dir),
             vec![
                 DiskEntry {
-                    path: PathBuf::from("/tmp/test/File.rar"),
+                    path: Location::local("/tmp/test/File.rar"),
                     name: "File.rar".to_string(),
                     len: 100,
                 },
                 DiskEntry {
-                    path: PathBuf::from("/tmp/test/file.rar"),
+                    path: Location::local("/tmp/test/file.rar"),
                     name: "file.rar".to_string(),
                     len: 200,
                 },
                 DiskEntry {
-                    path: PathBuf::from("/tmp/test/Unique.RAR"),
+                    path: Location::local("/tmp/test/Unique.RAR"),
                     name: "Unique.RAR".to_string(),
                     len: 300,
                 },
@@ -2288,7 +2291,7 @@ mod tests {
         // Obfuscated filename on disk for part03.rar:
         std::fs::write(canonical.join("a8f3b29c.bin"), &obf_data).unwrap();
 
-        let inv = scan_disk_inventory(&canonical).unwrap();
+        let inv = scan_disk_inventory(&Location::local(&canonical)).unwrap();
         let specs = vec![
             (0, "part01.rar".to_string(), vec![0, 1]),
             (1, "part02.rar".to_string(), vec![0, 1]),
@@ -2307,7 +2310,10 @@ mod tests {
         assert_eq!(adopted.len(), 2);
         assert_eq!(adopted[0].file_index, 0);
         assert_eq!(adopted[1].file_index, 2);
-        assert_eq!(adopted[1].path, canonical.join("a8f3b29c.bin"));
+        assert_eq!(
+            adopted[1].path,
+            Location::local(canonical.join("a8f3b29c.bin"))
+        );
     }
 
     // Files of one length under names the set does not know: each file's
@@ -2326,7 +2332,7 @@ mod tests {
         for (n, bytes) in contents.iter().enumerate() {
             std::fs::write(canonical.join(format!("f{n}")), bytes).unwrap();
         }
-        let inv = scan_disk_inventory(&canonical).unwrap();
+        let inv = scan_disk_inventory(&Location::local(&canonical)).unwrap();
         let same_length: Vec<usize> = (0..inv.entries.len()).collect();
         // What each entry holds, in the inventory's order, and the two that
         // share their 16 KiB there.
@@ -2334,7 +2340,7 @@ mod tests {
             .entries
             .iter()
             .map(|entry| {
-                let bytes = std::fs::read(&entry.path).unwrap();
+                let bytes = std::fs::read(entry.path.local_path().unwrap()).unwrap();
                 Par2Expectation {
                     length: 20_000,
                     hash_16k: par2_rs::checksum::md5(&bytes[..PAR2_PREFIX_BYTES]),
@@ -2368,7 +2374,7 @@ mod tests {
         assert_eq!(idx, later);
         assert_eq!(
             Some((20_000, modified)),
-            handle_stamp(&std::fs::File::open(&inv.entries[later].path).unwrap())
+            handle_stamp(&open(&inv.entries[later].path))
         );
         assert_eq!(hashes.by_length[&20_000].next, later + 1);
         let mut read: Vec<usize> = hashes.full.keys().copied().collect();
@@ -2377,8 +2383,8 @@ mod tests {
 
         // The others are read whole when asked for; nothing is hashed
         // twice, so the two already read are found with their files gone.
-        std::fs::remove_file(&inv.entries[earlier].path).unwrap();
-        std::fs::remove_file(&inv.entries[later].path).unwrap();
+        std::fs::remove_file(inv.entries[earlier].path.local_path().unwrap()).unwrap();
+        std::fs::remove_file(inv.entries[later].path.local_path().unwrap()).unwrap();
         for (idx, exp) in wanted.iter().enumerate() {
             let found = hashes.first_of_length(&inv, &same_length, exp, &go);
             assert_eq!(found.map(|(idx, _)| idx), Some(idx));
@@ -2422,7 +2428,7 @@ mod tests {
         std::fs::write(canonical.join("a.bin"), &good_data).unwrap();
         std::fs::write(canonical.join("b.bin"), &bad_disk).unwrap();
 
-        let inv = scan_disk_inventory(&canonical).unwrap();
+        let inv = scan_disk_inventory(&Location::local(&canonical)).unwrap();
         let specs = vec![
             (0, "a.bin".to_string(), vec![0, 1]),
             (1, "b.bin".to_string(), vec![0, 1]),
@@ -2490,7 +2496,7 @@ mod tests {
             std::fs::write(canonical.join(name), bytes).unwrap();
         }
 
-        let inv = scan_disk_inventory(&canonical).unwrap();
+        let inv = scan_disk_inventory(&Location::local(&canonical)).unwrap();
         let specs: Vec<(u32, String, Vec<u32>)> = set
             .iter()
             .enumerate()
@@ -2510,8 +2516,10 @@ mod tests {
         // What each file is expected to take, found by reading the folder:
         // its own name when that holds its bytes, else the first entry, in
         // the inventory's order, that does.
-        let holds = |entry: &DiskEntry, bytes: &[u8]| std::fs::read(&entry.path).unwrap() == bytes;
-        let expected: Vec<(u32, PathBuf)> = set
+        let holds = |entry: &DiskEntry, bytes: &[u8]| {
+            std::fs::read(entry.path.local_path().unwrap()).unwrap() == bytes
+        };
+        let expected: Vec<(u32, Location)> = set
             .iter()
             .enumerate()
             .filter_map(|(index, (name, bytes))| {
@@ -2521,7 +2529,7 @@ mod tests {
                     .map(|entry| (index as u32, entry.path.clone()))
             })
             .collect();
-        let got: Vec<(u32, PathBuf)> = adopted
+        let got: Vec<(u32, Location)> = adopted
             .iter()
             .map(|file| (file.file_index, file.path.clone()))
             .collect();
@@ -2531,13 +2539,13 @@ mod tests {
             got.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
             [0, 1, 3, 4]
         );
-        assert_eq!(got[1].1, canonical.join("b.bin"));
+        assert_eq!(got[1].1, Location::local(canonical.join("b.bin")));
         assert_eq!(got[0].1, got[3].1);
         for file in &adopted {
             assert_eq!(file.length, 12_000);
             assert_eq!(
                 Some((file.length, file.modified)),
-                handle_stamp(&std::fs::File::open(&file.path).unwrap())
+                handle_stamp(&open(&file.path))
             );
         }
     }
@@ -2553,11 +2561,11 @@ mod tests {
         for (n, bytes) in contents.iter().enumerate() {
             std::fs::write(canonical.join(format!("f{n}")), bytes).unwrap();
         }
-        let inv = scan_disk_inventory(&canonical).unwrap();
+        let inv = scan_disk_inventory(&Location::local(&canonical)).unwrap();
         let same_length: Vec<usize> = (0..inv.entries.len()).collect();
         let fingerprint_at = |idx: usize| {
-            let mut file = std::fs::File::open(&inv.entries[idx].path).unwrap();
-            hash_par3_fingerprint(&mut file, 5_000).unwrap()
+            let file = open(&inv.entries[idx].path);
+            hash_par3_fingerprint(&file, 5_000).unwrap()
         };
         let wanted: Vec<Fingerprint> = same_length.iter().map(|&idx| fingerprint_at(idx)).collect();
         let go = AtomicBool::new(false);
@@ -2581,12 +2589,12 @@ mod tests {
         assert_eq!(idx, 3);
         assert_eq!(
             Some((5_000, modified)),
-            handle_stamp(&std::fs::File::open(&inv.entries[3].path).unwrap())
+            handle_stamp(&open(&inv.entries[3].path))
         );
         assert_eq!(fingerprints.hashed.len(), 4);
 
         for entry in &inv.entries {
-            std::fs::remove_file(&entry.path).unwrap();
+            std::fs::remove_file(entry.path.local_path().unwrap()).unwrap();
         }
         for (idx, fingerprint) in wanted.iter().enumerate() {
             let found = fingerprints.first_of_length(&inv, 5_000, &same_length, fingerprint, &go);
@@ -2670,7 +2678,7 @@ mod tests {
         std::fs::write(canonical.join("good.bin"), &good).unwrap();
         std::fs::write(canonical.join("bad.bin"), &bad).unwrap();
 
-        let inv = scan_disk_inventory(&canonical).unwrap();
+        let inv = scan_disk_inventory(&Location::local(&canonical)).unwrap();
         let specs = vec![
             (0, "good.bin".to_string(), vec![0]),
             (1, "bad.bin".to_string(), vec![0]),
@@ -2700,7 +2708,7 @@ mod tests {
         std::fs::write(folder.join("file.bin"), b"hello").unwrap();
         let link = root.join("link");
         std::os::unix::fs::symlink(&folder, &link).unwrap();
-        assert!(scan_disk_inventory(&link).is_none());
-        assert!(scan_disk_inventory(&folder).is_some());
+        assert!(scan_disk_inventory(&Location::local(&link)).is_none());
+        assert!(scan_disk_inventory(&Location::local(&folder)).is_some());
     }
 }

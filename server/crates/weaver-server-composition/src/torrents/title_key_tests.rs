@@ -123,6 +123,7 @@ async fn a_magnet_is_keyed_by_the_name_its_metainfo_gives() {
             &[],
             None,
             &[],
+            &Default::default(),
         );
         assert_eq!(
             named.unwrap(),
@@ -196,6 +197,7 @@ async fn a_magnet_of_one_file_is_keyed_with_and_without_its_ending() {
             &[],
             None,
             &[],
+            &Default::default(),
         );
         assert_eq!(
             named.unwrap(),

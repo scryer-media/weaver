@@ -10,6 +10,7 @@ use weaver_server_core::post_processing::listing::{
     DiscoveredScript, ListingError, ScriptListing, list_scripts, resolve_script,
 };
 use weaver_server_core::post_processing::model::{ScriptAdapter, ScriptName};
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_import::{
     ImportedSchedule, ImportedScheduleAction, ImportedScript, SourceClient,
 };
@@ -218,7 +219,9 @@ impl<'a> NzbgetNames<'a> {
             let file = problem.name.as_str();
             if !names.files.contains(file)
                 && ScriptName::new(file).is_ok()
-                && folder.join(file).is_file()
+                && Disk::local()
+                    .stat_blocking(&Location::local(folder.join(file)))
+                    .is_ok_and(|found| found.is_plain_file())
             {
                 names.files.insert(file);
                 names.add_loose(file, true);

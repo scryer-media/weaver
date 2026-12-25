@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use weaver_server_composition::{JobId, JobStatus};
 use weaver_server_db::persistence::executor::blocking_call_probe;
@@ -358,10 +359,12 @@ async fn restart_with_a_row_naming_the_working_dir_claims_the_destination() {
     database(&pipeline).flush_write_queue().await.unwrap();
     let db = database(&pipeline).clone();
     let named = working_dir.clone();
-    tokio::task::spawn_blocking(move || db.update_active_job_output_dir(job_id, &named))
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        db.update_active_job_output_dir(job_id, &Location::local(&named))
+    })
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(
         database(&pipeline)
             .load_active_job(job_id)
@@ -447,9 +450,13 @@ async fn a_resumed_move_leaves_the_consumed_input_it_was_told_to_leave() {
     // One article a file.
     let working_dir =
         insert_active_job(&mut pipeline, job_id, spec(job_name, &posts, 1 << 20)).await;
-    stamp_working_dir(intermediate_dir_of(&pipeline), &working_dir, job_id)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_dir_of(&pipeline)),
+        &Location::local(&working_dir),
+        job_id,
+    )
+    .await
+    .unwrap();
     let works = drain_delivery_work(&mut pipeline, job_id);
     assert_eq!(works.len(), posts.len());
     deliver_posts(&mut pipeline, job_id, &works, &posts).await;
@@ -457,17 +464,20 @@ async fn a_resumed_move_leaves_the_consumed_input_it_was_told_to_leave() {
     // A consumed input the delivery cannot remove: a directory with an entry
     // in it, which no file removal takes away on any host or under any user.
     let (pinned_tx, pinned_rx) = std::sync::mpsc::channel();
-    before_spent_removal(&pipeline, move |spent: &[PathBuf]| {
-        let pinned = spent
-            .iter()
-            .find(|path| path.is_file())
-            .expect("the recovery set is spent before delivery")
-            .clone();
-        std::fs::remove_file(&pinned).unwrap();
-        std::fs::create_dir(&pinned).unwrap();
-        std::fs::write(pinned.join("held"), b"held").unwrap();
-        let _ = pinned_tx.send(pinned.file_name().unwrap().to_owned());
-    });
+    before_spent_removal(
+        &pipeline,
+        move |spent: &[weaver_server_disk::store::Location]| {
+            let pinned = spent
+                .iter()
+                .find(|path| path.is_file())
+                .expect("the recovery set is spent before delivery")
+                .clone();
+            std::fs::remove_file(&pinned).unwrap();
+            std::fs::create_dir(&pinned).unwrap();
+            std::fs::write(pinned.join("held"), b"held").unwrap();
+            let _ = pinned_tx.send(pinned.file_name().unwrap().to_owned());
+        },
+    );
     // The payload moves, and the move goes no further, as a restart would
     // have stopped it.
     let destination = complete_dir.join(sanitize_dirname(job_name));
@@ -526,9 +536,13 @@ async fn resumed_rename(job_id: JobId, job_name: &str, recovery_named: bool) -> 
     tokio::fs::write(working_dir.join("sidecar.nfo"), b"sidecar")
         .await
         .unwrap();
-    stamp_working_dir(&intermediate_dir, &working_dir, job_id)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(&intermediate_dir),
+        &Location::local(&working_dir),
+        job_id,
+    )
+    .await
+    .unwrap();
     // The payload moves first, whole, and the move goes no further, as the
     // restart would have stopped it.
     let large = vec![7u8; 12 * 1024 * 1024];

@@ -1,33 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fs::File;
 use std::io;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use super::StorageKind;
+use super::filesystem::NameRules;
 use super::host_share::HostShare;
 use super::reader::VolumeReads;
+use crate::store::{DiskFile, Location};
 
 // How a volume's writer starts the write-out of what it wrote to an open
 // file and waits for the write-out it started before
 // (`Volume::write_out`), given the file's path and handle.
-pub(crate) type WriteOut = Arc<dyn Fn(&Path, &File) -> io::Result<()> + Send + Sync>;
+pub(crate) type WriteOut = Arc<dyn Fn(&Location, &DiskFile) -> io::Result<()> + Send + Sync>;
 
-// The write-out of a volume whose first opened file is `file`: on Linux,
-// one for a share over the network (`writer::start_write_out`).
-#[cfg(target_os = "linux")]
-fn default_write_out(file: &File) -> Option<WriteOut> {
-    super::storage_kind::file_on_network(file)
+// The write-out of a volume whose first opened file is `file`: one where
+// the storage piles up unwritten pages.
+fn default_write_out(file: &DiskFile) -> Option<WriteOut> {
+    file.wants_write_out()
         .then(|| Arc::new(super::writer::start_write_out) as WriteOut)
-}
-
-// Elsewhere none: a share there was not seen to pile up unwritten pages.
-#[cfg(not(target_os = "linux"))]
-fn default_write_out(_: &File) -> Option<WriteOut> {
-    None
 }
 
 // The most of a volume's hard limit one write counts at once
@@ -130,6 +123,9 @@ pub struct Volume {
     // another disk's (`super::host_share`): set once, by whoever first
     // names the volume; unset on any other volume.
     host_share: OnceLock<HostShare>,
+    // The names its filesystem takes: set with the share, by whoever first
+    // names the volume.
+    name_rules: OnceLock<NameRules>,
 }
 
 // A volume writer's own counts. Each is one relaxed add per event.
@@ -428,7 +424,7 @@ impl Volume {
     pub(crate) fn of(place: Option<&super::Place>, label: String) -> Self {
         Self {
             disk: place.map(|place| place.disk.clone()),
-            device: place.map(|place| place.device),
+            device: place.and_then(|place| place.device),
             label,
             written_bytes: AtomicU64::new(0),
             write_nanos: AtomicU64::new(0),
@@ -455,6 +451,7 @@ impl Volume {
             write_out: OnceLock::new(),
             write_out_off: AtomicBool::new(false),
             host_share: OnceLock::new(),
+            name_rules: OnceLock::new(),
         }
     }
 
@@ -472,6 +469,17 @@ impl Volume {
         }
     }
 
+    // The names the volume's filesystem takes, from memory; no disk is
+    // looked at. The host's own before the volume was read.
+    pub fn name_rules(&self) -> NameRules {
+        self.name_rules.get().copied().unwrap_or(NameRules::HOST)
+    }
+
+    // Keep the names the volume's filesystem takes. The first answer stays.
+    pub fn takes_names(&self, rules: NameRules) {
+        let _ = self.name_rules.set(rules);
+    }
+
     // How the volume's writer starts the write-out of a file it wrote to:
     // found once, with `file`, the first file it opens on the volume, and
     // kept. On Linux a share over the network gets one: there a buffered
@@ -480,7 +488,7 @@ impl Volume {
     // behind for minutes. Nothing elsewhere, nor on a local disk, nor once
     // a write-out failed (`Volume::write_out_failed`). Called on the
     // writer's thread only.
-    pub(crate) fn write_out(&self, file: &File) -> Option<&WriteOut> {
+    pub(crate) fn write_out(&self, file: &DiskFile) -> Option<&WriteOut> {
         if self.write_out_off.load(Ordering::Relaxed) {
             return None;
         }
@@ -492,11 +500,11 @@ impl Volume {
     // A write-out on the volume failed with `error`, at `path`: none is
     // started on it again, and the first failure is logged. The write it
     // followed stands; nothing fails because of it.
-    pub(crate) fn write_out_failed(&self, path: &Path, error: &io::Error) {
+    pub(crate) fn write_out_failed(&self, path: &Location, error: &io::Error) {
         if !self.write_out_off.swap(true, Ordering::Relaxed) {
             tracing::warn!(
                 volume = %self.label,
-                path = %path.display(),
+                path = %path,
                 %error,
                 "a volume's writer could not start the write-out of a file on a share; it starts none on the volume again"
             );
@@ -508,7 +516,7 @@ impl Volume {
     #[cfg(test)]
     pub(crate) fn write_out_for_test(
         &self,
-        write_out: impl Fn(&Path, &File) -> io::Result<()> + Send + Sync + 'static,
+        write_out: impl Fn(&Location, &DiskFile) -> io::Result<()> + Send + Sync + 'static,
     ) {
         let set = self.write_out.set(Some(Arc::new(write_out)));
         assert!(set.is_ok(), "a volume's write-out is set once");

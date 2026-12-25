@@ -37,7 +37,7 @@ fn echo_job(count: u32, size: u32) -> (GraphJob, NodeId, Arc<Shelf>, tempfile::T
     }));
     let writer = NamespaceWriter::new(
         1,
-        directory.path().to_owned(),
+        weaver_server_disk::store::Location::local(directory.path().to_owned()),
         accountant,
         CapacityReader::unknown(),
     );

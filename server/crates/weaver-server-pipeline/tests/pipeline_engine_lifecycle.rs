@@ -5,6 +5,7 @@ mod pipeline {
     mod tests {
         mod engines {
             mod lifecycle;
+            mod on_a_share;
         }
     }
 }

@@ -17,7 +17,7 @@ import {
 import { CursorPager } from "../../../components/CursorPager";
 import { Icon, type IconName } from "../../../components/icons";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { leaveFromRow, useReturnToRow } from "../../../components/tv-page";
 import { EM_DASH, formatDate } from "../../../data/format";
 import { useWebhookApi } from "../../../features/webhooks/data";

@@ -45,8 +45,6 @@ export function SecretsPanel() {
       kind: "table",
       id: "secrets",
       title: t("next.settings.panel.secrets"),
-      noteIsHelp: true,
-      note: t("next.secrets.note"),
       columns: "minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 0.8fr)",
       headers: [
         t("next.secrets.name"),

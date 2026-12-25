@@ -5,12 +5,13 @@
 // its packet headers. The creator says which files it wrote, not where their
 // packets lie, so the file is walked once, header by header, past each body.
 
-use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
 use par2_rs::{PacketHeader, PacketType, Par2Error};
 use thiserror::Error;
+
+use crate::files::{Forward, SourceFiles};
 
 const HEADER_BYTES: usize = 64;
 
@@ -37,10 +38,15 @@ pub enum ScanError {
     Layout(#[from] LayoutError),
 }
 
-// The offsets, in order, of the recovery packets of the PAR2 file at `path`,
-// `size` bytes long.
-pub fn recovery_starts(path: &Path, size: u64) -> Result<Vec<u64>, ScanError> {
-    scan(File::open(path)?, size)
+// The offsets, in order, of the recovery packets of the PAR2 file `name`
+// below `files`, `size` bytes long.
+pub fn recovery_starts(
+    files: &dyn SourceFiles,
+    name: &Path,
+    size: u64,
+) -> Result<Vec<u64>, ScanError> {
+    let file = files.open(name)?;
+    scan(Forward::from(&*file, 0), size)
 }
 
 fn scan(file: impl Read + Seek, size: u64) -> Result<Vec<u64>, ScanError> {

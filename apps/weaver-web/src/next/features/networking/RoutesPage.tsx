@@ -14,7 +14,7 @@ import {
 import { SYSTEM_DNS_PROFILE_ID, dnsRouteProblem } from "@/lib/dns";
 import { cn } from "@/lib/utils";
 import { networkIds, testIds } from "@/next/testids";
-import { Dialog } from "../../components/Dialog";
+import { Dialog, DismissButton } from "../../components/Dialog";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import { Icon } from "../../components/icons";
 import { Cell } from "../../components/rows";
@@ -152,8 +152,6 @@ export function RoutesPage({
       id: "routes",
       title: t("next.networking.routes.title"),
       touchCards: true,
-      noteIsHelp: true,
-      note: t("next.networking.routes.note"),
       columns: "minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 1fr) 208px",
       headers: [
         <SortHeader
@@ -380,9 +378,7 @@ export function RouteDialog({
               {t("next.networking.testVia.title")}
             </SecondaryButton>
           ) : null}
-          <SecondaryButton onClick={onClose}>
-            {t("action.cancel")}
-          </SecondaryButton>
+          <DismissButton onClick={onClose}>{t("action.cancel")}</DismissButton>
           <PrimaryButton
             icon="save"
             disabled={busy || problem !== null || dnsProblem !== null}

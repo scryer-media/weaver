@@ -5,6 +5,7 @@ use std::io::{self, BufReader, Cursor, Read, Write};
 use std::path::Path;
 
 use weaver_nzb::{Nzb, NzbError};
+use weaver_server_disk::store::{Disk, Location};
 
 pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
@@ -116,7 +117,7 @@ pub fn compress_nzb_bytes(nzb_bytes: &[u8]) -> io::Result<Vec<u8>> {
 
 // Migration-only helper for absorbing legacy file-backed NZBs into DB blobs.
 pub fn load_persisted_nzb_storage_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let bytes = std::fs::read(path)?;
+    let bytes = Disk::local().read_blocking(&Location::local(path))?;
     compress_nzb_bytes(&bytes)
 }
 

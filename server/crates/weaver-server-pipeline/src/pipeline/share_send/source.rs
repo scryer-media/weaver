@@ -3,14 +3,12 @@
 
 // The files a send takes from a job's delivered folder.
 
-use std::io::{Read as _, Seek as _};
-use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
 use weaver_server_jobs::jobs::dir_markers::{OUTPUT_DIR_MARKER, WORKING_DIR_MARKER};
 use weaver_server_jobs::jobs::working_dir::WORKING_DIR_MARKER_UPGRADE;
 
-use crate::pipeline::completion::finalize::output::metadata_is_link_or_reparse;
 use crate::shares::{NamePolicy, NameRefused, SendFailure, ShareName, SharePath};
 
 #[derive(Debug, Clone)]
@@ -19,7 +17,7 @@ pub(super) struct SourceFile {
     pub(super) rel: String,
     // The same path, as names the share can hold.
     pub(super) names: Vec<ShareName>,
-    pub(super) path: PathBuf,
+    pub(super) path: Location,
     pub(super) size: u64,
     pub(super) modified: Option<SystemTime>,
 }
@@ -33,22 +31,21 @@ impl SourceFile {
 }
 
 // A folder's own name, never the path that leads to it.
-fn own_name(folder: &Path) -> String {
-    folder
-        .file_name()
-        .unwrap_or(folder.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+fn own_name(folder: &Location) -> String {
+    folder.file_name().map_or_else(
+        || folder.to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 // The files `walk` finds under `root`, on a thread that may block.
-pub(super) async fn files_under(root: PathBuf) -> Result<Vec<SourceFile>, SendFailure> {
+pub(super) async fn files_under(root: Location) -> Result<Vec<SourceFile>, SendFailure> {
     walked(root, walk).await
 }
 
 async fn walked(
-    root: PathBuf,
-    walk: impl FnOnce(&Path) -> Result<Vec<SourceFile>, SendFailure> + Send + 'static,
+    root: Location,
+    walk: impl FnOnce(&Location) -> Result<Vec<SourceFile>, SendFailure> + Send + 'static,
 ) -> Result<Vec<SourceFile>, SendFailure> {
     let file = own_name(&root);
     weaver_server_base::runtime::panic_trap::spawn_blocking(move || walk(&root))
@@ -59,7 +56,7 @@ async fn walked(
 // Every regular file under `root`, in a stable order. Links and Weaver's own
 // markers are not among them, and neither is what a link leads to. A name the
 // share cannot hold is refused here, before anything is sent. Blocking.
-pub(super) fn walk(root: &Path) -> Result<Vec<SourceFile>, SendFailure> {
+pub(super) fn walk(root: &Location) -> Result<Vec<SourceFile>, SendFailure> {
     let unread = |file: &str| SendFailure::LocalRead {
         file: if file.is_empty() {
             own_name(root)
@@ -67,19 +64,23 @@ pub(super) fn walk(root: &Path) -> Result<Vec<SourceFile>, SendFailure> {
             file.to_string()
         },
     };
-    let metadata = std::fs::symlink_metadata(root).map_err(|_| unread(""))?;
-    if metadata_is_link_or_reparse(&metadata) || !metadata.is_dir() {
+    let disk = Disk::local();
+    let stat = disk.stat_entry_blocking(root).map_err(|_| unread(""))?;
+    if stat.redirects || !stat.is_folder() {
         return Err(unread(""));
     }
     let mut files = Vec::new();
-    let mut folders = vec![(root.to_path_buf(), String::new(), Vec::new())];
+    let mut folders = vec![(root.clone(), String::new(), Vec::new())];
     while let Some((folder, folder_rel, folder_names)) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).map_err(|_| unread(&folder_rel))? {
+        for entry in disk
+            .list_blocking(&folder)
+            .map_err(|_| unread(&folder_rel))?
+        {
             let entry = entry.map_err(|_| unread(&folder_rel))?;
-            let name = entry.file_name();
-            if name == OUTPUT_DIR_MARKER
-                || name == WORKING_DIR_MARKER
-                || name == WORKING_DIR_MARKER_UPGRADE
+            let name = entry.name();
+            if *name == *OUTPUT_DIR_MARKER
+                || *name == *WORKING_DIR_MARKER
+                || *name == *WORKING_DIR_MARKER_UPGRADE
             {
                 continue;
             }
@@ -89,9 +90,8 @@ pub(super) fn walk(root: &Path) -> Result<Vec<SourceFile>, SendFailure> {
             } else {
                 format!("{folder_rel}/{shown}")
             };
-            let metadata = entry.metadata().map_err(|_| unread(&rel))?;
-            if metadata_is_link_or_reparse(&metadata) || !(metadata.is_dir() || metadata.is_file())
-            {
+            let stat = entry.stat_blocking().map_err(|_| unread(&rel))?;
+            if stat.redirects || !(stat.is_folder() || stat.is_plain_file()) {
                 continue;
             }
             let refused = |why| SendFailure::NameInvalid {
@@ -105,15 +105,15 @@ pub(super) fn walk(root: &Path) -> Result<Vec<SourceFile>, SendFailure> {
                 .map_err(refused)?;
             let mut names = folder_names.clone();
             names.push(share_name);
-            if metadata.is_dir() {
-                folders.push((entry.path(), rel, names));
+            if stat.is_folder() {
+                folders.push((entry.at().into_owned(), rel, names));
             } else {
                 files.push(SourceFile {
                     rel,
                     names,
-                    path: entry.path(),
-                    size: metadata.len(),
-                    modified: metadata.modified().ok(),
+                    path: entry.at().into_owned(),
+                    size: stat.len,
+                    modified: stat.modified,
                 });
             }
         }
@@ -124,17 +124,18 @@ pub(super) fn walk(root: &Path) -> Result<Vec<SourceFile>, SendFailure> {
 
 // A local file read one chunk at a time, each on a thread that may block.
 pub(super) struct LocalFile {
-    file: std::fs::File,
+    file: DiskFile,
+    // Where the next chunk starts.
+    at: u64,
     chunk: Vec<u8>,
 }
 
 impl LocalFile {
-    pub(super) async fn open(path: PathBuf, offset: u64) -> std::io::Result<Self> {
+    pub(super) async fn open(path: Location, offset: u64) -> std::io::Result<Self> {
         weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-            let mut file = std::fs::File::open(path)?;
-            file.seek(std::io::SeekFrom::Start(offset))?;
             Ok(Self {
-                file,
+                file: Disk::local().open_blocking(&path, OpenMode::Read)?,
+                at: offset,
                 chunk: Vec::new(),
             })
         })
@@ -145,10 +146,26 @@ impl LocalFile {
     // Fills the chunk with up to `most` bytes; it is empty at the file's end.
     pub(super) async fn next(mut self, most: u32) -> std::io::Result<Self> {
         weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-            self.chunk.clear();
-            (&mut self.file)
-                .take(u64::from(most))
-                .read_to_end(&mut self.chunk)?;
+            // Room for what the file still holds, and for a look past its end.
+            let left = self.file.len()?.saturating_sub(self.at);
+            let room = left.clamp(1, u64::from(most.max(1)));
+            self.chunk
+                .resize(usize::try_from(room).map_err(std::io::Error::other)?, 0);
+            let mut filled = 0;
+            while filled < self.chunk.len() {
+                match self
+                    .file
+                    .read_at(self.at + filled as u64, &mut self.chunk[filled..])
+                {
+                    Ok(0) => break,
+                    Ok(read) => filled += read,
+                    Err(error)
+                        if error.cause() == Cause::Other(std::io::ErrorKind::Interrupted) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            self.chunk.truncate(filled);
+            self.at += filled as u64;
             Ok(self)
         })
         .await
@@ -166,7 +183,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_walk_that_dies_names_the_jobs_folder_alone() {
-        let root = PathBuf::from("/srv/complete/tv/Slate Harbour");
+        let root = Location::local("/srv/complete/tv/Slate Harbour");
         let died = walked(root, |_| std::panic::resume_unwind(Box::new("died"))).await;
         assert_eq!(
             died.unwrap_err(),

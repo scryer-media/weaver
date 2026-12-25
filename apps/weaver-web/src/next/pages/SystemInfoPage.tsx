@@ -295,7 +295,6 @@ export function SystemInfoPage() {
     <MetricsSnapshotContext value={metrics}>
       <NextShell
         title={t("next.nav.systemInfo")}
-        note={t("next.system.note")}
         controls={
           <>
             <CopyReportButton
@@ -364,7 +363,7 @@ export function SystemInfoPage() {
               title={
                 error ? t("next.system.unavailable") : t("next.common.loading")
               }
-              body={error ? error.message : t("next.system.loadingBody")}
+              body={error ? error.message : undefined}
             />
           ) : (
             <>
@@ -399,10 +398,7 @@ export function SystemInfoPage() {
 
               <ApplicationUpgradeSection />
 
-              <SectionGroup
-                label={t("next.system.compute")}
-                note={t("next.system.computeNote")}
-              >
+              <SectionGroup label={t("next.system.compute")}>
                 <KeyValueRow
                   label={t("next.system.decoderTier")}
                   value={info.compute.decoderTier}
@@ -432,20 +428,14 @@ export function SystemInfoPage() {
               </SectionGroup>
 
               {info.compute.kernels.length > 0 ? (
-                <SectionGroup
-                  label={t("next.system.kernels")}
-                  note={t("next.system.kernelsNote")}
-                >
+                <SectionGroup label={t("next.system.kernels")}>
                   {info.compute.kernels.map((entry) => (
                     <KernelRow key={entry.component} entry={entry} />
                   ))}
                 </SectionGroup>
               ) : null}
 
-              <SectionGroup
-                label={t("next.system.memory")}
-                note={t("next.system.memoryNote")}
-              >
+              <SectionGroup label={t("next.system.memory")}>
                 <KeyValueRow
                   label={t("next.system.totalMemory")}
                   value={formatSize(info.memory.totalBytes)}
@@ -469,10 +459,7 @@ export function SystemInfoPage() {
                 <ArticleCacheRow />
               </SectionGroup>
 
-              <SectionGroup
-                label={t("next.system.primaryStorage")}
-                note={t("next.system.primaryStorageNote")}
-              >
+              <SectionGroup label={t("next.system.primaryStorage")}>
                 <KeyValueRow
                   label={t("next.system.filesystem")}
                   value={info.primaryStorage.filesystem}
@@ -487,10 +474,7 @@ export function SystemInfoPage() {
                 />
               </SectionGroup>
 
-              <SectionGroup
-                label={t("next.system.volumes")}
-                note={t("next.system.volumesNote")}
-              >
+              <SectionGroup label={t("next.system.volumes")}>
                 {info.volumes.length === 0 ? (
                   <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
                     {t("next.system.noVolumes")}
@@ -533,10 +517,7 @@ export function SystemInfoPage() {
                 )}
               </SectionGroup>
 
-              <SectionGroup
-                label={t("next.system.configuredStorage")}
-                note={t("next.system.configuredStorageNote")}
-              >
+              <SectionGroup label={t("next.system.configuredStorage")}>
                 {info.configuredStorage.length === 0 ? (
                   <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
                     {t("next.system.noStorage")}

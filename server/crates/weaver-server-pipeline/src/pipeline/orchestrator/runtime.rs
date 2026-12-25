@@ -15,6 +15,7 @@ use weaver_server_base::runtime::hardware_profile::AndroidMemory;
 use weaver_server_base::runtime::shutdown_steps::{
     bounded_shutdown_step, waited_shutdown_step, waited_shutdown_write,
 };
+use weaver_server_disk::store::{Disk, Location};
 
 const UU_SPOOL_MIN_BYTES: usize = 64 * 1024 * 1024;
 const UU_SPOOL_MAX_BYTES: u64 = 4 << 30;
@@ -85,8 +86,8 @@ impl Pipeline {
         backlog_base_bytes: usize,
         profile: SystemProfile,
         data_dir: PathBuf,
-        intermediate_dir: PathBuf,
-        complete_dir: PathBuf,
+        intermediate_dir: Location,
+        complete_dir: Location,
         total_connections: usize,
         write_buf_max_pending: usize,
         mut initial_history: Vec<JobInfo>,
@@ -129,17 +130,16 @@ impl Pipeline {
             // force at startup, and every hold setting is resolved once and
             // held for the life of the pipeline.
             let resident_default_cap = tuning.direct_store_resident_default_cap_bytes;
+            let dir = intermediate_dir.clone();
+            let host = tokio::task::spawn_blocking(move || {
+                crate::pipeline::graph::limits::HostFacts::probe(&dir, resident_default_cap)
+            })
+            .await?;
             (
                 hardware_profile,
                 webrtc,
                 tuning,
-                crate::pipeline::graph::limits::HoldSettings::resolve(
-                    &cfg,
-                    crate::pipeline::graph::limits::HostFacts::probe(
-                        &intermediate_dir,
-                        resident_default_cap,
-                    ),
-                ),
+                crate::pipeline::graph::limits::HoldSettings::resolve(&cfg, host),
                 Duration::from_secs(u64::from(cfg.propagation_delay_secs())),
                 cfg.bandwidth,
             )
@@ -209,19 +209,22 @@ impl Pipeline {
             "graph engine hold limits resolved"
         );
 
-        tokio::fs::create_dir_all(&data_dir).await?;
+        Disk::local()
+            .create_dir_all(Location::local(&data_dir))
+            .await
+            .map_err(std::io::Error::from)?;
         // No job lends a decode window yet: any in the data folder is a past
         // process's.
         weaver_server_disk::scratch::sweep_spare(&data_dir);
         // A download folder on a drive that is gone must not stop Weaver from
         // starting, or it could never be pointed at another one.
         for dir in [&intermediate_dir, &complete_dir] {
-            if let Err(error) = tokio::fs::create_dir_all(dir).await {
-                warn!(path = %dir.display(), error = %error, "download folder unavailable");
+            if let Err(error) = Disk::local().create_dir_all(dir.clone()).await {
+                warn!(path = %dir, error = %error, "download folder unavailable");
             }
         }
         let storage_capacity = Arc::new(crate::operations::StorageCapacity::start(
-            data_dir.clone(),
+            Location::local(&data_dir),
             intermediate_dir.clone(),
             complete_dir.clone(),
             startup_disk_work,
@@ -254,10 +257,14 @@ impl Pipeline {
                 crate::pipeline::graph::disk::VolumeProbes::stored(store)
             },
         );
-        let extraction_limits = Arc::new(ExtractionLimits::from_env_with_profile_ceiling(
-            &complete_dir,
-            profile_tuning.extraction_memory_bytes,
-        )?);
+        let dir = complete_dir.clone();
+        let extraction_memory = profile_tuning.extraction_memory_bytes;
+        let extraction_limits = Arc::new(
+            tokio::task::spawn_blocking(move || {
+                ExtractionLimits::from_env_with_profile_ceiling(&dir, extraction_memory)
+            })
+            .await??,
+        );
         let process_memory_budget =
             Arc::new(ProcessMemoryBudget::new(extraction_limits.max_memory_bytes));
 

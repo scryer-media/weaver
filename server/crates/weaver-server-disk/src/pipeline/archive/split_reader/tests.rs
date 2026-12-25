@@ -87,3 +87,39 @@ fn single_file() {
     reader.read_to_string(&mut buf).unwrap();
     assert_eq!(buf, "single file content");
 }
+
+// Parts read as one, wherever they are: across their edges, and past a seek.
+fn parts_read_as_one(folder: &Location) {
+    let parts: Vec<Location> = [
+        ("a.001", &b"ABCD"[..]),
+        ("a.002", b"EF"),
+        ("a.003", b"GHIJ"),
+    ]
+    .into_iter()
+    .map(|(name, bytes)| {
+        let at = folder.join(name);
+        Disk::local().write_blocking(&at, bytes).unwrap();
+        at
+    })
+    .collect();
+    let mut reader = SplitFileReader::open_at(&parts).unwrap();
+    let mut whole = Vec::new();
+    reader.read_to_end(&mut whole).unwrap();
+    assert_eq!(whole, b"ABCDEFGHIJ");
+    reader.seek(SeekFrom::Start(3)).unwrap();
+    let mut across = [0; 5];
+    reader.read_exact(&mut across).unwrap();
+    assert_eq!(&across, b"DEFGH");
+}
+
+#[test]
+fn parts_read_as_one_on_this_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    parts_read_as_one(&Location::local(dir.path()));
+}
+
+#[test]
+fn parts_read_as_one_on_a_share() {
+    let share = crate::store::test_shares::TestShare::installed(1 << 20);
+    parts_read_as_one(share.root());
+}

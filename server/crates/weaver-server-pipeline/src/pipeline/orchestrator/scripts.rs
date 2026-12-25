@@ -10,13 +10,21 @@ use crate::post_processing::facts::{DeletionReason, JobFacts};
 use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
-use crate::post_processing::model::{PipelineOutcome, QueueEvent, ScriptEventLabel};
+use crate::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent, ScriptEventLabel};
 use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
+use weaver_server_disk::store::Location;
 
 // Each arrival script event raised, counted for the tests.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) static ADDED_SCRIPT_RAISES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+// `at` as a script is told it: its path on this machine, or the text a
+// share's location is written as.
+pub(crate) fn told_path(at: &Location) -> PathBuf {
+    at.local_path()
+        .map_or_else(|| PathBuf::from(at.to_string()), Path::to_path_buf)
+}
 
 // What a script is told of a queue job, whoever holds the job.
 struct ScriptJob<'a> {
@@ -27,7 +35,7 @@ struct ScriptJob<'a> {
     password: Option<&'a str>,
     total_bytes: u64,
     downloaded_bytes: u64,
-    working_dir: &'a std::path::Path,
+    working_dir: &'a Location,
 }
 
 impl ScriptJob<'_> {
@@ -40,8 +48,8 @@ impl ScriptJob<'_> {
             category: self.category.map(str::to_owned),
             group: None,
             source_url: crate::post_processing::scan::source_url(self.metadata),
-            working_directory: self.working_dir.to_path_buf(),
-            final_directory: self.working_dir.to_path_buf(),
+            working_directory: told_path(self.working_dir),
+            final_directory: told_path(self.working_dir),
             pipeline_outcome: PipelineOutcome::Succeeded,
             par_status: 0,
             unpack_status: 0,
@@ -50,6 +58,7 @@ impl ScriptJob<'_> {
                 password: self.password.map(str::to_owned),
                 total_bytes: self.total_bytes,
                 downloaded_bytes: self.downloaded_bytes,
+                directory_kind: DirectoryKind::of(self.working_dir),
                 ..Default::default()
             },
         }
@@ -64,6 +73,7 @@ impl SharedPipelineState {
         self.read_queue(|queue| {
             let view = queue.row(job_id)?.view(&queue.globals);
             let job = view.job();
+            let working_dir = Location::from_text(job.output_dir.as_deref()?);
             Some(
                 ScriptJob {
                     job_id,
@@ -73,7 +83,7 @@ impl SharedPipelineState {
                     password: job.password.as_deref(),
                     total_bytes: job.total_bytes,
                     downloaded_bytes: job.downloaded_bytes,
-                    working_dir: std::path::Path::new(job.output_dir.as_deref()?),
+                    working_dir: &working_dir,
                 }
                 .context(),
             )
@@ -113,7 +123,7 @@ impl Pipeline {
         &self,
         job_id: JobId,
         spec: &crate::JobSpec,
-        working_dir: &std::path::Path,
+        working_dir: &Location,
         downloaded_bytes: u64,
         event: QueueEvent,
     ) -> EventContext {
@@ -128,8 +138,8 @@ impl Pipeline {
             working_dir,
         }
         .context();
-        job.compatibility.intermediate_dir = Some(self.intermediate_dir.clone());
-        job.compatibility.complete_dir = Some(self.complete_dir.clone());
+        job.compatibility.intermediate_dir = Some(told_path(&self.intermediate_dir));
+        job.compatibility.complete_dir = Some(told_path(&self.complete_dir));
         job.compatibility.data_dir = Some(self.script_data_dir.clone());
         EventContext::from_job(&job, event)
     }
@@ -447,7 +457,7 @@ impl Pipeline {
                         );
                     }
                     if let Some(directory) = &effects.directory {
-                        state.working_dir = directory.clone();
+                        state.working_dir = Location::local(directory);
                     }
                 }
                 if effects.marked_bad

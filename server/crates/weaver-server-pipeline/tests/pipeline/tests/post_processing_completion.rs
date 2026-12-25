@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
+use weaver_server_disk::store::Location;
 
 use weaver_server_composition::operations::recover_server_state;
 use weaver_server_composition::post_processing::{
@@ -654,7 +655,7 @@ async fn restart_between_final_move_and_first_script_resumes_scripts_on_delivere
     let startup = recover_server_state(
         database(&restored),
         &temp.path().join("data"),
-        &intermediate_dir,
+        &Location::local(&intermediate_dir),
     )
     .await
     .unwrap();
@@ -858,7 +859,7 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
     let startup = recover_server_state(
         database(&restored),
         &temp.path().join("data"),
-        &intermediate_dir,
+        &Location::local(&intermediate_dir),
     )
     .await
     .unwrap();
@@ -938,4 +939,134 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
         "{:?}",
         finished.status
     );
+}
+
+// What a script writes of what it was handed: where its folder is, the
+// folder in Weaver's own variable and in `$folder`, and where it runs.
+fn reporting_script(header: &str, folder: &str) -> String {
+    format!(
+        "#!/bin/sh\n{header}printf '%s\\n' \"$WEAVER_DIRECTORY_KIND\" \"$WEAVER_DIRECTORY\" \"{folder}\" \"$(pwd -P)\" > \"$0.told\"\nexit 0\n"
+    )
+}
+
+// A job delivered to `complete`: each of its scripts, of either client's
+// style, starts and is told `kind` and the folder as it is written. It runs
+// in the folder when that is on this machine, else in Weaver's data folder.
+async fn scripts_are_told_where_the_output_is(complete: &Location, kind: &str) {
+    use weaver_server_composition::post_processing::events::run_event;
+    use weaver_server_composition::post_processing::model::ScriptStatus;
+    use weaver_server_pipeline::pipeline::tests::{
+        new_direct_pipeline_at_roots, script_fixture::queue_context,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline_at_roots(
+        data.clone(),
+        temp.path().join("intermediate"),
+        PathBuf::from(complete.to_string()),
+        temp.path().join("weaver.db"),
+        16 * 1024 * 1024,
+        0,
+        None,
+    )
+    .await;
+    let nzbget = "### NZBGET POST-PROCESSING/QUEUE SCRIPT ###\n";
+    let names = ["bare.sh", "nzbget.sh"];
+    let scripts = install_scripts(
+        &mut pipeline,
+        &temp,
+        &[
+            (names[0], &reporting_script("", "$SAB_COMPLETE_DIR")),
+            (names[1], &reporting_script(nzbget, "$NZBPP_DIRECTORY")),
+        ],
+    )
+    .await;
+
+    let job_id = JobId(10091);
+    insert_delivered_job(&mut pipeline, job_id, "lantern", "lantern.bin", b"payload").await;
+    // While it is assembled here its folder is on this machine, wherever it
+    // is delivered.
+    let context = queue_context(&pipeline, job_id, QueueEvent::NzbDownloaded).unwrap();
+    assert_eq!(context.facts.directory_kind.as_str(), "local");
+    start_move_to_complete(&mut pipeline, job_id).await.unwrap();
+    settle_moves(&mut pipeline).await;
+    // The event a script on a queue trigger is run for, raised of the job
+    // where it now is.
+    let mut queued = queue_context(&pipeline, job_id, QueueEvent::NzbMarked).unwrap();
+    loop {
+        match TerminalEvent::receive(&mut pipeline).await {
+            TerminalEvent::Started(started) => terminal_started(&mut pipeline, started),
+            TerminalEvent::Done(done) => {
+                let report = done.report().unwrap();
+                assert_eq!(
+                    report.summary,
+                    PostProcessingSummary::Succeeded,
+                    "{report:?}"
+                );
+                assert_eq!(report.results.len(), names.len());
+                done.deliver(&mut pipeline);
+                break;
+            }
+            _ => panic!("unexpected terminal post-processing event"),
+        }
+    }
+
+    let folder = complete.join("lantern");
+    let runs_in = folder.local_path().unwrap_or(&data).canonicalize().unwrap();
+    let told = format!("{kind}\n{folder}\n{folder}\n{}\n", runs_in.display());
+    let reported = |name: &str| {
+        let report = scripts.join(format!("{name}.told"));
+        let text = std::fs::read_to_string(&report).unwrap();
+        std::fs::remove_file(report).unwrap();
+        text
+    };
+    for name in names {
+        assert_eq!(reported(name), told, "{name}");
+    }
+
+    for (name, header) in names.into_iter().zip(["", nzbget]) {
+        std::fs::write(
+            scripts.join(name),
+            reporting_script(header, "$NZBNA_DIRECTORY"),
+        )
+        .unwrap();
+        database(&pipeline)
+            .create_script_instance(ScriptInstanceDraft::new(
+                ScriptName::new(name).unwrap(),
+                InstanceTrigger::Queue(QueueEvent::NzbMarked),
+            ))
+            .unwrap();
+    }
+    let results = run_event(
+        database(&pipeline),
+        &mut queued,
+        "where-the-output-is",
+        None,
+        Some(temp.path().join("supervisor.sh")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(results.len(), names.len());
+    for result in &results {
+        assert_eq!(result.status, ScriptStatus::Succeeded, "{result:?}");
+    }
+    for name in names {
+        assert_eq!(reported(name), told, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn scripts_run_for_a_job_delivered_to_a_share_and_are_told_so() {
+    let share = weaver_server_disk::store::test_shares::TestShare::installed(1 << 26);
+    scripts_are_told_where_the_output_is(&share.root().join("complete"), "share").await;
+    assert!(!std::path::Path::new("/smb").exists());
+}
+
+#[tokio::test]
+async fn scripts_run_for_a_job_delivered_here_and_are_told_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let complete = Location::local(dir.path().join("complete"));
+    scripts_are_told_where_the_output_is(&complete, "local").await;
 }

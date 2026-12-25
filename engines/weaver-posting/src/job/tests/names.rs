@@ -236,7 +236,7 @@ fn each_rule_cleans_its_name_and_the_job_posts_with_par3() {
             .iter()
             .find(|file| file.name == set_name)
             .unwrap();
-        assert_eq!(file.path, root.0.join("set").join(raw));
+        assert_eq!(file.path, Path::new("set").join(raw));
         assert_eq!(file.posted, posted);
     }
 
@@ -301,7 +301,7 @@ fn an_empty_file_is_cleaned_for_par3() {
     write(&root.0, "set/nul", b"");
     let plan = plan_with(&root.0, with_recovery(Obfuscation::None, Recovery::Par3)).unwrap();
     assert_eq!(plan.empty_files, ["_nul"]);
-    assert_eq!(plan.empty_paths, [root.0.join("set/nul")]);
+    assert_eq!(plan.empty_paths, [Path::new("set/nul")]);
     assert_eq!(plan.renames.count, 1);
     assert_eq!(plan.renames.listed[0].to, None);
     let posted = post(&plan);

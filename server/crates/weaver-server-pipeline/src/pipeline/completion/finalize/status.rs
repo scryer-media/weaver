@@ -70,7 +70,7 @@ impl Pipeline {
     pub(crate) fn persist_active_runtime_at(
         &self,
         job_id: JobId,
-        output_dir: Option<std::path::PathBuf>,
+        output_dir: Option<weaver_server_disk::store::Location>,
     ) -> Option<tokio::sync::oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>>
     {
         let values = self.active_runtime_values(job_id)?;
@@ -130,7 +130,7 @@ impl Pipeline {
         &self,
         job_id: JobId,
         values: ActiveRuntimeValues,
-        output_dir: Option<std::path::PathBuf>,
+        output_dir: Option<weaver_server_disk::store::Location>,
     ) -> Option<tokio::sync::oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>>
     {
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -145,7 +145,7 @@ impl Pipeline {
                     .map(|state| state.working_dir.clone()),
                 _ => None,
             })
-            .map(|dir| dir.to_string_lossy().into_owned());
+            .map(|dir| dir.to_string());
         // The moving row keeps what the delivery ruled, in the same
         // statement: a restart from here on has no graph to ask.
         let post_processing_outcome = (values.status == "moving")

@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 weaver-server-core = { path = "../weaver-server-core", default-features = false }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-import = { path = "../weaver-server-import" }
 weaver-server-rules = { path = "../weaver-server-rules" }
 weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
@@ -50,6 +51,8 @@ tempfile = { workspace = true }
 lzma-turbo = { workspace = true, features = ["enc"] }
 # The NZB archives the staging tests upload.
 zip = { workspace = true }
+# A share held in memory, for a posting job whose folder is on one.
+weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support"] }
 # A tracker rule's certificate and key, made in-test.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 # The loopback NNTP and HTTP sources the speed test tests run against.

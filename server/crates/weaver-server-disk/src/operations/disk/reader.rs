@@ -324,6 +324,7 @@ impl Reading {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::Location;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::channel;
@@ -508,23 +509,19 @@ mod tests {
         let submitter = writers.test_submitter(&volume, 1);
         let reads = VolumeReads::of(StorageKind::Rotational);
         fn open(
-            path: &std::path::Path,
+            at: &crate::store::Location,
             _length: Option<u64>,
-            _: Option<&std::path::Path>,
+            _: Option<&crate::store::Location>,
         ) -> std::io::Result<Opened> {
             Ok(Opened {
-                file: std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(path)?,
+                file: crate::store::Disk::local()
+                    .open_blocking(at, crate::store::OpenMode::ReadWrite)?,
                 length: None,
                 steps: OpenSteps::default(),
             })
         }
         let create = || Create {
-            path: path.clone(),
+            path: Location::local(path.clone()),
             length: None,
             open,
             within: None,
@@ -547,7 +544,12 @@ mod tests {
         assert!(submitter.barrier_at(seq).passed());
         assert_eq!(read, b"cdefghij");
         // The writer's own read after the same writes reads the same bytes.
-        assert_eq!(submitter.read_after(seq, path, 2, 8).unwrap(), read);
+        assert_eq!(
+            submitter
+                .read_after(seq, Location::local(path), 2, 8)
+                .unwrap(),
+            read
+        );
         assert_eq!(reads.turns().available_permits(), SPINNING_READERS);
     }
 }

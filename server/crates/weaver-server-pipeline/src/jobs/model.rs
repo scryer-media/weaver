@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use weaver_server_disk::store::Location;
 
 pub use weaver_server_composition::jobs::model::*;
 
@@ -88,7 +89,7 @@ pub struct JobState {
     pub delivery_left_behind: Vec<PathBuf>,
     // The working directory the final move delivers from: set when the move
     // begins, or read back from the row of a move a restart interrupted.
-    pub delivery_source: Option<PathBuf>,
+    pub delivery_source: Option<Location>,
     // The delivered path of the largest file a PAR2 or PAR3 set with
     // readable names describes, whose name the rename pass keeps: set from
     // the graph when the move begins, or read back from the row of a move a
@@ -96,7 +97,7 @@ pub struct JobState {
     pub delivery_recovery_named: Option<String>,
     // Per-job working directory (subdirectory under intermediate_dir).
     // All download/decode/verify/repair/extract I/O happens here.
-    pub working_dir: PathBuf,
+    pub working_dir: Location,
     // Bytes downloaded for this specific job.
     pub downloaded_bytes: u64,
     // What `downloaded_bytes` read as the job's last checkpoint was taken:
@@ -140,7 +141,7 @@ pub struct JobState {
     // Staging directory for extraction output (under complete_dir).
     // Extraction writes chunks and assembled files here instead of
     // working_dir, keeping local storage usage low for NFS setups.
-    pub staging_dir: Option<PathBuf>,
+    pub staging_dir: Option<Location>,
     // Shared decoded-byte counter for this job's category.
     //
     // Resolved once, when the job enters the pipeline, so the per-segment byte

@@ -13,6 +13,7 @@ use super::stored::{
     validate_storage_dir, write_metadata,
 };
 use crate::persistence::database_target::DatabaseTarget;
+use weaver_server_disk::store::{Disk, Location};
 
 // Settings key holding the version that last started against this database.
 // It is written as soon as the database opens, before first-run configuration
@@ -105,7 +106,10 @@ async fn read_settings(
             let path = target.sqlite_path().map_err(io_err)?.ok_or_else(|| {
                 BackupServiceError::Validation("SQLite backup has no path".into())
             })?;
-            if !path.exists() {
+            if !Disk::local()
+                .exists_blocking(&Location::local(&path))
+                .unwrap_or(false)
+            {
                 return Ok(None);
             }
             let options = sqlx::sqlite::SqliteConnectOptions::new()

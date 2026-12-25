@@ -26,7 +26,6 @@
 // The pass never fails a job. Every step degrades to "leave the name alone".
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +39,7 @@ use crate::jobs::working_dir::OUTPUT_DIR_MARKER;
 use crate::post_processing::model::PostProcessingSettings;
 use crate::proxies::{Consumer, FetchOptions, ProxyRuntime, RoutedBody, routed_fetch};
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
 // Public release index, queried by the CRC32 of a file inside the archives.
 pub(super) const SRRDB_API_BASE: &str = "https://api.srrdb.com/v1";
@@ -187,7 +187,7 @@ pub struct SrrdbInputs {
 // A payload it refuses, or an executable, is never named after the job.
 pub async fn rename_obfuscated_members(
     job_id: JobId,
-    root: &Path,
+    root: &Location,
     plan: &DeliveryNamingPlan,
     policy: &PostProcessingSettings,
 ) -> Vec<FileRename> {
@@ -198,12 +198,12 @@ pub async fn rename_obfuscated_members(
 pub async fn rename_obfuscated_members_within(
     bounds: ScanBounds,
     job_id: JobId,
-    root: &Path,
+    root: &Location,
     plan: &DeliveryNamingPlan,
     policy: &PostProcessingSettings,
 ) -> Vec<FileRename> {
     let files = {
-        let root = root.to_path_buf();
+        let root = root.clone();
         match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
             let files = scan_delivery(&root, bounds)?;
             let extensions: Vec<_> = files
@@ -316,7 +316,7 @@ pub async fn rename_obfuscated_members_within(
         return Vec::new();
     }
 
-    let root = root.to_path_buf();
+    let root = root.clone();
     match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
         apply_renames(job_id, &root, renames, unkept_full_names)
     })
@@ -637,41 +637,41 @@ async fn fetch_srrdb_release_on(
 // pass renames payload, and a link is not payload. A folder or an entry that
 // cannot be read fails the whole listing, and so does a delivery that goes
 // past one of `bounds`.
-pub fn scan_delivery(root: &Path, bounds: ScanBounds) -> Result<Vec<(String, u64)>, NotListed> {
+pub fn scan_delivery(root: &Location, bounds: ScanBounds) -> Result<Vec<(String, u64)>, NotListed> {
     let mut files = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), String::new(), 0u32)];
+    let mut stack = vec![(root.clone(), String::new(), 0u32)];
 
     while let Some((dir, prefix, depth)) = stack.pop() {
         if depth > bounds.depth {
             return Err(NotListed::NotAllSeen(ScanBound::Depth(bounds.depth)));
         }
         let unread = |error| NotListed::Unread(SourceUnread::at(&dir)(error));
-        for entry in std::fs::read_dir(&dir).map_err(&unread)? {
+        for entry in Disk::local().list_blocking(&dir).map_err(&unread)? {
             let entry = entry.map_err(&unread)?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry.name().to_string_lossy().into_owned();
             // Weaver's own bookkeeping is not part of the delivery, and neither
             // is anything else hidden: renaming after a dotfile would be absurd
             // and counting one toward the dominance test would be wrong.
             if name.starts_with('.') || name == OUTPUT_DIR_MARKER {
                 continue;
             }
-            // `DirEntry::metadata` does not traverse the entry itself, so a
-            // symlink reports as neither file nor directory and drops out here.
-            let metadata = entry
-                .metadata()
-                .map_err(|error| NotListed::Unread(SourceUnread::at(&entry.path())(error)))?;
+            // The look does not traverse the entry itself, so a symlink reports
+            // as neither file nor directory and drops out here.
+            let look = entry
+                .stat_blocking()
+                .map_err(|error| NotListed::Unread(SourceUnread::at(&entry.at())(error)))?;
             let relative_path = if prefix.is_empty() {
                 name
             } else {
                 format!("{prefix}/{name}")
             };
-            if metadata.is_dir() {
-                stack.push((entry.path(), relative_path, depth + 1));
-            } else if metadata.is_file() {
+            if look.is_folder() {
+                stack.push((entry.at().into_owned(), relative_path, depth + 1));
+            } else if look.is_plain_file() {
                 if files.len() >= bounds.files {
                     return Err(NotListed::NotAllSeen(ScanBound::Files(bounds.files)));
                 }
-                files.push((relative_path, metadata.len()));
+                files.push((relative_path, look.len));
             }
         }
     }
@@ -682,19 +682,25 @@ pub fn scan_delivery(root: &Path, bounds: ScanBounds) -> Result<Vec<(String, u64
 
 // The extension a delivered file's content identifies, read only for a
 // file whose name has none. Unreadable or unknown bytes name nothing.
-pub fn content_extension(root: &Path, relative_path: &str) -> Option<&'static str> {
-    use std::io::Read;
-
+pub fn content_extension(root: &Location, relative_path: &str) -> Option<&'static str> {
     let name = relative_path.rsplit('/').next().unwrap_or(relative_path);
     if !weaver_nzb::lacks_extension(name) {
         return None;
     }
-    let file = std::fs::File::open(root.join(relative_path)).ok()?;
-    let mut head = Vec::with_capacity(weaver_nzb::SNIFF_BYTES);
-    file.take(weaver_nzb::SNIFF_BYTES as u64)
-        .read_to_end(&mut head)
+    let file = Disk::local()
+        .open_blocking(&root.join(relative_path), OpenMode::Read)
         .ok()?;
-    weaver_nzb::sniff_extension(&head)
+    let mut head = vec![0; weaver_nzb::SNIFF_BYTES];
+    let mut read = 0;
+    while read < head.len() {
+        match file.read_at(read as u64, &mut head[read..]) {
+            Ok(0) => break,
+            Ok(more) => read += more,
+            Err(error) if error.cause() == Cause::Other(std::io::ErrorKind::Interrupted) => {}
+            Err(_) => return None,
+        }
+    }
+    weaver_nzb::sniff_extension(&head[..read])
 }
 
 // The first `unkept_full_names` renames carry a full name the record of full
@@ -702,7 +708,7 @@ pub fn content_extension(root: &Path, relative_path: &str) -> Option<&'static st
 // so it and every rename after it record no full name.
 fn apply_renames(
     job_id: JobId,
-    root: &Path,
+    root: &Location,
     renames: Vec<PlannedRename>,
     unkept_full_names: usize,
 ) -> Vec<FileRename> {
@@ -713,7 +719,7 @@ fn apply_renames(
         let to = root.join(&rename.to);
         // The plan reserved this name, but the directory is on a filesystem
         // other processes can see. Refuse rather than clobber.
-        if to.symlink_metadata().is_ok() {
+        if Disk::local().stat_entry_blocking(&to).is_ok() {
             warn!(
                 job_id = job_id.0,
                 from = %rename.from,
@@ -722,7 +728,7 @@ fn apply_renames(
             );
             continue;
         }
-        match std::fs::rename(&from, &to) {
+        match Disk::local().rename_blocking(&from, &to) {
             Ok(()) => {
                 info!(
                     job_id = job_id.0,

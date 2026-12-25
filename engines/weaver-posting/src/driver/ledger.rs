@@ -31,12 +31,14 @@ use crate::buffer::Reservation;
 use crate::cancel::StopSignal;
 use crate::clock::{Clock, Woken};
 use crate::delivered::DeliveredParts;
+use crate::files::{EntryKind, SourceFiles};
 use crate::geometry::FileParts;
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::FileRef;
 use crate::lanes::PostingLanes;
 use crate::resume::RecoveryFile;
 use crate::send_limits::send_limits;
+use crate::walk::not_a_file;
 
 // How often a part has been tried, carried with it from try to try.
 #[derive(Debug, Clone, Copy, Default)]
@@ -2695,26 +2697,27 @@ pub(super) fn next_work<L: PostingLanes, C: Clock>(
     work
 }
 
-// A file is read through its path only as `open_walked` checks it.
-pub(super) fn check_regular(name: &str, path: &Path, size: u64) -> Result<(), PostJobError> {
-    // Read only through the open handle, which `open_walked` checks; a link
-    // here is refused before it is opened.
-    let metadata = std::fs::symlink_metadata(path).map_err(|source| PostJobError::Open {
+// A file is looked at by its name only here; it is read through the open
+// file, which `open_walked` checks. A link is refused before it is opened.
+pub(super) fn check_regular(
+    name: &str,
+    files: &dyn SourceFiles,
+    at: &Path,
+    size: u64,
+) -> Result<(), PostJobError> {
+    let open = |source| PostJobError::Open {
         name: name.to_owned(),
         source,
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(PostJobError::Open {
-            name: name.to_owned(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file"),
-        });
+    };
+    let entry = files.look(at).map_err(open)?;
+    if entry.kind != EntryKind::File {
+        return Err(open(not_a_file()));
     }
-    let found = metadata.len();
-    if found != size {
+    if entry.len != size {
         return Err(PostJobError::SizeChanged {
             name: name.to_owned(),
             expected: size,
-            found,
+            found: entry.len,
         });
     }
     Ok(())

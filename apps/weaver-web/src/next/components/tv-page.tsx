@@ -11,7 +11,7 @@ import {
   type Ref,
   type RefObject,
 } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { flushSync } from "react-dom";
 import { useLocation } from "react-router";
 import { leaveLayers, useBackDismiss } from "@/lib/android-back";
 import { goTo, remoteTabs, useRemoteFocusScope } from "@/lib/android-focus";
@@ -22,7 +22,8 @@ import { formatCount } from "../data/format";
 import type { ContextMenuEntry } from "./ContextMenu";
 import { Icon, type IconName } from "./icons";
 import type { TabDefinition } from "./Tabs";
-import { onTv, TV_SCALE, TvScroll } from "./tv";
+import { TvScroll } from "./tv";
+import { onTv, STRIP, TV_ITEM, TvBack, TvFrame } from "./tv-frame";
 
 /**
  * The parts of a page beside the TV app's rail: header buttons, tabs, lists,
@@ -31,9 +32,8 @@ import { onTv, TV_SCALE, TvScroll } from "./tv";
  *
  * Every strip runs the width of its column, so its ground and rules reach the
  * edge of the screen, and pads what it holds by the safe area (`STRIP`).
- * Sizes count in `--spacing`, as in tv.tsx.
+ * Sizes count in `--spacing`, as in tv-frame.tsx.
  */
-export const STRIP = "px-[var(--wv-safe-x)]";
 
 const TEXT_ROW = "text-[length:calc(var(--spacing)*4.25)]";
 const TEXT_BUTTON = "text-[length:calc(var(--spacing)*4.5)]";
@@ -558,8 +558,8 @@ export interface TvPanelRequest {
 }
 
 /**
- * A row's actions, in a panel at the screen's right edge. Back closes a
- * choice's options first, then the panel, and focus returns to the row.
+ * A row's actions, on a screen of their own. Back closes a choice's options
+ * first, then the actions, and focus returns to the row.
  */
 export function TvPanel({
   request,
@@ -624,109 +624,96 @@ function OpenPanel({
     act();
   };
 
-  return createPortal(
-    <div
-      style={TV_SCALE}
-      className="fixed inset-0 z-40 bg-[rgb(8_9_10_/_0.6)] font-wv-ui text-wv-fg"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+  const back = () => {
+    if (options === null) onClose();
+    else setChoiceId(null);
+  };
+
+  return (
+    <TvFrame
+      ref={panel}
+      title={options === null ? request.title : options.label}
+      crumb={options === null ? request.note : request.title}
+      testId={jobIds.contextMenu}
+      bar={<TvBack onClick={back} />}
     >
-      <div
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-label={request.title}
-        data-testid={jobIds.contextMenu}
-        className="absolute inset-y-0 right-0 flex w-105 flex-col gap-4 border-l border-wv-line-strong bg-wv-chrome py-[var(--wv-safe-y)] pr-[var(--wv-safe-x)] pl-7"
-      >
-        <div className="flex flex-none flex-col gap-1.5 px-4.5 pt-3">
-          <div className={cn("truncate text-wv-muted", TEXT_SMALL)}>
-            {options === null ? request.note : options.label}
-          </div>
-          <div className="line-clamp-2 text-[length:calc(var(--spacing)*5)] leading-[1.3] font-semibold [overflow-wrap:anywhere] text-wv-strong">
-            {request.title}
-          </div>
-          {request.reason === undefined || options !== null ? null : (
-            <div
-              data-testid={tvIds.reason}
-              className={cn(
-                "line-clamp-3 [overflow-wrap:anywhere] text-wv-fg",
-                TEXT_SMALL,
-              )}
-            >
-              {request.reason}
-            </div>
+      {request.reason === undefined || options !== null ? null : (
+        <div
+          data-testid={tvIds.reason}
+          className={cn(
+            "-mt-3 line-clamp-3 flex-none [overflow-wrap:anywhere]",
+            STRIP,
           )}
+        >
+          {request.reason}
         </div>
-        <TvScroll className="gap-1">
-          {options !== null ? (
-            <div role="menu" aria-label={options.label} className="contents">
-              {options.options.map((option) => (
-                <PanelItem
-                  key={option.value}
-                  role="menuitemradio"
-                  checked={option.value === options.current}
-                  testId={jobIds.contextMenuOption(options.id, option.value)}
-                  onClick={() => choose(() => options.onSelect(option.value))}
-                >
-                  {option.label}
-                </PanelItem>
-              ))}
-            </div>
-          ) : (
-            <>
+      )}
+      <TvScroll className={cn("gap-1", STRIP)}>
+        {options !== null ? (
+          <div role="menu" aria-label={options.label} className="contents">
+            {options.options.map((option) => (
               <PanelItem
-                icon="go"
-                testId={jobIds.contextMenuItem("open")}
-                // The panel's own place in the history goes first: the line is
-                // noted on the page's, which is the one Back returns to.
-                onClick={() => leaveLayers(request.onOpen)}
+                key={option.value}
+                role="menuitemradio"
+                checked={option.value === options.current}
+                testId={jobIds.contextMenuOption(options.id, option.value)}
+                onClick={() => choose(() => options.onSelect(option.value))}
               >
-                {request.openLabel}
+                {option.label}
               </PanelItem>
-              {request.entries.map((entry) => {
-                switch (entry.kind) {
-                  case "separator":
-                    return null;
-                  case "action":
-                    return (
-                      <PanelItem
-                        key={entry.id}
-                        icon={entry.icon}
-                        danger={entry.danger}
-                        disabled={entry.disabled}
-                        testId={jobIds.contextMenuItem(entry.id)}
-                        onClick={() => choose(entry.onSelect)}
-                      >
-                        {entry.label}
-                      </PanelItem>
-                    );
-                  case "choice":
-                    return (
-                      <PanelItem
-                        key={entry.id}
-                        icon={entry.icon}
-                        disabled={entry.disabled || entry.options.length === 0}
-                        testId={jobIds.contextMenuItem(entry.id)}
-                        value={
-                          entry.options.find(
-                            (option) => option.value === entry.current,
-                          )?.label
-                        }
-                        onClick={() => setChoiceId(entry.id)}
-                      >
-                        {entry.label}
-                      </PanelItem>
-                    );
-                }
-              })}
-            </>
-          )}
-        </TvScroll>
-      </div>
-    </div>,
-    document.body,
+            ))}
+          </div>
+        ) : (
+          <>
+            <PanelItem
+              icon="go"
+              testId={jobIds.contextMenuItem("open")}
+              // The panel's own place in the history goes first: the line is
+              // noted on the page's, which is the one Back returns to.
+              onClick={() => leaveLayers(request.onOpen)}
+            >
+              {request.openLabel}
+            </PanelItem>
+            {request.entries.map((entry) => {
+              switch (entry.kind) {
+                case "separator":
+                  return null;
+                case "action":
+                  return (
+                    <PanelItem
+                      key={entry.id}
+                      icon={entry.icon}
+                      danger={entry.danger}
+                      disabled={entry.disabled}
+                      testId={jobIds.contextMenuItem(entry.id)}
+                      onClick={() => choose(entry.onSelect)}
+                    >
+                      {entry.label}
+                    </PanelItem>
+                  );
+                case "choice":
+                  return (
+                    <PanelItem
+                      key={entry.id}
+                      icon={entry.icon}
+                      disabled={entry.disabled || entry.options.length === 0}
+                      testId={jobIds.contextMenuItem(entry.id)}
+                      value={
+                        entry.options.find(
+                          (option) => option.value === entry.current,
+                        )?.label
+                      }
+                      onClick={() => setChoiceId(entry.id)}
+                    >
+                      {entry.label}
+                    </PanelItem>
+                  );
+              }
+            })}
+          </>
+        )}
+      </TvScroll>
+    </TvFrame>
   );
 }
 
@@ -761,11 +748,12 @@ function PanelItem({
       data-testid={testId}
       onClick={onClick}
       className={cn(
-        "flex h-14 flex-none items-center gap-3.5 px-4.5 text-left text-[length:calc(var(--spacing)*4.75)]",
-        ROUND,
+        TV_ITEM,
         disabled
           ? "cursor-default text-wv-disabled"
-          : cn("cursor-pointer", danger ? "text-wv-error-text" : "text-wv-fg"),
+          : danger
+            ? "text-wv-error-text"
+            : "text-wv-fg",
         checked && "bg-wv-button-hover font-semibold",
       )}
     >

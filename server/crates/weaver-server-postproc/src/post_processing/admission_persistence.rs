@@ -58,7 +58,7 @@ pub trait JobsPersistenceInternalQueries {
     fn set_active_job_staging_dir(
         &self,
         job_id: JobId,
-        staging_dir: Option<&std::path::Path>,
+        staging_dir: Option<&weaver_server_disk::store::Location>,
     ) -> Result<(), StateError>;
     fn set_nzb_pause_release(&self, job_id: JobId, pending: bool) -> Result<(), StateError>;
     fn set_nzb_admitted(&self, job_id: JobId, admitted: bool) -> Result<(), StateError>;
@@ -78,7 +78,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
             SqlArg::I64(job.job_id.0 as i64),
             SqlArg::Bytes(job.nzb_hash.to_vec()),
             SqlArg::Text(job.nzb_path.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.output_dir.to_str().unwrap_or("").to_string()),
+            SqlArg::Text(job.output_dir.exact_text().unwrap_or_default()),
             SqlArg::Text(job.status.to_string()),
             SqlArg::Text(job.download_state.to_string()),
             SqlArg::Text(job.post_state.to_string()),
@@ -233,7 +233,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
             SqlArg::I64(job.job_id.0 as i64),
             SqlArg::Bytes(job.nzb_hash.to_vec()),
             SqlArg::Text(job.nzb_path.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.output_dir.to_str().unwrap_or("").to_string()),
+            SqlArg::Text(job.output_dir.exact_text().unwrap_or_default()),
             SqlArg::Text(job.status.to_string()),
             SqlArg::Text(job.download_state.to_string()),
             SqlArg::Text(job.post_state.to_string()),
@@ -441,11 +441,11 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
     fn set_active_job_staging_dir(
         &self,
         job_id: JobId,
-        staging_dir: Option<&std::path::Path>,
+        staging_dir: Option<&weaver_server_disk::store::Location>,
     ) -> Result<(), StateError> {
         let datastore = self.datastore();
         let args = vec![
-            SqlArg::OptText(staging_dir.map(|dir| dir.to_string_lossy().into_owned())),
+            SqlArg::OptText(staging_dir.map(|dir| dir.to_string())),
             SqlArg::I64(job_id.0 as i64),
         ];
         self.run_sql_blocking(async move {

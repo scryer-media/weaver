@@ -23,9 +23,8 @@
 // in staging.
 
 use std::cell::{Cell, RefCell};
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -42,7 +41,8 @@ use crate::archive::{
     SavedWriter, cores, input_ends, lzma2_methods, lzma2_plan, open_input, stored_methods,
 };
 use crate::clock::Clock;
-use crate::driver::{Claim, Feed, Gate, PostCheckpoint, PostJobError, WholeFileHashes, read_at};
+use crate::driver::{Claim, Feed, Gate, PostCheckpoint, PostJobError, WholeFileHashes};
+use crate::files::{Cursor, EntryKind, SourceFiles, StagingFiles};
 use crate::geometry::FileParts;
 use crate::job::{ArchiveProgress, JobError, JobPlan};
 use crate::resume::RecoveryFile;
@@ -56,10 +56,14 @@ pub(crate) const ARCHIVE: u32 = 0;
 const STORED_CHUNK: usize = 1 << 20;
 
 // What the worker is given.
-pub(crate) struct ArchiveWork<'a, 's> {
+pub(crate) struct ArchiveWork<'a, 'f, 's> {
     pub(crate) plan: &'a JobPlan,
+    // Where the plan's files are.
+    pub(crate) source: &'a dyn SourceFiles,
     pub(crate) archive: &'a PlannedArchive,
-    pub(crate) staging: &'a Mutex<&'s mut Staging>,
+    // Where the archive is written.
+    pub(crate) files: &'a dyn StagingFiles,
+    pub(crate) staging: &'a Mutex<&'s mut Staging<'f>>,
     // The checkpoint the run resumed from.
     pub(crate) prior: Option<&'a PostCheckpoint>,
     // The run saves checkpoints: the archive's progress goes into them, at
@@ -73,7 +77,9 @@ pub(crate) struct ArchiveWork<'a, 's> {
     pub(crate) aes: Option<&'a AesEncoderOptions>,
 }
 
-fn lock<'g, 's>(staging: &'g Mutex<&'s mut Staging>) -> std::sync::MutexGuard<'g, &'s mut Staging> {
+fn lock<'g, 's, 'a>(
+    staging: &'g Mutex<&'s mut Staging<'a>>,
+) -> std::sync::MutexGuard<'g, &'s mut Staging<'a>> {
     staging.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -112,14 +118,14 @@ fn entry_of(file: &WalkedFile) -> ArchiveEntry {
     entry
 }
 
-pub(crate) fn sevenz_payload<C: Clock>(
-    feed: &Feed<'_, '_, C>,
-    work: ArchiveWork<'_, '_>,
+pub(crate) fn sevenz_payload<'a, C: Clock>(
+    feed: &Feed<'_, 'a, C>,
+    work: ArchiveWork<'a, '_, '_>,
 ) -> Result<(), JobError> {
     let plan = work.plan;
     let archive = work.archive;
-    let dir = lock(work.staging).dir().to_path_buf();
-    let path = dir.join(&archive.name);
+    let files = work.files;
+    let path = PathBuf::from(&archive.name);
     lock(work.staging).made(path.clone());
     let listed = work
         .prior
@@ -128,13 +134,14 @@ pub(crate) fn sevenz_payload<C: Clock>(
     let kept = listed
         .as_ref()
         .filter(|listed| {
-            std::fs::symlink_metadata(&path)
-                .is_ok_and(|found| found.is_file() && found.len() == listed.size)
+            files
+                .look(&path)
+                .is_ok_and(|found| found.kind == EntryKind::File && found.len == listed.size)
         })
         .map(|listed| listed.size);
     let built = match kept {
         Some(size) => {
-            if !feed.open(ARCHIVE, &path, size).map_err(post_open)? {
+            if !feed.open(ARCHIVE, files, &path, size).map_err(post_open)? {
                 return Ok(());
             }
             let parts = parts_of(plan, size)?;
@@ -163,7 +170,7 @@ pub(crate) fn sevenz_payload<C: Clock>(
     if listed.is_none() {
         whole();
     }
-    let Some(hashes) = walk(feed, &path, &built, listed.as_ref(), &whole)? else {
+    let Some(hashes) = walk(feed, files, &path, &built, listed.as_ref(), &whole)? else {
         return Ok(());
     };
     // The archive is whole and listed: a resumed run posts it as it is, and
@@ -269,9 +276,9 @@ fn usable(saved: &ArchiveCheckpoint, len: u64, plan: &JobPlan, members: &Members
 // from stood, unless the checkpoint lists the archive whole (`listed`):
 // then it is written from its start and nothing of it is shipped before it
 // is found to hash as listed. None when the job stopped first.
-fn build<C: Clock>(
-    feed: &Feed<'_, '_, C>,
-    work: &ArchiveWork<'_, '_>,
+fn build<'a, C: Clock>(
+    feed: &Feed<'_, 'a, C>,
+    work: &ArchiveWork<'a, '_, '_>,
     path: &Path,
     listed: bool,
 ) -> Result<Option<Built>, JobError> {
@@ -279,18 +286,13 @@ fn build<C: Clock>(
     let archive = work.archive;
     let members = Members::of(archive);
     let cancel = feed.cancel();
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(staging)?;
-    let len = file.metadata().map_err(staging)?.len();
+    let handle = work.files.open_to_write(path).map_err(staging)?;
+    let mut file = Cursor::new(Arc::clone(&handle));
+    let len = handle.entry().map_err(staging)?.len;
     let mut saved = match work.prior.and_then(|prior| prior.archive.as_ref()) {
         Some(saved) if !listed && usable(saved, len, plan, &members) => saved.clone(),
         _ => {
-            file.set_len(0).map_err(staging)?;
+            handle.set_len(0).map_err(staging)?;
             ArchiveCheckpoint::default()
         }
     };
@@ -306,10 +308,10 @@ fn build<C: Clock>(
         }
         let member = &plan.files[index];
         // A member cut short is coded again from its start.
-        file.set_len(at).map_err(staging)?;
+        handle.set_len(at).map_err(staging)?;
         file.seek(SeekFrom::Start(at)).map_err(staging)?;
         let methods = Arc::new(lzma2_methods(lzma2_plan(member.size, cores()), work.aes));
-        let mut reader = InputReader::new(member, cancel);
+        let mut reader = InputReader::new(work.source, member, cancel);
         let iv = BlockIv::Seeded {
             seed: archive.iv_seed,
             index: (members.stored.len() + offset) as u64,
@@ -336,7 +338,7 @@ fn build<C: Clock>(
             SavedEntry::of(entries.first().expect("one entry per coded member")),
         ));
         if work.saves {
-            file.sync_data().map_err(staging)?;
+            handle.sync_data().map_err(staging)?;
             feed.archive_saved(Some(saved.clone()));
         }
         if let Some(progress) = &work.progress {
@@ -365,9 +367,8 @@ fn build<C: Clock>(
     let failed: RefCell<Option<PostJobError>> = RefCell::new(None);
     let stopped = Cell::new(false);
     let shipping: Rc<RefCell<Option<TeeParts<'_>>>> = Rc::new(RefCell::new(None));
-    let handle = file.try_clone().map_err(staging)?;
     let tee = Tee {
-        file,
+        file: Cursor::new(Arc::clone(&handle)),
         pos: 0,
         parts: Rc::clone(&shipping),
     };
@@ -414,7 +415,10 @@ fn build<C: Clock>(
         handle.sync_data().map_err(staging)?;
         feed.archive_saved(Some(saved.clone()));
     }
-    if !feed.open(ARCHIVE, path, total).map_err(post_open)? {
+    if !feed
+        .open(ARCHIVE, work.files, path, total)
+        .map_err(post_open)?
+    {
         return Ok(None);
     }
     let parts = parts_of(plan, total)?;
@@ -423,7 +427,7 @@ fn build<C: Clock>(
     // are written when the buffer has room.
     *teed.borrow_mut() = vec![false; parts.count() as usize];
     #[cfg(test)]
-    let no_room = tests::no_room(path);
+    let no_room = tests::no_room(&work.files.path(path));
     #[cfg(not(test))]
     let no_room = false;
     let (teed_ref, failed_ref, stopped_ref) = (&teed, &failed, &stopped);
@@ -484,12 +488,9 @@ fn build<C: Clock>(
         if offset != done || open.is_none() {
             writer.start_stored_entry(entry_of(member)).map_err(seven)?;
         }
-        let mut source = open_input(member).map_err(archive_error)?;
+        let source = open_input(work.source, member).map_err(archive_error)?;
         #[cfg(test)]
-        crate::driver::read_log::read(&member.path, from);
-        source
-            .seek(SeekFrom::Start(from))
-            .map_err(|source| read_error(member, source))?;
+        crate::driver::read_log::read(&work.source.base().join(&member.path), from);
         let mut left = member.size - from;
         while left > 0 {
             if cancel.is_cancelled() {
@@ -505,15 +506,15 @@ fn build<C: Clock>(
                 .unwrap_or(usize::MAX)
                 .min(STORED_CHUNK);
             source
-                .read_exact(&mut chunk[..take])
+                .read_exact_at(member.size - left, &mut chunk[..take])
                 .map_err(|source| read_error(member, source))?;
             writer.write_stored(&chunk[..take]).map_err(seven)?;
             left -= take as u64;
             save_writer(&writer, &mut saved)?;
             #[cfg(test)]
-            tests::after_chunk(path);
+            tests::after_chunk(&work.files.path(path));
         }
-        input_ends(member, &mut source).map_err(archive_error)?;
+        input_ends(member, &*source).map_err(archive_error)?;
         writer.finish_stored_entry().map_err(seven)?;
         save_writer(&writer, &mut saved)?;
         if let Some(progress) = &work.progress {
@@ -537,7 +538,7 @@ fn build<C: Clock>(
     }
     writer.finish().map_err(staging)?;
     handle.sync_data().map_err(staging)?;
-    let found = handle.metadata().map_err(staging)?.len();
+    let found = handle.entry().map_err(staging)?.len;
     if found != total {
         return Err(seven(sevenz_turbo::Error::Other(
             format!("the archive is {found} bytes, not the {total} predicted").into(),
@@ -545,7 +546,10 @@ fn build<C: Clock>(
     }
     let teed = teed.take();
     #[cfg(test)]
-    tests::teed(path, teed.iter().filter(|teed| **teed).count());
+    tests::teed(
+        &work.files.path(path),
+        teed.iter().filter(|teed| **teed).count(),
+    );
     Ok(Some(Built { parts, teed }))
 }
 
@@ -568,6 +572,7 @@ fn read_error(member: &WalkedFile, source: std::io::Error) -> JobError {
 // shipped. None when the job stopped first.
 fn walk<C: Clock>(
     feed: &Feed<'_, '_, C>,
+    files: &dyn StagingFiles,
     path: &Path,
     built: &Built,
     listed: Option<&RecoveryFile>,
@@ -575,15 +580,15 @@ fn walk<C: Clock>(
 ) -> Result<Option<WholeFileHashes>, JobError> {
     let parts = &built.parts;
     let count = parts.count();
-    let file = File::open(path).map_err(staging)?;
+    let file = files.open(path).map_err(staging)?;
     let mut raw = Vec::new();
     let read = |raw: &mut Vec<u8>, part: u32| -> Result<(), JobError> {
         let range = parts.range(part);
         #[cfg(test)]
-        crate::driver::read_log::read(path, range.start);
+        crate::driver::read_log::read(&files.path(path), range.start);
         raw.clear();
         raw.resize((range.end - range.start) as usize, 0);
-        read_at(&file, raw, range.start).map_err(staging)
+        file.read_exact_at(range.start, raw).map_err(staging)
     };
     let mut crc: Option<u32> = None;
     let mut blake3 = blake3::Hasher::new();
@@ -674,7 +679,7 @@ fn walk<C: Clock>(
 // each whole part that falls before the first LZMA2 folder, but the first
 // and the last, is handed to `ship` as soon as its last byte is written.
 struct Tee<'t> {
-    file: File,
+    file: Cursor,
     pos: u64,
     parts: Rc<RefCell<Option<TeeParts<'t>>>>,
 }

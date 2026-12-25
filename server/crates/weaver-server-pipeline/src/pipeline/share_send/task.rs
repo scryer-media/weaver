@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -16,6 +15,7 @@ use weaver_server_base::runtime::panic_trap::spawn_blocking;
 use weaver_server_composition::jobs::share_send::{
     OutputShare, SendCheckpoint, SendWait, SendingFile, SentFile, ShareSendRow,
 };
+use weaver_server_disk::store::Location;
 use weaver_server_jobs::jobs::phase_progress::PhaseCounters;
 
 use super::source::{LocalFile, SourceFile, files_under};
@@ -37,7 +37,7 @@ pub(super) struct SendRun {
     pub(super) connector: Arc<dyn ShareConnector>,
     pub(super) category: Option<String>,
     // The job's delivered folder.
-    pub(super) source: PathBuf,
+    pub(super) source: Location,
     pub(super) ledger: Arc<SendLedger>,
     pub(super) counters: Arc<PhaseCounters>,
     pub(super) checkpoint_every: u64,
