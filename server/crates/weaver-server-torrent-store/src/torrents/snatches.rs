@@ -16,7 +16,8 @@ use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine,
 };
 use weaver_server_db::persistence::{StateError, TorrentColumn};
-use weaver_torrent::core::hash_id::InfoHashes;
+use weaver_server_postproc::post_processing::facts::CrossSeedFault;
+pub use weaver_torrent::core::hash_id::InfoHashes;
 
 use super::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use super::persistence::stored;
@@ -114,6 +115,12 @@ pub enum SnatchDecision {
     /// It was added lacking more than it fetches unasked: it waits to be
     /// started.
     AddedWaiting,
+    /// A dry run: it would be added as a cross-seed.
+    WouldAdd,
+    /// A dry run: it would be added lacking a little.
+    WouldAddPartly,
+    /// A dry run: it would be added lacking more than it fetches unasked.
+    WouldAddWaiting,
     /// The torrent is here already.
     AlreadyHeld,
     /// No complete torrent here is of about the size the item says.
@@ -151,10 +158,13 @@ pub enum SnatchDecision {
 }
 
 impl SnatchDecision {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 23] = [
         Self::Added,
         Self::AddedPartly,
         Self::AddedWaiting,
+        Self::WouldAdd,
+        Self::WouldAddPartly,
+        Self::WouldAddWaiting,
         Self::AlreadyHeld,
         Self::NoSizeAlike,
         Self::NothingAlike,
@@ -179,6 +189,9 @@ impl SnatchDecision {
             Self::Added => "added",
             Self::AddedPartly => "added_partly",
             Self::AddedWaiting => "added_waiting",
+            Self::WouldAdd => "would_add",
+            Self::WouldAddPartly => "would_add_partly",
+            Self::WouldAddWaiting => "would_add_waiting",
             Self::AlreadyHeld => "already_held",
             Self::NoSizeAlike => "no_size_alike",
             Self::NothingAlike => "nothing_alike",
@@ -196,6 +209,37 @@ impl SnatchDecision {
             Self::Expired => "expired",
             Self::Unreadable => "unreadable",
             Self::Unknown => "unknown",
+        }
+    }
+
+    /// Why it was not made a cross-seed, when something stood in the way of
+    /// one that may have been. What is no cross-seed of anything here, or is
+    /// here already, is none, nor is one that waited too long.
+    pub const fn fault(self) -> Option<CrossSeedFault> {
+        match self {
+            Self::NotProven => Some(CrossSeedFault::NotProven),
+            Self::NotPlaced => Some(CrossSeedFault::NotPlaced),
+            Self::PathTaken => Some(CrossSeedFault::PathTaken),
+            Self::SharedPiece => Some(CrossSeedFault::SharedPiece),
+            Self::NotAdmitted => Some(CrossSeedFault::NotAdmitted),
+            Self::FetchFailed => Some(CrossSeedFault::FetchFailed),
+            Self::NotATorrent => Some(CrossSeedFault::NotATorrent),
+            Self::TooLarge => Some(CrossSeedFault::TooLarge),
+            Self::Unreadable => Some(CrossSeedFault::Unreadable),
+            Self::Added
+            | Self::AddedPartly
+            | Self::AddedWaiting
+            | Self::WouldAdd
+            | Self::WouldAddPartly
+            | Self::WouldAddWaiting
+            | Self::AlreadyHeld
+            | Self::NoSizeAlike
+            | Self::NothingAlike
+            | Self::NoMatch
+            | Self::TooMuchMissing
+            | Self::NoSize
+            | Self::Expired
+            | Self::Unknown => None,
         }
     }
 

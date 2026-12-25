@@ -36,6 +36,8 @@ export interface QueueRowFacts {
   torrent: boolean;
   /** Whether the page shows torrents at all. */
   torrentsOn: boolean;
+  /** A torrent that is whole, so other torrents of its files can be looked for. */
+  whole: boolean;
   /** The job's scripts are running, so they can be stopped. */
   postProcessing: boolean;
   /** The category the job is in, as the category options name it. */
@@ -46,6 +48,7 @@ export interface QueueRowLabels extends SharedLabels {
   top: string;
   open: string;
   copyName: string;
+  searchCrossSeeds: string;
   stopScripts: string;
 }
 
@@ -53,6 +56,7 @@ export interface QueueRowHandlers extends SharedHandlers {
   onTop: () => void;
   onOpen: () => void;
   onCopyName: () => void;
+  onSearchCrossSeeds: () => void;
   onStopScripts: () => void;
 }
 
@@ -133,6 +137,15 @@ export function queueRowMenu(
       icon: "pasteLink",
       onSelect: handlers.onCopyMagnet,
     });
+    if (facts.whole) {
+      entries.push({
+        kind: "action",
+        id: "search-cross-seeds",
+        label: labels.searchCrossSeeds,
+        icon: "search",
+        onSelect: handlers.onSearchCrossSeeds,
+      });
+    }
   }
   if (facts.postProcessing) {
     entries.push({

@@ -16,14 +16,6 @@ use weaver_torrent::core::Id32;
 use crate::title::folded;
 use crate::torrent::{Torrent, TorrentFile};
 
-// The most of a candidate's content that may be missing from a searchee, in
-// hundredths.
-pub const MOST_MISSING_PERCENT: u64 = 2;
-
-// The most a partial cross-seed may have left to download and still start by
-// itself.
-pub const MOST_LEFT_TO_START: u64 = 50 << 20;
-
 // What makes two files a pair.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -32,8 +24,11 @@ pub enum Mode {
     // The same length.
     #[default]
     Flexible,
-    // The same length, for all but a small part of the content.
-    Partial,
+    // The same length, for all but a small part of the content: no more of it
+    // than this, in hundredths.
+    Partial {
+        most_missing_percent: u8,
+    },
 }
 
 // How a pair was chosen among several searchee files of its length.
@@ -148,7 +143,13 @@ pub fn decide(candidate: &Torrent, searchee: &Torrent, mode: Mode) -> Decision {
     let paired = match mode {
         Mode::Strict => strict(candidate, searchee),
         Mode::Flexible => all_paired(flexible(candidate, searchee)),
-        Mode::Partial => mostly_paired(candidate, flexible(candidate, searchee)),
+        Mode::Partial {
+            most_missing_percent,
+        } => mostly_paired(
+            candidate,
+            flexible(candidate, searchee),
+            most_missing_percent,
+        ),
     };
     match paired {
         Ok(pairing) => {
@@ -177,7 +178,11 @@ fn all_paired(pairing: Pairing) -> Result<Pairing, Refusal> {
 }
 
 // The pairing, when little enough is missing from it.
-fn mostly_paired(candidate: &Torrent, pairing: Pairing) -> Result<Pairing, Refusal> {
+fn mostly_paired(
+    candidate: &Torrent,
+    pairing: Pairing,
+    most_missing_percent: u8,
+) -> Result<Pairing, Refusal> {
     if pairing.pairs.is_empty() {
         return Err(Refusal::NothingPaired);
     }
@@ -188,7 +193,7 @@ fn mostly_paired(candidate: &Torrent, pairing: Pairing) -> Result<Pairing, Refus
         .map(|file| file.length)
         .sum();
     let total = candidate.content().map(|(_, file)| file.length).sum();
-    if u128::from(missing) * 100 > u128::from(total) * u128::from(MOST_MISSING_PERCENT) {
+    if u128::from(missing) * 100 > u128::from(total) * u128::from(most_missing_percent) {
         return Err(Refusal::TooMuchMissing { missing, total });
     }
     Ok(pairing)

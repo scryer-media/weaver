@@ -3056,6 +3056,20 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.fullCheck": "Verificar cada peça",
   "next.crossSeed.usenetJobs":
     "Cross-seed a partir de tarefas Usenet concluídas",
+  "next.crossSeed.dryRun": "Simulação",
+  "next.crossSeed.excludedCategories": "Categorias excluídas",
+  "next.crossSeed.excludedTags": "Etiquetas excluídas",
+  "next.crossSeed.partialPercent": "Máximo de conteúdo em falta",
+  "next.crossSeed.partialBytes": "Transferir o que falta até",
+  "next.crossSeed.searchNow": "Pesquisar agora",
+  "next.crossSeed.now.STARTED": "Pesquisa iniciada",
+  "next.crossSeed.now.SEARCH_OFF": "A pesquisa de cross-seeds está desligada",
+  "next.crossSeed.now.NO_SOURCE": "Nenhuma fonte de pesquisa está ligada",
+  "next.crossSeed.now.NOT_SEARCHED_FOR":
+    "Não se pesquisam cross-seeds para ele",
+  "next.crossSeed.now.NOT_DUE": "Pesquisado recentemente",
+  "next.crossSeed.wouldAdd": "Simulação: seria um cross-seed de #{{id}}",
+  "next.crossSeed.nothingExcluded": "Nenhuma",
   "next.crossSeed.search": "Pesquisar cross-seeds",
   "next.crossSeed.searchSources": "Fontes de pesquisa",
   "next.crossSeed.searchSource": "Fonte de pesquisa",
@@ -3115,6 +3129,11 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.decision.ADDED_PARTLY": "Adicionado, transfere o resto",
   "next.crossSeed.decision.ADDED_WAITING":
     "Adicionado, à espera de ser retomado",
+  "next.crossSeed.decision.WOULD_ADD": "Seria adicionado",
+  "next.crossSeed.decision.WOULD_ADD_PARTLY":
+    "Seria adicionado e transferiria o resto",
+  "next.crossSeed.decision.WOULD_ADD_WAITING":
+    "Seria adicionado e aguardaria ser retomado",
   "next.crossSeed.decision.ALREADY_HELD": "Já está aqui",
   "next.crossSeed.decision.NO_SIZE_ALIKE": "Nenhum torrent desse tamanho",
   "next.crossSeed.decision.NOTHING_ALIKE":
@@ -4272,6 +4291,8 @@ export const nextPt: LocaleDictionary = {
   "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent baixado",
   "next.webhooks.eventName.TORRENT_MARKED": "Torrent marcado",
   "next.webhooks.eventName.TORRENT_DELETED": "Torrent removido",
+  "next.webhooks.eventName.CROSS_SEED_ADDED": "Cross-seed adicionado",
+  "next.webhooks.eventName.CROSS_SEED_FAILED": "Cross-seed falhou",
   "next.webhooks.eventName.SEEDING_FINISHED": "Semeadura concluída",
   "next.webhooks.eventName.SEEDING_STOPPED": "Semeadura interrompida",
   "next.webhooks.eventName.QUOTA_NORMAL": "Cota: velocidade normal",

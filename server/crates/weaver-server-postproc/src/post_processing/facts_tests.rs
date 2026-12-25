@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
+use weaver_server_history::history::cross_seed_sources::{CrossSeedOrigin, CrossSeedSourceKind};
 use weaver_server_history::history::nzbget_state::NzbgetMarkStatus;
 use weaver_server_jobs::jobs::model::{HistoryStatus, Protocol};
 use weaver_server_net::bandwidth::QuotaState;
@@ -101,6 +102,21 @@ fn sample(event: QueueEvent) -> EventFacts {
             route_kind: RouteKind::WireGuard,
             route_name,
         }),
+        QueueEvent::CrossSeedAdded => of_torrent().cross_seed_added(CrossSeedAddedFacts {
+            source_job_id: 41,
+            source_kind: CrossSeedSourceKind::Usenet,
+            origin: CrossSeedOrigin::Search,
+            outcome: CrossSeedStarted::AddedPartly,
+        }),
+        QueueEvent::CrossSeedFailed => {
+            EventFacts::jobless().cross_seed_failed(CrossSeedFailedFacts {
+                info_hash: Some("0123456789abcdef0123456789abcdef01234567".into()),
+                source_job_id: Some(41),
+                source_kind: Some(CrossSeedSourceKind::Torrent),
+                origin: CrossSeedOrigin::Feed,
+                outcome: CrossSeedFault::NotATorrent,
+            })
+        }
     }
 }
 
@@ -197,6 +213,15 @@ fn typed_facts_are_told_in_their_own_words() {
     assert_eq!(said(QueueEvent::QuotaTrickle, "direction"), "upload");
     assert_eq!(said(QueueEvent::QuotaTrickle, "state"), "trickle");
     assert_eq!(said(QueueEvent::RouteUp, "route_kind"), "wireguard");
+    let added = QueueEvent::CrossSeedAdded;
+    assert_eq!(said(added, "source_job_id"), "41");
+    assert_eq!(said(added, "source_kind"), "usenet");
+    assert_eq!(said(added, "origin"), "search");
+    assert_eq!(said(added, "outcome"), "added_partly");
+    let failed = QueueEvent::CrossSeedFailed;
+    assert_eq!(said(failed, "source_kind"), "torrent");
+    assert_eq!(said(failed, "origin"), "feed");
+    assert_eq!(said(failed, "outcome"), "not_a_torrent");
 }
 
 // An address says where it is and nothing of who asked: no user, password,

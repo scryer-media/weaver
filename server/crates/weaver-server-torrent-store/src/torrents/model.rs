@@ -44,7 +44,9 @@ impl TorrentSource {
     }
 }
 
-pub use weaver_server_history::history::cross_seed_sources::CrossSeedSourceKind;
+pub use weaver_server_history::history::cross_seed_sources::{
+    CrossSeedOrigin, CrossSeedSourceKind,
+};
 pub use weaver_server_settings::settings::model::ContentLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -397,35 +399,6 @@ impl LinkKind {
 
     pub fn of_code(code: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.code() == code)
-    }
-}
-
-/// What asked for a torrent placed from another's files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CrossSeedOrigin {
-    Operator,
-    /// An RSS feed, by its rule that matches items to torrents held here.
-    Feed,
-    /// A source searched for torrents held here.
-    Search,
-    /// A program that announced a release over the API.
-    Announce,
-}
-
-impl CrossSeedOrigin {
-    pub const ALL: [Self; 4] = [Self::Operator, Self::Feed, Self::Search, Self::Announce];
-
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::Operator => "operator",
-            Self::Feed => "feed",
-            Self::Search => "search",
-            Self::Announce => "announce",
-        }
-    }
-
-    pub fn of_code(code: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|origin| origin.code() == code)
     }
 }
 

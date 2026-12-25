@@ -653,6 +653,19 @@ fn simulated_queue_event(job: &JobExecutionContext, event: QueueEvent) -> EventC
             (vars::JOB_SIZE, "0"),
             (vars::JOB_DURATION, "60"),
         ],
+        QueueEvent::CrossSeedAdded => &[
+            (vars::PROTOCOL, "torrent"),
+            (vars::CROSS_SEED_SOURCE_ID, "2"),
+            (vars::CROSS_SEED_SOURCE_KIND, "torrent"),
+            (vars::CROSS_SEED_ORIGIN, "search"),
+            (vars::CROSS_SEED_OUTCOME, "added"),
+        ],
+        QueueEvent::CrossSeedFailed => &[
+            (vars::CROSS_SEED_SOURCE_ID, "2"),
+            (vars::CROSS_SEED_SOURCE_KIND, "torrent"),
+            (vars::CROSS_SEED_ORIGIN, "search"),
+            (vars::CROSS_SEED_OUTCOME, "not_proven"),
+        ],
     };
     for (name, value) in reported {
         context.env.insert((*name).into(), (*value).into());

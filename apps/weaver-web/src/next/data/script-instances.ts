@@ -65,6 +65,8 @@ export const QUEUE_EVENTS = [
   "JOB_DELETED",
   "ROUTE_UP",
   "JOB_FINISHED",
+  "CROSS_SEED_ADDED",
+  "CROSS_SEED_FAILED",
 ] as const;
 
 export type QueueEvent = (typeof QUEUE_EVENTS)[number];
@@ -96,6 +98,8 @@ const RAISED_BY_TORRENTS: Readonly<Record<QueueEvent, boolean>> = {
   JOB_DELETED: false,
   ROUTE_UP: false,
   JOB_FINISHED: false,
+  CROSS_SEED_ADDED: true,
+  CROSS_SEED_FAILED: true,
 };
 
 /** Whether only a torrent raises `event`: one a server without torrents never raises. */

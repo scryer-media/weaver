@@ -2489,6 +2489,23 @@ export const TEST_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
   }
 `;
 
+/** Starts a sweep of the search sources, one job of it first when it is named. */
+export const SEARCH_CROSS_SEEDS_NOW_MUTATION = gql`
+  mutation SearchCrossSeedsNow($jobId: Int) {
+    searchCrossSeedsNow(jobId: $jobId)
+  }
+`;
+
+/** Sets what is no source of a cross-seed and is not searched for, whole. */
+export const SET_CROSS_SEED_EXCLUSIONS_MUTATION = gql`
+  mutation SetCrossSeedExclusions($input: CrossSeedExclusionsInput!) {
+    setCrossSeedExclusions(input: $input) {
+      categoryIds
+      tags
+    }
+  }
+`;
+
 /** How closely a cross-seed is matched unless its add says otherwise. */
 export const CROSS_SEED_MATCH_QUERY = gql`
   query CrossSeedMatch {
@@ -2500,12 +2517,26 @@ export const CROSS_SEED_MATCH_QUERY = gql`
   }
 `;
 
-/** The cross-seed settings their own panel shows. */
+/** The cross-seed settings their own panel shows, and what may be left out. */
 export const CROSS_SEED_SETTINGS_QUERY = gql`
   query CrossSeedSettings {
+    crossSeedExclusions {
+      categoryIds
+      tags
+    }
+    categories {
+      id
+      name
+    }
+    jobTags {
+      name
+    }
     settings {
       torrent {
         crossSeedMatch
+        crossSeedPartialMaxMissingPercent
+        crossSeedPartialMaxMissingBytes
+        crossSeedDryRun
         crossSeedFullCheck
         crossSeedUsenetJobs
         crossSeedSearch
@@ -2520,6 +2551,9 @@ export const UPDATE_CROSS_SEED_SETTINGS_MUTATION = gql`
     updateSettings(input: $input) {
       torrent {
         crossSeedMatch
+        crossSeedPartialMaxMissingPercent
+        crossSeedPartialMaxMissingBytes
+        crossSeedDryRun
         crossSeedFullCheck
         crossSeedUsenetJobs
         crossSeedSearch

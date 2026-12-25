@@ -4,12 +4,14 @@
 // An event of each kind with everything it can say, for a preview and a test.
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_history::history::cross_seed_sources::{CrossSeedOrigin, CrossSeedSourceKind};
 use weaver_server_jobs::jobs::model::{HistoryStatus, Protocol};
 use weaver_server_net::bandwidth::QuotaState;
 use weaver_server_net::proxies::route_health::RouteKind;
 use weaver_server_postproc::post_processing::facts::{
-    DeletionReason, DeliveredFiles, EventFacts, JobDeletedFacts, JobFacts, JobFinishedFacts,
-    JobMarkedFacts, QuotaDirection, QuotaFacts, RouteDownFacts, RouteUpFacts, SeedingFinishedFacts,
+    CrossSeedAddedFacts, CrossSeedFailedFacts, CrossSeedFault, CrossSeedStarted, DeletionReason,
+    DeliveredFiles, EventFacts, JobDeletedFacts, JobFacts, JobFinishedFacts, JobMarkedFacts,
+    QuotaDirection, QuotaFacts, RouteDownFacts, RouteUpFacts, SeedingFinishedFacts,
     SeedingStoppedFacts, StoppedSeeding, ToldFacts, TorrentFacts, UrlFacts, UrlStatus,
 };
 use weaver_server_postproc::post_processing::model::QueueEvent;
@@ -103,6 +105,21 @@ pub(crate) fn facts(event: QueueEvent) -> Result<ToldFacts, StateError> {
             route_kind,
             route_name,
         }),
+        QueueEvent::CrossSeedAdded => torrent().cross_seed_added(CrossSeedAddedFacts {
+            source_job_id: 41,
+            source_kind: CrossSeedSourceKind::Usenet,
+            origin: CrossSeedOrigin::Search,
+            outcome: CrossSeedStarted::Added,
+        }),
+        QueueEvent::CrossSeedFailed => {
+            EventFacts::jobless().cross_seed_failed(CrossSeedFailedFacts {
+                info_hash: Some("0123456789abcdef0123456789abcdef01234567".into()),
+                source_job_id: Some(41),
+                source_kind: Some(CrossSeedSourceKind::Torrent),
+                origin: CrossSeedOrigin::Feed,
+                outcome: CrossSeedFault::NotProven,
+            })
+        }
     };
     facts
         .told()

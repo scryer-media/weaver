@@ -29,7 +29,8 @@ use crate::proxies::{Consumer, ProxyKind, ProxyRuntime, RoutingPolicy};
 use crate::rss::persistence::guid_hash;
 use crate::rss::searching::{
     MAX_FETCHES, MAX_SNOOZE_SECS, SEARCH_AGAIN_SECS, SEARCH_SPACING_SECS, SEARCHED_FOR_SECS,
-    SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, SearchSourceFault, Step, TEST_WORDS, Turn,
+    SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, SearchNow, SearchSourceFault, Step, TEST_WORDS,
+    Turn,
 };
 use crate::torrents::cross_seed::Reached;
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
@@ -114,6 +115,7 @@ impl ClassIntake for Torrents {
         Ok(CrossSeedAnswer {
             hashes: None,
             came: CrossSeedCame::Refused(SnatchDecision::NothingAlike),
+            source: None,
             reached,
         })
     }
@@ -1834,4 +1836,139 @@ async fn answers_with_secrets(lines: Lines) {
             assert!(!text.contains(secret), "{secret}: {text}");
         }
     }
+}
+
+impl Searched {
+    async fn now(&self, job_id: Option<u64>) -> SearchNow {
+        let job_id = job_id.map(JobId);
+        self.service.search_cross_seeds_now(job_id).await.unwrap()
+    }
+}
+
+// Asked for, a sweep begins at once and not a day after the last, with the
+// one asked for first. What was searched for lately is not again, each search
+// still waits for the source, and when each was last searched for stays.
+#[tokio::test]
+async fn a_sweep_asked_for_begins_at_once() {
+    let searched = Searched::new().await;
+    with_finished_jobs(&searched.service, true).await;
+    searched.holds(1, "One");
+    searched.run(SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.words(0), ["One"]);
+    let last = searched.last();
+    for (id, name) in [(2, "Two"), (3, "Three"), (4, "Four")] {
+        searched.holds(id, name);
+    }
+    finished_job(&searched.db, 5, "tool-1.2", SIZE);
+    // The next is due in a day.
+    searched.run(10 * SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.served.searches(), 1);
+
+    let began = searched.service.now();
+    assert_eq!(searched.now(Some(3)).await, SearchNow::Started);
+    assert_eq!(searched.now(Some(5)).await, SearchNow::Started);
+    assert_eq!(searched.now(Some(3)).await, SearchNow::Started);
+    let mut asked = Vec::new();
+    while asked.len() < 4 {
+        match searched.step().await {
+            Step::Asked => asked.push(searched.service.now()),
+            Step::Wait(until) => pass(until.unwrap() - searched.service.now()).await,
+        }
+    }
+    assert!(asked[0] - began < SEARCH_SPACING_SECS, "{asked:?}");
+    let spaced = |two: &[i64]| two[1] - two[0] >= SEARCH_SPACING_SECS;
+    assert!(asked.windows(2).all(spaced), "{asked:?}");
+    assert_eq!(searched.words(1), ["Three", "tool 1 2", "Two", "Four"]);
+    searched.run(10 * SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.served.searches(), 5);
+    let one = read(
+        &searched.db,
+        "SELECT last_at FROM cross_seed_searches WHERE job_id = 1",
+    );
+    assert_eq!(Some(one[0].i64("last_at").unwrap()), last);
+    // The next sweep is a day from this one.
+    assert!(searched.state().swept_at.unwrap() >= began);
+}
+
+// Asked for, nothing is asked of a source that is left alone, until it may
+// be.
+#[tokio::test]
+async fn a_sweep_asked_for_waits_out_a_snooze() {
+    let searched = Searched::new().await;
+    searched.swept();
+    searched.holds(1, "One");
+    let until = searched.service.now() + 7_200;
+    let snoozed = searched
+        .db
+        .snooze_cross_seed_search_source(searched.asks(1), until);
+    snoozed.unwrap();
+    searched.service.searched_sources().await.unwrap();
+    assert_eq!(searched.now(Some(1)).await, SearchNow::Started);
+    assert_eq!(searched.step().await, Step::Wait(Some(until)));
+    assert_eq!(searched.served.requests(), 0);
+    pass(until - searched.service.now()).await;
+    assert_eq!(searched.step().await, Step::Asked);
+    assert_eq!(searched.words(0), ["One"]);
+}
+
+// The worker that waits for its next sweep is woken by it, and nobody that
+// asks waits for the search.
+#[tokio::test]
+async fn a_sweep_asked_for_wakes_the_worker() {
+    let searched = Searched::new().await;
+    searched.swept();
+    let running = tokio::spawn({
+        let service = searched.service.clone();
+        async move { service.run_searches().await }
+    });
+    let mut heard = searched.torrents.heard.subscribe();
+    heard.wait_for(|heard| *heard == 1).await.unwrap();
+    searched.holds(1, "One");
+    assert_eq!(searched.now(None).await, SearchNow::Started);
+    searched.served.searched(1).await;
+    assert_eq!(searched.words(0), ["One"]);
+    running.abort();
+}
+
+// Why nothing is searched is told: that it is off, that there is no source,
+// that the job is none that is searched for, or that it is not due.
+#[tokio::test]
+async fn a_sweep_that_cannot_be_is_told_why() {
+    let searched = Searched::new().await;
+    searched.swept();
+    searched.holds(1, "One");
+    finished_job(&searched.db, 2, "tool-1.2", SIZE);
+    searched.service.searched_sources().await.unwrap();
+    // One there is not, and a finished job while those are not searched for.
+    for id in [9, 2] {
+        assert_eq!(searched.now(Some(id)).await, SearchNow::NotSearchedFor);
+    }
+    let now = searched.service.now();
+    let noted = searched.db.note_cross_seed_search(
+        searched.asks(1),
+        CrossSeedSourceKind::Torrent,
+        JobId(1),
+        now,
+    );
+    noted.unwrap();
+    assert_eq!(searched.now(Some(1)).await, SearchNow::NotDue);
+    // Due on another source, it is asked there alone.
+    let second = searched.source(true);
+    assert_eq!(searched.now(Some(1)).await, SearchNow::Started);
+    execute(
+        &searched.db,
+        &format!("DELETE FROM cross_seed_search_sources WHERE id = {second}"),
+        vec![],
+    );
+    execute(
+        &searched.db,
+        "UPDATE cross_seed_search_sources SET enabled = 0",
+        vec![],
+    );
+    assert_eq!(searched.now(None).await, SearchNow::NoSource);
+    let mut config = searched.service.inner.config.write().await;
+    config.torrent.cross_seed_search = false;
+    drop(config);
+    assert_eq!(searched.now(None).await, SearchNow::Off);
+    assert_eq!(searched.served.requests(), 0);
 }

@@ -326,13 +326,15 @@ each is here alone. They are decided one at a time after the sync, and one a
 restart cut short is taken up at the next.
 
 `decision`, null until it is known: `ADDED`, `ADDED_PARTLY` (it lacks a
-little, and downloads it once checked), `ADDED_WAITING` (it lacks over 50 MiB,
-and waits to be resumed), `ALREADY_HELD`, `NO_SIZE` (the
+little, and downloads it once checked), `ADDED_WAITING` (it lacks over
+`crossSeedPartialMaxMissingBytes`, and waits to be resumed), `WOULD_ADD`,
+`WOULD_ADD_PARTLY`, `WOULD_ADD_WAITING` (the same three in a dry run:
+`crossSeedDryRun` was on, and nothing was added), `ALREADY_HELD`, `NO_SIZE` (the
 item says no size), `NO_SIZE_ALIKE` (no complete torrent here of about that
 size; a feed's item is looked at again after 15 minutes, 1 hour, 6 hours, then
 daily, while its feed still shows it, for 2 weeks), `NOTHING_ALIKE` (none has a file like its largest), `NO_MATCH` (none
-has all its files), `TOO_MUCH_MISSING` (one lacks more than the 2 percent a
-`PARTIAL` match allows), `NOT_PROVEN` (files paired but not shown to be the same;
+has all its files), `TOO_MUCH_MISSING` (one lacks more than
+`crossSeedPartialMaxMissingPercent`), `NOT_PROVEN` (files paired but not shown to be the same;
 rechecking the torrent held may help), `NOT_PLACED` (its files could not be
 linked), `PATH_TAKEN` (the disk takes the names of two of its files for one),
 `SHARED_PIECE` (a file that would be a hard link shares a piece with

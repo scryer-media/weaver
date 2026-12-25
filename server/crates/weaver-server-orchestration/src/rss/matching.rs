@@ -13,7 +13,7 @@ use reqwest::StatusCode;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 
-use super::holding::settled;
+use super::holding::{decided, settled, tell};
 use super::owned::owned;
 use super::searching::{SEARCHED_FOR_SECS, SearchSourceFault, rung};
 use super::service::{ItemFault, NotAdded, RequestFault, RssService};
@@ -27,7 +27,7 @@ use crate::proxies::{BodyError, FetchFailure, read_body};
 use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
 use crate::rss::persistence::guid_hash;
 use crate::torrents::cross_seed::Reached;
-use crate::torrents::file_index::TorrentFileIndexQueries;
+use crate::torrents::file_index::{SizeLeeway, TorrentFileIndexQueries};
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, Jitter, KeptMetainfo, MAX_TORRENT_FILE_BYTES, Skip, Snatch, SnatchDecision,
@@ -549,9 +549,9 @@ impl RssService {
             }
         };
         let jitter = self.jitter();
-        let usenet = self.seeds_usenet_jobs().await;
+        let sources = self.cross_seed_sources().await;
         match self
-            .ask(move |db| turn_of(db, key, (size, usenet), now, jitter))
+            .ask(move |db| turn_of(db, key, (size, sources), now, jitter))
             .await?
         {
             Turn::Fetch => {
@@ -584,7 +584,15 @@ impl RssService {
     ) -> Result<(), Unmatched> {
         let (now, jitter) = (self.now(), self.jitter());
         // One that may be fetched again.
-        let failed = async |fault| match self.ask(move |db| db.fail_snatch(key, now, jitter)).await
+        let failed = async |fault| match self
+            .ask(move |db| {
+                let next = db.fail_snatch(key, now, jitter)?;
+                if next.is_none() {
+                    tell(db, key, SnatchDecision::FetchFailed, None, None);
+                }
+                Ok(next)
+            })
+            .await
         {
             Ok(Some(next_at)) => Unmatched::Unfetched { fault, next_at },
             Ok(None) => Unmatched::GaveUp(fault),
@@ -607,7 +615,7 @@ impl RssService {
             }
             Err(BodyFailure::Failed(fault)) => return Err(failed(fault).await),
         };
-        self.ask(move |db| db.decide_snatch(key, decision, None))
+        self.ask(move |db| decided(db, key, decision, None, None))
             .await?;
         Err(why)
     }
@@ -659,10 +667,12 @@ impl RssService {
         self.shared_came(Shared::Index);
     }
 
-    // Whether a finished Usenet job may be what a cross-seed is made of.
-    pub(super) async fn seeds_usenet_jobs(&self) -> bool {
+    pub(super) async fn cross_seed_sources(&self) -> Sources {
         let config = self.inner.config.read().await;
-        config.torrent.cross_seeds_usenet_jobs()
+        Sources {
+            usenet: config.torrent.cross_seeds_usenet_jobs(),
+            leeway: SizeLeeway::of(&config.torrent),
+        }
     }
 
     pub(super) fn torrents_take_new(&self) -> bool {
@@ -843,7 +853,7 @@ impl RssService {
             // No other key comes: it is over.
             KeptMetainfo::Sealed => {
                 return self
-                    .ask(move |db| db.decide_snatch(key, SnatchDecision::Unreadable, None))
+                    .ask(move |db| decided(db, key, SnatchDecision::Unreadable, None, None))
                     .await
                     .map_err(Undecided::Store);
             }
@@ -865,7 +875,7 @@ impl RssService {
         let decision = match answer.came {
             // Written with the torrent.
             CrossSeedCame::Made(_) => return Ok(()),
-            CrossSeedCame::Refused(decision) => decision,
+            CrossSeedCame::Refused(decision) | CrossSeedCame::Would(decision) => decision,
             CrossSeedCame::Waits {
                 cause,
                 on,
@@ -883,8 +893,8 @@ impl RssService {
                 return Err(Undecided::NotYet(cause, later));
             }
         };
-        let hashes = answer.hashes;
-        self.ask(move |db| db.decide_snatch(key, decision, hashes))
+        let (hashes, source) = (answer.hashes, answer.source);
+        self.ask(move |db| decided(db, key, decision, hashes, source))
             .await
             .map_err(Undecided::Store)
     }
@@ -943,6 +953,14 @@ async fn made_ready(ready: &mut Option<broadcast::Receiver<JobId>>) -> Option<Ha
     }
 }
 
+// What a cross-seed may be made of, as the settings say.
+#[derive(Clone, Copy)]
+pub(super) struct Sources {
+    // Whether a finished Usenet job may be, as a torrent may.
+    pub(super) usenet: bool,
+    pub(super) leeway: SizeLeeway,
+}
+
 // What is to be done of an item now.
 pub(super) enum Turn {
     // Its row says it is being fetched: it is this caller's to fetch.
@@ -958,12 +976,12 @@ pub(super) enum Turn {
 // What is to be done of an item the caller holds. Nothing is written of one
 // that is not to be fetched now, but when a fetch of it was cut short, and
 // each time none here is of its size: it is looked at again, as one may be
-// once it is whole. Of a size here is a torrent, and with `usenet` a finished
-// Usenet job.
+// once it is whole. Of a size here is a torrent, and with `Sources::usenet` a
+// finished Usenet job.
 fn turn_of(
     db: &Database,
     key: SnatchKey,
-    (size, usenet): (u64, bool),
+    (size, sources): (u64, Sources),
     now: i64,
     jitter: Jitter,
 ) -> Result<Turn, StateError> {
@@ -971,7 +989,10 @@ fn turn_of(
     if let Some(turn) = was.as_ref().and_then(|was| turn_of_seen(was, now)) {
         return Ok(turn);
     }
-    if !db.holds_torrent_of_about(size)? && !(usenet && db.holds_usenet_job_of_about(size)?) {
+    let size = sources.leeway.about(size);
+    if !db.holds_torrent_of_about(size)?
+        && !(sources.usenet && db.holds_usenet_job_of_about(size)?)
+    {
         let first_at = was
             .filter(|was| was.state == SnatchState::Skipped)
             .map_or(now, |was| was.at);

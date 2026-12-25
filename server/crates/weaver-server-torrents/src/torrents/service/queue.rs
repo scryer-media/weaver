@@ -555,6 +555,9 @@ impl ClassIntake for TorrentClass {
                 job_id: added.job_id,
                 decision: added.start.decision(),
             }),
+            Ok(CrossSeedOutcome::WouldAdd(would)) => {
+                CrossSeedCame::Would(would.start.would_decide())
+            }
             // An automatic one adds no tracker.
             Ok(
                 CrossSeedOutcome::TrackersAdded { .. } | CrossSeedOutcome::TrackersLeftOut { .. },
@@ -581,6 +584,7 @@ impl ClassIntake for TorrentClass {
         Ok(CrossSeedAnswer {
             hashes: asked.hashes,
             came,
+            source: asked.source,
             reached: asked.reached,
         })
     }
@@ -612,7 +616,7 @@ impl TorrentService {
 
 // What a refusal decides of the item it was asked for by. One that decides
 // nothing yet (`CrossSeedRefusal::wait`) is what it would be were it final.
-fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
+pub(super) fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
     match refused {
         CrossSeedRefusal::AlreadyHeld(_) => SnatchDecision::AlreadyHeld,
         CrossSeedRefusal::Add(error) => match error {

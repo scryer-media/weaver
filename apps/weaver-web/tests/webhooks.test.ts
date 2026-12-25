@@ -287,6 +287,8 @@ test("events are listed under their headings, in the order a download goes throu
         "SEEDING_FINISHED",
         "SEEDING_STOPPED",
         "TORRENT_DELETED",
+        "CROSS_SEED_ADDED",
+        "CROSS_SEED_FAILED",
       ],
     ],
     ["quota", ["QUOTA_NORMAL", "QUOTA_TRICKLE", "QUOTA_STOPPED"]],

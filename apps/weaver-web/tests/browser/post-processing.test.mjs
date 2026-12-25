@@ -993,6 +993,8 @@ test("a queue instance names its event, and each input the header declares draws
       "JOB_DELETED",
       "ROUTE_UP",
       "JOB_FINISHED",
+      "CROSS_SEED_ADDED",
+      "CROSS_SEED_FAILED",
     ]);
     await page
       .getByRole("menuitemradio", { name: "NZB_NAMED", exact: true })
@@ -1089,6 +1091,8 @@ test("a queue instance names its event, and each input the header declares draws
       "JOB_DELETED",
       "ROUTE_UP",
       "JOB_FINISHED",
+      "CROSS_SEED_ADDED",
+      "CROSS_SEED_FAILED",
     ]);
     await page
       .getByRole("menuitemradio", { name: "NZB_DOWNLOADED", exact: true })

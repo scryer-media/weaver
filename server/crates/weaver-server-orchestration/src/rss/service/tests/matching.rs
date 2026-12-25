@@ -152,6 +152,7 @@ impl ClassIntake for Torrents {
         Ok(CrossSeedAnswer {
             hashes: None,
             came,
+            source: None,
             reached,
         })
     }
@@ -1019,4 +1020,34 @@ async fn a_fetch_that_never_left_counts_as_none() {
     let came = came.await;
     assert!(matches!(came, Err(Unmatched::Unfetched { .. })), "{came:?}");
     assert_eq!((fed.asked(), fed.snatch().unwrap().attempts), (1, 1));
+}
+
+// A .torrent that never comes is told of once, when it is given up; one that
+// is no cross-seed of anything here is not told of.
+#[tokio::test]
+async fn an_item_given_up_is_told_of_once() {
+    use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+    use crate::post_processing::model::QueueEvent;
+
+    for (answers, told) in [(false, 1), (true, 0)] {
+        let fed = Fed::new().await;
+        fed.db.enable_queue_scripts_for_test(fed._temp.path());
+        if answers {
+            *fed.answer.lock().unwrap() = (StatusCode::OK, b"d4:infodee");
+        }
+        for _ in 0..=FETCH_WAITS_SECS.len() + 1 {
+            fed.poll().await;
+            pass(2 * FETCH_WAITS_SECS.last().unwrap()).await;
+        }
+        let state = fed.snatch().unwrap().state;
+        assert_eq!(state == SnatchState::GaveUp, !answers, "{state:?}");
+        fed.db.admitted_so_far().await;
+        let failed = fed.db.queued_script_events(QueueEvent::CrossSeedFailed);
+        assert_eq!(failed.len(), told);
+        for context in failed {
+            assert_eq!(context.env["WEAVER_CROSS_SEED_OUTCOME"], "fetch_failed");
+            assert_eq!(context.env["WEAVER_CROSS_SEED_ORIGIN"], "feed");
+            assert_eq!(context.env["WEAVER_CROSS_SEED_SOURCE_ID"], "");
+        }
+    }
 }

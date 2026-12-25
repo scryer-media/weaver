@@ -26,11 +26,13 @@ use super::events::{
     has_subscriber, job_is_queued, run_event,
 };
 use super::facts::{
-    DeletionReason, DeliveredFiles, EventFacts, JobDeletedFacts, JobFacts, JobFinishedFacts,
-    JobMarkedFacts, SeedingFinishedFacts, SeedingStoppedFacts, StoppedSeeding, TorrentFacts,
+    CrossSeedAddedFacts, CrossSeedFailedFacts, DeletionReason, DeliveredFiles, EventFacts,
+    JobDeletedFacts, JobFacts, JobFinishedFacts, JobMarkedFacts, SeedingFinishedFacts,
+    SeedingStoppedFacts, StoppedSeeding, TorrentFacts,
 };
 use super::model::{PipelineFailureStage, QueueEvent, ScriptEventLabel, vars};
 use super::settings::PostProcessingSettingsQueries;
+use weaver_server_history::history::cross_seed_sources::CrossSeedSourceKind;
 use weaver_server_history::history::nzbget_state::NzbgetMarkStatus;
 use weaver_server_settings::settings::model::SeedingAction;
 
@@ -166,6 +168,47 @@ impl RaisedEvent {
         self.says(
             [(vars::SEEDING_STOPPED_REASON, reason.as_str().to_owned())],
             |facts| facts.seeding_stopped(SeedingStoppedFacts { reason }),
+        )
+    }
+
+    // Its tracker is not told to a script.
+    pub fn cross_seed_added(mut self, added: CrossSeedAddedFacts) -> Self {
+        self.context.env.remove(vars::TRACKER);
+        self.says(
+            [
+                (vars::CROSS_SEED_SOURCE_ID, added.source_job_id.to_string()),
+                (
+                    vars::CROSS_SEED_SOURCE_KIND,
+                    added.source_kind.code().to_owned(),
+                ),
+                (vars::CROSS_SEED_ORIGIN, added.origin.code().to_owned()),
+                (vars::CROSS_SEED_OUTCOME, added.outcome.as_str().to_owned()),
+            ],
+            |facts| facts.cross_seed_added(added),
+        )
+    }
+
+    pub fn cross_seed_failed(self, failed: CrossSeedFailedFacts) -> Self {
+        self.says(
+            [
+                (
+                    vars::CROSS_SEED_SOURCE_ID,
+                    failed
+                        .source_job_id
+                        .map(|id| id.to_string())
+                        .unwrap_or_default(),
+                ),
+                (
+                    vars::CROSS_SEED_SOURCE_KIND,
+                    failed
+                        .source_kind
+                        .map_or("", CrossSeedSourceKind::code)
+                        .to_owned(),
+                ),
+                (vars::CROSS_SEED_ORIGIN, failed.origin.code().to_owned()),
+                (vars::CROSS_SEED_OUTCOME, failed.outcome.as_str().to_owned()),
+            ],
+            |facts| facts.cross_seed_failed(failed),
         )
     }
 

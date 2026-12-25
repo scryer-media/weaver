@@ -1,0 +1,11 @@
+# Write. Sets the categories and tags left out of cross-seeding.
+# Both lists are set whole: send what CrossSeedExclusions gives with the
+# change made, or what is not in them is left out no longer. 1000 of each at
+# most. Those already cross-seeded stay. Needs the operator's yes. Scope: ADMIN.
+# Variables: {"input": {"categoryIds": [3], "tags": ["keep"]}}
+mutation SetCrossSeedExclusions($input: CrossSeedExclusionsInput!) {
+  setCrossSeedExclusions(input: $input) {
+    categoryIds
+    tags
+  }
+}

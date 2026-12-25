@@ -401,6 +401,7 @@ fn cross_seed(metainfo: &str, extra: &str) -> String {
     format!(
         r#"mutation {{ submitCrossSeed(input: {{ source: {{ metainfoBase64: "{metainfo}" }} {extra} }}) {{
             added {{ id sourceId sourceKind proof link start bytesLeft }}
+            wouldAdd {{ sourceId sourceKind proof start bytesLeft }}
             trackersAdded {{ id count leftOut }}
             trackersLeftOut {{ id leftOut }}
             refusal {{ code reason torrentId file }}
@@ -476,6 +477,7 @@ async fn a_cross_seed_is_added_from_its_metainfo() {
         again["submitCrossSeed"],
         serde_json::json!({
             "added": null,
+            "wouldAdd": null,
             "trackersAdded": null,
             "trackersLeftOut": null,
             "refusal": {
@@ -483,6 +485,35 @@ async fn a_cross_seed_is_added_from_its_metainfo() {
                 "torrentId": id, "file": null,
             },
         })
+    );
+}
+
+// In a dry run what would be added is told, and nothing is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dry_run_tells_what_would_be_added() {
+    let (rig, source, _dir) = rig_with_a_seed(TorrentConfig {
+        cross_seed_dry_run: true,
+        ..torrents_on()
+    })
+    .await;
+    let told = data(rig.execute(&cross_seed(&renamed(), "")).await);
+    assert_eq!(
+        told["submitCrossSeed"],
+        serde_json::json!({
+            "added": null,
+            "wouldAdd": {
+                "sourceId": source, "sourceKind": "TORRENT",
+                "proof": "BY_PIECE_HASHES", "start": "SEEDS", "bytesLeft": 0,
+            },
+            "trackersAdded": null,
+            "trackersLeftOut": null,
+            "refusal": null,
+        })
+    );
+    let listed = data(rig.execute("{ torrents { items { id } } }").await);
+    assert_eq!(
+        listed["torrents"]["items"],
+        serde_json::json!([{ "id": source }])
     );
 }
 
@@ -621,6 +652,7 @@ async fn a_torrent_here_gains_the_trackers_of_one_submitted() {
         answer["submitCrossSeed"],
         serde_json::json!({
             "added": null,
+            "wouldAdd": null,
             "trackersAdded": { "id": held, "count": 1, "leftOut": 0 },
             "trackersLeftOut": null,
             "refusal": null,
@@ -633,6 +665,7 @@ async fn a_torrent_here_gains_the_trackers_of_one_submitted() {
         answer["submitCrossSeed"],
         serde_json::json!({
             "added": null,
+            "wouldAdd": null,
             "trackersAdded": null,
             "trackersLeftOut": { "id": held, "leftOut": 1 },
             "refusal": null,

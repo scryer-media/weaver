@@ -759,6 +759,31 @@ type CrossSeedAdded {
 }
 
 """
+What is left out of cross-seeding: a torrent in one of the categories or
+with one of the tags, and a finished Usenet job in one of the categories,
+is never a source of a cross-seed and is never searched for.
+"""
+type CrossSeedExclusions {
+	"""
+	The ids of the categories, in order.
+	"""
+	categoryIds: [Int!]!
+	"""
+	The tags, in order.
+	"""
+	tags: [String!]!
+}
+
+"""
+The categories and the tags to leave out of cross-seeding, in place of
+those left out before: at most 1000 of each.
+"""
+input CrossSeedExclusionsInput {
+	categoryIds: [Int!]!
+	tags: [String!]!
+}
+
+"""
 How a cross-seed's files were made from another torrent's.
 """
 enum CrossSeedLink {
@@ -1145,6 +1170,40 @@ enum CrossSeedSearchMethod {
 }
 
 """
+What came of asking that cross-seeds be searched for now.
+"""
+enum CrossSeedSearchNow {
+	"""
+	A sweep of the search sources begins, or one is under way. Each source
+	is asked no more often than it is otherwise, nothing while it is
+	snoozed, and not for what was searched for on it within three days.
+	"""
+	STARTED
+	"""
+	The `crossSeedSearch` setting is off.
+	"""
+	SEARCH_OFF
+	"""
+	Torrents take no new ones.
+	"""
+	TORRENTS_OFF
+	"""
+	No search source is enabled.
+	"""
+	NO_SOURCE
+	"""
+	The job is none that is searched for: it is not finished, is a
+	cross-seed itself, is left out, or is not here.
+	"""
+	NOT_SEARCHED_FOR
+	"""
+	The job was searched for within three days, or for two weeks, on every
+	source.
+	"""
+	NOT_DUE
+}
+
+"""
 Whether the search sources can be asked, on the cross-seed search route
 and no other.
 """
@@ -1405,6 +1464,20 @@ enum CrossSeedSnatchDecision {
 	"""
 	ADDED_WAITING
 	"""
+	A dry run: it would be added as a cross-seed. Nothing was placed on the
+	disk or added.
+	"""
+	WOULD_ADD
+	"""
+	A dry run: it would be added lacking a little, which it would download
+	once checked.
+	"""
+	WOULD_ADD_PARTLY
+	"""
+	A dry run: it would be added lacking more than it downloads unasked.
+	"""
+	WOULD_ADD_WAITING
+	"""
 	The torrent is here already.
 	"""
 	ALREADY_HELD
@@ -1602,6 +1675,35 @@ type CrossSeedTrackersLeftOut {
 	How many trackers it did not gain.
 	"""
 	leftOut: Int!
+}
+
+"""
+A cross-seed that `TorrentSettings.crossSeedDryRun` kept from being added:
+nothing was placed on the disk. Whether its files can be linked where they
+would go is not known.
+"""
+type CrossSeedWouldAdd {
+	"""
+	Whether the files it would seed are a torrent's or a Usenet job's.
+	"""
+	sourceKind: CrossSeedSourceKind!
+	"""
+	The job id of the torrent or the finished Usenet job whose files it
+	would seed.
+	"""
+	sourceId: Int!
+	"""
+	How its files were proven to be its own, or would be.
+	"""
+	proof: CrossSeedProof!
+	"""
+	What it would do first.
+	"""
+	start: CrossSeedStart!
+	"""
+	How many bytes it would have to download.
+	"""
+	bytesLeft: Int!
 }
 
 enum DatabaseEngineGql {
@@ -5220,9 +5322,10 @@ type MutationRoot {
 	torrent already here, once they are proven to be its own, in that
 	torrent's category. With `TorrentSettings.crossSeedUsenetJobs`, and
 	when no torrent here has them, seeded from links to the files of a
-	finished Usenet job, once every piece is checked. One that is here already, and is not private,
-	gains the trackers it does not list yet instead. One that cannot be
-	is answered as a refusal with its code and reason, and nothing of it
+	finished Usenet job, once every piece is checked. One that is here
+	already, and is not private, gains the trackers it does not list yet
+	instead. With `TorrentSettings.crossSeedDryRun` nothing is placed or
+	added, and what would be is answered. One that cannot be is answered as a refusal with its code and reason, and nothing of it
 	is kept. An uploaded metainfo file is bounded as `submit` bounds one.
 	"""
 	submitCrossSeed(input: SubmitCrossSeedInput!): SubmitCrossSeedResult!
@@ -5409,6 +5512,16 @@ type MutationRoot {
 	now is not asked.
 	"""
 	testCrossSeedSearchSource(id: Int!): CrossSeedSearchSourceTest!
+	"""
+	Set what is left out of cross-seeding. Cross-seeds made before stay.
+	"""
+	setCrossSeedExclusions(input: CrossSeedExclusionsInput!): CrossSeedExclusions!
+	"""
+	Search the sources for cross-seeds now, not when the next sweep is
+	due. With `jobId`, the id of a torrent or of a finished Usenet job, that
+	one is searched for before the others.
+	"""
+	searchCrossSeedsNow(jobId: Int): CrossSeedSearchNow!
 	"""
 	Checks a rule without storing it. What is wrong with it is in the
 	answer.
@@ -7457,6 +7570,10 @@ type QueryRoot {
 	One source searched for cross-seeds; null when there is none of `id`.
 	"""
 	crossSeedSearchSource(id: Int!): CrossSeedSearchSource
+	"""
+	What is left out of cross-seeding.
+	"""
+	crossSeedExclusions: CrossSeedExclusions!
 	"""
 	The webhooks, in the order they were added; at most 100 a page.
 	"""
@@ -9855,6 +9972,8 @@ enum ScriptQueueEvent {
 	JOB_DELETED
 	ROUTE_UP
 	JOB_FINISHED
+	CROSS_SEED_ADDED
+	CROSS_SEED_FAILED
 }
 
 type ScriptResultGql {
@@ -11489,13 +11608,17 @@ input SubmitCrossSeedInput {
 }
 
 """
-What an add of a cross-seed answers: exactly one of the four.
+What an add of a cross-seed answers: exactly one of the five.
 """
 type SubmitCrossSeedResult {
 	"""
 	The cross-seed, when it was added.
 	"""
 	added: CrossSeedAdded
+	"""
+	The cross-seed it would be, when a dry run added nothing.
+	"""
+	wouldAdd: CrossSeedWouldAdd
 	"""
 	The torrent already here, when it gained trackers instead.
 	"""
@@ -12420,8 +12543,8 @@ enum TorrentCrossSeedMatch {
 	"""
 	FLEXIBLE
 	"""
-	As `FLEXIBLE`, and up to 2 percent of the content may be missing: it
-	is downloaded.
+	As `FLEXIBLE`, and as much of the content may be missing as
+	`crossSeedPartialMaxMissingPercent` says: it is downloaded.
 	"""
 	PARTIAL
 }
@@ -13466,6 +13589,21 @@ type TorrentSettings {
 	"""
 	crossSeedUsenetJobs: Boolean!
 	"""
+	The most of a torrent's content, in percent, that may be missing from
+	a partial match.
+	"""
+	crossSeedPartialMaxMissingPercent: Int!
+	"""
+	The most bytes a torrent matched so downloads by itself: one that
+	lacks more waits to be resumed.
+	"""
+	crossSeedPartialMaxMissingBytes: Int!
+	"""
+	Whether cross-seeds are only told of: each is matched and proven, and
+	nothing is placed on the disk or added.
+	"""
+	crossSeedDryRun: Boolean!
+	"""
 	Whether the search sources can be asked on the cross-seed search
 	route.
 	"""
@@ -13552,6 +13690,15 @@ input TorrentSettingsInput {
 	crossSeedSearch: Boolean
 	crossSeedFullCheck: Boolean
 	crossSeedUsenetJobs: Boolean
+	"""
+	From 0 to 10.
+	"""
+	crossSeedPartialMaxMissingPercent: Int
+	"""
+	From 0 to 1073741824, 1 GiB.
+	"""
+	crossSeedPartialMaxMissingBytes: Int
+	crossSeedDryRun: Boolean
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.

@@ -10,6 +10,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use weaver_server_history::history::cross_seed_sources::{CrossSeedOrigin, CrossSeedSourceKind};
 use weaver_server_history::history::nzbget_state::NzbgetMarkStatus;
 use weaver_server_jobs::jobs::model::{HistoryStatus, Protocol};
 use weaver_server_net::bandwidth::QuotaState;
@@ -72,6 +73,10 @@ text_facts!(
     QuotaDirection,
     QuotaState,
     RouteKind,
+    CrossSeedOrigin,
+    CrossSeedSourceKind,
+    CrossSeedStarted,
+    CrossSeedFault,
 );
 
 // A family of facts: the struct, and the name and kind of each field.
@@ -197,6 +202,32 @@ facts! {
     }
 }
 
+facts! {
+    // The job the torrent is a cross-seed of, a torrent or a finished one.
+    pub struct CrossSeedAddedFacts {
+        pub source_job_id: u64,
+        #[serde(with = "source_word")]
+        pub source_kind: CrossSeedSourceKind,
+        #[serde(with = "asker_word")]
+        pub origin: CrossSeedOrigin,
+        pub outcome: CrossSeedStarted,
+    }
+}
+
+facts! {
+    pub struct CrossSeedFailedFacts {
+        // The torrent's that was asked for, once its .torrent was read.
+        pub info_hash: Option<String>,
+        // The job it was to be made of, where one was matched.
+        pub source_job_id: Option<u64>,
+        #[serde(with = "some_source_word")]
+        pub source_kind: Option<CrossSeedSourceKind>,
+        #[serde(with = "asker_word")]
+        pub origin: CrossSeedOrigin,
+        pub outcome: CrossSeedFault,
+    }
+}
+
 // How a type another part of Weaver owns is written among the facts, each
 // value by one word, and read back.
 macro_rules! words {
@@ -228,11 +259,35 @@ words! {
     protocol_word: Protocol, |value| value.as_str(), Protocol::parse;
     status_word: HistoryStatus, |value| value.as_str(), HistoryStatus::parse;
     route_word: RouteKind, |value| value.as_str(), RouteKind::parse;
+    source_word: CrossSeedSourceKind, |value| value.code(), CrossSeedSourceKind::of_code;
+    asker_word: CrossSeedOrigin, |value| value.code(), CrossSeedOrigin::of_code;
     mark_word: NzbgetMarkStatus, mark_told, |word| {
         [NzbgetMarkStatus::Bad, NzbgetMarkStatus::Good, NzbgetMarkStatus::Success]
             .into_iter()
             .find(|mark| mark_told(*mark) == word)
     };
+}
+
+mod some_source_word {
+    use super::{CrossSeedSourceKind, source_word};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Word(#[serde(with = "source_word")] CrossSeedSourceKind);
+
+    pub fn serialize<S: serde::Serializer>(
+        value: &Option<CrossSeedSourceKind>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.map(Word).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<CrossSeedSourceKind>, D::Error> {
+        Ok(Option::<Word>::deserialize(deserializer)?.map(|word| word.0))
+    }
 }
 
 fn mark_told(mark: NzbgetMarkStatus) -> &'static str {
@@ -345,6 +400,69 @@ impl QuotaDirection {
     }
 }
 
+// What a cross-seed does once it is added.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossSeedStarted {
+    // It lacks nothing.
+    Added,
+    // It fetches the little it lacks.
+    AddedPartly,
+    // It lacks more, and waits to be started.
+    AddedWaiting,
+}
+
+impl CrossSeedStarted {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::AddedPartly => "added_partly",
+            Self::AddedWaiting => "added_waiting",
+        }
+    }
+}
+
+// Why a torrent asked for as a cross-seed was not added as one.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossSeedFault {
+    // Files were paired with its own, and not proven to be them.
+    NotProven,
+    // Its files could not be linked.
+    NotPlaced,
+    // Two of its files have one path on the disk.
+    PathTaken,
+    // A file that would be linked shares a piece with one not here.
+    SharedPiece,
+    // Refused as an ordinary add of it would be.
+    NotAdmitted,
+    // Its .torrent could not be fetched.
+    FetchFailed,
+    // What was given is no .torrent.
+    #[serde(rename = "not_a_torrent")]
+    NotATorrent,
+    // Its .torrent is larger than one may be.
+    TooLarge,
+    // Its .torrent is kept, and does not open with this instance's key.
+    Unreadable,
+}
+
+impl CrossSeedFault {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotProven => "not_proven",
+            Self::NotPlaced => "not_placed",
+            Self::PathTaken => "path_taken",
+            Self::SharedPiece => "shared_piece",
+            Self::NotAdmitted => "not_admitted",
+            Self::FetchFailed => "fetch_failed",
+            Self::NotATorrent => "not_a_torrent",
+            Self::TooLarge => "too_large",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
 // The scheme, host and port of an address, or none for what is no address
 // with a host.
 pub fn origin(address: &str) -> Option<String> {
@@ -394,6 +512,8 @@ enum OwnFacts {
     Quota(QuotaFacts),
     RouteDown(RouteDownFacts),
     RouteUp(RouteUpFacts),
+    CrossSeedAdded(CrossSeedAddedFacts),
+    CrossSeedFailed(CrossSeedFailedFacts),
 }
 
 // Everything one event says.
@@ -440,6 +560,8 @@ impl EventFacts {
         quota: Quota(QuotaFacts),
         route_down: RouteDown(RouteDownFacts),
         route_up: RouteUp(RouteUpFacts),
+        cross_seed_added: CrossSeedAdded(CrossSeedAddedFacts),
+        cross_seed_failed: CrossSeedFailed(CrossSeedFailedFacts),
     }
 
     // `files` is none where the job has no delivery to list.
@@ -478,6 +600,8 @@ impl EventFacts {
             OwnFacts::Quota(facts) => add(&mut told, facts)?,
             OwnFacts::RouteDown(facts) => add(&mut told, facts)?,
             OwnFacts::RouteUp(facts) => add(&mut told, facts)?,
+            OwnFacts::CrossSeedAdded(facts) => add(&mut told, facts)?,
+            OwnFacts::CrossSeedFailed(facts) => add(&mut told, facts)?,
         }
         Ok(ToldFacts(told))
     }
@@ -580,6 +704,8 @@ pub fn fact_names(event: QueueEvent) -> Vec<(&'static str, FactKind)> {
         }
         QueueEvent::RouteDown => &[RouteDownFacts::NAMES],
         QueueEvent::RouteUp => &[RouteUpFacts::NAMES],
+        QueueEvent::CrossSeedAdded => &[job, torrent, CrossSeedAddedFacts::NAMES],
+        QueueEvent::CrossSeedFailed => &[CrossSeedFailedFacts::NAMES],
     };
     std::iter::once(&EVERY_EVENT)
         .chain(of_event)

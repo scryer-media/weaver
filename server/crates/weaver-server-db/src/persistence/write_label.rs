@@ -225,6 +225,7 @@ WriteLabel {
     SealTorrentTrackers => "seal_torrent_trackers",
     SetActiveJobRuntime => "set_active_job_runtime",
     SetActiveJobStagingDir => "set_active_job_staging_dir",
+    SetCrossSeedExclusions => "set_cross_seed_exclusions",
     SetFeedScriptInstances => "set_feed_script_instances",
     SetJobTags => "set_job_tags",
     SetNetworkBandwidth => "set_network_bandwidth",

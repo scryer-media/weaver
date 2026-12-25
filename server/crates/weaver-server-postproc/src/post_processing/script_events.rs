@@ -82,11 +82,17 @@ pub enum QueueEvent {
     // its files are in place, or when it failed short of that. A job deleted
     // by hand never finishes.
     JobFinished,
+    // A torrent was added as a cross-seed of a torrent or a finished job
+    // here, beside its own TORRENT_ADDED.
+    CrossSeedAdded,
+    // One asked for was not: it could not be fetched, was not proven to be
+    // the files here, or could not be placed or added.
+    CrossSeedFailed,
 }
 
 impl QueueEvent {
     // NZB_NAMED is retained for truthful declarations, but Weaver does not raise it.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::FileDownloaded,
         Self::UrlCompleted,
         Self::NzbMarked,
@@ -109,6 +115,8 @@ impl QueueEvent {
         Self::JobDeleted,
         Self::RouteUp,
         Self::JobFinished,
+        Self::CrossSeedAdded,
+        Self::CrossSeedFailed,
     ];
 
     // Whether the event is about a download, which has a directory.
@@ -129,13 +137,15 @@ impl QueueEvent {
             | Self::JobAdded
             | Self::JobDownloaded
             | Self::JobDeleted
-            | Self::JobFinished => true,
+            | Self::JobFinished
+            | Self::CrossSeedAdded => true,
             Self::UrlCompleted
             | Self::QuotaNormal
             | Self::QuotaTrickle
             | Self::QuotaStopped
             | Self::RouteDown
-            | Self::RouteUp => false,
+            | Self::RouteUp
+            | Self::CrossSeedFailed => false,
         }
     }
 
@@ -163,6 +173,8 @@ impl QueueEvent {
             Self::JobDeleted => "JOB_DELETED",
             Self::RouteUp => "ROUTE_UP",
             Self::JobFinished => "JOB_FINISHED",
+            Self::CrossSeedAdded => "CROSS_SEED_ADDED",
+            Self::CrossSeedFailed => "CROSS_SEED_FAILED",
         }
     }
 
@@ -279,6 +291,14 @@ pub mod vars {
     pub const JOB_MESSAGE: &str = "WEAVER_JOB_MESSAGE";
     pub const JOB_SIZE: &str = "WEAVER_JOB_SIZE";
     pub const JOB_DURATION: &str = "WEAVER_JOB_DURATION";
+    // CROSS_SEED_ADDED and CROSS_SEED_FAILED: the job whose files it is, or
+    // was to be, made of and what that is (`torrent` or `usenet`), both empty
+    // where there is none to name; what asked for it (`operator`, `feed`,
+    // `search` or `announce`); and what came of it, by its code.
+    pub const CROSS_SEED_SOURCE_ID: &str = "WEAVER_CROSS_SEED_SOURCE_ID";
+    pub const CROSS_SEED_SOURCE_KIND: &str = "WEAVER_CROSS_SEED_SOURCE_KIND";
+    pub const CROSS_SEED_ORIGIN: &str = "WEAVER_CROSS_SEED_ORIGIN";
+    pub const CROSS_SEED_OUTCOME: &str = "WEAVER_CROSS_SEED_OUTCOME";
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]

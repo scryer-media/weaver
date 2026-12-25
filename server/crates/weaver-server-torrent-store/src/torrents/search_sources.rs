@@ -7,7 +7,7 @@
 // takes that away, or with its source, and is what keeps a source from being
 // asked the same thing again after a restart.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
@@ -17,6 +17,7 @@ use weaver_server_db::persistence::sql_runtime::{
 };
 use weaver_server_db::persistence::{StateError, TorrentColumn};
 
+use super::exclusions::{torrent_not_excluded, usenet_not_excluded};
 use super::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, corrupt, count};
@@ -370,6 +371,13 @@ pub struct Searchee {
     pub total: u64,
 }
 
+/// A job that is searched for, and the sources it is due on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueOn {
+    pub kind: CrossSeedSourceKind,
+    pub sources: BTreeSet<u32>,
+}
+
 /// When what was searched for before is searched for again: it was last at
 /// `last_by` or before, and first at `first_from` or after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,11 +393,16 @@ pub struct SearchedPlace {
     pub job_id: JobId,
 }
 
-// One whose download ended, that is not on its way out, whose size is known
-// and that was not itself made from another's files.
-const SEARCHED_FOR: &str = "t.completed_at_ms IS NOT NULL AND t.retiring IS NULL \
+// One whose download ended, that is not on its way out or left out, whose size
+// is known and that was not itself made from another's files.
+const SEARCHED_FOR: &str = concat!(
+    "t.completed_at_ms IS NOT NULL AND t.retiring IS NULL \
         AND t.total_length > 0 \
-        AND NOT EXISTS (SELECT 1 FROM torrent_cross_seeds p WHERE p.job_id = t.job_id)";
+        AND NOT EXISTS (SELECT 1 FROM torrent_cross_seeds p WHERE p.job_id = t.job_id)",
+    torrent_not_excluded!("t")
+);
+// The same of a finished Usenet job.
+const JOB_SEARCHED_FOR: &str = usenet_not_excluded!("j");
 
 // What a searchee's row says of a torrent `t`, and of a finished Usenet job
 // `j` with its history row `h`.
@@ -416,7 +429,7 @@ pub fn never_searched_sql(usenet: bool) -> String {
         format!(
             " UNION ALL SELECT {OF_USENET_JOB}, '{USENET}' AS subject \
                 FROM cross_seed_usenet_jobs j JOIN job_history h ON h.job_id = j.job_id \
-               WHERE j.job_id > {{}} \
+               WHERE j.job_id > {{}}{JOB_SEARCHED_FOR} \
                  AND NOT EXISTS (SELECT 1 FROM cross_seed_searches s \
                                   WHERE s.job_id = j.job_id AND s.subject = '{USENET}' \
                                     AND s.search_source_id = {{}})"
@@ -443,7 +456,7 @@ pub fn search_again_sql(usenet: bool) -> String {
                 "LEFT JOIN torrents t \
                     ON t.job_id = s.job_id AND s.subject = '{TORRENT}' AND {SEARCHED_FOR} \
                  LEFT JOIN cross_seed_usenet_jobs j \
-                    ON j.job_id = s.job_id AND s.subject = '{USENET}' \
+                    ON j.job_id = s.job_id AND s.subject = '{USENET}'{JOB_SEARCHED_FOR} \
                  LEFT JOIN job_history h ON h.job_id = j.job_id \
                  WHERE (t.job_id IS NOT NULL OR h.job_id IS NOT NULL)"
             ),
@@ -479,7 +492,7 @@ pub fn searchee_sql(kind: CrossSeedSourceKind) -> String {
     let code = kind.code();
     let also = match kind {
         CrossSeedSourceKind::Torrent => format!(" AND {SEARCHED_FOR}"),
-        CrossSeedSourceKind::Usenet => String::new(),
+        CrossSeedSourceKind::Usenet => JOB_SEARCHED_FOR.to_owned(),
     };
     format!(
         "SELECT {of}, '{code}' AS subject FROM {from} \
@@ -487,6 +500,26 @@ pub fn searchee_sql(kind: CrossSeedSourceKind) -> String {
              ON s.job_id = {subject} AND s.subject = '{code}' AND s.search_source_id = {{}} \
           WHERE {subject} = {{}}{also} \
             AND (s.job_id IS NULL OR (s.last_at <= {{}} AND s.first_at >= {{}}))"
+    )
+}
+
+/// What a job is searched for as, when it is at all, and the sources it is due
+/// to be searched for on, each in a row: with one row and no source, it is due
+/// on none. The job twice, the job, and as in `searchee_sql` the greatest time
+/// of the last search and the least of the first.
+pub fn due_on_sql() -> String {
+    format!(
+        "SELECT o.subject AS subject, x.id AS search_source_id FROM ( \
+             SELECT '{TORRENT}' AS subject FROM torrents t \
+              WHERE t.job_id = {{}} AND {SEARCHED_FOR} \
+             UNION ALL \
+             SELECT '{USENET}' AS subject FROM cross_seed_usenet_jobs j \
+              WHERE j.job_id = {{}}{JOB_SEARCHED_FOR}) o \
+           LEFT JOIN cross_seed_search_sources x \
+             ON NOT EXISTS (SELECT 1 FROM cross_seed_searches s \
+                             WHERE s.job_id = {{}} AND s.subject = o.subject \
+                               AND s.search_source_id = x.id \
+                               AND (s.last_at > {{}} OR s.first_at < {{}}))"
     )
 }
 
@@ -510,12 +543,15 @@ fn id_of(row: &SqlRow, column: TorrentColumn) -> Result<u32, StateError> {
     u32::try_from(id).map_err(|_| corrupt(column, id))
 }
 
-fn searchee_from_row(row: &SqlRow) -> Result<Searchee, StateError> {
+fn subject_of(row: &SqlRow) -> Result<CrossSeedSourceKind, StateError> {
     let kind = row.text(TorrentColumn::SearchSubject.as_str())?;
+    CrossSeedSourceKind::of_code(&kind).ok_or_else(|| corrupt(TorrentColumn::SearchSubject, kind))
+}
+
+fn searchee_from_row(row: &SqlRow) -> Result<Searchee, StateError> {
     Ok(Searchee {
         job_id: JobId(count(row, TorrentColumn::JobId)?),
-        kind: CrossSeedSourceKind::of_code(&kind)
-            .ok_or_else(|| corrupt(TorrentColumn::SearchSubject, kind))?,
+        kind: subject_of(row)?,
         name: searched_name(
             &row.text("name")?,
             row.opt_bytes("title_key_bare")?.as_deref(),
@@ -675,6 +711,13 @@ pub trait CrossSeedSearchSources {
         job_id: JobId,
         again: SearchAgain,
     ) -> Result<Option<Searchee>, StateError>;
+    /// What `job_id` is searched for as, when it is at all, and the sources
+    /// it is due to be searched for on: one read.
+    fn cross_seed_search_due_on(
+        &self,
+        job_id: JobId,
+        again: SearchAgain,
+    ) -> Result<Option<DueOn>, StateError>;
     /// At most `limit` torrents never searched for on `source`, past
     /// `after`, in order.
     fn cross_seed_never_searched(
@@ -1218,6 +1261,30 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
                 .as_ref()
                 .map(searchee_from_row)
                 .transpose()
+        })
+    }
+
+    fn cross_seed_search_due_on(
+        &self,
+        job_id: JobId,
+        again: SearchAgain,
+    ) -> Result<Option<DueOn>, StateError> {
+        let job_id = stored(job_id.0)?;
+        let args = [job_id, job_id, job_id, again.last_by, again.first_from].map(SqlArg::I64);
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), &due_on_sql(), &args).await?;
+            let Some(first) = rows.first() else {
+                return Ok(None);
+            };
+            let kind = subject_of(first)?;
+            let mut sources = BTreeSet::new();
+            for row in &rows {
+                if subject_of(row)? == kind && row.opt_i64("search_source_id")?.is_some() {
+                    sources.insert(id_of(row, TorrentColumn::SearchSourceId)?);
+                }
+            }
+            Ok(Some(DueOn { kind, sources }))
         })
     }
 

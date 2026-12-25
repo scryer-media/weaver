@@ -38,6 +38,13 @@ escaped for a JSON string, percent-encoded in a form or an address.
 A fact the event does not have is empty. Check every template with
 `PreviewWebhookTemplate`, once for each event, before saving it.
 
+`CROSS_SEED_ADDED` has the facts of the torrent added, and
+`CROSS_SEED_FAILED` none of a job but the info hash. Both have
+`source_job_id` (the job whose files it is of, empty when there is none),
+`source_kind` (`torrent`, `usenet`), `origin` (`operator`, `feed`, `search`,
+`announce`) and `outcome` (`added`, `added_partly`, `added_waiting`, or why it
+failed, such as `not_proven`).
+
 ## Add, edit, test
 
 1. Read `WebhookOptions`, and `Webhooks` for those there are.

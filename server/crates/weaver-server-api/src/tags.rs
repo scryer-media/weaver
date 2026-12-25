@@ -2,7 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Tags: free labels on a job, queued or in history, Usenet or torrent.
-//! The operator's rules may judge a job by its tags; nothing else in Weaver
+//! The operator's rules may judge a job by its tags, and a torrent with a tag
+//! left out of cross-seeding is no source of one; nothing else in Weaver
 //! decides anything by one. A tag is trimmed, and one that is empty or holds
 //! a comma is left out (qBittorrent's rules).
 

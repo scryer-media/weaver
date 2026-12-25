@@ -8,7 +8,13 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::torrents::snatches::{CrossSeedSnatches, Jitter, Snatch, SnatchKey, SnatchState};
+use crate::jobs::JobId;
+use crate::post_processing::facts::CrossSeedFailedFacts;
+use crate::post_processing::hooks::cross_seed_failed;
+use crate::torrents::model::CrossSeedSourceKind;
+use crate::torrents::snatches::{
+    CrossSeedSnatches, InfoHashes, Jitter, Snatch, SnatchDecision, SnatchKey, SnatchState,
+};
 use crate::{Database, StateError};
 
 #[derive(Clone, Default)]
@@ -45,6 +51,58 @@ impl Drop for Holding {
     }
 }
 
+/// Writes what came of the item of `key`, and tells of it once it is written.
+pub(super) fn decided(
+    db: &Database,
+    key: SnatchKey,
+    decision: SnatchDecision,
+    hashes: Option<InfoHashes>,
+    source: Option<(CrossSeedSourceKind, JobId)>,
+) -> Result<(), StateError> {
+    db.decide_snatch(key, decision, hashes)?;
+    tell(db, key, decision, hashes, source);
+    Ok(())
+}
+
+/// Tells whoever is told of a cross-seed that failed what was decided of the
+/// item of `key`, when that is that it did.
+pub(super) fn tell(
+    db: &Database,
+    key: SnatchKey,
+    decision: SnatchDecision,
+    hashes: Option<InfoHashes>,
+    source: Option<(CrossSeedSourceKind, JobId)>,
+) {
+    let Some(outcome) = decision.fault() else {
+        return;
+    };
+    let (source_kind, source_job_id) = source.map(|(kind, id)| (kind, id.0)).unzip();
+    let failed = CrossSeedFailedFacts {
+        info_hash: hashes.map(|hashes| hashes.best().as_string()),
+        source_job_id,
+        source_kind,
+        origin: key.origin,
+        outcome,
+    };
+    if let Err(error) = cross_seed_failed(db, failed) {
+        tracing::warn!(%error, "that a cross-seed failed could not be told of");
+    }
+}
+
+/// Begins the fetch of `key` once more, cut short before; false once it was
+/// begun often enough.
+pub(super) fn retaken(db: &Database, key: SnatchKey, at: i64) -> Result<bool, StateError> {
+    let again = db.retake_snatch(key, at)?;
+    if !again
+        && db
+            .snatch(key)?
+            .is_some_and(|row| row.state == SnatchState::GaveUp)
+    {
+        tell(db, key, SnatchDecision::FetchFailed, None, None);
+    }
+    Ok(again)
+}
+
 /// The row of `key`, which the caller holds and does not fetch yet. One that
 /// says it is being fetched is of a fetch cut short: it is one that failed
 /// when it began.
@@ -55,7 +113,9 @@ pub(super) fn settled(
 ) -> Result<Option<Snatch>, StateError> {
     match db.snatch(key)? {
         Some(was) if was.state == SnatchState::Fetching => {
-            db.fail_snatch(key, was.at, jitter)?;
+            if db.fail_snatch(key, was.at, jitter)?.is_none() {
+                tell(db, key, SnatchDecision::FetchFailed, None, None);
+            }
             db.snatch(key)
         }
         was => Ok(was),

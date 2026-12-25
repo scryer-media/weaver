@@ -245,6 +245,18 @@ impl SettingsEdit {
                 "torrent.cross_seed_usenet_jobs",
                 torrent.cross_seed_usenet_jobs.to_string(),
             ),
+            (
+                "torrent.cross_seed_partial_max_missing_percent",
+                torrent.cross_seed_partial_max_missing_percent.to_string(),
+            ),
+            (
+                "torrent.cross_seed_partial_max_missing_bytes",
+                torrent.cross_seed_partial_max_missing_bytes.to_string(),
+            ),
+            (
+                "torrent.cross_seed_dry_run",
+                torrent.cross_seed_dry_run.to_string(),
+            ),
             ("torrent.webrtc", torrent.webrtc.to_string()),
             ("torrent.stun_server", torrent.stun_server.clone()),
             (
@@ -926,6 +938,18 @@ fn torrent_config_from_settings(
             .unwrap_or(defaults.cross_seed_full_check),
         cross_seed_usenet_jobs: parsed_setting(settings, "torrent.cross_seed_usenet_jobs")
             .unwrap_or(defaults.cross_seed_usenet_jobs),
+        cross_seed_partial_max_missing_percent: parsed_setting(
+            settings,
+            "torrent.cross_seed_partial_max_missing_percent",
+        )
+        .unwrap_or(defaults.cross_seed_partial_max_missing_percent),
+        cross_seed_partial_max_missing_bytes: parsed_setting(
+            settings,
+            "torrent.cross_seed_partial_max_missing_bytes",
+        )
+        .unwrap_or(defaults.cross_seed_partial_max_missing_bytes),
+        cross_seed_dry_run: parsed_setting(settings, "torrent.cross_seed_dry_run")
+            .unwrap_or(defaults.cross_seed_dry_run),
     }
 }
 

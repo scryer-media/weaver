@@ -15,8 +15,8 @@ use reqwest::Url;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::holding::Holding;
-use super::matching::{BodyFailure, FetchFault, Unmatched, wait_after};
+use super::holding::{Holding, retaken};
+use super::matching::{BodyFailure, FetchFault, Sources, Unmatched, wait_after};
 use super::owned::owned;
 use super::service::RssService;
 use crate::ingest::TorrentFetchError;
@@ -202,7 +202,7 @@ impl RssService {
             guid_hash: announce_hash(&release.tracker, &release.guid),
         };
         let at = self.now();
-        let usenet = self.seeds_usenet_jobs().await;
+        let sources = self.cross_seed_sources().await;
         let (service, announced) = (self.clone(), Instant::now());
         // One task to its end, whether or not the caller waits for it: a row
         // that says it is being fetched is one that is, in this process.
@@ -212,8 +212,8 @@ impl RssService {
                 name: release.name,
                 size: release.size,
             };
-            let whole = title.whole(db, usenet)?;
-            if !whole && !title.unfinished(db)? {
+            let whole = title.whole(db, sources)?;
+            if !whole && !title.unfinished(db, sources)? {
                 return Ok(Ok(Announced::Nothing));
             }
             let Some(held) = service.inner.held.take(key) else {
@@ -250,7 +250,7 @@ impl RssService {
             };
             if left {
                 // It may have been asked for: this counts as once more.
-                if !db.retake_snatch(key, at)? {
+                if !retaken(db, key, at)? {
                     return Ok(Ok(Announced::Nothing));
                 }
             } else if let Some(was) = db.begin_snatch(key, at)? {
@@ -328,12 +328,12 @@ impl RssService {
                 Again::NotWhole { title, .. } => Some(title.clone()),
                 Again::Unsent | Again::Failed | Again::Store => None,
             };
-            let usenet = self.seeds_usenet_jobs().await;
+            let sources = self.cross_seed_sources().await;
             let begun = self.ask(move |db| {
                 if let Some(title) = title
-                    && !title.whole(db, usenet)?
+                    && !title.whole(db, sources)?
                 {
-                    return Ok(if title.unfinished(db)? {
+                    return Ok(if title.unfinished(db, sources)? {
                         Unparked::NotWhole
                     } else {
                         Unparked::Over
@@ -344,9 +344,7 @@ impl RssService {
                     // Begun before by a write whose answer was lost, or
                     // fetched and not kept: nobody else fetches what is held
                     // here.
-                    Some(was) if was.state == SnatchState::Fetching => {
-                        db.retake_snatch(key, now)?
-                    }
+                    Some(was) if was.state == SnatchState::Fetching => retaken(db, key, now)?,
                     // Its wait is over, and the clock its row goes by was
                     // set back since.
                     Some(was) if was.state == SnatchState::Failed => match was.next_attempt_at {
@@ -529,16 +527,18 @@ enum Unparked {
 }
 
 impl Title {
-    // Whether a torrent here that is whole may be it, or with `usenet` a
-    // finished Usenet job.
-    fn whole(&self, db: &Database, usenet: bool) -> Result<bool, StateError> {
-        let titled = db.torrents_titled(&self.name, self.size, 1)?;
-        Ok(!titled.is_empty() || (usenet && db.usenet_job_titled(&self.name, self.size)?))
+    // Whether a torrent here that is whole may be it, or with
+    // `Sources::usenet` a finished Usenet job.
+    fn whole(&self, db: &Database, sources: Sources) -> Result<bool, StateError> {
+        let size = self.size.map(|size| sources.leeway.about(size));
+        let titled = db.torrents_titled(&self.name, size, 1)?;
+        Ok(!titled.is_empty() || (sources.usenet && db.usenet_job_titled(&self.name, size)?))
     }
 
     // The same of one whose download did not end yet.
-    fn unfinished(&self, db: &Database) -> Result<bool, StateError> {
-        db.unfinished_torrent_titled(&self.name, self.size)
+    fn unfinished(&self, db: &Database, sources: Sources) -> Result<bool, StateError> {
+        let size = self.size.map(|size| sources.leeway.about(size));
+        db.unfinished_torrent_titled(&self.name, size)
     }
 }
 
@@ -556,7 +556,10 @@ fn answer_of(was: &Snatch) -> Announced {
                 | SnatchDecision::AlreadyHeld,
             ) => Announced::Here,
             Some(
-                SnatchDecision::NoSizeAlike
+                SnatchDecision::WouldAdd
+                | SnatchDecision::WouldAddPartly
+                | SnatchDecision::WouldAddWaiting
+                | SnatchDecision::NoSizeAlike
                 | SnatchDecision::NothingAlike
                 | SnatchDecision::NoMatch
                 | SnatchDecision::TooMuchMissing

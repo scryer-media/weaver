@@ -517,7 +517,7 @@ async fn a_cross_seeds_files_stay_for_a_torrent_added_over_them() {
         let service = &held.rig.service;
         let [a, b] = content();
         let (cross_seed, dir) = if partial {
-            held.starts_with(0);
+            held.starts_with(0).await;
             let candidate = with_one_more("Other", &lacking(), true, None);
             let job_id = held.partly(candidate, links).await.unwrap().job_id;
             held.decided(job_id).await;

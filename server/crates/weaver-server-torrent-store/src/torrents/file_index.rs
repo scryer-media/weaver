@@ -26,8 +26,10 @@ use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_tx,
 };
 use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_settings::settings::model::{CrossSeedMatch, TorrentConfig};
 use weaver_torrent::torrent_from_bytes;
 
+use super::exclusions::torrent_not_excluded;
 use super::persistence::{stored, update_column_tx};
 use super::queries::{TorrentDatabase, corrupt, count, metainfo_among};
 
@@ -70,7 +72,9 @@ macro_rules! by_length {
                 AND EXISTS (SELECT 1 FROM torrents t WHERE t.job_id = f.job_id \
                                AND t.completed_at_ms ",
             $ended,
-            " AND t.retiring IS NULL) \
+            " AND t.retiring IS NULL",
+            torrent_not_excluded!("t"),
+            ") \
               ORDER BY job_id, file_index LIMIT {}"
         )
     };
@@ -84,7 +88,9 @@ macro_rules! by_root {
                 AND EXISTS (SELECT 1 FROM torrents t WHERE t.job_id = f.job_id \
                                AND t.completed_at_ms ",
             $ended,
-            " AND t.retiring IS NULL) \
+            " AND t.retiring IS NULL",
+            torrent_not_excluded!("t"),
+            ") \
               ORDER BY job_id, file_index LIMIT {}"
         )
     };
@@ -108,30 +114,67 @@ impl FilesOf {
 }
 
 // Whether a torrent whose download ended is of a total within a range, and
-// not on its way out. One whose total is not known is of none.
-pub const OF_TOTAL_SQL: &str = "SELECT job_id FROM torrents \
+// not on its way out or left out. One whose total is not known is of none.
+pub const OF_TOTAL_SQL: &str = concat!(
+    "SELECT job_id FROM torrents \
       WHERE total_length BETWEEN {} AND {} \
-        AND completed_at_ms IS NOT NULL AND retiring IS NULL LIMIT 1";
+        AND completed_at_ms IS NOT NULL AND retiring IS NULL",
+    torrent_not_excluded!("torrents"),
+    " LIMIT 1"
+);
 
-// How far apart, in hundredths of the greater, a torrent's total and the size
-// a feed says may be. A torrent that lacks as much as a partial match allows
-// of one of that size is still of about it.
-const SIZE_LEEWAY: u128 = 2;
+/// How far apart, in hundredths of the greater, a torrent's total and the size
+/// that is said of one may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SizeLeeway(u8);
 
-/// Whether a torrent of `total` bytes may be the one said to be `size`, or
-/// lack no more of it than a partial match allows.
-pub fn is_about(total: u64, size: u64) -> bool {
-    let (least, most) = totals_about(size);
-    i64::try_from(total).is_ok_and(|total| (least..=most).contains(&total))
+impl SizeLeeway {
+    /// As a size is said, rounded.
+    pub const ROUNDED: Self = Self(2);
+
+    /// What a torrent may lack of the one it is matched to, and no less than
+    /// a size said is rounded by: one that lacks as much as a partial match
+    /// allows is still of about the size.
+    pub fn of(settings: &TorrentConfig) -> Self {
+        match settings.cross_seed_match {
+            CrossSeedMatch::Strict | CrossSeedMatch::Flexible => Self::ROUNDED,
+            CrossSeedMatch::Partial => Self(
+                settings
+                    .cross_seed_partial_max_missing_percent
+                    .clamp(Self::ROUNDED.0, TorrentConfig::MOST_PARTIAL_MISSING_PERCENT),
+            ),
+        }
+    }
+
+    pub const fn about(self, bytes: u64) -> SaidSize {
+        SaidSize {
+            bytes,
+            leeway: self,
+        }
+    }
 }
 
-// The totals within the leeway of `size`.
-pub(super) fn totals_about(size: u64) -> (i64, i64) {
-    let bound = |total: u128| i64::try_from(total).unwrap_or(i64::MAX);
-    (
-        bound((u128::from(size) * (100 - SIZE_LEEWAY)).div_ceil(100)),
-        bound(u128::from(size) * 100 / (100 - SIZE_LEEWAY)),
-    )
+/// A size said of a torrent, and how near to it one here is of about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaidSize {
+    bytes: u64,
+    leeway: SizeLeeway,
+}
+
+impl SaidSize {
+    /// Whether a torrent of `total` bytes may be the one it is said of, or
+    /// lack no more of it than a partial match allows.
+    pub fn is_of(self, total: u64) -> bool {
+        let (least, most) = self.totals();
+        i64::try_from(total).is_ok_and(|total| (least..=most).contains(&total))
+    }
+
+    // The totals of about it.
+    pub(super) fn totals(self) -> (i64, i64) {
+        let bound = |total: u128| i64::try_from(total).unwrap_or(i64::MAX);
+        let (size, rest) = (u128::from(self.bytes), 100 - u128::from(self.leeway.0));
+        (bound((size * rest).div_ceil(100)), bound(size * 100 / rest))
+    }
 }
 
 // A file of a stored torrent, by its index in the metainfo's listing. It is
@@ -314,10 +357,9 @@ pub trait TorrentFileIndexQueries {
     ) -> Result<Vec<IndexedFile>, StateError>;
 
     /// Whether a torrent whose download ended may be the one a feed says is
-    /// `size` bytes, or lack no more of it than a partial match allows: one
-    /// is, whose total is within 2 percent of it. One read
+    /// of `size`, or lack no more of it than a partial match allows. One read
     /// of an index.
-    fn holds_torrent_of_about(&self, size: u64) -> Result<bool, StateError>;
+    fn holds_torrent_of_about(&self, size: SaidSize) -> Result<bool, StateError>;
 
     /// The pass over torrents stored before the index, from where it was
     /// left; none once it has ended. One read by key.
@@ -473,8 +515,8 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
         })
     }
 
-    fn holds_torrent_of_about(&self, size: u64) -> Result<bool, StateError> {
-        let (least, most) = totals_about(size);
+    fn holds_torrent_of_about(&self, size: SaidSize) -> Result<bool, StateError> {
+        let (least, most) = size.totals();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(
@@ -623,22 +665,23 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
 
 #[cfg(test)]
 mod tests {
-    use super::totals_about;
+    use super::SizeLeeway;
 
     #[test]
-    fn a_size_is_of_the_totals_within_two_percent_of_it() {
-        for total in [1u64, 49, 50, 700, 100_000, 5_000_000_019] {
-            for size in [97, 98, 99, 100, 101, 102, 103]
-                .into_iter()
-                .flat_map(|part| [total * part / 100, (total * part).div_ceil(100)])
-            {
-                let (least, most) = totals_about(size);
-                let greater = u128::from(size.max(total));
-                let within = u128::from(size.abs_diff(total)) * 100 <= greater * 2;
-                let total = total as i64;
-                assert_eq!((least..=most).contains(&total), within, "{size} of {total}");
+    fn a_size_is_of_the_totals_within_the_leeway_of_it() {
+        for leeway in [2, 10] {
+            for total in [1u64, 49, 50, 700, 100_000, 5_000_000_019] {
+                for size in
+                    (88..=112).flat_map(|part| [total * part / 100, (total * part).div_ceil(100)])
+                {
+                    let greater = u128::from(size.max(total));
+                    let within =
+                        u128::from(size.abs_diff(total)) * 100 <= greater * u128::from(leeway);
+                    let is_of = SizeLeeway(leeway).about(size).is_of(total);
+                    assert_eq!(is_of, within, "{size} of {total}, {leeway}");
+                }
             }
+            assert_eq!(SizeLeeway(leeway).about(u64::MAX).totals().1, i64::MAX);
         }
-        assert_eq!(totals_about(u64::MAX).1, i64::MAX);
     }
 }

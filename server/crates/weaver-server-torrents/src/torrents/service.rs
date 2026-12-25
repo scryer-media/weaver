@@ -2182,9 +2182,6 @@ pub struct Seams {
     pub stops_waited: watch::Sender<usize>,
     // The next move of a torrent's directory goes as between two disks.
     pub move_crosses_disks: std::sync::atomic::AtomicBool,
-    // The most bytes a cross-seed that lacks files starts by itself with,
-    // in place of `MOST_LEFT_TO_START`.
-    pub most_left_to_start: Mutex<Option<u64>>,
     // Run with the name each of a torrent's unpacked files is about to
     // move to, the look having found it free, right before the move.
     pub output_meets: Mutex<Option<OutputMeets>>,
