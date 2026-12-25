@@ -1299,6 +1299,8 @@ export const nextEl: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Ελέγχεται από τη μεταβλητή {{variable}} στο περιβάλλον του Weaver.",
   "next.security.trustedNetworks": "Αξιόπιστα δίκτυα",
+  "next.security.trustedNetworksWarning":
+    "Τα προγράμματα περιήγησης μέσα σε αυτά τα εύρη παρακάμπτουν τη σύνδεση.",
   "next.security.mcpEnabled": "Να επιτρέπεται ο διακομιστής MCP",
   "next.security.signIn": "Σύνδεση",
   "next.security.signedInAs": "σύνδεση ως {{name}}",
@@ -1329,6 +1331,8 @@ export const nextEl: LocaleDictionary = {
   "next.security.repeatPassword": "Επανάληψη κωδικού πρόσβασης",
   "next.security.currentPassword": "Τρέχων κωδικός πρόσβασης",
   "next.security.newPassword": "Νέος κωδικός πρόσβασης",
+  "next.security.newPasswordWarning":
+    "Η αλλαγή του κωδικού αποσυνδέει όλες τις συνεδρίες.",
   "next.security.repeatNewPassword": "Επανάληψη νέου κωδικού πρόσβασης",
   "next.security.newKey": "Νέο κλειδί API",
   "next.security.createKey": "Δημιουργία κλειδιού",
@@ -1419,6 +1423,8 @@ export const nextEl: LocaleDictionary = {
   "next.backup.restoreUnavailable": "επαναφορά μη διαθέσιμη",
   "next.backup.readArchive": "Ανάγνωση αρχειοθήκης",
   "next.backup.restore": "Επαναφορά",
+  "next.backup.restoreWarning":
+    "Αντικαθιστά τις ρυθμίσεις, τους παρόχους, τις κατηγορίες και το ιστορικό αυτού του μηχανήματος με εκείνα της αρχειοθήκης.",
   "next.backup.restoreFromArchive": "Επαναφορά από αρχειοθήκη",
   "next.backup.confirmPassword": "Επιβεβαίωση κωδικού πρόσβασης",
   "next.backup.stagedRestore": "Προετοιμασμένη επαναφορά",
@@ -2654,6 +2660,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Αυτό θα ακυρώσει αναγκαστικά όλα τα torrent και μπορεί να προκαλέσει hit and run σε ιδιωτικούς tracker.",
   "next.torrents.offStopNow": "Διακοπή κάθε δραστηριότητας torrent τώρα",
+  "next.torrents.offStopNowWarning": "Όλα τα torrent σταματούν αμέσως.",
   "next.torrents.stopNow": "Διακοπή τώρα",
   "next.torrents.finishAllForced":
     "Ένα εξαναγκασμένο torrent, ή ένα χωρίς όριο seeding, κάνει seeding μέχρι το «Διακοπή τώρα».",
@@ -3223,6 +3230,7 @@ export const nextEl: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} δεξαμενές",
   "next.networking.pools.name": "Όνομα",
   "next.networking.pools.type": "Τύπος proxy",
+  "next.networking.pools.typeWarning": "Η αλλαγή του αφαιρεί τα μέλη.",
   "next.networking.pools.members": "Μέλη",
   "next.networking.pools.noCandidates":
     "Δεν υπάρχουν ακόμα proxy τύπου {{kind}}.",

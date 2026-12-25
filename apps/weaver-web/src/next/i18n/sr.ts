@@ -1290,6 +1290,8 @@ export const nextSr: LocaleDictionary = {
   "next.security.browserAccess": "Приступ из прегледача",
   "next.security.accessPinnedHelp": "Управља {{variable}} у окружењу weaver-а.",
   "next.security.trustedNetworks": "Поуздане мреже",
+  "next.security.trustedNetworksWarning":
+    "Прегледачи унутар ових опсега прескачу пријаву.",
   "next.security.mcpEnabled": "Дозволи MCP сервер",
   "next.security.signIn": "Пријава",
   "next.security.signedInAs": "пријављени сте као {{name}}",
@@ -1320,6 +1322,7 @@ export const nextSr: LocaleDictionary = {
   "next.security.repeatPassword": "Поновите лозинку",
   "next.security.currentPassword": "Тренутна лозинка",
   "next.security.newPassword": "Нова лозинка",
+  "next.security.newPasswordWarning": "Промена лозинке одјављује све сесије.",
   "next.security.repeatNewPassword": "Поновите нову лозинку",
   "next.security.newKey": "Нови API кључ",
   "next.security.createKey": "Направи кључ",
@@ -1407,6 +1410,8 @@ export const nextSr: LocaleDictionary = {
   "next.backup.restoreUnavailable": "враћање није доступно",
   "next.backup.readArchive": "Прочитај архиву",
   "next.backup.restore": "Врати",
+  "next.backup.restoreWarning":
+    "Замењује подешавања, провајдере, категорије и историју овог рачунара онима из архиве.",
   "next.backup.restoreFromArchive": "Врати из архиве",
   "next.backup.confirmPassword": "Потврдите лозинку",
   "next.backup.stagedRestore": "Припремљено враћање",
@@ -2597,6 +2602,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Ово ће принудно отказати све торенте и може довести до hit and run прекршаја на приватним трекерима.",
   "next.torrents.offStopNow": "Заустави сву торент активност сада",
+  "next.torrents.offStopNowWarning": "Сваки торент се одмах зауставља.",
   "next.torrents.stopNow": "Заустави сада",
   "next.torrents.finishAllForced":
     "Принудни торент, или торент без ограничења донирања, донира до „Заустави сада“.",
@@ -3151,6 +3157,7 @@ export const nextSr: LocaleDictionary = {
   "next.networking.pools.count.few": "{{count}} пула",
   "next.networking.pools.name": "Назив",
   "next.networking.pools.type": "Тип проксија",
+  "next.networking.pools.typeWarning": "Промена брише чланове.",
   "next.networking.pools.members": "Чланови",
   "next.networking.pools.noCandidates": "Још нема {{kind}} проксија.",
   "next.networking.pools.state": "Стање",

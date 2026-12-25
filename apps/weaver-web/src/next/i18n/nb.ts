@@ -1265,6 +1265,8 @@ export const nextNb: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Styres av {{variable}} i miljøet til Weaver.",
   "next.security.trustedNetworks": "Klarerte nettverk",
+  "next.security.trustedNetworksWarning":
+    "Nettlesere innenfor disse områdene slipper å logge inn.",
   "next.security.mcpEnabled": "Tillat MCP-serveren",
   "next.security.signIn": "Pålogging",
   "next.security.signedInAs": "logget inn som {{name}}",
@@ -1295,6 +1297,8 @@ export const nextNb: LocaleDictionary = {
   "next.security.repeatPassword": "Gjenta passordet",
   "next.security.currentPassword": "Gjeldende passord",
   "next.security.newPassword": "Nytt passord",
+  "next.security.newPasswordWarning":
+    "Når passordet endres, logges alle økter ut.",
   "next.security.repeatNewPassword": "Gjenta det nye passordet",
   "next.security.newKey": "Ny API-nøkkel",
   "next.security.createKey": "Opprett nøkkel",
@@ -1382,6 +1386,8 @@ export const nextNb: LocaleDictionary = {
   "next.backup.restoreUnavailable": "gjenoppretting ikke tilgjengelig",
   "next.backup.readArchive": "Les arkiv",
   "next.backup.restore": "Gjenopprett",
+  "next.backup.restoreWarning":
+    "Erstatter innstillingene, leverandørene, kategoriene og historikken på denne maskinen med det som ligger i arkivet.",
   "next.backup.restoreFromArchive": "Gjenopprett fra arkiv",
   "next.backup.confirmPassword": "Bekreft passord",
   "next.backup.stagedRestore": "Klargjort gjenoppretting",
@@ -2559,6 +2565,7 @@ export const nextNb: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Dette avbryter alle torrenter med makt og kan føre til en hit-and-run på private sporere.",
   "next.torrents.offStopNow": "Stopp all torrentaktivitet nå",
+  "next.torrents.offStopNowWarning": "Alle torrenter stopper med en gang.",
   "next.torrents.stopNow": "Stopp nå",
   "next.torrents.finishAllForced":
     "En tvungen torrent, eller en uten delingsgrense, deler til «Stopp nå».",
@@ -3105,6 +3112,7 @@ export const nextNb: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} pooler",
   "next.networking.pools.name": "Navn",
   "next.networking.pools.type": "Proxytype",
+  "next.networking.pools.typeWarning": "Endres den, tømmes medlemslisten.",
   "next.networking.pools.members": "Medlemmer",
   "next.networking.pools.noCandidates": "Ingen {{kind}}-proxyer ennå.",
   "next.networking.pools.state": "Tilstand",

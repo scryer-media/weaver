@@ -1285,6 +1285,8 @@ export const nextFr: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Géré par {{variable}} dans l'environnement de weaver.",
   "next.security.trustedNetworks": "Réseaux de confiance",
+  "next.security.trustedNetworksWarning":
+    "Les navigateurs dans ces plages n'ont pas besoin de se connecter.",
   "next.security.mcpEnabled": "Autoriser le serveur MCP",
   "next.security.signIn": "Connexion",
   "next.security.signedInAs": "connecté en tant que {{name}}",
@@ -1315,6 +1317,8 @@ export const nextFr: LocaleDictionary = {
   "next.security.repeatPassword": "Répétez le mot de passe",
   "next.security.currentPassword": "Mot de passe actuel",
   "next.security.newPassword": "Nouveau mot de passe",
+  "next.security.newPasswordWarning":
+    "Changer le mot de passe déconnecte toutes les sessions.",
   "next.security.repeatNewPassword": "Répétez le nouveau mot de passe",
   "next.security.newKey": "Nouvelle clé d'API",
   "next.security.createKey": "Créer la clé",
@@ -1404,6 +1408,8 @@ export const nextFr: LocaleDictionary = {
   "next.backup.restoreUnavailable": "restauration indisponible",
   "next.backup.readArchive": "Lire l'archive",
   "next.backup.restore": "Restaurer",
+  "next.backup.restoreWarning":
+    "Remplace les paramètres, fournisseurs, catégories et l'historique de cette machine par ceux de l'archive.",
   "next.backup.restoreFromArchive": "Restaurer depuis l'archive",
   "next.backup.confirmPassword": "Confirmer le mot de passe",
   "next.backup.stagedRestore": "Restauration préparée",
@@ -2629,6 +2635,7 @@ export const nextFr: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Cela annulera de force tous les torrents et peut entraîner un hit and run sur les trackers privés.",
   "next.torrents.offStopNow": "Arrêter maintenant toute activité torrent",
+  "next.torrents.offStopNowWarning": "Chaque torrent s’arrête immédiatement.",
   "next.torrents.stopNow": "Arrêter maintenant",
   "next.torrents.finishAllForced":
     "Un torrent forcé, ou sans limite de partage, partage jusqu’à « Arrêter maintenant ».",
@@ -3192,6 +3199,7 @@ export const nextFr: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} pools",
   "next.networking.pools.name": "Nom",
   "next.networking.pools.type": "Type de proxy",
+  "next.networking.pools.typeWarning": "Le changer vide la liste.",
   "next.networking.pools.members": "Membres",
   "next.networking.pools.noCandidates": "Aucun proxy {{kind}} pour l’instant.",
   "next.networking.pools.state": "État",

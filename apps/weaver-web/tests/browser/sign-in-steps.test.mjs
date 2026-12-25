@@ -352,3 +352,32 @@ test("where no passkey can be made, the settings show none", async () => {
     await page.context().close();
   }
 });
+
+test("the trusted networks say that browsers in them skip the sign-in", async () => {
+  const { page, errors } = await open("page=security&access=trusted");
+  try {
+    await id(page, "field-trustedNetworks").waitFor();
+    const warning = id(page, "warning-trustedNetworks");
+    assert.equal(await warning.count(), 1);
+    assert.equal(await warning.isVisible(), true);
+    assert.match(await warning.innerText(), /skip the sign-in/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.context().close();
+  }
+});
+
+test("changing the password says that it signs out every session", async () => {
+  const { page, errors } = await open("page=security");
+  try {
+    await id(page, "security-password-change").click();
+    await id(page, "field-next").waitFor();
+    const warning = id(page, "warning-next");
+    assert.equal(await warning.count(), 1);
+    assert.equal(await warning.isVisible(), true);
+    assert.match(await warning.innerText(), /signs out every session/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.context().close();
+  }
+});
