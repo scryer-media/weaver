@@ -1131,7 +1131,7 @@ mod tests {
                 filename: "payload.rar".into(),
                 // This crate names no file role type; the unknown role
                 // read from its stored form.
-                role: serde_json::from_str("\"Unknown\"").unwrap(),
+                role: weaver_json::from_str("\"Unknown\"").unwrap(),
                 groups: vec![],
                 posted_at_epoch: None,
                 segments: vec![weaver_server_core::SegmentSpec {

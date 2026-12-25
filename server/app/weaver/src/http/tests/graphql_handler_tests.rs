@@ -66,6 +66,7 @@ async fn send(app: Router, request: Request<Body>) -> (StatusCode, serde_json::V
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    crate::http::json_response::tests::written_as_before(&body);
     let payload = serde_json::from_slice(&body)
         .unwrap_or_else(|error| panic!("body is not JSON ({error}): {body:?}"));
     (status, payload)

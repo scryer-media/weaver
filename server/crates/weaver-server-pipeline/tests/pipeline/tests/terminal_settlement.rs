@@ -26,11 +26,11 @@ fn legacy_unfetchable_duplicate_terminal_records_remain_readable() {
     let json =
         r#"{"file_index":1,"filename":"legacy.bin","kind":"unfetchable_duplicate","bytes":56000}"#;
     let discard: weaver_server_pipeline::jobs::model::TerminalDiscard =
-        serde_json::from_str(json).unwrap();
+        weaver_json::from_str(json).unwrap();
     assert_eq!(discard.kind, TerminalDiscardKind::UnfetchableDuplicate);
     assert_eq!(discard.bytes, 56000);
     assert_eq!(
-        serde_json::from_str::<weaver_server_pipeline::jobs::model::TerminalDiscard>(
+        weaver_json::from_str::<weaver_server_pipeline::jobs::model::TerminalDiscard>(
             &serde_json::to_string(&discard).unwrap()
         )
         .unwrap(),

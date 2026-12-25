@@ -10,6 +10,7 @@ mod facade_shared;
 mod graphql;
 mod health;
 mod jobs;
+mod json_response;
 mod mcp;
 mod metrics;
 mod nzbget;
@@ -28,7 +29,6 @@ mod upgrade_splash;
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::http::{HeaderMap, HeaderValue, Method, Response as HttpResponse, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use tower_http::compression::{
@@ -39,6 +39,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::decompression::RequestDecompressionLayer;
 use tracing::info;
 
+use json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
 use weaver_server_api::{BackupService, RssService, WeaverSchema};
 use weaver_server_core::Database;
@@ -128,7 +129,11 @@ impl ServerRuntime {
 }
 
 fn error_response(status: StatusCode, message: &str) -> Response {
-    (status, Json(serde_json::json!({ "error": message }))).into_response()
+    (
+        status,
+        JsonResponse(weaver_json::json!({ "error": message })),
+    )
+        .into_response()
 }
 
 // The `error_response` body with a stable `code` beside the sentence, for a
@@ -137,7 +142,7 @@ fn error_response(status: StatusCode, message: &str) -> Response {
 fn coded_error_response(status: StatusCode, code: RefusalCode, message: &str) -> Response {
     (
         status,
-        Json(serde_json::json!({ "code": code.as_str(), "error": message })),
+        JsonResponse(weaver_json::json!({ "code": code.as_str(), "error": message })),
     )
         .into_response()
 }
@@ -164,7 +169,11 @@ fn status_code_name(status: StatusCode) -> Option<RefusalCode> {
 // one.
 fn coded_status_response(status: StatusCode) -> Response {
     match status_code_name(status) {
-        Some(code) => (status, Json(serde_json::json!({ "code": code.as_str() }))).into_response(),
+        Some(code) => (
+            status,
+            JsonResponse(weaver_json::json!({ "code": code.as_str() })),
+        )
+            .into_response(),
         None => status.into_response(),
     }
 }

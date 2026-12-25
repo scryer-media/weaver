@@ -420,7 +420,7 @@ async fn logical_backup_rejects_a_master_key_that_cannot_decrypt_its_data() {
             .to_base64(),
         key_source: "test".into(),
     };
-    let secrets_bytes = serde_json::to_vec_pretty(&secrets).unwrap();
+    let secrets_bytes = weaver_json::to_vec_pretty(&secrets).unwrap();
     std::fs::write(
         unpacked.path().join("instance-secrets.json"),
         &secrets_bytes,
@@ -432,7 +432,7 @@ async fn logical_backup_rejects_a_master_key_that_cannot_decrypt_its_data() {
     );
     std::fs::write(
         unpacked.path().join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest).unwrap(),
+        weaver_json::to_vec_pretty(&manifest).unwrap(),
     )
     .unwrap();
     // The archive writer renames its staging file over the destination, which
@@ -724,7 +724,7 @@ async fn plaintext_archive_cannot_claim_the_bundle_v2_format() {
     source_db.save_config(&sample_config()).unwrap();
     let exported_db = root.path().join("backup.db");
     source_db.export_stable_state(&exported_db).unwrap();
-    let mut manifest: BackupManifest = serde_json::from_slice(&plain_test_manifest()).unwrap();
+    let mut manifest: BackupManifest = weaver_json::from_slice(&plain_test_manifest()).unwrap();
     manifest.format_version =
         super::manifest::BackupFormatVersion::Named(super::manifest::BACKUP_FORMAT_VERSION.into());
     let archive_path = root.path().join("ambiguous-v2.tar.zst");
@@ -752,7 +752,7 @@ async fn legacy_plaintext_archive_rejects_trailing_bytes() {
     source_db.save_config(&sample_config()).unwrap();
     let exported_db = root.path().join("backup.db");
     source_db.export_stable_state(&exported_db).unwrap();
-    let manifest: BackupManifest = serde_json::from_slice(&plain_test_manifest()).unwrap();
+    let manifest: BackupManifest = weaver_json::from_slice(&plain_test_manifest()).unwrap();
     let archive_path = root.path().join("legacy-trailing.tar.zst");
     archive::write_plain_archive(&archive_path, &manifest, &exported_db).unwrap();
     std::fs::OpenOptions::new()
@@ -1162,7 +1162,7 @@ fn write_plain_test_archive_with_extra_entry(
 }
 
 fn plain_test_manifest() -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    weaver_json::to_vec(&weaver_json::json!({
         "format_version": 1,
         "scope": BACKUP_SCOPE,
         "created_at_epoch_ms": 0,

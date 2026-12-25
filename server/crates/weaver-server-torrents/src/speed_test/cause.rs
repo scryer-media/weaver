@@ -84,7 +84,7 @@ pub enum ServerListFault {
     #[error("{0}")]
     Read(CappedFault),
     #[error("LibreSpeed server list is not readable: {0}")]
-    Parse(Held<serde_json::Error>),
+    Parse(Held<weaver_json::JsonError>),
 }
 
 // Why fast.com named no server to pull from.

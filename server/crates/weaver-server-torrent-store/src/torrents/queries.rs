@@ -318,7 +318,7 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
     let policy_override = SeedingPolicy::kept(
         row.opt_text("policy_override")?
             .map(|json| {
-                serde_json::from_str(&json).map_err(|error| corrupt(TorrentColumn::Policy, error))
+                weaver_json::from_str(&json).map_err(|error| corrupt(TorrentColumn::Policy, error))
             })
             .transpose()?,
     );

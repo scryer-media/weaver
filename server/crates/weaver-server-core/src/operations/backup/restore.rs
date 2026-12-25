@@ -677,7 +677,7 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
     manifest.source_paths.data_dir = resolved.data.display().to_string();
     manifest.source_paths.intermediate_dir = resolved.intermediate.to_string();
     manifest.source_paths.complete_dir = resolved.complete.to_string();
-    let bytes = serde_json::to_vec_pretty(manifest).map_err(BackupServiceError::unusable)?;
+    let bytes = weaver_json::to_vec_pretty(manifest).map_err(BackupServiceError::unusable)?;
     Disk::local()
         .write_blocking(&Location::local(root.join("manifest.json")), &bytes)
         .map_err(super::manifest::io_err)?;

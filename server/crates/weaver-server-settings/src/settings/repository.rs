@@ -37,7 +37,7 @@ fn tracker_rule_from_row(
 ) -> Result<TrackerRule, StateError> {
     let seeding = row
         .opt_text("seeding")?
-        .map(|json| serde_json::from_str(&json).map_err(TrackerRuleStoreFault::Seeding))
+        .map(|json| weaver_json::from_str(&json).map_err(TrackerRuleStoreFault::Seeding))
         .transpose()?;
     let id = row.i64("id")?;
     Ok(TrackerRule {
@@ -88,7 +88,7 @@ fn tracker_rule_from_row(
         },
         bound: row
             .opt_text("bound")?
-            .map(|json| serde_json::from_str(&json).map_err(TrackerRuleStoreFault::Binding))
+            .map(|json| weaver_json::from_str(&json).map_err(TrackerRuleStoreFault::Binding))
             .transpose()?,
         archive_passwords: match row.opt_text("archive_passwords")? {
             Some(sealed) => open_archive_passwords(key, &sealed)?,
@@ -107,7 +107,7 @@ fn seal_archive_passwords(
         return Ok(None);
     }
     let key = key.ok_or(ConflictFault::NoKey)?;
-    let json = serde_json::to_string(passwords.as_slice())
+    let json = weaver_json::to_string(passwords.as_slice())
         .map_err(|error| StateError::Database(error.into()))?;
     seal_value(key, &json)
         .map(Some)
@@ -124,7 +124,7 @@ fn open_archive_passwords(
     }
     let json = decrypt_value(key, sealed)
         .map_err(|_| ConflictFault::NotOpened(SealedSecret::RuleArchivePasswords))?;
-    let values: Vec<String> = serde_json::from_str(&json)
+    let values: Vec<String> = weaver_json::from_str(&json)
         .map_err(|_| TrackerRuleStoreFault::ArchivePasswordsUnreadable)?;
     ArchivePasswords::new(values)
         .map_err(|refusal| TrackerRuleStoreFault::ArchivePasswords(refusal.into()).into())
@@ -151,7 +151,7 @@ fn tracker_rule_args(
     key: Option<&EncryptionKey>,
 ) -> Result<Vec<SqlArg>, StateError> {
     let seeding = SeedingPolicy::kept(rule.seeding)
-        .map(|policy| serde_json::to_string(&policy))
+        .map(|policy| weaver_json::to_string(&policy))
         .transpose()
         .map_err(|error| StateError::Database(error.into()))?;
     Ok(vec![
@@ -181,7 +181,7 @@ fn tracker_rule_args(
         SqlArg::OptText(
             rule.bound
                 .as_ref()
-                .map(serde_json::to_string)
+                .map(weaver_json::to_string)
                 .transpose()
                 .map_err(|error| StateError::Database(error.into()))?,
         ),

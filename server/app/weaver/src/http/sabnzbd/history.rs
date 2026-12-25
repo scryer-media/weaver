@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::Ordering;
 
 use axum::response::Response;
-use serde_json::{Value, json};
+use weaver_json::{Value, json};
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
 use weaver_server_core::jobs::job_failure::JobFailureCode;

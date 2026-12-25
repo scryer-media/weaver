@@ -5,8 +5,8 @@ mod support;
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::KeyPair as _;
-use serde_json::{Value, json};
 use support::*;
+use weaver_json::{Value, json};
 use weaver_server_oidc::error::TokenClaim;
 use weaver_server_oidc::token::{BackChannelLogout, IdTokenExpectations};
 use weaver_server_oidc::{OidcError, Secret};
@@ -26,7 +26,7 @@ async fn verify(
     provider.verify_logout_token(token, at(offset)).await
 }
 
-fn with(mut claims: Value, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Value {
+fn with(mut claims: Value, edit: impl FnOnce(&mut weaver_json::Map)) -> Value {
     edit(claims.as_object_mut().unwrap());
     claims
 }
@@ -89,21 +89,21 @@ async fn each_back_channel_rule_is_enforced() {
         (
             "events without the logout event",
             with(base.clone(), |c| {
-                c.insert("events".into(), json!({"http://example.test/other": {}}));
+                c.insert("events", json!({"http://example.test/other": {}}));
             }),
             OidcError::LogoutTokenEventMissing,
         ),
         (
             "logout event that is not an object",
             with(base.clone(), |c| {
-                c.insert("events".into(), json!({event: true}));
+                c.insert("events", json!({event: true}));
             }),
             OidcError::LogoutTokenEventMissing,
         ),
         (
             "nonce present",
             with(base.clone(), |c| {
-                c.insert("nonce".into(), "n".into());
+                c.insert("nonce", "n");
             }),
             OidcError::LogoutTokenNoncePresent,
         ),
@@ -127,7 +127,7 @@ async fn each_back_channel_rule_is_enforced() {
         (
             "empty jti",
             with(base.clone(), |c| {
-                c.insert("jti".into(), "".into());
+                c.insert("jti", "");
             }),
             OidcError::TokenClaimInvalid {
                 claim: TokenClaim::Jti,
@@ -145,36 +145,36 @@ async fn each_back_channel_rule_is_enforced() {
         (
             "expired",
             with(base.clone(), |c| {
-                c.insert("exp".into(), (n - 61).into());
+                c.insert("exp", n - 61);
             }),
             OidcError::TokenExpired,
         ),
         (
             "issued long ago",
             with(base.clone(), |c| {
-                c.insert("iat".into(), (n - 301).into());
-                c.insert("exp".into(), (n + 600).into());
+                c.insert("iat", n - 301);
+                c.insert("exp", n + 600);
             }),
             OidcError::TokenTooOld,
         ),
         (
             "issued in the future",
             with(base.clone(), |c| {
-                c.insert("iat".into(), (n + 61).into());
+                c.insert("iat", n + 61);
             }),
             OidcError::TokenNotYetValid,
         ),
         (
             "wrong issuer",
             with(base.clone(), |c| {
-                c.insert("iss".into(), "https://evil.example.test/".into());
+                c.insert("iss", "https://evil.example.test/");
             }),
             OidcError::TokenIssuerMismatch,
         ),
         (
             "wrong audience",
             with(base.clone(), |c| {
-                c.insert("aud".into(), "another-client".into());
+                c.insert("aud", "another-client");
             }),
             OidcError::TokenAudienceMismatch,
         ),
@@ -233,7 +233,7 @@ async fn token_types_are_not_interchangeable() {
                 &key,
                 "logout+jwt",
                 &with(idp.logout_claims(), |c| {
-                    c.insert("nonce".into(), "n".into());
+                    c.insert("nonce", "n");
                 }),
             ),
             &IdTokenExpectations {

@@ -27,6 +27,7 @@ use weaver_server_core::auth::{OauthScope, RevocationOutcome};
 use super::assets::BaseUrl;
 use super::auth::{carries_machine_credential, require_fresh_admin, validate_browser_csrf};
 use super::{Refused, RequestAuthContext};
+use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
 
 const REGISTRATION_BODY_LIMIT_BYTES: usize = 16 * 1024;
@@ -96,7 +97,7 @@ async fn metadata_handler(
         );
     };
     let issuer = format!("{origin}{base_url}");
-    unstored(Json(ServerMetadata {
+    unstored(JsonResponse(ServerMetadata {
         authorization_endpoint: format!("{issuer}/oauth/authorize"),
         token_endpoint: format!("{issuer}/oauth/token"),
         revocation_endpoint: format!("{issuer}/oauth/revoke"),
@@ -167,7 +168,7 @@ async fn register_handler(
     {
         Ok(client) => unstored((
             StatusCode::CREATED,
-            Json(Registration {
+            JsonResponse(Registration {
                 client_id: client.client_id,
                 client_id_issued_at: client.issued_at,
                 client_name: client.name,
@@ -283,7 +284,7 @@ async fn decision_handler(
         .decide(&request_auth.db, request, decision.approved)
         .await
     {
-        Ok(redirect_uri) => unstored(Json(Decided { redirect_uri })),
+        Ok(redirect_uri) => unstored(JsonResponse(Decided { redirect_uri })),
         Err(refusal) => {
             let status = match refusal {
                 ClientRefusal::UnknownClient | ClientRefusal::RedirectMismatch => {
@@ -338,7 +339,7 @@ async fn token_handler(
         refresh_token: form.refresh_token,
     };
     match request_auth.oauth.token(&request_auth.db, request).await {
-        Ok(issued) => unstored(Json(TokenAnswer {
+        Ok(issued) => unstored(JsonResponse(TokenAnswer {
             access_token: issued.access_token.expose(),
             token_type: "Bearer",
             expires_in: ACCESS_TOKEN_TTL_SECS,
@@ -416,7 +417,7 @@ struct OauthRefusal<'a> {
 fn oauth_refused(status: StatusCode, code: OauthErrorCode, description: &str) -> Response {
     unstored((
         status,
-        Json(OauthRefusal {
+        JsonResponse(OauthRefusal {
             error: code.as_str(),
             error_description: description,
         }),

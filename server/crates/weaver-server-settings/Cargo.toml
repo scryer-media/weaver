@@ -29,13 +29,14 @@ x509-parser = { version = "0.18", default-features = false }
 weaver-torrent = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 toml = { workspace = true }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-disk = { path = "../weaver-server-disk" }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 sevenz-turbo = { workspace = true, features = ["compress"] }
 crc-turbo = { workspace = true }

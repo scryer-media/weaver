@@ -113,7 +113,7 @@ mod tests {
                 job,
                 *index,
                 file,
-                &serde_json::to_string(&file.groups).unwrap(),
+                &weaver_json::to_string(&file.groups).unwrap(),
             )
             .await;
         }
@@ -173,7 +173,7 @@ mod tests {
             }
             outline.files.push(OutlineFile {
                 full_name,
-                groups: serde_json::from_str(&groups).unwrap(),
+                groups: weaver_json::from_str(&groups).unwrap(),
                 date: date as u64,
                 articles: articles as u32,
                 bytes: bytes as u64,

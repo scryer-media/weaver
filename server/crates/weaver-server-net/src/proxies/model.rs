@@ -176,7 +176,7 @@ impl ProxyProfile {
             return Some(1);
         };
         let settings = |profile: &ProxyProfile| {
-            serde_json::to_value(ProxyProfile {
+            weaver_json::to_value(&ProxyProfile {
                 revision: 0,
                 ..profile.clone()
             })

@@ -1432,7 +1432,7 @@ mod tests {
             .collect();
         many[0] = format!("{}:6881", address(0));
         many[MAX_OPERATOR_BANS] = format!("{}:6881", address(MAX_OPERATOR_BANS));
-        let many = serde_json::to_string(&many).unwrap();
+        let many = weaver_json::to_string(&many).unwrap();
         for job_id in 1..=70_i64 {
             sqlx::query(
                 "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
@@ -3000,7 +3000,7 @@ mod tests {
                     .collect(),
                 _ => vec![pair(FULL_FILE_NAMES_METADATA_KEY, format!(" {record}"))],
             };
-            Some(serde_json::to_string(&list).unwrap())
+            Some(weaver_json::to_string(&list).unwrap())
         };
         // A list's key and value pairs, any other element passed over.
         let expected = |job_id: i64| -> Vec<(String, String)> {
@@ -3008,7 +3008,7 @@ mod tests {
                 3 => Vec::new(),
                 9 => vec![pair("a", "1".into()), pair("b", "2".into())],
                 _ => stored(job_id)
-                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .and_then(|text| weaver_json::from_str(&text).ok())
                     .unwrap_or_default(),
             }
         };
@@ -3130,7 +3130,7 @@ mod tests {
                     .collect(),
                 _ => return Some("not a list".to_owned()),
             };
-            Some(serde_json::to_string(&list).unwrap())
+            Some(weaver_json::to_string(&list).unwrap())
         };
         // A list's key and value pairs, any other element passed over.
         let expected = |id: i64| -> Vec<(String, String)> {
@@ -3138,7 +3138,7 @@ mod tests {
                 return vec![pair("a", "1".into()), pair("b", "2".into())];
             }
             stored(id)
-                .and_then(|text| serde_json::from_str(&text).ok())
+                .and_then(|text| weaver_json::from_str(&text).ok())
                 .unwrap_or_default()
         };
         const FEEDS: i64 = 300;
@@ -3246,7 +3246,7 @@ mod tests {
             .unwrap();
         // `[["k","…"]]` is ten bytes beside its value.
         let list = |bytes: usize| -> String {
-            let text = serde_json::to_string(&vec![("k", "v".repeat(bytes - 10))]).unwrap();
+            let text = weaver_json::to_string(&vec![("k", "v".repeat(bytes - 10))]).unwrap();
             assert_eq!(text.len(), bytes);
             text
         };
@@ -3339,7 +3339,7 @@ mod tests {
                     pair("drone", "x".into()),
                 ],
             };
-            Some(serde_json::to_string(&list).unwrap())
+            Some(weaver_json::to_string(&list).unwrap())
         };
         // A list's key and value pairs, any other element passed over.
         let expected = |id: i64| -> Vec<(String, String)> {
@@ -3351,7 +3351,7 @@ mod tests {
                 ];
             }
             stored(id)
-                .and_then(|text| serde_json::from_str(&text).ok())
+                .and_then(|text| weaver_json::from_str(&text).ok())
                 .unwrap_or_default()
         };
         const JOBS: i64 = 300;
@@ -3758,7 +3758,7 @@ mod tests {
                     .collect(),
                 _ => return Some("not a list".to_owned()),
             };
-            Some(serde_json::to_string(&list).unwrap())
+            Some(weaver_json::to_string(&list).unwrap())
         };
         let expected = |id: i64| -> Vec<(String, String)> {
             if id % 5 == 2 {
@@ -3769,7 +3769,7 @@ mod tests {
                 ];
             }
             stored(id)
-                .and_then(|text| serde_json::from_str(&text).ok())
+                .and_then(|text| weaver_json::from_str(&text).ok())
                 .unwrap_or_default()
         };
         const JOBS: i64 = 300;
@@ -5097,7 +5097,7 @@ mod tests {
             .await
             .unwrap();
 
-        let metadata = serde_json::to_string(&vec![
+        let metadata = weaver_json::to_string(&vec![
             ("*scryer_title_id".to_string(), "title-a".to_string()),
             (
                 crate::history::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
@@ -5162,7 +5162,8 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let metadata_pairs: Vec<(String, String)> = serde_json::from_str(&stored_metadata).unwrap();
+        let metadata_pairs: Vec<(String, String)> =
+            weaver_json::from_str(&stored_metadata).unwrap();
         assert_eq!(
             metadata_pairs,
             vec![

@@ -112,33 +112,33 @@ impl SpeedTestFailure {
     }
 
     // The values a client's sentence for the failure may name.
-    pub fn params(&self) -> serde_json::Map<String, serde_json::Value> {
+    pub fn params(&self) -> weaver_json::Map {
         let value = match self {
-            Self::RateLimited { url } => serde_json::json!({ "url": url }),
+            Self::RateLimited { url } => weaver_json::json!({ "url": url }),
             Self::HttpStatus { url, status } => {
-                serde_json::json!({ "url": url, "status": status })
+                weaver_json::json!({ "url": url, "status": status })
             }
             Self::TlsVerification { host }
             | Self::Unresolved { host, .. }
-            | Self::AddressNotAllowed { host } => serde_json::json!({ "host": host }),
-            Self::EgressQuotaUsed { egress } => serde_json::json!({ "egressId": egress }),
+            | Self::AddressNotAllowed { host } => weaver_json::json!({ "host": host }),
+            Self::EgressQuotaUsed { egress } => weaver_json::json!({ "egressId": egress }),
             Self::LeaseRefused {
                 server,
                 name,
                 reason,
             } => {
-                serde_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
+                weaver_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
             }
             Self::NoLegUp
             | Self::ServerLeftPool
             | Self::Stopped
             | Self::StoppedUnexpectedly
             | Self::NoBytes
-            | Self::Other(_) => return serde_json::Map::new(),
+            | Self::Other(_) => return weaver_json::Map::new(),
         };
         match value {
-            serde_json::Value::Object(params) => params,
-            _ => serde_json::Map::new(),
+            weaver_json::Value::Object(params) => params,
+            _ => weaver_json::Map::new(),
         }
     }
 }

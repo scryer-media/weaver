@@ -1568,7 +1568,7 @@ mod tests {
 
         // Row 1: well-formed metadata array with a public attribute plus the two
         // diagnostic-only keys that 0027 excludes and 0030 strips.
-        let good_metadata = serde_json::to_string(&vec![
+        let good_metadata = weaver_json::to_string(&vec![
             ("*scryer_title_id".to_string(), "title-a".to_string()),
             (
                 "__weaver_diagnostic_source_job_id".to_string(),

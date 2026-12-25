@@ -86,7 +86,7 @@ fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
                     "INSERT INTO proxy_routes (consumer, policy) VALUES ({}, {})",
                     &[
                         SqlArg::Text(consumer.key()),
-                        SqlArg::Text(serde_json::to_string(&route).unwrap()),
+                        SqlArg::Text(weaver_json::to_string(&route).unwrap()),
                     ],
                 )
                 .await?;
@@ -711,8 +711,8 @@ fn a_wireguard_proxy_is_saved_on_only_one_path_per_egress() {
     let refusal = error.refusal().expect("a refusal").clone();
     assert_eq!(refusal.code.as_str(), "WIREGUARD_PROXY_PATH_CONFLICT");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "proxyId": 3, "egressId": 0, "paths": [[2, 3], [3]] })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "proxyId": 3, "egressId": 0, "paths": [[2, 3], [3]] })
     );
 }
 

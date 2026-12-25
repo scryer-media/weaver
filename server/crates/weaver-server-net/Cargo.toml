@@ -12,6 +12,7 @@ test-support = []
 [dependencies]
 if-addrs = "0.16.0"
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 hex = { workspace = true }
 sha1 = { workspace = true }
 weaver-server-disk = { path = "../weaver-server-disk" }

@@ -148,7 +148,7 @@ enum Message<'a> {
 fn line(message: &Message<'_>) -> String {
     let mut line = String::from(PREFIX);
     // Serializing these plain structs to a String cannot fail.
-    line.push_str(&serde_json::to_string(message).unwrap_or_default());
+    line.push_str(&weaver_json::to_string(message).unwrap_or_default());
     line.push('\n');
     line
 }
@@ -363,7 +363,7 @@ enum AppLine {
 
 impl AppLine {
     fn parse(line: &[u8]) -> Option<Self> {
-        match serde_json::from_slice(line).ok()? {
+        match weaver_json::from_slice(line).ok()? {
             Incoming::Network { interfaces } => {
                 Some(Self::Network(NetworkReport::from_raw(interfaces)))
             }
@@ -437,7 +437,7 @@ impl StorageReport {
             r#type: &'static str,
             volumes: &'a [VolumeReport],
         }
-        serde_json::to_string(&Line {
+        weaver_json::to_string(&Line {
             r#type: "storage",
             volumes: &self.volumes,
         })
@@ -549,7 +549,7 @@ impl NetworkReport {
             r#type: &'static str,
             interfaces: &'a [InterfaceReport],
         }
-        serde_json::to_string(&Line {
+        weaver_json::to_string(&Line {
             r#type: "network",
             interfaces: &self.interfaces,
         })

@@ -224,7 +224,10 @@ pub enum StoreFault {
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
-    Json(#[from] serde_json::Error),
+    Json(#[from] weaver_json::JsonError),
+    // A stored value `from_stored` could not read, in the words it keeps.
+    #[error("{0}")]
+    StoredJson(#[from] serde_json::Error),
     #[error("{0}")]
     Number(#[from] std::num::ParseIntError),
     #[error("{0}")]
@@ -327,6 +330,7 @@ impl StoreFault {
             }
             Self::Io(_)
             | Self::Json(_)
+            | Self::StoredJson(_)
             | Self::Number(_)
             | Self::Range(_)
             | Self::Time(_)
@@ -746,7 +750,7 @@ pub enum BackupStoreFault {
     #[error("category {0} has no resolved restore destination")]
     CategoryUnplaced(String),
     #[error("a restored proxy cannot be read: {0}")]
-    ProxyUnreadable(serde_json::Error),
+    ProxyUnreadable(weaver_json::JsonError),
     #[error(
         "backup table set does not match restore catalog: missing [{}], unexpected [{}]",
         .missing.join(", "), .unexpected.join(", ")
@@ -868,6 +872,8 @@ pub enum JobStoreFault {
     AdoptedFile(i64),
     #[error("invalid archive passwords: {0}")]
     ArchivePasswords(serde_json::Error),
+    #[error("the archive passwords could not be written: {0}")]
+    ArchivePasswordsUnwritable(weaver_json::JsonError),
     #[error("unknown archive password source {0}")]
     ArchivePasswordSource(String),
     #[error("encryption key is required to store archive passwords")]
@@ -927,7 +933,7 @@ pub enum CategoryStoreFault {
     #[error("category share destination names only a share or only a folder")]
     ShareHalfNamed,
     #[error("category seeding policy is not valid: {0}")]
-    Seeding(serde_json::Error),
+    Seeding(weaver_json::JsonError),
     #[error("category upload cap {0} is not valid")]
     UploadCap(String),
     #[error("category content layout {0} is not valid")]
@@ -965,9 +971,9 @@ pub enum TrackerRuleStoreFault {
         stored: String,
     },
     #[error("tracker rule seeding policy is not valid: {0}")]
-    Seeding(serde_json::Error),
+    Seeding(weaver_json::JsonError),
     #[error("tracker rule binding is not valid: {0}")]
-    Binding(serde_json::Error),
+    Binding(weaver_json::JsonError),
     #[error("tracker rule id {0} is not valid")]
     Id(i64),
     #[error("invalid tracker rule id")]
@@ -998,7 +1004,7 @@ pub enum PostingStoreFault {
     #[error("stored posting {what} is not valid: {error}")]
     List {
         what: &'static str,
-        error: serde_json::Error,
+        error: weaver_json::JsonError,
     },
     #[error(
         "tracker and web seed URLs are not stored without a saved encryption key: configure a key store or set WEAVER_ENCRYPTION_KEY"

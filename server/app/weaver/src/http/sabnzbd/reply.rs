@@ -3,10 +3,10 @@
 
 //! What the facade answers with, and the text of each error.
 
-use axum::Json;
+use crate::http::json_response::JsonResponse;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use weaver_json::{Value, json};
 
 // Why a call was not carried out. The words are SABnzbd's own where it has
 // them (`_MSG_*`, `api.py`); clients show them to a person.
@@ -48,7 +48,7 @@ impl IntoResponse for ApiError {
 }
 
 pub(super) fn data(value: Value) -> Response {
-    ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+    ([(header::CACHE_CONTROL, "no-store")], JsonResponse(value)).into_response()
 }
 
 pub(super) fn done() -> Response {

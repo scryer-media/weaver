@@ -459,7 +459,7 @@ impl TorrentSession {
         if pooled {
             Self::Member
         } else {
-            Self::Leg(serde_json::to_string(path).expect("route legs always encode"))
+            Self::Leg(weaver_json::to_string(path).expect("route legs always encode"))
         }
     }
 }

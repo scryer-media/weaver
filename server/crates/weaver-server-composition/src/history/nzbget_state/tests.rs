@@ -291,7 +291,7 @@ fn an_rss_jobs_history_edit_does_not_count_the_appended_pairs() {
     match edit(44, vec![("one-more".into(), Some("v".into()))]).unwrap_err() {
         crate::StateError::Refused(refusal) => assert_eq!(
             refusal.params["reason"],
-            serde_json::Value::from(AttributeLimit::Count.reason().as_str())
+            weaver_json::Value::from(AttributeLimit::Count.reason().as_str())
         ),
         other => panic!("not a refusal: {other}"),
     }

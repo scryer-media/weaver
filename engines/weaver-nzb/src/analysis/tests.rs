@@ -176,7 +176,7 @@ fn no_identifying_text_survives_in_json_or_text() {
         &files,
     );
     let report = report_of(&xml);
-    let json = report.to_json().to_ascii_lowercase();
+    let json = report.to_json().unwrap().to_ascii_lowercase();
     let text = report.to_text().to_ascii_lowercase();
     assert!(!json.contains(sentinel), "json leaks: {json}");
     assert!(!text.contains(sentinel), "text leaks: {text}");
@@ -591,7 +591,7 @@ fn text_fits_a_fenced_block() {
 #[test]
 fn json_round_trips_through_a_value() {
     let report = report_of(&nzb_xml(&[], &clean_release()));
-    let value: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+    let value: weaver_json::Value = weaver_json::from_str(&report.to_json().unwrap()).unwrap();
     assert_eq!(value["identity"]["schema_version"], REPORT_SCHEMA_VERSION);
     assert_eq!(value["layout"]["archive_sets"][0]["token"], "a1");
     assert_eq!(value["layout"]["archive_sets"][0]["scheme"], "partNN.rar");

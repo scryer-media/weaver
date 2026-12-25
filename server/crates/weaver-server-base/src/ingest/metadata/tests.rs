@@ -18,12 +18,12 @@ fn a_shared_list_serializes_as_the_list_it_replaced() {
         ("tier".to_string(), "2".to_string()),
     ];
     let shared: SharedAttributes = list.clone().into();
-    let bytes = serde_json::to_vec(&list).unwrap();
-    assert_eq!(serde_json::to_vec(&shared).unwrap(), bytes);
-    let read: SharedAttributes = serde_json::from_slice(&bytes).unwrap();
+    let bytes = weaver_json::to_vec(&list).unwrap();
+    assert_eq!(weaver_json::to_vec(&shared).unwrap(), bytes);
+    let read: SharedAttributes = weaver_json::from_slice(&bytes).unwrap();
     assert_eq!(*read, *list);
     let empty: SharedAttributes = Default::default();
-    assert_eq!(serde_json::to_vec(&empty).unwrap(), b"[]");
+    assert_eq!(weaver_json::to_vec(&empty).unwrap(), b"[]");
 }
 
 // An edit gives its holder a new list and leaves every other holder's as it

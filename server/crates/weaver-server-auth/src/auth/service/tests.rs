@@ -145,6 +145,74 @@ fn only_a_token_this_server_could_have_signed_has_its_shape() {
 }
 
 #[test]
+fn a_script_run_token_shape_is_read_from_the_whole_payload() {
+    let shaped = |payload: &[u8]| {
+        is_script_run_token_shape(&format!(
+            "{TOKEN_HEADER}.{}.c2ln",
+            base64url_encode(payload)
+        ))
+    };
+    let deep = |levels: usize| {
+        format!(
+            r#"{{"run_id":"r","instance_id":"i","x":{}{}}}"#,
+            "[".repeat(levels),
+            "]".repeat(levels)
+        )
+    };
+    for accepted in [
+        r#"{"run_id":"r","instance_id":"i"}"#,
+        r#" { "instance_id" : null , "run_id" : "" } "#,
+        r#"{"run_id":"r","instance_id":"i","x":{"a":1,"a":2}}"#,
+        // The last of a repeated member counts.
+        r#"{"run_id":1,"run_id":"r","instance_id":"i"}"#,
+        r#"{"run\u005fid":"r","instance_id":"i"}"#,
+        &deep(126),
+    ] {
+        assert!(shaped(accepted.as_bytes()), "{accepted}");
+    }
+    for refused in [
+        "",
+        "null",
+        "[]",
+        r#"{"run_id":"r"}"#,
+        r#"{"instance_id":"i"}"#,
+        r#"{"run_id":1,"instance_id":"i"}"#,
+        r#"{"run_id":"r","run_id":1,"instance_id":"i"}"#,
+        r#"{"run_id":"r","instance_id":"i"}x"#,
+        r#"{"run_id":"r","instance_id":"i",}"#,
+        r#"{"run_id":"r","instance_id":"i","x":"\ud800"}"#,
+        r#"{"run_id":"r","instance_id":"i","x":1e999}"#,
+        &deep(127),
+    ] {
+        assert!(!shaped(refused.as_bytes()), "{refused}");
+    }
+    assert!(!shaped(
+        b"{\"run_id\":\"r\",\"instance_id\":\"i\",\"x\":\"\xff\"}"
+    ));
+}
+
+#[test]
+fn claims_that_do_not_fit_are_refused_without_showing_them() {
+    let secret = [4u8; 32];
+    let token = |payload: &str| {
+        let input = format!("{TOKEN_HEADER}.{}", base64url_encode(payload.as_bytes()));
+        let signature = base64url_encode(&sign_hs256(&secret, input.as_bytes()));
+        format!("{input}.{signature}")
+    };
+    for payload in [
+        r#"{"sub":"private-name","exp":"private-value"}"#,
+        r#"{"sub":"private-name","sub":"private-value","exp":9999999999}"#,
+        r#"{"sub":"private-name"}"#,
+        "private-name",
+    ] {
+        let Err(JwtError::InvalidClaims(error)) = verify_jwt(&token(payload), &secret) else {
+            panic!("{payload} was not refused for its claims");
+        };
+        assert!(!error.contains("private"), "{error}");
+    }
+}
+
+#[test]
 fn malformed_token_fails() {
     let secret = [4u8; 32];
     assert!(matches!(

@@ -38,8 +38,8 @@ fn serde_roundtrip() {
         },
     };
 
-    let json = serde_json::to_string(&profile).unwrap();
-    let back: SystemProfile = serde_json::from_str(&json).unwrap();
+    let json = weaver_json::to_string(&profile).unwrap();
+    let back: SystemProfile = weaver_json::from_str(&json).unwrap();
     assert_eq!(back.cpu.physical_cores, 8);
     assert_eq!(back.disk.storage_class, StorageClass::Ssd);
 }

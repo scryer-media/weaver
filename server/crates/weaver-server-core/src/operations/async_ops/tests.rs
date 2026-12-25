@@ -42,7 +42,7 @@ fn history(job_id: u64, completed_at: i64) -> JobHistoryRow {
 #[test]
 fn legacy_history_delete_payload_defaults_file_delete_authorization_to_false() {
     let payload: HistoryDeleteOperationPayload =
-        serde_json::from_str(r#"{"delete_files":true}"#).unwrap();
+        weaver_json::from_str(r#"{"delete_files":true}"#).unwrap();
 
     assert!(payload.delete_files);
     assert!(!payload.file_delete_authorized);
@@ -105,10 +105,10 @@ fn history_delete_operations_store_whether_they_forget_identity() {
     );
 
     let payload: HistoryDeleteOperationPayload =
-        serde_json::from_str(r#"{"delete_files":false,"keep_duplicate_identity":true}"#).unwrap();
+        weaver_json::from_str(r#"{"delete_files":false,"keep_duplicate_identity":true}"#).unwrap();
     assert!(payload.keep_duplicate_identity);
     let legacy: HistoryDeleteOperationPayload =
-        serde_json::from_str(r#"{"delete_files":false}"#).unwrap();
+        weaver_json::from_str(r#"{"delete_files":false}"#).unwrap();
     assert!(!legacy.keep_duplicate_identity);
 }
 

@@ -5,8 +5,8 @@ mod support;
 
 use std::sync::Arc;
 
-use serde_json::json;
 use support::*;
+use weaver_json::json;
 use weaver_server_oidc::client::ClientAuthMethod;
 use weaver_server_oidc::{Endpoint, OidcError, OidcProvider, TransportError};
 
@@ -17,8 +17,14 @@ async fn discovery_accepts_one_trailing_slash_difference_and_endpoints_on_other_
     let mut document = idp.discovery();
     // The provider reports the issuer without the slash the operator typed.
     let reported = idp.issuer.trim_end_matches('/').to_string();
-    document["issuer"] = reported.clone().into();
-    document["jwks_uri"] = keys_url.into();
+    document
+        .as_object_mut()
+        .unwrap()
+        .insert("issuer", reported.clone());
+    document
+        .as_object_mut()
+        .unwrap()
+        .insert("jwks_uri", keys_url);
     idp.mount_discovery(document);
 
     let metadata = idp.provider().metadata(now()).await.unwrap();
@@ -34,7 +40,10 @@ async fn discovery_accepts_one_trailing_slash_difference_and_endpoints_on_other_
 async fn discovery_refuses_another_issuer() {
     let idp = Idp::start();
     let mut document = idp.discovery();
-    document["issuer"] = idp.url("/other/").into();
+    document
+        .as_object_mut()
+        .unwrap()
+        .insert("issuer", idp.url("/other/"));
     idp.mount_discovery(document);
     assert_eq!(
         idp.provider().metadata(now()).await.unwrap_err(),

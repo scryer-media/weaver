@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::StateError;
 use weaver_server_db::persistence::error::FeedVerdictFault;
+use weaver_server_db::persistence::stored_json::from_stored;
 
 // The form written, and the only one read. Migration 200 rewrote version 1,
 // which kept the stop as its sentence and the files alone.
@@ -185,7 +186,7 @@ impl FeedVerdict {
     }
 
     pub fn encode(&self) -> Result<String, StateError> {
-        serde_json::to_string(&Written {
+        weaver_json::to_string(&Written {
             version: VERSION,
             stop: &self.stop,
             abandoned: &self.abandoned,
@@ -195,10 +196,10 @@ impl FeedVerdict {
 
     pub fn decode(value: &str) -> Result<Self, StateError> {
         let unreadable = |error| StateError::from(FeedVerdictFault::Unreadable(error));
-        let Versioned { version } = serde_json::from_str(value).map_err(unreadable)?;
+        let Versioned { version } = from_stored(value).map_err(unreadable)?;
         match version {
             VERSION => {
-                let Read { stop, abandoned } = serde_json::from_str(value).map_err(unreadable)?;
+                let Read { stop, abandoned } = from_stored(value).map_err(unreadable)?;
                 Ok(Self { stop, abandoned })
             }
             _ => Err(FeedVerdictFault::UnknownVersion(version).into()),
@@ -263,6 +264,15 @@ mod tests {
                 verdict.abandon_article(1, ordinal);
             }
             let written = verdict.encode().unwrap();
+            assert_eq!(
+                written,
+                serde_json::to_string(&Written {
+                    version: VERSION,
+                    stop: &verdict.stop,
+                    abandoned: &verdict.abandoned,
+                })
+                .unwrap()
+            );
             let read = FeedVerdict::decode(&written).unwrap();
             assert_eq!(read, verdict, "{written}");
             assert_eq!(read.abandoned_files().collect::<Vec<_>>(), [1, 3]);

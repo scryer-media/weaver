@@ -1965,7 +1965,7 @@ pub fn decode_output_files_cursor(
         return Err(CursorRefused::Prefix);
     };
     let (offset, name, rel_path, raw): (usize, String, String, String) =
-        serde_json::from_str(body).map_err(|_| CursorRefused::File)?;
+        weaver_json::from_str(body).map_err(|_| CursorRefused::File)?;
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(raw)
         .map_err(|_| CursorRefused::File)?;
@@ -1983,7 +1983,7 @@ pub fn encode_output_files_cursor(cursor: &OutputFilesCursor) -> String {
     let body = match &cursor.after {
         Some(after) => format!(
             "fil:{}",
-            serde_json::to_string(&(
+            weaver_json::to_string(&(
                 cursor.offset,
                 &after.name,
                 &after.rel_path,

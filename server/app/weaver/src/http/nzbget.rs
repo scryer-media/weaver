@@ -21,8 +21,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use weaver_json::{ToJson, Value, json};
 use weaver_server_api::{
     AttentionCode, Attribute, AttributeInput, CLIENT_REQUEST_ID_ATTRIBUTE_KEY,
     PRIORITY_ATTRIBUTE_KEY, QueueItem, QueueItemState, QueuePhase, QueuePhaseProgress,
@@ -51,6 +51,7 @@ use super::facade_shared::{
     SUBMITTED_CATEGORY_KEY, history_timings, record_submitted_category, release_name,
     reported_category,
 };
+use super::json_response::JsonResponse;
 
 #[derive(Clone)]
 pub(super) struct NzbgetFacadeContext {
@@ -575,7 +576,7 @@ fn insert_bearer(headers: &mut HeaderMap, token: String) -> Result<(), StatusCod
 }
 
 fn rpc_success_response(id: Value, result: Value) -> Response {
-    axum::Json(json!({
+    JsonResponse(json!({
         "version": "1.1",
         "id": id,
         "result": result,
@@ -586,7 +587,7 @@ fn rpc_success_response(id: Value, result: Value) -> Response {
 fn rpc_error_response(status: StatusCode, id: Value, error: RpcError) -> Response {
     (
         status,
-        axum::Json(json!({
+        JsonResponse(json!({
             "version": "1.1",
             "id": id,
             "error": {
@@ -603,7 +604,7 @@ fn rpc_error_response(status: StatusCode, id: Value, error: RpcError) -> Respons
 //
 // nzb360 (the dominant mobile NZBGet client) speaks XML-RPC exclusively:
 // POST /xmlrpc with a <methodCall> body and HTTP Basic auth. The calls are
-// decoded into the same serde_json values the JSON-RPC dispatcher consumes,
+// decoded into the same weaver_json values the JSON-RPC dispatcher consumes,
 // so every facade method is reachable over both transports.
 
 const XMLRPC_MAX_DEPTH: usize = 32;
@@ -889,7 +890,7 @@ fn parse_xmlrpc_value(
                 typed = Some(match name.as_str() {
                     "nil" => Value::Null,
                     "array" => Value::Array(Vec::new()),
-                    "struct" => Value::Object(serde_json::Map::new()),
+                    "struct" => Value::Object(weaver_json::Map::new()),
                     _ => Value::String(String::new()),
                 });
             }
@@ -950,7 +951,7 @@ fn parse_xmlrpc_struct(
     depth: usize,
 ) -> Result<Value, XmlRpcFault> {
     let mut buf = Vec::new();
-    let mut map = serde_json::Map::new();
+    let mut map = weaver_json::Map::new();
     let mut member_name: Option<String> = None;
     loop {
         match reader.read_event_into(&mut buf).map_err(XmlRpcFault::Xml)? {
@@ -1048,11 +1049,8 @@ fn write_xmlrpc_value(out: &mut String, value: &Value) {
                 } else {
                     let _ = write!(out, "<i8>{int}</i8>");
                 }
-            } else if value.is_u64() {
-                // Beyond even a signed 64-bit integer.
-                let _ = write!(out, "<double>{}</double>", value.as_f64().unwrap_or(0.0));
             } else {
-                let _ = write!(out, "<double>{}</double>", value.as_f64().unwrap_or(0.0));
+                let _ = write!(out, "<double>{}</double>", value.as_f64());
             }
         }
         Value::String(value) => {
@@ -1895,7 +1893,7 @@ async fn listgroups_response(ctx: &NzbgetFacadeContext, id: Value, scope: Caller
     tokio::spawn(async move {
         let mut buf = Vec::with_capacity(GROUP_CHUNK * 1024);
         buf.extend_from_slice(br#"{"version":"1.1","id":"#);
-        let _ = serde_json::to_writer(&mut buf, &id);
+        let _ = weaver_json::append(&mut buf, &id);
         buf.extend_from_slice(br#","result":["#);
         let mut first = true;
         for ids in listing.ids.chunks(GROUP_CHUNK) {
@@ -1904,7 +1902,7 @@ async fn listgroups_response(ctx: &NzbgetFacadeContext, id: Value, scope: Caller
                     buf.push(b',');
                 }
                 first = false;
-                let _ = serde_json::to_writer(&mut buf, &group);
+                let _ = weaver_json::append(&mut buf, &group);
             }
             // The client went away; nothing is left to send it.
             if writer.write_all(&buf).await.is_err() {
@@ -2395,7 +2393,7 @@ async fn history(
             if is_hidden(row.job_id)
                 && let Some(object) = entry.as_object_mut()
             {
-                object.insert("Kind".to_string(), json!("DUP"));
+                object.insert("Kind", json!("DUP"));
             }
             if let Some(mark) = facade_states.get(&row.job_id).and_then(|state| state.mark)
                 && let Some(object) = entry.as_object_mut()
@@ -2407,8 +2405,8 @@ async fn history(
                     NzbgetMarkStatus::Good => HistoryStatusWord::SuccessGood,
                     NzbgetMarkStatus::Success => HistoryStatusWord::SuccessMark,
                 };
-                object.insert("MarkStatus".to_string(), json!(mark.as_str()));
-                object.insert("Status".to_string(), json!(status));
+                object.insert("MarkStatus", json!(mark.as_str()));
+                object.insert("Status", json!(status));
             }
             items.push(entry);
         }
@@ -2432,24 +2430,32 @@ async fn history(
             .collect::<Vec<_>>();
         let script_status = nzbget_script_rollup(scripts);
         if let Some(object) = item.as_object_mut() {
-            object.insert("ScriptStatus".to_string(), json!(script_status));
-            object.insert("ScriptStatuses".to_string(), json!(statuses));
+            object.insert("ScriptStatus", json!(script_status));
+            object.insert("ScriptStatuses", json!(statuses));
         }
     }
     Ok(Value::Array(items))
 }
 
 // How one stage of a finished job went. The variants are NZBGet's words.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StageStatus {
     None,
     Success,
     Failure,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+impl ToJson for StageStatus {
+    fn to_json(&self) -> Value {
+        Value::from(match self {
+            Self::None => "NONE",
+            Self::Success => "SUCCESS",
+            Self::Failure => "FAILURE",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnpackStatus {
     None,
     Success,
@@ -2458,8 +2464,19 @@ enum UnpackStatus {
     Space,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+impl ToJson for UnpackStatus {
+    fn to_json(&self) -> Value {
+        Value::from(match self {
+            Self::None => "NONE",
+            Self::Success => "SUCCESS",
+            Self::Failure => "FAILURE",
+            Self::Password => "PASSWORD",
+            Self::Space => "SPACE",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeleteStatus {
     None,
     Manual,
@@ -2467,30 +2484,48 @@ enum DeleteStatus {
     Health,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+impl ToJson for DeleteStatus {
+    fn to_json(&self) -> Value {
+        Value::from(match self {
+            Self::None => "NONE",
+            Self::Manual => "MANUAL",
+            Self::Dupe => "DUPE",
+            Self::Health => "HEALTH",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryStatusWord {
-    #[serde(rename = "NONE")]
     None,
-    #[serde(rename = "SUCCESS/ALL")]
     SuccessAll,
-    #[serde(rename = "DELETED/DUPE")]
     DeletedDupe,
-    #[serde(rename = "DELETED/MANUAL")]
     DeletedManual,
-    #[serde(rename = "DELETED/HEALTH")]
     DeletedHealth,
-    #[serde(rename = "FAILURE/PAR")]
     FailurePar,
-    #[serde(rename = "FAILURE/UNPACK")]
     FailureUnpack,
-    #[serde(rename = "FAILURE/MOVE")]
     FailureMove,
-    #[serde(rename = "FAILURE/BAD")]
     FailureBad,
-    #[serde(rename = "SUCCESS/GOOD")]
     SuccessGood,
-    #[serde(rename = "SUCCESS/MARK")]
     SuccessMark,
+}
+
+impl ToJson for HistoryStatusWord {
+    fn to_json(&self) -> Value {
+        Value::from(match self {
+            Self::None => "NONE",
+            Self::SuccessAll => "SUCCESS/ALL",
+            Self::DeletedDupe => "DELETED/DUPE",
+            Self::DeletedManual => "DELETED/MANUAL",
+            Self::DeletedHealth => "DELETED/HEALTH",
+            Self::FailurePar => "FAILURE/PAR",
+            Self::FailureUnpack => "FAILURE/UNPACK",
+            Self::FailureMove => "FAILURE/MOVE",
+            Self::FailureBad => "FAILURE/BAD",
+            Self::SuccessGood => "SUCCESS/GOOD",
+            Self::SuccessMark => "SUCCESS/MARK",
+        })
+    }
 }
 
 struct HistoryStatuses {

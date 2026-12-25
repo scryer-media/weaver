@@ -91,7 +91,7 @@ async fn a_task_is_made_listed_read_and_deleted() {
     assert_eq!(task["format"], "v1");
     assert_eq!(task["ignoreDotfiles"], true);
     assert_eq!(task["private"], false);
-    assert!(task["timeFinished"].is_i64());
+    assert!(task["timeFinished"].as_i64().is_some());
     assert!(task.get("progress").is_none());
     let store = creator.store().clone();
     let job = made.id;

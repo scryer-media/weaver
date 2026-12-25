@@ -220,6 +220,7 @@ impl Rig {
             .map(|value| value.to_str().unwrap().to_owned())
             .unwrap_or_default();
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        crate::http::json_response::tests::written_as_before(&body);
         Reply {
             status,
             content_type,

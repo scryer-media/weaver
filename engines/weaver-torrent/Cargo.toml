@@ -53,11 +53,10 @@ parking_lot = { workspace = true }
 quick-xml = { workspace = true, features = ["serialize"] }
 rand = { workspace = true }
 regex = { workspace = true }
-reqwest = { workspace = true, features = ["json", "stream"] }
+reqwest = { workspace = true, features = ["stream"] }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_derive = { workspace = true }
-serde_json = { workspace = true }
 socket2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
@@ -72,6 +71,7 @@ unicode-normalization = { workspace = true }
 url = { workspace = true, features = ["serde"] }
 walkdir = { workspace = true }
 x509-parser = { version = "0.18", default-features = false }
+weaver-json = { workspace = true }
 weaver-model = { path = "../../shared/crates/weaver-model", default-features = false }
 weaver-utp = { workspace = true }
 weaver-webrtc = { workspace = true }

@@ -376,8 +376,8 @@ const STORED_SERVERS_VERSION: u32 = 1;
 // HTTPS path fit in a little over 20 KiB.
 pub const MAX_STORED_SERVERS_BYTES: usize = 64 * 1024;
 
-pub fn stored_servers(servers: &[ListedServer]) -> Result<String, serde_json::Error> {
-    serde_json::to_string(&StoredServers {
+pub fn stored_servers(servers: &[ListedServer]) -> Result<String, weaver_json::JsonError> {
+    weaver_json::to_string(&StoredServers {
         v: STORED_SERVERS_VERSION,
         servers: servers.to_vec(),
     })
@@ -417,7 +417,7 @@ pub fn read_servers(stored: &str) -> Result<Vec<ListedServer>, StoredServersFaul
         });
     }
     let read: StoredServers =
-        serde_json::from_str(stored).map_err(|_| StoredServersFault::Malformed)?;
+        weaver_json::from_str(stored).map_err(|_| StoredServersFault::Malformed)?;
     if read.v != STORED_SERVERS_VERSION {
         return Err(StoredServersFault::UnknownVersion(read.v));
     }

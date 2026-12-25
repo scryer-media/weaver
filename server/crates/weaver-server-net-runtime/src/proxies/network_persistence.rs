@@ -103,21 +103,21 @@ pub(super) fn pool_row(row: SqlRow) -> Result<ProxyPool, StateError> {
     Ok(ProxyPool {
         id: u32::try_from(row.i64("id")?).map_err(error)?,
         name: row.text("name")?,
-        kind: serde_json::from_str(&row.text("kind")?).map_err(error)?,
-        member_ids: serde_json::from_str(&row.text("member_ids")?).map_err(error)?,
+        kind: weaver_json::from_str(&row.text("kind")?).map_err(error)?,
+        member_ids: weaver_json::from_str(&row.text("member_ids")?).map_err(error)?,
         enabled: row.bool("enabled")?,
     })
 }
 
 pub fn stored_route(json: &str) -> Result<Route, StateError> {
-    let value: serde_json::Value = serde_json::from_str(json).map_err(error)?;
+    let value: weaver_json::Value = weaver_json::from_str(json).map_err(error)?;
     if value
         .get("legs")
-        .is_some_and(|legs| !matches!(legs, serde_json::Value::Array(legs) if legs.is_empty()))
+        .is_some_and(|legs| !matches!(legs, weaver_json::Value::Array(legs) if legs.is_empty()))
     {
-        serde_json::from_value(value).map_err(error)
+        weaver_json::from_value(value).map_err(error)
     } else {
-        let legacy: RoutingPolicy = serde_json::from_value(value).map_err(error)?;
+        let legacy: RoutingPolicy = weaver_json::from_value(value).map_err(error)?;
         Ok(Route::from_legacy(&legacy))
     }
 }
@@ -612,7 +612,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
                     }
                     let now = chrono::Utc::now().timestamp();
                     tx.execute("INSERT INTO proxy_pools (id, name, kind, member_ids, enabled, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, member_ids = excluded.member_ids, enabled = excluded.enabled, updated_at = excluded.updated_at", &[
-                        SqlArg::I64(i64::from(pool.id)), SqlArg::Text(pool.name.clone()), SqlArg::Text(serde_json::to_string(&pool.kind).map_err(error)?), SqlArg::Text(serde_json::to_string(&pool.member_ids).map_err(error)?), SqlArg::Bool(pool.enabled), SqlArg::I64(now), SqlArg::I64(now),
+                        SqlArg::I64(i64::from(pool.id)), SqlArg::Text(pool.name.clone()), SqlArg::Text(weaver_json::to_string(&pool.kind).map_err(error)?), SqlArg::Text(weaver_json::to_string(&pool.member_ids).map_err(error)?), SqlArg::Bool(pool.enabled), SqlArg::I64(now), SqlArg::I64(now),
                     ]).await?;
                     validate_stored_network(
                         tx,

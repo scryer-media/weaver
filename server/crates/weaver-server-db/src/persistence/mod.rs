@@ -14,6 +14,7 @@ pub mod sql_runtime;
 pub mod sql_services;
 pub mod sqlite_writer;
 pub mod store_fault;
+pub mod stored_json;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_postgres;
 pub mod wal_checkpoint;

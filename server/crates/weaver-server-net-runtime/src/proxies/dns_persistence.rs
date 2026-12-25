@@ -165,7 +165,7 @@ fn profile_row(row: &SqlRow) -> Result<DnsProfile, StateError> {
 
 // A stored proxy row's profile, with the DNS profile from its own column.
 pub(super) fn stored_proxy(row: &SqlRow) -> Result<ProxyProfile, StateError> {
-    let mut profile: ProxyProfile = serde_json::from_str(&row.text("config")?).map_err(error)?;
+    let mut profile: ProxyProfile = weaver_json::from_str(&row.text("config")?).map_err(error)?;
     profile.id = u32::try_from(row.i64("id")?).map_err(error)?;
     profile.dns_profile_id = u32::try_from(row.i64("dns_profile_id")?).map_err(error)?;
     Ok(profile)

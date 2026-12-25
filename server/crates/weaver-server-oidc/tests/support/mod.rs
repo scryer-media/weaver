@@ -14,8 +14,8 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{self, EcdsaKeyPair, KeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde_json::{Value, json};
 use tokio::sync::oneshot;
+use weaver_json::{Value, json};
 use weaver_server_oidc::claims::GroupsClaimName;
 use weaver_server_oidc::metadata::ProviderMetadata;
 use weaver_server_oidc::token::{BackChannelLogout, IdTokenClaims, IdTokenExpectations};
@@ -63,7 +63,7 @@ pub fn jws(header: &Value, claims: &Value, sign: impl Fn(&[u8]) -> Vec<u8>) -> S
 }
 
 // A compact JWS from raw header and claims JSON text, for members a
-// `serde_json::Value` cannot hold twice.
+// `weaver_json::Value` cannot hold twice.
 pub fn jws_raw(header: &str, claims: &str, sign: impl Fn(&[u8]) -> Vec<u8>) -> String {
     let input = format!("{}.{}", b64(header.as_bytes()), b64(claims.as_bytes()));
     let signature = sign(input.as_bytes());
@@ -426,7 +426,7 @@ impl Idp {
 pub fn shifted(mut claims: Value, offset: i64) -> Value {
     for name in ["iat", "exp", "nbf"] {
         if let Some(value) = claims.get(name).and_then(Value::as_i64) {
-            claims[name] = (value + offset).into();
+            claims.as_object_mut().unwrap().insert(name, value + offset);
         }
     }
     claims

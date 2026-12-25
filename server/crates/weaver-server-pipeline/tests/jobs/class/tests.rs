@@ -123,7 +123,7 @@ fn each_class_owns_its_words_and_keys() {
     ] {
         assert_eq!(serde_json::to_string(&action).unwrap(), stored);
         assert_eq!(
-            serde_json::from_str::<ScheduleAction>(stored).unwrap(),
+            weaver_json::from_str::<ScheduleAction>(stored).unwrap(),
             action
         );
     }
@@ -134,7 +134,7 @@ fn each_class_owns_its_words_and_keys() {
         r#"{"type":"pause_class","class":"http"}"#,
     ] {
         assert!(
-            serde_json::from_str::<ScheduleAction>(stored).is_err(),
+            weaver_json::from_str::<ScheduleAction>(stored).is_err(),
             "{stored}"
         );
     }

@@ -98,7 +98,7 @@ pub struct RoutingFailure {
     pub message: String,
     pub code: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+    pub params: async_graphql::Json<weaver_json::Map>,
 }
 impl RoutingFailure {
     fn new(proxy_id: u32, fault: &proxies::ProxyFault) -> Self {
@@ -582,7 +582,7 @@ pub struct ProxyTestResult {
     // The outcome in English, for a client with no sentence for its code.
     pub message: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+    pub params: async_graphql::Json<weaver_json::Map>,
 }
 
 #[derive(Default, async_graphql::MergedObject)]

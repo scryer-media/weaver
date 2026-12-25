@@ -15,7 +15,7 @@ pub struct Refusal {
     // Which bound or rule refused it, when one code covers several.
     pub reason: Option<RefusalReason>,
     pub message: String,
-    pub params: serde_json::Map<String, serde_json::Value>,
+    pub params: weaver_json::Map,
 }
 
 // What a refusal's code leaves open. Stable, and part of the API, which gives
@@ -134,7 +134,7 @@ pub enum StateError {
 #[derive(Debug, thiserror::Error)]
 pub enum FeedVerdictFault {
     #[error("feed verdict could not be encoded: {0}")]
-    Unwritable(serde_json::Error),
+    Unwritable(weaver_json::JsonError),
     #[error("feed verdict could not be decoded: {0}")]
     Unreadable(serde_json::Error),
     #[error("unsupported feed verdict version {0}")]
@@ -294,7 +294,7 @@ pub enum TorrentRowStoreFault {
     #[error("{0} exceeds the database range")]
     PastRange(u64),
     #[error("{0}")]
-    PolicyUnwritable(serde_json::Error),
+    PolicyUnwritable(weaver_json::JsonError),
     #[error("a magnet holds at most {most} web seeds before its metainfo")]
     TooManyPendingWebSeeds { most: usize },
     #[error("a web seed URL is at most {most} bytes")]
@@ -509,9 +509,9 @@ pub enum ScheduleStoreFault {
     #[error("database error: missing schedule lock row")]
     NoLockRow,
     #[error("database error: {0}")]
-    Unreadable(serde_json::Error),
+    Unreadable(weaver_json::JsonError),
     #[error("database error: {0}")]
-    Unwritable(serde_json::Error),
+    Unwritable(weaver_json::JsonError),
     #[error("database error: server {0} not found")]
     NoServer(u32),
     #[error("database error: egress {0} not found")]
@@ -536,7 +536,7 @@ pub enum ConfirmationStoreFault {
     #[error("database error: confirmations writer unavailable")]
     WriterGone,
     #[error("database error: {0}")]
-    Unwritable(serde_json::Error),
+    Unwritable(weaver_json::JsonError),
 }
 
 impl From<ConfirmationStoreFault> for StateError {
@@ -579,7 +579,7 @@ pub enum RoutingStoreFault {
     #[error("database error: {0}")]
     Number(#[from] std::num::TryFromIntError),
     #[error("database error: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(#[from] weaver_json::JsonError),
     #[error("database error: {0}")]
     Address(#[from] std::net::AddrParseError),
     #[error("database error: {0}")]
@@ -648,7 +648,7 @@ pub enum VpnStoreFault {
     #[error("database error: {0}")]
     Number(#[from] std::num::TryFromIntError),
     #[error("database error: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(#[from] weaver_json::JsonError),
     #[error("database error: {0}")]
     Address(#[from] std::net::AddrParseError),
     #[error("database error: {0}")]

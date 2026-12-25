@@ -1120,7 +1120,7 @@ async fn a_restart_during_a_held_move_delivers_every_file_from_the_recorded_sour
         let facts = successful_move_facts(&pipeline);
         assert_eq!(facts.source.as_deref(), Some(working_dir.as_path()));
         let stored: weaver_server_composition::post_processing::model::PostProcessingFacts =
-            serde_json::from_str(&serde_json::to_string(&facts).unwrap()).unwrap();
+            weaver_json::from_str(&serde_json::to_string(&facts).unwrap()).unwrap();
         assert_eq!(
             stored.source.as_deref(),
             Some(working_dir.as_path()),

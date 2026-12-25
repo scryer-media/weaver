@@ -108,22 +108,22 @@ impl VpnProviderRefusal {
         }
     }
 
-    pub fn params(&self) -> serde_json::Map<String, serde_json::Value> {
+    pub fn params(&self) -> weaver_json::Map {
         let value = match self {
             Self::AccountLimitReached => {
-                serde_json::json!({ "limit": super::MAX_VPN_ACCOUNTS })
+                weaver_json::json!({ "limit": super::MAX_VPN_ACCOUNTS })
             }
             Self::AccountLabelLength => {
-                serde_json::json!({ "max": super::MAX_VPN_ACCOUNT_LABEL })
+                weaver_json::json!({ "max": super::MAX_VPN_ACCOUNT_LABEL })
             }
             Self::ServerSelectionInvalid => {
-                serde_json::json!({ "max": super::MAX_VPN_SERVERS_PER_CREATE })
+                weaver_json::json!({ "max": super::MAX_VPN_SERVERS_PER_CREATE })
             }
             Self::FilterLength => {
-                serde_json::json!({ "max": super::MAX_VPN_SERVER_TEXT_FILTER })
+                weaver_json::json!({ "max": super::MAX_VPN_SERVER_TEXT_FILTER })
             }
             Self::ProviderError { status, code } => {
-                serde_json::json!({ "status": status, "providerCode": code })
+                weaver_json::json!({ "status": status, "providerCode": code })
             }
             Self::Unreachable { host }
             | Self::DnsFailed { host }
@@ -132,12 +132,12 @@ impl VpnProviderRefusal {
             | Self::TimedOut { host }
             | Self::ConnectionRefused { host }
             | Self::ConnectionFailed { host }
-            | Self::Redirected { host } => serde_json::json!({ "host": host }),
-            _ => return serde_json::Map::new(),
+            | Self::Redirected { host } => weaver_json::json!({ "host": host }),
+            _ => return weaver_json::Map::new(),
         };
         match value {
-            serde_json::Value::Object(map) => map,
-            _ => serde_json::Map::new(),
+            weaver_json::Value::Object(map) => map,
+            _ => weaver_json::Map::new(),
         }
     }
 }

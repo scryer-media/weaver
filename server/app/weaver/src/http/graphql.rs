@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use async_graphql::{Data, Executor, futures_util::StreamExt};
-use async_graphql_axum::GraphQLResponse;
 use axum::extract::{
     ConnectInfo, Extension, WebSocketUpgrade,
     ws::{CloseFrame, Message, WebSocket},
@@ -16,6 +15,7 @@ use weaver_server_core::security::HttpAuthority;
 use weaver_server_api::WeaverSchema;
 use weaver_server_core::auth::CallerScope;
 
+use crate::http::json_response::GraphqlResponse;
 use weaver_server_api::refusal_code::RefusalCode;
 
 const WEBSOCKET_AUTH_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -429,7 +429,7 @@ pub(super) async fn graphql_handler(
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     req: axum::extract::Request,
-) -> Result<GraphQLResponse, GraphqlErrorResponse> {
+) -> Result<GraphqlResponse, GraphqlErrorResponse> {
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     let (parts, body) = req.into_parts();
     let headers = parts.headers;
@@ -467,7 +467,7 @@ pub(super) async fn graphql_handler(
         .data(resolved.scope)
         .data(resolved.identity)
         .data(weaver_server_api::auth::types::NetworkRequestSecurityContext { peer, headers });
-    Ok(schema.execute(request).await.into())
+    Ok(GraphqlResponse(schema.execute(request).await))
 }
 
 // The page a request comes from, which is where a passkey is made.

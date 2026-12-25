@@ -383,7 +383,7 @@ fn json_list_is_an_array_of_the_items() {
     let facts = Held::default().list("files", &items).list("none", &[]);
     let parsed = |template| {
         let text = render_as(template, &facts, Escape::Json);
-        serde_json::from_str::<Vec<String>>(&text).unwrap()
+        weaver_json::from_str::<Vec<String>>(&text).unwrap()
     };
     assert_eq!(parsed("{files|json_list}"), items);
     assert_eq!(parsed("{files|limit:1|json_list }"), items[..1]);
@@ -568,7 +568,7 @@ fn escaped_facts_read_back_as_they_were() {
     for value in values {
         let facts = Held::default().text("name", &value);
         let text = json.render(&facts, Escape::Json, ROOMY).unwrap();
-        assert!(serde_json::from_str::<String>(&text).unwrap() == value);
+        assert!(weaver_json::from_str::<String>(&text).unwrap() == value);
 
         let text = url.render(&facts, Escape::Url, ROOMY).unwrap();
         assert!(

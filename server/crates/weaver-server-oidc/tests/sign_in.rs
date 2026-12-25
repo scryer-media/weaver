@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde_json::{Value, json};
 use support::*;
+use weaver_json::{Value, json};
 use weaver_server_oidc::claims::{GroupsClaim, GroupsClaimName, GroupsClaimProblem};
 use weaver_server_oidc::{
     Endpoint, GroupsUse, OidcError, OidcProvider, OidcRequest, PendingSignIn, ProviderErrorCode,
@@ -50,7 +50,7 @@ fn mount_userinfo(idp: &Idp, body: Value) {
 async fn sign_in_with(
     idp: &Idp,
     key: &EcKey,
-    edit: impl FnOnce(&mut serde_json::Map<String, Value>),
+    edit: impl FnOnce(&mut weaver_json::Map),
 ) -> Result<VerifiedIdentity, OidcError> {
     let provider = idp.provider();
     let (_, pending) = started(&provider).await;
@@ -101,7 +101,10 @@ async fn the_authorization_request_carries_pkce_state_nonce_and_scopes() {
 async fn groups_scope_is_only_asked_for_when_listed() {
     let idp = Idp::start();
     let mut document = idp.discovery();
-    document["scopes_supported"] = json!(["openid", "profile", "email"]);
+    document
+        .as_object_mut()
+        .unwrap()
+        .insert("scopes_supported", json!(["openid", "profile", "email"]));
     idp.mount_discovery(document);
     let (query, _) = started(&idp.provider()).await;
     assert_eq!(query["scope"], "openid profile email");
@@ -191,7 +194,10 @@ async fn client_secret_post_puts_the_credentials_in_the_body() {
     let idp = Idp::start();
     let key = EcKey::new("k");
     let mut document = idp.discovery();
-    document["token_endpoint_auth_methods_supported"] = json!(["client_secret_post"]);
+    document.as_object_mut().unwrap().insert(
+        "token_endpoint_auth_methods_supported",
+        json!(["client_secret_post"]),
+    );
     idp.mount_discovery(document);
     idp.mount_jwks(&[&key]);
     let provider = idp.provider();
@@ -223,7 +229,7 @@ fn form_of(request: &OidcRequest) -> HashMap<String, String> {
 }
 
 fn with_groups(mut claims: Value, groups: Value) -> Value {
-    claims["groups"] = groups;
+    claims.as_object_mut().unwrap().insert("groups", groups);
     claims
 }
 
@@ -233,7 +239,7 @@ async fn an_empty_groups_claim_is_present_and_userinfo_is_not_asked() {
     let key = EcKey::new("k");
     idp.ready(&key);
     let sign_in = sign_in_with(&idp, &key, |c| {
-        c.insert("groups".into(), json!([]));
+        c.insert("groups", json!([]));
     })
     .await
     .unwrap();
@@ -287,7 +293,7 @@ async fn malformed_groups_claims_are_reported_not_fatal() {
         let provider = idp.provider_with(settings);
         let (_, pending) = started(&provider).await;
         let mut claims = idp.id_claims(pending.nonce.expose());
-        claims[claim] = value;
+        claims.as_object_mut().unwrap().insert(claim, value);
         mount_token(&idp, token_body(&key.sign(&claims)));
         let sign_in = provider
             .finish_sign_in(&callback(&pending, None), &pending, now())
@@ -305,7 +311,7 @@ async fn unusable_group_entries_are_skipped_and_an_oversized_list_is_reported() 
     idp.ready(&key);
     let long = "x".repeat(513);
     let sign_in = sign_in_with(&idp, &key, |c| {
-        c.insert("groups".into(), json!(["admins", "", long]));
+        c.insert("groups", json!(["admins", "", long]));
     })
     .await
     .unwrap();
@@ -323,7 +329,7 @@ async fn unusable_group_entries_are_skipped_and_an_oversized_list_is_reported() 
     let other = Idp::start();
     other.ready(&key);
     let sign_in = sign_in_with(&other, &key, |c| {
-        c.insert("groups".into(), json!(too_many));
+        c.insert("groups", json!(too_many));
     })
     .await
     .unwrap();
@@ -420,7 +426,10 @@ async fn the_iss_parameter_is_required_when_announced() {
     let idp = Idp::start();
     let key = EcKey::new("k");
     let mut document = idp.discovery();
-    document["authorization_response_iss_parameter_supported"] = true.into();
+    document
+        .as_object_mut()
+        .unwrap()
+        .insert("authorization_response_iss_parameter_supported", true);
     idp.mount_discovery(document);
     idp.mount_jwks(&[&key]);
     let provider = idp.provider();

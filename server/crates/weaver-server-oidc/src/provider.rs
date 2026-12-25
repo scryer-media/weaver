@@ -537,7 +537,7 @@ impl OidcProvider {
         // OpenID Connect Core 5.3.2: the sub must match exactly, or the
         // answer must not be used.
         match claims.get("sub") {
-            Some(serde_json::Value::String(sub)) if sub == subject => Ok(claims),
+            Some(weaver_json::Value::String(sub)) if sub == subject => Ok(claims),
             _ => Err(OidcError::UserInfoSubjectMismatch),
         }
     }

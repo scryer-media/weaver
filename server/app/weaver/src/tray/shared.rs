@@ -558,7 +558,7 @@ pub(crate) fn popover_content_from_graphql(body: &str) -> Option<PopoverContent>
         rate_bps: Option<f64>,
     }
 
-    let envelope: Envelope = serde_json::from_str(body).ok()?;
+    let envelope: Envelope = weaver_json::from_str(body).ok()?;
     let snapshot = envelope.data.queue_snapshot;
     let is_paused = snapshot
         .global_state

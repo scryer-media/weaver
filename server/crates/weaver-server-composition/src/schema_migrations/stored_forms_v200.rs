@@ -247,7 +247,7 @@ pub(crate) mod tests {
         };
         use weaver_server_jobs::jobs::job_failure::JobFailure;
 
-        let facts: PostProcessingFacts = serde_json::from_str(stored).unwrap();
+        let facts: PostProcessingFacts = weaver_json::from_str(stored).unwrap();
         assert_eq!(
             facts,
             PostProcessingFacts {

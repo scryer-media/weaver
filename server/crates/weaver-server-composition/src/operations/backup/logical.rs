@@ -1188,12 +1188,12 @@ async fn store_proxies_as_saved(
     for row in rows {
         let unreadable = |error| StateError::from(BackupStoreFault::ProxyUnreadable(error));
         let mut profile: crate::proxies::ProxyProfile =
-            serde_json::from_str(&row.text("config")?).map_err(unreadable)?;
+            weaver_json::from_str(&row.text("config")?).map_err(unreadable)?;
         let secrets = match (row.opt_text("password")?, key) {
             (None, _) => Some(crate::proxies::ProxySecrets::default()),
             (Some(sealed), Some(key)) => decrypt_value(key, &sealed)
                 .ok()
-                .and_then(|plain| serde_json::from_str(&plain).ok()),
+                .and_then(|plain| weaver_json::from_str(&plain).ok()),
             (Some(_), None) => None,
         };
         match secrets {
@@ -3030,8 +3030,8 @@ mod logical_reader_tests {
             .unwrap();
         let restored = target.list_proxy_profiles().unwrap();
         assert_eq!(
-            serde_json::to_value(&restored).unwrap(),
-            serde_json::to_value(&saved).unwrap()
+            weaver_json::to_value(&restored).unwrap(),
+            weaver_json::to_value(&saved).unwrap()
         );
         assert_eq!(restored[0].secrets, saved[0].secrets);
         assert_eq!(restored[1].secrets, saved[1].secrets);

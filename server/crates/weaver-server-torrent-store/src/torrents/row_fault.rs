@@ -23,7 +23,7 @@ pub enum TorrentRowFault {
     #[error("{0} exceeds the database range")]
     PastRange(u64),
     #[error("{0}")]
-    PolicyUnwritable(serde_json::Error),
+    PolicyUnwritable(weaver_json::JsonError),
     #[error("a magnet holds at most {MAX_ADDED_WEB_SEEDS} web seeds before its metainfo")]
     TooManyPendingWebSeeds,
     #[error("a web seed URL is at most {MAX_ADDED_WEB_SEED_URL_BYTES} bytes")]
@@ -114,7 +114,7 @@ mod tests {
     // Each fault reads as it did when its words were written at its site.
     #[test]
     fn each_row_fault_reads_as_it_always_has() {
-        let policy = serde_json::from_str::<u8>("x").unwrap_err();
+        let policy = weaver_json::from_str::<u8>("x").unwrap_err();
         let policy_words = policy.to_string();
         let job_id = u64::try_from(-1_i64).unwrap_err();
         let job_words = job_id.to_string();

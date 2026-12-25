@@ -10,7 +10,7 @@ use weaver_server_core::posting::store::UploadErrorCode;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Map, Value, json};
+use weaver_json::{Map, Value, json};
 use weaver_server_api::posting::SourceRefusal;
 use weaver_server_core::auth::CallerScope;
 use weaver_server_core::posting::store::{
@@ -30,6 +30,7 @@ use super::{
     Params, TorrentCreatorAction, TorrentFacadeContext, internal, ok, percent_decoded, require,
     text,
 };
+use crate::http::json_response::JsonResponse;
 
 /// qBittorrent's text for a task whose .torrent was made but whose seeding
 /// could not be added (`TorrentCreationTask`).
@@ -156,7 +157,7 @@ async fn add_task(
         },
     };
     match created {
-        Ok(row) => axum::Json(json!({ "taskID": row.id.to_string() })).into_response(),
+        Ok(row) => JsonResponse(json!({ "taskID": row.id.to_string() })).into_response(),
         Err(error) => refused(error),
     }
 }
@@ -249,7 +250,7 @@ async fn status(creator: &TorrentCreateService, params: &Params, scope: CallerSc
             Some(task(&row, &torrent, &texts, hashed, scope))
         })
         .collect();
-    axum::Json(Value::Array(tasks)).into_response()
+    JsonResponse(Value::Array(tasks)).into_response()
 }
 
 fn task(
@@ -274,25 +275,25 @@ fn task(
         _ => "Queued",
     };
     let mut task = Map::new();
-    task.insert("taskID".into(), json!(row.id.to_string()));
-    task.insert("sourcePath".into(), json!(options.source_path));
+    task.insert("taskID", json!(row.id.to_string()));
+    task.insert("sourcePath", json!(options.source_path));
     // As asked (0 for automatic) until the .torrent is made, as
     // qBittorrent's task reports its parameters; then the size it has.
     let piece_size = match row.status {
         UploadStatus::Created => options.piece_length,
         _ => options.requested_piece_length,
     };
-    task.insert("pieceSize".into(), json!(piece_size));
-    task.insert("ignoreDotfiles".into(), json!(options.ignore_dotfiles));
-    task.insert("private".into(), json!(options.private));
-    task.insert("timeAdded".into(), json!(row.created_at / 1000));
-    task.insert("format".into(), json!(format));
-    task.insert("status".into(), json!(state));
+    task.insert("pieceSize", json!(piece_size));
+    task.insert("ignoreDotfiles", json!(options.ignore_dotfiles));
+    task.insert("private", json!(options.private));
+    task.insert("timeAdded", json!(row.created_at / 1000));
+    task.insert("format", json!(format));
+    task.insert("status", json!(state));
     if let Some(comment) = texts.comment.as_deref().filter(|text| !text.is_empty()) {
-        task.insert("comment".into(), json!(comment));
+        task.insert("comment", json!(comment));
     }
     if let Some(source) = texts.source.as_deref().filter(|text| !text.is_empty()) {
-        task.insert("source".into(), json!(source));
+        task.insert("source", json!(source));
     }
     if !texts.trackers.is_empty() {
         // Tiers as qBittorrent keeps them: an empty entry between two.
@@ -306,7 +307,7 @@ fn task(
                 false => redacted_tracker_url(url),
             }));
         }
-        task.insert("trackers".into(), json!(trackers));
+        task.insert("trackers", json!(trackers));
     }
     if !texts.web_seeds.is_empty() {
         let seeds: Vec<String> = match scope.is_admin() {
@@ -317,29 +318,29 @@ fn task(
                 .filter_map(|url| web_seed_without_secrets(url))
                 .collect(),
         };
-        task.insert("urlSeeds".into(), json!(seeds));
+        task.insert("urlSeeds", json!(seeds));
     }
     if let Some(started) = row.started_at {
-        task.insert("timeStarted".into(), json!(started / 1000));
+        task.insert("timeStarted", json!(started / 1000));
     }
     if let Some(settled) = row.settled_at {
-        task.insert("timeFinished".into(), json!(settled / 1000));
+        task.insert("timeFinished", json!(settled / 1000));
     }
     match row.status {
         UploadStatus::Created if seeding_failed => {
-            task.insert("errorMessage".into(), json!(SEEDING_FAILED));
+            task.insert("errorMessage", json!(SEEDING_FAILED));
         }
         UploadStatus::Failed | UploadStatus::Cancelled => {
             let message = row
                 .error_text
                 .clone()
                 .unwrap_or_else(|| "Torrent creation was cancelled.".to_owned());
-            task.insert("errorMessage".into(), json!(message));
+            task.insert("errorMessage", json!(message));
         }
         UploadStatus::Preparing => {
             let total = options.total_pieces.max(1);
             let percent = hashed.unwrap_or(0).saturating_mul(100) / total;
-            task.insert("progress".into(), json!(percent.min(100)));
+            task.insert("progress", json!(percent.min(100)));
         }
         _ => {}
     }

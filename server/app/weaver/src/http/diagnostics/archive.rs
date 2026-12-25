@@ -129,7 +129,7 @@ impl Component {
     // error rather than into a failure of the whole package.
     pub(super) fn json<T: Serialize>(name: impl Into<String>, value: &T) -> Self {
         let name = name.into();
-        match serde_json::to_vec_pretty(value) {
+        match weaver_json::to_vec_pretty(value) {
             Ok(data) => Self::of_form(name, Form::Json, data),
             Err(error) => Self::failed(name, error),
         }
@@ -274,7 +274,7 @@ pub(super) fn build_archive(
         bytes: 0,
         partial: None,
     });
-    let mut manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+    let mut manifest_bytes = weaver_json::to_vec_pretty(&manifest).map_err(|error| {
         std::io::Error::other(format!("manifest serialization failed: {error}"))
     })?;
     for _ in 0..4 {
@@ -289,7 +289,7 @@ pub(super) fn build_archive(
             }
             entry.bytes = measured;
         }
-        manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+        manifest_bytes = weaver_json::to_vec_pretty(&manifest).map_err(|error| {
             std::io::Error::other(format!("manifest serialization failed: {error}"))
         })?;
     }
@@ -368,6 +368,11 @@ mod tests {
             .expect("manifest entry")
             .1;
         let manifest: Manifest = serde_json::from_slice(manifest_bytes).expect("manifest parses");
+        for (name, bytes) in &entries[1..] {
+            let tree: serde_json::Value = serde_json::from_slice(bytes).expect("json");
+            let old = serde_json::to_string_pretty(&tree).expect("json");
+            assert_eq!(std::str::from_utf8(bytes), Ok(old.as_str()), "{name}");
+        }
 
         assert_eq!(manifest.weaver_version, "0.0.0-test");
         assert_eq!(manifest.generated_at_utc, "2000-01-01T00:00:00Z");

@@ -51,6 +51,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahash"
+version = "0.8.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
+dependencies = [
+ "cfg-if",
+ "getrandom 0.4.4",
+ "once_cell",
+ "serde",
+ "version_check",
+ "zerocopy",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1940,6 +1954,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "faststr"
+version = "0.2.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ca7d44d22004409a61c393afb3369c8f7bb74abcae49fe249ee01dcc3002113"
+dependencies = [
+ "bytes",
+ "rkyv",
+ "serde",
+ "simdutf8",
+]
+
+[[package]]
 name = "fearless_simd"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3526,6 +3552,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "munge"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e17401f259eba956ca16491461b6e8f72913a0a114e39736ce404410f915a0c"
+dependencies = [
+ "munge_macro",
+]
+
+[[package]]
+name = "munge_macro"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4568f25ccbd45ab5d5603dc34318c1ec56b117531781260002151b8530a9f931"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "mzstd"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4435,6 +4481,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ptr_meta"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743da816b98c921cdbe8628ef7381b76f25ecf4da599fc80aca90eae7ef70cc0"
+dependencies = [
+ "ptr_meta_derive",
+]
+
+[[package]]
+name = "ptr_meta_derive"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c8d9ca532f185d5d4db7a7c9d51420b452168ea1c2b913953281bd6fe1fcbd0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "quanta"
 version = "0.12.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4543,6 +4609,15 @@ name = "radium"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
+
+[[package]]
+name = "rancor"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b534442d0fcdb55d66f373d9cac6d33b6293a2335bc2136dbd06ce0e87d2572"
+dependencies = [
+ "ptr_meta",
+]
 
 [[package]]
 name = "rand"
@@ -4743,6 +4818,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rend"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "663ba70707f96e871406fe10d68128412e619b06d1d47cb91c3a4c6501176240"
+
+[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4804,6 +4885,35 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rkyv"
+version = "0.8.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9776093b7ca170454ab1406954f7b7d97a57c51dc6c0642957fb2ef25c2d399"
+dependencies = [
+ "bytes",
+ "hashbrown 0.17.2",
+ "indexmap",
+ "munge",
+ "ptr_meta",
+ "rancor",
+ "rend",
+ "rkyv_derive",
+ "tinyvec",
+ "uuid",
+]
+
+[[package]]
+name = "rkyv_derive"
+version = "0.8.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c25ef604ac7dd839d44d64648952ea23c97866f124ff671b0ed2cf3ad9bb06e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5644,6 +5754,45 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sonic-number"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c350a05f295f922fc153a3af8b443c10db70904a9291a624ddb6058c6110d0"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
+name = "sonic-rs"
+version = "0.5.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79a57e1ba7bd7c1b0f0901130b9a331669153e3fb16e4124a5cb2da7a36ad74d"
+dependencies = [
+ "ahash",
+ "bumpalo",
+ "bytes",
+ "cfg-if",
+ "faststr",
+ "itoa",
+ "ref-cast",
+ "serde",
+ "simdutf8",
+ "sonic-number",
+ "sonic-simd",
+ "thiserror 2.0.21",
+ "zmij",
+]
+
+[[package]]
+name = "sonic-simd"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f99e664ecd2d85a68c87e3c7a3cfe691f647ea9e835de984aba4d54a41f817d4"
+dependencies = [
+ "cfg-if",
 ]
 
 [[package]]
@@ -7016,6 +7165,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unrar-rs",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-nntp",
  "weaver-nzb",
@@ -7127,6 +7277,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-json"
+version = "0.18.2"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "sonic-rs",
+]
+
+[[package]]
 name = "weaver-log-throttle"
 version = "0.18.2"
 dependencies = [
@@ -7179,9 +7339,9 @@ dependencies = [
  "html-escape",
  "quick-xml",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "weaver-json",
  "weaver-model",
 ]
 
@@ -7264,6 +7424,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "weaver-i2p-router",
+ "weaver-json",
  "weaver-nntp",
  "weaver-nzb",
  "weaver-posting",
@@ -7295,13 +7456,13 @@ dependencies = [
  "hmac",
  "scryer-media-auth",
  "serde",
- "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "url",
  "uuid",
+ "weaver-json",
  "weaver-server-base",
  "weaver-server-db",
  "weaver-server-oidc",
@@ -7322,12 +7483,12 @@ dependencies = [
  "rayon",
  "reedsolomon-rs",
  "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "url",
+ "weaver-json",
  "weaver-model",
  "weaver-tunnel",
  "weaver-yenc",
@@ -7388,6 +7549,7 @@ dependencies = [
  "tracing",
  "unrar-rs",
  "weaver-graph",
+ "weaver-json",
  "weaver-model",
  "weaver-nntp",
  "weaver-nzb",
@@ -7459,6 +7621,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "weaver-json",
  "weaver-model",
  "weaver-nntp",
  "weaver-nzb",
@@ -7508,6 +7671,7 @@ dependencies = [
  "keyring",
  "security-framework",
  "security-framework-sys",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",
@@ -7517,6 +7681,7 @@ dependencies = [
  "tracing",
  "url",
  "weaver-i2p-router",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-server-base",
  "weaver-server-disk",
@@ -7535,7 +7700,6 @@ dependencies = [
  "libc",
  "rustix",
  "serde",
- "serde_json",
  "sevenz-turbo",
  "smb-share",
  "tempfile",
@@ -7543,6 +7707,7 @@ dependencies = [
  "tokio",
  "tracing",
  "weaver-graph",
+ "weaver-json",
  "weaver-server-base",
  "windows-sys 0.101.0",
 ]
@@ -7556,6 +7721,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "unicode-normalization",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-server-base",
  "weaver-server-db",
@@ -7569,8 +7735,8 @@ name = "weaver-server-import"
 version = "0.18.2"
 dependencies = [
  "serde",
- "serde_json",
  "thiserror 2.0.21",
+ "weaver-json",
 ]
 
 [[package]]
@@ -7631,6 +7797,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "weaver-graph",
+ "weaver-json",
  "weaver-model",
  "weaver-server-base",
  "weaver-server-db",
@@ -7653,6 +7820,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "weaver-json",
  "weaver-server-base",
  "weaver-server-db",
  "weaver-server-disk",
@@ -7680,6 +7848,7 @@ dependencies = [
  "serde_json",
  "sha1 0.11.0",
  "tokio",
+ "weaver-json",
  "weaver-nntp",
  "weaver-server-base",
  "weaver-server-db",
@@ -7713,6 +7882,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "weaver-i2p-router",
+ "weaver-json",
  "weaver-nntp",
  "weaver-nzb",
  "weaver-server-base",
@@ -7744,10 +7914,10 @@ dependencies = [
  "getrandom 0.4.4",
  "jsonwebtoken",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "url",
+ "weaver-json",
 ]
 
 [[package]]
@@ -7762,11 +7932,11 @@ dependencies = [
  "notify",
  "reqwest",
  "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-model",
  "weaver-nntp",
@@ -7836,6 +8006,7 @@ dependencies = [
  "tracing",
  "unrar-rs",
  "weaver-graph",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-model",
  "weaver-nntp",
@@ -7893,8 +8064,8 @@ name = "weaver-server-posting-store"
 version = "0.18.2"
 dependencies = [
  "serde",
- "serde_json",
  "thiserror 2.0.21",
+ "weaver-json",
  "weaver-posting",
  "weaver-server-db",
  "weaver-server-jobs",
@@ -7920,6 +8091,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "weaver-json",
  "weaver-nzb",
  "weaver-server-auth",
  "weaver-server-base",
@@ -7942,9 +8114,9 @@ version = "0.18.2"
 dependencies = [
  "blake3",
  "hex",
- "serde_json",
  "sha2",
  "tokio",
+ "weaver-json",
  "weaver-server-db",
 ]
 
@@ -8003,13 +8175,13 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "serde",
- "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "weaver-json",
  "weaver-server-base",
  "weaver-server-db",
  "weaver-server-disk",
@@ -8036,6 +8208,7 @@ dependencies = [
  "tracing",
  "unrar-rs",
  "url",
+ "weaver-json",
  "weaver-model",
  "weaver-server-base",
  "weaver-server-db",
@@ -8054,9 +8227,9 @@ dependencies = [
  "chrono",
  "http",
  "serde",
- "serde_json",
  "tokio",
  "url",
+ "weaver-json",
  "weaver-server-base",
 ]
 
@@ -8094,12 +8267,12 @@ dependencies = [
  "libc",
  "memmap2",
  "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "weaver-graph",
+ "weaver-json",
  "weaver-model",
  "weaver-nzb",
  "weaver-server-base",
@@ -8142,6 +8315,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "weaver-graph",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-model",
  "weaver-nntp",
@@ -8171,9 +8345,9 @@ dependencies = [
  "hex",
  "hmac",
  "percent-encoding",
- "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "weaver-json",
 ]
 
 [[package]]
@@ -8185,10 +8359,10 @@ dependencies = [
  "getrandom 0.4.4",
  "http",
  "httpdate",
- "serde_json",
  "tokio",
  "tracing",
  "url",
+ "weaver-json",
  "weaver-server-db",
  "weaver-server-history",
  "weaver-server-jobs",
@@ -8243,7 +8417,6 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_derive",
- "serde_json",
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
@@ -8260,6 +8433,7 @@ dependencies = [
  "url",
  "walkdir 3.1.1",
  "weaver-i2p-proto",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-model",
  "weaver-tunnel",
@@ -8806,6 +8980,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-graphql",
  "base64 0.23.1",
  "blake3-scryer-media",
  "chrono",
@@ -8818,9 +8993,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "tar",
  "tempfile",
+ "tokio",
  "toml_edit",
+ "weaver-json",
 ]
 
 [[package]]

@@ -721,9 +721,7 @@ impl DnsMutation {
                     .and_then(|server| server.validate().map(|()| server))
                     .map_err(|refusal| {
                         let mut refusal = weaver_server_core::Refusal::from(refusal);
-                        refusal
-                            .params
-                            .insert("index".into(), serde_json::json!(index));
+                        refusal.params.insert("index", weaver_json::json!(index));
                         refusal_error(refusal)
                     })
             })

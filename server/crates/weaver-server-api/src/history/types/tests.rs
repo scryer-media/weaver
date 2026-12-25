@@ -659,3 +659,12 @@ async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
         );
     }
 }
+
+#[test]
+fn a_timeline_subject_is_the_text_it_was_before() {
+    for volume_index in [None, Some(usize::MAX)] {
+        let text = encode_timeline_member_subject("set \"1\"", "\u{e9}\n.mkv", volume_index);
+        let subject = decode_timeline_member_subject(text.as_deref()).unwrap();
+        assert_eq!(text, serde_json::to_string(&subject).ok());
+    }
+}

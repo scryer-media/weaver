@@ -12,6 +12,7 @@ use sqlx::{Postgres, QueryBuilder, Sqlite};
 use super::database::HistoryDatabase;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::stored_json::from_stored;
 
 const HISTORY_DELETE_KIND: &str = "history_delete";
 // Archiving an entry, which removes its files and keeps the entry: the same
@@ -494,7 +495,7 @@ fn payload_json(
     file_delete_authorized: bool,
     duplicate_identity: DuplicateIdentityOnDelete,
 ) -> Result<String, StateError> {
-    serde_json::to_string(&HistoryDeleteOperationPayload {
+    weaver_json::to_string(&HistoryDeleteOperationPayload {
         delete_files,
         file_delete_authorized,
         keep_duplicate_identity: duplicate_identity == DuplicateIdentityOnDelete::Keep,
@@ -503,7 +504,7 @@ fn payload_json(
 }
 
 fn parse_payload(raw: &str) -> Result<HistoryDeleteOperationPayload, StateError> {
-    serde_json::from_str(raw).map_err(db_err)
+    from_stored(raw).map_err(db_err)
 }
 
 async fn count_existing_history_rows(tx: &mut SqlTx<'_>, ids: &[u64]) -> Result<usize, StateError> {
@@ -1726,4 +1727,21 @@ fn history_delete_operation_summary_from_row(
         completed_targets: row.i64("completed_targets")? as u32,
         failed_targets: row.i64("failed_targets")? as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deletes_payload_is_the_text_it_was_before() {
+        for (delete_files, authorized, identity) in [
+            (true, true, DuplicateIdentityOnDelete::Keep),
+            (false, true, DuplicateIdentityOnDelete::Forget),
+        ] {
+            let text = payload_json(delete_files, authorized, identity).unwrap();
+            let payload = parse_payload(&text).unwrap();
+            assert_eq!(text, serde_json::to_string(&payload).unwrap());
+        }
+    }
 }

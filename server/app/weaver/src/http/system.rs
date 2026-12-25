@@ -4,7 +4,6 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{ConnectInfo, Extension};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -12,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use weaver_server_api::auth::CallerIdentity;
 use weaver_server_core::runtime::restart::RestartController;
 
+use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
 
 // How long the accepted response is given to reach the browser before the
@@ -72,7 +72,7 @@ pub(super) async fn restart_handler(
 
     (
         StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "ok": true, "restarting": true })),
+        JsonResponse(weaver_json::json!({ "ok": true, "restarting": true })),
     )
         .into_response()
 }

@@ -375,7 +375,7 @@ mod tests {
             ..sample(TorrentStatsState::Error)
         };
         assert_eq!(
-            serde_json::to_value(&stats).unwrap()["error"],
+            weaver_json::to_value(&stats).unwrap()["error"],
             "bug: torrent in broken \"None\" state"
         );
         assert_eq!(
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn state_flattens_to_string_with_optional_paused() {
-        let init = serde_json::to_value(sample(TorrentStatsState::Initializing {
+        let init = weaver_json::to_value(&sample(TorrentStatsState::Initializing {
             paused: true,
             checking: false,
         }))
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(init["initializing_paused"], true);
         assert_eq!(init["initializing_checking"], false);
 
-        let live = serde_json::to_value(sample(TorrentStatsState::Live)).unwrap();
+        let live = weaver_json::to_value(&sample(TorrentStatsState::Live)).unwrap();
         assert_eq!(live["state"], "live");
         assert!(
             live.get("initializing_paused").is_none(),

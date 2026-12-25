@@ -35,6 +35,7 @@ fn request(method: &str, uri: &str, key: Option<&str>) -> Request<Body> {
 async fn refusal_of(response: Response) -> (StatusCode, serde_json::Value) {
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    crate::http::json_response::tests::written_as_before(&body);
     let payload: serde_json::Value = serde_json::from_slice(&body)
         .unwrap_or_else(|error| panic!("body is not JSON ({error}): {body:?}"));
     assert!(payload["error"].is_string(), "{payload}");

@@ -854,7 +854,7 @@ async fn i2p_creation_needs_the_torrent_route_to_end_in_i2p() {
     };
     let network = &runtime.network;
     let mut config = network.configuration.read().unwrap().clone();
-    let profile: ProxyProfile = serde_json::from_value(serde_json::json!({
+    let profile: ProxyProfile = weaver_json::from_value(weaver_json::json!({
         "id": 5, "name": "i2p", "kind": "I2p", "enabled": true,
         "host": "127.0.0.1", "port": 7656, "tunnel_addresses": [],
         "peer_public_key": null, "mtu": 1420, "keepalive_seconds": null,

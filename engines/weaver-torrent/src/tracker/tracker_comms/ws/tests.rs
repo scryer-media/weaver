@@ -128,7 +128,7 @@ async fn websocket_uses_weaver_even_when_the_http_profile_is_qbittorrent() {
         .unwrap()
         .1;
     assert_eq!(agent, crate::client_name_and_version());
-    let start: serde_json::Value = serde_json::from_str(text).unwrap();
+    let start: weaver_json::Value = weaver_json::from_str(text).unwrap();
     let peer = start["peer_id"].as_str().unwrap();
     assert_eq!(
         &peer.as_bytes()[..8],
@@ -142,7 +142,7 @@ async fn websocket_uses_weaver_even_when_the_http_profile_is_qbittorrent() {
     assert_eq!(start["offers"].as_array().unwrap().len(), 10);
     stream
         .send(Message::Text(
-            serde_json::json!({"action":"announce","info_hash":start["info_hash"],"interval":120})
+            weaver_json::json!({"action":"announce","info_hash":start["info_hash"],"interval":120})
                 .to_string()
                 .into(),
         ))
@@ -161,9 +161,9 @@ async fn websocket_uses_weaver_even_when_the_http_profile_is_qbittorrent() {
 }
 pub(crate) async fn message(
     stream: &mut WebSocketStream<tokio::net::TcpStream>,
-) -> serde_json::Value {
+) -> weaver_json::Value {
     let packet = stream.next().await.unwrap().unwrap();
-    serde_json::from_str(packet.to_text().unwrap()).unwrap()
+    weaver_json::from_str(packet.to_text().unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -261,7 +261,7 @@ fn tracker_privacy_classifies_refusals_without_copying_text() {
         ("s3cret\n/announce?key=private", "Tracker rejected announce"),
         ("", "Tracker rejected announce"),
     ] {
-        let message = serde_json::json!({
+        let message = weaver_json::json!({
             "action":"announce", "failure reason":raw, "info_hash":"abcdefghijklmnopqrst",
             "interval":120, "min interval":360,
         });
@@ -316,7 +316,7 @@ async fn offers_leave_room_for_socket_and_message() {
     let (text, _) = wire::encode(&req, &offers).unwrap();
     assert_eq!(offers.len(), 1);
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&text).unwrap()["numwant"],
+        weaver_json::from_str::<weaver_json::Value>(&text).unwrap()["numwant"],
         offers.len()
     );
     let _socket = budget.reserve(Class::Signalling, SOCKET_SPACE).unwrap();
@@ -437,9 +437,9 @@ async fn move_tracker(case: Move) {
     };
     let sent = message(&mut first).await;
     assert_eq!(sent["event"], "started");
-    let ack = |msg: &serde_json::Value| {
+    let ack = |msg: &weaver_json::Value| {
         Message::Text(
-            serde_json::json!({
+            weaver_json::json!({
                 "action":"announce","info_hash":msg["info_hash"],"interval":120
             })
             .to_string()
@@ -455,7 +455,7 @@ async fn move_tracker(case: Move) {
                 .await
                 .unwrap();
         }
-        let refusal = serde_json::json!({
+        let refusal = weaver_json::json!({
             "action": "announce", "info_hash": sent["info_hash"],
             "failure reason": format!("invalid passkey s3cret wss://tracker.example/private?key=secret {}", "x".repeat(4096))
         });
@@ -678,7 +678,7 @@ async fn move_tracker(case: Move) {
     if matches!(case, Move::Pending | Move::Completing) {
         first.send(ack(&sent)).await.unwrap();
     } else if case == Move::Refused {
-        let refusal = serde_json::json!({
+        let refusal = weaver_json::json!({
             "action": "announce", "info_hash": sent["info_hash"], "failure reason": "refused"
         });
         first
@@ -792,7 +792,7 @@ async fn events(disconnect: bool, stop_early: bool) {
     assert_eq!(start["event"], "started");
     assert_eq!(start["numwant"], 10);
     assert_eq!(start["offers"].as_array().unwrap().len(), 10);
-    let ack=serde_json::json!({"action":"announce","info_hash":start["info_hash"],"interval":20,"complete":2}).to_string();
+    let ack=weaver_json::json!({"action":"announce","info_hash":start["info_hash"],"interval":20,"complete":2}).to_string();
     stream
         .send(Message::Text(ack.clone().into()))
         .await
@@ -850,7 +850,7 @@ async fn events(disconnect: bool, stop_early: bool) {
     assert!(complete.get("offers").is_none());
     if disconnect {
         let offer = &start["offers"][0];
-        let reply = serde_json::json!({
+        let reply = weaver_json::json!({
             "action":"announce","info_hash":start["info_hash"],"peer_id":"abcdefghijklmnopqrst",
             "offer_id":offer["offer_id"],"answer":{"type":"answer",
             "sdp":offer["offer"]["sdp"].as_str().unwrap().replace("actpass","active")}
@@ -945,7 +945,7 @@ async fn an_answer_to_no_waiting_offer_is_dropped_before_its_description_is_read
     let start = message(&mut stream).await;
     let offers = start["offers"].as_array().unwrap();
     assert!(!offers.is_empty());
-    let ack = serde_json::json!({
+    let ack = weaver_json::json!({
         "action": "announce", "info_hash": start["info_hash"], "interval": 1800
     });
     stream
@@ -967,8 +967,8 @@ async fn an_answer_to_no_waiting_offer_is_dropped_before_its_description_is_read
         .unwrap()
         .clone();
     let sdp = "x".repeat(64 << 10);
-    let answer = |offer_id: &serde_json::Value| {
-        serde_json::json!({
+    let answer = |offer_id: &weaver_json::Value| {
+        weaver_json::json!({
             "action": "announce", "info_hash": start["info_hash"],
             "peer_id": "abcdefghijklmnopqrst", "offer_id": offer_id,
             "answer": {"type": "answer", "sdp": sdp}
@@ -1080,7 +1080,7 @@ async fn repeated_losses(close_frame: bool) {
         let announce = message(&mut stream).await;
         // Each reply warns, echoing a URL with a passkey: the row keeps the
         // warning with the URL shown as scheme, host and port.
-        let ack = serde_json::json!({
+        let ack = weaver_json::json!({
             "action": "announce", "info_hash": announce["info_hash"], "interval": 1800,
             "warning message": format!("loss {loss} at wss://t.example/a?passkey=s3cret")
         });
@@ -1210,7 +1210,7 @@ async fn a_socket_ended_by_the_last_stop_is_not_a_loss() {
     };
     let started = message(&mut stream).await;
     assert_eq!(started["event"], "started");
-    let ack = serde_json::json!({
+    let ack = weaver_json::json!({
         "action": "announce", "info_hash": started["info_hash"], "interval": 1800
     });
     stream
@@ -1617,7 +1617,7 @@ async fn relay_reference_stream(
     for &(hash, event, downloaded) in expected {
         let frame = wire.read().unwrap();
         largest = largest.max(frame.len());
-        let msg: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        let msg: weaver_json::Value = weaver_json::from_str(frame.to_text().unwrap()).unwrap();
         assert_eq!(msg["info_hash"], hash.to_string().repeat(20));
         assert_eq!(msg["event"].as_str().unwrap_or("periodic"), event);
         assert_eq!(msg["downloaded"], downloaded);

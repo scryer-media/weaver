@@ -46,7 +46,7 @@ pub fn rename_job_working_dir<D: JobsDatabase>(
         at.exact_text()
             .ok_or_else(|| refused(WorkingDirRenameFault::NotUnicode))
     };
-    let journal = serde_json::to_string(&(named(old)?, named(new)?))
+    let journal = weaver_json::to_string(&(named(old)?, named(new)?))
         .map_err(|error| SchedulerError::Internal(InternalFault::RenameJournal(error)))?;
     db.borrow().set_setting(&rename_journal_key(id), &journal)?;
     recover_working_dir_rename(db, root, old, id)
@@ -77,7 +77,7 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
     let Some(journal) = journal else {
         return Ok(current.clone());
     };
-    let (old, new): (String, String) = serde_json::from_str(&journal)
+    let (old, new): (String, String) = weaver_json::from_str(&journal)
         .map_err(|error| SchedulerError::Internal(InternalFault::RenameJournal(error)))?;
     let (old, new) = (Location::from_text(&old), Location::from_text(&new));
     if old.parent().as_ref() != Some(root)

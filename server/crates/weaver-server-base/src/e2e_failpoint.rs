@@ -224,7 +224,7 @@ pub fn maybe_trip(name: &str) {
     // harness always finds the trip.
     eprintln!(
         "{}",
-        serde_json::json!({
+        weaver_json::json!({
             "level": "WARN",
             "target": "weaver_server_core::e2e_failpoint",
             "fields": { "message": "tripping e2e failpoint", "failpoint": name },

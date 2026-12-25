@@ -16,6 +16,7 @@ getrandom = { workspace = true, default-features = false }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
@@ -38,6 +39,6 @@ tempfile = { workspace = true }
 [build-dependencies]
 blake3 = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 toml = { workspace = true }
 zstd = { workspace = true }

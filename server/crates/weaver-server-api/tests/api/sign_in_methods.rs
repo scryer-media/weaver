@@ -172,7 +172,7 @@ async fn a_passkey_is_added_renamed_and_removed() {
     let mut authenticator = SoftwareAuthenticator::new(ORIGIN, b"first");
     let answer = json!({
         "ceremony": started["ceremony"],
-        "credential": authenticator.register(&started["options"]),
+        "credential": authenticator.register(&weaver_json::to_value(&started["options"]).unwrap()),
         "name": " Laptop ",
     });
     let added = api.data(FINISH, answer.clone()).await["finishPasskeyRegistration"].clone();

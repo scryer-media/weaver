@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{ConnectInfo, Extension};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -27,6 +27,7 @@ use weaver_server_core::persistence::ApiKeyStoreFault;
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 use weaver_server_core::{Database, StateError};
 
+use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
 
 pub(super) const JWT_COOKIE_NAME: &str = "weaver_jwt";
@@ -868,7 +869,9 @@ pub(super) fn signed_in_answer(opened: OpenedSession, remembered: bool) -> Respo
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
-        Json(serde_json::json!({ "ok": true, "csrfToken": csrf, "remembered": remembered })),
+        JsonResponse(
+            weaver_json::json!({ "ok": true, "csrfToken": csrf, "remembered": remembered }),
+        ),
     )
         .into_response()
 }
@@ -1125,7 +1128,7 @@ pub(super) async fn login_handler(
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
-        Json(serde_json::json!({ "ok": true })),
+        JsonResponse(weaver_json::json!({ "ok": true })),
     )
         .into_response()
 }
@@ -1332,7 +1335,7 @@ pub(super) async fn setup_handler(
             );
         }
         let networks_json =
-            serde_json::to_string(body.trusted_networks.as_deref().unwrap_or_default())
+            weaver_json::to_string(body.trusted_networks.as_deref().unwrap_or_default())
                 .expect("network strings serialize");
         let parsed_networks =
             match weaver_server_core::security::parse_trusted_networks_json(&networks_json) {
@@ -1434,7 +1437,7 @@ pub(super) async fn setup_handler(
                 ),
                 (header::CACHE_CONTROL, "no-store".to_string()),
             ],
-            Json(serde_json::json!({
+            JsonResponse(weaver_json::json!({
                 "ok": true, "csrfToken": csrf,
                 "restartRequiredForBind": restart_required,
                 "bindIgnoredBecauseEnvPinned": bind_pinned && body.bind_address.is_some(),
@@ -1572,7 +1575,7 @@ pub(super) async fn setup_handler(
         (AccessMode::NoLogin, _) => LOOPBACK_NETWORKS.iter().map(|s| s.to_string()).collect(),
         (AccessMode::LoginRequired, _) => Vec::new(),
     };
-    let networks_json = serde_json::to_string(&trusted_networks).unwrap_or_else(|_| "[]".into());
+    let networks_json = weaver_json::to_string(&trusted_networks).unwrap_or_else(|_| "[]".into());
     let parsed_networks =
         match weaver_server_core::security::parse_trusted_networks_json(&networks_json) {
             Ok(parsed) => parsed,
@@ -1784,7 +1787,7 @@ pub(super) async fn setup_handler(
     let restart_capability = weaver_server_core::runtime::restart::current_restart_capability();
     let mut response = (
         StatusCode::OK,
-        Json(serde_json::json!({
+        JsonResponse(weaver_json::json!({
             "ok": true,
             "restartRequiredForBind": restart_required_for_bind,
             "bindIgnoredBecauseEnvPinned": bind_pinned_by_env
@@ -1857,9 +1860,13 @@ pub(super) async fn logout_handler(
         "{SESSION_COOKIE_NAME}=; Path={path}; HttpOnly; SameSite=Strict; Max-Age=0{secure}"
     );
     let mut response = if revoked {
-        (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+        (
+            StatusCode::OK,
+            JsonResponse(weaver_json::json!({ "ok": true })),
+        )
+            .into_response()
     } else {
-        (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
+        (StatusCode::SERVICE_UNAVAILABLE, JsonResponse(weaver_json::json!({
             "ok": false,
             "code": RefusalCode::SessionRevocationFailed.as_str(),
             "error": "This browser was signed out, but server session revocation failed. Retry after storage is available."
@@ -2030,7 +2037,7 @@ pub(super) async fn verify_password_handler(
     {
         return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR);
     }
-    Json(serde_json::json!({ "ok": true })).into_response()
+    JsonResponse(weaver_json::json!({ "ok": true })).into_response()
 }
 
 pub(super) async fn sign_out_all_handler(
@@ -2058,7 +2065,7 @@ pub(super) async fn sign_out_all_handler(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    Json(serde_json::json!({ "ok": true })).into_response()
+    JsonResponse(weaver_json::json!({ "ok": true })).into_response()
 }
 
 pub(super) async fn csrf_handler(
@@ -2088,7 +2095,7 @@ pub(super) async fn csrf_handler(
         }
         return (
             [(header::CACHE_CONTROL, "no-store")],
-            Json(serde_json::json!({ "csrfToken": proof })),
+            JsonResponse(weaver_json::json!({ "csrfToken": proof })),
         )
             .into_response();
     }
@@ -2141,7 +2148,7 @@ pub(super) async fn csrf_handler(
     }
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "csrfToken": csrf })),
+        JsonResponse(weaver_json::json!({ "csrfToken": csrf })),
     )
         .into_response()
 }
@@ -2792,6 +2799,41 @@ type StatusExtras = (
     Option<Extension<Passkeys>>,
 );
 
+// What a browser is told of its access before it signs in.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthStatus {
+    enabled: bool,
+    authenticated_access: bool,
+    authenticated: bool,
+    // The Android app's own window, which has nothing to sign in to or out
+    // of.
+    device_session: bool,
+    // A browser with no access is shown where to enter the app's code.
+    pairing: bool,
+    setup_required: bool,
+    appearance: weaver_server_api::settings::appearance::WebAppearance,
+    oidc: Option<ProviderStatus>,
+    password_login: bool,
+    passkey: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup: Option<SetupStatus>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderStatus {
+    display_name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupStatus {
+    bind_editable: bool,
+    code_required: bool,
+    deployment: &'static str,
+}
+
 pub(super) async fn auth_status_handler(
     Extension(db): Extension<Database>,
     Extension(api_key_cache): Extension<ApiKeyCache>,
@@ -2868,41 +2910,39 @@ pub(super) async fn auth_status_handler(
     let password_login = sign_in.as_ref().is_none_or(|page| page.password_login);
     let provider = sign_in.and_then(|page| page.provider);
 
-    let mut status = serde_json::json!({
-        "enabled": creds.is_some(),
-        "authenticatedAccess": security.authenticated_access_mode(),
-        "authenticated": login_authenticated || trusted_peer,
-        // The Android app's own window, which has nothing to sign in to or
-        // out of.
-        "deviceSession": device_session,
-        // A browser with no access is shown where to enter the app's code.
-        "pairing": !login_authenticated && security.other_devices_allowed(),
-        "setupRequired": setup_required,
-        "appearance": appearance.map_or_default(|Extension(store)| store.current()),
-        "oidc": provider.map(|name| serde_json::json!({ "displayName": name })),
-        "passwordLogin": password_login,
-        "passkey": passkey,
-    });
     // Only a browser about to run the first-run wizard is told how this
     // deployment is packaged. This endpoint is unauthenticated, so a
     // configured install must not describe itself to anyone who asks.
-    if setup_required {
+    let setup = setup_required.then(|| {
         let environment = weaver_server_core::runtime::environment::detect_runtime_environment();
-        status["setup"] = serde_json::json!({
-            "bindEditable": security.bind_address_source.is_editable(),
-            "codeRequired": security.authenticated_access_mode()
+        SetupStatus {
+            bind_editable: security.bind_address_source.is_editable(),
+            code_required: security.authenticated_access_mode()
                 && challenge
                     .as_ref()
                     .is_some_and(|Extension(challenge)| challenge.code_required()),
-            "deployment": environment.deployment.as_str(),
-        });
-    }
+            deployment: environment.deployment.as_str(),
+        }
+    });
+    let status = AuthStatus {
+        enabled: creds.is_some(),
+        authenticated_access: security.authenticated_access_mode(),
+        authenticated: login_authenticated || trusted_peer,
+        device_session,
+        pairing: !login_authenticated && security.other_devices_allowed(),
+        setup_required,
+        appearance: appearance.map_or_default(|Extension(store)| store.current()),
+        oidc: provider.map(|display_name| ProviderStatus { display_name }),
+        password_login,
+        passkey,
+        setup,
+    };
     (
         [
             (header::CACHE_CONTROL, "no-store"),
             (header::VARY, "Cookie, Authorization"),
         ],
-        Json(status),
+        JsonResponse(status),
     )
         .into_response()
 }

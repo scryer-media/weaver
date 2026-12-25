@@ -345,7 +345,7 @@ fn write_report(
         completion_at,
         status: ended.status(),
     };
-    let mut contents = serde_json::to_vec_pretty(&report).map_err(std::io::Error::other)?;
+    let mut contents = weaver_json::to_vec_pretty(&report).map_err(std::io::Error::other)?;
     contents.push(b'\n');
     let at = Location::local(path);
     let file = Disk::local().open_blocking(&at, OpenMode::CreateNew)?;

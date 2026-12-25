@@ -6,7 +6,7 @@
 use axum::body::Body;
 use axum::http::header as http_header;
 use axum::response::{IntoResponse, Response};
-use serde_json::{Map, Value, json};
+use weaver_json::{Map, Value, json};
 use weaver_server_core::pipeline::queue::QueueInner;
 use weaver_server_core::{JobId, JobInfo, Protocol};
 
@@ -225,7 +225,7 @@ pub(super) async fn list(ctx: &SabnzbdFacadeContext, params: &Params) -> Respons
             .iter()
             .filter_map(|job| slots.next(job))
             .collect();
-        fields.insert("slots".to_string(), Value::Array(page));
+        fields.insert("slots", Value::Array(page));
         return reply::data(json!({ "queue": fields }));
     }
     stream(ctx, fields, slots, found)
@@ -233,12 +233,7 @@ pub(super) async fn list(ctx: &SabnzbdFacadeContext, params: &Params) -> Respons
 
 // A page longer than one chunk, written as the client reads it. The queue's
 // lock is not held while a chunk is written or sent.
-fn stream(
-    ctx: &SabnzbdFacadeContext,
-    fields: Map<String, Value>,
-    mut slots: Slots,
-    found: Listing,
-) -> Response {
+fn stream(ctx: &SabnzbdFacadeContext, fields: Map, mut slots: Slots, found: Listing) -> Response {
     use tokio::io::AsyncWriteExt as _;
 
     let (mut writer, reader) = tokio::io::duplex(64 * 1024);
@@ -246,7 +241,7 @@ fn stream(
     tokio::spawn(async move {
         let mut text = Vec::with_capacity(CHUNK * 1024);
         text.extend_from_slice(br#"{"queue":"#);
-        let _ = serde_json::to_writer(&mut text, &fields);
+        let _ = weaver_json::append(&mut text, &fields);
         // The object is left open for its last field.
         text.pop();
         text.extend_from_slice(br#","slots":["#);
@@ -259,7 +254,7 @@ fn stream(
                     text.push(b',');
                 }
                 first = false;
-                let _ = serde_json::to_writer(&mut text, &slot);
+                let _ = weaver_json::append(&mut text, &slot);
             }
             // The client went away; nothing is left to send it.
             if writer.write_all(&text).await.is_err() {

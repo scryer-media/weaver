@@ -39,7 +39,7 @@ chrono = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 sha1 = { workspace = true }
 # The test torrent's session keeps its state in a scratch folder.
 tempfile = { workspace = true }
@@ -49,6 +49,7 @@ tracing = { workspace = true }
 weaver-log-throttle = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 axum = { workspace = true }
 weaver-webrtc = { workspace = true }
 weaver-server-torrents = { path = ".", features = ["test-support"] }

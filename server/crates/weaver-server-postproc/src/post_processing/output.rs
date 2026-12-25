@@ -284,7 +284,7 @@ impl<D: PostprocDatabase> PostProcessingOutputLocalQueries for D {
                     let id = format!("script-output-{}", hex::encode(entropy));
                     result.output_id = (stored_bytes > 0).then(|| id.clone());
                     tx.execute("INSERT INTO script_outputs (id, job_id, event, script, status, seq, raw_bytes, truncated, output, stored_bytes, result_json, created_at, instance_id) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})", &[
-                        SqlArg::Text(id), SqlArg::OptI64(job_id), SqlArg::Text(result.event.to_string()), SqlArg::Text(result.script.to_string()), SqlArg::Text(result.status.as_str().to_string()), SqlArg::I64(seq), SqlArg::I64(raw_bytes), SqlArg::Bool(result.output_truncated), SqlArg::Bytes(output), SqlArg::I64(stored_bytes), SqlArg::Text(serde_json::to_string(&result).map_err(error)?), SqlArg::I64(result.finished_at_epoch_ms), SqlArg::OptText(result.instance_id.clone()),
+                        SqlArg::Text(id), SqlArg::OptI64(job_id), SqlArg::Text(result.event.to_string()), SqlArg::Text(result.script.to_string()), SqlArg::Text(result.status.as_str().to_string()), SqlArg::I64(seq), SqlArg::I64(raw_bytes), SqlArg::Bool(result.output_truncated), SqlArg::Bytes(output), SqlArg::I64(stored_bytes), SqlArg::Text(weaver_json::to_string(&result).map_err(error)?), SqlArg::I64(result.finished_at_epoch_ms), SqlArg::OptText(result.instance_id.clone()),
                     ]).await?;
                     // A download's runs are kept together; runs that belong to
                     // no download are kept per kind of event.
@@ -468,7 +468,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         let datastore = self.datastore();
         let job_id = i64::try_from(job_id).map_err(error)?;
         let results: Vec<ScriptResult> = self.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(datastore.read_exec(), "SELECT result_json FROM script_outputs WHERE handler = 'script' AND job_id = {} ORDER BY seq DESC LIMIT 128", &[SqlArg::I64(job_id)]).await?.into_iter().map(|row| serde_json::from_str(&row.text("result_json")?).map_err(error)).collect()
+            SqlRuntime::fetch_all(datastore.read_exec(), "SELECT result_json FROM script_outputs WHERE handler = 'script' AND job_id = {} ORDER BY seq DESC LIMIT 128", &[SqlArg::I64(job_id)]).await?.into_iter().map(|row| weaver_json::from_str(&row.text("result_json")?).map_err(error)).collect()
         })?;
         Ok(results
             .into_iter()
@@ -512,7 +512,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
                             .map_err(error)?,
                         job_name: row.opt_text("job_name")?,
                         output_retained: row.i64("stored_bytes")? > 0,
-                        result: serde_json::from_str(&row.text("result_json")?).map_err(error)?,
+                        result: weaver_json::from_str(&row.text("result_json")?).map_err(error)?,
                     })
                 })
                 .collect()

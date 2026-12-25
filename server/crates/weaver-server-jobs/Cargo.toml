@@ -20,7 +20,7 @@ weaver-graph = { path = "../../../engines/weaver-graph" }
 chrono = { workspace = true }
 weaver-model = { path = "../../../shared/crates/weaver-model", default-features = false }
 serde = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -29,3 +29,6 @@ url = "2"
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-disk = { path = "../weaver-server-disk" }
+
+[dev-dependencies]
+serde_json = { workspace = true }

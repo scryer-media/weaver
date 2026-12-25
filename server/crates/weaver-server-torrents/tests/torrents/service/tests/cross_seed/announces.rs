@@ -820,7 +820,7 @@ async fn announces_of_a_private_partial_cross_seed_that_waits() {
 
 // A WebSocket tracker on loopback that accepts every announce, with each as
 // it came. It says nothing of its own but its answers.
-async fn websocket_tracker() -> (String, watch::Receiver<Vec<serde_json::Value>>) {
+async fn websocket_tracker() -> (String, watch::Receiver<Vec<weaver_json::Value>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/announce", listener.local_addr().unwrap());
     let (tell, heard) = watch::channel(Vec::new());
@@ -837,7 +837,7 @@ async fn websocket_tracker() -> (String, watch::Receiver<Vec<serde_json::Value>>
 async fn answer_websocket(
     mut stream: tokio::net::TcpStream,
     request: String,
-    tell: watch::Sender<Vec<serde_json::Value>>,
+    tell: watch::Sender<Vec<weaver_json::Value>>,
 ) -> std::io::Result<()> {
     use base64::Engine;
     use sha1::{Digest, Sha1};
@@ -876,8 +876,8 @@ async fn answer_websocket(
         if first & 0x0f != 1 {
             continue;
         }
-        let said: serde_json::Value = serde_json::from_slice(&text).unwrap();
-        let answer = serde_json::json!({
+        let said: weaver_json::Value = weaver_json::from_slice(&text).unwrap();
+        let answer = weaver_json::json!({
             "action": "announce", "info_hash": said["info_hash"], "interval": 1800,
         })
         .to_string();
@@ -907,7 +907,7 @@ async fn a_websocket_tracker_hears_a_torrent_go_on_after_an_outage() {
         .add_trackers(seed.job_id, vec![vec![url.clone()]])
         .await
         .unwrap();
-    let said = |heard: &serde_json::Value| {
+    let said = |heard: &weaver_json::Value| {
         let count = |name: &str| heard[name].as_u64().unwrap();
         (
             Told::of(heard["event"].as_str()),

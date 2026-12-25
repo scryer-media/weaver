@@ -3551,8 +3551,8 @@ mod tests {
             }),
         };
         assert_eq!(
-            serde_json::to_value(options).unwrap(),
-            serde_json::json!({
+            weaver_json::to_value(&options).unwrap(),
+            weaver_json::json!({
                 "connect_timeout": 1,
                 "read_write_timeout": 2,
                 "keep_alive_interval": null,
@@ -3563,7 +3563,7 @@ mod tests {
             })
         );
         let parsed: PeerConnectionOptions =
-            serde_json::from_str(r#"{"connect_timeout": 3, "max_request_window": null}"#).unwrap();
+            weaver_json::from_str(r#"{"connect_timeout": 3, "max_request_window": null}"#).unwrap();
         assert_eq!(
             parsed,
             PeerConnectionOptions {

@@ -259,7 +259,7 @@ struct LevelOnly<'a> {
 }
 
 fn record_level(record: &str) -> Option<LogLevel> {
-    serde_json::from_str::<LevelOnly<'_>>(record)
+    weaver_json::from_str::<LevelOnly<'_>>(record)
         .ok()
         .and_then(|record| LogLevel::parse(&record.level))
 }

@@ -1195,8 +1195,8 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
     // The built-in list's names, accepted as the list's confirmation saves
     // them, name a torrent's tracker on the same leg.
     assert!(!known("tracker2.postman.i2p"));
-    let list: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../../api/i2p/starter-list.json")).unwrap();
+    let list: weaver_json::Value =
+        weaver_json::from_str(include_str!("../../../../../api/i2p/starter-list.json")).unwrap();
     let names = list["names"]
         .as_array()
         .unwrap()

@@ -2384,7 +2384,7 @@ mod tests {
         encryption.cancelled(1);
         encryption.plaintext(2);
         assert_eq!(
-            serde_json::to_string(&connector.stats().snapshot()).unwrap(),
+            weaver_json::to_string(&connector.stats().snapshot()).unwrap(),
             concat!(
                 r#"{"tcp":{"v4":{"attempts":32,"successes":23,"refused":17,"timeouts":28,"unreachable":0,"errors":54},"#,
                 r#""v6":{"attempts":39,"successes":38,"refused":23,"timeouts":29,"unreachable":0,"errors":49}},"#,

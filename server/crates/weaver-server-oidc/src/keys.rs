@@ -140,9 +140,9 @@ impl KeySet {
         let malformed = OidcError::ResponseMalformed {
             endpoint: Endpoint::Jwks,
         };
-        let document: serde_json::Value =
-            serde_json::from_slice(body).map_err(|_| malformed.clone())?;
-        let Some(entries) = document.get("keys").and_then(serde_json::Value::as_array) else {
+        let document: weaver_json::Value =
+            weaver_json::from_slice(body).map_err(|_| malformed.clone())?;
+        let Some(entries) = document.get("keys").and_then(weaver_json::Value::as_array) else {
             return Err(malformed);
         };
         let keys: Vec<VerificationKey> = entries
@@ -178,9 +178,9 @@ impl KeySet {
     }
 }
 
-fn parse_key(value: &serde_json::Value) -> Option<VerificationKey> {
+fn parse_key(value: &weaver_json::Value) -> Option<VerificationKey> {
     let object = value.as_object()?;
-    let text = |name: &str| object.get(name).and_then(serde_json::Value::as_str);
+    let text = |name: &str| object.get(name).and_then(weaver_json::Value::as_str);
     if object.contains_key("use") && text("use") != Some("sig") {
         return None;
     }
@@ -256,8 +256,8 @@ fn parse_key(value: &serde_json::Value) -> Option<VerificationKey> {
 mod tests {
     use super::*;
 
-    fn ec_key(kid: &str) -> serde_json::Value {
-        serde_json::json!({
+    fn ec_key(kid: &str) -> weaver_json::Value {
+        weaver_json::json!({
             "kty": "EC", "crv": "P-256", "kid": kid, "use": "sig",
             "x": URL_SAFE_NO_PAD.encode([1_u8; 32]),
             "y": URL_SAFE_NO_PAD.encode([2_u8; 32]),
@@ -267,17 +267,17 @@ mod tests {
     #[test]
     fn unusable_keys_are_skipped() {
         let mut enc = ec_key("enc");
-        enc["use"] = "enc".into();
+        enc.as_object_mut().unwrap().insert("use", "enc");
         let mut hs = ec_key("hs");
-        hs["alg"] = "HS256".into();
-        let oct = serde_json::json!({"kty": "oct", "k": "c2VjcmV0", "kid": "oct"});
-        let small_rsa = serde_json::json!({
+        hs.as_object_mut().unwrap().insert("alg", "HS256");
+        let oct = weaver_json::json!({"kty": "oct", "k": "c2VjcmV0", "kid": "oct"});
+        let small_rsa = weaver_json::json!({
             "kty": "RSA", "kid": "small",
             "n": URL_SAFE_NO_PAD.encode([0xff_u8; 128]), "e": "AQAB"
         });
         let mut mismatched = ec_key("mismatch");
-        mismatched["alg"] = "RS256".into();
-        let body = serde_json::json!({"keys": [enc, hs, oct, small_rsa, mismatched]});
+        mismatched.as_object_mut().unwrap().insert("alg", "RS256");
+        let body = weaver_json::json!({"keys": [enc, hs, oct, small_rsa, mismatched]});
         assert_eq!(
             KeySet::parse(body.to_string().as_bytes()).unwrap_err(),
             OidcError::JwksInvalid
@@ -287,12 +287,21 @@ mod tests {
     #[test]
     fn a_key_must_allow_verification() {
         let mut sign_only = ec_key("sign-only");
-        sign_only["key_ops"] = serde_json::json!(["sign"]);
+        sign_only
+            .as_object_mut()
+            .unwrap()
+            .insert("key_ops", weaver_json::json!(["sign"]));
         let mut not_a_list = ec_key("not-a-list");
-        not_a_list["key_ops"] = "verify".into();
+        not_a_list
+            .as_object_mut()
+            .unwrap()
+            .insert("key_ops", "verify");
         let mut verifies = ec_key("verifies");
-        verifies["key_ops"] = serde_json::json!(["sign", "verify"]);
-        let body = serde_json::json!({"keys": [sign_only, not_a_list, verifies]});
+        verifies
+            .as_object_mut()
+            .unwrap()
+            .insert("key_ops", weaver_json::json!(["sign", "verify"]));
+        let body = weaver_json::json!({"keys": [sign_only, not_a_list, verifies]});
         let set = KeySet::parse(body.to_string().as_bytes()).unwrap();
         assert!(
             set.candidates(Some("sign-only"), SigningAlgorithm::ES256)
@@ -311,18 +320,22 @@ mod tests {
 
     #[test]
     fn only_the_first_keys_of_a_set_are_read() {
-        let junk = || serde_json::json!({"kty": "oct", "k": "c2VjcmV0"});
-        let mut past_cap: Vec<serde_json::Value> = (0..MAX_KEYS).map(|_| junk()).collect();
+        let junk = || weaver_json::json!({"kty": "oct", "k": "c2VjcmV0"});
+        let mut past_cap: Vec<weaver_json::Value> = (0..MAX_KEYS).map(|_| junk()).collect();
         past_cap.push(ec_key("late"));
         assert_eq!(
-            KeySet::parse(serde_json::json!({"keys": past_cap}).to_string().as_bytes())
-                .unwrap_err(),
+            KeySet::parse(
+                weaver_json::json!({"keys": past_cap})
+                    .to_string()
+                    .as_bytes()
+            )
+            .unwrap_err(),
             OidcError::JwksInvalid
         );
-        let mut at_cap: Vec<serde_json::Value> = (0..MAX_KEYS - 1).map(|_| junk()).collect();
+        let mut at_cap: Vec<weaver_json::Value> = (0..MAX_KEYS - 1).map(|_| junk()).collect();
         at_cap.push(ec_key("last"));
         let set =
-            KeySet::parse(serde_json::json!({"keys": at_cap}).to_string().as_bytes()).unwrap();
+            KeySet::parse(weaver_json::json!({"keys": at_cap}).to_string().as_bytes()).unwrap();
         assert_eq!(
             set.candidates(Some("last"), SigningAlgorithm::ES256).len(),
             1
@@ -331,7 +344,7 @@ mod tests {
 
     #[test]
     fn selection_by_kid_and_kind() {
-        let body = serde_json::json!({"keys": [ec_key("a"), ec_key("b")]});
+        let body = weaver_json::json!({"keys": [ec_key("a"), ec_key("b")]});
         let set = KeySet::parse(body.to_string().as_bytes()).unwrap();
         assert_eq!(set.candidates(Some("a"), SigningAlgorithm::ES256).len(), 1);
         assert!(
@@ -349,7 +362,7 @@ mod tests {
         // Two candidates and no kid: refuse rather than guess.
         assert!(set.candidates(None, SigningAlgorithm::ES256).is_empty());
         let single = KeySet::parse(
-            serde_json::json!({"keys": [ec_key("a")]})
+            weaver_json::json!({"keys": [ec_key("a")]})
                 .to_string()
                 .as_bytes(),
         )
@@ -357,7 +370,7 @@ mod tests {
         assert_eq!(single.candidates(None, SigningAlgorithm::ES256).len(), 1);
         // Several keys under one kid are all candidates.
         let shared = KeySet::parse(
-            serde_json::json!({"keys": [ec_key("a"), ec_key("a"), ec_key("b")]})
+            weaver_json::json!({"keys": [ec_key("a"), ec_key("a"), ec_key("b")]})
                 .to_string()
                 .as_bytes(),
         )

@@ -63,7 +63,7 @@ impl SettingsArchivePasswordsQueries for Database {
                         ConflictFault::TooManyArchivePasswords(MAX_ARCHIVE_PASSWORDS).into(),
                     );
                 }
-                let value = serde_json::to_string(&passwords)
+                let value = weaver_json::to_string(&passwords)
                     .map_err(|_| ConflictFault::ArchivePasswords)?;
                 if value.len() > MAX_PASSWORD_BYTES {
                     return Err(ConflictFault::ArchivePasswordsTooLarge.into());
@@ -135,7 +135,7 @@ impl SettingsArchivePasswordsLocalQueries for Database {
                 let value = decrypt_value(key, &sealed).map_err(|_| {
                     unreadable(ConflictFault::NotOpened(SealedSecret::ArchivePasswords))
                 })?;
-                serde_json::from_str(&value)
+                weaver_json::from_str(&value)
                     .map_err(|_| LoadError::Rows(ConflictFault::ArchivePasswords.into()))?
             }
         };

@@ -14,7 +14,7 @@ pub struct StoredAutoSettings {
 }
 
 pub fn decode_auto_settings(value: &str) -> StoredAutoSettings {
-    let value: serde_json::Value = match serde_json::from_str(value) {
+    let value: weaver_json::Value = match weaver_json::from_str(value) {
         Ok(value) => value,
         Err(error) => {
             tracing::error!(%error, "corrupt automatic backup settings disabled in memory; original settings retained for recovery");
@@ -28,8 +28,8 @@ pub fn decode_auto_settings(value: &str) -> StoredAutoSettings {
         return StoredAutoSettings::default();
     };
     let encrypted_key = match object.get("encrypted_key") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(key)) => Some(key.clone()),
+        None | Some(weaver_json::Value::Null) => None,
+        Some(weaver_json::Value::String(key)) => Some(key.clone()),
         Some(_) => {
             tracing::error!(
                 "automatic backup settings with invalid password type disabled in memory; original settings retained for recovery"
@@ -37,7 +37,7 @@ pub fn decode_auto_settings(value: &str) -> StoredAutoSettings {
             return StoredAutoSettings::default();
         }
     };
-    match serde_json::from_value(value) {
+    match weaver_json::from_value(value) {
         Ok(settings) => settings,
         Err(error) => {
             tracing::warn!(%error, "invalid automatic backup schedule disabled; stored encryption key preserved");

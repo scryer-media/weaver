@@ -485,7 +485,7 @@ fn stored_servers_read_back_and_refuse_what_they_cannot_hold() {
 // named one keeps its name through a save and into the engine.
 #[test]
 fn a_doh_server_saved_without_a_name_loads_and_a_named_one_keeps_it() {
-    let old: ListedServer = serde_json::from_str(
+    let old: ListedServer = weaver_json::from_str(
         r#"{"address":"192.0.2.53:443","wire":{"Https":{"path":"/dns-query"}}}"#,
     )
     .unwrap();
@@ -503,8 +503,11 @@ fn a_doh_server_saved_without_a_name_loads_and_a_named_one_keeps_it() {
             name: Some("dns.example".into()),
         },
     };
-    let saved = serde_json::to_string(&named).unwrap();
-    assert_eq!(serde_json::from_str::<ListedServer>(&saved).unwrap(), named);
+    let saved = weaver_json::to_string(&named).unwrap();
+    assert_eq!(
+        weaver_json::from_str::<ListedServer>(&saved).unwrap(),
+        named
+    );
     assert_eq!(
         named.engine(),
         DnsServer {

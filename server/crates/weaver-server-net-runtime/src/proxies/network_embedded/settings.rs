@@ -300,7 +300,7 @@ mod tests {
 
     // One saved route to a built-in I2P proxy, direct on the System egress.
     fn configuration() -> Configuration {
-        let proxy: ProxyProfile = serde_json::from_value(serde_json::json!({
+        let proxy: ProxyProfile = weaver_json::from_value(weaver_json::json!({
             "id": 10, "name": "i2p", "kind": "I2p", "enabled": true,
             "host": "", "port": 0, "tunnel_addresses": [], "mtu": 1500,
             "timeout_seconds": 5, "revision": 1, "i2p_mode": "BuiltIn"

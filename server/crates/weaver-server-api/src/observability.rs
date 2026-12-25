@@ -107,7 +107,7 @@ pub(crate) fn refusal_error(refusal: impl Into<Refusal>) -> Error {
     Error::new(refusal.message).extend_with(|_, extensions| {
         extensions.set("code", refusal.code.as_str());
         if !refusal.params.is_empty()
-            && let Ok(params) = async_graphql::Value::from_json(refusal.params.into())
+            && let Ok(params) = async_graphql::to_value(&refusal.params)
         {
             extensions.set("params", params);
         }
@@ -340,6 +340,25 @@ mod tests {
         let mut error = serde_json::to_value(error.into_server_error(Default::default())).unwrap();
         error.as_object_mut().unwrap().remove("locations");
         error
+    }
+
+    #[test]
+    fn a_refusals_values_are_the_text_they_were_before() {
+        let params: weaver_json::Map = [
+            ("limit", weaver_json::json!(u64::MAX)),
+            ("ratio", weaver_json::json!(0.1)),
+            ("name", weaver_json::json!("a \"b\"\n\u{e9}")),
+            ("paths", weaver_json::json!([[1, 2], [], null, true])),
+        ]
+        .into_iter()
+        .collect();
+        let text = weaver_json::to_string(&params).unwrap();
+        let old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(text, old.to_string());
+        assert_eq!(
+            async_graphql::to_value(&params).unwrap(),
+            async_graphql::Value::from_json(old).unwrap()
+        );
     }
 
     #[test]

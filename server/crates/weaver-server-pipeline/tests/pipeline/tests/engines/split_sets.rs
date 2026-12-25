@@ -629,7 +629,7 @@ fn renamed_posts(index: bool, posted: [u32; 4]) -> Vec<Post> {
 
 // The set's one member delivered, alone, as RAR wrote it.
 fn assert_lz_four_delivered(files: &std::collections::BTreeMap<String, Vec<u8>>, label: &str) {
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
     )))

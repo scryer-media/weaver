@@ -69,9 +69,9 @@ fn event(job_id: u64, event: QueueEvent) -> EventContext {
 fn a_stored_event_that_says_not_what_it_is_about_is_read() {
     let mut upload = event(1, QueueEvent::NzbAdded);
     upload.about = About::Upload;
-    let mut stored = serde_json::to_value(&upload).unwrap();
-    let read = |stored: &serde_json::Value| {
-        let read: EventContext = serde_json::from_str(&stored.to_string()).unwrap();
+    let mut stored = weaver_json::to_value(&upload).unwrap();
+    let read = |stored: &weaver_json::Value| {
+        let read: EventContext = weaver_json::from_str(&stored.to_string()).unwrap();
         (read.about, read.job_id)
     };
     assert_eq!(read(&stored), (About::Upload, Some(1)));
@@ -1330,10 +1330,10 @@ fn a_queued_event_keeps_where_its_folders_are() {
         assert_eq!(claimed.job_id, Some(job_id));
         assert_eq!(claimed.facts.directory_kind, kind);
 
-        let mut stored = serde_json::to_value(&queued).unwrap();
-        let facts = stored["facts"].as_object_mut().unwrap();
+        let mut stored = weaver_json::to_value(&queued).unwrap();
+        let facts = stored.get_mut("facts").unwrap().as_object_mut().unwrap();
         assert!(facts.remove("directory_kind").is_some());
-        let before: EventContext = serde_json::from_value(stored).unwrap();
+        let before: EventContext = weaver_json::from_value(stored).unwrap();
         assert_eq!(before.facts.directory_kind, DirectoryKind::Local);
     }
 }

@@ -336,8 +336,8 @@ fn read_old_categories(settings: &mut Settings, plan: &mut ImportPlan) -> Result
 /// categoryoptions.cpp L35.
 fn read_categories(bytes: &[u8], plan: &mut ImportPlan) -> Result<(), ImportError> {
     let text = decode_unlined(bytes)?;
-    let categories: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(text).map_err(|_| ImportError::CategoriesNotJson)?;
+    let categories: weaver_json::Map =
+        weaver_json::from_str(text).map_err(|_| ImportError::CategoriesNotJson)?;
     let mut categories: Vec<_> = categories.into_iter().collect();
     categories.sort_by(|(a, _), (b, _)| a.cmp(b));
     for (name, options) in categories {
