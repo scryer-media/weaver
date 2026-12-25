@@ -149,18 +149,19 @@ test("the saved password goes to no other server or account", () => {
   );
 });
 
-test("a server is asked only once there is an account to ask with, and not where encryption is required", () => {
+test("a server is asked only once there is an account to ask with, and not for a saved share that requires encryption", () => {
   assert.equal(hostSharesInput(NEW_SMB_SHARE, null), null);
   const typed = {
     ...NEW_SMB_SHARE,
-    requireEncryption: false,
     address: "tower",
     username: "weaver",
     password: "typed",
   };
+  assert.equal(typed.requireEncryption, true);
   assert.notEqual(hostSharesInput(typed, null), null);
-  assert.equal(
-    hostSharesInput({ ...typed, requireEncryption: true }, null),
+  assert.equal(hostSharesInput(typed, SAVED), null);
+  assert.notEqual(
+    hostSharesInput({ ...typed, requireEncryption: false }, SAVED),
     null,
   );
   assert.equal(hostSharesInput({ ...typed, address: "tower:0" }, null), null);
@@ -312,12 +313,10 @@ test("a server keeps the name it was found under until another host is typed", (
   assert.equal(serverName("192.0.2.20:1445", { ...found, port: 1445 }), "NAS");
 });
 
-test("a picked share is named after its server, encrypted and verified", () => {
-  assert.deepEqual(pickedShare("NAS", "media"), {
-    name: "NAS media",
+test("a picked share requires encryption, and a share is placed by its server", () => {
+  assert.deepEqual(pickedShare("media"), {
     share: "media",
     requireEncryption: true,
-    verifyUploads: true,
   });
   assert.equal(sharePlace(SAVED), "tower.lan · media");
   assert.equal(sharePlace({ ...SAVED, port: 1445 }), "tower.lan:1445 · media");
