@@ -58,34 +58,6 @@ impl std::fmt::Debug for Inbound {
     }
 }
 
-/// A node's bound pair of ports. Dropping it unbinds both.
-#[async_trait::async_trait]
-pub(crate) trait DhtPorts: Send + Sync {
-    /// Queues `payload` from the query port to `to_port` on `to`. A
-    /// datagram is not resent.
-    fn send(
-        &self,
-        to: DestHash,
-        to_port: u16,
-        carry: Carry,
-        payload: &[u8],
-    ) -> Result<(), DialError>;
-    /// The next datagram either port took. One reader at a time.
-    async fn recv(&self) -> Result<Inbound, DialError>;
-}
-
-/// Where a node's ports come from: the route's I2P leg, as far as it
-/// carries what the DHT needs.
-#[async_trait::async_trait]
-pub(crate) trait DhtDatagrams: Send + Sync {
-    /// Whether the leg sends and takes both kinds the DHT needs. A leg
-    /// that does not runs no DHT, and says nothing of it.
-    fn carries(&self) -> bool;
-    /// Binds `port` for repliable datagrams and the port after it for raw
-    /// ones.
-    async fn bind(&self, port: QueryPort) -> Result<Box<dyn DhtPorts>, DialError>;
-}
-
 /// The kinds the query port takes.
 const QUERIES: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Datagram1);
 /// The kinds the port after it takes.
@@ -138,32 +110,33 @@ impl LegDht {
     pub(crate) fn new(leg: Arc<dyn I2pLeg>) -> Self {
         Self { leg }
     }
-}
 
-#[async_trait::async_trait]
-impl DhtDatagrams for LegDht {
-    fn carries(&self) -> bool {
+    /// Whether the leg sends and takes both kinds the DHT needs. A leg
+    /// that does not runs no DHT, and says nothing of it.
+    pub(crate) fn carries(&self) -> bool {
         carries(self.leg.capabilities())
     }
 
-    async fn bind(&self, port: QueryPort) -> Result<Box<dyn DhtPorts>, DialError> {
+    /// Binds `port` for repliable datagrams and the port after it for raw
+    /// ones.
+    pub(crate) async fn bind(&self, port: QueryPort) -> Result<LegPorts, DialError> {
         let queries = self.leg.bind_datagrams(port.get(), QUERIES).await?;
         let replies = self.leg.bind_datagrams(port.reply(), REPLIES).await?;
-        Ok(Box::new(LegPorts { queries, replies }))
+        Ok(LegPorts { queries, replies })
     }
 }
 
-// A node's two ports on the leg. Both are unbound when it is dropped.
-struct LegPorts {
+/// A node's bound pair of ports on the leg. Dropping it unbinds both.
+pub(crate) struct LegPorts {
     queries: Box<dyn I2pDatagrams>,
     replies: Box<dyn I2pDatagrams>,
 }
 
-#[async_trait::async_trait]
-impl DhtPorts for LegPorts {
-    // Everything leaves from the query port, as both references send it:
-    // a node answers to the port after the one a query came from.
-    fn send(
+impl LegPorts {
+    /// Queues `payload` to `to_port` on `to`. Everything leaves from the
+    /// query port, as both references send it: a node answers to the port
+    /// after the one a query came from. A datagram is not resent.
+    pub(crate) fn send(
         &self,
         to: DestHash,
         to_port: u16,
@@ -175,10 +148,11 @@ impl DhtPorts for LegPorts {
             .map(drop)
     }
 
-    // Each port hands on only the kind it was bound for. A read of either
-    // is dropped whole when the other comes first: neither takes a
-    // datagram off its queue until it returns one.
-    async fn recv(&self) -> Result<Inbound, DialError> {
+    /// The next datagram either port took. One reader at a time. Each port
+    /// hands on only the kind it was bound for. A read of either is dropped
+    /// whole when the other comes first: neither takes a datagram off its
+    /// queue until it returns one.
+    pub(crate) async fn recv(&self) -> Result<Inbound, DialError> {
         loop {
             let received = tokio::select! {
                 received = self.queries.recv() => received?,

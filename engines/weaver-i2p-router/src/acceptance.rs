@@ -43,6 +43,18 @@ impl Bootstrap for Empty {
     }
 }
 
+/// One accepted source. Starting a router, relaying or not, asks it nothing.
+struct Unasked;
+
+impl Bootstrap for Unasked {
+    fn sources(&self) -> Vec<SourceId> {
+        vec![SourceId(1)]
+    }
+    fn fetch(&self, _: SourceId, _: usize) -> BoxFuture<'_, Result<Routed<Bytes>, BootstrapError>> {
+        panic!("unsolicited bootstrap")
+    }
+}
+
 fn empty_page<T: Send + 'static>() -> BoxFuture<'static, Result<Page<T>, StoreFault>> {
     Box::pin(async {
         Ok(Page {
@@ -113,11 +125,10 @@ fn route(sim: &Simulation, at: SocketAddr) -> SimNet {
 }
 
 fn router(net: &SimNet) -> Router {
-    let empty = Arc::new(Empty::default());
     Router::new(
         Arc::new(net.clone()),
-        empty.clone(),
-        empty,
+        Arc::new(Unasked),
+        Arc::new(Empty::default()),
         Budget::configured(64).unwrap(),
     )
     .unwrap()
@@ -240,22 +251,7 @@ async fn client_only_stays_hidden_on_a_forwarded_route_and_sends_outbound() {
     )
     .unwrap();
     let mut a = sim.env(1);
-    assert!(
-        configured
-            .activate(&mut a, driver::Demand::default(), false)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let demand = driver::Demand {
-        downloading: 1,
-        ..Default::default()
-    };
-    let mut client = configured
-        .activate(&mut a, demand, false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut client = configured.activate(&mut a, false).await.unwrap();
     // The provider offers a forwarded address for both transports.
     // Only a saved relay policy can turn it into a listener.
     assert_eq!(left.bindings(), Counts::default());
@@ -307,7 +303,8 @@ async fn client_only_stays_hidden_on_a_forwarded_route_and_sends_outbound() {
             .await
             .unwrap()
     );
-    assert_eq!(client.publish_due(&mut a).await.unwrap(), 0);
+    // Nothing here ever makes this router publish its record.
+    assert!(!client.relay().unwrap().0.publication_due(a.now()));
     let status = client.diagnostics(Owner::Router);
     assert!(!status.inbound);
     assert!(status.outbound_only);

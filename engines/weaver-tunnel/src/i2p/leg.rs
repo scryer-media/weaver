@@ -159,11 +159,11 @@ impl I2pLeg for I2pTunnelProvider {
     async fn open(
         &self,
         peer: Peer<'_>,
-        port: u16,
+        _port: u16,
         _: Caller,
         first: FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
-        let mut stream = self.open_stream(peer, port).await?;
+        let mut stream = self.open_stream(peer).await?;
         if !first.is_empty() {
             tokio::io::AsyncWriteExt::write_all(&mut stream, first.bytes())
                 .await

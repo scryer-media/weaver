@@ -314,12 +314,14 @@ impl Fixture {
         let mut body = ((8 + data.len()) as u32).to_be_bytes().to_vec();
         body.extend(tag);
         body.extend(data);
-        self.addr.receive(
-            &self.env,
-            self.addr.owner(),
-            inbound,
-            message(MessageType::Garlic, &body),
-        )
+        self.addr
+            .receive(
+                &self.env,
+                self.addr.owner(),
+                inbound,
+                message(MessageType::Garlic, &body),
+            )
+            .map_err(Error::from)
     }
 
     async fn verified(&mut self) {
@@ -655,7 +657,7 @@ async fn replaced_inbound_delivers_only_for_its_owner_until_expiry_or_close() {
         let garlic = packet(MessageType::Garlic);
         let reason = |f: &mut Fixture, owner, msg| {
             f.addr
-                .receive_packet(&f.env, owner, old, msg, None, None)
+                .receive(&f.env, owner, old, msg)
                 .err()
                 .map(|d| d.reason)
         };
@@ -791,7 +793,7 @@ impl Fixture {
         wire.expiration_ms += 600_000;
         let (owner, inbound) = (self.addr.owner(), self.inbound);
         self.addr
-            .receive_packet(&self.env, owner, inbound, wire, None, None)
+            .receive(&self.env, owner, inbound, wire)
             .err()
             .map(|dropped| dropped.reason)
     }
@@ -1278,7 +1280,6 @@ async fn three_misses_answer_the_fourth_lookup_at_once_until_the_window_ends() {
         Ok(Input::Lookup(t, Err(Error::Open(Unreached::Recently(Missed::NotFound))))) if t == target
     ));
     assert_eq!(f.addr.counts.lease_sets().queries_sent, sent);
-    assert_eq!(f.addr.counts.lease_sets().cached_misses, 1);
     let ended: Vec<_> = f
         .lookups_ended()
         .into_iter()

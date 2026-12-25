@@ -42,11 +42,7 @@ const STEP: Duration = Duration::from_millis(250);
 const ROUTERS: u8 = 14;
 
 async fn lab<'a>(sim: Simulation, mut clock: Clock, configured: &'a mut Configured) -> Lab<'a> {
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let mut hops = Vec::new();
     for host in 0..ROUTERS {
         // Each router in a /16 of its own, so any two share a path.

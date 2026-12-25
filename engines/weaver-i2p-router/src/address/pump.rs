@@ -468,9 +468,6 @@ fn seconds(env: &impl Env) -> Result<u32> {
     env.wall_seconds().ok_or(Error::Down)
 }
 
-#[cfg(test)]
-use std::time::UNIX_EPOCH;
-
 async fn timer(deadline: Option<Instant>, now: Instant) {
     match deadline {
         Some(at) => tokio::time::sleep(at.saturating_duration_since(now)).await,

@@ -83,11 +83,14 @@ async fn private_idle_empty() {
 
 pub(super) async fn idle(net: Arc<dyn RouterNet>) {
     // Run the actual event loop before opening the benchmark link.
-    // Empty directory, no accepted seed sources and no address requests.
-    let empty = Arc::new(crate::acceptance::Empty::default());
-    let mut router =
-        crate::driver::Router::new(net, empty.clone(), empty, Budget::configured(64).unwrap())
-            .unwrap();
+    // Empty directory, one source that never answers and no address requests.
+    let mut router = crate::driver::Router::new(
+        net,
+        Arc::new(crate::bootstrap::tests::Files(&[4])),
+        Arc::new(crate::acceptance::Empty::default()),
+        Budget::configured(64).unwrap(),
+    )
+    .unwrap();
     let mut env = Lab;
     let mut active = router
         .start(&mut env, Limits::default(), false)

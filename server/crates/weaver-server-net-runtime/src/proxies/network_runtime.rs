@@ -7,7 +7,7 @@ pub use embedded::{I2pRouteMismatch, I2pSettingsRefusal};
 #[cfg(feature = "test-support")]
 pub mod i2p_fixture {
     pub use weaver_i2p_router::{
-        RouterStore, SourceId,
+        RouterStore, SourceId, UnixSeconds,
         driver::{Reason, State},
     };
 }

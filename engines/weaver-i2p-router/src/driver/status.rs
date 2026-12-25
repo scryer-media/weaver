@@ -20,31 +20,7 @@ pub enum State {
     Stopping,
 }
 
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Demand {
-    pub downloading: usize,
-    pub seeding: usize,
-    pub outstanding_stops: usize,
-}
-impl Demand {
-    pub fn active(self) -> bool {
-        self.downloading != 0 || self.seeding != 0 || self.outstanding_stops != 0
-    }
-}
-
 impl State {
-    /// Before a generation is started. A pending stop keeps the router
-    /// alive even if the last transfer has left the queue.
-    pub fn requested(enabled: bool, demand: Demand, relay: bool) -> Self {
-        if !enabled {
-            Self::Off
-        } else if demand.active() || relay {
-            Self::Connecting
-        } else {
-            Self::Idle
-        }
-    }
-
     pub fn failure(error: &Error) -> Self {
         match error {
             Error::Route
@@ -167,7 +143,7 @@ impl State {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Diagnostics {
     /// The route generation these counts belong to. Every count below
     /// starts from zero in a new generation.
@@ -247,125 +223,6 @@ pub struct Diagnostics {
     pub maintenance_wakeups: u64,
     /// Path selections that could not supply a complete set of eligible hops.
     pub selection_misses: u64,
-    /// The host interface that limits each family's datagrams (IPv4 then
-    /// IPv6), on a valid route that leaves through the host's own
-    /// interfaces. A host detail: no metric or status field carries it.
-    pub interfaces: [Option<String>; 2],
-}
-
-// By hand so interface names are never written: each one shows only as
-// present or absent. Destructured so a new field is not missed.
-impl std::fmt::Debug for Diagnostics {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            generation,
-            state,
-            settings,
-            inbound,
-            outbound_only,
-            known_routers,
-            current_routers,
-            floodfills,
-            current_floodfills,
-            hop_cutoff_ms,
-            floodfill_cutoff_ms,
-            tcp_links,
-            udp_links,
-            sent_bytes,
-            accepted_bytes,
-            discarded_bytes,
-            udp_resends,
-            udp_resend_bytes,
-            udp_handshake_resends,
-            udp_handshake_resend_bytes,
-            stream_resend_bytes,
-            tcp_framing_bytes,
-            udp_framing_bytes,
-            relayed_tunnels,
-            relay,
-            streams,
-            address_directory,
-            tunnel_builds,
-            direct_directory,
-            transit,
-            upkeep,
-            unclassified,
-            discards,
-            memory,
-            builds,
-            build_refusals,
-            leaves_started,
-            on_leave,
-            lease_sets,
-            stream_events,
-            dropped_messages,
-            drops,
-            fragment_expiries,
-            ssu2_discards,
-            bootstrap,
-            source_issues,
-            seed_passes,
-            addresses,
-            transports,
-            maintenance_wakeups,
-            selection_misses,
-            interfaces,
-        } = self;
-        f.debug_struct("Diagnostics")
-            .field("generation", generation)
-            .field("state", state)
-            .field("settings", settings)
-            .field("inbound", inbound)
-            .field("outbound_only", outbound_only)
-            .field("known_routers", known_routers)
-            .field("current_routers", current_routers)
-            .field("floodfills", floodfills)
-            .field("current_floodfills", current_floodfills)
-            .field("hop_cutoff_ms", hop_cutoff_ms)
-            .field("floodfill_cutoff_ms", floodfill_cutoff_ms)
-            .field("tcp_links", tcp_links)
-            .field("udp_links", udp_links)
-            .field("sent_bytes", sent_bytes)
-            .field("accepted_bytes", accepted_bytes)
-            .field("discarded_bytes", discarded_bytes)
-            .field("udp_resends", udp_resends)
-            .field("udp_resend_bytes", udp_resend_bytes)
-            .field("udp_handshake_resends", udp_handshake_resends)
-            .field("udp_handshake_resend_bytes", udp_handshake_resend_bytes)
-            .field("stream_resend_bytes", stream_resend_bytes)
-            .field("tcp_framing_bytes", tcp_framing_bytes)
-            .field("udp_framing_bytes", udp_framing_bytes)
-            .field("relayed_tunnels", relayed_tunnels)
-            .field("relay", relay)
-            .field("streams", streams)
-            .field("address_directory", address_directory)
-            .field("tunnel_builds", tunnel_builds)
-            .field("direct_directory", direct_directory)
-            .field("transit", transit)
-            .field("upkeep", upkeep)
-            .field("unclassified", unclassified)
-            .field("discards", discards)
-            .field("memory", memory)
-            .field("builds", builds)
-            .field("build_refusals", build_refusals)
-            .field("leaves_started", leaves_started)
-            .field("on_leave", on_leave)
-            .field("lease_sets", lease_sets)
-            .field("stream_events", stream_events)
-            .field("dropped_messages", dropped_messages)
-            .field("drops", drops)
-            .field("fragment_expiries", fragment_expiries)
-            .field("ssu2_discards", ssu2_discards)
-            .field("bootstrap", bootstrap)
-            .field("source_issues", source_issues)
-            .field("seed_passes", seed_passes)
-            .field("addresses", addresses)
-            .field("transports", transports)
-            .field("maintenance_wakeups", maintenance_wakeups)
-            .field("selection_misses", selection_misses)
-            .field("interfaces", &interfaces.each_ref().map(Option::is_some))
-            .finish()
-    }
 }
 
 impl Active<'_> {
@@ -399,17 +256,10 @@ impl Active<'_> {
             State::Building
         };
         let (tcp_framing_bytes, udp_framing_bytes) = links.framing();
-        let interfaces = if valid {
-            let caps = self.caps.borrow();
-            [crate::Family::V4, crate::Family::V6]
-                .map(|family| caps.family(family).and_then(|f| f.interface.clone()))
-        } else {
-            [None, None]
-        };
         Diagnostics {
             generation: self.generation,
             state,
-            settings: self.owner.settings.unwrap_or_default(),
+            settings: self.owner.settings,
             inbound: valid && self.reachable && self.listener.is_some() && !self.relay.draining(),
             outbound_only: self.tier.is_none(),
             known_routers: self.known(),
@@ -474,7 +324,6 @@ impl Active<'_> {
             },
             maintenance_wakeups: self.progress.wakeups,
             selection_misses: self.progress.selection_misses,
-            interfaces,
         }
     }
 }

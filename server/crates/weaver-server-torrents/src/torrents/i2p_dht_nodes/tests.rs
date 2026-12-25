@@ -172,7 +172,7 @@ async fn a_routes_rows_go_with_the_route() {
             .is_empty()
     );
     assert_eq!(store(&db, OTHER).load_at(NOW).await.unwrap().nodes.len(), 1);
-    store(&db, OTHER).forget().await.unwrap();
+    forget_route(&db.datastore(), &route(OTHER)).await.unwrap();
     assert!(
         store(&db, OTHER)
             .load_at(NOW)

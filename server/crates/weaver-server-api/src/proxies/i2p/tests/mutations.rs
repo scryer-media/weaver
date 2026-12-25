@@ -204,15 +204,19 @@ async fn a_change_answers_before_its_refresh_and_a_second_change_conflicts() {
     } = admin();
     let store = runtime.network.i2p_store().unwrap();
     store
-        .replace_bootstrap(&Bootstrap {
-            sources: vec![Source {
-                id: SourceId(0),
-                kind: SourceKind::Https,
-                location: "https://seed.invalid/list".into(),
-                operator: None,
-            }],
-            ..Default::default()
-        })
+        .accept_with_upload(
+            &Bootstrap {
+                sources: vec![Source {
+                    id: SourceId(0),
+                    kind: SourceKind::Https,
+                    location: "https://seed.invalid/list".into(),
+                    operator: None,
+                }],
+                ..Default::default()
+            },
+            Vec::new(),
+            None,
+        )
         .await
         .unwrap();
     let (read, reached) = oneshot::channel();

@@ -5,7 +5,6 @@
 
 use std::time::{Duration, Instant};
 
-use super::limits::Limit;
 use crate::{
     Env,
     events::{
@@ -45,7 +44,7 @@ pub(super) struct Tally {
     lost: [(u32, u64); LOSS],
     moved: [u32; MOVES],
     ack_moved: [u32; ACK_MOVE],
-    held: [Duration; Limit::COUNT],
+    held: [Duration; SendLimit::VALUES.len()],
     paths: [u32; 2],
     moved_any: bool,
     due: Option<Instant>,
@@ -121,7 +120,7 @@ impl Tally {
     }
 
     /// Takes the time held by each limit.
-    pub fn held(&mut self, held: &mut [Duration; Limit::COUNT]) {
+    pub fn held(&mut self, held: &mut [Duration; SendLimit::VALUES.len()]) {
         for (total, spent) in self.held.iter_mut().zip(held) {
             if !spent.is_zero() {
                 *total += std::mem::take(spent);
@@ -239,15 +238,12 @@ impl Tally {
                 });
             }
         }
-        for (&limit, spent) in Limit::ALL.iter().zip(&mut self.held) {
+        for (&limit, spent) in SendLimit::VALUES.iter().zip(&mut self.held) {
             // Whole milliseconds go; the rest waits for the next report.
             let ms = u64::try_from(spent.as_millis()).unwrap_or(u64::MAX);
             if ms > 0 {
                 *spent = spent.saturating_sub(Duration::from_millis(ms));
-                emit(Stream::Held {
-                    limit: send_limit(limit),
-                    ms,
-                });
+                emit(Stream::Held { limit, ms });
             }
         }
         for (&change, count) in PathChange::VALUES.iter().zip(&mut self.paths) {
@@ -258,22 +254,5 @@ impl Tally {
                 });
             }
         }
-    }
-}
-
-fn send_limit(limit: Limit) -> SendLimit {
-    match limit {
-        Limit::App => SendLimit::App,
-        Limit::Opening => SendLimit::Opening,
-        Limit::Choke => SendLimit::Choke,
-        Limit::Window => SendLimit::Window,
-        Limit::Ring => SendLimit::Ring,
-        Limit::Path => SendLimit::Path,
-        Limit::Receipts => SendLimit::Receipts,
-        Limit::Local => SendLimit::Local,
-        Limit::Lease => SendLimit::Lease,
-        Limit::Tied => SendLimit::Tied,
-        Limit::Probe => SendLimit::Probe,
-        Limit::Sending => SendLimit::Sending,
     }
 }

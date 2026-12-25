@@ -10,7 +10,11 @@ use crate::{
     RouteFault, RouteKey, Routed, RouterNet, RouterStore, Stream,
     bootstrap::tests::{Files, NOW, signer},
     budget::{Budget, Class, Error, Snapshot},
-    driver::{Configured, Demand, Seed, Settings, Shutdown, metrics::Ssu2Discard},
+    driver::{
+        Configured, Settings, Shutdown,
+        metrics::Ssu2Discard,
+        steps::{self, Seed},
+    },
     recovery::tests::Fake,
     sim::{SimNet, Simulation},
     streaming::Streams,
@@ -377,28 +381,20 @@ async fn router_lifecycle_profile() {
             ipv6: true,
             ..Default::default()
         };
-        let demand = Demand {
-            downloading: 1,
-            ..Default::default()
-        };
         let start = Instant::now();
         let mut configured =
             Configured::new(net, Arc::new(Files(&[1])), store.clone(), settings).unwrap();
         let budget = configured.budget();
-        let mut active = configured
-            .activate(&mut env, demand, false)
-            .await
-            .unwrap()
-            .unwrap();
+        let mut active = configured.activate(&mut env, false).await.unwrap();
         record("cold_start", start.elapsed());
 
         let start = Instant::now();
-        let seed = active.seed(&env, &signers).await.unwrap();
+        let seed = steps::seed(&mut active, &env, &signers).await.unwrap();
         record("reseed", start.elapsed());
-        assert!(matches!(seed, Seed::Imported { added: 1, .. }));
+        assert!(matches!(seed, Seed::Imported { added: 1 }));
         sim.advance(Duration::from_secs(600));
         let start = Instant::now();
-        active.save_due(&env).await.unwrap();
+        steps::checkpoint(&mut active, &env).await.unwrap();
         record("checkpoint", start.elapsed());
         let saved = store
             .load_routers(None, crate::recovery::PAGE)
@@ -447,11 +443,11 @@ async fn router_lifecycle_profile() {
         // ahead of the probe. Never assume how quickly the worker takes it.
         let (seed, (queue, resume), renewed) = tokio::join!(
             biased;
-            active.seed(&env, &signers),
+            steps::seed(&mut active, &env, &signers),
             probe(),
             renew(),
         );
-        assert!(matches!(seed.unwrap(), Seed::Imported { added: 0, .. }));
+        assert!(matches!(seed.unwrap(), Seed::Imported { added: 0 }));
         record("worker_after_reseed_submit", queue);
         record("resume_during_reseed", resume);
         record("renew_four_with_reseed", renewed);
@@ -503,18 +499,7 @@ async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool(
     )
     .unwrap();
     let budget = configured.budget();
-    let mut active = configured
-        .activate(
-            &mut env,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut env, false).await.unwrap();
     let workers = active.workers();
     let network = Network::with_workers(budget.clone(), workers.clone());
     let handle = network.handle();
@@ -526,10 +511,11 @@ async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool(
         let mut listener = b.listen().await.unwrap();
         for port in 80..84 {
             let tx = a
-                .connect_hash(
+                .connect_first(
                     b.local().unwrap().1,
                     port,
                     weaver_i2p_proto::session::Caller::SHARED,
+                    weaver_i2p_proto::session::FirstBytes::NONE,
                 )
                 .await
                 .unwrap();
@@ -572,10 +558,10 @@ async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool(
             async {
                 renew.await;
             },
-            active.seed(&env, &signers)
+            steps::seed(&mut active, &env, &signers)
         );
         assert!(matches!(seed.unwrap(), Seed::Imported { .. }));
-        active.save_due(&env).await.unwrap();
+        steps::checkpoint(&mut active, &env).await.unwrap();
         check(&budget.snapshot());
     }
     let saved = store
@@ -635,15 +621,7 @@ async fn exercise(rounds: u32) {
     )
     .unwrap();
     let budget = configured.budget();
-    let demand = Demand {
-        downloading: 1,
-        ..Default::default()
-    };
-    let mut active = configured
-        .activate(&mut env, demand, false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut env, false).await.unwrap();
     let mut hubs = Vec::new();
     let mut controllers = Vec::new();
     for family in [Family::V4, Family::V6] {
@@ -683,8 +661,8 @@ async fn exercise(rounds: u32) {
     }
     let before = budget.snapshot();
     assert!(matches!(
-        active.seed(&env, &[signer()]).await.unwrap(),
-        Seed::Imported { added: 1, .. }
+        steps::seed(&mut active, &env, &[signer()]).await.unwrap(),
+        Seed::Imported { added: 1 }
     ));
     let seeded = budget.snapshot();
     check(&seeded);
@@ -731,10 +709,10 @@ async fn exercise(rounds: u32) {
     );
     sim.advance(Duration::from_secs(600));
     assert!(matches!(
-        active.seed(&env, &[signer()]).await.unwrap(),
-        Seed::Imported { added: 0, .. }
+        steps::seed(&mut active, &env, &[signer()]).await.unwrap(),
+        Seed::Imported { added: 0 }
     ));
-    active.save_due(&env).await.unwrap();
+    steps::checkpoint(&mut active, &env).await.unwrap();
     check(&budget.snapshot());
     streams.revoke();
     drop((handles, streams, destinations, requests, controllers, hubs));

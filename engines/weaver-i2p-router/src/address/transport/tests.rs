@@ -3,9 +3,65 @@
 
 use super::*;
 use crate::{RouteKey, sim::Simulation};
-use std::task::Waker;
+use std::{future::poll_fn, task::Waker, time::UNIX_EPOCH};
 
 mod search;
+
+impl Transport {
+    pub(crate) async fn closed(&mut self) {
+        poll_fn(|cx| self.poll_pump(cx)).await
+    }
+
+    /// As if the floodfill acknowledged a store of a lease set whose
+    /// paths last until `until`.
+    pub(crate) fn acknowledge(&mut self, until: Instant) {
+        self.acknowledged = true;
+        self.paths_until = Some(until);
+    }
+
+    pub(crate) async fn next(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+    ) -> Result<Outgoing> {
+        loop {
+            let wait = self
+                .deadline()
+                .map(|at| at.saturating_duration_since(env.now()));
+            let route = self.route.clone();
+            tokio::select! {
+                biased;
+                _=route.revoked()=>return Err(Error::Down),
+                _=async {
+                    match wait {
+                        Some(delay) => tokio::time::sleep(delay).await,
+                        None => std::future::pending().await,
+                    }
+                }=>self.expire(env.now())?,
+                _=poll_fn(|cx| self.poll_ready(cx))=>{},
+            }
+            if let Some(packet) = self.try_next(pool, dir, env)? {
+                return Ok(packet);
+            }
+        }
+    }
+
+    /// Dispatch only after the tunnel endpoint has authenticated and
+    /// reassembled a message and supplied the actual owner and inbound id.
+    pub(crate) fn receive(
+        &mut self,
+        env: &impl Env,
+        owner: Owner,
+        id: TunnelId,
+        msg: Message<'_>,
+    ) -> std::result::Result<(), Dropped> {
+        let wire = Bytes::from(msg.encode(Header::Standard, 65535).unwrap());
+        let charge = self.budget.charge(Class::Reassembly, wire.len()).unwrap();
+        let incoming = Incoming::joined(&wire, charge).unwrap();
+        self.receive_packet(env, owner, id, msg, incoming, None)
+    }
+}
 
 #[tokio::test]
 async fn congested_address_retains_joined_frames_across_cancelled_drains() {

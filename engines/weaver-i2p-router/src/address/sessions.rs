@@ -86,9 +86,6 @@ const SPENT_TAGS: usize = 128 * ratchet::REPLY_TAGS;
 /// its packet is due again. One peer has at most
 /// `OPENING_LIFE.div_ceil(OPENING_RESEND)` openings live.
 pub(super) const OPENING_RESEND: u32 = 9;
-/// The most openings to one peer live at once.
-#[cfg(test)]
-pub(super) const MAX_OPENINGS: usize = OPENING_LIFE.div_ceil(OPENING_RESEND) as usize;
 // An address may always hold this many full ratchets beyond its first from
 // the shared remainder, however many addresses share it.
 const SHARE_FLOOR: usize = 4;
@@ -108,16 +105,6 @@ const SESSION_MAX: usize = ratchet::MAX_HELD + ratchet::MAX_TAGS * TAG_BYTES + I
 /// is promised for its first.
 pub(crate) const SESSION_QUIET: usize =
     ratchet::QUIET_HELD + ratchet::QUIET_TAGS * TAG_BYTES + INDEX_BYTES;
-/// What a session at the most receive rate holds when it steps its keys
-/// while its growth is held.
-#[cfg(test)]
-pub(crate) const SESSION_WORKING: usize =
-    ratchet::WORKING_HELD + ratchet::WORKING_TAGS * TAG_BYTES + INDEX_BYTES;
-/// What a session at the most receive rate holds when it steps its keys
-/// while its growth is held.
-#[cfg(test)]
-pub(crate) const SESSION_CEILING: usize =
-    ratchet::CEILING_HELD + ratchet::CEILING_TAGS * TAG_BYTES + INDEX_BYTES;
 // The most one message adds to a session whose growth is allowed: what a
 // committed session is promised beyond what it holds while it is busy.
 const GROWTH_STEP: usize = ratchet::GROWTH_HELD + ratchet::GROWTH_TAGS * TAG_BYTES;
@@ -190,8 +177,6 @@ pub(super) struct Crypto {
     // After a publish, the next owner index to offer the new lease set
     // to: the sessions are reached a turn at a time, not in the publish.
     sweep: Option<(u32, usize)>,
-    // Key steps deferred because the Sessions class had no room for them.
-    deferred_steps: u64,
     pub(super) events: Outbox,
     _address: crate::budget::Address,
 }
@@ -395,7 +380,6 @@ impl Crypto {
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
             sweep: None,
-            deferred_steps: 0,
             events: Outbox::default(),
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
@@ -494,18 +478,6 @@ impl Crypto {
         let mut openings = self.openings_to(&victim.0);
         let newest = openings.next()?;
         (opener != Some(victim.0) || openings.next().is_some()).then_some(newest)
-    }
-
-    #[cfg(test)]
-    pub(super) fn sessions_with(&self, peer: &DestHash) -> usize {
-        self.established(peer)
-    }
-
-    /// `peer`'s unanswered openings and the bytes they hold.
-    #[cfg(test)]
-    pub(super) fn openings_held(&self, peer: &DestHash) -> (usize, usize) {
-        let held = self.openings_to(peer).map(|slot| self.peers[&slot].held);
-        held.fold((0, 0), |(n, bytes), held| (n + 1, bytes + held))
     }
 
     /// Whether an opening to `peer` is out and unanswered, so what is sent
@@ -620,19 +592,6 @@ impl Crypto {
             && bytes.saturating_sub(self.promised_bytes()) <= self.budget.free(Class::Sessions)
     }
 
-    /// How many peers without sessions could be committed at once, with
-    /// what the sessions hold now.
-    #[cfg(test)]
-    pub(super) fn promise_room(&self) -> usize {
-        // The extra charge holds every unpinned session's bytes.
-        let unpinned = self.held - self.committed_held;
-        let backing =
-            (self.promised_bytes() + self.budget.free(Class::Sessions) + self.extra_bytes())
-                .saturating_sub(unpinned)
-                .min(self.budget.session_share_bytes());
-        backing / SESSION_QUIET
-    }
-
     /// Whether a stream to `peer` may begin: its sessions are committed
     /// already, or there is room to promise them their allowance.
     pub(super) fn admits_stream(&self, peer: &DestHash) -> bool {
@@ -692,21 +651,6 @@ impl Crypto {
         let allowed = self.promised_bytes().min(self.allowance());
         let over = (self.committed_held + committed).saturating_sub(allowed);
         self.held - self.committed_held + other + over
-    }
-
-    /// The tagset and message number `peer`'s first session seals next.
-    #[cfg(test)]
-    pub(super) fn next_message(&self, peer: DestHash) -> Option<(u16, u16)> {
-        match &self.peers[&self.primary(peer)?].phase {
-            Phase::Active(session) => session.next_message().ok(),
-            _ => None,
-        }
-    }
-
-    /// Key steps deferred for want of Sessions room.
-    #[cfg(test)]
-    pub(crate) fn deferred_steps(&self) -> u64 {
-        self.deferred_steps
     }
 
     /// Whether `slot`'s receive windows may take more memory for the next
@@ -801,8 +745,9 @@ impl Crypto {
         }
     }
 
-    // The Sessions bytes this address may hold beyond its allowances: what its share leaves after the allowances, and never
-    // less than the floor every address keeps for unpinned sessions.
+    // The Sessions bytes this address may hold beyond its allowances: what
+    // its share leaves after the allowances, and never less than the floor
+    // every address keeps for unpinned sessions.
     fn cap(&self) -> usize {
         self.budget
             .session_share_bytes()
@@ -812,27 +757,12 @@ impl Crypto {
 
     // The Sessions bytes this address may hold.
     fn share(&self) -> usize {
-        Self::share_of(&self.budget)
-    }
-
-    fn share_of(budget: &Budget) -> usize {
-        budget.session_share_bytes().max(SHARE_FLOOR * SESSION_MAX)
+        self.budget
+            .session_share_bytes()
+            .max(SHARE_FLOOR * SESSION_MAX)
     }
 
     // Start the opening buckets afresh.
-    #[cfg(test)]
-    fn reset_openings(&mut self) {
-        self.held -= self.openings.bytes();
-        self.openings = Openings::new();
-        self.settle();
-    }
-
-    /// What the sessions, opening buckets and replay filter hold.
-    #[cfg(test)]
-    pub(super) fn held_bytes(&self) -> usize {
-        self.held
-    }
-
     fn extra_bytes(&self) -> usize {
         self.extra.as_ref().map_or(0, Charge::bytes)
     }
@@ -975,7 +905,7 @@ impl Crypto {
         }
         self.hold(slot, held)?;
         self.settle();
-        self.deferred_steps = self.deferred_steps.saturating_add(1);
+        self.garlic(Garlic::StepDeferred);
         Ok(ratchet::KeyStep::Defer)
     }
 
@@ -1468,20 +1398,9 @@ impl Crypto {
                 .is_some_and(|p| p.keys.contains(&state.remote))
     }
 
-    #[cfg(test)]
-    pub fn send(
-        &mut self,
-        env: &mut impl Env,
-        peer: DestHash,
-        data: Option<&[u8]>,
-        now: u32,
-    ) -> Result<Delivery> {
-        self.send_turn(env, peer, data, now, 0)
-    }
-
-    /// As `send`, for the `turn`th resend of an unpaced packet: it takes
-    /// the lease and outbound tunnel `turn` places after the first pick. An
-    /// opening takes a place past each unanswered one before it. The caller
+    /// Seal `data`, or a lease-set update alone, for `peer`. The `turn`th
+    /// resend of an unpaced packet takes the lease and outbound tunnel
+    /// `turn` places after the first pick. An opening takes a place past each unanswered one before it. The caller
     /// sends nothing while `awaits_answer`.
     pub fn send_turn(
         &mut self,
@@ -2079,11 +1998,75 @@ impl Crypto {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{RouterHash, sim::Simulation};
     use std::time::UNIX_EPOCH;
     const NOW: u32 = 1800000000;
+
+    /// The most openings to one peer live at once.
+    pub(in super::super) const MAX_OPENINGS: usize = OPENING_LIFE.div_ceil(OPENING_RESEND) as usize;
+    /// What a session at the working receive rate holds when it steps its keys
+    /// while its growth is held.
+    const SESSION_WORKING: usize =
+        ratchet::WORKING_HELD + ratchet::WORKING_TAGS * TAG_BYTES + INDEX_BYTES;
+    /// What a session at the most receive rate holds when it steps its keys
+    /// while its growth is held.
+    const SESSION_CEILING: usize =
+        ratchet::CEILING_HELD + ratchet::CEILING_TAGS * TAG_BYTES + INDEX_BYTES;
+
+    impl Crypto {
+        pub(in super::super) fn sessions_with(&self, peer: &DestHash) -> usize {
+            self.established(peer)
+        }
+
+        /// `peer`'s unanswered openings and the bytes they hold.
+        pub(in super::super) fn openings_held(&self, peer: &DestHash) -> (usize, usize) {
+            let held = self.openings_to(peer).map(|slot| self.peers[&slot].held);
+            held.fold((0, 0), |(n, bytes), held| (n + 1, bytes + held))
+        }
+
+        /// How many peers without sessions could be committed at once, with
+        /// what the sessions hold now.
+        pub(in super::super) fn promise_room(&self) -> usize {
+            // The extra charge holds every unpinned session's bytes.
+            let unpinned = self.held - self.committed_held;
+            let backing =
+                (self.promised_bytes() + self.budget.free(Class::Sessions) + self.extra_bytes())
+                    .saturating_sub(unpinned)
+                    .min(self.budget.session_share_bytes());
+            backing / SESSION_QUIET
+        }
+
+        /// The tagset and message number `peer`'s first session seals next.
+        pub(in super::super) fn next_message(&self, peer: DestHash) -> Option<(u16, u16)> {
+            match &self.peers[&self.primary(peer)?].phase {
+                Phase::Active(session) => session.next_message().ok(),
+                _ => None,
+            }
+        }
+
+        fn reset_openings(&mut self) {
+            self.held -= self.openings.bytes();
+            self.openings = Openings::new();
+            self.settle();
+        }
+
+        /// What the sessions, opening buckets and replay filter hold.
+        pub(in super::super) fn held_bytes(&self) -> usize {
+            self.held
+        }
+
+        pub(in super::super) fn send(
+            &mut self,
+            env: &mut impl Env,
+            peer: DestHash,
+            data: Option<&[u8]>,
+            now: u32,
+        ) -> Result<Delivery> {
+            self.send_turn(env, peer, data, now, 0)
+        }
+    }
 
     fn party(env: &mut impl Env, n: u8) -> Crypto {
         party_on(env, n, Budget::new(64).unwrap())
@@ -2808,6 +2791,12 @@ mod tests {
         held
     }
 
+    // The key steps `crypto` deferred since its events were last taken.
+    fn deferred(crypto: &mut Crypto) -> usize {
+        let steps = Event::Garlic(Garlic::StepDeferred);
+        crypto.events.take().iter().filter(|e| **e == steps).count()
+    }
+
     // Send from `busy` to `peer`. A key step refused for want of Sessions
     // bytes is charged nothing and deferred: the message goes without it.
     // With exactly its own bytes given back from `pressure`, the next send
@@ -2820,9 +2809,9 @@ mod tests {
         waited: &mut usize,
     ) -> impl Iterator<Item = Delivery> {
         let used = busy.budget.used(Class::Sessions);
-        let deferred = busy.deferred_steps();
+        deferred(busy);
         let first = busy.send(env, peer, None, NOW).unwrap();
-        if busy.deferred_steps() == deferred {
+        if deferred(busy) == 0 {
             return [Some(first), None].into_iter().flatten();
         }
         assert_eq!(busy.budget.used(Class::Sessions), used);
@@ -2836,7 +2825,7 @@ mod tests {
         drop(charge.take(bytes).unwrap());
         *waited += 1;
         let next = busy.send(env, peer, None, NOW).unwrap();
-        assert_eq!(busy.deferred_steps(), deferred + 1);
+        assert_eq!(deferred(busy), 0);
         [Some(first), Some(next)].into_iter().flatten()
     }
 
@@ -2893,11 +2882,11 @@ mod tests {
             busy.receive(parse(&m), NOW).unwrap();
             assert!(owed(&busy));
         }
-        assert_eq!(busy.deferred_steps(), 3);
+        assert_eq!(deferred(&mut busy), 3);
         assert_eq!(busy.primary(peer), Some(slot));
         drop(pressure);
         let m = busy.send(&mut env, peer, Some(&data), NOW).unwrap();
-        assert_eq!(busy.deferred_steps(), 3);
+        assert_eq!(deferred(&mut busy), 0);
         assert!(!owed(&busy));
         other.receive(parse(&m), NOW).unwrap();
         assert_eq!(sending(&other, busy.keys.hash), generation + 1);

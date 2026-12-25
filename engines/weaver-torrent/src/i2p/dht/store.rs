@@ -36,8 +36,7 @@ pub(crate) const PEERS_PER_REPLY: usize = 36;
 /// What became of an announce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stored {
-    Added,
-    Renewed,
+    Kept,
     /// A bound was reached; the peer was not kept.
     Full,
 }
@@ -82,7 +81,7 @@ impl PeerStore {
         if let Some(peer) = peers.iter_mut().find(|p| p.hash == hash) {
             peer.seed |= seed;
             peer.at = now;
-            return Stored::Renewed;
+            return Stored::Kept;
         }
         if !room || peers.len() >= PEERS_PER_TORRENT {
             return Stored::Full;
@@ -93,7 +92,7 @@ impl PeerStore {
             at: now,
         });
         self.total += 1;
-        Stored::Added
+        Stored::Kept
     }
 
     /// Takes `hash` off the peers of `info_hash`, and the info hash once

@@ -90,6 +90,7 @@ impl Standard {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(msg: Message<'_>) -> Result<Self> {
         let wire = msg
             .encode(Header::Standard, 65535)

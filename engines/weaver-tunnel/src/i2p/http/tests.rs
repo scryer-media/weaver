@@ -132,7 +132,7 @@ async fn a_get_on_i2p_is_written_as_the_routes_client_writes_it() {
     );
     assert_eq!(
         *leg.asked.lock(),
-        [("tracker.i2p".to_owned(), 80, vec![]), (b32, 8080, vec![])]
+        [("tracker.i2p".to_owned(), 80), (b32, 8080)]
     );
 }
 

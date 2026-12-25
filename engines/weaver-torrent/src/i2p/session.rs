@@ -115,7 +115,9 @@ impl I2pSession {
         let leg = Arc::clone(&self.leg);
         let first = first.bytes().to_vec();
         let mut open = Abort(tokio::spawn(async move {
-            let first = FirstBytes::new(&first).expect("copied from bytes within the bound");
+            let Some(first) = FirstBytes::new(&first) else {
+                return Err(DialError::Destination(io::ErrorKind::InvalidInput.into()));
+            };
             leg.open(Peer::Hash(to), 0, caller, first).await
         }));
         let dialed = match (&mut open.0).await {

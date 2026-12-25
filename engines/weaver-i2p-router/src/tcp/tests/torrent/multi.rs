@@ -221,7 +221,7 @@ fn observe_routes<F: Future<Output = ()>>(
             let net = private_net(peers, mtu);
             let mut router = driver::Router::new(
                 net,
-                Arc::new(crate::acceptance::Empty::default()),
+                Arc::new(crate::bootstrap::tests::Files(&[4])),
                 Arc::new(crate::recovery::tests::Fake::default()),
                 Budget::configured(64).unwrap(),
             )

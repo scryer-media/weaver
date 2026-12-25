@@ -1064,7 +1064,12 @@ impl Core {
 fn retained_udp_indices_fit_inside_the_control_reservation() {
     for max in [128, 4000] {
         let ready = ReadyLinks::new(max);
-        let timers = timers::Timers::<Instant, u64>::new(max);
+        let mut timers = timers::Timers::<Instant, u64>::bounded(max);
+        let now = Instant::now();
+        for id in 0..max as u64 {
+            timers.set(&mut None, now, id);
+        }
+        assert_eq!(timers.len(), max);
         let bytes = ready.rounds.heap_bytes() + timers.heap_bytes();
         let slots = (max * 8).div_ceil(7).next_power_of_two();
         let indices = slots * (size_of::<(u64, Box<Link>)>() + size_of::<(RouterHash, u64)>() + 2);

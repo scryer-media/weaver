@@ -451,6 +451,9 @@ pub enum Garlic {
     Terminated,
     /// A session was ended to make room for another.
     Displaced,
+    /// A session's key step waits for memory: the message went out on its
+    /// current keys.
+    StepDeferred,
 }
 
 // ---- inbound data: bounded-rate deltas --------------------------------------
@@ -732,6 +735,8 @@ pub enum StreamSignal {
     BlackoutEntered,
     /// A silent path answered again.
     BlackoutLeft,
+    /// A packet returned to its stream unsealed, as its path was withdrawn.
+    PathWithdrawn,
 }
 
 /// What held a stream's next send.
@@ -982,7 +987,9 @@ fieldless! {
     PathHalf => [Local, Remote, Both];
     MoveCause => [Timeout, Stalled, Spread, Gone];
     AckMove => [Last, Earlier];
-    StreamSignal => [ChokeSent, ChokeReceived, Timeout, TailProbe, BlackoutEntered, BlackoutLeft];
+    StreamSignal => [
+        ChokeSent, ChokeReceived, Timeout, TailProbe, BlackoutEntered, BlackoutLeft, PathWithdrawn,
+    ];
     SendLimit => [App, Opening, Choke, Window, Ring, Path, Receipts, Local, Lease, Tied, Probe, Sending];
     PathChange => [Chosen, Left];
     DatagramLoss => [

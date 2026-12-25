@@ -114,7 +114,7 @@ impl StateLoop {
             return Ok(());
         }
         match msg.kind {
-            // Plan 190 §4.7. Directory contents, even a negative answer,
+            // Directory contents, even a negative answer,
             // must never be observable through a peer's lookup.
             MessageType::DatabaseLookup => metrics.direct_directory.discarded(bytes),
             MessageType::DatabaseStore | MessageType::DatabaseSearchReply => {
@@ -215,7 +215,7 @@ impl StateLoop {
                                 owner,
                                 id,
                                 item,
-                                Some(raw),
+                                raw,
                                 backlog.as_deref_mut(),
                             ) {
                                 if directory {

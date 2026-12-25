@@ -35,7 +35,11 @@ impl MigrationRunner for RouterMigration {
                     .await?
                     .ok_or_else(refused)?;
                 assert_eq!(active.text("active")?, schema);
-                for statement in POSTGRES.split(';').filter(|sql| !sql.trim().is_empty()) {
+                for statement in POSTGRES
+                    .iter()
+                    .flat_map(|step| step.split(';'))
+                    .filter(|sql| !sql.trim().is_empty())
+                {
                     tx.execute(statement, &[]).await?;
                 }
                 Ok(())

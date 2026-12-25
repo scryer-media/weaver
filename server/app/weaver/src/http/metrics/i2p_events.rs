@@ -257,6 +257,7 @@ pub(super) fn garlic(value: Garlic) -> &'static str {
         Garlic::Exhausted => "tags_exhausted",
         Garlic::Terminated => "terminated",
         Garlic::Displaced => "displaced",
+        Garlic::StepDeferred => "step_deferred",
         Garlic::Expired { phase } => match phase {
             SessionPhase::Opening => "expired_opening",
             SessionPhase::Answering => "expired_answering",
@@ -442,6 +443,7 @@ pub(super) fn signal(value: Signal) -> &'static str {
         Signal::TailProbe => "tail_probe",
         Signal::BlackoutEntered => "blackout_entered",
         Signal::BlackoutLeft => "blackout_left",
+        Signal::PathWithdrawn => "path_withdrawn",
     }
 }
 

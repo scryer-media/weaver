@@ -289,7 +289,7 @@ fn apply_list_change(
 async fn save_list(
     ctx: &Context<'_>,
     mut accepted: store::Bootstrap,
-    names: Vec<store::Name>,
+    names: Vec<store::CheckedName>,
     upload: Option<Vec<u8>>,
 ) -> Result<bool> {
     mutate(runtime(ctx)?, move |runtime| async move {
@@ -301,7 +301,7 @@ async fn save_list(
             .any(|s| s.kind == store::SourceKind::Https && s.operator.is_none())
         {
             let saved = db.source_operators().await.map_err(unavailable)?;
-            accepted::list::keep_operators(&mut accepted, &saved);
+            accepted::list::keep_operators(&mut accepted, &saved)?;
         }
         if accepted
             .sources
@@ -562,10 +562,10 @@ impl I2pMutation {
 
     #[graphql(name = "setI2pName", guard = "AdminGuard")]
     async fn set_name(&self, ctx: &Context<'_>, input: I2pNameInput) -> Result<bool> {
-        let entry = input.entry()?.into_entry();
+        let entry = input.entry()?;
         mutate(runtime(ctx)?, move |runtime| async move {
             let db = runtime.network.i2p_store().map_err(unavailable)?;
-            let change = db.set_name(&entry).await;
+            let change = db.set_name(entry).await;
             Ok(apply_list_change(&runtime, change))
         })
         .await

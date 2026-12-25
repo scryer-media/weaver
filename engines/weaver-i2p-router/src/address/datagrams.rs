@@ -104,24 +104,6 @@ pub(crate) struct Outgoing {
 }
 
 impl Outgoing {
-    #[cfg(test)]
-    pub(super) fn new(
-        peer: DestHash,
-        (from_port, to_port): (u16, u16),
-        sender: Sender,
-        payload: &[u8],
-        charge: Charge,
-    ) -> Self {
-        Self {
-            peer,
-            from_port,
-            to_port,
-            sender,
-            payload: Bytes::copy_from_slice(payload),
-            _charge: charge,
-        }
-    }
-
     /// The Data payload: the datagram, signed when asked, in its envelope.
     /// A raw one is the payload as it was given.
     pub(super) fn seal(&self, local: &Local) -> std::result::Result<Bytes, datagram::Error> {
@@ -442,16 +424,6 @@ impl Ports {
                 }));
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn bound(&self) -> usize {
-        self.bound.len()
-    }
-
-    #[cfg(test)]
-    pub(super) fn unreported(&self, loss: DatagramLoss) -> u32 {
-        self.lost[loss.id()]
     }
 }
 

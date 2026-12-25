@@ -281,7 +281,6 @@ impl FakeEndpoint {
         self.state.send_replace(SessionState::Up(LocalSession {
             generation,
             destination,
-            hybrid_requested: false,
         }));
     }
 

@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     bootstrap::tests::{Files, signer},
     directory::Verified,
-    driver::{Configured, Demand, Settings, Shutdown},
+    driver::{Configured, Settings, Shutdown},
     recovery::{Recovery, tests::Fake},
     relay::Options,
     tunnels::Owner,
@@ -93,10 +93,7 @@ async fn exercise() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
     )?;
-    let mut active = router
-        .activate(&mut env, Demand::default(), false)
-        .await?
-        .ok_or("relay not activated")?;
+    let mut active = router.activate(&mut env, false).await?;
     active.private_relay_record();
     let ms = wall(&env)?;
     let verified =

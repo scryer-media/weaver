@@ -82,7 +82,7 @@ const LIMIT: usize = SendLimit::VALUES.len();
 const PATH: usize = PathChange::VALUES.len();
 const LEASE_END: usize = LookupEnd::VALUES.len();
 /// A garlic session event that is not an opening or an establishment.
-const GARLIC: usize = 4 + PHASE + STALL;
+const GARLIC: usize = 5 + PHASE + STALL;
 /// A tunnel test: passed, or missed on a direction.
 const TEST: usize = 1 + D;
 
@@ -205,6 +205,7 @@ pub enum Signal {
     TailProbe,
     BlackoutEntered,
     BlackoutLeft,
+    PathWithdrawn,
 }
 
 impl Signal {
@@ -215,6 +216,7 @@ impl Signal {
         Self::TailProbe,
         Self::BlackoutEntered,
         Self::BlackoutLeft,
+        Self::PathWithdrawn,
     ];
     fn id(self) -> usize {
         match self {
@@ -224,6 +226,7 @@ impl Signal {
             Self::TailProbe => 3,
             Self::BlackoutEntered => 4,
             Self::BlackoutLeft => 5,
+            Self::PathWithdrawn => 6,
         }
     }
 }
@@ -357,8 +360,9 @@ fn garlic(event: Garlic) -> Option<usize> {
         Garlic::Exhausted => Some(1),
         Garlic::Terminated => Some(2),
         Garlic::Displaced => Some(3),
-        Garlic::Expired { phase } => Some(4 + phase.id()),
-        Garlic::Stalled { cause } => Some(4 + PHASE + cause.id()),
+        Garlic::StepDeferred => Some(4),
+        Garlic::Expired { phase } => Some(5 + phase.id()),
+        Garlic::Stalled { cause } => Some(5 + PHASE + cause.id()),
     }
 }
 
@@ -374,6 +378,7 @@ pub fn garlic_events() -> impl Iterator<Item = Garlic> {
         Garlic::Exhausted,
         Garlic::Terminated,
         Garlic::Displaced,
+        Garlic::StepDeferred,
     ]
     .into_iter()
     .chain(
@@ -485,7 +490,11 @@ impl Events {
             Event::NetDb(netdb) => self.netdb(netdb),
             Event::Build(build) => self.build(build),
             Event::Reseed(reseed) => self.reseed(reseed),
-            Event::Garlic(event) => self.garlic(event),
+            Event::Garlic(event) => {
+                if !self.garlic(event) {
+                    return;
+                }
+            }
             Event::Lease(event) => {
                 if !self.lease(event) {
                     return;
@@ -608,7 +617,9 @@ impl Events {
         }
     }
 
-    fn garlic(&self, event: Garlic) {
+    /// Counts a session event; true when it also joins the ring. A deferred
+    /// key step may come with every message, so it is counted only.
+    fn garlic(&self, event: Garlic) -> bool {
         match event {
             Garlic::Opened { by } => self.garlic_opened.add(by.id(), 1),
             Garlic::Established { by, ms } => self.garlic_establish_ms.observe(by.id(), ms),
@@ -618,6 +629,7 @@ impl Events {
                 }
             }
         }
+        event != Garlic::StepDeferred
     }
 
     /// Counts a lease-set event; true when it also joins the ring.
@@ -722,6 +734,7 @@ impl Events {
                     StreamSignal::TailProbe => (Signal::TailProbe, false),
                     StreamSignal::BlackoutEntered => (Signal::BlackoutEntered, true),
                     StreamSignal::BlackoutLeft => (Signal::BlackoutLeft, true),
+                    StreamSignal::PathWithdrawn => (Signal::PathWithdrawn, false),
                 };
                 self.signal(signal, u64::from(count), ringed)
             }
@@ -1174,6 +1187,21 @@ mod tests {
     }
 
     #[test]
+    fn a_deferred_key_step_is_counted_and_left_out_of_the_ring() {
+        let events = Events::new();
+        for event in [
+            Garlic::StepDeferred,
+            Garlic::StepDeferred,
+            Garlic::Restarted,
+        ] {
+            events.record(&Event::Garlic(event), 1);
+        }
+        assert_eq!(events.garlic_events(Garlic::StepDeferred), 2);
+        let recent: Vec<_> = events.recent().into_iter().map(|(_, e)| e).collect();
+        assert_eq!(recent, [Event::Garlic(Garlic::Restarted)]);
+    }
+
+    #[test]
     fn dial_ends_land_in_their_counters_and_only_the_failures_in_the_ring() {
         let events = Events::new();
         let dialled = |end, count| Event::Stream(Stream::Dialled { end, count });
@@ -1214,6 +1242,10 @@ mod tests {
             Stream::Signal {
                 signal: StreamSignal::Timeout,
                 count: 2,
+            },
+            Stream::Signal {
+                signal: StreamSignal::PathWithdrawn,
+                count: 3,
             },
             Stream::Lost {
                 rule: LossRule::Tail,
@@ -1272,6 +1304,7 @@ mod tests {
         }
         events.record(&moved, 2);
         assert_eq!(events.stream_signals(Signal::Timeout), 2);
+        assert_eq!(events.stream_signals(Signal::PathWithdrawn), 3);
         assert_eq!(events.stream_signals(Signal::BlackoutEntered), 1);
         assert_eq!(events.stream_signals(Signal::BlackoutLeft), 0);
         assert_eq!(events.stream_losses(LossRule::Tail), 1);

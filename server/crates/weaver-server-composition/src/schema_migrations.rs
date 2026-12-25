@@ -30,6 +30,8 @@ pub(crate) mod history_release_name_v87;
 pub(crate) mod history_retention_v89;
 pub(crate) mod history_search_key_v88;
 mod history_swept_v91;
+#[cfg(test)]
+pub(crate) mod i2p_source_kinds_v201;
 pub(crate) mod networking_bandwidth_v94;
 pub(crate) mod nzb_tables_v85;
 pub(crate) mod proxy_dns_v125;
@@ -1974,7 +1976,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 200);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 201);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

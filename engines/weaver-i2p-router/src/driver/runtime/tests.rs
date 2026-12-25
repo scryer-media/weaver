@@ -12,6 +12,30 @@ use tokio::sync::Notify;
 mod first_tunnels;
 
 impl Active<'_> {
+    pub(crate) fn next_maintenance(&self) -> Option<Instant> {
+        self.maintenance_deadline(true)
+    }
+
+    /// What a turn does first: the hidden record's signing, when due.
+    pub(crate) async fn turn_signs_hidden(&mut self, env: &impl Env, now: Instant) {
+        self.refresh_hidden(env, &mut [None, None], now).await;
+    }
+
+    pub(crate) async fn drive<E: Env + Clone + Sync>(
+        &mut self,
+        env: &mut E,
+        requests: Requests,
+        signers: Vec<Signer>,
+        stop: watch::Receiver<bool>,
+        status: &watch::Sender<Diagnostics>,
+    ) -> Result<()> {
+        let (_updates, changes) = tokio::sync::mpsc::channel(1);
+        self.drive_with_updates(env, requests, signers, stop, status, changes)
+            .await
+    }
+}
+
+impl Active<'_> {
     /// The private reference routers have SSU2 disabled and cannot run
     /// peer tests. Keep their seeded reachable identity on NTCP2 only.
     pub(crate) fn private_relay_record(&self) {
@@ -133,6 +157,16 @@ fn fixture_at(
     memory_mib: u32,
 ) -> (Simulation, Clock, SimNet, Configured) {
     let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    fixture_in(sim, port, relay, store, memory_mib)
+}
+
+fn fixture_in(
+    sim: Simulation,
+    port: Arc<dyn Bootstrap>,
+    relay: bool,
+    store: Arc<dyn RouterStore>,
+    memory_mib: u32,
+) -> (Simulation, Clock, SimNet, Configured) {
     let clock = Clock(Arc::new(Mutex::new(sim.env(7))));
     let addr = ([192, 0, 2, 2], 14444).into();
     let net = sim.router(
@@ -216,7 +250,10 @@ async fn relay_stays_bound_through_wind_down_while_hidden_router_goes_idle() {
         let port = Arc::new(Held::default());
         let (sim, clock, net, configured) = configured_fixture(port.clone(), relay);
         let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
-        let control = configured.serve(clock, vec![signer]).await.unwrap();
+        let control = configured
+            .serve_guarded(clock, vec![signer], ())
+            .await
+            .unwrap();
         let mut status = control.diagnostics();
         port.started.notified().await;
         sim.advance(Duration::from_secs(1261));
@@ -313,7 +350,7 @@ async fn a_failed_random_source_stops_the_router_with_its_own_error_and_no_panic
         fixture_with_store(Arc::new(Held::default()), true, store.clone());
     let env = Sourceless::new(clock, true);
     assert!(matches!(
-        configured.serve(env, vec![]).await,
+        configured.serve_guarded(env, vec![], ()).await,
         Err(Error::Random)
     ));
     assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
@@ -325,7 +362,10 @@ async fn a_failed_random_source_stops_the_router_with_its_own_error_and_no_panic
     let env = Sourceless::new(clock, false);
     let failed = env.failed.clone();
     let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
-    let control = configured.serve(env, vec![signer]).await.unwrap();
+    let control = configured
+        .serve_guarded(env, vec![signer], ())
+        .await
+        .unwrap();
     let mut status = control.diagnostics();
     port.started.notified().await;
     failed.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -347,7 +387,11 @@ async fn a_source_that_fails_on_the_identity_draw_commits_nothing_and_stays_refu
     let env = Sourceless::new(clock.clone(), false);
     // The check passes; the first draw after it, the identity's, fails.
     env.fail_next.store(true, Relaxed);
-    let failure = configured.serve(env.clone(), vec![]).await.err().unwrap();
+    let failure = configured
+        .serve_guarded(env.clone(), vec![], ())
+        .await
+        .err()
+        .unwrap();
     assert!(matches!(failure, Error::Storage(recovery::Error::Random)));
     assert_eq!(
         State::failure(&failure),
@@ -363,7 +407,7 @@ async fn a_source_that_fails_on_the_identity_draw_commits_nothing_and_stays_refu
         fixture_with_store(Arc::new(Held::default()), true, store.clone());
     let drawn = env.draws.load(Relaxed);
     assert!(matches!(
-        configured.serve(env.clone(), vec![]).await,
+        configured.serve_guarded(env.clone(), vec![], ()).await,
         Err(Error::Random)
     ));
     assert_eq!(env.draws.load(Relaxed), drawn);
@@ -375,7 +419,7 @@ async fn a_source_that_fails_on_the_identity_draw_commits_nothing_and_stays_refu
 async fn relay_without_sources_is_blocked_before_binding() {
     let (_, clock, net, configured) =
         configured_fixture(Arc::new(crate::acceptance::Empty::default()), true);
-    let control = configured.serve(clock, vec![]).await.unwrap();
+    let control = configured.serve_guarded(clock, vec![], ()).await.unwrap();
     assert_eq!(
         control.diagnostics().borrow().state,
         State::Blocked(Reason::NeedsSources)
@@ -397,18 +441,7 @@ async fn blocked_router_rejects_queued_opens_and_a_new_source_starts_a_fresh_gen
         false,
         store.clone(),
     );
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let (handle, requests) = active.addresses(1).unwrap();
     let mut open = Box::pin(handle.open_address(Default::default()));
     assert!(futures::poll!(&mut open).is_pending());
@@ -441,7 +474,7 @@ async fn blocked_router_rejects_queued_opens_and_a_new_source_starts_a_fresh_gen
     let source = Arc::new(Held::default());
     let (_, clock, _, next) = fixture_with_store(source.clone(), false, store);
     let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
-    let control = next.serve(clock, vec![signer]).await.unwrap();
+    let control = next.serve_guarded(clock, vec![signer], ()).await.unwrap();
     source.started.notified().await;
     assert!(!control.is_finished());
     assert!(matches!(
@@ -461,7 +494,10 @@ async fn blocked_router_rejects_queued_opens_and_a_new_source_starts_a_fresh_gen
 #[tokio::test]
 async fn empty_sources_never_bind_an_outbound_socket() {
     let (clock, net, configured) = fixture(Arc::new(crate::acceptance::Empty::default()));
-    let control = configured.serve(clock, Vec::new()).await.unwrap();
+    let control = configured
+        .serve_guarded(clock, Vec::new(), ())
+        .await
+        .unwrap();
     assert_eq!(
         control.diagnostics().borrow().state,
         State::Blocked(Reason::NeedsSources)
@@ -478,7 +514,10 @@ async fn revocation_and_clean_stop_cancel_bootstrap_and_fence_address_handles() 
         let port = Arc::new(Held::default());
         let (clock, net, configured) = fixture(port.clone());
         let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
-        let control = configured.serve(clock, vec![signer]).await.unwrap();
+        let control = configured
+            .serve_guarded(clock, vec![signer], ())
+            .await
+            .unwrap();
         let mut status = control.diagnostics();
         let handle = control.handle().clone();
         port.started.notified().await;
@@ -509,7 +548,10 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
     let (_, clock, net, configured) = configured_fixture(port.clone(), true);
     let budget = configured.budget();
     let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
-    let control = configured.serve(clock, vec![signer]).await.unwrap();
+    let control = configured
+        .serve_guarded(clock, vec![signer], ())
+        .await
+        .unwrap();
     port.started.notified().await;
     let mut settings = control.initial;
     settings.limits.inbound_kib = Some(60);
@@ -574,18 +616,9 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
 #[tokio::test]
 async fn a_reset_arrival_never_pauses_accepting_exhaustion_does_and_a_dead_listener_is_rebound() {
     let (_, mut clock, net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let now = clock.now();
     assert_eq!(net.bindings().tcp, 1);
-    // The diagnostics name the interface the route's limit came from.
-    assert_eq!(
-        active.diagnostics(Owner::Router).interfaces,
-        [Some("en7".into()), None]
-    );
     // A peer that resets after its SYN neither drops the listener nor
     // pauses accepting.
     let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
@@ -618,11 +651,7 @@ async fn a_reset_arrival_never_pauses_accepting_exhaustion_does_and_a_dead_liste
 #[tokio::test]
 async fn losing_a_listener_withdraws_the_record_and_retries_the_saved_port() {
     let (_, mut clock, net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let now = clock.now();
     let mut state = StateLoop::new(now);
     let mut occupied = active.listener.take();
@@ -657,13 +686,31 @@ async fn losing_a_listener_withdraws_the_record_and_retries_the_saved_port() {
 }
 
 #[tokio::test]
+async fn an_unproven_relay_that_is_due_to_publish_signs_and_sends_nothing() {
+    let (_, mut clock, _net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    let (_, slot) = network::Network::open(&mut active, Family::V4, now)
+        .unwrap()
+        .unwrap()
+        .await;
+    let mut hubs = [slot, None];
+    assert!(active.relay.publication_due(now));
+    let ms = tcp::wall(&clock).unwrap();
+    active.service_network(&mut state, &mut hubs, &mut clock, now, ms);
+    assert!(!active.reachable);
+    assert!(state.publication.is_none() && state.signed.is_none());
+    assert!(matches!(
+        active.shutdown(&clock).await.unwrap(),
+        Shutdown::Stopped
+    ));
+}
+
+#[tokio::test]
 async fn terminal_udp_failure_retires_only_the_failed_family_and_schedules_a_fresh_bind() {
     let (sim, mut clock, net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let now = clock.now();
     let mut state = StateLoop::new(now);
     state.bind_at = [None, None];
@@ -722,11 +769,7 @@ async fn terminal_udp_failure_retires_only_the_failed_family_and_schedules_a_fre
 async fn owner_updates_both_transport_meters_and_advertised_tier() {
     let (_, mut clock, _, mut configured) = configured_fixture(Arc::new(Held::default()), true);
     let mut next = configured.settings;
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let now = clock.now();
     let mut state = StateLoop::new(now);
     assert_eq!(active.tier, Some(b'X'));
@@ -793,11 +836,7 @@ fn handshake_pressure_leaves_each_begun_handshake_its_next_step() {
 async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() {
     use crate::{AddressSource, RouterNet};
     let (sim, mut clock, _, mut configured) = configured_fixture(Arc::new(Held::default()), true);
-    let active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let active = configured.activate(&mut clock, false).await.unwrap();
     let addr = ([192, 0, 2, 3], 14444).into();
     let route = RouteKey([1; 32]);
     let net = Arc::new(sim.router(
@@ -934,18 +973,7 @@ async fn a_dense_directory_on_its_schedule_never_stalls_but_unanswered_lookups_d
 async fn exploratory_lookups_that_time_out_stall_the_directory() {
     let (sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), false);
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let ms = tcp::wall(&clock).unwrap();
     let mut state = StateLoop::new(clock.now());
     state.idle = None;
@@ -1009,18 +1037,7 @@ async fn driver_yields_by_time_and_work_and_coalesces_idle_maintenance() {
 async fn hidden_router_signs_its_handshake_record_again_every_half_hour() {
     let (sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), false);
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let published = |record: Bytes| {
         Verified::parse(record, tcp::wall(&clock).unwrap())
             .unwrap()
@@ -1054,18 +1071,7 @@ async fn hidden_router_signs_its_handshake_record_again_every_half_hour() {
 #[tokio::test]
 async fn idle_paths_park_until_a_record_or_demand_arrives() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let now = clock.now();
     let mut state = StateLoop::new(now);
     assert_eq!(state.path_deadline(0, now), Some(now + CLOSE_PATHS));
@@ -1134,18 +1140,7 @@ fn exploration_rounds_and_intervals_follow_i2pd() {
 #[tokio::test]
 async fn referrals_wait_for_their_own_timer_and_a_full_round_is_kept() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let hidden = Verified::parse(active.hidden.clone(), tcp::wall(&clock).unwrap()).unwrap();
     active.directory().bootstrap(hidden).unwrap();
     let now = clock.now();
@@ -1179,18 +1174,7 @@ async fn referrals_wait_for_their_own_timer_and_a_full_round_is_kept() {
 #[tokio::test]
 async fn a_link_dial_never_shapes_hop_history() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     // A peer the directory holds, so a hop observation would be kept.
     let record = Verified::parse(active.hidden.clone(), tcp::wall(&clock).unwrap()).unwrap();
     let peer = record.hash();
@@ -1245,18 +1229,7 @@ async fn a_link_dial_never_shapes_hop_history() {
 #[tokio::test]
 async fn a_dial_that_fails_after_its_entry_aged_out_still_backs_the_router_off() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let peer = RouterHash::new([9; 32]);
     let mut state = StateLoop::new(clock.now());
     // The dial outlived its 35 second entry; its result still counts.
@@ -1280,18 +1253,7 @@ async fn a_dial_that_fails_after_its_entry_aged_out_still_backs_the_router_off()
 #[tokio::test]
 async fn an_ntcp2_dial_that_fails_after_the_router_connected_in_backs_nothing_off() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let peer = RouterHash::new([9; 32]);
     let mut state = StateLoop::new(clock.now());
     state.links.connecting.insert(
@@ -1321,11 +1283,7 @@ async fn an_ntcp2_dial_that_fails_after_the_router_connected_in_backs_nothing_of
 async fn ssu2_dial_times_out(linked: bool) -> bool {
     let (sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), true);
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let now = clock.now();
     let (_, slot) = network::Network::open(&mut active, Family::V4, now)
         .unwrap()
@@ -1378,18 +1336,7 @@ async fn an_ssu2_dial_that_fails_after_the_router_connected_in_backs_nothing_off
 #[tokio::test]
 async fn fallback_dials_past_the_cap_wait_for_the_next_pass() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let active = configured.activate(&mut clock, false).await.unwrap();
     let mut state = StateLoop::new(clock.now());
     for n in 0..12 {
         state.links.connecting.insert(
@@ -1428,11 +1375,7 @@ async fn fallback_dials_past_the_cap_wait_for_the_next_pass() {
 #[tokio::test]
 async fn relay_dispatches_both_long_build_formats_to_verification() {
     let (_, mut clock, _net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), true)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, true).await.unwrap();
     let port = Port::new(&active, RouterHash::new([1; 32]), None).unwrap();
     let mut state = StateLoop::new(clock.now());
     let mut records = [0; 1 + 8 * 528];
@@ -1465,18 +1408,7 @@ async fn relay_dispatches_both_long_build_formats_to_verification() {
 #[tokio::test]
 async fn independent_session_lifetimes_and_no_directory_oracle() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let mut a = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut a = configured.activate(&mut clock, false).await.unwrap();
     let peer = RouterHash::new([1; 32]);
     let tcp = Port::new(&a, peer, None).unwrap();
     let mut state = StateLoop::new(clock.now());
@@ -1550,18 +1482,7 @@ async fn independent_session_lifetimes_and_no_directory_oracle() {
 async fn a_packet_record_enters_only_as_the_senders_own_or_a_vouched_third_party() {
     use weaver_i2p_proto::ssu2::packet::{Block, PeerTest};
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let active = configured.activate(&mut clock, false).await.unwrap();
     let ms = tcp::wall(&clock).unwrap();
     let record = || Verified::parse(active.hidden.clone(), ms).unwrap();
     let hash = record().hash();
@@ -1598,18 +1519,7 @@ async fn a_packet_record_enters_only_as_the_senders_own_or_a_vouched_third_party
 #[tokio::test]
 async fn an_address_opened_published_and_retired_is_counted_once_each() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let (handle, mut requests) = active.addresses(1).unwrap();
     let mut opening = Box::pin(handle.open_address(Default::default()));
     assert!(futures::poll!(&mut opening).is_pending());
@@ -1728,11 +1638,7 @@ fn poll_jobs(state: &mut StateLoop) {
 async fn routers_on_both_transports_get_first_dials_on_both() {
     let (sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), true);
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let now = clock.now();
     let (_, slot) = network::Network::open(&mut active, Family::V4, now)
         .unwrap()
@@ -1778,11 +1684,7 @@ async fn routers_on_both_transports_get_first_dials_on_both() {
 async fn a_router_with_dead_ssu2_is_reached_over_ntcp2_on_fallback_and_then_directly() {
     let (sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), true);
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let now = clock.now();
     let (_, slot) = network::Network::open(&mut active, Family::V4, now)
         .unwrap()
@@ -1883,7 +1785,10 @@ async fn each_reseed_pass_of_a_running_router_draws_its_own_source_order() {
         let (sim, _, _net, configured) = configured_fixture(Arc::new(Order(asked)), true);
         let clock = Clock(Arc::new(Mutex::new(sim.env(seed))));
         let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
-        let control = configured.serve(clock, vec![signer]).await.unwrap();
+        let control = configured
+            .serve_guarded(clock, vec![signer], ())
+            .await
+            .unwrap();
         let mut status = control.diagnostics();
         for pass in 1..=PASSES {
             // The end of a pass is reported on the router's next turn.
@@ -1915,6 +1820,106 @@ async fn each_reseed_pass_of_a_running_router_draws_its_own_source_order() {
         first_asked.push(firsts[0]);
     }
     assert_ne!(first_asked[0], first_asked[1]);
+}
+
+/// A router with both signed reseed fixtures as its sources, started
+/// `age_ms` after the archives' time.
+fn reseeding(age_ms: u64, store: Arc<dyn RouterStore>) -> (Simulation, Clock, SimNet, Configured) {
+    use bootstrap::tests::{Files, NOW};
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW + age_ms));
+    fixture_in(sim, Arc::new(Files(&[1, 2])), false, store, 64)
+}
+
+#[tokio::test]
+async fn a_reseed_is_imported_and_counted_whether_its_records_are_fresh_or_days_old() {
+    use crate::driver::SeedPass;
+    // A reseed file is old by nature; two days is well within its window.
+    for age_ms in [0, 2 * 86_400_000] {
+        let (_, clock, _net, configured) =
+            reseeding(age_ms, Arc::new(recovery::tests::Fake::default()));
+        let signers = vec![bootstrap::tests::signer()];
+        let control = configured.serve_guarded(clock, signers, ()).await.unwrap();
+        let mut reports = control.diagnostics();
+        let status = reports
+            .wait_for(|s| s.bootstrap.succeeded + s.bootstrap.failed > 0)
+            .await
+            .unwrap()
+            .clone();
+        assert_eq!(status.known_routers, 2, "{age_ms}");
+        let totals = status.bootstrap;
+        assert_eq!(
+            (totals.succeeded, totals.failed, totals.imported),
+            (1, 0, 2),
+            "{age_ms}"
+        );
+        assert_eq!(
+            status.seed_passes.last(),
+            Some(SeedPass {
+                succeeded: true,
+                imported: 2,
+                report: bootstrap::Report {
+                    tried: 2,
+                    productive: 2,
+                    skipped: bootstrap::Skipped::default(),
+                },
+            }),
+            "{age_ms}"
+        );
+        control.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn signed_bootstrap_to_clean_restart_and_an_identity_reset_that_keeps_the_routers() {
+    use crate::driver::steps;
+    let store = Arc::new(recovery::tests::Fake::default());
+    let (_, mut clock, _net, mut configured) = reseeding(0, store.clone());
+    let first = configured.activate(&mut clock, false).await.unwrap();
+    let hash = first.hash();
+    assert_eq!(first.known(), 0);
+    assert!(matches!(
+        first.shutdown(&clock).await.unwrap(),
+        Shutdown::Stopped
+    ));
+    let signers = vec![bootstrap::tests::signer()];
+    let control = configured
+        .serve_guarded(clock, signers.clone(), ())
+        .await
+        .unwrap();
+    let mut reports = control.diagnostics();
+    let totals = reports
+        .wait_for(|s| s.bootstrap.succeeded + s.bootstrap.failed > 0)
+        .await
+        .unwrap()
+        .bootstrap;
+    assert_eq!(
+        (totals.succeeded, totals.imported, totals.single_source),
+        (1, 2, 0)
+    );
+    control.shutdown().await.unwrap();
+    let saved = store.load_routers(None, recovery::PAGE).await.unwrap();
+    assert_eq!(saved.rows.len(), 2);
+
+    let (sim, _, net, mut configured) = reseeding(0, store.clone());
+    // Randomness of its own, not the first run's again.
+    let mut clock = Clock(Arc::new(Mutex::new(sim.env(8))));
+    let mut second = configured.activate(&mut clock, false).await.unwrap();
+    assert_eq!(second.hash(), hash);
+    assert_eq!(second.known(), 2);
+    // Neither signed fixture advertises a dialable directory router.
+    assert!(!second.directory().has_direct_floodfill());
+    assert!(matches!(
+        second.shutdown(&clock).await.unwrap(),
+        Shutdown::Stopped
+    ));
+    let mut reset = configured.activate(&mut clock, true).await.unwrap();
+    assert_ne!(reset.hash(), hash);
+    assert_eq!(reset.known(), 2);
+    net.change(None);
+    assert!(matches!(
+        steps::seed(&mut reset, &clock, &signers).await,
+        Err(Error::Route)
+    ));
 }
 
 #[test]
@@ -1968,11 +1973,7 @@ async fn a_router_whose_learned_rows_aged_out_holds_its_idle_bytes_again() {
     let (sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), true);
     let budget = configured.budget();
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let used = || Class::ALL.map(|class| budget.used(class));
     assert_eq!(used(), IDLE);
     for host in 10..10 + 2 * crate::driver::MIN_KNOWN as u8 {
@@ -1998,11 +1999,7 @@ async fn an_idle_router_holds_the_same_bytes_at_every_ceiling() {
             mib,
         );
         let budget = configured.budget();
-        let active = configured
-            .activate(&mut clock, Demand::default(), false)
-            .await
-            .unwrap()
-            .unwrap();
+        let active = configured.activate(&mut clock, false).await.unwrap();
         let used = Class::ALL.map(|class| budget.used(class));
         assert_eq!(used, IDLE, "{mib} MiB");
         // Moving the ceiling of an idle router changes none of it.
@@ -2020,18 +2017,7 @@ async fn an_idle_router_holds_the_same_bytes_at_every_ceiling() {
 async fn an_exploratory_target_waits_for_its_dialled_floodfill_to_link() {
     let (_sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), false);
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let ms = tcp::wall(&clock).unwrap();
     for seed in 1..=12 {
         let record = crate::directory::tests::floodfill_at(seed, ms, ms);
@@ -2085,18 +2071,7 @@ async fn an_exploratory_target_waits_for_its_dialled_floodfill_to_link() {
 async fn an_exploratory_target_goes_to_the_nearest_linked_floodfill_at_its_bound() {
     let (sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), false);
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let ms = tcp::wall(&clock).unwrap();
     let mut floodfills = Vec::new();
     for seed in 1..=12 {
@@ -2169,18 +2144,7 @@ async fn an_exploratory_target_goes_to_the_nearest_linked_floodfill_at_its_bound
 async fn an_exploratory_target_with_no_linked_floodfill_is_let_go_at_its_bound() {
     let (sim, mut clock, _net, mut configured) =
         configured_fixture(Arc::new(Held::default()), false);
-    let mut active = configured
-        .activate(
-            &mut clock,
-            Demand {
-                downloading: 1,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let ms = tcp::wall(&clock).unwrap();
     for seed in 1..=12 {
         let record = crate::directory::tests::floodfill_at(seed, ms, ms);
@@ -2198,21 +2162,4 @@ async fn an_exploratory_target_with_no_linked_floodfill_is_let_go_at_its_bound()
     state.explore(&mut active, &mut clock, &mut dial).unwrap();
     assert!(state.exploring.is_empty());
     assert!(state.lookups.is_empty());
-}
-
-#[tokio::test]
-async fn diagnostics_debug_shows_an_interface_only_as_present() {
-    let (_, mut clock, _net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
-    let active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
-    let mut report = active.diagnostics(Owner::Router);
-    report.interfaces = [Some("en7secret".into()), Some("wg-hidden0".into())];
-    let text = format!("{report:?}");
-    assert!(!text.contains("en7") && !text.contains("wg-hidden0"));
-    assert!(text.contains("interfaces: [true, true]"));
-    report.interfaces = [None, Some("wg-hidden0".into())];
-    assert!(format!("{report:#?}").contains("interfaces: [\n        false,\n        true,\n    ]"));
 }

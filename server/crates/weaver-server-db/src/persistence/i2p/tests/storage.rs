@@ -7,7 +7,7 @@
 
 use super::*;
 use std::time::Instant;
-use weaver_i2p_router::{CHECKPOINT_BATCH, HISTORY_PAGE, ROUTER_INFO_MAX, ROUTER_PAGE};
+use weaver_i2p_router::{HISTORY_PAGE, ROUTER_INFO_MAX, ROUTER_PAGE};
 
 const ROUTERS: u32 = 5000;
 const HISTORY: u32 = 2600;
@@ -118,9 +118,8 @@ async fn read_directory(s: &SqlRouterStore, engine: &str, phase: &str, first: u3
     }
 }
 
-// Compare identical key ranges and update every counter in the same second.
-// Only the batch size changes between the two SQL transactions.
-async fn rewrite_history<const LIMIT: usize>(s: &SqlRouterStore, engine: &str, successes: u32) {
+// Updates every counter of one key range, in the same second.
+async fn rewrite_history(s: &SqlRouterStore, engine: &str, successes: u32) {
     let first = ROUNDS * ROTATE;
     let delta = Delta {
         history: (first..first + HISTORY)
@@ -129,9 +128,9 @@ async fn rewrite_history<const LIMIT: usize>(s: &SqlRouterStore, engine: &str, s
         ..Delta::default()
     };
     let start = Instant::now();
-    s.save_delta::<LIMIT>(delta).await.unwrap();
+    s.save_delta(delta).await.unwrap();
     let elapsed = start.elapsed();
-    let batch = LIMIT.min(history_batch(s));
+    let batch = history_batch(s);
     eprintln!(
         "directory_storage engine={engine} phase=history_checkpoint upserts={HISTORY} batch={batch} statements={} elapsed_us={}",
         (HISTORY as usize).div_ceil(batch),
@@ -206,8 +205,6 @@ pub(super) async fn profile(s: &SqlRouterStore) {
         elapsed.as_micros()
     );
     read_directory(s, engine, "after_churn", ROUNDS * ROTATE).await;
-    rewrite_history::<CHECKPOINT_BATCH>(s, engine, 1).await;
-    rewrite_history::<HISTORY_CHECKPOINT_BATCH>(s, engine, 2).await;
-    rewrite_history::<HISTORY_CHECKPOINT_BATCH>(s, engine, 3).await;
-    rewrite_history::<CHECKPOINT_BATCH>(s, engine, 4).await;
+    rewrite_history(s, engine, 1).await;
+    rewrite_history(s, engine, 2).await;
 }

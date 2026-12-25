@@ -13,10 +13,9 @@ const MOVE: usize = 1 << 20;
 /// Builds a restarted router may finish before its pools must be full.
 const BUILD_ALLOWANCE: u64 = 40;
 
-/// A lab router whose counters and limit samples are printed if the batch
+/// A lab router whose counters and stream limits are printed if the batch
 /// ends the cell at its budget.
 async fn router(fixture: &Arc<store::Fixture>) -> driver::Control {
-    sample_limits();
     let control = driver::Configured::new(
         lab_net().await,
         fixture.clone(),
@@ -24,7 +23,7 @@ async fn router(fixture: &Arc<store::Fixture>) -> driver::Control {
         driver::Settings::default(),
     )
     .unwrap()
-    .serve(tcp::tests::Lab, fixture.signers())
+    .serve_guarded(Watched::new(), fixture.signers(), ())
     .await
     .unwrap();
     report_on_term(control.diagnostics());
@@ -108,7 +107,12 @@ async fn send(address: &address::AddressHandle, sink: &mut Peer, target: DestHas
     sink.command("SINK").await;
     expect(sink, "ACCEPTING").await;
     let mut stream = match address
-        .connect_hash(target, 0, weaver_i2p_proto::session::Caller::SHARED)
+        .connect_first(
+            target,
+            0,
+            weaver_i2p_proto::session::Caller::SHARED,
+            weaver_i2p_proto::session::FirstBytes::NONE,
+        )
         .await
     {
         Ok(opened) => opened.stream,
@@ -132,7 +136,12 @@ async fn send_until_answered(
     let mut unanswered = 0;
     let mut stream = loop {
         match address
-            .connect_hash(target, 0, weaver_i2p_proto::session::Caller::SHARED)
+            .connect_first(
+                target,
+                0,
+                weaver_i2p_proto::session::Caller::SHARED,
+                weaver_i2p_proto::session::FirstBytes::NONE,
+            )
             .await
         {
             Ok(opened) => break opened.stream,
