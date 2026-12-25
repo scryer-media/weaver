@@ -53,7 +53,6 @@ async fn lab<'a>(sim: Simulation, mut clock: Clock, configured: &'a mut Configur
             FamilyCaps {
                 udp_payload_max: Some(1360),
                 inbound: Some((addr, AddressSource::Configured)),
-                ..Default::default()
             },
         );
         let caps = crate::RouterNet::capabilities(&net).borrow().clone();

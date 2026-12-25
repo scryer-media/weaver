@@ -35,7 +35,6 @@ pub(crate) fn private_net(
             ipv4: Some(FamilyCaps {
                 udp_payload_max: mtu,
                 inbound: None,
-                ..Default::default()
             }),
             ipv6: None,
         }),

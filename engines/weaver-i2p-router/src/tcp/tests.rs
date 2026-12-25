@@ -319,7 +319,6 @@ async fn handshake_records_and_revocation() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         },
     ));
     let two = Arc::new(sim.router(
@@ -328,7 +327,6 @@ async fn handshake_records_and_revocation() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: Some((b, AddressSource::Configured)),
-            ..Default::default()
         },
     ));
     let mut env = sim.env(749);
@@ -590,7 +588,6 @@ async fn stale_results_and_wrong_address_never_establish() {
     let caps = FamilyCaps {
         udp_payload_max: None,
         inbound: Some((a, AddressSource::Forwarded)),
-        ..Default::default()
     };
     let net = Arc::new(sim.router(a, ROUTE, caps.clone()));
     let budget = Budget::new(64).unwrap();
@@ -691,7 +688,6 @@ async fn early_data_and_replayed_request_are_rejected_before_reply() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: Some((addr, AddressSource::Forwarded)),
-            ..Default::default()
         },
     ));
     let client = sim.router(
@@ -700,7 +696,6 @@ async fn early_data_and_replayed_request_are_rejected_before_reply() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         },
     );
     let (wire, key) = identity(&mut env, Some(addr));
@@ -755,7 +750,6 @@ async fn one_source_cannot_hold_every_inbound_handshake() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: Some((addr, AddressSource::Forwarded)),
-            ..Default::default()
         },
     ));
     let client = |host: &str| {
@@ -765,7 +759,6 @@ async fn one_source_cannot_hold_every_inbound_handshake() {
             FamilyCaps {
                 udp_payload_max: None,
                 inbound: None,
-                ..Default::default()
             },
         )
     };
@@ -829,7 +822,6 @@ async fn a_transient_accept_failure_pauses_accepting_and_keeps_the_listener() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: Some((addr, AddressSource::Forwarded)),
-            ..Default::default()
         },
     ));
     let (wire, key) = identity(&mut env, Some(addr));

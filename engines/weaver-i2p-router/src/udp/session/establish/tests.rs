@@ -12,7 +12,7 @@ impl Link {
 impl Hub {
     /// The Retry token this router sends `addr` now, for a request whose
     /// connection IDs, as this router reads them, are `ids`.
-    pub(in crate::udp) fn retry_token(
+    pub(in super::super::super) fn retry_token(
         &mut self,
         env: &mut impl Env,
         addr: SocketAddr,
@@ -24,23 +24,23 @@ impl Hub {
     }
 
     /// Runs the upkeep each turn of `next` begins with.
-    pub(in crate::udp) fn upkeep_now(&mut self, env: &impl Env) {
+    pub(in super::super::super) fn upkeep_now(&mut self, env: &impl Env) {
         self.upkeep(env, env.now());
     }
 
     /// What the hub's tables and queues are charged.
-    pub(in crate::udp) fn storage(&self) -> usize {
+    pub(in super::super::super) fn storage(&self) -> usize {
         self.storage.bytes()
     }
 
     /// Whether no new handshake begins for want of Control bytes.
-    pub(in crate::udp) fn short(&self) -> bool {
+    pub(in super::super::super) fn short(&self) -> bool {
         self.core.short
     }
 
     /// Keeps the pending ids below `len` of `made`, as when the rest of
     /// `made` flights ended.
-    pub(in crate::udp) fn pend(&mut self, made: u64, len: u64) {
+    pub(in super::super::super) fn pend(&mut self, made: u64, len: u64) {
         let addr = SocketAddr::from(([10, 0, 0, 1], 1));
         for id in 0..made {
             self.core.pending.insert(id, addr);
@@ -52,12 +52,12 @@ impl Hub {
     }
 
     /// Counts one Retry towards `ip`'s prefix, as a spoofed source would.
-    pub(in crate::udp) fn track_prefix(&mut self, ip: IpAddr, now: Instant) {
+    pub(in super::super::super) fn track_prefix(&mut self, ip: IpAddr, now: Instant) {
         self.core.admission.prefixes.allow(ip, now);
     }
 
     /// Handles one datagram from `from` as the socket would.
-    pub(in crate::udp) fn receive_one(
+    pub(in super::super::super) fn receive_one(
         &mut self,
         env: &mut impl Env,
         from: SocketAddr,
@@ -67,18 +67,18 @@ impl Hub {
     }
 
     /// Datagrams waiting to be sent.
-    pub(in crate::udp) fn outgoing(&self) -> usize {
+    pub(in super::super::super) fn outgoing(&self) -> usize {
         self.core.out.len()
     }
 
     /// The New Token this router last issued to `addr`.
-    pub(in crate::udp) fn session_token(&self, addr: SocketAddr) -> Option<u64> {
+    pub(in super::super::super) fn session_token(&self, addr: SocketAddr) -> Option<u64> {
         self.core.admission.sessions.get(addr)
     }
 
     /// Whether one datagram from `from` began key agreement. The flight
     /// it began is dropped, so the next datagram from `from` is new.
-    pub(in crate::udp) fn admits(
+    pub(in super::super::super) fn admits(
         &mut self,
         env: &mut impl Env,
         from: SocketAddr,
@@ -92,7 +92,7 @@ impl Hub {
 
     /// Receives one batch through the gates `next` uses and handles the
     /// handshake input they admitted, without polling any job.
-    pub(in crate::udp) async fn receive_gated(&mut self, env: &mut impl Env) {
+    pub(in super::super::super) async fn receive_gated(&mut self, env: &mut impl Env) {
         let Ready::Received(count) = self.socket.drive(env, &[], true).await.unwrap() else {
             unreachable!("only reading");
         };
@@ -107,7 +107,7 @@ impl Hub {
 
     /// The meters of handshake input before and after a source proved
     /// its address, for this socket's family.
-    pub(in crate::udp) fn lanes(&self) -> (&tcp::Meter, &tcp::Meter) {
+    pub(in super::super::super) fn lanes(&self) -> (&tcp::Meter, &tcp::Meter) {
         let family = usize::from(self.core.limit.family == Family::V6);
         (
             &self.core.shared.udp_handshake[family],
@@ -116,12 +116,16 @@ impl Hub {
     }
 
     /// Whether a datagram from `from` began key agreement.
-    pub(in crate::udp) fn agreeing(&self, from: SocketAddr) -> bool {
+    pub(in super::super::super) fn agreeing(&self, from: SocketAddr) -> bool {
         self.jobs.contains_key(&from)
     }
 
     /// Stop after admission, before polling the verification job.
-    pub(in crate::udp) async fn admit_one(&mut self, env: &mut impl Env, source: SocketAddr) {
+    pub(in super::super::super) async fn admit_one(
+        &mut self,
+        env: &mut impl Env,
+        source: SocketAddr,
+    ) {
         let mut packet = None;
         self.socket
             .receive(env, |addr, wire, _| {
@@ -135,22 +139,25 @@ impl Hub {
         assert!(self.jobs.contains_key(&source));
     }
 
-    pub(in crate::udp) fn grants(&self) -> usize {
+    pub(in super::super::super) fn grants(&self) -> usize {
         self.core.admission.grants()
     }
     /// Moves due output into the queue and lists, per queued datagram,
     /// its address and the link it names.
-    pub(in crate::udp) fn queued(&mut self, env: &mut impl Env) -> Vec<(SocketAddr, Option<u64>)> {
+    pub(in super::super::super) fn queued(
+        &mut self,
+        env: &mut impl Env,
+    ) -> Vec<(SocketAddr, Option<u64>)> {
         self.core.drain(env).unwrap();
         self.core.out.iter().map(|d| (d.to, d.link)).collect()
     }
     /// New Tokens this router holds for its next sessions.
-    pub(in crate::udp) fn held(&self) -> usize {
+    pub(in super::super::super) fn held(&self) -> usize {
         self.core.held.len()
     }
 
     /// The bytes this route dropped, as its metrics count them.
-    pub(in crate::udp) fn discarded_bytes(&self) -> u64 {
+    pub(in super::super::super) fn discarded_bytes(&self) -> u64 {
         self.core.shared.metrics.discarded()
     }
 

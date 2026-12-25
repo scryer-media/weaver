@@ -23,7 +23,6 @@ fn net() -> SimNet {
         FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         },
     )
 }

@@ -165,7 +165,6 @@ pub(super) fn ipv4(generation: Generation) -> crate::Capabilities {
         ipv4: Some(crate::FamilyCaps {
             inbound: None,
             udp_payload_max: None,
-            ..Default::default()
         }),
         ipv6: None,
     }

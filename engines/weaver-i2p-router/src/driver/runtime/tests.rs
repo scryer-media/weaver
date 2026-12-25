@@ -175,7 +175,6 @@ fn fixture_in(
         FamilyCaps {
             udp_payload_max: Some(1360),
             inbound: relay.then_some((addr, crate::AddressSource::Configured)),
-            interface: Some("en7".into()),
         },
     );
     let configured = Configured::new(
@@ -845,7 +844,6 @@ async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() 
         FamilyCaps {
             udp_payload_max: Some(1360),
             inbound: Some((addr, AddressSource::Configured)),
-            ..Default::default()
         },
     ));
     let (signed, key, _) =
@@ -1591,7 +1589,6 @@ async fn two_transport_peer(sim: &Simulation, clock: &mut Clock, host: u8, ssu2:
         FamilyCaps {
             udp_payload_max: Some(1360),
             inbound: Some((addr, AddressSource::Configured)),
-            ..Default::default()
         },
     ));
     let (signed, key, _) =

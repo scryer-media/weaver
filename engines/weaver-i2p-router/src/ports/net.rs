@@ -147,8 +147,7 @@ pub struct Capabilities {
     pub ipv6: Option<FamilyCaps>,
 }
 
-// Addresses and interface names are never written: `RouteKey` and
-// `FamilyCaps` print none.
+// Addresses are never written: `RouteKey` and `FamilyCaps` print none.
 impl fmt::Debug for Capabilities {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Capabilities")
@@ -194,20 +193,14 @@ pub struct FamilyCaps {
     /// The address and port others reach this router at, and how it is
     /// known. None: none can. The router publishes no other address.
     pub inbound: Option<(SocketAddr, AddressSource)>,
-    /// The host interface whose MTU sets `udp_payload_max`, when the route
-    /// leaves through the host's own interfaces. None on a tunnel or a
-    /// proxy, or when no interface gave evidence.
-    pub interface: Option<String>,
 }
 
-// The inbound address and the interface name are never written: only how
-// the address is known, and whether an interface gave evidence.
+// The inbound address is never written, only how it is known.
 impl fmt::Debug for FamilyCaps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FamilyCaps")
             .field("udp_payload_max", &self.udp_payload_max)
             .field("inbound", &self.inbound.map(|(_, source)| source))
-            .field("interface", &self.interface.is_some())
             .finish()
     }
 }

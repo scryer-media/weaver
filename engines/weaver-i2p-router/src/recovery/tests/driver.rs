@@ -50,7 +50,6 @@ async fn relay_requires_both_route_capabilities_and_binds_on_the_saved_generatio
             FamilyCaps {
                 udp_payload_max: Some(payload),
                 inbound,
-                ..Default::default()
             },
         )));
         assert!(matches!(
@@ -65,7 +64,6 @@ async fn relay_requires_both_route_capabilities_and_binds_on_the_saved_generatio
         FamilyCaps {
             udp_payload_max: Some(1280),
             inbound: Some((addr, AddressSource::Configured)),
-            ..Default::default()
         },
     )));
     let mut active = router

@@ -523,7 +523,6 @@ mod tests {
         let caps = FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         };
         let path = Path {
             host: "source.example".into(),
@@ -777,7 +776,6 @@ mod tests {
                 Some(FamilyCaps {
                     udp_payload_max: None,
                     inbound: None,
-                    ..Default::default()
                 }),
                 None,
             );

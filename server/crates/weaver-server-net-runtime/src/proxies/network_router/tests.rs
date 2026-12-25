@@ -320,7 +320,6 @@ async fn saved_endpoint_must_belong_to_this_route_and_match_its_forwarding() {
         Some(FamilyCaps {
             udp_payload_max: Some(1332),
             inbound: Some((REMOTE.into(), AddressSource::Forwarded)),
-            ..Default::default()
         })
     );
     assert_eq!(account.held(), 1);
@@ -401,7 +400,6 @@ fn fixture(max: u16) -> (Arc<Sockets>, Arc<Wire>) {
     let v4 = FamilyCaps {
         udp_payload_max: Some(max),
         inbound: Some((REMOTE.into(), AddressSource::Forwarded)),
-        ..Default::default()
     };
     let sockets = Sockets::new(
         Arc::new(Leg(wire.clone())),
@@ -635,7 +633,6 @@ async fn ipv6_only_admits_public_unscoped_unicast_on_both_transports() {
         Some(FamilyCaps {
             udp_payload_max: Some(1312),
             inbound: None,
-            ..Default::default()
         }),
     );
     let udp = sockets.udp(Family::V6).await.unwrap().unwrap().value;
@@ -950,7 +947,6 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
             Some(FamilyCaps {
                 udp_payload_max: None,
                 inbound: Some((addr, AddressSource::Forwarded)),
-                ..Default::default()
             }),
             None,
         )

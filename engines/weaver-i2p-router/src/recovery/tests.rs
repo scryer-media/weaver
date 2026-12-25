@@ -251,7 +251,6 @@ fn caps(addr: SocketAddr) -> FamilyCaps {
     FamilyCaps {
         udp_payload_max: None,
         inbound: Some((addr, AddressSource::Configured)),
-        ..Default::default()
     }
 }
 

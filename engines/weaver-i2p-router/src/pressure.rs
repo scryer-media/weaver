@@ -310,7 +310,6 @@ impl Dual {
                 FamilyCaps {
                     udp_payload_max: Some(1400),
                     inbound: Some((address, AddressSource::Forwarded)),
-                    ..Default::default()
                 },
             )
         };
