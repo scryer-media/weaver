@@ -793,8 +793,16 @@ impl TorrentService {
                         return Err(error);
                     }
                 };
-                self.begin_added(torrent, &parsed, &left_out, &request.tags, Origin::Added)
-                    .await;
+                // On the heap, once an add: it holds the torrent and its first
+                // attach, and the caller's future would hold both.
+                Box::pin(self.begin_added(
+                    torrent,
+                    &parsed,
+                    &left_out,
+                    &request.tags,
+                    Origin::Added,
+                ))
+                .await;
                 Ok(job_id)
             }
             AddSource::Magnet(uri) => {
