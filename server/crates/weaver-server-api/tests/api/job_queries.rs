@@ -7,6 +7,7 @@ use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 use weaver_server_core::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use tokio_stream::{Stream, StreamExt};
@@ -1349,7 +1350,7 @@ async fn control_scope_deletes_completed_files_through_every_history_mutation() 
             std::fs::create_dir(&output_dir).unwrap();
             std::fs::write(output_dir.join("payload.bin"), b"delete me").unwrap();
             weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-                &output_dir,
+                &Location::local(&output_dir),
                 weaver_server_core::JobId(id),
             )
             .unwrap();
@@ -1421,7 +1422,7 @@ async fn admin_scope_deletes_completed_output_through_the_direct_path() {
     std::fs::create_dir(&output_dir).unwrap();
     std::fs::write(output_dir.join("payload.bin"), b"delete me").unwrap();
     weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-        &output_dir,
+        &Location::local(&output_dir),
         weaver_server_core::JobId(1),
     )
     .unwrap();
@@ -1450,7 +1451,7 @@ async fn authorized_durable_file_delete_removes_completed_output() {
     std::fs::write(output_dir.join("payload.bin"), b"delete me").unwrap();
     let mut row = sample_history_row(1, "durable-local", HistoryStatus::Complete, 101);
     weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-        &output_dir,
+        &Location::local(&output_dir),
         weaver_server_core::JobId(1),
     )
     .unwrap();
@@ -1976,7 +1977,7 @@ async fn an_open_job_page_sees_the_entry_archived() {
     std::fs::create_dir_all(&owned).unwrap();
     std::fs::write(owned.join("movie.mkv"), b"movie").unwrap();
     weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-        &owned,
+        &Location::local(&owned),
         weaver_server_core::JobId(1),
     )
     .unwrap();
@@ -2139,7 +2140,7 @@ async fn archive_history_answers_each_id_once_in_the_order_given() {
     std::fs::create_dir_all(&owned).unwrap();
     std::fs::write(owned.join("movie.mkv"), b"movie").unwrap();
     weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-        &owned,
+        &Location::local(&owned),
         weaver_server_core::JobId(1),
     )
     .unwrap();

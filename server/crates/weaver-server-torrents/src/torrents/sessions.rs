@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use weaver_server_disk::store::{Disk, Location};
 pub use weaver_torrent::IpRanges;
 use weaver_torrent::SessionLimits;
 use weaver_torrent::dht::DhtPersistenceConfig;
@@ -1819,12 +1820,15 @@ impl Sessions {
     > {
         let torrent = self.config();
         let dir = self.env.root_of(&torrent).join(plan.key.as_str());
-        tokio::fs::create_dir_all(&dir).await.map_err(|error| {
-            RouteFailure::with_detail(
-                TorrentRouteReason::StateDirectoryFailed,
-                RouteDetail::StateDirectory(Arc::new(error)),
-            )
-        })?;
+        Disk::local()
+            .create_dir_all(Location::local(&dir))
+            .await
+            .map_err(|error| {
+                RouteFailure::with_detail(
+                    TorrentRouteReason::StateDirectoryFailed,
+                    RouteDetail::StateDirectory(Arc::new(error.into())),
+                )
+            })?;
         // A session closing because its route's path changed lets its leg
         // go before this one's leg dials.
         self.closing.moved_released(plan).await;

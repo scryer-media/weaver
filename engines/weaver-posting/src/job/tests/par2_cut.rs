@@ -80,7 +80,7 @@ fn par2_ranges(nzb: &[u8], state: &ServerState) -> Vec<(String, u64, Vec<Range<u
 // The recovery packets of the rebuilt PAR2 file `path`.
 fn recovery_packets(path: &Path, slice: u64) -> Vec<Range<u64>> {
     let size = std::fs::metadata(path).unwrap().len();
-    recovery_starts(path, size)
+    recovery_starts(&LocalFiles::anywhere(), path, size)
         .unwrap()
         .into_iter()
         .map(|start| start..start + slice + RECOVERY_EXTRA)
@@ -155,7 +155,7 @@ fn expected_ranges(path: &Path, cut: CutStyle) -> Vec<Range<u64>> {
         CutStyle::Par2PacketAligned => FileParts::par2_aligned(
             size,
             MIN_ARTICLE_BYTES,
-            &recovery_starts(path, size).unwrap(),
+            &recovery_starts(&LocalFiles::anywhere(), path, size).unwrap(),
         ),
     }
     .unwrap();
@@ -259,10 +259,12 @@ fn only_a_par2_file_that_reads_as_packets_is_cut_at_them() {
     let root = dir("par2-cut-scan");
     let plan = planned(&root.0, 1, CutStyle::Par2PacketAligned);
     let staging = dir("par2-cut-scan-staging");
+    let files = LocalFiles::new(&staging.0);
     let staged = create_par2(
         &plan.files,
         &Par2Request {
-            staging: &staging.0,
+            source: &source_of(&plan),
+            staging: &files,
             stem: "set",
             shape: plan.par2.as_ref().unwrap(),
             memory_limit: 16 * 1024 * 1024,
@@ -274,32 +276,33 @@ fn only_a_par2_file_that_reads_as_packets_is_cut_at_them() {
     .unwrap();
     let mut volume = staged.last().unwrap().clone();
     let aligned = CutStyle::Par2PacketAligned;
-    let starts = aligned_starts(SetKind::Par2, aligned, &volume).unwrap();
+    let starts = aligned_starts(&files, SetKind::Par2, aligned, &volume).unwrap();
     assert!(starts.is_some_and(|starts| starts.len() > 1));
     for (kind, cut) in [
         (SetKind::Par2, CutStyle::Fixed),
         (SetKind::Par3, CutStyle::Fixed),
         (SetKind::Par3, aligned),
     ] {
-        assert_eq!(aligned_starts(kind, cut, &volume).unwrap(), None);
+        assert_eq!(aligned_starts(&files, kind, cut, &volume).unwrap(), None);
     }
 
-    let data = std::fs::read(&volume.path).unwrap();
+    let path = staging.0.join(&volume.name);
+    let data = std::fs::read(&path).unwrap();
     let mut wrong_magic = data.clone();
     wrong_magic[0] ^= 0xff;
     let mut bad_length = data.clone();
     bad_length[8] ^= 0x01;
     for bad in [&data[..data.len() - 4], &wrong_magic, &bad_length] {
-        std::fs::write(&volume.path, bad).unwrap();
+        std::fs::write(&path, bad).unwrap();
         volume.size = bad.len() as u64;
         assert_eq!(
-            aligned_starts(SetKind::Par2, aligned, &volume).unwrap(),
+            aligned_starts(&files, SetKind::Par2, aligned, &volume).unwrap(),
             None
         );
     }
-    std::fs::remove_file(&volume.path).unwrap();
+    std::fs::remove_file(&path).unwrap();
     assert!(matches!(
-        aligned_starts(SetKind::Par2, aligned, &volume),
+        aligned_starts(&files, SetKind::Par2, aligned, &volume),
         Err(JobError::Recovery(RecoveryError::Read { .. }))
     ));
 }

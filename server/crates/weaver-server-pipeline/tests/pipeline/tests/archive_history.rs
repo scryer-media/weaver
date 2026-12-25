@@ -3,6 +3,7 @@
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::{ArchiveHistoryOutcome as Outcome, ArchiveHistoryResult};
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_pipeline::history::queries::HistoryQueries;
 use weaver_server_pipeline::jobs::model::HistoryStatus;
@@ -564,9 +565,15 @@ async fn a_failed_archive_is_unstamped_and_a_retry_finishes_it() {
         ))
         .unwrap();
 
-    weaver_server_pipeline::jobs::working_dir::inject_removal_failure(&output, true);
+    weaver_server_pipeline::jobs::working_dir::inject_removal_failure(
+        &Location::local(&output),
+        true,
+    );
     let failed = archive_entries(&mut pipeline, &[job_id], NOW).await;
-    weaver_server_pipeline::jobs::working_dir::inject_removal_failure(&output, false);
+    weaver_server_pipeline::jobs::working_dir::inject_removal_failure(
+        &Location::local(&output),
+        false,
+    );
 
     assert_eq!(failed[&job_id].outcome, Outcome::Failed);
     assert_eq!(failed[&job_id].archived_at, None);
@@ -644,7 +651,8 @@ async fn a_legacy_marker_is_removable_only_when_no_other_job_records_the_folder(
         let dir = complete_dir.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("lantern.mkv"), b"delivered").unwrap();
-        weaver_server_pipeline::jobs::working_dir::mark_legacy_output_dir(&dir).unwrap();
+        weaver_server_pipeline::jobs::working_dir::mark_legacy_output_dir(&Location::local(&dir))
+            .unwrap();
         dir
     };
     let unique_dir = legacy("Unique");

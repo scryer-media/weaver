@@ -573,6 +573,8 @@ pub enum EventKindGql {
     RecoverySetUnused,
     // A file whose CRC32 disagrees with a checksum listing's.
     SfvMismatch,
+    // A failed job's delivery that stays in its staging directory.
+    StagedDeliveryLeft,
     MoveToCompleteStarted,
     MoveToCompleteFinished,
     SegmentRetryScheduled,

@@ -214,6 +214,7 @@ WriteLabel {
     SaveScriptSettings => "save_script_settings",
     SaveSettingsEdit => "save_settings_edit",
     SaveShareSend => "save_share_send",
+    SaveShareSent => "save_share_sent",
     SaveTorrentCheckpoints => "save_torrent_checkpoints",
     SaveTorrentResume => "save_torrent_resume",
     SaveUnacceptableExtensions => "save_unacceptable_extensions",

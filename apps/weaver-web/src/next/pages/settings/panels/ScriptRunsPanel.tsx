@@ -31,7 +31,7 @@ import { PhoneChips } from "../../../components/phone-chips";
 import { useTouchLayout } from "../../../components/use-touch-layout";
 import { SecondaryButton, Select } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { EM_DASH, formatDate } from "../../../data/format";
 import {
   SCRIPT_KINDS,
@@ -458,8 +458,6 @@ export function ScriptRunsPanel() {
       kind: "table",
       id: "runs",
       title: t("next.job.scriptRuns"),
-      noteIsHelp: true,
-      note: t("next.scriptRuns.note"),
       columns:
         "152px minmax(124px, 1fr) minmax(118px, 0.8fr) minmax(72px, 1.2fr) 78px 72px 72px",
       columnsSm:

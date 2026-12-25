@@ -184,7 +184,7 @@ impl ActivationReply {
         pipeline.take_moved_dir(
             self.0.job_id,
             &self.0.started_in,
-            self.0.moved_to.as_deref().expect("the read moved the job"),
+            &Location::local(self.0.moved_to.as_deref().expect("the read moved the job")),
         )
     }
 }
@@ -194,7 +194,7 @@ pub fn uninstall_job(pipeline: &mut Pipeline, id: JobId) -> crate::jobs::model::
 }
 
 pub fn is_job_working_dir(root: &Path, dir: &Path, id: JobId) -> std::io::Result<bool> {
-    crate::jobs::working_dir::is_job_working_dir(root, dir, id)
+    crate::jobs::working_dir::is_job_working_dir(&Location::local(root), &Location::local(dir), id)
 }
 
 pub fn resume_stored(pipeline: &Pipeline, id: JobId) -> bool {
@@ -223,14 +223,18 @@ pub async fn unstarted_job_named_with_a_changed_folder(
         crate::jobs::model::JobArticles::Queued(_)
     ));
     let old_dir = pipeline.jobs[&id].working_dir.clone();
-    assert_eq!(old_dir.parent(), Some(old_root.as_path()));
+    assert_eq!(old_dir.parent(), Some(Location::local(&old_root)));
     let new_root = temp.path().join("moved-intermediate");
     handle
-        .update_runtime_paths(temp.path().join("data"), new_root.clone(), complete)
+        .update_runtime_paths(
+            temp.path().join("data"),
+            Location::local(new_root.clone()),
+            Location::local(complete),
+        )
         .await
         .unwrap();
     settle(&mut pipeline).await;
-    (pipeline, old_dir, new_root)
+    (pipeline, old_dir.into_local().unwrap(), new_root)
 }
 
 pub fn reported_output_dir(pipeline: &Pipeline, id: JobId) -> Option<String> {

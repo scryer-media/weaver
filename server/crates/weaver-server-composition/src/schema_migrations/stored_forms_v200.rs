@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-pub(crate) use weaver_server_migrations::schema_migrations::stored_forms_v198::*;
+pub(crate) use weaver_server_migrations::schema_migrations::stored_forms_v200::*;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -15,16 +15,16 @@ pub(crate) mod tests {
 
     use crate::persistence::connection::Database;
 
-    // A database at 197 holding `rows`, upgraded by opening it.
-    async fn upgraded_from_197(directory: &tempfile::TempDir, rows: &str) -> Database {
-        let path = at_197(directory, rows).await;
+    // A database at 199 holding `rows`, upgraded by opening it.
+    async fn upgraded_from_199(directory: &tempfile::TempDir, rows: &str) -> Database {
+        let path = at_199(directory, rows).await;
         tokio::task::spawn_blocking(move || Database::open(&path).unwrap())
             .await
             .unwrap()
     }
 
-    // The file of a database at 197 holding `rows`.
-    async fn at_197(directory: &tempfile::TempDir, rows: &str) -> std::path::PathBuf {
+    // The file of a database at 199 holding `rows`.
+    async fn at_199(directory: &tempfile::TempDir, rows: &str) -> std::path::PathBuf {
         use super::super::{
             embedded_catalog, embedded_payload_bytes, replay_catalog_into_fresh_db,
         };
@@ -65,7 +65,7 @@ pub(crate) mod tests {
     async fn older_values_take_the_one_form_the_readers_accept() {
         let directory = tempfile::tempdir().unwrap();
         let before = chrono::Utc::now().timestamp();
-        let db = upgraded_from_197(&directory, OLDER).await;
+        let db = upgraded_from_199(&directory, OLDER).await;
         tokio::task::spawn_blocking(move || {
             let mut keys: Vec<(i64, CallerScope)> = db
                 .list_api_key_auth_rows()
@@ -112,7 +112,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_rules_client_takes_the_form_the_reader_accepts() {
         let directory = tempfile::tempdir().unwrap();
-        let db = upgraded_from_197(&directory, RULE_CLIENTS).await;
+        let db = upgraded_from_199(&directory, RULE_CLIENTS).await;
         let mut rules = tokio::task::spawn_blocking(move || db.list_tracker_rules().unwrap())
             .await
             .unwrap();
@@ -140,7 +140,7 @@ pub(crate) mod tests {
         ] {
             let directory = tempfile::tempdir().unwrap();
             let rows = format!("INSERT INTO settings (key, value) VALUES ('{key}', '{stored}')");
-            let db = upgraded_from_197(&directory, &rows).await;
+            let db = upgraded_from_199(&directory, &rows).await;
             let read = tokio::task::spawn_blocking(move || db.get_setting(key).unwrap())
                 .await
                 .unwrap()
@@ -326,7 +326,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn an_older_feed_verdict_is_kept_by_its_kind_and_figures() {
         let directory = tempfile::tempdir().unwrap();
-        drop(upgraded_from_197(&directory, OLDER_VERDICTS).await);
+        drop(upgraded_from_199(&directory, OLDER_VERDICTS).await);
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -348,7 +348,7 @@ pub(crate) mod tests {
         use weaver_server_jobs::jobs::job_failure::JobFailureCode;
 
         let directory = tempfile::tempdir().unwrap();
-        let db = upgraded_from_197(&directory, OLDER_FAILURES).await;
+        let db = upgraded_from_199(&directory, OLDER_FAILURES).await;
         drop(db);
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -408,7 +408,7 @@ pub(crate) mod tests {
         use weaver_server_history::history::timeline::HistoryTimelineQueries as _;
 
         let directory = tempfile::tempdir().unwrap();
-        let db = upgraded_from_197(
+        let db = upgraded_from_199(
             &directory,
             "INSERT INTO job_events (job_id, timestamp, kind, message) VALUES
                  (1, 1, 'JobCreated', 'a'),
@@ -440,7 +440,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn an_upgrade_stopped_part_way_carries_on_from_the_rows_it_coded() {
         use weaver_server_db::persistence::sql_runtime::SqlConn;
-        use weaver_server_migrations::schema_migrations::failure_causes_v198::code_history_page;
+        use weaver_server_migrations::schema_migrations::failure_causes_v200::code_history_page;
 
         // An odd job was repaired in vain, an even one kept no class.
         let rows = "INSERT INTO job_history (job_id, name, status, protocol, error_message,
@@ -450,7 +450,7 @@ pub(crate) mod tests {
                     CASE WHEN id % 2 = 1 THEN 'repair' END, 1000, 0, 1, 2
                FROM n;";
         let directory = tempfile::tempdir().unwrap();
-        let path = at_197(&directory, rows).await;
+        let path = at_199(&directory, rows).await;
         let open = || async {
             sqlx::sqlite::SqlitePoolOptions::new()
                 .max_connections(1)
@@ -506,7 +506,7 @@ pub(crate) mod tests {
              WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 2500)
              SELECT id, 'job', 'failed', 'nzb', 'PAR2 repair failed', 'repair', 1000, 0, 1, 2
                FROM n;";
-        let db = upgraded_from_197(&directory, rows).await;
+        let db = upgraded_from_199(&directory, rows).await;
         drop(db);
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -550,7 +550,7 @@ pub(crate) mod tests {
             rule(2, "require", &bound("preferred")),
         );
         let directory = tempfile::tempdir().unwrap();
-        let db = upgraded_from_197(&directory, &rows).await;
+        let db = upgraded_from_199(&directory, &rows).await;
         tokio::task::spawn_blocking(move || {
             assert_eq!(
                 db.get_setting("torrent.encryption").unwrap().as_deref(),
@@ -593,7 +593,7 @@ pub(crate) mod tests {
             ("", SetupCompletion::NotCompleted),
         ] {
             let directory = tempfile::tempdir().unwrap();
-            let db = upgraded_from_197(&directory, rows).await;
+            let db = upgraded_from_199(&directory, rows).await;
             let read = tokio::task::spawn_blocking(move || db.initial_setup_completion().unwrap())
                 .await
                 .unwrap();
@@ -604,7 +604,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_key_stored_without_a_scope_is_a_control_key() {
         let directory = tempfile::tempdir().unwrap();
-        let db = upgraded_from_197(&directory, "").await;
+        let db = upgraded_from_199(&directory, "").await;
         tokio::task::spawn_blocking(move || {
             let datastore = db.datastore();
             let default = db

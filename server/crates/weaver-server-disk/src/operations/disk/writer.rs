@@ -28,10 +28,8 @@
 // behind (`write_out_due`): flow, not durability.
 
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
-use std::fs::File;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -39,24 +37,31 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 
 use crate::clock::{Clock, SystemClock};
+use crate::runtime::fs::{Placement, Placing};
+use crate::store::{Disk, DiskFile, Location};
 
 use super::volume::{LoopSite, LoopWait, OWNERS, Reservation, Volume, WriterCounts};
 use super::volume_rate::RateSignal;
 
 mod credit;
+mod verb;
 pub use credit::{Credit, Paying, Stand};
+#[cfg(any(test, feature = "test-support"))]
+pub use verb::refused;
+pub use verb::{Answered, second_name, second_name_or_empty};
+use verb::{Verb, answer};
 
 // How a file that is not open is opened, made when it is not there, at the
 // length it is declared to reach when one is given, and under the folder it
 // must not leave when one is given (`Create::within`).
-pub(crate) type OpenFn = fn(&Path, Option<u64>, Option<&Path>) -> io::Result<Opened>;
+pub(crate) type OpenFn = fn(&Location, Option<u64>, Option<&Location>) -> io::Result<Opened>;
 
 // A file an `OpenFn` opened, and the length it left the file at when the
 // opener knows it without another call to the file system; `None` when it
 // does not. The writer keeps that length as it writes, and a close at the
 // length the file already has sets nothing.
 pub struct Opened {
-    pub file: File,
+    pub file: DiskFile,
     pub length: Option<u64>,
     pub steps: OpenSteps,
 }
@@ -83,13 +88,13 @@ const SLOW_OPEN: Duration = Duration::from_millis(100);
 
 // A file to open before an operation that needs it open.
 pub struct Create {
-    pub path: PathBuf,
+    pub path: Location,
     pub length: Option<u64>,
     pub open: OpenFn,
     // The folder `path` lies under and must resolve inside, links and all,
     // for an opener that holds it there (`super::beneath`); None for one
     // whose path is its own.
-    pub within: Option<Arc<Path>>,
+    pub within: Option<Arc<Location>>,
 }
 
 // Whoever writes through the volumes' writers: a caller obtains its
@@ -289,7 +294,7 @@ impl DiskOwner for Reporting {
 pub struct Failure {
     pub key: u64,
     pub file: Option<u64>,
-    pub path: PathBuf,
+    pub path: Location,
     pub error: io::Error,
     // The file could not be opened or made, so nothing of it was written.
     pub creating: bool,
@@ -816,8 +821,8 @@ struct Key {
     submitted: AtomicU64,
     returned: AtomicU64,
     // The number through which every operation's bytes and length are on
-    // disk: each write call, truncate, length set and caller's code has
-    // returned. Only the drop of a handle the key let go may still be out.
+    // disk: each write call, truncate, length set and other operation
+    // has returned. Only the drop of a handle the key let go may still be out.
     // A reader on a thread of its own opens its own handle and needs no
     // more; delivery, checkpoints and settles still go by `returned`.
     placed: AtomicU64,
@@ -880,7 +885,7 @@ struct Held {
     refused: HashSet<u64>,
     // Handles a release, a forget or the bound on closed files let go in the
     // batch being run, dropped once the batch runs nothing more of the key,
-    // or before a caller's code of the key runs.
+    // or before an operation of the key that is no write.
     letting_go: Vec<Open>,
     // Files a close ended whose handles are kept, oldest close first, at
     // most `KEPT_CLOSED`: a later write, close or truncate of the file uses
@@ -1210,38 +1215,110 @@ impl Submitter {
         self.submit(Op::Release { file })
     }
 
-    // Run `run` on the writer thread after everything submitted before it
-    // and before everything after: a rename, a link, a removal or a
-    // directory made. The handle of `file`, when one is named, is closed
-    // first. `path` names the failure when `run` fails.
-    pub fn run(
+    // The operations below are made on the writer thread, after everything
+    // submitted before them and before everything after. The handle of
+    // `file`, when one is named, is closed first. Each names its failure by
+    // the file or folder it is about.
+
+    // Nothing is done to `at`: what is submitted after only stands behind
+    // what was submitted before.
+    pub fn fence(&self, at: Location) -> u64 {
+        self.make(None, Verb::Fence { at })
+    }
+
+    // The folder `at`, and every one above it that is missing.
+    pub fn make_folders(&self, at: Location) -> u64 {
+        self.make(None, Verb::MakeFolders { at })
+    }
+
+    // The file at `from` takes `at` as a second name; where the file system
+    // gives none, an empty file is made there. Nothing fails.
+    pub fn second_name(&self, from: Location, at: Location) -> u64 {
+        self.make(None, Verb::SecondName { from, at })
+    }
+
+    // One already gone is no failure.
+    pub fn remove_file(&self, file: Option<u64>, at: Location) -> u64 {
+        self.make(file, Verb::RemoveFile { at })
+    }
+
+    // The folder goes when it is empty; one that is not, or is already
+    // gone, is no failure.
+    pub fn remove_folder(&self, file: Option<u64>, at: Location) -> u64 {
+        self.make(file, Verb::RemoveFolder { at })
+    }
+
+    // A folder with no bytes of its own is made at `to`, and the one at
+    // `from` goes when it is empty.
+    pub fn move_folder(&self, file: Option<u64>, from: Location, to: Location) -> u64 {
+        self.make(file, Verb::MoveFolder { from, to })
+    }
+
+    // The file goes to `to`, whose folders are made, and never over what is
+    // there. `named` is the name it was given.
+    pub fn move_file(&self, file: Option<u64>, from: Location, to: Location, named: String) -> u64 {
+        self.make(file, Verb::MoveFile { from, to, named })
+    }
+
+    // The step of a delivery made by name, for a mover that judges the
+    // result itself and makes the step itself when it is dropped unmade: a
+    // volume with no thread is no failure of the key.
+    pub fn place(&self, from: Location, to: Location, placing: Placing) -> Answered<Placement> {
+        let (answer, answered) = answer();
+        self.make(
+            None,
+            Verb::Place {
+                from,
+                to,
+                placing,
+                answer,
+            },
+        );
+        answered
+    }
+
+    // The file at `at`, which must resolve inside `within`, made at least
+    // `length` long. The caller judges the result, as of `place`.
+    pub fn grow(&self, at: Location, within: Location, length: u64) -> Answered<()> {
+        let (answer, answered) = answer();
+        self.make(
+            None,
+            Verb::Grow {
+                at,
+                within,
+                length,
+                answer,
+            },
+        );
+        answered
+    }
+
+    // What a test runs in the place of an operation.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn run_for_test(
         &self,
         file: Option<u64>,
-        path: PathBuf,
+        at: Location,
         run: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> u64 {
-        self.submit(Op::Run {
+        let run = Box::new(run);
+        self.make(file, Verb::Test { at, run })
+    }
+
+    fn make(&self, file: Option<u64>, verb: Verb) -> u64 {
+        self.submit(Op::Make {
             file,
-            path,
-            run: Box::new(run),
-            own: false,
+            verb: Box::new(verb),
         })
     }
 
-    // Run `run` on the writer thread as `run` does, for a caller that
-    // judges what it did by itself and does it itself when it is dropped
-    // unrun: `run` hands its result to the caller, and a volume with no
-    // thread to run it on is no failure of the key.
-    pub fn ask(&self, path: PathBuf, run: impl FnOnce() + Send + 'static) -> u64 {
-        self.submit(Op::Run {
-            file: None,
-            path,
-            run: Box::new(move || {
-                run();
-                Ok(())
-            }),
-            own: true,
-        })
+    // Run `then` on the writer thread once everything submitted before it
+    // has returned. It is for the caller's own bookkeeping and never for
+    // file work, which has operations of its own above. It is dropped unrun
+    // when the key has failed or was given up, or the volume has no thread,
+    // which is no failure of the key.
+    pub fn after_writes(&self, then: impl FnOnce() + Send + 'static) -> u64 {
+        self.submit(Op::AfterWrites(Box::new(then)))
     }
 
     // Run `run` on the writer thread when the volume has nothing queued:
@@ -1460,7 +1537,7 @@ impl Submitter {
     // its key. A thread that is not the queuing thread waits with
     // `Barrier::wait_aside` and reads the file itself.
     #[cfg(test)]
-    pub(crate) fn read(&self, path: PathBuf, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, path: Location, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         self.read_after(
             self.key.submitted.load(Ordering::Acquire),
             path,
@@ -1477,7 +1554,7 @@ impl Submitter {
     pub(crate) fn read_after(
         &self,
         seq: u64,
-        path: PathBuf,
+        path: Location,
         offset: u64,
         len: usize,
     ) -> io::Result<Vec<u8>> {
@@ -1567,7 +1644,7 @@ impl Submitter {
             }
             state.done.fetch_add(1, Ordering::Relaxed);
             // The caller makes this one itself: nothing failed.
-            if matches!(unsent.op, Op::Run { own: true, .. }) {
+            if unsent.op.answers() {
                 state.returned(state.sent.load(Ordering::SeqCst));
                 self.key.returned(seq);
                 return seq;
@@ -1992,14 +2069,15 @@ enum Op {
     Release {
         file: u64,
     },
-    Run {
+    // A file operation other than a write, the handle of `file` closed
+    // first when one is named.
+    Make {
         file: Option<u64>,
-        path: PathBuf,
-        run: Box<dyn FnOnce() -> io::Result<()> + Send>,
-        // The caller judges the result and makes the operation itself
-        // when the volume drops it unrun.
-        own: bool,
+        // Boxed: a write waits in the queue in no more room for it.
+        verb: Box<Verb>,
     },
+    // The caller's own step once everything before it has returned.
+    AfterWrites(Box<dyn FnOnce() + Send>),
     // Close every handle the key left open and forget its files.
     Forget,
 }
@@ -2019,27 +2097,41 @@ impl Op {
             | Op::Truncate { file, .. }
             | Op::Close { file, .. }
             | Op::Release { file } => Some(*file),
-            Op::Run { .. } | Op::Forget => None,
+            Op::Make { .. } | Op::AfterWrites(_) | Op::Forget => None,
         }
     }
 
     // The path the operation is about, to name a failure.
-    fn path(&self) -> PathBuf {
+    fn path(&self) -> Location {
         match self {
-            Op::Write { create, .. } => {
-                create.as_ref().map_or_default(|create| create.path.clone())
-            }
+            Op::Write { create, .. } => create
+                .as_ref()
+                .map_or_else(nowhere, |create| create.path.clone()),
             Op::Truncate { create, .. } | Op::Close { create, .. } => create.path.clone(),
-            Op::Run { path, .. } => path.clone(),
-            Op::Release { .. } | Op::Forget => PathBuf::new(),
+            Op::Make { verb, .. } => verb.at(),
+            Op::Release { .. } | Op::AfterWrites(_) | Op::Forget => nowhere(),
+        }
+    }
+
+    // Whether the caller hears by itself what became of the operation, a
+    // volume that drops it unrun among it.
+    fn answers(&self) -> bool {
+        match self {
+            Op::Make { verb, .. } => verb.answers(),
+            Op::AfterWrites(_) => true,
+            Op::Write { .. }
+            | Op::Truncate { .. }
+            | Op::Close { .. }
+            | Op::Release { .. }
+            | Op::Forget => false,
         }
     }
 }
 
 struct Open {
-    file: File,
+    file: DiskFile,
     // Where it was opened, to name a failure.
-    path: PathBuf,
+    path: Location,
     // Where the last write to it ended; `None` before its first.
     end: Option<u64>,
     // The file's length as this handle left it: what the opener said, grown
@@ -2136,6 +2228,13 @@ impl Held {
                     "a write reached the volume's writer for a file that is not open, with no way to open it",
                 ));
             };
+            // A share lets one handle at a time write a file: one let go and
+            // not dropped yet would have this open refused.
+            if create.path.share_key().is_some()
+                && self.letting_go.iter().any(|open| open.path == create.path)
+            {
+                self.drop_let_go(None, counts);
+            }
             *creating = true;
             // Timed, failed or not: an open on some systems stands behind
             // what the file system is writing out.
@@ -2151,7 +2250,7 @@ impl Held {
             if took > SLOW_OPEN.as_nanos() as u64 {
                 let micros = |step: Option<u64>| step.map(|nanos| nanos / 1_000);
                 tracing::warn!(
-                    path = %create.path.display(),
+                    path = %create.path,
                     declared_length = ?create.length,
                     length = ?opened.length,
                     open_us = took / 1_000,
@@ -2197,7 +2296,7 @@ impl Held {
 // writing out of the file.
 fn set_length(open: &mut Open, length: u64, counts: &WriterCounts) -> io::Result<()> {
     let began = now();
-    let set = open.file.set_len(length);
+    let set = open.file.set_len(length).map_err(io::Error::from);
     counts.length_set(nanos_since(began));
     break_span();
     open.length = set.is_ok().then_some(length);
@@ -2239,28 +2338,11 @@ fn write_out_due(volume: &Volume, open: &mut Open, wrote: u64) {
 
 // Start the write-out of every page of `file` written and not yet sent,
 // after waiting for the write-out already under way for it: one
-// `sync_file_range` over the whole file with `WAIT_BEFORE | WRITE`. It
-// waits for no write-out it starts, and no metadata is written: it is no
-// sync, and no byte is on disk because it returned.
-#[cfg(target_os = "linux")]
-pub(super) fn start_write_out(_: &Path, file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: the descriptor is open for as long as `file` is borrowed; an
-    // offset and length of zero name the whole file.
-    let started = unsafe {
-        libc::sync_file_range(
-            file.as_raw_fd(),
-            0,
-            0,
-            libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE,
-        )
-    };
-    if started == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+// call over the whole file. It waits for no write-out it starts, and no
+// metadata is written: it is no sync, and no byte is on disk because it
+// returned.
+pub(super) fn start_write_out(_: &Location, file: &DiskFile) -> io::Result<()> {
+    Ok(file.start_write_out()?)
 }
 
 // What a batch has come to so far.
@@ -2283,8 +2365,8 @@ struct Ran {
     // wait behind the drop, and a settle, a checkpoint or a delivery still
     // does.
     let_go: bool,
-    // The operation just run was a caller's code, run with its key's
-    // handles dropped.
+    // The operation just run was no write of its key, and ran with the
+    // key's handles dropped.
     dropped: bool,
 }
 
@@ -2312,8 +2394,8 @@ thread_local! {
     static SPAN_BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-// Work that can take microseconds ran on this thread: a wake of waiters, a
-// caller's code, a report, or a buffer freed. A write chained from the
+// Work that can take microseconds ran on this thread: a wake of waiters, an
+// operation that is no write, a report, or a buffer freed. A write chained from the
 // last one's return (`Ran::wrote_at`) reads the clock again instead, so
 // that work is not counted as write time. Between two calls without it
 // sit a few atomic loads and stores and one uncontended lock, tens of
@@ -2625,7 +2707,7 @@ impl Thread {
                 key.held_entry.store(at as u32, Ordering::Relaxed);
                 self.held.insert(at as u32);
             }
-            // A caller's code ran with the key's handles dropped.
+            // An operation that is no write ran with the key's handles dropped.
             if std::mem::take(&mut self.ran.dropped)
                 && key.letting.load(Ordering::Relaxed) == self.turn
             {
@@ -2714,7 +2796,7 @@ impl Thread {
                     Failure {
                         key: key.id,
                         file: None,
-                        path: PathBuf::new(),
+                        path: nowhere(),
                         error: io::Error::other("a file operation panicked on the volume's writer"),
                         creating: false,
                     },
@@ -2924,6 +3006,12 @@ impl Entry {
     }
 }
 
+// What an operation leaves to be done once its key's files are let go.
+enum After {
+    Make(Box<Verb>),
+    Tell(Box<dyn FnOnce() + Send>),
+}
+
 // Run one operation of `key` to its end.
 fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran: &mut Ran) {
     let Ran {
@@ -2948,8 +3036,8 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
         _ => tally.operations += 1,
     }
     let mut creating = false;
-    let mut failed_at = PathBuf::new();
-    // A caller's own code runs with the key's files let go.
+    let mut failed_at = nowhere();
+    // What is no write runs with the key's files let go.
     let mut after = None;
     let mut held = key.held();
     let mut result = match op {
@@ -2968,12 +3056,17 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
             *let_go = held.let_go(file);
             Ok(())
         }
-        // A caller's code not run is dropped as if it had run: whatever it
-        // would have moved or removed, its caller may now move or remove
-        // on a thread of its own, so the key's handles are dropped first.
-        Op::Run { file, .. } if skip => {
+        // One not made is dropped as if it had been: whatever it would have
+        // moved or removed, its caller may now move or remove on a thread
+        // of its own, so the key's handles are dropped first.
+        Op::Make { file, .. } if skip => {
             let open = file.and_then(|file| held.take(file));
             held.drop_let_go(open, &state.volume.writer);
+            *dropped = true;
+            Ok(())
+        }
+        Op::AfterWrites(_) if skip => {
+            held.drop_let_go(None, &state.volume.writer);
             *dropped = true;
             Ok(())
         }
@@ -2987,7 +3080,7 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
         // path the operation carries, or the one its file was opened at.
         _ if forced.is_some() => {
             failed_at = op.path();
-            if failed_at.is_empty()
+            if failed_at == nowhere()
                 && let Some(open) = file.and_then(|file| held.open.get(&file))
             {
                 failed_at.clone_from(&open.path);
@@ -3015,7 +3108,10 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
                     // that since (`break_span`) restarts it here.
                     let broken = SPAN_BROKEN.replace(false);
                     let started = since.filter(|_| was_open && !broken).unwrap_or_else(now);
-                    let wrote = write_all_at(&open.file, offset, &bytes);
+                    let wrote = open
+                        .file
+                        .write_all_at(offset, &bytes)
+                        .map_err(io::Error::from);
                     let returned = now();
                     if wrote.is_err() {
                         failed_at.clone_from(&open.path);
@@ -3066,7 +3162,7 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
         }
         Op::Truncate { file, create } => {
             failed_at.clone_from(&create.path);
-            if !held.open.contains_key(&file) && !create.path.try_exists().unwrap_or(true) {
+            if !held.open.contains_key(&file) && !exists(&create.path) {
                 Ok(())
             } else {
                 let counts = &state.volume.writer;
@@ -3105,22 +3201,28 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
             };
             closed
         }
-        Op::Run {
-            file, path, run, ..
-        } => {
-            // Its code may move or remove what a handle the key let go
-            // still holds open.
+        Op::Make { file, verb } => {
+            // It may move or remove what a handle the key let go still
+            // holds open.
             let open = file.and_then(|file| held.take(file));
             held.drop_let_go(open, &state.volume.writer);
             *dropped = true;
-            failed_at = path;
-            after = Some(run);
+            failed_at = verb.at();
+            after = Some(After::Make(verb));
+            Ok(())
+        }
+        Op::AfterWrites(then) => {
+            held.drop_let_go(None, &state.volume.writer);
+            *dropped = true;
+            after = Some(After::Tell(then));
             Ok(())
         }
     };
     drop(held);
-    if let Some(run) = after {
-        result = run();
+    match after {
+        Some(After::Make(verb)) => result = verb.make(Disk::local()).map_err(io::Error::from),
+        Some(After::Tell(then)) => then(),
+        None => {}
     }
     unbuffer(state, std::mem::take(in_hand));
     if let Err(error) = result {
@@ -3167,53 +3269,22 @@ fn tell(failures: Vec<(Owner, Failure)>) {
     }
 }
 
-#[cfg(test)]
-fn read_at(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
-    let mut bytes = vec![0; len];
-    let mut filled = 0;
-    while filled < len {
-        #[cfg(unix)]
-        let read = std::os::unix::fs::FileExt::read_at(
-            &file,
-            &mut bytes[filled..],
-            offset + filled as u64,
-        )?;
-        #[cfg(windows)]
-        let read = std::os::windows::fs::FileExt::seek_read(
-            &file,
-            &mut bytes[filled..],
-            offset + filled as u64,
-        )?;
-        if read == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        filled += read;
-    }
-    Ok(bytes)
+// What a failure of no file names.
+fn nowhere() -> Location {
+    Location::local("")
 }
 
-fn write_all_at(file: &File, offset: u64, bytes: &[u8]) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::FileExt::write_all_at(file, bytes, offset)
-    }
-    #[cfg(windows)]
-    {
-        let mut written = 0;
-        while written < bytes.len() {
-            let wrote = std::os::windows::fs::FileExt::seek_write(
-                file,
-                &bytes[written..],
-                offset + written as u64,
-            )?;
-            if wrote == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            written += wrote;
-        }
-        Ok(())
-    }
+// Whether something is at `path`, or may be.
+fn exists(path: &Location) -> bool {
+    Disk::local().exists_blocking(path).unwrap_or(true)
+}
+
+#[cfg(test)]
+fn read_at(path: &Location, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    let file = Disk::local().open_blocking(path, crate::store::OpenMode::Read)?;
+    let mut bytes = vec![0; len];
+    file.read_exact_at(offset, &mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(any(test, feature = "test-support"))]

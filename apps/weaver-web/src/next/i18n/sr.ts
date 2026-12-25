@@ -135,8 +135,6 @@ export const nextSr: LocaleDictionary = {
   "next.storage.noneConfigured": "складиште није подешено",
   "next.storage.caveat.dockerDesktop":
     "Дељење у Docker Desktop-у: можда главни диск Mac-а",
-  "next.storage.caveat.dockerDesktopDetail":
-    "VirtioFS дељење датотека у Docker Desktop-у пријављује главни диск Mac-а за сваку дељену фасциклу, без обзира на ком је диску фасцикла. Ови подаци можда нису за ову фасциклу. Пребацивање дељења датотека у Docker Desktop-у на gRPC FUSE, или покретање Weaver-а ван Docker Desktop-а, пријављује стварни диск.",
   "next.waterfall.extractedFiles": "Распаковане датотеке ({{count}})",
   "next.chart.loading": "Учитавање: {{title}}",
   "next.common.timeLeft": "Преостало време",
@@ -179,14 +177,8 @@ export const nextSr: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Изабери све ({{count}})",
   "next.downloads.selectionChanged": "Избор се променио",
   "next.downloads.shown": "Приказано {{shown}} од {{total}} преузимања",
-  "next.downloads.loadingBody": "Учитавање реда чекања.",
   "next.downloads.emptyTitle": "Нема активних преузимања",
-  "next.downloads.emptyBody":
-    "Додајте NZB или торент, или их превуците било где на ову листу.",
-  "next.downloads.emptyBodyNzb":
-    "Додајте NZB или га превуците било где на ову листу.",
   "next.downloads.noMatchTitle": "Ништа не одговара овом приказу",
-  "next.downloads.noMatchBody": "Обришите претрагу или изаберите други филтер.",
   "next.downloads.selectGroup": "Изабери сва преузимања у групи {{group}}",
   "next.downloads.dropHint":
     "Отпустите да бисте додали ове NZB или торент датотеке",
@@ -230,8 +222,7 @@ export const nextSr: LocaleDictionary = {
   "next.inspector.rate": "Брзина",
   "next.inspector.seedingTime": "Време донирања",
   "next.inspector.destination": "Одредиште",
-  "next.inspector.noFiles":
-    "Још ништа није уписано — датотеке се појављују када преузимање стигне на одредиште.",
+  "next.inspector.noFiles": "Још ништа није уписано.",
   "next.inspector.topOfQueue": "На врх реда",
   "next.inspector.stopScripts": "Заустави скрипте",
   "next.inspector.removeDownload": "Уклони преузимање",
@@ -468,8 +459,6 @@ export const nextSr: LocaleDictionary = {
   "next.completed.done": "Готово",
   "next.completed.freeOn": "{{size}} слободно на {{volume}}",
   "next.completed.freeAcross": "{{size}} слободно, волумена: {{count}}",
-  "next.completed.loadingBody": "Учитавање странице историје.",
-  "next.completed.noMatchBody": "Обришите филтер или изаберите други исход.",
   "next.completed.items.one": "{{count}} ставка",
   "next.completed.items.other": "{{count}} ставки",
   "next.completed.items.few": "{{count}} ставке",
@@ -480,10 +469,7 @@ export const nextSr: LocaleDictionary = {
     "„Обриши, задржи датотеке“ уклања ставке и оставља њихове датотеке на диску. „Обриши“ уклања и преузете датотеке. Оба се извршавају у позадини; ставке остају овде, закључане, док не нестану.",
   "next.job.title": "Посао",
   "next.job.missingTitle": "Нема таквог посла",
-  "next.job.missingBody":
-    "Обрисан је из историје или веза показује на ID који weaver нема.",
   "next.job.backToHistory": "Назад на историју",
-  "next.job.loadingBody": "Учитавање снимка овог посла.",
   "next.job.outcomeFailed": "Неуспешно — непотпуно, ништа није премештено",
   "next.job.outcomePartial":
     "Делимично — испоручено делимично, целе датотеке премештене",
@@ -548,14 +534,11 @@ export const nextSr: LocaleDictionary = {
   "next.job.noSetPosted": "скуп за опоравак није објављен",
   "next.job.ofFetched": "од {{size}} преузето",
   "next.job.setSkipped": "par2 скуп прескочен",
-  "next.job.noStages":
-    "Ниједна фаза још није почела — ланац обраде се појављује када посао буде преузет у рад.",
+  "next.job.noStages": "Ниједна фаза још није почела.",
   "next.job.nothingWritten": "још ништа није уписано",
   "next.job.fileCount.one": "{{count}} датотека",
   "next.job.fileCount.other": "{{count}} датотека",
   "next.job.fileCount.few": "{{count}} датотеке",
-  "next.job.filesAppear":
-    "Датотеке се појављују овде када посао стигне на одредиште.",
   "next.job.copyPathTitle": "Копирај пуну путању",
   "next.job.downloadNzb": "Преузми NZB",
   "next.job.nzbSaved": "NZB за {{name}} је сачуван",
@@ -570,8 +553,6 @@ export const nextSr: LocaleDictionary = {
     "Прегледач је блокирао оставу. Уместо тога користите „Преузми JSON“.",
   "next.support.saved": "Извештај за подршку је сачуван.",
   "next.support.failed": "Извештај за подршку није могао да се направи.",
-  "next.analyzer.note": "Прочитајте NZB или торент без додавања у ред чекања",
-  "next.analyzer.noteNzb": "Прочитајте NZB без додавања у ред чекања",
   "next.analyzer.source": "NZB, торент или магнет",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -585,10 +566,6 @@ export const nextSr: LocaleDictionary = {
   "next.analyzer.magnetFailed": "Магнет линк није могао да се анализира.",
   "next.analyzer.tooLarge": "Датотека је већа од {{size}}.",
   "next.analyzer.emptyTitle": "Још ништа није анализирано",
-  "next.analyzer.emptyBody":
-    "Извештај наводи структуру, трекере и знакове упозорења без назива, путања, група, ID-јева порука или passkey-ева, па га је безбедно објавити јавно.",
-  "next.analyzer.emptyBodyNzb":
-    "Извештај наводи структуру и знакове упозорења без назива, путања, група или ID-јева порука, па га је безбедно објавити јавно.",
   "next.analyzer.report": "Извештај",
   "next.job.download": "Преузми",
   "next.job.downloadFileTitle": "Преузми {{name}}",
@@ -623,8 +600,7 @@ export const nextSr: LocaleDictionary = {
   "next.job.originalTitle": "Изворни наслов NZB-а",
   "next.job.originalTorrentName": "Изворни назив торента",
   "next.job.providersUsed": "Коришћени провајдери",
-  "next.job.providersEmpty":
-    "Није забележено за овај посао — или још ништа није стигло, или је завршен пре него што је weaver почео да води бројаче по провајдеру.",
+  "next.job.providersEmpty": "Није забележено за овај посао.",
   "next.job.serverId": "Сервер {{id}}",
   "next.job.articles.one": "{{count}} чланак",
   "next.job.articles.other": "{{count}} чланака",
@@ -646,7 +622,6 @@ export const nextSr: LocaleDictionary = {
     "weaver више неће препознавати ово издање као дупликат било чега што је видео. Будуће преузимање истог издања биће третирано као ново.",
   "next.common.yes": "Да",
   "next.common.no": "Не",
-  "next.monitoring.note": "оптерећење ланца обраде, провајдери, грешке",
   "next.monitoring.range": "Временски опсег",
   "next.monitoring.series.downloaded": "Преузето",
   "next.monitoring.series.committed": "Уписано",
@@ -677,22 +652,14 @@ export const nextSr: LocaleDictionary = {
   "next.monitoring.writeQueue": "Ред уписа",
   "next.monitoring.buffered": "{{unit}} у баферу",
   "next.monitoring.sampled": "узорак на 5 с · прозор {{window}}",
-  "next.monitoring.throughputNote":
-    "бајтова у секунди, преузето наспрам уписаног",
   "next.monitoring.segments": "Чланци",
-  "next.monitoring.segmentsNote":
-    "преузето, декодирано и поново покушано у секунди",
   "next.monitoring.depths": "Дубина редова",
-  "next.monitoring.depthsNote": "заостатак у преузимању, декодирању и упису",
-  "next.monitoring.providersNote": "оптерећење веза, време одзива и грешке",
-  "next.monitoring.noProviders":
-    "Нема подешених провајдера — додајте један у Подешавања → Провајдери.",
+  "next.monitoring.noProviders": "Нема подешених провајдера.",
   "next.monitoring.roundTrip": "време одзива",
   "next.monitoring.pinnedAddress": "адреса коју користе нове везе",
   "next.monitoring.failuresSinceStart": "грешке од покретања",
   "next.monitoring.connectionShare": "удео активних веза",
   "next.monitoring.failures": "Грешке",
-  "next.monitoring.failuresNote": "изведено из бројача, од покретања",
   "next.monitoring.usedPercent": "{{size}} искоришћено · {{percent}}%",
   "next.monitoring.allowance": "дозвољено {{size}}",
   "next.logs.buffered.one": "праћење уживо · {{count}} линија у баферу",
@@ -703,13 +670,11 @@ export const nextSr: LocaleDictionary = {
   "next.logs.resumeTail": "Настави праћење",
   "next.logs.pauseTail": "Паузирај праћење",
   "next.logs.all": "све",
-  "next.logs.pausedNote": "паузирано — слободно померајте",
+  "next.logs.pausedNote": "паузирано",
   "next.logs.following": "праћење нових линија",
   "next.logs.disconnected": "праћење прекинуто",
   "next.logs.shown": "Приказано {{shown}} од {{total}}",
-  "next.logs.loadingBody": "Учитавање недавних линија дневника.",
   "next.logs.noMatch": "Ниједна линија не одговара овом филтеру",
-  "next.logs.noMatchBody": "Обришите претрагу или изаберите други ниво.",
   "next.logs.filter.label": "Ниво дневника",
   "next.logs.filter.preset.default": "Подразумевано",
   "next.logs.filter.preset.download": "Отклањање грешака преузимања",
@@ -721,7 +686,6 @@ export const nextSr: LocaleDictionary = {
   "next.logs.filter.note": "До поновног покретања",
   "next.logs.filter.failed":
     "Ниво дневника није могао да се промени: {{error}}",
-  "next.system.note": "окружење, хардвер и складиште",
   "next.system.usedOf": "{{used}} од {{total}}",
   "next.system.copyFailed": "Копирање у оставу није успело.",
   "next.system.copied": "Копирано",
@@ -730,7 +694,6 @@ export const nextSr: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Преузми дијагностику",
   "next.system.collectedAt": "прикупљено у {{time}}",
   "next.system.unavailable": "Подаци о систему нису доступни",
-  "next.system.loadingBody": "Читање података о окружењу сервиса.",
   "next.system.software": "Софтвер",
   "next.system.softwareNote": "v{{version}} · ради {{uptime}}",
   "next.system.version": "Верзија",
@@ -738,7 +701,6 @@ export const nextSr: LocaleDictionary = {
   "next.system.operatingSystem": "Оперативни систем",
   "next.system.database": "База података",
   "next.system.compute": "Процесор",
-  "next.system.computeNote": "декодер и CPU",
   "next.system.decoderTier": "Ниво декодера",
   "next.system.simd": "Откривени SIMD",
   "next.system.noneDetected": "ништа није откривено",
@@ -747,19 +709,16 @@ export const nextSr: LocaleDictionary = {
   "next.system.cpuQuota": "CPU квота контејнера",
   "next.system.notLimited": "Није ограничено",
   "next.system.memory": "Меморија",
-  "next.system.memoryNote": "хост и контејнер",
   "next.system.totalMemory": "Укупна меморија",
   "next.system.availableAtStartup": "Доступно при покретању",
   "next.system.containerLimit": "Ограничење контејнера",
   "next.system.effectiveLimit": "Стварно ограничење",
   "next.system.articleCache": "Кеш чланака у употреби",
   "next.system.primaryStorage": "Примарно складиште",
-  "next.system.primaryStorageNote": "мерено при покретању",
   "next.system.filesystem": "Систем датотека",
   "next.system.storageClass": "Класа складишта",
   "next.system.randomRead": "Тест насумичног читања",
   "next.system.volumes": "Волумени",
-  "next.system.volumesNote": "брзина уписа када је страница учитана",
   "next.system.volumeNotMeasured": "није мерено",
   "next.system.volumeTakes": "прима {{rate}}",
   "next.system.volumeWriting": "уписује {{rate}}",
@@ -768,13 +727,10 @@ export const nextSr: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} од {{limit}} у баферу",
   "next.system.noVolumes": "Још ништа није уписано.",
   "next.system.configuredStorage": "Подешено складиште",
-  "next.system.configuredStorageNote":
-    "путање су скривене у извезеним извештајима",
   "next.system.noStorage": "Још нема подешених локација складишта.",
   "next.system.storageFallback": "складиште",
   "next.settings.panel.general": "Опште",
   "next.settings.panel.servers": "Провајдери",
-  "next.settings.panel.serversNote": "покушавају се по приоритету",
   "next.settings.panel.shares": "SMB дељени ресурси",
   "next.settings.panel.security": "Безбедност",
   "next.settings.panel.rss": "RSS",
@@ -786,17 +742,9 @@ export const nextSr: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Послови",
   "next.settings.panel.secrets": "Тајне",
   "next.secrets.secret": "Тајна",
-  "next.secrets.note":
-    "Вредност се чува шифрована под својим именом и никада се више не приказује. Улази скрипти повезују тајну по имену, па њена измена овде мења је за сваки посао који је повезује.",
   "next.secrets.name": "Име",
-  "next.secrets.nameHelp":
-    "Како улази скрипти бирају ову тајну. Јединствено, без обзира на величину слова.",
   "next.secrets.nameInvalid": "Дајте тајни име до 128 бајтова.",
   "next.secrets.value": "Вредност",
-  "next.secrets.valueHelp":
-    "Чува се шифровано. Када се сачува, више се никада не приказује.",
-  "next.secrets.valueKeepHelp":
-    "Оставите празно да задржите сачувану вредност или унесите нову да је замените.",
   "next.secrets.valueSaved": "Сачувано · оставите празно да задржите",
   "next.secrets.valueRequired": "Унесите вредност коју треба сачувати.",
   "next.secrets.usedBy": "Користи",
@@ -813,7 +761,6 @@ export const nextSr: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Покретања",
   "next.settings.panel.watchFolder": "Надгледана фасцикла",
   "next.settings.panel.torrents": "Торенти",
-  "next.settings.panel.torrentsNote": "донирање и повезивање",
   "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Резервна копија",
   "next.settings.beta": "Бета",
@@ -824,7 +771,6 @@ export const nextSr: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Отвори {{panel}}",
   "next.settings.searchOpenNow": "Отвори сада",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Претраживање свих панела подешавања.",
   "next.settings.revert": "Врати",
   "next.settings.discard": "Одбаци",
   "next.settings.keepEditing": "Настави уређивање",
@@ -832,40 +778,21 @@ export const nextSr: LocaleDictionary = {
   "next.settings.saved": "Сачувано",
   "next.settings.saveFailed": "Ова подешавања нису могла да се сачувају.",
   "next.settings.noPanel": "Нема таквог панела подешавања",
-  "next.settings.noPanelBody":
-    "Изаберите један са листе подешавања у навигацији.",
-  "next.settings.loadingBody": "Учитавање ових подешавања.",
   "next.settings.nothingHere": "Овде нема шта да се подеси",
   "next.settings.noMatch": "Ниједно подешавање не одговара за „{{search}}“",
-  "next.settings.nothingHereBody": "Овај панел још нема подешавања.",
-  "next.settings.noMatchBody":
-    "Покушајте други појам или обришите претрагу да бисте видели ову страницу.",
   "next.settings.nothingConfigured": "Још ништа није подешено.",
   "next.general.duplicateAction.accept": "Прихвати",
   "next.general.duplicateAction.warn": "Упозори",
   "next.general.duplicateAction.pause": "Паузирај",
   "next.general.duplicateAction.block": "Блокирај",
   "next.general.duplicate.strictActive": "Исто издање, већ је овде",
-  "next.general.duplicate.strictActiveHelp":
-    "Идентичан NZB који се тренутно преузима или је успешно завршен.",
   "next.general.duplicate.strictFailed": "Исто издање, раније неуспешно",
-  "next.general.duplicate.strictFailedHelp":
-    "Идентичан NZB чији је ранији покушај био неуспешан или отказан.",
   "next.general.duplicate.layoutActive": "Исти распоред чланака, већ је овде",
-  "next.general.duplicate.layoutActiveHelp":
-    "Други NZB који објављује исте чланке као активан или завршен посао.",
   "next.general.duplicate.layoutFailed":
     "Исти распоред чланака, раније неуспешно",
-  "next.general.duplicate.layoutFailedHelp":
-    "Други NZB који објављује исте чланке као неуспешан покушај.",
   "next.general.duplicate.articleSet": "Преклапајући скуп чланака",
-  "next.general.duplicate.articleSetHelp":
-    "Делимично преклапање са нечим што је weaver већ видео.",
   "next.general.duplicate.normalizedName": "Исти нормализовани назив",
-  "next.general.duplicate.normalizedNameHelp":
-    "Издање чији се назив поклапа када се уклоне величина слова, размаци и ознаке.",
   "next.general.language": "Језик",
-  "next.general.languageHelp": "Важи само за овај прегледач.",
   "next.shell.theme": "Тема",
   "next.shell.docs": "Документација",
   "next.shell.social": "Друштвене мреже",
@@ -903,8 +830,6 @@ export const nextSr: LocaleDictionary = {
   "next.general.interface": "Интерфејс",
   "next.general.updates": "Ажурирања",
   "next.general.checkForUpdates": "Провери ажурирања",
-  "next.general.checkForUpdatesHelp":
-    "Weaver тражи ново издање сваких шест сати.",
   "next.general.checkNow": "Провери сада",
   "next.general.defaultApp": "Подразумевана апликација за .nzb датотеке",
   "next.general.defaultAppTorrents":
@@ -920,8 +845,6 @@ export const nextSr: LocaleDictionary = {
   "next.general.attempts": "покушаја",
   "next.general.propagationDelay": "Кашњење пропагације",
   "next.general.maxConcurrentNzbs": "Највише истовремених NZB-ова",
-  "next.general.maxConcurrentNzbsHelp":
-    "Ограничава Usenet NZB-ове од почетка, преко поправке и распакивања, до коначног завршетка. Заједничко за све провајдере.",
   "next.status.wait.nzb_slot": "Чека се слободно место за NZB",
   "next.status.wait.disk_space": "Мало простора на диску",
   "next.status.wait.disk_space_need":
@@ -955,18 +878,12 @@ export const nextSr: LocaleDictionary = {
     "Упис на диск: преостало {{left}} за упис на {{volume}}",
   "next.attention.slowDisk": "Одредишни диск је спор: уписује {{rate}}",
   "next.attention.slowDiskUnmeasured": "Одредишни диск је спор",
-  "next.general.propagationDelayHelp":
-    "Задржи нови NZB оволико пре почетка, да би сваки чланак стигао до сервера.",
   "next.general.seconds": "секунди",
   "next.general.srrdb": "SRRDB претрага издања",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "За замагљене чланове архиве, јавном SRRDB индексу шаље се само њихов CRC32 контролни збир, да би се вратио назив издања.",
   "next.general.unacceptableExtensions": "Неприхватљиве екстензије",
-  "next.general.unacceptableExtensionsHelp":
-    "Раздвојене зарезом. Шта се дешава са завршеним преузимањем које садржи неку од њих одређује радња испод.",
   "next.general.unwantedExtensionAction": "Радња за нежељене екстензије",
-  "next.general.unwantedExtensionActionHelp":
-    "Датотека са листе се никада не отвара као архива. „Посао неуспешан“ одбија преузимање; „Обриши само нежељене датотеке“ уклања те датотеке и испоручује остатак као делимичан.",
   "next.general.unwantedExtensionAction.fail": "Посао неуспешан",
   "next.general.unwantedExtensionAction.delete":
     "Обриши само нежељене датотеке",
@@ -979,23 +896,14 @@ export const nextSr: LocaleDictionary = {
   "next.archivePasswords.file": "Датотека лозинки",
   "next.archivePasswords.password": "Лозинка архиве",
   "next.general.storage": "Складиште",
-  "next.general.dataDirHelp":
-    "Поставља се при покретању сервиса; овде се налазе база података и подразумеване фасцикле.",
   "next.general.workingDir": "Радна фасцикла",
-  "next.general.workingDirHelp":
-    "Где се преузимања састављају пре накнадне обраде. Празно користи фасциклу података.",
   "next.general.completeDir": "Фасцикла завршених",
-  "next.general.completeDirHelp":
-    "Категорија без сопственог одредишта добија фасциклу овде.",
   "next.general.cleanup": "Почисти после распакивања",
-  "next.general.cleanupHelp":
-    "Обриши архиве и датотеке за поправку када се издање успешно распакује.",
   "next.general.deleteFailedJobFiles":
     "Обриши непотпуне датотеке неуспешних послова током одржавања",
   "next.general.historyRetentionDays": "Чување историје (дана)",
-  "next.general.historyRetentionDaysHelp":
-    "Старије ставке напуштају историју; њихове датотеке остају на диску. 0 чува историју заувек.",
   "next.general.days": "дана",
+  "next.general.forever": "заувек",
   "next.historyArchive.action": "Архивирај",
   "next.historyArchive.title": "Архивирање",
   "next.historyArchive.body":
@@ -1029,8 +937,6 @@ export const nextSr: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Неуспешно",
   "next.historyArchive.outcome.NOT_FINISHED": "Није завршено",
   "next.general.duplicates": "Дупликати",
-  "next.general.duplicatesNote":
-    "шта се дешава када се нови NZB поклапа са нечим што је weaver видео",
   "next.weekday.mon": "Понедељак",
   "next.weekday.tue": "Уторак",
   "next.weekday.wed": "Среда",
@@ -1068,40 +974,26 @@ export const nextSr: LocaleDictionary = {
   "next.schedules.days": "Дани",
   "next.schedules.action": "Радња",
   "next.schedules.label": "Ознака",
-  "next.schedules.empty":
-    "Још нема распореда. Weaver преузима кад год има посла.",
+  "next.schedules.empty": "Још нема распореда.",
   "next.schedules.add": "Додај распоред",
   "next.schedules.enabledAria": "Распоред у {{time}} је укључен",
   "next.schedules.schedule": "Распоред",
   "next.schedules.remove": "Уклони распоред",
   "next.schedules.when": "Када",
-  "next.schedules.daysHelp":
-    "Оставите све дане искључене да би се ово извршавало сваког дана.",
   "next.schedules.whatHappens": "Шта се дешава",
-  "next.schedules.speedLimitHelp": "Мебибајта у секунди.",
-  "next.schedules.labelHelp":
-    "Опционо. Приказује се у табели да би се пар ставки читао као један прозор.",
   "next.schedules.labelPlaceholder": "Почетак јефтиног периода",
   "next.schedules.enabled": "Укључено",
   "next.schedules.removeBody":
     "Ред чекања задржава стање у ком је сада; ништа друго се не мења.",
   "next.categories.nameRequired": "Категорија мора да има назив.",
-  "next.categories.note": "празно одредиште значи фасцикла завршених",
   "next.categories.name": "Назив",
   "next.categories.destination": "Одредиште",
   "next.categories.aliases": "Познато и као",
-  "next.categories.empty": "Још нема категорија. Додајте једну испод.",
+  "next.categories.empty": "Још нема категорија.",
   "next.categories.add": "Додај категорију",
   "next.categories.category": "Категорија",
   "next.categories.remove": "Уклони категорију",
-  "next.categories.nameHelp":
-    "Како ред чекања, бочна трака и ваш индексер зову ову категорију.",
-  "next.categories.destinationHelp":
-    "Оставите празно да бисте користили {{path}}.",
-  "next.categories.completedFolder": "фасциклу завршених",
   "next.categories.namePlaceholder": "<назив>",
-  "next.categories.aliasesHelp":
-    "Називи раздвојени зарезом које индексер може да пошаље уместо овог.",
   "next.categories.removeBody":
     "Преузимања већ сврстана под {{name}} задржавају своју фасциклу; нова ће уместо тога завршити у фасцикли завршених.",
   "next.watchFolder.polling": "Периодична провера",
@@ -1110,18 +1002,10 @@ export const nextSr: LocaleDictionary = {
     "Изаберите фасциклу пре укључивања надгледања.",
   "next.watchFolder.saveFailed": "Надгледана фасцикла није могла да се сачува.",
   "next.watchFolder.watching": "Надгледање",
-  "next.watchFolder.watchingHelp":
-    "„Уживо“ користи догађаје система датотека; периодична провера поново чита фасциклу у интервалима. Мрежним дељењима обично треба периодична провера.",
   "next.watchFolder.folder": "Фасцикла",
-  "next.watchFolder.folderHelp":
-    "Сваки .nzb убачен овде ставља се у ред чекања, а затим помера у страну.",
   "next.watchFolder.pollInterval": "Интервал провере",
   "next.watchFolder.settleTime": "Време смиривања",
-  "next.watchFolder.settleTimeHelp":
-    "Сачекај оволико након што датотека престане да се мења пре читања, да се делимично уписани NZB никада не стави у ред.",
   "next.watchFolder.categoryFromSubfolder": "Категорија из потфасцикле",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "Датотека у watch/tv ставља се у ред под категоријом tv.",
   "next.watchFolder.pauseScanning": "Паузирај скенирање",
   "next.watchFolder.lastScan": "Последње скенирање",
   "next.watchFolder.lastScanNote": "у реду {{queued}} од {{found}} пронађених",
@@ -1160,18 +1044,14 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.type": "Тип",
   "next.proxies.endpoint": "Крајња тачка",
   "next.proxies.host": "Хост",
-  "next.proxies.endpointHelp":
-    "Налепљена линија Endpoint = host:port такође ради овде.",
   "next.proxies.port": "Порт",
   "next.proxies.timeout": "Временско ограничење",
   "next.proxies.enabled": "Укључено",
-  "next.proxies.storedKeep": "Сачувано. Оставите празно да задржите.",
   "next.proxies.optional": "Опционо.",
   "next.proxies.privateKey": "Приватни кључ",
   "next.proxies.peerPublicKey": "Јавни кључ пира",
   "next.proxies.presharedKey": "Унапред дељени кључ",
   "next.proxies.addresses": "Адресе интерфејса",
-  "next.proxies.addressesHelp": "Једна по линији, на пример 10.6.0.2/32.",
   "next.dns.needsServer": "Додајте бар један DNS сервер.",
   "next.proxies.resolvedBy": "Разрешава",
   "next.dns.who": "Ко одговара",
@@ -1188,8 +1068,6 @@ export const nextSr: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC искључен",
   "next.dns.trust.VALIDATE": "DNSSEC укључен",
   "next.dns.tooMany": "Задржите највише {{count}} DNS сервера.",
-  "next.dns.orderHelp":
-    "Сервери се питају овим редом, од врха. Највише {{count}}.",
   "next.dns.badAddress":
     "DNS серверу {{number}} је потребна IP адреса, са портом само ако није уобичајени.",
   "next.dns.badUrl":
@@ -1199,19 +1077,10 @@ export const nextSr: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS сервер {{number}} има TLS име које није важеће име хоста.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Сачуване листе DNS сервера и профили. Профил за имена проксија проналази прокси чија је адреса име, а бира се у уређивачу проксија. Свака рута прати један профил руте, који се бира у њеном уређивачу. Измена важи од следећег упита.",
   "next.dns.who.SYSTEM": "Систем",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "Хост",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "Хост проналази овај прокси. Унутар ланца то ради прокси који га преноси.",
   "next.dns.profiles.hostName": "Хост",
-  "next.dns.whoHelp.SYSTEM":
-    "Одговара сопствени резолвер хоста, као за било који програм.",
-  "next.dns.whoHelp.PROXY":
-    "SOCKS5, HTTP и SSH проксијима се предаје име. Сопствени DNS сервери WireGuard проксија питају се кроз тунел.",
-  "next.dns.whoHelp.WEAVER": "Weaver пита сервере са сачуване листе, редом.",
   "next.dns.list": "Листа сервера",
   "next.dns.listChoose": "Изаберите листу",
   "next.dns.listNew": "Нова листа",
@@ -1219,11 +1088,7 @@ export const nextSr: LocaleDictionary = {
   "next.dns.transit": "Пренос",
   "next.dns.transit.EGRESS": "Преко излаза",
   "next.dns.transit.PROXY": "Преко проксија",
-  "next.dns.transitHelp":
-    "„Преко проксија“ пита кроз последњи скок активног проксија гране. Грана или степен без проксија пита са свог излаза.",
   "next.dns.systemFallback": "Питај систем на грани без проксија",
-  "next.dns.systemFallbackHelp":
-    "Искључено: рута са директном граном или директном резервом не може да користи овај профил.",
   "next.dns.systemFallbackOn": "Систем где се прокси не користи",
   "next.dns.routeNeedsWireGuard":
     "Овде се могу проверити само одговори WireGuard проксија, па свака грана ове руте мора да се завршава на WireGuard проксију, без директне гране или директне резерве.",
@@ -1270,8 +1135,6 @@ export const nextSr: LocaleDictionary = {
     "Обрисати DNS профил {{name}}? Профил који нека рута још прати не може се обрисати.",
   "next.dns.profiles.nameRequired": "Дајте профилу назив.",
   "next.dns.profiles.builtIn": "Уграђен",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver пита сервере са сачуване листе, редом, са излаза.",
   "next.dns.nameProfiles.deleteBody":
     "Обрисати DNS профил {{name}}? Профил који неки прокси још користи не може се обрисати.",
   "next.dns.nameProfiles.add": "Додај профил за имена проксија",
@@ -1294,18 +1157,11 @@ export const nextSr: LocaleDictionary = {
   "next.dns.test.ownWire": "протокол који користи овај ред",
   "next.dns.test.signaturesValidated": "Потписи проверени",
   "next.proxies.tunnelDns": "DNS сервери",
-  "next.proxies.tunnelDnsHelp":
-    "Сопствени DNS сервери тунела, једна IP адреса по линији. Одговарају када DNS профил руте препушта одговор проксију.",
   "next.proxies.tunnelDnsBad": "DNS сервери тунела морају бити IP адресе.",
   "next.proxies.dnsProfileNumber": "DNS профил бр. {{id}}",
   "next.proxies.dnsProfileDetail": "Пронађено помоћу {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Користи се за проналажење адресе овог проксија када је она име.",
   "next.proxies.dnsProfile": "Пронађи овај прокси помоћу",
-  "next.proxies.mtuHelp": "Празно користи {{value}}.",
   "next.proxies.keepalive": "Keepalive интервал",
-  "next.proxies.keepaliveHelp":
-    "Празно користи {{seconds}} с; 0 искључује keepalive.",
   "next.proxies.natpmp": "NAT-PMP прослеђивање порта",
   "next.proxies.forwardedPort": "Прослеђени порт",
   "next.proxies.i2pMode": "Рутер",
@@ -1380,15 +1236,12 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Варијација одлазних скокова",
   "next.proxies.username": "Корисничко име",
   "next.proxies.password": "Лозинка",
-  "next.proxies.sshKeyHelp":
-    "Ed25519 или ML-DSA (ssh-mldsa44-ed25519) кључеви.",
   "next.proxies.passphrase": "Лозинка кључа",
   "next.proxies.connection": "Веза",
   "next.proxies.tunnel": "Тунел",
   "next.proxies.credentials": "Акредитиви",
-  "next.proxies.secretsNote": "тајне се чувају само за упис",
   "next.proxies.lastTest": "Последњи тест",
-  "next.proxies.empty": "Нема проксија. Провајдери се повезују директно.",
+  "next.proxies.empty": "Нема проксија.",
   "next.proxies.add": "Додај прокси",
   "next.proxies.testVia": "Тестирај",
   "next.proxies.proxy": "Прокси",
@@ -1431,20 +1284,13 @@ export const nextSr: LocaleDictionary = {
     "Дајте кључу назив по ономе што ће га користити.",
   "next.security.keyCreateFailed": "Кључ није могао да се направи.",
   "next.security.listenAddress": "Адреса за ослушкивање",
-  "next.security.listenHelp":
-    "Weaver подразумевано одговара на 127.0.0.1, што може да досегне само овај рачунар. Користите 0.0.0.0 за све интерфејсе. Важи од следећег поновног покретања.",
   "next.security.listenPinnedHelp":
     "Фиксирано помоћу {{variable}} у окружењу weaver-а; уместо тога промените га у свом окружењу за покретање.",
   "next.security.listenPlaceholder": "{{address}} (подразумевано)",
   "next.security.browserAccess": "Приступ из прегледача",
   "next.security.accessPinnedHelp": "Управља {{variable}} у окружењу weaver-а.",
-  "next.security.accessHelp": "Ко сме да користи веб интерфејс без пријаве.",
   "next.security.trustedNetworks": "Поуздане мреже",
-  "next.security.trustedNetworksHelp":
-    "Један CIDR по линији. Прегледачи унутар ових опсега прескачу пријаву.",
   "next.security.mcpEnabled": "Дозволи MCP сервер",
-  "next.security.mcpEnabledHelp":
-    "Омогућава агентима са API кључем да покрећу операције оператерских вештина на /mcp.",
   "next.security.signIn": "Пријава",
   "next.security.signedInAs": "пријављени сте као {{name}}",
   "next.security.notConfigured": "није подешено",
@@ -1456,13 +1302,11 @@ export const nextSr: LocaleDictionary = {
   "next.security.setUpLogin": "Подеси пријаву",
   "next.security.networkAccess": "Мрежни приступ",
   "next.security.apiKeys": "API кључеви",
-  "next.security.keysNote": "приказују се једном, у тренутку прављења",
   "next.security.name": "Назив",
   "next.security.scope": "Опсег",
   "next.security.created": "Направљен",
   "next.security.lastUsed": "Последња употреба",
-  "next.security.keysEmpty":
-    "Нема API кључева. Sonarr-у, Radarr-у и NZBGet фасади потребан је по један.",
+  "next.security.keysEmpty": "Нема API кључева.",
   "next.security.addKey": "Додај API кључ",
   "next.security.never": "никад",
   "next.security.revoke": "Опозови",
@@ -1478,11 +1322,8 @@ export const nextSr: LocaleDictionary = {
   "next.security.newPassword": "Нова лозинка",
   "next.security.repeatNewPassword": "Поновите нову лозинку",
   "next.security.newKey": "Нови API кључ",
-  "next.security.newKeyNote": "видећете га само једном",
   "next.security.createKey": "Направи кључ",
   "next.security.key": "Кључ",
-  "next.security.scopeHelp":
-    "„Читање“ види ред чекања; „Управљање“ може да додаје и уклања послове; „Администрација“ може да мења подешавања.",
   "next.security.keyCreated": "API кључ је направљен",
   "next.security.copied": "Копирано",
   "next.security.copyFailed": "Копирање није успело; притисните Ctrl+C или ⌘C",
@@ -1501,7 +1342,6 @@ export const nextSr: LocaleDictionary = {
     "Све што још користи {{name}} одмах ће престати да ради.",
   "next.security.thisKey": "овај кључ",
   "next.security.checkTitle": "Потврдите лозинку",
-  "next.security.checkNote": "тражи се једном у 15 минута",
   "next.security.checkCancel": "Откажи",
   "next.security.checkContinue": "Настави",
   "next.security.checking": "Провера…",
@@ -1510,7 +1350,6 @@ export const nextSr: LocaleDictionary = {
   "next.security.checkFailed": "Та лозинка није тачна.",
   "next.security.checkUnreachable":
     "Weaver није био доступан за проверу лозинке.",
-  "next.security.passwordHelp": "Промена лозинке одјављује све сесије.",
   "next.security.signOutEverywhere": "Одјави се свуда",
   "next.security.signOutEverywhereTitle": "Одјави све прегледаче",
   "next.security.signOutEverywhereBody":
@@ -1521,19 +1360,11 @@ export const nextSr: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver је још на овој адреси; сачувана важи од следећег поновног покретања.",
   "next.security.rememberedNetworks": "Мреже за запамћене сесије",
-  "next.security.rememberedNetworksHelp":
-    "Прегледачи у овим опсезима могу да означе „Запамти овај прегледач“ при пријави. Један CIDR по линији; оставите празно да дозволите било ког клијента.",
   "next.security.trustedProxies": "Поуздани проксији",
-  "next.security.trustedProxiesHelp":
-    "Заглављима прослеђивања се верује само са ових адреса или CIDR-ова. Наведите само проксије које покреће ваше окружење.",
   "next.security.thisBrowser": "Овај прегледач",
-  "next.security.connectionHelp":
-    "Адреса друге стране везе и адреса клијента коју је weaver из ње разрешио.",
   "next.security.headersIgnored": "Заглавља прослеђивања су занемарена.",
   "next.security.unknown": "непознато",
   "next.security.draft": "Нацрт",
-  "next.security.draftHelp":
-    "Шта несачуване измене значе, како их weaver проверава док куцате.",
   "next.security.draftResolves":
     "Запамћене сесије из {{networks}}; поуздани проксији: {{proxies}}.",
   "next.security.anyClient": "било који клијент",
@@ -1563,37 +1394,24 @@ export const nextSr: LocaleDictionary = {
     "Враћање је припремљено · {{count}} преузимања у историји · поново покрените weaver да бисте га применили",
   "next.backup.restored.one": "Враћено је {{count}} преузимање из историје",
   "next.backup.restored.other": "Враћено је {{count}} преузимања из историје",
-  "next.backup.theDataDirectory": "фасцикла података",
   "next.backup.archive": "Архива",
-  "next.backup.archiveHelp":
-    ".enc датотека коју је направила резервна копија, са овог или другог рачунара.",
   "next.backup.noFile": "датотека није изабрана",
   "next.backup.chooseFile": "Изабери датотеку",
   "next.backup.password": "Лозинка",
-  "next.backup.dataDirHelp":
-    "Где се на овом рачунару уписују враћена база података и стање.",
+  "next.backup.passwordWarning":
+    "Архива је шифрована њоме. Weaver не може да вам је поврати.",
   "next.backup.intermediateDir": "Привремена фасцикла",
-  "next.backup.blankUses": "Празно користи {{path}}.",
   "next.backup.readTheArchive": "Прочитај архиву",
-  "next.backup.readTheArchiveHelp":
-    "Weaver проверава архиву и пријављује шта би њено враћање урадило, пре него што то уради.",
   "next.backup.checking": "провера…",
   "next.backup.restoreAvailable": "враћање је доступно",
   "next.backup.restoreUnavailable": "враћање није доступно",
   "next.backup.readArchive": "Прочитај архиву",
   "next.backup.restore": "Врати",
-  "next.backup.restoreHelp":
-    "Замењује подешавања, провајдере, категорије и историју овог рачунара онима из архиве.",
   "next.backup.restoreFromArchive": "Врати из архиве",
-  "next.backup.exportNote":
-    "подешавања, провајдери, категорије, распореди и историја",
-  "next.backup.passwordHelp":
-    "Архива је шифрована њоме. Weaver не може да вам је поврати.",
   "next.backup.confirmPassword": "Потврдите лозинку",
   "next.backup.stagedRestore": "Припремљено враћање",
   "next.backup.waitingRestart": "Чека се поновно покретање",
   "next.backup.lastAttemptFailed": "Последњи покушај није успео",
-  "next.backup.restoreNote": "примењује се при следећем покретању сервиса",
   "next.backup.holds": "Шта ова архива садржи",
   "next.backup.keyIncompatibleNote": "кључ није компатибилан",
   "next.backup.taken": "Направљена",
@@ -1625,11 +1443,7 @@ export const nextSr: LocaleDictionary = {
   "next.postProcessing.execution": "Извршавање",
   "next.postProcessing.strictOn": "строга безбедност је укључена",
   "next.postProcessing.runScripts": "Покрећи скрипте",
-  "next.postProcessing.runScriptsHelp":
-    "Када је ово искључено, weaver проналази скрипте, али ниједну не извршава.",
   "next.postProcessing.concurrency": "Истовремене скрипте",
-  "next.postProcessing.concurrencyHelp":
-    "Колико скрипти сме да ради истовремено, за сва преузимања и догађаје. Скрипте једног преузимања и даље се извршавају једна за другом.",
   "next.postProcessing.grace": "Рок за прекид",
   "next.postProcessing.interpreters": "Интерпретатори",
   "next.scriptRuntime.autoUpdate": "Аутоматско ажурирање",
@@ -1673,14 +1487,8 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Та верзија се не нуди.",
   "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
     "Фасцикла података није могла да се прочита или упише.",
-  "next.postProcessing.interpretersNote":
-    "празно користи оно што је на PATH-у сервиса",
   "next.postProcessing.directory": "Фасцикла скрипти",
-  "next.postProcessing.directoryNote":
-    "чита се из система датотека самог сервиса",
   "next.postProcessing.directoryLabel": "Фасцикла",
-  "next.postProcessing.directoryHelp":
-    "Скрипте се проналазе овде. Weaver их никада не отпрема, не уређује нити брише.",
   "next.postProcessing.change": "Промени",
   "next.postProcessing.script": "Скрипта",
   "next.postProcessing.timeout": "Временско ограничење",
@@ -1692,29 +1500,18 @@ export const nextSr: LocaleDictionary = {
   "next.postProcessing.moveUp": "Помери горе",
   "next.postProcessing.moveDown": "Помери доле",
   "next.postProcessing.adapter": "Адаптер",
-  "next.postProcessing.discoveredEmpty":
-    "Нису пронађене скрипте. Ставите једну у фасциклу скрипти, па освежите.",
+  "next.postProcessing.discoveredEmpty": "Нису пронађене скрипте.",
   "next.postProcessing.problems": "Скрипте које нису могле да се прочитају",
   "next.postProcessing.changeDirTitle": "Промени фасциклу скрипти",
   "next.postProcessing.changeDirConfirm": "Промени фасциклу",
   "next.postProcessing.changeDirBody":
     "Сви послови скрипти се искључују, јер назив у новој фасцикли можда није скрипта која је била повезана. Све што је у њима сачувано задржава се. Ниједна датотека на диску се не дира.",
   "next.postProcessing.events": "Скрипте догађаја и чување излаза",
-  "next.postProcessing.eventsNote":
-    "догађаји реда чекања једног преузимања извршавају се један по један",
   "next.postProcessing.eventTimeout":
     "Подразумевано ограничење времена за догађај",
-  "next.postProcessing.eventTimeoutHelp":
-    "Користи се када посао скрипте за ред чекања, скенирање, распоред или фид нема сопствено ограничење времена.",
   "next.postProcessing.fileEventInterval": "Интервал догађаја датотека",
-  "next.postProcessing.fileEventIntervalHelp":
-    "Најмањи размак између догађаја датотека за једно преузимање. 0 их не ограничава; -1 их искључује. Преузимање са директним складиштењем можда нема архиву коју би скрипта прегледала.",
   "next.postProcessing.outputRuns": "Сачувана покретања по преузимању",
-  "next.postProcessing.outputRunsHelp":
-    "Колико најновијих покретања се чува за свако преузимање и за свако скенирање, распоред или фид.",
   "next.postProcessing.outputFailedRuns": "Чувај неуспешна покретања",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Неуспешна покретања која се чувају преко тог броја за свако преузимање, да би грешке остале доступне за преглед.",
   "next.postProcessing.outputLoweringDeletes":
     "Смањење овога брише старија покретања свих преузимања чим сачувате.",
   "next.postProcessing.outputTruncatedChip": "Скраћено",
@@ -1724,21 +1521,14 @@ export const nextSr: LocaleDictionary = {
   "next.postProcessing.kindFeed": "Фид",
   "next.postProcessing.kindRule": "Правило",
   "next.postProcessing.instances": "Послови",
-  "next.postProcessing.instancesNote":
-    "послови за све категорије извршавају се пре сопствених послова категорије",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "послови за све категорије извршавају се само када категорија нема сопствене",
   "next.postProcessing.noInstances": "Још нема послова.",
   "next.postProcessing.createInstance": "Додај посао",
   "next.postProcessing.chooseScript": "Изаберите скрипту",
   "next.postProcessing.queueEvent": "Догађај реда чекања",
   "next.postProcessing.instanceName": "Назив посла",
-  "next.postProcessing.instanceNameHelp": "Празно користи назив скрипте.",
   "next.postProcessing.inputs": "Улази",
   "next.postProcessing.noInputs": "Овај посао нема улазе.",
   "next.postProcessing.secret": "Тајна",
-  "next.postProcessing.secretLinkHelp":
-    "Повезано из Подешавања · Скрипте · Тајне. Скрипта добија вредност када се покрене; овде се никада не приказује.",
   "next.postProcessing.chooseSecret": "Изаберите тајну",
   "next.postProcessing.noSecret": "Без тајне",
   "next.postProcessing.createSecret": "Направи нову тајну…",
@@ -1756,8 +1546,6 @@ export const nextSr: LocaleDictionary = {
     "Овај посао већ има улаз са тим називом.",
   "next.postProcessing.runPolicy": "Како се извршава",
   "next.postProcessing.categories": "Категорије",
-  "next.postProcessing.categoriesHelp":
-    "Извршава се само за преузимања у овим категоријама. Ако ниједна није изабрана, извршава се за сваку категорију.",
   "next.postProcessing.everyCategory": "Свака категорија",
   "next.postProcessing.noCategories": "Нема дефинисаних категорија",
   "next.postProcessing.runTimes": "Време покретања",
@@ -1765,10 +1553,6 @@ export const nextSr: LocaleDictionary = {
     "Дајте овом послу време покретања или укључите покретање при старту.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} није време. Користите HH:MM или *:MM за сваки сат.",
-  "next.postProcessing.runModeHelp":
-    "На блокирајуће се чека пре него што се било шта друго деси. „Покрени и заборави“ се покреће и оставља да се заврши само.",
-  "next.postProcessing.timeoutHelp":
-    "0 користи подразумевано: један дан за скрипту накнадне обраде, подразумевано ограничење времена за догађај за остале. Највише 7 дана.",
   "next.postProcessing.timeoutDefault": "Подразумевано",
   "next.postProcessing.enabledFor": "{{name}} је укључен",
   "next.postProcessing.headerDrift": "Улази се разликују од заглавља скрипте",
@@ -1779,8 +1563,6 @@ export const nextSr: LocaleDictionary = {
     "Сачуване вредности се задржавају, нови улази се додају са подразумеваним вредностима, а улази које заглавље више не декларише се уклањају. Окидач се не мења.",
   "next.postProcessing.reapplied": "{{name}} је поново примењен из заглавља",
   "next.postProcessing.setUpFromHeader": "Подеси послове из заглавља",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Прави посао за сваки окидач који заглавље скрипте декларише, а који га још нема.",
   "next.postProcessing.setUpDone.one":
     "{{count}} посао је направљен за {{name}}",
   "next.postProcessing.setUpDone.other":
@@ -1793,39 +1575,29 @@ export const nextSr: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Обриши посао",
   "next.postProcessing.deleteBody":
     "Посао се уклања, заједно са својим местом на свим фидовима. Датотека скрипте се не дира.",
-  "next.postProcessing.feedGroupNote":
-    "извршава се на фидовима на које је прикачен",
   "next.postProcessing.unconfinedChip": "Без изолације",
   "next.postProcessing.sandbox": "Изоловано окружење",
   "next.postProcessing.sandboxScripts": "Покрећи скрипте у изолованом окружењу",
   "next.postProcessing.requireSandbox": "Захтевај изоловано окружење",
   "next.postProcessing.sandboxFolders": "Додатне фасцикле",
   "next.postProcessing.globalScriptsRun": "Извршавање глобалних скрипти",
-  "next.postProcessing.globalScriptsRunHelp":
-    "Глобална скрипта је посао без сопствене категорије и извршава се пре сопствених послова категорије. Ово одређује да ли се извршава и за преузимање чија категорија има скрипте.",
   "next.postProcessing.globalAlways": "За свако преузимање",
   "next.postProcessing.globalOnlyWithout": "Само када категорија нема своје",
   "next.postProcessing.test": "Тестирај",
   "next.postProcessing.testTitle": "Тестирај {{name}}",
-  "next.postProcessing.testNote":
-    "Посао онакав какав је сачуван, покренут једном са измишљеним улазима. Ништа од онога што скрипта тражи се не примењује.",
   "next.postProcessing.testStarting": "Покретање теста…",
   "next.postProcessing.testRunning": "У току",
   "next.postProcessing.testGone": "Сервис више нема ово тестно покретање.",
   "next.postProcessing.testInputs": "Симулирани улази",
-  "next.postProcessing.testInputsNote":
-    "измишљени за ово покретање · сопствени улази посла су изостављени",
   "next.postProcessing.testArguments": "Аргументи",
   "next.postProcessing.testLog": "Дневник покретања",
   "next.postProcessing.testLogWaiting": "Скрипта још ништа није исписала.",
   "next.postProcessing.testLogEmpty": "Скрипта ништа није исписала.",
   "next.postProcessing.testCommands": "Шта је скрипта тражила",
-  "next.postProcessing.testCommandsNote": "ништа од тога није примењено",
   "next.postProcessing.testCommandsTruncated":
     "Скрипта је тражила више него што је овде приказано.",
   "next.postProcessing.testAgain": "Покрени поново",
   "next.postProcessing.cancelTest": "Откажи тест",
-  "next.scriptRuns.note": "најновије прво",
   "next.scriptRuns.finished": "Завршено",
   "next.scriptRuns.trigger": "Окидач",
   "next.scriptRuns.instance": "Посао скрипте",
@@ -1859,24 +1631,15 @@ export const nextSr: LocaleDictionary = {
   "next.providers.connections": "Везе",
   "next.providers.transport": "Пренос",
   "next.providers.role": "Улога",
-  "next.providers.empty":
-    "Још нема провајдера. Додајте једног да бисте почели преузимање.",
+  "next.providers.empty": "Још нема провајдера.",
   "next.providers.add": "Додај провајдера",
   "next.providers.enabledAria": "{{host}} је укључен",
   "next.providers.connection": "Веза",
   "next.providers.port": "Порт",
   "next.providers.username": "Корисничко име",
   "next.providers.password": "Лозинка",
-  "next.providers.passwordKeep":
-    "Оставите празно да задржите сачувану лозинку.",
   "next.providers.enabled": "Укључено",
-  "next.providers.killSwitchHelp":
-    "Чува овог провајдера искљученог, нетестираног, без дозвољеног излаза. Подесите његову руту под „Мрежа“, а затим га укључите овде.",
-  "next.providers.priority": "Приоритет",
-  "next.providers.priorityHelp":
-    "Мањи бројеви имају предност. Провајдери са истим бројем деле пропусни опсег. Већи бројеви се користе само када раније групе не могу да обезбеде тај чланак; заузете везе не покрећу прелазак на резерву.",
-  "next.providers.backfillServerHelp":
-    "Попуњава само чланке које главни сервери немају. Никада се не користи када је главни сервер недоступан или одбија акредитиве.",
+  "next.providers.priority": "Приоритет (најнижи први)",
   "next.providers.retention": "Задржавање",
   "next.providers.days": "дана",
   "next.providers.unlimitedSpeed": "Неограничена брзина",
@@ -1903,7 +1666,6 @@ export const nextSr: LocaleDictionary = {
   "next.rss.accept": "Прихвати",
   "next.rss.reject": "Одбиј",
   "next.rss.match": "Упари",
-  "next.rss.sizeHelp": "У бајтовима. Празно значи без ограничења.",
   "next.rss.sizeHelpValue": "У бајтовима — {{size}}.",
   "next.rss.everyHours.one": "Сваког сата.",
   "next.rss.everyHours.other": "Сваких {{count}} сати.",
@@ -1943,19 +1705,16 @@ export const nextSr: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Интервал",
   "next.rss.lastPoll": "Последња провера",
-  "next.rss.feedsEmpty":
-    "Нема фидова. Додајте један да би weaver пратио претрагу индексера.",
+  "next.rss.feedsEmpty": "Нема фидова.",
   "next.rss.addFeed": "Додај фид",
   "next.rss.poll": "Провери",
   "next.rss.rules": "Правила фида",
-  "next.rss.rulesNote": "примењују се редом, прво поклапање побеђује",
   "next.rss.feed": "Фид",
   "next.rss.action": "Радња",
   "next.rss.order": "Редослед",
   "next.rss.titleMatches": "Наслов се поклапа са",
   "next.rss.filesInto": "Сврстава у",
-  "next.rss.rulesEmpty":
-    "Нема правила. Свака ставка коју фид пријави се прихвата.",
+  "next.rss.rulesEmpty": "Нема правила.",
   "next.rss.addRule": "Додај правило",
   "next.rss.anything": "било шта",
   "next.rss.recentlySeen": "Недавно виђено",
@@ -1965,48 +1724,25 @@ export const nextSr: LocaleDictionary = {
   "next.rss.decisionColumn": "Одлука",
   "next.rss.size": "Величина",
   "next.rss.seen": "Виђено",
-  "next.rss.seenEmpty":
-    "Још ништа није виђено. Ставке се појављују овде када се фид провери.",
+  "next.rss.seenEmpty": "Још ништа није виђено.",
   "next.rss.clearHistory": "Обриши историју",
-  "next.rss.urlHelp": "RSS или Newznab претрага индексера, са API кључем.",
   "next.rss.enabled": "Укључено",
-  "next.rss.killSwitchHelp":
-    "Чува овај фид искључен, без дозвољеног излаза. Подесите његову руту под „Мрежа“, а затим га укључите овде.",
   "next.rss.pollInterval": "Интервал провере",
   "next.rss.defaultCategory": "Подразумевана категорија",
-  "next.rss.defaultCategoryHelp":
-    "Под чим се сврстава прихваћена ставка када је ниједно правило не замењује.",
   "next.rss.feedScripts": "Скрипте фида",
-  "next.rss.feedScriptsHelp":
-    "Послови фида које овај фид покреће, овим редом. Ако их нема, ниједна скрипта се не покреће на њему.",
   "next.rss.attachScript": "Прикачи посао фида",
-  "next.rss.noFeedInstances":
-    "Још нема послова фида. Направите један под „Скрипте“.",
+  "next.rss.noFeedInstances": "Још нема послова фида.",
   "next.rss.defaultMetadata": "Подразумевани метаподаци",
-  "next.rss.defaultMetadataHelp":
-    "Један кључ = вредност по линији, прикачен свакој ставци коју овај фид стави у ред.",
   "next.rss.credentials": "Акредитиви",
-  "next.rss.credentialsNote": "опционо · чува се само за упис",
   "next.rss.username": "Корисничко име",
   "next.rss.password": "Лозинка",
-  "next.rss.passwordStored": "Сачувано. Оставите празно да задржите.",
   "next.rss.forgetPassword": "Заборави сачувану лозинку",
-  "next.rss.orderHelp": "Мањи бројеви се покушавају први.",
-  "next.rss.titleMatchesHelp":
-    "Регуларни израз. Празно се поклапа са сваким насловом.",
   "next.rss.feedCategories": "Категорије фида",
-  "next.rss.feedCategoriesHelp":
-    "Категорије раздвојене зарезом, како их индексер означава. Празно се поклапа са било којом.",
   "next.rss.minSize": "Најмања величина",
   "next.rss.maxSize": "Највећа величина",
   "next.rss.fileInto": "Сврстај у",
-  "next.rss.fileIntoHelp":
-    "Замењује подразумевану категорију фида за ставке које ово правило прихвати.",
   "next.rss.metadata": "Метаподаци",
-  "next.rss.metadataHelp":
-    "Један кључ = вредност по линији, прикачен ставкама које ово правило прихвати.",
   "next.rss.pollAll": "Провери све",
-  "next.rss.newFeed": "нови фид",
   "next.rss.removeFeed": "Уклони фид",
   "next.rss.editRule": "Уреди правило",
   "next.rss.rule": "Правило",
@@ -2030,8 +1766,6 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Уклања се при чувању",
   "next.proxies.storedCleared":
     "Сачувана вредност се уклања када сачувате. Уместо тога унесите нову да је замените.",
-  "next.proxies.typeLocked":
-    "Профил задржава свој тип. Додајте нови профил да бисте користили други.",
   "next.inspector.removeFailed": "Ово преузимање није могло да се уклони.",
   "next.schedules.pauseWatchFolder": "Паузирај скенирање надгледане фасцикле",
   "next.schedules.resumeWatchFolder": "Настави скенирање надгледане фасцикле",
@@ -2064,10 +1798,7 @@ export const nextSr: LocaleDictionary = {
     "Подела пропусног опсега: usenet {{usenet}}%, торенти {{torrent}}%",
   "next.schedules.splitLifted": "Подела пропусног опсега: укинута",
   "next.schedules.profile": "Хардверски профил",
-  "next.schedules.profileHelp":
-    "Важи до следећег правила профила. Нуде се само профили које овај рачунар може да испоштује.",
   "next.system.kernels": "Језгра алгоритама",
-  "next.system.kernelsNote": "најбржа прва · истакнуто је у употреби",
   "next.system.kernelLadder":
     "Језгра која ова библиотека може да изабере, најбржа прва",
   "next.system.kernelPinned": "фиксирано помоћу {{variable}}",
@@ -2135,8 +1866,6 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.folders.saveFailed":
     "Фасцикле нису могле да се сачувају: {{message}}",
   "next.firstRun.categories.title": "Категорије",
-  "next.firstRun.categories.body":
-    "Категорија даје својим преузимањима сопствену фасциклу. Апликације које шаљу преузимања Weaver-у обично наводе једну, на пример tv или movies.",
   "next.firstRun.categories.remove": "Уклони {{name}}",
   "next.firstRun.categories.saveFailed":
     "Категорија није могла да се сачува: {{message}}",
@@ -2318,15 +2047,12 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.interests.title": "Шта вас занима?",
   "next.firstRun.network.title": "Проксији, VPN и руте",
   "next.firstRun.trackers.title": "Приватни трекери",
-  "next.firstRun.gate.body": "Подесите ово сада или касније у Подешавањима.",
   "next.firstRun.gate.now": "Подеси сада",
   "next.firstRun.addAnother": "Додај још један",
   "next.firstRun.torrentImport.title": "Увези торенте",
   "next.firstRun.scripts.saveFailed":
     "Скрипте нису могле да се сачувају: {{message}}",
   "next.firstRun.done.title": "Спремни сте",
-  "next.firstRun.done.body":
-    "Додајте NZB да бисте започели прво преузимање. Све овде можете касније да промените у подешавањима.",
   "next.firstRun.done.providers": "Провајдери",
   "next.firstRun.done.noProvider":
     "Још ниједан. Додајте једног у подешавањима пре преузимања.",
@@ -2337,13 +2063,9 @@ export const nextSr: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Перформансе",
   "next.performance.profile": "Хардверски профил",
-  "next.performance.body": "Изаберите профил перформанси.",
   "next.performance.efficient": "Штедљиво",
   "next.performance.balanced": "Уравнотежено",
   "next.performance.performance": "Перформансе",
-  "next.performance.efficientBody": "Штеди ресурсе.",
-  "next.performance.balancedBody": "Равнотежа брзине и ресурса.",
-  "next.performance.performanceBody": "Направљено за брзину.",
   "next.performance.recommendedTag": "Препоручено",
   "next.performance.factDecodeMemory": "{{size}} меморије за 7z декодирање",
   "next.performance.factThreads":
@@ -2351,8 +2073,6 @@ export const nextSr: LocaleDictionary = {
   "next.performance.factDownloads": "до {{count}} преузимања истовремено",
   "next.performance.detected":
     "Препоручено за овај рачунар: {{memory}} RAM, језгара: {{cores}}.",
-  "next.performance.timing":
-    "Измене важе за следеће преузимање или распакивање које почне; посао који већ ради завршава се са подешавањима са којима је почео.",
   "next.performance.notConfirmed":
     "Ради препоручени профил, још није потврђен.",
   "next.performance.scheduled":
@@ -2401,12 +2121,7 @@ export const nextSr: LocaleDictionary = {
   "next.schedules.trackQuota": "Мерење квоте",
   "next.schedules.trackServers": "Сервери",
   "next.schedules.trackOneShot": "Једнократне радње",
-  "next.schedules.scriptTimeHelp":
-    "Локално време. HH:MM или *:MM за сваки сат; више вредности раздвојите зарезима.",
   "next.schedules.runAtStartup": "Покрени и при старту",
-  "next.schedules.trackNote":
-    "локално време · важи до следећег правила у групи",
-  "next.schedules.oneShotNote": "локално време · извршава се једном сваки пут",
   "next.schedules.deleteFilesOf": "{{kind}}: обриши и датотеке",
   "next.schedules.hourly": "Сваког сата",
   "next.schedules.minute": "Минут у сату",
@@ -2418,18 +2133,6 @@ export const nextSr: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Завршено",
   "next.schedules.pruneCancelled": "Отказано",
   "next.schedules.deleteFiles": "Обриши и датотеке",
-  "next.schedules.oneShotHelp":
-    "Покретања пропуштена док је заустављен се прескачу.",
-  "next.schedules.multipleTimesHelp":
-    "Опционо, раздвојено зарезима. Ово замењује једно време изнад.",
-  "next.schedules.pauseAllHelp":
-    "Паузира преузимања, скенирање надгледане фасцикле и RSS. „Настави“ завршава ово задржавање. Накнадна обрада се наставља.",
-  "next.schedules.postHelp":
-    "Посао у току се завршава; нове провере, поправке, распакивања, премештања и скрипте чекају до наставка.",
-  "next.schedules.serverHelp":
-    "Чува ознаку активности без теста везе и поново учитава везе за све сервере.",
-  "next.schedules.quotaHelp":
-    "Немерени саобраћај остаје у статистици, али се никада не рачуна у ограничење. Ваше подешено ограничење остаје непромењено.",
   "next.schedules.pruneWarning":
     "Чишћење завршене историје уклања заштиту од дупликата.",
   "next.schedules.pruneFilesWarning":
@@ -2438,17 +2141,11 @@ export const nextSr: LocaleDictionary = {
   "next.backup.customPath": "Прилагођена путања резервних копија",
   "next.backup.saveStorage": "Сачувај путању складишта",
   "next.backup.automatic": "Аутоматске резервне копије",
-  "next.backup.retention":
-    "Чува три резервне копије из ове верзије и једну из претходне. Ручне резервне копије се чувају док се не обришу.",
   "next.backup.verifyAccountPassword":
     "Потврдите лозинку налога да бисте наставили. Ово је ваша лозинка за пријаву, а не кључ за шифровање архиве.",
   "next.backup.autoEnabled": "Укључи аутоматске резервне копије",
   "next.backup.dailyTime": "Дневно време (локално)",
   "next.backup.autoKey": "Кључ аутоматских резервних копија",
-  "next.backup.keyPresent":
-    "Кључ је сачуван. Унесите нови кључ да га замените.",
-  "next.backup.keyAbsent":
-    "Пре укључивања поставите кључ од најмање 8 знакова који нису размаци.",
   "next.backup.clearKey": "Обриши кључ аутоматских резервних копија",
   "next.backup.nextRun": "Следеће покретање",
   "next.backup.notScheduled": "Није заказано",
@@ -2472,6 +2169,8 @@ export const nextSr: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Сачувано",
   "next.networking.killSwitch": "Сигурносни прекидач",
+  "next.networking.killSwitchNew":
+    "Сачувај искључено, са укљученим сигурносним прекидачем",
   "next.networking.requestFailed": "Захтев није успео",
   "next.networking.loadFailed": "Мрежа није могла да се учита",
   "next.networking.retry": "Покушај поново",
@@ -2827,14 +2526,10 @@ export const nextSr: LocaleDictionary = {
   "next.networking.flow.holding.other": "{{count}} веза",
   "next.networking.flow.holding.few": "{{count}} везе",
   "next.networking.flow.parked": "Паркирано: {{count}}",
-  "next.networking.flow.expandGroup":
-    "Отворите групу излаза да бисте видели њене гране.",
   "next.networking.flow.noLegs":
     "Додајте сервер или фид да бисте видели његову руту.",
   "next.networking.flow.waiting": "Чека се узорак уживо",
   "next.networking.flow.emptyTitle": "Још нема шта да се нацрта",
-  "next.networking.flow.emptyBody":
-    "Додајте сервер или RSS фид да бисте видели куда његове везе излазе.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} отворено · {{opening}} се отвара · циљ {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Фиксирано одредиште",
@@ -2856,13 +2551,10 @@ export const nextSr: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "Обрисати {{name}}? Руте које га користе морају прво да се промене.",
   "next.networking.egress.section": "Излаз",
-  "next.networking.egress.newNote": "где везе напуштају овај рачунар",
   "next.networking.egress.empty": "Још нема излазних интерфејса.",
   "next.networking.egress.name": "Назив",
   "next.networking.egress.bindingColumn": "Везивање / адресе уживо",
   "next.networking.egress.binding": "Везивање",
-  "next.networking.egress.bindingHelp":
-    "Вежи за именовани интерфејс или за једну изворну адресу.",
   "next.networking.egress.health": "Стање",
   "next.networking.egress.limit": "Ограничење",
   "next.networking.egress.interface": "Интерфејс",
@@ -2905,7 +2597,6 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Ово ће принудно отказати све торенте и може довести до hit and run прекршаја на приватним трекерима.",
   "next.torrents.offStopNow": "Заустави сву торент активност сада",
-  "next.torrents.offStopNowNote": "Сваки торент се одмах зауставља.",
   "next.torrents.stopNow": "Заустави сада",
   "next.torrents.finishAllForced":
     "Принудни торент, или торент без ограничења донирања, донира до „Заустави сада“.",
@@ -2919,14 +2610,8 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Насумично",
   "next.torrents.encryption": "Шифровање",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Проналажење учесника на DHT мрежи. Када је искључено, ниједан торент је не користи, без обзира на правило трекера.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Размена листа учесника са повезаним учесницима. Када је искључено, ниједан торент је не користи, без обзира на правило трекера.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Проналажење учесника на локалној мрежи. Када је искључено, ниједан торент га не користи, без обзира на правило трекера.",
   "next.torrents.offGlobally": "Глобално искључено",
   "next.torrents.encryptionOff": "Искључено",
   "next.torrents.encryptionAllowed": "Дозвољено",
@@ -2942,11 +2627,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Повежи се са WebTorrent вршњацима преко WebSocket трекера.",
   "next.torrents.stunServer": "STUN сервер",
-  "next.torrents.stunServerHelp":
-    "Унесите хост:порт или оставите поље празно да бисте искључили STUN. Сервер види јавну IP адресу руте.",
   "next.torrents.preferDownloading": "Пожељно током преузимања",
   "next.torrents.preferSeeding": "Пожељно током донирања",
   "next.torrents.connectionsLimit": "Глобалне везе",
@@ -2981,8 +2662,6 @@ export const nextSr: LocaleDictionary = {
     "Торенти са овог трекера прелазе на правило донирања своје категорије или на глобално.",
   "next.torrents.trackerRuleName": "Назив",
   "next.torrents.trackerRuleHosts": "Хостови",
-  "next.torrents.trackerRuleHostsNote":
-    "Торент добија ово правило када је неки од његових трекера на означеном хосту. Измене важе одмах, за торенте који су већ овде као и за нове.",
   "next.torrents.trackerRuleHostUnder": "и сви хостови испод њега",
   "next.torrents.trackerRuleHostOnly": "само овај хост",
   "next.torrents.trackerRuleHostLocked":
@@ -2990,10 +2669,6 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.trackerRuleHostAdd": "Додај",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Додајте бар један хост.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Приватни торент: означен је сваки трекер који наводи.",
-  "next.torrents.trackerRuleFilePublic":
-    "Јавни торент: означен је само главни трекер. Означите остале које правило треба да обухвати.",
   "next.torrents.trackerRuleHostKnown": "Познати",
   "next.torrents.trackerRuleHostCustom": "Прилагођени",
   "next.torrents.trackerRuleHostFile": "Торент датотека",
@@ -3009,8 +2684,6 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Приватни трекер",
   "next.torrents.trackerRulePublic": "Јавни трекер",
   "next.torrents.trackerRuleAdvanced": "Напредна подешавања",
-  "next.torrents.trackerRuleCovers":
-    "Важи за сваки торент са трекером на означеном хосту, а затим за све трекере и учеснике тог торента.",
   "next.torrents.trackerRuleEffective": "Стварно: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "Из глобалних подешавања донирања",
   "next.torrents.trackerRuleRouteOwn": "Уреди у рутама",
@@ -3188,17 +2861,12 @@ export const nextSr: LocaleDictionary = {
   "next.torrent.renamed": "Преименовано",
   "next.torrent.useOriginalName": "Користи изворни назив",
   "next.torrent.originalName": "Изворно: {{name}}",
-  "next.torrent.nameHelp":
-    "Назив под којим се торент приказује. Ниједна датотека ни фасцикла се не мења.",
   "next.torrent.folder": "Фасцикла",
-  "next.torrent.folderHelp":
-    "Сопствена фасцикла торента, преименована на месту.",
   "next.torrent.folders": "Фасцикле",
   "next.torrent.renameFolder": "Преименуј фасциклу",
   "next.torrent.renameFile": "Преименуј {{name}}",
   "next.torrent.renameFileTitle": "Преименуј датотеку",
   "next.torrent.path": "Путања",
-  "next.torrent.pathHelp": "Унутар фасцикле торента, делови раздвојени са /.",
   "next.torrent.originalPath": "Изворно: {{path}}",
   "next.torrent.useOriginalPath": "Користи изворну путању",
   "next.torrent.noCategory": "Ниједна",
@@ -3443,8 +3111,6 @@ export const nextSr: LocaleDictionary = {
   "next.addNzb.pasteLink": "Налепи везу",
   "next.networking.egress.quota": "Квота",
   "next.networking.egress.enabled": "Укључено",
-  "next.networking.egress.systemHelp":
-    "Системски излаз је увек укључен; то је рутирање самог оперативног система.",
   "next.networking.egress.nameRequired": "Дајте излазу назив.",
   "next.networking.egress.interfaceRequired":
     "Изаберите интерфејс за везивање.",
@@ -3483,20 +3149,13 @@ export const nextSr: LocaleDictionary = {
   "next.networking.pools.count.one": "{{count}} пул",
   "next.networking.pools.count.other": "{{count}} пулова",
   "next.networking.pools.count.few": "{{count}} пула",
-  "next.networking.pools.note.one":
-    "Пулови пуштају проксије истог типа да се надмећу, а затим дају предност члановима који су доказано испоручивали. WireGuard дозвољава до {{count}} тунел на свим излазним путањама, а он резервише {{budget}} MiB.",
-  "next.networking.pools.note.other":
-    "Пулови пуштају проксије истог типа да се надмећу, а затим дају предност члановима који су доказано испоручивали. WireGuard дозвољава до {{count}} тунела на свим излазним путањама, а сваки резервише {{budget}} MiB.",
   "next.networking.pools.name": "Назив",
   "next.networking.pools.type": "Тип проксија",
-  "next.networking.pools.typeHelp":
-    "Сваки члан је овог типа; промена брише чланове.",
   "next.networking.pools.members": "Чланови",
   "next.networking.pools.noCandidates": "Још нема {{kind}} проксија.",
   "next.networking.pools.state": "Стање",
   "next.networking.pools.enabled": "Укључен",
-  "next.networking.pools.empty":
-    "Још нема пулова. Појединачни прокси се може користити и директно у рути.",
+  "next.networking.pools.empty": "Још нема пулова.",
   "next.networking.pools.add": "Додај пул",
   "next.networking.pools.save": "Сачувај пул",
   "next.networking.pools.section": "Пул",
@@ -3507,7 +3166,6 @@ export const nextSr: LocaleDictionary = {
   "next.networking.pools.test": "Тестирај пул",
   "next.networking.pools.testVia": "Тестирај",
   "next.networking.routes.title": "Руте крајњих тачака",
-  "next.networking.routes.note": "сваки сервер и фид има своју руту",
   "next.networking.routes.consumer": "Крајња тачка",
   "next.networking.routes.type": "Тип",
   "next.networking.routes.typeHttp": "HTTP",
@@ -3523,8 +3181,6 @@ export const nextSr: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS фид",
   "next.networking.routes.editorTitle": "Рута за {{name}}",
   "next.networking.routes.save": "Сачувај руту",
-  "next.networking.route.intro":
-    "Распоредите до {{count}} веза на независне путање. Преноси који већ трају завршавају се тамо где јесу када се тежине промене.",
   "next.networking.route.distribution": "Расподела тежина грана",
   "next.networking.route.legWeight": "Тежина гране {{position}}",
   "next.networking.route.preview":
@@ -3836,12 +3492,8 @@ export const nextSr: LocaleDictionary = {
   "next.integrity.failed": "Неуспешно",
   "next.integrity.repairsPerDay": "Поправљено по дану",
   "next.integrity.noRepairs": "Нема поправки",
-  "next.integrity.noRepairsBody":
-    "Овде се приказују послови којима је била потребна поправка.",
   "next.integrity.causes": "Неуспеси по узроку",
   "next.integrity.noFailures": "Нема неуспеха",
-  "next.integrity.noFailuresBody":
-    "Овде се приказују неуспешни послови по узроку.",
   "next.integrity.cause.repair": "Поправка није успела",
   "next.integrity.cause.password": "Погрешна лозинка или недостаје",
   "next.integrity.cause.disk_full": "Диск је пун",
@@ -3852,8 +3504,6 @@ export const nextSr: LocaleDictionary = {
   "next.integrity.cause.other": "Остало",
   "next.integrity.stages": "Трајање фаза",
   "next.integrity.noStages": "Нема трајања фаза",
-  "next.integrity.noStagesBody":
-    "Трајање сваке фазе приказује се овде када се посао изврши.",
   "next.integrity.stage": "Фаза",
   "next.integrity.runs": "Извршавања",
   "next.integrity.average": "Просек",
@@ -3872,22 +3522,16 @@ export const nextSr: LocaleDictionary = {
   "next.torrentDash.peersNote": "Донори: {{seeds}} · Торенти: {{torrents}}",
   "next.torrentDash.perDay": "По дану",
   "next.torrentDash.trackers": "Трекери",
-  "next.torrentDash.trackersNote":
-    "Торент се рачуна под својим правилом трекера, а ако га нема, под сваким трекером који наводи",
   "next.torrentDash.tracker": "Трекер",
   "next.torrentDash.downloaded": "Преузето",
   "next.torrentDash.uploaded": "Отпремљено",
   "next.torrentDash.noTracker": "Без трекера",
   "next.torrentDash.none": "Нема торената",
-  "next.torrentDash.noneBody":
-    "Однос, време донирања и трекери приказују се овде када се дода торент.",
   "next.completed.since": "Од {{time}}",
   "next.completed.showAll": "Прикажи све",
   // VPN provider accounts
   "next.vpn.account": "Налог",
   "next.vpn.accounts": "Налози провајдера",
-  "next.vpn.accountsNote":
-    "Повежите налог VPN провајдера да бисте направили WireGuard проксије са његове листе сервера. Листа повезаног налога поново се чита једном дневно.",
   "next.vpn.any": "Било који",
   "next.vpn.category": "Категорија",
   "next.vpn.chooseAccount": "Изаберите налог",
@@ -3895,8 +3539,6 @@ export const nextSr: LocaleDictionary = {
   "next.vpn.city": "Град",
   "next.vpn.config": "WireGuard конфигурација",
   "next.vpn.chooseConfig": "Изабери датотеку",
-  "next.vpn.configHelp":
-    "Налепите или изаберите једну .conf датотеку провајдера. Њен приватни кључ и подешавања служе за сваки сервер који изаберете.",
   "next.vpn.configRequired": "Налепите WireGuard конфигурацију провајдера.",
   "next.vpn.country": "Држава",
   "next.vpn.create": "Направи проксије",
@@ -3913,17 +3555,12 @@ export const nextSr: LocaleDictionary = {
   "next.vpn.fromAccount": "Са повезаног налога",
   "next.vpn.isp": "ISP",
   "next.vpn.label": "Назив",
-  "next.vpn.labelHelp": "Подразумевано је назив провајдера.",
   "next.vpn.lastRefreshed": "Последње освежавање",
   "next.vpn.link": "Повежи налог",
   "next.vpn.linkAction": "Повежи",
-  "next.vpn.linkFirst":
-    "Да бисте направили проксије од сервера VPN провајдера, повежите налог у одељку „Налози провајдера“.",
   "next.vpn.linked": "Повезано",
   "next.vpn.name": "Назив или име хоста",
   "next.vpn.needsSignIn": "Потребна пријава",
-  "next.vpn.needsSignInHelp":
-    "Провајдер је одбио сесију. Његова листа се не освежава док се поново не пријавите; његови проксији настављају да раде.",
   "next.vpn.nextPage": "Следећа",
   "next.vpn.noServers": "Ниједан сервер не одговара.",
   "next.vpn.notListed": "Сервер више није на листи",
@@ -3946,8 +3583,6 @@ export const nextSr: LocaleDictionary = {
   "next.vpn.signIn": "Пријава",
   "next.vpn.signInAction": "Пријави се",
   "next.vpn.signInAgain": "Пријави се поново",
-  "next.vpn.signInNote":
-    "Лозинка и кодови се шаљу провајдеру једном и никада се не чувају.",
   "next.vpn.state": "Стање",
   "next.vpn.totp": "Код за двофакторску потврду",
   "next.vpn.totpNeeded":
@@ -3960,22 +3595,6 @@ export const nextSr: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "Провајдер тражи да докажете да сте особа. Отворите страницу за верификацију, довршите је, па покушајте поново.",
   "next.vpn.verificationToken": "Токен за верификацију",
-  "next.vpn.providerHelp.AIRVPN":
-    "Направите WireGuard конфигурацију помоћу Config Generator-а у AirVPN Client Area.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Користите WireGuard конфигурацију са свог FastestVPN налога.",
-  "next.vpn.providerHelp.IVPN":
-    "Направите WireGuard конфигурацију на страници свог IVPN налога.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Направите WireGuard конфигурацију на страници свог Mullvad налога.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Користите NordLynx (WireGuard) конфигурацију са својим приватним кључем. Адреса која недостаје се попуњава.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Направите WireGuard конфигурацију на свом Proton VPN налогу, а затим се пријавите да би Weaver могао да прочита листу сервера.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Направите WireGuard конфигурацију у одељку Manual setup на свом Surfshark налогу.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Направите WireGuard конфигурацију помоћу Windscribe генератора конфигурације.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND": "Налог провајдера више не постоји.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
     "Може се повезати највише {{limit}} налога провајдера.",
@@ -4246,11 +3865,7 @@ export const nextSr: LocaleDictionary = {
     "Обрисати профил {{name}}? Већ направљени послови задржавају своја подешавања.",
   "next.providers.posting": "Објављивање",
   "next.providers.postingAllowed": "Дозволи објављивање",
-  "next.providers.postingAllowedHelp":
-    "Послови објављивања могу да објављују на овом серверу.",
   "next.providers.postingDownloadRoute": "Користи руту за преузимање",
-  "next.providers.postingDownloadRouteHelp":
-    "Када је искључено, објаве излазе сопственом рутом, подешеном испод.",
   "next.providers.testPosting": "Тестирај руту за објављивање",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "Сервер је имао грешке у вези; чека се поновно повезивање",
@@ -4949,12 +4564,15 @@ export const nextSr: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Сервер је одбио пријаву",
   "next.shares.outcome.SESSION_REFUSED": "Сервер је одбио сесију",
   "next.shares.outcome.ACCESS_DENIED": "Налог не сме да користи дељени ресурс",
+  "next.shares.outcome.WRITE_REFUSED": "Налог не сме да пише у дељени ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Сервер не нуди шифровање",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Сервер захтева шифровање, а за то је потребан налог",
   "next.shares.outcome.SHARE_NOT_FOUND": "Сервер нема такав дељени ресурс",
   "next.shares.outcome.TAMPERED": "Одговори сервера не пролазе проверу потписа",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер је прекршио SMB протокол",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Сервер је одбио приступ путањи {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Категорија више не шаље на овај дељени ресурс",
   "next.shares.failure.NAME_INVALID": "Дељени ресурс не прихвата назив",

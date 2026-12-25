@@ -7,26 +7,27 @@
 // once for a removal, a rename or a move, before its first folder goes.
 
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
+use weaver_server_disk::store::{Location, LocationRef};
 use weaver_server_settings::categories::completion_parent;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
 
 use super::queries::TorrentDatabase;
-use super::relocate::key_of;
+use super::relocate::place_key;
 use super::service::{Deletion, resolved};
 
 /// The folders in use that the stored settings may leave to their defaults.
 #[derive(Debug, Clone, Copy)]
 pub struct Roots<'a> {
     /// Where finished downloads go.
-    pub complete: &'a Path,
+    pub complete: &'a Location,
     /// Where jobs work: the intermediate folder.
-    pub work: &'a Path,
+    pub work: &'a Location,
 }
 
 /// The folders that stay however empty they are left.
@@ -90,7 +91,7 @@ impl Protected {
         db: &D,
         roots: Roots<'_>,
         but: &[JobId],
-        emptied: impl IntoIterator<Item = PathBuf>,
+        emptied: impl IntoIterator<Item = Location>,
     ) -> Self {
         let folders = with_those_above(emptied);
         if folders.is_empty() {
@@ -109,39 +110,41 @@ impl Protected {
         db: &D,
         roots: Roots<'_>,
         but: &[JobId],
-        folders: BTreeSet<PathBuf>,
+        folders: BTreeSet<Location>,
     ) -> Result<HashSet<String>, StateError> {
         let mut these = configured(db, roots)?;
         // As the rows may spell them, but for those that stay already.
         let mut asked = BTreeSet::new();
         for folder in folders {
             let found = resolved(&folder);
-            if !these.contains(&key_of(&found)) {
-                asked.insert(folder.to_string_lossy().into_owned());
-                asked.insert(found.to_string_lossy().into_owned());
+            if !these.contains(&place_key(&found)) {
+                asked.insert(folder.to_string());
+                asked.insert(found.to_string());
             }
         }
         for dir in named(db, but, asked.into_iter().collect())? {
-            these.insert(key_of(&resolved(Path::new(&dir))));
+            these.insert(place_key(&resolved(&Location::from_text(&dir))));
         }
         Ok(these)
     }
 
     /// Whether `folder` stays, however empty.
-    pub fn keeps(&self, folder: &Path) -> bool {
+    pub fn keeps<'a>(&self, folder: impl Into<LocationRef<'a>>) -> bool {
         match self {
             Self::All => true,
-            Self::These(these) => !these.is_empty() && these.contains(&key_of(&resolved(folder))),
+            Self::These(these) => {
+                !these.is_empty() && these.contains(&place_key(&resolved(folder)))
+            }
         }
     }
 
     /// Whether `folder`, or a folder in it, stays.
-    pub fn keeps_any_in(&self, folder: &Path) -> bool {
+    pub fn keeps_any_in(&self, folder: &Location) -> bool {
         let these = match self {
             Self::All => return true,
             Self::These(these) => these,
         };
-        let folder = key_of(&resolved(folder));
+        let folder = place_key(&resolved(folder));
         these.iter().any(|kept| {
             kept.strip_prefix(&folder)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -150,25 +153,19 @@ impl Protected {
 }
 
 /// The folders a removal of `deletion` may leave empty.
-pub fn emptied_by(deletion: &Deletion) -> impl Iterator<Item = PathBuf> {
+pub fn emptied_by(deletion: &Deletion) -> impl Iterator<Item = Location> {
     let above = deletion.paths.iter().chain(&deletion.made);
+    let own = deletion.dir.iter().chain(&deletion.claimed);
     above
-        .filter_map(|path| path.parent())
-        .chain([deletion.dir.as_path()])
-        .chain(deletion.claimed.as_deref())
-        .chain(deletion.download_dir.as_deref())
-        .map(Path::to_path_buf)
+        .filter_map(Location::parent)
+        .chain(own.chain(&deletion.download_dir).cloned())
 }
 
 // `folders` and every folder above each.
-fn with_those_above(folders: impl IntoIterator<Item = PathBuf>) -> BTreeSet<PathBuf> {
+fn with_those_above(folders: impl IntoIterator<Item = Location>) -> BTreeSet<Location> {
     let mut all = BTreeSet::new();
-    for folder in folders {
-        for at in folder.ancestors() {
-            if at.as_os_str().is_empty() || !all.insert(at.to_path_buf()) {
-                break;
-            }
-        }
+    for mut at in folders {
+        while !at.stable_bytes().is_empty() && all.insert(at.clone()) && at.pop() {}
     }
     all
 }
@@ -181,22 +178,25 @@ fn configured<D: TorrentDatabase>(db: &D, roots: Roots<'_>) -> Result<HashSet<St
     let categories = db.borrow().list_categories()?;
     let complete = settings
         .get("complete_dir")
-        .map_or(roots.complete, Path::new);
+        .map_or_else(|| roots.complete.clone(), |dir| Location::from_text(dir));
     let incomplete = settings.get("torrent.incomplete_dir").map(Path::new);
-    let mut folders: Vec<PathBuf> = settings.values().map(PathBuf::from).collect();
-    folders.extend([roots.complete, roots.work].map(Path::to_path_buf));
+    let mut folders: Vec<Location> = settings
+        .values()
+        .map(|dir| Location::from_text(dir))
+        .collect();
+    folders.extend([roots.complete, roots.work].map(Location::clone));
     for category in &categories {
         // One whose name or setting gives no safe folder has none.
         if let Ok(Some(folder)) = category.incomplete.resolve(&category.name, incomplete) {
-            folders.push(folder);
+            folders.push(Location::from_text(&folder.to_string_lossy()));
         }
         let its = std::slice::from_ref(category);
-        folders.extend(completion_parent(complete, its, Some(&category.name)));
+        folders.extend(completion_parent(&complete, its, Some(&category.name)));
     }
     Ok(folders
         .iter()
-        .filter(|folder| folder.is_absolute())
-        .map(|folder| key_of(&resolved(folder)))
+        .filter(|folder| folder.local_path().is_none_or(Path::is_absolute))
+        .map(|folder| place_key(&resolved(folder)))
         .collect())
 }
 

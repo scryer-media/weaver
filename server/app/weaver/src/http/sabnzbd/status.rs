@@ -229,6 +229,7 @@ pub(super) fn fail_message(cause: JobFailureCode, said: Option<&str>) -> String 
         | JobFailureCode::DiskError
         | JobFailureCode::Internal => "Unpacking failed",
         JobFailureCode::MoveFailed
+        | JobFailureCode::NameRefused
         | JobFailureCode::UnsafeDelivery
         | JobFailureCode::ShareSendFailed => "Moving failed",
         JobFailureCode::RemovedAsDuplicate => "Duplicate NZB",

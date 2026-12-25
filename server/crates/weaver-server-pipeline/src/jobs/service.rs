@@ -34,6 +34,7 @@ use crate::pipeline::Pipeline;
 use crate::{DownloadQueue, RestoreJobRequest};
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 // Whether the job is being sent to a share, or was as it was paused.
 fn sending(status: &JobStatus, paused_resume_status: Option<&JobStatus>) -> bool {
@@ -133,6 +134,7 @@ impl Pipeline {
                     | EventKind::ArchiveDemoted
                     | EventKind::RecoverySetUnused
                     | EventKind::SfvMismatch
+                    | EventKind::StagedDeliveryLeft
                     | EventKind::MoveToCompleteStarted
                     | EventKind::MoveToCompleteFinished
                     | EventKind::SegmentRetryScheduled
@@ -478,7 +480,7 @@ impl Pipeline {
         );
         debug!(
             job_id = job_id.0,
-            working_dir = %working_dir.display(),
+            working_dir = %working_dir,
             elapsed_ms = started.elapsed().as_millis() as u64,
             stage = "working_dir_ready",
             "pipeline add_job stage"
@@ -595,8 +597,9 @@ impl Pipeline {
         match persisted {
             Err(error) => {
                 if !directory_existed
-                    && let Err(cleanup_error) = tokio::fs::remove_dir_all(&working_dir).await
-                    && cleanup_error.kind() != std::io::ErrorKind::NotFound
+                    && let Err(cleanup_error) =
+                        Disk::local().remove_dir_all(working_dir.clone()).await
+                    && cleanup_error.cause() != Cause::NotFound
                 {
                     warn!(job_id = job_id.0, error = %cleanup_error, "failed to clean working directory after active job persistence failure");
                 }
@@ -604,8 +607,9 @@ impl Pipeline {
             }
             Ok(false) => {
                 if !directory_existed
-                    && let Err(cleanup_error) = tokio::fs::remove_dir_all(&working_dir).await
-                    && cleanup_error.kind() != std::io::ErrorKind::NotFound
+                    && let Err(cleanup_error) =
+                        Disk::local().remove_dir_all(working_dir.clone()).await
+                    && cleanup_error.cause() != Cause::NotFound
                 {
                     warn!(job_id = job_id.0, error = %cleanup_error, "failed to clean superseded job working directory");
                 }
@@ -741,7 +745,7 @@ impl Pipeline {
         info!(
             job_id = job_id.0,
             queue_depth,
-            working_dir = %working_dir.display(),
+            working_dir = %working_dir,
             elapsed_ms = started.elapsed().as_millis() as u64,
             stage = "runtime_state_inserted",
             "job added"
@@ -914,7 +918,7 @@ impl Pipeline {
             .crash_marks
             .get(job_id)
             .is_none()
-            .then(|| self.graph_restore_seat(None, std::path::Path::new("")));
+            .then(|| self.graph_restore_seat(None, &Location::local("")));
         InstallSeat {
             db: self.db.clone(),
             intermediate_dir: self.intermediate_dir.clone(),
@@ -1498,7 +1502,10 @@ impl Pipeline {
         } else {
             crate::pipeline::download::repeated::RepeatedArticles::new(
                 &state.spec,
-                &state.working_dir,
+                &crate::pipeline::download::repeated::cache_dir(
+                    &state.working_dir,
+                    &self.script_data_dir,
+                ),
                 std::sync::Arc::clone(&self.process_memory_budget),
             )
             .map_err(|error| {
@@ -1631,10 +1638,10 @@ impl Pipeline {
 // What an install's reads take from the pipeline.
 pub(crate) struct InstallSeat {
     db: crate::Database,
-    intermediate_dir: PathBuf,
+    intermediate_dir: Location,
     // Where a job stages under the complete directory when its row names
     // no staging directory.
-    legacy_staging_dir: PathBuf,
+    legacy_staging_dir: Location,
     // None for a job whose work crashed the daemon: nothing of it is rebuilt.
     graph: Option<crate::pipeline::graph::restore::RestoreSeat>,
 }
@@ -1678,7 +1685,7 @@ pub(crate) struct RestoredFacts {
     // its checkpoint does not rebuild: it is admitted afresh through them.
     volumes: crate::pipeline::graph::disk::ReadVolumes,
     // The staging directory the job delivers into, when one is there.
-    staging_dir: Option<PathBuf>,
+    staging_dir: Option<Location>,
     nzb_password_candidates: Option<Vec<crate::jobs::ArchivePasswordCandidate>>,
     finalization_open: bool,
     // What the graph ruled before the delivery began, read back from the
@@ -1687,7 +1694,7 @@ pub(crate) struct RestoredFacts {
     // What that delivery's move was told to leave in the working directory.
     delivery_left_behind: Vec<PathBuf>,
     // The working directory that move delivers from.
-    delivery_source: Option<PathBuf>,
+    delivery_source: Option<Location>,
     // The delivered file that move's rename pass keeps by its recovery set.
     delivery_recovery_named: Option<String>,
     // How far a job restored mid-send had come, or `None` with no folder on
@@ -1941,8 +1948,8 @@ fn read_unread_outline(
 
 async fn read_restored(
     db: &crate::Database,
-    intermediate_dir: &std::path::Path,
-    legacy_staging_dir: PathBuf,
+    intermediate_dir: &Location,
+    legacy_staging_dir: Location,
     graph: Option<crate::pipeline::graph::restore::RestoreSeat>,
     request: &mut RestoreJobRequest,
     restart: Option<&crate::RestartRead>,
@@ -1970,7 +1977,7 @@ async fn read_restored(
         request.file_identities = recovered.file_identities;
         request.detected_archives = recovered.detected_archives;
     }
-    let root = intermediate_dir.to_path_buf();
+    let root = intermediate_dir.clone();
     let path = request.working_dir.clone();
     request.working_dir = if journal.is_none() {
         path
@@ -2038,13 +2045,16 @@ async fn read_restored(
         }
     }
     let working_dir = request.working_dir.clone();
-    if working_dir.starts_with(intermediate_dir)
-        && tokio::fs::try_exists(&working_dir).await.unwrap_or(false)
+    if working_dir.lies_in(intermediate_dir)
+        && Disk::local()
+            .exists(working_dir.clone())
+            .await
+            .unwrap_or(false)
         && let Err(error) = stamp_working_dir(intermediate_dir, &working_dir, job_id).await
     {
         tracing::warn!(
             job_id = job_id.0,
-            dir = %working_dir.display(),
+            dir = %working_dir,
             error = %error,
             "failed to stamp restored working directory as Weaver-owned"
         );
@@ -2053,22 +2063,30 @@ async fn read_restored(
     // delivers, where its intermediate directory is on another device: the
     // one its row names, else the one under the complete directory.
     let staging_dir = facts.staging_dir.unwrap_or(legacy_staging_dir);
-    let staging_dir = tokio::fs::try_exists(&staging_dir)
+    let staging_dir = Disk::local()
+        .exists(staging_dir.clone())
         .await
         .unwrap_or(false)
         .then_some(staging_dir);
-    let mut volumes = Vec::new();
+    let mut volumes = Default::default();
     let graph = if waiting_summaries.is_some() || delivering {
         None
     } else if let Some(graph) = graph {
         let seat = graph
-            .for_job(spec.password.clone(), &working_dir, staging_dir.as_deref())
-            .lifted(&spec.metadata);
+            .for_job(
+                spec.password.clone(),
+                spec.category.clone(),
+                &working_dir,
+                staging_dir.as_ref(),
+            )
+            .lifted(&spec.metadata)
+            .destined()
+            .await;
         let files = crate::pipeline::graph::restore::root_files(&spec);
         // The volumes are read first: a job with no checkpoint is admitted
         // afresh on the loop, which reads nothing of the disk.
         let read = tokio::task::spawn_blocking(move || {
-            let volumes = seat.read_volumes();
+            let volumes = seat.read_volumes(job_id);
             (volumes, seat.restore(job_id, files))
         })
         .await

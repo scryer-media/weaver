@@ -14,6 +14,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
 use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_disk::store::Location;
 use weaver_server_history::history::persistence::{
     delete_by_job_tx, insert_copied_job_histories_tx, unique_runs,
 };
@@ -634,7 +635,7 @@ impl TorrentsPersistenceJobHistoryFilesInternalQueries for SqlDatabase {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryList {
     pub files: Vec<HistoryFile>,
-    pub root: Option<PathBuf>,
+    pub root: Option<Location>,
 }
 
 // The folder a finished torrent's files are in.
@@ -654,13 +655,13 @@ pub trait TorrentsPersistenceTorrentHistoryListsInternalQueries {
     fn history_job_is_torrent(&self, job_id: JobId) -> Result<bool, StateError>;
     fn listed_history_dirs(
         &self,
-        dirs: &[(JobId, PathBuf)],
-    ) -> Result<std::collections::HashSet<PathBuf>, StateError>;
+        dirs: &[(JobId, Location)],
+    ) -> Result<std::collections::HashSet<Location>, StateError>;
     fn history_file_named(
         &self,
         job_id: JobId,
         requested: &str,
-    ) -> Result<Option<(PathBuf, String)>, StateError>;
+    ) -> Result<Option<(Location, String)>, StateError>;
 }
 
 impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
@@ -710,7 +711,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                     let root = row.opt_text("completed_files_root")?;
                     torrents.push((
                         JobId(count(&row, TorrentColumn::JobId)?),
-                        root.map(PathBuf::from),
+                        root.as_deref().map(Location::from_text),
                     ));
                 }
             }
@@ -752,7 +753,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         &self,
         job_id: JobId,
         requested: &str,
-    ) -> Result<Option<(PathBuf, String)>, StateError> {
+    ) -> Result<Option<(Location, String)>, StateError> {
         let id = stored(job_id.0)?;
         let datastore = self.datastore();
         let root = self.run_sql_blocking_read(async move {
@@ -766,7 +767,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
             .transpose()
             .map(Option::flatten)
         })?;
-        let Some(root) = root.map(PathBuf::from) else {
+        let Some(root) = root.as_deref().map(Location::from_text) else {
             return Ok(None);
         };
         let Some(name) = name_under(&root, requested) else {
@@ -778,7 +779,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         let mut args = vec![SqlArg::I64(id)];
         for dir in [root.clone(), resolved(&root)] {
             for path in [dir.join(&parts), dir.join(Path::new(&name))] {
-                args.push(SqlArg::Text(path.to_string_lossy().into_owned()));
+                args.push(SqlArg::Text(path.into_text()));
             }
         }
         args.push(SqlArg::Bool(false));
@@ -796,14 +797,14 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     // the list's key.
     fn listed_history_dirs(
         &self,
-        dirs: &[(JobId, PathBuf)],
-    ) -> Result<std::collections::HashSet<PathBuf>, StateError> {
+        dirs: &[(JobId, Location)],
+    ) -> Result<std::collections::HashSet<Location>, StateError> {
         if dirs.is_empty() {
             return Ok(Default::default());
         }
         let pairs = dirs
             .iter()
-            .map(|(job_id, dir)| Ok((stored(job_id.0)?, dir.to_string_lossy().into_owned())))
+            .map(|(job_id, dir)| Ok((stored(job_id.0)?, dir.to_string())))
             .collect::<Result<Vec<_>, StateError>>()?;
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
@@ -825,7 +826,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                 )
                 .await?;
                 for row in rows {
-                    listed.insert(PathBuf::from(row.text("path")?));
+                    listed.insert(Location::from_text(&row.text("path")?));
                 }
             }
             Ok(listed)

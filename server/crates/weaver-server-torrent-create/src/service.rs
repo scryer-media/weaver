@@ -24,6 +24,7 @@ use weaver_server_composition::tags::TagsQueries;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
+use weaver_server_disk::store::Location;
 use weaver_server_posting::{PostingClock, UploadActivity};
 use weaver_server_posting_store::{
     MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentCode, TorrentJobFormat,
@@ -1480,7 +1481,7 @@ pub(crate) fn make(
     )?;
     let (read_turns, reads) = match capacity {
         Some(capacity) => {
-            let volume = capacity.volume(source);
+            let volume = capacity.volume(&Location::local(source));
             let turns = capacity.volume_reads(&volume);
             (
                 ReadTurns::new(Arc::clone(turns.turns()), turns.whole_pieces()),

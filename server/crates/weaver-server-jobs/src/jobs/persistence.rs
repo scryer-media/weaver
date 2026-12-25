@@ -15,6 +15,7 @@ use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SQLITE_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx,
     max_rows_for_tx,
 };
+use weaver_server_disk::store::Location;
 
 pub use crate::jobs::stored_passwords::encrypt_archive_password;
 
@@ -277,13 +278,13 @@ pub trait JobsPersistenceQueries {
     fn update_active_job_output_dir(
         &self,
         job_id: JobId,
-        output_dir: &std::path::Path,
+        output_dir: &Location,
     ) -> Result<(), StateError>;
     fn move_active_job_output_dir(
         &self,
         job_id: JobId,
-        from: &std::path::Path,
-        to: &std::path::Path,
+        from: &Location,
+        to: &Location,
     ) -> Result<bool, StateError>;
     fn update_active_job_queue_positions(
         &self,
@@ -385,7 +386,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             SqlArg::I64(job.job_id.0 as i64),
             SqlArg::Bytes(job.nzb_hash.to_vec()),
             SqlArg::Text(job.nzb_path.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.output_dir.to_str().unwrap_or("").to_string()),
+            SqlArg::Text(job.output_dir.exact_text().unwrap_or_default()),
             SqlArg::Text(job.status.as_str().to_string()),
             SqlArg::Text(job.download_state.as_str().to_string()),
             SqlArg::Text(job.post_state.as_str().to_string()),
@@ -583,10 +584,10 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
     fn update_active_job_output_dir(
         &self,
         job_id: JobId,
-        output_dir: &std::path::Path,
+        output_dir: &Location,
     ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
-        let output_dir = output_dir.to_string_lossy().into_owned();
+        let output_dir = output_dir.to_string();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateActiveJobOutputDir, |tx| {
                 let output_dir = output_dir.clone();
@@ -608,12 +609,12 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
     fn move_active_job_output_dir(
         &self,
         job_id: JobId,
-        from: &std::path::Path,
-        to: &std::path::Path,
+        from: &Location,
+        to: &Location,
     ) -> Result<bool, StateError> {
         let datastore = self.borrow().datastore();
-        let from = from.to_string_lossy().into_owned();
-        let to = to.to_string_lossy().into_owned();
+        let from = from.to_string();
+        let to = to.to_string();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::MoveActiveJobOutputDir, |tx| {
                 let (from, to) = (from.clone(), to.clone());

@@ -9,8 +9,11 @@ use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
 use serde::{Deserialize, Serialize};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
+use super::canonical;
 use super::directives::Directive;
+use super::model::DirectoryKind;
 use super::runner::JobExecutionContext;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::error::ScriptStoreFault;
@@ -38,6 +41,7 @@ impl JobScriptEffects {
         if let Some(path) = &self.directory {
             context.working_directory = path.clone();
             context.final_directory = path.clone();
+            context.compatibility.directory_kind = DirectoryKind::Local;
         }
         context.compatibility.final_directory_override = self.final_directory.clone();
         context.compatibility.marked_bad |= self.marked_bad;
@@ -297,19 +301,19 @@ fn apply_persisted_directive<D: PostprocDatabase>(
         }
         Directive::MarkBad => effects.marked_bad = true,
         Directive::Directory(path) => {
-            effects.directory = Some(validate_postprocessing_directory(
+            effects.directory = Some(on_this_machine(validate_postprocessing_directory(
                 db,
                 context,
-                Path::new(&path),
-            )?)
+                &Location::local(path),
+            )?)?)
         }
         Directive::FinalDirectory(path) => {
-            let checked = if final_destination {
-                validate_directory(db, context, Path::new(&path))
+            let path = Location::local(path);
+            effects.final_directory = Some(on_this_machine(if final_destination {
+                validate_directory(db, context, &path)?
             } else {
-                validate_postprocessing_directory(db, context, Path::new(&path))
-            };
-            effects.final_directory = Some(checked?)
+                validate_postprocessing_directory(db, context, &path)?
+            })?)
         }
         Directive::Name(_)
         | Directive::Category(_)
@@ -347,6 +351,9 @@ pub enum ScriptDirectoryFault {
     ForeignJob,
     #[error("post-processing directory must be this job's current or relocated owned output")]
     NotOwnOutput,
+    // It is on a share, where no script of the job can work.
+    #[error("{0}")]
+    NotOnThisMachine(std::io::Error),
     // A configured complete or category folder did not resolve on disk.
     #[error("{0}")]
     RootUnresolved(std::io::Error),
@@ -363,11 +370,31 @@ pub enum ScriptDirectoryFault {
     OutputsUnread(StateError),
 }
 
-fn configured_destination_root(path: &Path) -> std::io::Result<PathBuf> {
+// A script answers with a path on this machine, and its effects keep one.
+fn on_this_machine(path: Location) -> Result<PathBuf, ScriptDirectoryFault> {
+    path.into_local()
+        .map_err(ScriptDirectoryFault::NotOnThisMachine)
+}
+
+// The place a script was told of as `path`.
+pub(super) fn told(path: &Path) -> Location {
+    path.to_str()
+        .map_or_else(|| Location::local(path), Location::from_text)
+}
+
+fn resolved(at: &Location) -> weaver_server_disk::store::Result<Location> {
+    Disk::local().canonicalize_blocking(at)
+}
+
+fn configured_destination_root(root: &Location) -> std::io::Result<Location> {
+    // The names on a share lead nowhere else, there or not.
+    let Some(path) = root.local_path() else {
+        return Ok(root.clone());
+    };
     let mut prefix = std::path::absolute(path)?;
     let mut suffix = Vec::new();
     loop {
-        match prefix.canonicalize() {
+        match canonical(&prefix) {
             Ok(mut resolved) => {
                 for component in suffix.into_iter().rev() {
                     if component == ".." {
@@ -376,22 +403,22 @@ fn configured_destination_root(path: &Path) -> std::io::Result<PathBuf> {
                         resolved.push(component);
                     }
                 }
-                return Ok(resolved);
+                return Ok(Location::local(resolved));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.cause() == Cause::NotFound => {
                 let Some(component) = prefix.components().next_back() else {
-                    return Err(error);
+                    return Err(error.into());
                 };
                 if !matches!(
                     component,
                     std::path::Component::Normal(_) | std::path::Component::ParentDir
                 ) {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 suffix.push(component.as_os_str().to_os_string());
                 prefix.pop();
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -399,23 +426,23 @@ fn configured_destination_root(path: &Path) -> std::io::Result<PathBuf> {
 pub fn validate_directory<D: PostprocDatabase>(
     db: &D,
     context: &JobExecutionContext,
-    path: &Path,
-) -> Result<PathBuf, ScriptDirectoryFault> {
+    path: &Location,
+) -> Result<Location, ScriptDirectoryFault> {
     validate_directory_owner(db, context, path, false)
 }
 
 pub fn validate_postprocessing_directory<D: PostprocDatabase>(
     db: &D,
     context: &JobExecutionContext,
-    path: &Path,
-) -> Result<PathBuf, ScriptDirectoryFault> {
+    path: &Location,
+) -> Result<Location, ScriptDirectoryFault> {
     let relocated = weaver_server_jobs::jobs::working_dir::is_relocated_output_dir(
         path,
-        &context.working_directory,
+        &told(&context.working_directory),
         weaver_server_base::jobs::ids::JobId(context.job_id),
     );
     let path = validate_directory_owner(db, context, path, relocated)?;
-    if context.working_directory.canonicalize().ok().as_ref() != Some(&path) && !relocated {
+    if resolved(&told(&context.working_directory)).ok().as_ref() != Some(&path) && !relocated {
         return Err(ScriptDirectoryFault::NotOwnOutput);
     }
     if relocated {
@@ -431,23 +458,23 @@ pub fn validate_postprocessing_directory<D: PostprocDatabase>(
 fn validate_directory_owner<D: PostprocDatabase>(
     db: &D,
     context: &JobExecutionContext,
-    path: &Path,
+    path: &Location,
     relocated: bool,
-) -> Result<PathBuf, ScriptDirectoryFault> {
-    if !path.is_absolute() {
+) -> Result<Location, ScriptDirectoryFault> {
+    if path.local_path().is_some_and(|path| !path.is_absolute()) {
         return Err(ScriptDirectoryFault::NotAbsolute);
     }
-    let path = path
-        .canonicalize()
-        .map_err(|_| ScriptDirectoryFault::Missing)?;
-    if !path.is_dir() {
+    let path = resolved(path).map_err(|_| ScriptDirectoryFault::Missing)?;
+    let is_directory = Disk::local()
+        .stat_blocking(&path)
+        .is_ok_and(|stat| stat.is_folder());
+    if !is_directory {
         return Err(ScriptDirectoryFault::NotDirectory);
     }
-    let mut roots: Vec<PathBuf> = context
-        .compatibility
-        .complete_dir
+    let complete_dir = context.compatibility.complete_dir.as_deref().map(told);
+    let mut roots: Vec<Location> = complete_dir
         .as_ref()
-        .map(|root| configured_destination_root(root))
+        .map(configured_destination_root)
         .transpose()
         .map_err(ScriptDirectoryFault::RootUnresolved)?
         .into_iter()
@@ -457,39 +484,39 @@ fn validate_directory_owner<D: PostprocDatabase>(
             .map_err(ScriptDirectoryFault::CategoriesUnread)?
             .into_iter()
             .filter_map(|category| {
-                category.dest_dir.map(PathBuf::from).or_else(|| {
-                    context
-                        .compatibility
-                        .complete_dir
-                        .as_ref()
-                        .map(|root| root.join(category.name))
-                })
+                category
+                    .dest_dir
+                    .map(|root| Location::from_text(&root))
+                    .or_else(|| complete_dir.as_ref().map(|root| root.join(category.name)))
             })
             .map(|root| configured_destination_root(&root))
             .collect::<Result<Vec<_>, _>>()
             .map_err(ScriptDirectoryFault::RootUnresolved)?,
     );
-    if roots.iter().any(|root| root.starts_with(&path)) {
+    if roots.iter().any(|root| root.lies_in(&path)) {
         return Err(ScriptDirectoryFault::HoldsRoot);
     }
     let root = roots
         .iter()
-        .find(|root| path.starts_with(root))
+        .find(|root| path.lies_in(root))
         .ok_or(ScriptDirectoryFault::OutsideRoots)?;
-    let current = context.working_directory.canonicalize().ok();
-    for ancestor in path.ancestors().take_while(|ancestor| *ancestor != root) {
+    let current = resolved(&told(&context.working_directory)).ok();
+    let mut ancestor = path.clone();
+    while ancestor != *root {
         weaver_server_jobs::jobs::working_dir::check_script_directory_owner(
-            ancestor,
+            &ancestor,
             weaver_server_base::jobs::ids::JobId(context.job_id),
         )
         .map_err(ScriptDirectoryFault::OwnerUnread)?;
-        if ancestor
-            .join(weaver_server_jobs::jobs::working_dir::OUTPUT_DIR_MARKER)
-            .exists()
-            && current.as_deref() != Some(ancestor)
+        let marker = ancestor.join(weaver_server_jobs::jobs::working_dir::OUTPUT_DIR_MARKER);
+        if Disk::local().exists_blocking(&marker).unwrap_or(false)
+            && current.as_ref() != Some(&ancestor)
             && !(relocated && ancestor == path)
         {
             return Err(ScriptDirectoryFault::OwnedOutput);
+        }
+        if !ancestor.pop() {
+            break;
         }
     }
     // Include ancestors: a subdirectory of another job is not an unowned target.
@@ -500,8 +527,8 @@ fn validate_directory_owner<D: PostprocDatabase>(
             .into_iter().map(|row| row.opt_text("output_dir")).collect::<Result<Vec<_>, _>>()
     }).map_err(ScriptDirectoryFault::OutputsUnread)?;
     for owned in foreign.into_iter().flatten() {
-        if let Ok(owned) = Path::new(&owned).canonicalize()
-            && (path.starts_with(&owned) || owned.starts_with(&path))
+        if let Ok(owned) = resolved(&Location::from_text(&owned))
+            && (path.lies_in(&owned) || owned.lies_in(&path))
         {
             return Err(ScriptDirectoryFault::ForeignJob);
         }

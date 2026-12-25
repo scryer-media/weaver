@@ -324,7 +324,6 @@ export function ScriptInstanceEditor({
     {
       id: "name",
       label: t("next.postProcessing.instanceName"),
-      help: t("next.postProcessing.instanceNameHelp"),
       control: {
         kind: "text",
         mono: false,
@@ -341,7 +340,6 @@ export function ScriptInstanceEditor({
     {
       id: "runTimes",
       label: t("next.postProcessing.runTimes"),
-      help: t("next.schedules.scriptTimeHelp"),
       control: {
         kind: "text",
         value: schedule.times,
@@ -352,7 +350,6 @@ export function ScriptInstanceEditor({
     {
       id: "runDays",
       label: t("next.schedules.days"),
-      help: t("next.schedules.daysHelp"),
       control: {
         kind: "custom",
         control: (
@@ -452,7 +449,6 @@ export function ScriptInstanceEditor({
       option?.defaultValue && !input.secret
         ? t("next.postProcessing.defaultValue", { value: option.defaultValue })
         : "",
-      input.secret ? t("next.postProcessing.secretLinkHelp") : "",
       script && !option ? t("next.postProcessing.undeclaredInput") : "",
     ]
       .filter(Boolean)
@@ -675,7 +671,6 @@ export function ScriptInstanceEditor({
           {
             id: "categories",
             label: t("next.postProcessing.categories"),
-            help: t("next.postProcessing.categoriesHelp"),
             keywords: offered.join(" "),
             control:
               offered.length === 0
@@ -705,7 +700,6 @@ export function ScriptInstanceEditor({
     {
       id: "runMode",
       label: t("next.postProcessing.runMode"),
-      help: t("next.postProcessing.runModeHelp"),
       control: {
         kind: "segmented",
         value: form.blocking ? "blocking" : "background",
@@ -722,7 +716,6 @@ export function ScriptInstanceEditor({
     {
       id: "timeoutSeconds",
       label: t("next.postProcessing.timeout"),
-      help: t("next.postProcessing.timeoutHelp"),
       control: {
         kind: "number",
         value: form.timeoutSeconds,
@@ -852,11 +845,7 @@ export function ScriptInstanceEditor({
               </SecondaryButton>
             ) : null}
             {canSetUp ? (
-              <SecondaryButton
-                disabled={busy}
-                title={t("next.postProcessing.setUpFromHeaderHelp")}
-                onClick={() => void setUp()}
-              >
+              <SecondaryButton disabled={busy} onClick={() => void setUp()}>
                 {t("next.postProcessing.setUpFromHeader")}
               </SecondaryButton>
             ) : null}

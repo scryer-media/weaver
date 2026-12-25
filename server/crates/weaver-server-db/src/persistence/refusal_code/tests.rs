@@ -53,6 +53,7 @@ const RELEASED: &[&str] = &[
     "STORAGE_FULL",
     "CURSOR_INVALID",
     "CURSOR_EXPIRED",
+    "STORAGE_NOT_ANSWERING",
     "BATCH_TOO_LARGE",
     "NAME_TAKEN",
     "TORRENTS_LOADING",
@@ -622,4 +623,16 @@ fn a_rows_code_is_read_back_and_an_unknown_one_is_none() {
     }
     assert_eq!(PostingCode::from_stored("POSTING_LATER"), None);
     assert_eq!(TorrentCode::from_stored("POSTING_DISABLED"), None);
+}
+
+// A read storage gave no answer to is told from one Weaver stopped.
+#[test]
+fn a_read_with_no_answer_has_its_own_code() {
+    for (unanswered, code) in [
+        (Unanswered::TimedOut, "STORAGE_NOT_ANSWERING"),
+        (Unanswered::Held, "STORAGE_NOT_ANSWERING"),
+        (Unanswered::Stopping, "INTERNAL"),
+    ] {
+        assert_eq!(RefusalCode::from(unanswered).as_str(), code);
+    }
 }

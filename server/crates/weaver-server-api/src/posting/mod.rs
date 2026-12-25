@@ -9,6 +9,7 @@ pub mod types;
 pub use mutation::PostingMutation;
 pub use query::PostingQuery;
 
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
 use async_graphql::{Context, ErrorExtensions, Result};
@@ -16,6 +17,7 @@ use weaver_server_core::categories::model::CategoryConfig;
 use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, PostingService};
 use weaver_server_core::posting::{PostingRefusalCode, store::PostingCode};
 use weaver_server_core::settings::SharedConfig;
+use weaver_server_disk::store::{self, Disk, Location};
 
 use crate::auth::{graphql_error, invalid_input};
 use crate::refusal_code::RefusalCode;
@@ -88,18 +90,32 @@ fn plain(path: &Path) -> bool {
             .any(|component| matches!(component, Component::ParentDir))
 }
 
+// `path` with its links resolved, as this machine names it: what is checked
+// against the folders a caller may use is what is stored. Blocking.
+pub(crate) fn canonical(path: &Path) -> store::Result<PathBuf> {
+    let at = Disk::local().canonicalize_blocking(&Location::local(path))?;
+    Ok(at.into_local()?)
+}
+
+// Whether `path` leads to a folder. Blocking.
+pub(crate) fn is_folder(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_folder())
+}
+
 // The complete folder and the categories' folders, each canonical when it
 // exists, for `may_place` over canonical paths. Blocking.
-fn canonical_folders(
+pub(crate) fn canonical_folders(
     complete_dir: PathBuf,
     categories: Vec<CategoryConfig>,
 ) -> (PathBuf, Vec<CategoryConfig>) {
-    let complete = std::fs::canonicalize(&complete_dir).unwrap_or(complete_dir);
+    let complete = canonical(&complete_dir).unwrap_or(complete_dir);
     let categories = categories
         .into_iter()
         .map(|mut category| {
             if let Some(dest) = category.dest_dir.as_deref().filter(|dir| !dir.is_empty())
-                && let Ok(canon) = std::fs::canonicalize(dest)
+                && let Ok(canon) = canonical(Path::new(dest))
                 && let Some(canon) = canon.to_str()
             {
                 category.dest_dir = Some(canon.to_owned());
@@ -111,14 +127,88 @@ fn canonical_folders(
 }
 
 // Why a job's base folder or an input is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 enum PlacementRefusal {
+    #[error("baseDir must be an absolute path with no '..'")]
+    BaseDirNotPlain,
     #[error("baseDir does not exist or is not a directory")]
     NoBaseDir,
     #[error("an input's folder does not exist")]
     NoInputFolder,
+    // By the input as it was named.
+    #[error("input {0:?} is not inside baseDir with no '..'")]
+    OutsideAsNamed(String),
+    // Once links are followed.
     #[error("an input is not inside baseDir")]
     OutsideBaseDir,
+    #[error("baseDir is outside the allowed download folders")]
+    NotAllowed,
+}
+
+impl PlacementRefusal {
+    fn error(&self) -> async_graphql::Error {
+        match self {
+            Self::NotAllowed => graphql_error(RefusalCode::Forbidden, self.to_string()),
+            Self::BaseDirNotPlain
+            | Self::NoBaseDir
+            | Self::NoInputFolder
+            | Self::OutsideAsNamed(_)
+            | Self::OutsideBaseDir => invalid_input(self.to_string()),
+        }
+    }
+}
+
+// The base folder and inputs of a job whose folder `base` is on a share,
+// the folder checked as a local one is. A share names a place one way, so
+// the locations are compared as they are; a link below the base folder is
+// refused when the job is planned.
+async fn on_a_share(
+    base: Location,
+    inputs: &[String],
+    caller: weaver_server_core::auth::CallerScope,
+    complete_dir: &str,
+    categories: &[CategoryConfig],
+) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let mut placed = Vec::with_capacity(inputs.len());
+    for raw in inputs {
+        let named = Location::from_text(raw);
+        let below = if named.share_key().is_some() {
+            named.strip_prefix(&base)
+        } else {
+            let named = Path::new(raw);
+            named
+                .components()
+                .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+                .then_some(Cow::Borrowed(named))
+        };
+        // A name that is all `.` parts is the base folder.
+        placed.push(
+            below
+                .ok_or_else(|| PlacementRefusal::OutsideAsNamed(raw.clone()).error())?
+                .components()
+                .filter(|part| !matches!(part, Component::CurDir))
+                .collect(),
+        );
+    }
+    let allowed = caller.is_admin()
+        || caller.can_control()
+            && std::iter::once(complete_dir)
+                .chain(
+                    categories
+                        .iter()
+                        .filter_map(|category| category.dest_dir.as_deref())
+                        .filter(|folder| !folder.is_empty()),
+                )
+                .any(|folder| base.lies_in(&Location::from_text(folder)));
+    let shown = PathBuf::from(base.to_string());
+    let found = Disk::local().stat(base).await;
+    if !found.is_ok_and(|stat| stat.is_folder()) {
+        return Err(PlacementRefusal::NoBaseDir.error());
+    }
+    if !allowed {
+        return Err(PlacementRefusal::NotAllowed.error());
+    }
+    Ok((shown, placed))
 }
 
 // The job `input` asks for, its folders checked the way an existing-folder
@@ -131,73 +221,24 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
             "a posting job takes at most {MAX_JOB_FILES} inputs"
         )));
     }
-    let base = PathBuf::from(input.base_dir.trim());
-    if !plain(&base) {
-        return Err(invalid_input(
-            "baseDir must be an absolute path with no '..'",
-        ));
-    }
-    let mut inputs = Vec::with_capacity(input.inputs.len());
-    for raw in &input.inputs {
-        let path = PathBuf::from(raw);
-        let path = if path.is_absolute() {
-            path
-        } else {
-            base.join(path)
-        };
-        if !plain(&path) || !path.starts_with(&base) {
-            return Err(invalid_input(format!(
-                "input {raw:?} is not inside baseDir with no '..'"
-            )));
-        }
-        inputs.push(path);
-    }
     let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
     let (complete_dir, categories) = {
         let config = ctx.data::<SharedConfig>()?.read().await;
-        (
-            PathBuf::from(config.complete_dir()),
-            config.categories.clone(),
-        )
+        (config.complete_dir(), config.categories.clone())
     };
-    let checked = tokio::task::spawn_blocking(move || {
-        let canonical = std::fs::canonicalize(&base)
-            .ok()
-            .filter(|path| path.is_dir())
-            .ok_or(PlacementRefusal::NoBaseDir)?;
-        let (complete, categories) = canonical_folders(complete_dir, categories);
-        // Each input by its canonical folder and its own name: a link named
-        // as an input is left for the walk, which refuses it.
-        let mut placed = Vec::with_capacity(inputs.len());
-        for path in inputs {
-            let path = match (path.parent(), path.file_name()) {
-                (Some(parent), Some(name)) if path != base => std::fs::canonicalize(parent)
-                    .map(|parent| parent.join(name))
-                    .map_err(|_| PlacementRefusal::NoInputFolder)?,
-                _ => canonical.clone(),
-            };
-            if !path.starts_with(&canonical) {
-                return Err(PlacementRefusal::OutsideBaseDir);
-            }
-            placed.push(path);
-        }
-        Ok((canonical, complete, categories, placed))
-    })
-    .await
-    .map_err(|error| {
-        graphql_error(
-            RefusalCode::Internal,
-            format!("posting folder check failed: {error}"),
+    let base = Location::from_text(input.base_dir.trim());
+    let (base, inputs) = if base.share_key().is_some() {
+        on_a_share(base, &input.inputs, caller, &complete_dir, &categories).await?
+    } else {
+        on_this_machine(
+            input.base_dir.trim(),
+            &input.inputs,
+            caller,
+            PathBuf::from(complete_dir),
+            categories,
         )
-    })?;
-    let (base, complete, categories, inputs) =
-        checked.map_err(|refusal| invalid_input(refusal.to_string()))?;
-    if !weaver_server_core::categories::model::may_place(caller, &base, &complete, &categories) {
-        return Err(graphql_error(
-            RefusalCode::Forbidden,
-            "baseDir is outside the allowed download folders",
-        ));
-    }
+        .await?
+    };
     Ok(CreateRequest {
         name: input.name,
         base_dir: base,
@@ -214,6 +255,69 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
             },
         }),
     })
+}
+
+// The canonical base folder and inputs of a job whose folder is on this
+// machine, checked for `request_of`.
+async fn on_this_machine(
+    base: &str,
+    named: &[String],
+    caller: weaver_server_core::auth::CallerScope,
+    complete_dir: PathBuf,
+    categories: Vec<CategoryConfig>,
+) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let base = PathBuf::from(base);
+    if !plain(&base) {
+        return Err(PlacementRefusal::BaseDirNotPlain.error());
+    }
+    let mut inputs = Vec::with_capacity(named.len());
+    for raw in named {
+        let path = PathBuf::from(raw);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            base.join(path)
+        };
+        if !plain(&path) || !path.starts_with(&base) {
+            return Err(PlacementRefusal::OutsideAsNamed(raw.clone()).error());
+        }
+        inputs.push(path);
+    }
+    let checked = tokio::task::spawn_blocking(move || {
+        let folder = canonical(&base)
+            .ok()
+            .filter(|path| is_folder(path))
+            .ok_or(PlacementRefusal::NoBaseDir)?;
+        let (complete, categories) = canonical_folders(complete_dir, categories);
+        // Each input by its canonical folder and its own name: a link named
+        // as an input is left for the walk, which refuses it.
+        let mut placed = Vec::with_capacity(inputs.len());
+        for path in inputs {
+            let path = match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) if path != base => canonical(parent)
+                    .map(|parent| parent.join(name))
+                    .map_err(|_| PlacementRefusal::NoInputFolder)?,
+                _ => folder.clone(),
+            };
+            if !path.starts_with(&folder) {
+                return Err(PlacementRefusal::OutsideBaseDir);
+            }
+            placed.push(path);
+        }
+        Ok((folder, complete, categories, placed))
+    })
+    .await
+    .map_err(|error| {
+        graphql_error(
+            RefusalCode::Internal,
+            format!("posting folder check failed: {error}"),
+        )
+    })?;
+    let (base, complete, categories, inputs) = checked.map_err(|refusal| refusal.error())?;
+    if !weaver_server_core::categories::model::may_place(caller, &base, &complete, &categories) {
+        return Err(PlacementRefusal::NotAllowed.error());
+    }
+    Ok((base, inputs))
 }
 
 // The torrent creation service, on or off; none when it was not built.
@@ -307,7 +411,7 @@ fn missing_placed(path: &Path) -> Option<PathBuf> {
     loop {
         rest.push(at.file_name()?.to_owned());
         at = at.parent()?;
-        if let Ok(mut placed) = std::fs::canonicalize(at) {
+        if let Ok(mut placed) = canonical(at) {
             placed.extend(rest.iter().rev());
             return Some(placed);
         }
@@ -339,7 +443,7 @@ impl LocatedSource {
         };
         tokio::task::spawn_blocking(move || {
             let (complete, categories) = canonical_folders(complete_dir, categories);
-            let (source, found) = match std::fs::canonicalize(&source) {
+            let (source, found) = match canonical(&source) {
                 Ok(source) => (source, true),
                 // Missing or unreadable: placed where its nearest existing
                 // folder is, so the allowed folders are checked all the same.

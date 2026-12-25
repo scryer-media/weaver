@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use weaver_server_core::categories::persistence::CategoriesPersistenceQueries;
@@ -50,6 +50,7 @@ use weaver_server_core::proxies::{DiscoveredInterface, InterfaceSource, SystemIn
 use weaver_server_core::rss::RssService;
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::faults::TorrentSettingsFault;
+use weaver_server_core::settings::folders::{FolderRefused, take_folder_here, take_job_folder};
 use weaver_server_core::settings::model::{Config, SharedConfig};
 use weaver_server_core::settings::{
     BlocklistSource, Leaf, Level, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
@@ -80,6 +81,8 @@ use weaver_server_core::torrents::{
 };
 use weaver_server_core::watch_folder::WatchFolderService;
 use weaver_server_core::{Database, RssFeedRow, SchedulerHandle};
+use weaver_server_disk::operations::disk::Unanswered;
+use weaver_server_disk::store::{Disk, Location};
 // The tests build peers of each kind; the facade reads a kind's names only.
 #[cfg(test)]
 use weaver_server_core::torrents::{ConnectionKind, TrackerStatus};
@@ -219,7 +222,7 @@ impl TorrentFacadeContext {
 
     // The bytes free on the filesystem holding `path`, -1 where that cannot
     // be read, as the disk owner answers it.
-    async fn free_bytes(&self, path: PathBuf) -> i64 {
+    async fn free_bytes(&self, path: Location) -> i64 {
         let asks = [(path, Reach::Exact)];
         match StorageCapacity::spaces(self.inner.disk_space.as_deref(), &asks)
             .await
@@ -663,6 +666,12 @@ fn held(result: Result<(), weaver_server_api::ScheduledResumeError>) -> Response
 fn internal(error: impl std::fmt::Display) -> Response {
     tracing::warn!(%error, "torrent client compatibility request failed");
     Answer::Internal.response()
+}
+
+// A read of storage that did not answer: 503, which says nothing of what is
+// there, never an empty listing or a missing folder.
+fn not_answered(why: Unanswered) -> Response {
+    text(StatusCode::SERVICE_UNAVAILABLE, why.to_string())
 }
 
 // An answer or an action over every torrent, asked for while the stored
@@ -1474,7 +1483,7 @@ async fn app(
             text(StatusCode::OK, ctx.inner.config.read().await.complete_dir())
         }
         AppAction::GetFreeSpaceAtPath => free_space(ctx, params).await,
-        AppAction::GetDirectoryContent => directory_content(params).await,
+        AppAction::GetDirectoryContent => directory_content(ctx, params).await,
         // Weaver keeps no cookies: a url is fetched with the cookie its add
         // names.
         AppAction::Cookies => axum::Json(json!([])).into_response(),
@@ -1856,8 +1865,8 @@ pub(super) fn state(view: &TorrentView) -> &'static str {
 
 // A category's folder, from the category in hand, with no search of the
 // others for its name.
-fn category_dir(config: &Config, category: &CategoryConfig) -> PathBuf {
-    let complete = PathBuf::from(config.complete_dir());
+fn category_dir(config: &Config, category: &CategoryConfig) -> Location {
+    let complete = Location::from_text(&config.complete_dir());
     completion_parent(
         &complete,
         std::slice::from_ref(category),
@@ -2071,13 +2080,8 @@ fn last_activity(view: &TorrentView) -> i64 {
 
 // The folder holding a torrent of many files, empty for one file
 // (qBittorrent `TorrentImpl::rootPath`).
-fn root_path(view: &TorrentView, totals: FileTotals) -> String {
-    let (_, content) = view.paths_as(totals.one_file);
-    if totals.one_file {
-        String::new()
-    } else {
-        content
-    }
+fn root_path(content: &str, totals: FileTotals) -> &str {
+    if totals.one_file { "" } else { content }
 }
 
 // A torrent as `torrents/info` lists it (qBittorrent `serialize`).
@@ -2219,7 +2223,7 @@ fn steady_row(
         ("save_path", json!(save_path)),
         ("download_path", json!("")),
         ("content_path", json!(content_path)),
-        ("root_path", json!(root_path(view, totals))),
+        ("root_path", json!(root_path(&content_path, totals))),
         ("added_on", json!(secs(view.added_at_ms))),
         ("completion_on", json!(when(view.completed_at_ms))),
         (
@@ -2879,6 +2883,7 @@ async fn files(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         Some(torrents) => match torrents.unpacked_files(view.job_id).await {
             Ok(unpacked) => unpacked,
             Err(ActionError::NotFound(_)) => return not_found(),
+            Err(ActionError::Unanswered(why)) => return not_answered(why),
             Err(error) => return internal(error),
         },
         None => Vec::new(),
@@ -2959,7 +2964,7 @@ fn root_folder(view: &TorrentView) -> Option<String> {
     if view.is_one_file() || view.files_dir.is_some() {
         return None;
     }
-    Path::new(view.storage_dir.as_deref()?)
+    Location::from_text(view.storage_dir.as_deref()?)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
 }
@@ -4272,7 +4277,9 @@ fn answered(views: &[TorrentView], outcome: BTreeMap<JobId, Result<(), ActionErr
     for view in views {
         match outcome.get(&view.job_id) {
             None | Some(Ok(()) | Err(ActionError::NotFound(_))) => {}
-            Some(Err(error @ (ActionError::Invalid(_) | ActionError::Moving))) => {
+            Some(Err(
+                error @ (ActionError::Invalid(_) | ActionError::Rename(_) | ActionError::Moving),
+            )) => {
                 return text(StatusCode::CONFLICT, error.to_string());
             }
             Some(Err(ActionError::Forbidden(_))) => return forbidden(),
@@ -4294,7 +4301,9 @@ where
     for view in views {
         match action(torrents.clone(), view).await {
             Ok(()) | Err(ActionError::NotFound(_)) => {}
-            Err(error @ (ActionError::Invalid(_) | ActionError::Moving)) => {
+            Err(
+                error @ (ActionError::Invalid(_) | ActionError::Rename(_) | ActionError::Moving),
+            ) => {
                 return text(StatusCode::CONFLICT, error.to_string());
             }
             Err(ActionError::Forbidden(_)) => return forbidden(),
@@ -4715,6 +4724,10 @@ fn torrent_preferences(
                 .ok_or_else(|| PreferenceRefused::OutOfRange("temp_path"))?,
         ),
     };
+    if let Some(path) = path {
+        let saved = torrent.incomplete_dir.as_deref().and_then(Path::to_str);
+        take_folder_here(path, saved).map_err(PreferenceRefused::Folder)?;
+    }
     match (enabled, path) {
         (Some(false), _) => torrent.incomplete_dir = None,
         (Some(true), Some(path)) if !path.is_empty() => {
@@ -4741,7 +4754,7 @@ fn one_per_line(faults: &[TorrentSettingsFault]) -> String {
 }
 
 // Why a preferences change is refused, and with it the whole request.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 enum PreferenceRefused {
     // By the name of its field.
     OutOfRange(&'static str),
@@ -4749,6 +4762,8 @@ enum PreferenceRefused {
     Torrent(Vec<TorrentSettingsFault>),
     // What the settings say is wrong with the seeding terms.
     Seeding(SeedingPolicyFault),
+    // The folder an added torrent downloads in cannot be the one asked for.
+    Folder(FolderRefused),
     LimitTooLarge,
 }
 
@@ -4758,6 +4773,7 @@ impl std::fmt::Display for PreferenceRefused {
             Self::OutOfRange(name) => write!(formatter, "{name} is out of range"),
             Self::Torrent(errors) => formatter.write_str(&one_per_line(errors)),
             Self::Seeding(fault) => write!(formatter, "{fault}"),
+            Self::Folder(refused) => write!(formatter, "{refused}"),
             Self::LimitTooLarge => formatter.write_str("limit too large"),
         }
     }
@@ -5027,7 +5043,7 @@ pub(super) fn categories(config: &Config) -> Value {
                 category.name.clone(),
                 json!({
                     "name": category.name,
-                    "savePath": category_dir(config, category).to_string_lossy(),
+                    "savePath": category_dir(config, category).to_string(),
                     "download_path": match &category.incomplete {
                         IncompleteFolder::Inherit => Value::Null,
                         IncompleteFolder::Off => json!(false),
@@ -5118,16 +5134,24 @@ fn category_options(
     if let Err(error) = incomplete.check(name) {
         return Err(Box::new(text(StatusCode::BAD_REQUEST, error.to_string())));
     }
+    if let Some(dir) = incomplete.dir()
+        && let Err(refused) =
+            take_folder_here(dir, current.and_then(|category| category.incomplete.dir()))
+    {
+        return Err(Box::new(text(StatusCode::BAD_REQUEST, refused.to_string())));
+    }
     let dest_dir = match params.get("savePath").map(str::trim) {
         None => current.and_then(|category| category.dest_dir.clone()),
         Some("") => None,
         Some(path) if Path::new(path).is_absolute() => Some(path.to_owned()),
-        Some(path) => Some(
-            Path::new(&config.complete_dir())
-                .join(path)
-                .to_string_lossy()
-                .into_owned(),
-        ),
+        Some(path) => match Location::from_text(path).share_key() {
+            Some(_) => Some(path.to_owned()),
+            None => Some(
+                Location::from_text(&config.complete_dir())
+                    .join(path)
+                    .to_string(),
+            ),
+        },
     };
     let seeding = share_policy(params, current.and_then(|category| category.seeding), true)?;
     Ok(CategoryOptions {
@@ -5166,6 +5190,11 @@ async fn create_category(
             Err(response) => return *response,
         }
     };
+    if let Some(dir) = &options.dest_dir
+        && let Err(refused) = take_job_folder(dir, None).await
+    {
+        return text(StatusCode::BAD_REQUEST, refused.to_string());
+    }
     let category = CategoryConfig {
         dest_dir: options.dest_dir,
         seeding: options.seeding,
@@ -5194,7 +5223,7 @@ async fn edit_category(
     }
     let inner = &ctx.inner;
     let _held = category_writes().await;
-    let edited = {
+    let (edited, saved_dir) = {
         let config = inner.config.read().await;
         let Some(current) = config
             .categories
@@ -5203,16 +5232,25 @@ async fn edit_category(
         else {
             return Answer::NoCategory.response();
         };
+        let saved_dir = current.dest_dir.clone();
         match category_options(&config, &current.name, params, scope, Some(current)) {
-            Ok(options) => CategoryConfig {
-                dest_dir: options.dest_dir,
-                seeding: options.seeding,
-                incomplete: options.incomplete,
-                ..current.clone()
-            },
+            Ok(options) => {
+                let edited = CategoryConfig {
+                    dest_dir: options.dest_dir,
+                    seeding: options.seeding,
+                    incomplete: options.incomplete,
+                    ..current.clone()
+                };
+                (edited, saved_dir)
+            }
             Err(response) => return *response,
         }
     };
+    if let Some(dir) = &edited.dest_dir
+        && let Err(refused) = take_job_folder(dir, saved_dir.as_deref()).await
+    {
+        return text(StatusCode::BAD_REQUEST, refused.to_string());
+    }
     let db = inner.db.clone();
     let persisted = edited.clone();
     match tokio::task::spawn_blocking(move || db.update_category(&persisted)).await {
@@ -5414,7 +5452,7 @@ async fn maindata(
     let (download, upload) = (ctx.torrent_download_limit(), config.bandwidth.upload_bps);
     let server_closed = u8::from(download == Some(0)) | u8::from(upload == Some(0)) << 1;
     let mut server_state = transfer(&sums, &ctx.published_sessions().sessions, download, upload);
-    let save_path = PathBuf::from(config.complete_dir());
+    let save_path = Location::from_text(&config.complete_dir());
     let free = ctx.free_bytes(save_path).await;
     // Weaver keeps no totals past its torrents: the all-time figures are
     // those of the torrents it has.
@@ -5757,7 +5795,7 @@ async fn free_space(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     if let Err(response) = require(params, &["path"]) {
         return *response;
     }
-    let path = PathBuf::from(params.get("path").unwrap_or_default());
+    let path = Location::from_text(params.get("path").unwrap_or_default());
     let free = ctx.free_bytes(path).await;
     text(StatusCode::OK, free.to_string())
 }
@@ -5765,22 +5803,27 @@ async fn free_space(ctx: &TorrentFacadeContext, params: &Params) -> Response {
 // qBittorrent `getDirectoryContentAction`: what an absolute directory
 // holds, hidden entries left out, as paths or, with `withMetadata`, as
 // entries.
-async fn directory_content(params: &Params) -> Response {
+async fn directory_content(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     if let Err(response) = require(params, &["dirPath"]) {
         return *response;
     }
     let dir = params.get("dirPath").unwrap_or_default();
-    if dir.is_empty() || dir.starts_with(':') || !Path::new(dir).is_absolute() {
+    let at = Location::from_text(dir);
+    let is_whole = at.local_path().is_none_or(Path::is_absolute);
+    if dir.is_empty() || dir.starts_with(':') || !is_whole {
         return Answer::DirectoryInvalid.response();
     }
-    let dir = PathBuf::from(dir);
+    let dir = at;
     let mode = params
         .get("mode")
         .map_or(Some(ListMode::All), ListMode::from_param);
     let with_metadata = params.flag("withMetadata").unwrap_or(false);
-    tokio::task::spawn_blocking(move || list_directory(&dir, mode, with_metadata))
-        .await
-        .unwrap_or_else(internal)
+    let storage = ctx.inner.disk_space.as_deref();
+    StorageCapacity::request_read(storage, dir.clone(), move || {
+        list_directory(&dir, mode, with_metadata)
+    })
+    .await
+    .unwrap_or_else(not_answered)
 }
 
 // Which entries of a directory are listed, as qBittorrent's `mode` names them.
@@ -5804,8 +5847,9 @@ impl ListMode {
 
 // No `mode` is one qBittorrent does not name: refused, once the directory is
 // known to be there.
-fn list_directory(dir: &Path, mode: Option<ListMode>, with_metadata: bool) -> Response {
-    if !dir.is_dir() {
+fn list_directory(dir: &Location, mode: Option<ListMode>, with_metadata: bool) -> Response {
+    let disk = Disk::local();
+    if !disk.stat_blocking(dir).is_ok_and(|stat| stat.is_folder()) {
         return Answer::NoDirectory.response();
     }
     let (dirs, files) = match mode {
@@ -5814,45 +5858,45 @@ fn list_directory(dir: &Path, mode: Option<ListMode>, with_metadata: bool) -> Re
         Some(ListMode::Files) => (false, true),
         None => return Answer::DirectoryMode.response(),
     };
-    let since_epoch = |at: std::io::Result<std::time::SystemTime>| {
-        at.ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+    let since_epoch = |at: Option<std::time::SystemTime>| {
+        at.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(-1, |since| {
                 i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
             })
     };
     let mut listed: Vec<(String, Value)> = Vec::new();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+    for entry in disk.list_blocking(dir).into_iter().flatten().flatten() {
+        let name = entry.name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
         // A link is listed as what it leads to; one that leads nowhere is
-        // left out.
-        let Ok(metadata) = std::fs::metadata(entry.path()) else {
-            continue;
+        // left out, and so is one on a share, whose listing said the rest.
+        let stat = match entry.told() {
+            Some(told) => told,
+            None => match disk.stat_blocking(&entry.at()) {
+                Ok(found) => found,
+                Err(_) => continue,
+            },
         };
-        let is_dir = metadata.is_dir();
-        if !((is_dir && dirs) || (metadata.is_file() && files)) {
+        let is_dir = stat.is_folder();
+        if !((is_dir && dirs) || (stat.is_plain_file() && files)) {
             continue;
         }
         let value = if with_metadata {
             let mut fields = object([
                 ("name", json!(name)),
                 ("type", json!(if is_dir { "dir" } else { "file" })),
-                ("creation_date", json!(since_epoch(metadata.created()))),
-                ("last_access_date", json!(since_epoch(metadata.accessed()))),
-                (
-                    "last_modification_date",
-                    json!(since_epoch(metadata.modified())),
-                ),
+                ("creation_date", json!(since_epoch(stat.created))),
+                ("last_access_date", json!(since_epoch(stat.accessed))),
+                ("last_modification_date", json!(since_epoch(stat.modified))),
             ]);
             if !is_dir {
-                fields["size"] = json!(metadata.len());
+                fields["size"] = json!(stat.len);
             }
             fields
         } else {
-            json!(entry.path().to_string_lossy())
+            json!(entry.at().to_string())
         };
         listed.push((name, value));
     }

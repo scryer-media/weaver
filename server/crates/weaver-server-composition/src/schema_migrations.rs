@@ -36,7 +36,7 @@ pub(crate) mod proxy_resolver_v64;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
 pub(crate) mod server_limit_v92;
-pub(crate) mod stored_forms_v198;
+pub(crate) mod stored_forms_v200;
 pub(crate) use weaver_server_migrations::schema_migrations::job_attributes_v157;
 pub(crate) use weaver_server_migrations::schema_migrations::rss_attributes_v158;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_metainfo_outputs_v140;
@@ -183,7 +183,7 @@ async fn run_committed_prework(
                     nzb_tables_v85::CommittedBatches::CandidateAttributes,
                 )
                 .await?;
-            } else if hook_id.as_str() == stored_forms_v198::HOOK_ID {
+            } else if hook_id.as_str() == stored_forms_v200::HOOK_ID {
                 for batches in [
                     nzb_tables_v85::CommittedBatches::FailureCauses,
                     nzb_tables_v85::CommittedBatches::EventKinds,
@@ -268,8 +268,8 @@ async fn run_rust_hook(
         rss_attributes_v158::HOOK_ID => {
             rss_attributes_v158::move_rss_attributes(&mut SqlConn::Sqlite(tx)).await
         }
-        stored_forms_v198::HOOK_ID => {
-            stored_forms_v198::store_one_form_past_history(
+        stored_forms_v200::HOOK_ID => {
+            stored_forms_v200::store_one_form_past_history(
                 &mut SqlConn::Sqlite(tx),
                 chrono::Utc::now().timestamp(),
             )
@@ -1972,7 +1972,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 198);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 200);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

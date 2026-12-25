@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject};
-use weaver_server_core::categories::category_writes;
+use weaver_server_core::categories::{CategoryConfig, category_writes};
 use weaver_server_core::jobs::share_send::SendWait;
 use weaver_server_core::persistence::error::{Refusal, StateError};
+use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::shares::{
-    DEFAULT_SMB_PORT, DialRefused, NamePolicy, NameRefused, SavedShare, SendFailure, SendOutcome,
-    ShareConfig, ShareError, ShareInvalid, SharePath, ShareStoreError, SharesPersistenceQueries,
-    Space, connect_share,
+    About, DEFAULT_SMB_PORT, DialRefused, NamePolicy, NameRefused, RoutedConnector, SavedShare,
+    SendFailure, SendOutcome, ShareConfig, ShareConnector, ShareError, ShareInvalid, SharePath,
+    ShareStoreError, ShareTestRefused, SharesPersistenceQueries, Space, test_share,
 };
 use weaver_server_core::{Database, SchedulerHandle};
 
@@ -211,7 +213,7 @@ impl SmbShareInput {
 /// What a test of an SMB share came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum SmbShareTestOutcome {
-    /// Signed in, and the share answered how much room it has.
+    /// Signed in, the share answered how much room it has, and it took a file.
     Ok,
     /// The route the share is reached on is down.
     RouteDown,
@@ -227,6 +229,9 @@ pub enum SmbShareTestOutcome {
     /// The server refused the session: it accepted the account, or does not say.
     SessionRefused,
     AccessDenied,
+    /// The account may use the share and not write in a folder a category sends
+    /// its jobs to.
+    WriteRefused,
     /// Encryption is required and the server does not offer it.
     EncryptionUnavailable,
     /// The server requires encryption, which a session without an account cannot
@@ -250,7 +255,7 @@ impl From<SendOutcome> for SmbShareTestOutcome {
             SendOutcome::Wait(SendWait::ShareBusy) => Self::ShareBusy,
             SendOutcome::Fail(SendFailure::SignInRefused) => Self::SignInRefused,
             SendOutcome::Fail(SendFailure::SessionRefused) => Self::SessionRefused,
-            SendOutcome::Fail(SendFailure::AccessDenied) => Self::AccessDenied,
+            SendOutcome::Fail(SendFailure::AccessDenied { .. }) => Self::AccessDenied,
             SendOutcome::Fail(SendFailure::EncryptionUnavailable) => Self::EncryptionUnavailable,
             SendOutcome::Fail(SendFailure::EncryptionRequired) => Self::EncryptionRequired,
             SendOutcome::Fail(SendFailure::ShareNotFound | SendFailure::ShareGone) => {
@@ -259,7 +264,7 @@ impl From<SendOutcome> for SmbShareTestOutcome {
             SendOutcome::Fail(SendFailure::Tampered) => Self::Tampered,
             // A test names no file, so none of these comes of one.
             SendOutcome::Fail(
-                SendFailure::Protocol(_)
+                SendFailure::Protocol { .. }
                 | SendFailure::NameInvalid { .. }
                 | SendFailure::VerifyFailed { .. }
                 | SendFailure::LocalRead { .. },
@@ -275,19 +280,41 @@ pub struct SmbShareTestResult {
     pub free_bytes: Option<u64>,
     /// The size of the share; null unless the outcome is OK.
     pub total_bytes: Option<u64>,
+    /// The folder the account may not write in, one of those the categories
+    /// send to, relative to the share and `/`-separated, and empty for the
+    /// share's root; null unless the outcome is WRITE_REFUSED.
+    pub folder: Option<String>,
 }
 
-async fn space_of(
-    handle: &SchedulerHandle,
+// The folders of the share the categories send their jobs to.
+fn folders_on(categories: &[CategoryConfig], share_id: u32) -> BTreeSet<String> {
+    categories
+        .iter()
+        .filter_map(|category| category.share_dest.as_ref())
+        .filter(|dest| dest.share_id == share_id)
+        .map(|dest| dest.folder.clone())
+        .collect()
+}
+
+async fn tested(
+    ctx: &Context<'_>,
     share: &ShareConfig,
-) -> std::result::Result<Space, ShareError> {
-    let runtime = handle
-        .proxy_runtime()
-        .ok_or(ShareError::Dial(DialRefused::RouteDown))?;
-    let connection = connect_share(Arc::clone(&runtime.network), share).await?;
-    let space = connection.free_space().await?;
+    folders: &BTreeSet<String>,
+) -> Result<std::result::Result<Space, ShareTestRefused>> {
+    let connector = match ctx.data_opt::<Arc<dyn ShareConnector>>() {
+        Some(connector) => Arc::clone(connector),
+        None => match ctx.data::<SchedulerHandle>()?.proxy_runtime() {
+            Some(runtime) => Arc::new(RoutedConnector(Arc::clone(&runtime.network))),
+            None => return Ok(Err(ShareError::Dial(DialRefused::RouteDown).into())),
+        },
+    };
+    let connection = match connector.connect(share).await {
+        Ok(connection) => connection,
+        Err(error) => return Ok(Err(error.into())),
+    };
+    let answer = test_share(&connection, folders).await;
     connection.close().await;
-    Ok(space)
+    Ok(answer)
 }
 
 // A category's folder on a share, as the share library writes it.
@@ -394,26 +421,84 @@ impl SmbSharesMutation {
         Ok(true)
     }
 
-    /// Sign in to a saved SMB share over its route and ask how much room it
-    /// has.
+    /// Sign in to a saved SMB share over its route, ask how much room it has,
+    /// and write and remove a small file in each folder a category sends its
+    /// jobs to, or in its root when none does.
     #[graphql(guard = "AdminGuard")]
     async fn test_smb_share(&self, ctx: &Context<'_>, id: u32) -> Result<SmbShareTestResult> {
         let share = stored(ctx, "smb_shares.test", move |db| db.share(id))
             .await?
             .ok_or_else(|| refusal_error(ShareRefusal::NotFound))?;
-        Ok(
-            match space_of(ctx.data::<SchedulerHandle>()?, &share).await {
-                Ok(space) => SmbShareTestResult {
+        let folders = {
+            let config = ctx.data::<SharedConfig>()?.read().await;
+            folders_on(&config.categories, id)
+        };
+        let (outcome, folder) = match tested(ctx, &share, &folders).await? {
+            Ok(space) => {
+                return Ok(SmbShareTestResult {
                     outcome: SmbShareTestOutcome::Ok,
                     free_bytes: Some(space.free_bytes),
                     total_bytes: Some(space.total_bytes),
-                },
-                Err(error) => SmbShareTestResult {
-                    outcome: SendOutcome::of(error, &share.name).into(),
-                    free_bytes: None,
-                    total_bytes: None,
-                },
-            },
-        )
+                    folder: None,
+                });
+            }
+            Err(ShareTestRefused::WriteRefused { folder }) => {
+                (SmbShareTestOutcome::WriteRefused, Some(folder.to_string()))
+            }
+            Err(ShareTestRefused::Share(error)) => (
+                SendOutcome::of(error, About::Whole(&share.name)).into(),
+                None,
+            ),
+            Err(ShareTestRefused::NoRandomness) => {
+                return Err(crate::auth::graphql_error(
+                    RefusalCode::Internal,
+                    "the system gave no random bytes",
+                ));
+            }
+        };
+        Ok(SmbShareTestResult {
+            outcome,
+            free_bytes: None,
+            total_bytes: None,
+            folder,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weaver_server_core::categories::ShareDestination;
+
+    #[test]
+    fn a_share_is_tested_where_its_own_categories_send() {
+        let category = |share_dest: Option<(u32, &str)>| CategoryConfig {
+            id: 1,
+            name: "any".to_string(),
+            dest_dir: None,
+            aliases: String::new(),
+            seeding: None,
+            torrent_route: false,
+            unpack: None,
+            upload_cap: Default::default(),
+            content_layout: None,
+            incomplete: Default::default(),
+            share_dest: share_dest.map(|(share_id, folder)| ShareDestination {
+                share_id,
+                folder: folder.to_string(),
+            }),
+        };
+        let categories = [
+            category(Some((1, "tv"))),
+            category(Some((2, "films"))),
+            category(Some((1, ""))),
+            category(Some((1, "tv"))),
+            category(None),
+        ];
+        assert_eq!(
+            folders_on(&categories, 1),
+            BTreeSet::from([String::new(), "tv".to_string()])
+        );
+        assert!(folders_on(&categories, 3).is_empty());
     }
 }

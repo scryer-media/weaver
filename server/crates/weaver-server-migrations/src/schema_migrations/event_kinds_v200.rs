@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Migration 198, upgrade step: what a script printed is one kind of event.
+// Migration 200, upgrade step: what a script printed is one kind of event.
 //
 // Versions before 0.15 recorded the end of a script's output as
 // `PostProcessingScriptOutput`. Later ones record it as `ScriptOutput`, and
 // have no reader of the older word. Every other kind has always been stored
 // by the name it has now. The rows are written a page of ids at a time.
 //
-// The words are spelled out here as they stood at schema 198, so later
+// The words are spelled out here as they stood at schema 200, so later
 // changes to the code do not change what this step does.
 
 use weaver_server_db::persistence::StateError;

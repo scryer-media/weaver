@@ -33,7 +33,7 @@ macro_rules! selected_fields {
 
             // Whether `selection`, one of the type, asks for the field.
             pub(crate) fn asked(self, selection: &async_graphql::Lookahead<'_>) -> bool {
-                self.within(selection).exists()
+                selection.field(self.name()).exists()
             }
 
             // Whether `selection` asks for any of the fields here.

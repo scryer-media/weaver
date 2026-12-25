@@ -9,15 +9,17 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use weaver_server_disk::store::Location;
 
 use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
     ArchivePassword, CHECKPOINT_FORMAT_VERSION, CHECKPOINT_FORMATS_READ, JobContext, JobError,
     JobPlan, PLAN_FORMATS_READ, PostCheckpoint, PostJobError, PostingBuffer, ResumeError,
-    ResumeSink, RunOptions, SaveFault, decode_plan, run_job,
+    ResumeSink, RunOptions, SaveFault, SourceFiles, decode_plan, run_job,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{OnDemandSpace, StorageCapacity, StorageRoot};
@@ -35,6 +37,7 @@ use crate::service::{
     Inner, LiveJob, StopReason, delete_staging, failure, failure_detail, staging_of,
 };
 use crate::sizing::{PlanSize, held_on_disk, staging_left};
+use crate::sources::{JobFolder, StagingFolder};
 
 // What a look at the queue came to.
 enum Turn {
@@ -63,6 +66,9 @@ struct Ready {
     recorded: u64,
     // The staging folder its row records, for a job that started before.
     staging: Option<PathBuf>,
+    // Where a first start stages now, when not under the intermediate
+    // folder.
+    aside: Option<PathBuf>,
     client: Arc<NntpClient>,
     connections: usize,
     // The ids of the servers the job chose, in its order; empty for every
@@ -108,7 +114,7 @@ struct DiskWait {
     capacity: Option<Arc<StorageCapacity>>,
     reserve: u64,
     roots: HashMap<StorageRoot, RootWait>,
-    paths: HashMap<PathBuf, PathWait>,
+    paths: HashMap<Location, PathWait>,
 }
 
 // The wait on one root's disk, and whether the walk under way kept a job
@@ -299,7 +305,7 @@ struct Walk {
     fresh: Option<Option<u64>>,
     started: VecDeque<StartedQueued>,
     started_end: bool,
-    keys: Vec<(PathBuf, Option<Disk>)>,
+    keys: Vec<(Location, Option<Disk>)>,
     refusals: Vec<(Disk, StartRefused)>,
 }
 
@@ -375,13 +381,13 @@ impl Walk {
     // The disk the folder holding `staging` lies on, looked up once per
     // walk; `None` while that is not known.
     async fn key(&mut self, capacity: &StorageCapacity, staging: &str) -> Option<DiskKey> {
-        let staging = Path::new(staging);
+        let staging = Location::from_text(staging);
         let folder = staging.parent().unwrap_or(staging);
-        if let Some((_, disk)) = self.keys.iter().find(|(held, _)| held == folder) {
+        if let Some((_, disk)) = self.keys.iter().find(|(held, _)| *held == folder) {
             return disk.clone().map(DiskKey);
         }
-        let disk = Disk::look_up(capacity, folder).await;
-        self.keys.push((folder.to_path_buf(), disk.clone()));
+        let disk = Disk::look_up(capacity, &folder).await;
+        self.keys.push((folder, disk.clone()));
         disk.map(DiskKey)
     }
 
@@ -431,20 +437,24 @@ impl DiskKey {
     fn job_disk(&self, staging: &str) -> Disk {
         match &self.0 {
             Disk::Root(root) => Disk::Root(*root),
-            Disk::Path(_) => Disk::Path(PathBuf::from(staging)),
+            Disk::Path(_) => Disk::Path(Location::from_text(staging)),
         }
     }
 }
 
-// The disk a job's staging lands on: the intermediate root's for a job that
-// never started, else the disk its recorded folder lies on, a root's or its
-// own. A folder whose disk cannot be told now is read on its own.
+// The disk a job's staging lands on: with no folder given the intermediate
+// root's, where a job that never started stages, else the disk that folder
+// lies on, a root's or its own. A folder whose disk cannot be told now is
+// read on its own.
 async fn staging_disk(capacity: &StorageCapacity, staging: Option<&Path>) -> Disk {
     match staging {
         None => Disk::Root(StorageRoot::Intermediate),
-        Some(dir) => Disk::look_up(capacity, dir)
-            .await
-            .unwrap_or_else(|| Disk::Path(dir.to_path_buf())),
+        Some(dir) => {
+            let dir = Location::local(dir);
+            Disk::look_up(capacity, &dir)
+                .await
+                .unwrap_or(Disk::Path(dir))
+        }
     }
 }
 
@@ -637,7 +647,11 @@ async fn turn(
         let Some(capacity) = disk.capacity.clone() else {
             break (ready, disk.rule_on(StorageRoot::Intermediate), (0, 0));
         };
-        let on = staging_disk(&capacity, ready.staging.as_deref()).await;
+        let on = staging_disk(
+            &capacity,
+            ready.staging.as_deref().or(ready.aside.as_deref()),
+        )
+        .await;
         match book(disk, &capacity, &on, need).await {
             Ok((rule, booked)) => {
                 disk.release();
@@ -676,7 +690,7 @@ async fn turn(
                         return Turn::WaitDisk;
                     }
                 }
-                if on != staging_disk(&capacity, None).await {
+                if on != staging_disk(&capacity, ready.aside.as_deref()).await {
                     continue;
                 }
                 let bound = match refused {
@@ -717,7 +731,7 @@ async fn turn(
         // life; a later change of the intermediate folder moves only jobs
         // that have not started.
         let folders = (starting.env.folders)();
-        let fresh = files::staging_dir(&folders.intermediate, id);
+        let fresh = folders.staging_dir(id);
         let Some(staging) =
             starting
                 .store
@@ -949,6 +963,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
         need,
         recorded,
         staging: staging.map(PathBuf::from),
+        aside: (inner.env.folders)().staging_aside(),
         client,
         connections,
         chosen,
@@ -1100,7 +1115,8 @@ fn execute(
             ],
         );
     }
-    let mut options = RunOptions::new(folders.staging.clone(), par2_bytes);
+    let staging = Arc::new(StagingFolder::new(&folders.staging));
+    let mut options = RunOptions::new(staging, par2_bytes);
     options.resume_from = checkpoint;
     options.archive_password = password;
     options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live)));
@@ -1111,7 +1127,8 @@ fn execute(
         progress: &live.progress,
         cancel: &live.cancel,
     };
-    let run = run_job(&plan, &options, &context);
+    let source: Arc<dyn SourceFiles> = Arc::new(JobFolder::new(&plan.base));
+    let run = run_job(&plan, &source, &options, &context);
     let mut failed_nzb = None;
     let outcome = match run.outcome {
         Ok(posted) => files::write_nzb(&folders.data, live.id, &posted.nzb).map_err(Failure::Nzb),

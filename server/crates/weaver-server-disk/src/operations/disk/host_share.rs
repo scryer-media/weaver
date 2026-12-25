@@ -24,6 +24,9 @@
 // the mount and its Mac disk once for each directory a device is read at,
 // and again only when that directory reads another device. Never read for
 // a write.
+//
+// disk-guard: reads the kernel's mount records and where a path
+// really lies. Host inspection of this machine, not work on a stored file.
 
 use std::path::{Path, PathBuf};
 
@@ -39,16 +42,16 @@ pub enum HostShare {
 // The filesystem Docker Desktop lays over a VirtioFS share to present the
 // Mac's files as the container's user. Its free space answer is the Mac's
 // main disk's.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 const DOCKER_DESKTOP_VIRTIOFS: &str = "fakeowner";
 
 // The filesystem of Docker Desktop's gRPC FUSE file sharing. Its free space
 // answer is the folder's own disk's.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 const DOCKER_DESKTOP_GRPC_FUSE: &str = "fuse.grpcfuse";
 
 // The Mac folder its other disks are mounted under.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 const MAC_VOLUMES: &str = "Volumes";
 
 // The mount a path lies on, as the mount table tells it.
@@ -58,6 +61,8 @@ pub(crate) struct MountRecord {
     pub(crate) id: u64,
     // Where it is mounted.
     pub(crate) point: PathBuf,
+    // The type the table gives its filesystem, such as `ext4`.
+    pub(crate) kind: String,
     // The share whose free space answer is another disk's, when it is one.
     pub(crate) share: Option<HostShare>,
     // The Mac disk behind a Docker Desktop share; `None` for any other
@@ -82,8 +87,8 @@ pub(crate) fn mount_of(path: &Path) -> Option<MountRecord> {
 }
 
 // The mount of the directory `existing`, from the mount table read now.
-#[cfg(target_os = "linux")]
-fn read_mount(existing: &Path) -> Option<MountRecord> {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn read_mount(existing: &Path) -> Option<MountRecord> {
     let existing = std::fs::canonicalize(existing).ok()?;
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     mount_in(&mounts, &existing)
@@ -130,7 +135,10 @@ impl Places {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        if let Some(place) = lock().get(existing).filter(|place| place.device == device) {
+        if let Some(place) = lock()
+            .get(existing)
+            .filter(|place| place.device == Some(device))
+        {
             return place.clone();
         }
         let Some(mount) = read() else {
@@ -138,7 +146,7 @@ impl Places {
         };
         let place = Place {
             disk: mount.mac.map_or(DiskId::Device(device), DiskId::Mac),
-            device,
+            device: Some(device),
             mount: Some(mount.id),
         };
         let mut held = lock();
@@ -156,7 +164,7 @@ impl Places {
 // The mount `path` lies on, from the text of `/proc/self/mountinfo`: the
 // mount with the longest mount point holding the path, and the last of
 // those, as a later mount covers an earlier one.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 fn mount_in(mounts: &str, path: &Path) -> Option<MountRecord> {
     let mut best: Option<(usize, u64, &str, &str, &str, String)> = None;
     for line in mounts.lines() {
@@ -191,6 +199,7 @@ fn mount_in(mounts: &str, path: &Path) -> Option<MountRecord> {
     Some(MountRecord {
         id,
         point: PathBuf::from(point),
+        kind: kind.to_owned(),
         share: (kind == DOCKER_DESKTOP_VIRTIOFS).then_some(HostShare::DockerDesktop),
         mac: mac_disk(kind, &unescaped(root), &unescaped(source)),
     })
@@ -203,7 +212,7 @@ fn mount_in(mounts: &str, path: &Path) -> Option<MountRecord> {
 // `/Volumes` holds the disk its root's first name names, one shared from
 // elsewhere the main disk. `None` for any other mount, and for a share
 // line that fits neither shape.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 fn mac_disk(kind: &str, root: &str, source: &str) -> Option<MacDisk> {
     let first_name = |path: &Path| match path.components().next() {
         Some(std::path::Component::Normal(name)) => {
@@ -234,7 +243,7 @@ fn share_in(mounts: &str, path: &Path) -> Option<HostShare> {
 
 // A mount point as it is on disk: the kernel writes a space, a tab, a line
 // feed and a backslash as a backslash and three octal digits.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 fn unescaped(field: &str) -> String {
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -466,6 +475,7 @@ mod tests {
                 mount.map(|(id, mac)| MountRecord {
                     id,
                     point: PathBuf::from("/"),
+                    kind: "ext4".to_owned(),
                     share: None,
                     mac,
                 })
@@ -477,7 +487,7 @@ mod tests {
 
         let found = places.place(staging, 44, read(Some((119, volume("diska")))));
         assert_eq!(found.disk, DiskId::Mac(MacDisk::Volume("diska".into())));
-        assert_eq!((found.device, found.mount), (44, Some(119)));
+        assert_eq!((found.device, found.mount), (Some(44), Some(119)));
         let again = places.place(staging, 44, read(Some((7, volume("elsewhere")))));
         assert_eq!(again, found, "from memory");
         assert_eq!(reads.get(), 1);

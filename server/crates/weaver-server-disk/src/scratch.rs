@@ -34,6 +34,7 @@
 
 use std::fmt;
 use std::io;
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,6 +44,7 @@ use weaver_graph::WindowMemory;
 use weaver_graph::holds::HoldsAccountant;
 
 use crate::operations::{CapacityDebits, CapacityReader};
+use crate::store::{self, Cause, Disk, DiskError, DiskFile, EntryKind, Mapping, OpenMode};
 
 // The largest lease lent at all: RAR's format maximum dictionary, the
 // widest decode window.
@@ -69,13 +71,18 @@ impl ScratchLedger {
     }
 }
 
-// The data folder's subfolder of scratch files. Nothing else is put there.
+// The data folder's subfolder of scratch files: decode windows, and, for jobs
+// whose own folder is on a share, the repeated-article caches and what a
+// posting job builds. Nothing else is put there.
 // The names are the ones decode windows first had, kept so a file a past
 // process left is still swept.
 pub const SPARE_DIR: &str = ".weaver-windows";
 
 const PREFIX: &str = "graph-window-";
 const SUFFIX: &str = ".scratch";
+
+// The name every repeated-article cache's folder starts with.
+pub const ARTICLE_CACHE_PREFIX: &str = "article-cache-";
 
 // A lease's file, under the job's working directory, for `owner`, the part
 // of the job it was lent to (a graph node's id).
@@ -92,26 +99,33 @@ pub(crate) fn spare_name(job: u64, owner: u32, serial: u64) -> String {
 }
 
 // Remove every scratch file a past process left in the data folder's
-// window subfolder, and nothing else: only names a window takes, only in
-// that subfolder, and nothing through a link. Run at startup, before any
-// job can lend one.
+// window subfolder, and nothing else: only names a window or an article
+// cache takes, only in that subfolder, and nothing through a link. Run at
+// startup, before any job can lend one.
 pub fn sweep_spare(data_dir: &Path) {
-    let dir = data_dir.join(SPARE_DIR);
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) if meta.file_type().is_dir() => {}
+    let disk = Disk::local();
+    let dir = store::Location::local(data_dir).join(SPARE_DIR);
+    match disk.stat_entry_blocking(&dir) {
+        Ok(found) if found.is_folder() => {}
         _ => return,
     }
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Ok(entries) = disk.list_blocking(&dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let is_window = name
-            .to_str()
-            .is_some_and(|name| name.starts_with(PREFIX) && name.ends_with(SUFFIX));
-        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-        if is_window && is_file {
-            sys::remove(&entry.path());
+        let name = entry.name();
+        let named = |fits: fn(&str) -> bool| name.to_str().is_some_and(fits);
+        let is_window = named(|name| name.starts_with(PREFIX) && name.ends_with(SUFFIX));
+        let is_cache = named(|name| name.starts_with(ARTICLE_CACHE_PREFIX));
+        match entry.kind_blocking() {
+            Ok(EntryKind::File) if is_window => remove(disk, &entry.at()),
+            Ok(EntryKind::Folder) if is_cache => {
+                let at = entry.at();
+                if let Err(error) = disk.remove_dir_all_blocking(&at) {
+                    tracing::warn!(path = %at, %error, "could not remove a past article cache");
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -175,28 +189,16 @@ pub(crate) struct Tried {
 pub(crate) enum Step {
     // The window would take the disk below the free space it keeps.
     NoSpace,
-    // The steps of making a mapping, only where one can be made.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    // The steps of making a mapping.
     Directory,
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Create,
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     PreallocateUnsupported,
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Preallocate,
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     NotReserved,
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     MapUnsupported,
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Map,
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Probe,
     // Only where no window can be mapped.
-    #[cfg_attr(
-        any(target_os = "linux", target_os = "android", target_os = "macos"),
-        allow(dead_code)
-    )]
     Unsupported,
 }
 
@@ -204,21 +206,13 @@ impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NoSpace => "not enough free space",
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Directory => "the folder is not usable",
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Create => "the file could not be created",
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::PreallocateUnsupported => "preallocation not supported",
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Preallocate => "preallocation failed",
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::NotReserved => "the filesystem did not reserve the space",
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::MapUnsupported => "mapping not supported",
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Map => "mapping failed",
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Probe => "the mapping did not hold its bytes",
             Self::Unsupported => "scratch windows are not supported on this platform",
         })
@@ -299,22 +293,27 @@ impl fmt::Debug for Scratch {
 impl Scratch {
     // Scratch under `working_dir`, the job's folder, on the disk
     // `free_disk` reads, whose leases every job's are charged to in
-    // `ledger`.
+    // `ledger`. A folder on a share holds none: scratch is mapped memory,
+    // which only this machine's own disks have.
     pub fn new(
-        working_dir: PathBuf,
+        working_dir: &store::Location,
         free_disk: CapacityReader,
         ledger: ScratchLedger,
         accountant: Arc<HoldsAccountant>,
         ceiling: u64,
     ) -> Self {
         Self {
-            places: vec![Place {
-                root: working_dir,
-                job: None,
-                free_disk,
-                ledger,
-                lent: AtomicU64::new(0),
-            }],
+            places: working_dir
+                .local_path()
+                .map(|root| Place {
+                    root: root.to_path_buf(),
+                    job: None,
+                    free_disk,
+                    ledger,
+                    lent: AtomicU64::new(0),
+                })
+                .into_iter()
+                .collect(),
             accountant,
             ceiling,
             serial: AtomicU64::new(0),
@@ -438,7 +437,7 @@ impl Scratch {
         let path = place
             .root
             .join(place.name(owner, self.serial.fetch_add(1, Ordering::Relaxed)));
-        match sys::Mapping::create(&path, len) {
+        match create(Disk::local(), &store::Location::local(&path), len) {
             Ok(mapping) => {
                 let mut lent = self.lock();
                 lent.leases += 1;
@@ -454,7 +453,7 @@ impl Scratch {
                 })
             }
             Err((step, error)) => {
-                if crate::operations::is_quota_exceeded(&error) {
+                if error.is_quota_exceeded() {
                     self.quota.store(true, Ordering::Relaxed);
                 }
                 place.ledger.lock().credit_against(basis, bytes);
@@ -502,7 +501,7 @@ impl Scratch {
 // One lease: a mapping of its own scratch file. Dropping it unmaps the file,
 // removes it and gives back what it was charged.
 pub struct Lease {
-    mapping: Option<sys::Mapping>,
+    mapping: Option<Mapping>,
     path: PathBuf,
     // Which of the job's folders it lies in, and the reading of that
     // folder's disk its charge was counted against.
@@ -517,11 +516,11 @@ impl Lease {
     pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
         self.mapping
             .as_ref()
-            .map_or(std::ptr::null_mut(), sys::Mapping::ptr)
+            .map_or(std::ptr::null_mut(), Mapping::ptr)
     }
 
     pub fn len(&self) -> usize {
-        self.mapping.as_ref().map_or(0, sys::Mapping::len)
+        self.mapping.as_ref().map_or(0, Mapping::len)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -599,278 +598,149 @@ impl Drop for Lease {
         let len = self.len();
         // Unmapped before its file goes.
         self.mapping = None;
-        sys::remove(&self.path);
+        remove(Disk::local(), &store::Location::local(&self.path));
         self.scratch.release(self.place, len as u64, self.basis);
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-mod sys {
-    use std::fs::{File, OpenOptions};
-    use std::io;
-    use std::mem::DropGuard;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{FileExt, OpenOptionsExt};
-    use std::path::Path;
-    use std::ptr::NonNull;
-
-    use super::Step;
-
-    // A shared writable mapping of a whole file.
-    pub(super) struct Mapping {
-        ptr: NonNull<u8>,
-        len: usize,
+// Create the file at `at` new, reserve `len` bytes of disk for it, map it
+// and prove the mapping. Nothing is left at `at` on error.
+//
+// Where nothing maps, no file is made at all: the Windows build does not
+// enable the memory-mapping API in its dependencies, and no other target is
+// built.
+fn create(disk: &Disk, at: &store::Location, len: usize) -> Result<Mapping, (Step, DiskError)> {
+    if !MAPS {
+        return Err((
+            Step::Unsupported,
+            io::Error::from(io::ErrorKind::Unsupported).into(),
+        ));
     }
-
-    // SAFETY: the mapping is plain memory owned by this value; moving the
-    // owner to another thread moves nothing the mapping depends on, and
-    // shared references expose only its address and length.
-    unsafe impl Send for Mapping {}
-    // SAFETY: as above; no `&self` method reads or writes the bytes.
-    unsafe impl Sync for Mapping {}
-
-    impl Mapping {
-        pub(super) fn ptr(&self) -> *mut u8 {
-            self.ptr.as_ptr()
-        }
-
-        pub(super) fn len(&self) -> usize {
-            self.len
-        }
-
-        // Create the file at `path` new, reserve `len` bytes of disk for it,
-        // map it and prove the mapping. Nothing is left at `path` on error.
-        pub(super) fn create(path: &Path, len: usize) -> Result<Self, (Step, io::Error)> {
-            let dir = path.parent().expect("a window lies in a directory");
-            std::fs::create_dir_all(dir).map_err(|error| (Step::Directory, error))?;
-            // The folder is Weaver's own: one that is a link leads
-            // somewhere Weaver does not own.
-            let meta = std::fs::symlink_metadata(dir).map_err(|error| (Step::Directory, error))?;
-            if !meta.file_type().is_dir() {
-                return Err((
-                    Step::Directory,
-                    io::Error::other(format!("{} is a link, not a folder", dir.display())),
-                ));
-            }
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(path)
-                .map_err(|error| (Step::Create, error))?;
-            // From here the file is ours, and goes on any failure.
-            let made = DropGuard::new(path, remove);
-            preallocate(&file, len).map_err(|error| {
-                let step = match unsupported(&error) {
-                    true => Step::PreallocateUnsupported,
-                    false if crate::operations::is_out_of_space(&error) => Step::NoSpace,
-                    false => Step::Preallocate,
-                };
-                (step, error)
-            })?;
-            reserved(&file, len).map_err(|error| (Step::NotReserved, error))?;
-            let mapping = map(&file, len).map_err(|error| {
-                let step = match unsupported(&error) {
-                    true => Step::MapUnsupported,
-                    false => Step::Map,
-                };
-                (step, error)
-            })?;
-            mapping.probe(&file).map_err(|error| (Step::Probe, error))?;
-            DropGuard::dismiss(made);
-            Ok(mapping)
-        }
-
-        // A page written at each end, synced to the file and read back
-        // through it: a filesystem that drops mapped writes fails here,
-        // before the decoder trusts it.
-        fn probe(&self, file: &File) -> io::Result<()> {
-            // SAFETY: sysconf has no preconditions.
-            let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
-                .ok()
-                .filter(|page| *page > 0)
-                .unwrap_or(4096)
-                .min(self.len);
-            let last = self.len - page;
-            let pattern = |at: usize| (at as u8) ^ 0xa5;
-            for start in [0, last] {
-                // SAFETY: `start + page <= len`, inside the mapping, which
-                // nothing else touches yet.
-                let bytes = unsafe { std::slice::from_raw_parts_mut(self.ptr().add(start), page) };
-                for (at, byte) in bytes.iter_mut().enumerate() {
-                    *byte = pattern(start + at);
-                }
-            }
-            // SAFETY: the range is the whole mapping, page aligned at its
-            // start as mmap returned it.
-            if unsafe { libc::msync(self.ptr().cast(), self.len, libc::MS_SYNC) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut back = vec![0u8; page];
-            for start in [0, last] {
-                file.read_exact_at(&mut back, start as u64)?;
-                if back
-                    .iter()
-                    .enumerate()
-                    .any(|(at, byte)| *byte != pattern(start + at))
-                {
-                    return Err(io::Error::other(format!(
-                        "the bytes written through the mapping at {start} did not reach the file"
-                    )));
-                }
-            }
-            Ok(())
-        }
+    let dir = at.parent().expect("a window lies in a directory");
+    disk.create_dir_all_blocking(&dir)
+        .map_err(|error| (Step::Directory, error))?;
+    // The folder is Weaver's own: one that is a link leads somewhere Weaver
+    // does not own.
+    let found = disk
+        .stat_entry_blocking(&dir)
+        .map_err(|error| (Step::Directory, error))?;
+    if !found.is_folder() {
+        return Err((
+            Step::Directory,
+            io::Error::other(format!("{dir} is a link, not a folder")).into(),
+        ));
     }
-
-    impl Drop for Mapping {
-        fn drop(&mut self) {
-            // SAFETY: `ptr` and `len` are exactly what mmap returned, and
-            // the only references into the mapping were borrowed from its
-            // owner, which is being dropped.
-            unsafe {
-                libc::munmap(self.ptr().cast(), self.len);
-            }
-        }
-    }
-
-    pub(super) fn remove(path: &Path) {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => tracing::warn!(
-                path = %path.display(),
-                %error,
-                "a decode window's scratch file could not be removed"
-            ),
-            _ => {}
-        }
-    }
-
-    fn unsupported(error: &io::Error) -> bool {
-        // EOPNOTSUPP and ENOTSUP are one code on Linux and two on macOS.
-        error.raw_os_error().is_some_and(|code| {
-            [libc::EOPNOTSUPP, libc::ENOTSUP, libc::ENODEV, libc::ENOSYS].contains(&code)
-        })
-    }
-
-    // Android's `off_t` is 32 bits on 32-bit targets; its 64-bit calls are
-    // used there so a window past 2 GiB is not refused for the type alone.
-    #[cfg(target_os = "android")]
-    type Off = libc::off64_t;
-    #[cfg(not(target_os = "android"))]
-    type Off = libc::off_t;
-
-    fn off(len: usize) -> io::Result<Off> {
-        Off::try_from(len)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "window too large"))
-    }
-
-    // The native reservation: blocks the filesystem allocates now, never a
-    // zero-filling fallback that some filesystems do not count as allocated.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn preallocate(file: &File, len: usize) -> io::Result<()> {
-        let len = off(len)?;
-        loop {
-            // SAFETY: a valid open descriptor; mode 0 allocates and extends
-            // the file to `len`.
-            #[cfg(target_os = "android")]
-            let done = unsafe { libc::fallocate64(file.as_raw_fd(), 0, 0, len) } == 0;
-            #[cfg(not(target_os = "android"))]
-            let done = unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, len) } == 0;
-            if done {
-                return Ok(());
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn preallocate(file: &File, len: usize) -> io::Result<()> {
-        let mut store = libc::fstore_t {
-            fst_flags: libc::F_ALLOCATEALL,
-            fst_posmode: libc::F_PEOFPOSMODE,
-            fst_offset: 0,
-            fst_length: off(len)?,
-            fst_bytesalloc: 0,
+    let file = disk
+        .open_blocking(at, OpenMode::CreateNewPrivate)
+        .map_err(|error| (Step::Create, error))?;
+    // From here the file is ours, and goes on any failure.
+    let made = DropGuard::new(at, |at| remove(disk, at));
+    file.reserve(len as u64).map_err(|error| {
+        let step = match error.cause() {
+            Cause::Unsupported => Step::PreallocateUnsupported,
+            Cause::NoSpace | Cause::Quota => Step::NoSpace,
+            Cause::NotFound
+            | Cause::Exists
+            | Cause::Permission
+            | Cause::CrossDevice
+            | Cause::TooManyLinks
+            | Cause::Offline
+            | Cause::Other(_) => Step::Preallocate,
         };
-        // SAFETY: a valid open descriptor and a live fstore_t.
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut store) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        file.set_len(len as u64)
-    }
-
-    // The file is `len` long and the filesystem holds blocks for all of it.
-    fn reserved(file: &File, len: usize) -> io::Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = file.metadata()?;
-        let allocated = meta.blocks().saturating_mul(512);
-        if meta.len() != len as u64 || allocated < len as u64 {
-            return Err(io::Error::other(format!(
-                "{allocated} of {len} bytes allocated for a file {} long",
-                meta.len()
-            )));
-        }
-        Ok(())
-    }
-
-    fn map(file: &File, len: usize) -> io::Result<Mapping> {
-        // SAFETY: a valid descriptor open for reading and writing, of a file
-        // `len` long; the kernel picks the address.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                0,
-            )
+        (step, error)
+    })?;
+    reserved(&file, len).map_err(|error| (Step::NotReserved, error))?;
+    let mapping = file.map(len).map_err(|error| {
+        let step = match error.cause() {
+            Cause::Unsupported => Step::MapUnsupported,
+            Cause::NotFound
+            | Cause::Exists
+            | Cause::NoSpace
+            | Cause::Quota
+            | Cause::Permission
+            | Cause::CrossDevice
+            | Cause::TooManyLinks
+            | Cause::Offline
+            | Cause::Other(_) => Step::Map,
         };
-        if ptr == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Mapping {
-            ptr: NonNull::new(ptr.cast()).ok_or_else(|| io::Error::other("mmap returned null"))?,
-            len,
-        })
-    }
+        (step, error)
+    })?;
+    probe(&mapping, &file).map_err(|error| (Step::Probe, error))?;
+    DropGuard::dismiss(made);
+    Ok(mapping)
 }
 
-// Elsewhere no window is lent: the Windows build does not enable the
-// memory-mapping API in its dependencies, and no other target is built.
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-mod sys {
-    use std::io;
-    use std::path::Path;
+// The file is `len` long and the filesystem holds blocks for all of it.
+fn reserved(file: &DiskFile, len: usize) -> store::Result<()> {
+    let found = file.stat()?;
+    let allocated = found.allocated.unwrap_or(0);
+    if found.len != len as u64 || allocated < len as u64 {
+        return Err(io::Error::other(format!(
+            "{allocated} of {len} bytes allocated for a file {} long",
+            found.len
+        ))
+        .into());
+    }
+    Ok(())
+}
 
-    use super::Step;
-
-    pub(super) enum Mapping {}
-
-    impl Mapping {
-        pub(super) fn ptr(&self) -> *mut u8 {
-            match *self {}
-        }
-
-        pub(super) fn len(&self) -> usize {
-            match *self {}
-        }
-
-        pub(super) fn create(_path: &Path, _len: usize) -> Result<Self, (Step, io::Error)> {
-            Err((
-                Step::Unsupported,
-                io::Error::from(io::ErrorKind::Unsupported),
-            ))
+// A page written at each end, synced to the file and read back through it:
+// a filesystem that drops mapped writes fails here, before the decoder
+// trusts it.
+fn probe(mapping: &Mapping, file: &DiskFile) -> store::Result<()> {
+    let page = page_size().min(mapping.len());
+    let last = mapping.len() - page;
+    let pattern = |at: usize| (at as u8) ^ 0xa5;
+    for start in [0, last] {
+        // SAFETY: `start + page <= len`, inside the mapping, which nothing
+        // else touches yet.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(mapping.ptr().add(start), page) };
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte = pattern(start + at);
         }
     }
+    mapping.sync()?;
+    let mut back = vec![0u8; page];
+    for start in [0, last] {
+        file.read_exact_at(start as u64, &mut back)?;
+        if back
+            .iter()
+            .enumerate()
+            .any(|(at, byte)| *byte != pattern(start + at))
+        {
+            return Err(io::Error::other(format!(
+                "the bytes written through the mapping at {start} did not reach the file"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
 
-    pub(super) fn remove(path: &Path) {
-        let _ = std::fs::remove_file(path);
+const PAGE_BYTES: usize = 4096;
+
+#[cfg(unix)]
+fn page_size() -> usize {
+    // SAFETY: sysconf has no preconditions.
+    usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+        .ok()
+        .filter(|page| *page > 0)
+        .unwrap_or(PAGE_BYTES)
+}
+
+#[cfg(not(unix))]
+fn page_size() -> usize {
+    PAGE_BYTES
+}
+
+fn remove(disk: &Disk, at: &store::Location) {
+    match disk.remove_file_blocking(at) {
+        Err(error) if MAPS && error.cause() != Cause::NotFound => tracing::warn!(
+            path = %at,
+            %error,
+            "a decode window's scratch file could not be removed"
+        ),
+        _ => {}
     }
 }
 
@@ -890,7 +760,7 @@ mod tests;
 fn a_lease_is_refused_where_it_is_not_supported() {
     let dir = tempfile::tempdir().unwrap();
     let windows = Arc::new(Scratch::new(
-        dir.path().to_path_buf(),
+        &store::Location::local(dir.path()),
         CapacityReader::unknown(),
         ScratchLedger::default(),
         Arc::new(HoldsAccountant::new(weaver_graph::holds::HoldBudgets {

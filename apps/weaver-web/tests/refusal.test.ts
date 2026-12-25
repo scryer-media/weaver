@@ -10,11 +10,8 @@ import {
   refusalMessage,
   refusalNamesSomething,
 } from "../src/lib/refusal.ts";
-import {
-  WEBHOOK_HEADER_PROBLEMS,
-  WEBHOOK_TEMPLATE_PROBLEMS,
-} from "../src/next/features/webhooks/types.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
+import { serverCodes } from "./refusal-codes.ts";
 
 const SENTENCES: Record<string, string> = {
   [refusalKey("ROUTE_PROXY_REPEATED")]: "Ours, for a repeated proxy.",
@@ -229,25 +226,13 @@ const UNWORDED = [
   "ROUTE_AND_ROUTING_BOTH",
   "ROUTE_DIRECT_PATH_FALSE",
 ];
-// Values a refusal's params carry, spelled like codes but never refused with.
-const PARAM_VALUES: readonly string[] = [
-  "PROXY_NAME",
-  ...WEBHOOK_TEMPLATE_PROBLEMS,
-  ...WEBHOOK_HEADER_PROBLEMS,
-];
-
 /** The script runtimes' codes alone: the file lists the code of every API refusal. */
-function scriptRuntimeCodes(): string {
-  const source = readFileSync(
-    new URL(
-      "../../../server/crates/weaver-server-api/src/refusal_code.rs",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  const codes = source.match(/^ +ScriptRuntime\w+ => "[A-Z_]+",$/gm);
-  assert.ok(codes, "the script runtimes' codes were not found");
-  return codes.join("\n");
+function scriptRuntimeCodes(): string[] {
+  const codes = [...serverCodes("RefusalCode")]
+    .filter(([name]) => name.startsWith("ScriptRuntime"))
+    .map(([, code]) => code);
+  assert.ok(codes.length > 0, "the script runtimes' codes were not found");
+  return codes;
 }
 
 /** The error codes alone: the file also names each state and refusal of a torrent. */
@@ -270,42 +255,30 @@ function torrentsDisabledCode(): string {
     torrentImportCodes(),
     /Protocol::Torrent\.names\(\)\.disabled_code/,
   );
-  const model = readFileSync(
-    new URL(
-      "../../../server/crates/weaver-server-jobs/src/jobs/model.rs",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  const code = model.match(/Self::Torrents => "([A-Z_]+)"/)?.[1];
+  const code = serverCodes("DisabledCode").get("Torrents");
   assert.ok(code, "the code of torrents turned off was not found");
   return code;
 }
 
 test("every code the daemon refuses with has a sentence here", () => {
-  const source = [
-    "../../../server/crates/weaver-server-net/src/proxies/refusal.rs",
-    "../../../server/crates/weaver-server-net/src/vpn_providers/refusal.rs",
-    "../../../server/crates/weaver-server-api/src/smb_shares.rs",
-    "../../../server/crates/weaver-server-api/src/client_import/errors.rs",
-    "../../../server/crates/weaver-server-webhooks/src/refusal.rs",
-  ]
-    .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
-    .concat(
-      scriptRuntimeCodes(),
-      torrentImportCodes(),
-      `"${torrentsDisabledCode()}"`,
-    )
-    .join("\n");
   const codes = [
-    ...new Set(
-      [...source.matchAll(/"([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"/g)].map(
+    ...new Set([
+      ...[
+        "NetworkRefusalCode",
+        "VpnProviderRefusalCode",
+        "ShareRefusalCode",
+        "ClientConfigCode",
+        "WebhookRefusalCode",
+      ].flatMap((type) => [...serverCodes(type).values()]),
+      // A share whose name another has.
+      serverCodes("RefusalCode").get("NameTaken")!,
+      ...scriptRuntimeCodes(),
+      ...[...torrentImportCodes().matchAll(/"([A-Z0-9_]+)"/g)].map(
         (match) => match[1]!,
       ),
-    ),
-  ]
-    .filter((code) => !PARAM_VALUES.includes(code))
-    .sort();
+      torrentsDisabledCode(),
+    ]),
+  ].sort();
   assert.ok(
     codes.length > 60,
     "the daemon's codes were not found where they are defined",
@@ -322,17 +295,15 @@ test("every code the daemon refuses with has a sentence here", () => {
 
 test("a change that needs the password checked again says so", () => {
   const code = "REAUTH_REQUIRED";
-  const [guards, codes] = ["auth/guards.rs", "refusal_code.rs"].map((file) =>
-    readFileSync(
-      new URL(
-        `../../../server/crates/weaver-server-api/src/${file}`,
-        import.meta.url,
-      ),
-      "utf8",
+  const guards = readFileSync(
+    new URL(
+      "../../../server/crates/weaver-server-api/src/auth/guards.rs",
+      import.meta.url,
     ),
+    "utf8",
   );
-  assert.ok(guards!.includes("RefusalCode::ReauthRequired"));
-  assert.ok(codes!.includes(`ReauthRequired => "${code}"`));
+  assert.ok(guards.includes("RefusalCode::ReauthRequired"));
+  assert.equal(serverCodes("RefusalCode").get("ReauthRequired"), code);
   assert.equal(
     refusalMessage(
       english,

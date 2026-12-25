@@ -27,6 +27,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 use weaver_nzb::analysis::{NzbReport, analyze};
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::history::JobEvent;
 use crate::history::event_kind::{EventKind, StoredEventKind};
@@ -256,7 +257,9 @@ fn build_nzb_job_report(
     let (path, compressed) = stored.ok_or(SupportReportError::NzbUnavailable(job_id))?;
     let raw = match compressed {
         Some(bytes) => bytes,
-        None => std::fs::read(&path).map_err(|_| SupportReportError::NzbUnavailable(job_id))?,
+        None => Disk::local()
+            .read_blocking(&Location::local(&path))
+            .map_err(|_| SupportReportError::NzbUnavailable(job_id))?,
     };
     let xml = decode_persisted_nzb_bytes(&raw)
         .map_err(|error| SupportReportError::Parse(error.to_string()))?;
@@ -374,6 +377,7 @@ impl FailureVerdict {
             JobFailureCode::DiskFull
             | JobFailureCode::DiskError
             | JobFailureCode::MoveFailed
+            | JobFailureCode::NameRefused
             | JobFailureCode::TorrentFolderUnusable => Self::Disk,
             JobFailureCode::ScriptMarkedBad | JobFailureCode::ScriptsFailed => Self::Script,
             JobFailureCode::CorruptArticles => Self::Checksum,
@@ -848,6 +852,7 @@ impl JobSection {
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled

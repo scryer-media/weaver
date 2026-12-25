@@ -20,7 +20,7 @@ use crate::schema_migrations::history_attributes_v159;
 use crate::schema_migrations::history_search_key_v88::{
     HistoryAttributesAt, fill_history_search_columns,
 };
-use crate::schema_migrations::stored_forms_v198;
+use crate::schema_migrations::stored_forms_v200;
 
 pub mod archive;
 pub mod automatic;
@@ -535,8 +535,8 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
         HistoryAttributesAt::AttributeRows,
     )
     .await?;
-    // Such an archive can carry the values migration 198 rewrites.
-    stored_forms_v198::store_one_form(
+    // Such an archive can carry the values migration 200 rewrites.
+    stored_forms_v200::store_one_form(
         &mut SqlConn::Postgres(&mut tx),
         chrono::Utc::now().timestamp(),
     )
@@ -1110,8 +1110,8 @@ impl OperationsBackupQueries for SqlDatabase {
                                 HistoryAttributesAt::AttributeRows,
                             )
                             .await?;
-                            // Such an archive can carry the values migration 198 rewrites.
-                            stored_forms_v198::store_one_form(
+                            // Such an archive can carry the values migration 200 rewrites.
+                            stored_forms_v200::store_one_form(
                                 &mut SqlConn::Sqlite(&mut tx),
                                 chrono::Utc::now().timestamp(),
                             )

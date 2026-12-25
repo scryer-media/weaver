@@ -204,15 +204,21 @@ fn a_discarded_leaf_with_no_file_takes_no_newer_file_through_the_writer() {
     let mut job = Job::new(PLENTY);
     disk.attach(&mut job);
     let dir = job.dir.path().to_path_buf();
-    let to = job.writer.disk_under(&dir);
+    let to = job
+        .writer
+        .disk_under(&weaver_server_disk::store::Location::local(&dir));
 
     // The newer file is still queued.
     let queued = crate::pipeline::graph::envelope::envelope_name(NodeId(2), 1);
     let hold = disk.hold();
     job.writer
-        .discard(Leaf::at(&dir, &queued).through(to.as_ref()))
+        .discard(
+            Leaf::at(&weaver_server_disk::store::Location::local(&dir), &queued)
+                .through(to.as_ref()),
+        )
         .expect("discard");
-    let mut newer = Leaf::at(&dir, &queued).through(to.as_ref());
+    let mut newer =
+        Leaf::at(&weaver_server_disk::store::Location::local(&dir), &queued).through(to.as_ref());
     newer
         .write(LoopSite::LeafWrite, 0, b"next", None, false)
         .unwrap();
@@ -224,13 +230,17 @@ fn a_discarded_leaf_with_no_file_takes_no_newer_file_through_the_writer() {
 
     // The newer file is on disk first.
     let written = crate::pipeline::graph::envelope::envelope_name(NodeId(3), 1);
-    let mut first = Leaf::at(&dir, &written).through(to.as_ref());
+    let mut first =
+        Leaf::at(&weaver_server_disk::store::Location::local(&dir), &written).through(to.as_ref());
     first
         .write(LoopSite::LeafWrite, 0, b"next", None, false)
         .unwrap();
     settle(&job);
     job.writer
-        .discard(Leaf::at(&dir, &written).through(to.as_ref()))
+        .discard(
+            Leaf::at(&weaver_server_disk::store::Location::local(&dir), &written)
+                .through(to.as_ref()),
+        )
         .expect("discard");
     job.commit();
     settle(&job);

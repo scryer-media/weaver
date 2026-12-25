@@ -4,9 +4,8 @@
 // A job working directory's rename, journalled in the settings table so a
 // process interruption between the journal and the move recovers either name.
 
-use std::path::{Path, PathBuf};
-
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 use weaver_server_jobs::jobs::database::JobsDatabase;
 use weaver_server_jobs::jobs::error::{InternalFault, SchedulerError, WorkingDirRenameFault};
 use weaver_server_jobs::jobs::persistence::JobsPersistenceQueries;
@@ -28,33 +27,39 @@ fn refused(fault: WorkingDirRenameFault) -> SchedulerError {
 
 pub fn rename_job_working_dir<D: JobsDatabase>(
     db: &D,
-    root: &Path,
-    old: &Path,
-    new: &Path,
+    root: &Location,
+    old: &Location,
+    new: &Location,
     id: JobId,
-) -> Result<PathBuf, SchedulerError> {
+) -> Result<Location, SchedulerError> {
     // The handle on the source closes before the move: a directory with an
     // open handle cannot be renamed on Windows.
     {
         let dir = owned_working_directory(root, old)?;
-        if marker_job_id(&read_working_marker(&dir)?) != Some(id) || new.parent() != Some(root) {
+        if marker_job_id(&read_working_marker(&dir)?) != Some(id)
+            || new.parent().as_ref() != Some(root)
+        {
             return Err(refused(WorkingDirRenameFault::ForeignDirectory));
         }
     }
-    let journal = serde_json::to_string(&(old, new))
+    let named = |at: &Location| {
+        at.exact_text()
+            .ok_or_else(|| refused(WorkingDirRenameFault::NotUnicode))
+    };
+    let journal = serde_json::to_string(&(named(old)?, named(new)?))
         .map_err(|error| SchedulerError::Internal(InternalFault::RenameJournal(error)))?;
     db.borrow().set_setting(&rename_journal_key(id), &journal)?;
     recover_working_dir_rename(db, root, old, id)
 }
 
 // The journal precedes the atomic move. Either name can survive a process
-// interruption; the marker binds the same inode and job under both names.
+// interruption; the marker names the job, and its path is one of the two.
 pub fn recover_working_dir_rename<D: JobsDatabase>(
     db: &D,
-    root: &Path,
-    current: &Path,
+    root: &Location,
+    current: &Location,
     id: JobId,
-) -> Result<PathBuf, SchedulerError> {
+) -> Result<Location, SchedulerError> {
     let journal = db.borrow().get_setting(&rename_journal_key(id))?;
     recover_working_dir_rename_from(db, root, current, id, journal)
 }
@@ -63,24 +68,30 @@ pub fn recover_working_dir_rename<D: JobsDatabase>(
 // read: None when it has none.
 pub fn recover_working_dir_rename_from<D: JobsDatabase>(
     db: &D,
-    root: &Path,
-    current: &Path,
+    root: &Location,
+    current: &Location,
     id: JobId,
     journal: Option<String>,
-) -> Result<PathBuf, SchedulerError> {
+) -> Result<Location, SchedulerError> {
     let key = rename_journal_key(id);
     let Some(journal) = journal else {
-        return Ok(current.to_path_buf());
+        return Ok(current.clone());
     };
-    let (old, new): (PathBuf, PathBuf) = serde_json::from_str(&journal)
+    let (old, new): (String, String) = serde_json::from_str(&journal)
         .map_err(|error| SchedulerError::Internal(InternalFault::RenameJournal(error)))?;
-    if old.parent() != Some(root)
-        || new.parent() != Some(root)
-        || (current != old && current != new)
+    let (old, new) = (Location::from_text(&old), Location::from_text(&new));
+    if old.parent().as_ref() != Some(root)
+        || new.parent().as_ref() != Some(root)
+        || (*current != old && *current != new)
     {
         return Err(refused(WorkingDirRenameFault::ForeignJournal));
     }
-    if old != new && old.try_exists()? {
+    let old_is_there = || {
+        Disk::local()
+            .exists_blocking(&old)
+            .map_err(std::io::Error::from)
+    };
+    if old != new && old_is_there()? {
         // The handle on the source closes before the move, as above.
         {
             let dir = owned_working_directory(root, &old)?;
@@ -89,20 +100,20 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
             }
         }
         if let Err(error) = weaver_server_disk::runtime::fs::rename_path_exclusive(&old, &new) {
-            db.borrow().delete_setting(&key)?;
-            return Err(error.into());
+            let error = DiskError::from(error);
+            // A share that went away may have made the move before it could say
+            // so: the journal is what finds the directory again.
+            if error.cause() != Cause::Offline {
+                db.borrow().delete_setting(&key)?;
+            }
+            return Err(std::io::Error::from(error).into());
         }
     }
     let dir = open_working_directory(root, &new)?;
     let stored = read_working_marker(&dir)?;
     if marker_job_id(&stored) != Some(id)
-        || (matches!(
-            match_marker(&dir, &old, &stored, id)?,
-            MarkerMatch::Mismatch
-        ) && matches!(
-            match_marker(&dir, &new, &stored, id)?,
-            MarkerMatch::Mismatch
-        ))
+        || (matches!(match_marker(&old, &stored, id), MarkerMatch::Mismatch)
+            && matches!(match_marker(&new, &stored, id), MarkerMatch::Mismatch))
     {
         return Err(refused(WorkingDirRenameFault::ForeignDestination));
     }

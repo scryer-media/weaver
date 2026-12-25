@@ -10,6 +10,8 @@
 // Every code there is stands here, so a `Refusal` can carry any of them. The
 // type that refuses is its own domain's, and says which of these it is.
 
+use weaver_server_disk::operations::disk::Unanswered;
+
 macro_rules! codes {
     ($(#[$doc:meta])* $type:ident: $($(#[$meta:meta])* $name:ident => $code:expr,)+) => {
         $(#[$doc])*
@@ -170,6 +172,9 @@ refusal_codes! {
     // A list's cursor that is no cursor, or whose place is gone.
     CursorInvalid => "CURSOR_INVALID",
     CursorExpired => "CURSOR_EXPIRED",
+    // 503: the storage gave a read no answer in time. It says nothing of what
+    // is there.
+    StorageNotAnswering => "STORAGE_NOT_ANSWERING",
     // More ids than one batch may name.
     BatchTooLarge => "BATCH_TOO_LARGE",
     // A name another of its kind has.
@@ -755,6 +760,15 @@ codes! { RuleErrorCode:
 codes! { DisabledCode:
     Nzb => "NZB_DISABLED",
     Torrents => "TORRENTS_DISABLED",
+}
+
+impl From<Unanswered> for RefusalCode {
+    fn from(unanswered: Unanswered) -> Self {
+        match unanswered {
+            Unanswered::TimedOut | Unanswered::Held => Self::StorageNotAnswering,
+            Unanswered::Stopping => Self::Internal,
+        }
+    }
 }
 
 #[cfg(test)]

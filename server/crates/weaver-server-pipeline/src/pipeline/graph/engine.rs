@@ -26,6 +26,7 @@ pub mod echo;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use weaver_server_disk::store::Location;
 
 use tokio::sync::mpsc;
 use weaver_graph::slots::{Admissions, Asked, AskerId, Slots, Ticket};
@@ -232,7 +233,7 @@ pub trait Hears: Send + Sync {
     // `GraphJob::disk_wait` says for a job of the pipeline's: read as its
     // wait begins, so the pipeline says it once, as it says its own. A job
     // that does not wait, or never waits for room, has none.
-    fn disk_wait(&self) -> Option<(super::limits::DiskWait, std::path::PathBuf)> {
+    fn disk_wait(&self) -> Option<(super::limits::DiskWait, Location)> {
         None
     }
 }
@@ -322,10 +323,7 @@ impl Outside {
 
     // What the job `scope` waits for room for, and the folder it waits on,
     // if it is here and waits.
-    pub fn disk_wait_of(
-        &self,
-        scope: u64,
-    ) -> Option<(super::limits::DiskWait, std::path::PathBuf)> {
+    pub fn disk_wait_of(&self, scope: u64) -> Option<(super::limits::DiskWait, Location)> {
         let hears = self.jobs().get(&scope).cloned()?;
         hears.disk_wait()
     }

@@ -36,7 +36,7 @@ import {
 import { torrentsAvailable } from "../data/torrents-shown";
 import { splitSpeed } from "../data/format";
 import { Eyebrow } from "../components/chrome";
-import { onTv } from "../components/tv";
+import { onTv } from "../components/tv-frame";
 import { Icon, type IconName } from "../components/icons";
 import { RateCounter } from "../components/RateCounter";
 import {

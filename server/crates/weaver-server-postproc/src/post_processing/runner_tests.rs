@@ -342,3 +342,67 @@ fn secrets_are_removed_from_captured_output() {
     let untouched = redact_bytes_for_test(b"plain", &[Vec::new()]);
     assert_eq!(untouched, b"plain");
 }
+
+#[test]
+fn a_script_of_either_adapter_is_told_whether_its_folder_is_on_a_share() {
+    use super::model::DirectoryKind;
+    use weaver_server_disk::store::Location;
+
+    for adapter in [ScriptAdapter::Sabnzbd, ScriptAdapter::Nzbget] {
+        for (folder, word) in [
+            ("/complete/job", "local"),
+            ("/smb/nas/media/complete/job", "share"),
+            // It begins as a share's does and names none.
+            ("/smb/nas", "local"),
+        ] {
+            let mut request = request(adapter);
+            request.context.final_directory = PathBuf::from(folder);
+            request.context.compatibility.directory_kind =
+                DirectoryKind::of(&Location::from_text(folder));
+            let (args, env) = contract(&request);
+            assert_eq!(env.get("WEAVER_DIRECTORY_KIND").unwrap(), word);
+            assert_eq!(args[0], folder);
+            for name in [
+                "SAB_COMPLETE_DIR",
+                "NZBPP_DIRECTORY",
+                "NZBPP_FINALDIR",
+                "WEAVER_DIRECTORY",
+                "WEAVER_FINAL_DIRECTORY",
+            ] {
+                assert_eq!(env.get(name).unwrap(), folder, "{name}");
+            }
+        }
+    }
+}
+
+// Output a script moved to a folder on this machine is all its later scripts
+// are handed; one that only named a final folder left the job's on its share.
+#[test]
+fn a_script_that_moves_its_output_here_changes_what_the_next_is_told() {
+    use super::effects::JobScriptEffects;
+    use super::model::DirectoryKind;
+
+    let here = PathBuf::from("/complete/moved");
+    for (effects, word) in [
+        (
+            JobScriptEffects {
+                final_directory: Some(here.clone()),
+                ..Default::default()
+            },
+            "share",
+        ),
+        (
+            JobScriptEffects {
+                directory: Some(here),
+                ..Default::default()
+            },
+            "local",
+        ),
+    ] {
+        let mut request = request(ScriptAdapter::Nzbget);
+        request.context.compatibility.directory_kind = DirectoryKind::Share;
+        effects.apply_to_context(&mut request.context);
+        let (_, env) = contract(&request);
+        assert_eq!(env.get("WEAVER_DIRECTORY_KIND").unwrap(), word);
+    }
+}

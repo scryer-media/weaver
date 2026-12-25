@@ -58,6 +58,7 @@ fn action_refusal(error: &ActionError) -> (RefusalCode, String) {
             let error = StateError::Database(fault.to_string());
             return (crate::observability::state_code(&error), error.to_string());
         }
+        ActionError::Unanswered(unanswered) => (*unanswered).into(),
         ActionError::Stopping => RefusalCode::Internal,
         ActionError::Forbidden(_) => RefusalCode::Forbidden,
         ActionError::Conflict(_) => RefusalCode::Conflict,

@@ -39,7 +39,7 @@ async function open(params) {
   );
   return { page, errors };
 }
-const EMPTY = "No providers yet. Add one to start downloading.";
+const EMPTY = "No providers yet.";
 const REFUSAL = "admin scope required";
 const hosts = (count) =>
   Array.from({ length: count }, (_, index) => `news${index + 1}.example.test`);

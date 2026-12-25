@@ -84,7 +84,7 @@ impl PostingQuery {
             item.in_page = true;
         }
         let asked = UploadJobPageField::Items.within(&ctx.look_ahead());
-        if UploadJobField::Progress.within(&asked).exists() {
+        if UploadJobField::Progress.asked(&asked) {
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
             for (item, live) in items.iter_mut().zip(service.live_of(&ids)) {
                 item.live = Some(live);
@@ -129,7 +129,7 @@ impl PostingQuery {
                 }
             }
         }
-        if UploadJobField::Tags.within(&asked).exists() && !items.is_empty() {
+        if UploadJobField::Tags.asked(&asked) && !items.is_empty() {
             let db = ctx.data::<Database>()?.clone();
             let ids: Vec<JobId> = items.iter().map(|item| JobId(item.id)).collect();
             let mut tags = spawn_blocking_with(move || db.tags_of_jobs(&ids), state_error).await?;

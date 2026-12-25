@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use weaver_server_disk::store::{Disk, Location};
 use weaver_tunnel::bridge::Bridge;
 use weaver_tunnel::pipe::{DialError, Dialer};
 
@@ -266,7 +267,9 @@ pub fn extra_roots(
         return Ok(Vec::new());
     };
     let shown = || std::path::PathBuf::from(path);
-    let pem = std::fs::read(path).map_err(|error| RootsFault::Unread(shown(), error))?;
+    let pem = Disk::local()
+        .read_blocking(&Location::local(path))
+        .map_err(|error| RootsFault::Unread(shown(), error.into()))?;
     let ders = CertificateDer::pem_slice_iter(&pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| RootsFault::NotPem(shown(), error))?;

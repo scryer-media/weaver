@@ -1407,29 +1407,31 @@ fn magnet_within_bound(bytes: &[u8]) -> Result<()> {
 // chooses what it becomes.
 async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
     let db = ctx.data::<Database>()?.clone();
-    spawn_blocking_with(
+    let refused = spawn_blocking_with(
         move || {
             let settings = db.post_processing_settings()?;
             Ok::<_, weaver_server_core::StateError>(
-                weaver_server_core::post_processing::offer::launch_refusal(&db, &settings)
-                    .is_none()
-                    && weaver_server_core::post_processing::listing::list_scripts(
-                        &db.post_processing_script_directory()?,
-                    )
-                    .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
-                    .scripts
-                    .iter()
-                    .any(|script| {
-                        script
-                            .manifest
-                            .kinds()
-                            .contains(&weaver_server_core::post_processing::model::ScriptKind::Scan)
-                    }),
+                weaver_server_core::post_processing::offer::launch_refusal(&db, &settings),
             )
         },
         state_error,
     )
-    .await
+    .await?;
+    if refused.is_some() {
+        return Ok(false);
+    }
+    let listing = crate::post_processing::query::read_scripts(
+        ctx,
+        weaver_server_core::post_processing::listing::list_scripts,
+    )
+    .await?
+    .map_err(|error| state_error(weaver_server_core::StateError::Database(error.to_string())))?;
+    Ok(listing.scripts.iter().any(|script| {
+        script
+            .manifest
+            .kinds()
+            .contains(&weaver_server_core::post_processing::model::ScriptKind::Scan)
+    }))
 }
 
 // Stages each NZB a zip, tar or 7z upload holds on its own, read under the
@@ -1828,23 +1830,11 @@ async fn resolve_existing_dir(ctx: &Context<'_>, raw: Option<&str>) -> Result<Op
     };
     let (resolved, resolved_complete, resolved_categories) =
         tokio::task::spawn_blocking(move || {
-            let canonical = std::fs::canonicalize(&path).ok()?;
-            if !std::fs::metadata(&canonical).is_ok_and(|meta| meta.is_dir()) {
-                return None;
-            }
-            let resolved_complete = std::fs::canonicalize(&complete_dir).unwrap_or(complete_dir);
-            let resolved_categories = categories
-                .into_iter()
-                .map(|mut cat| {
-                    if let Some(dest) = cat.dest_dir.as_deref().filter(|dir| !dir.is_empty())
-                        && let Ok(canon) = std::fs::canonicalize(dest)
-                        && let Some(canon_str) = canon.to_str()
-                    {
-                        cat.dest_dir = Some(canon_str.to_owned());
-                    }
-                    cat
-                })
-                .collect::<Vec<_>>();
+            let canonical = crate::posting::canonical(&path)
+                .ok()
+                .filter(|path| crate::posting::is_folder(path))?;
+            let (resolved_complete, resolved_categories) =
+                crate::posting::canonical_folders(complete_dir, categories);
             Some((canonical, resolved_complete, resolved_categories))
         })
         .await
@@ -2123,6 +2113,7 @@ mod tests {
     use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
     use weaver_server_core::history::queries::HistoryQueries;
     use weaver_server_core::settings::service::SettingsServiceQueries;
+    use weaver_server_disk::store::Location;
 
     // A history row whose output directory is `output_dir`, a working
     // directory the pipeline owns.
@@ -2189,7 +2180,9 @@ mod tests {
         let output_dir = rig.intermediate_dir.join(format!("history-{job_id}"));
         tokio::fs::create_dir_all(&output_dir).await.unwrap();
         tokio::fs::write(
-            weaver_server_core::jobs::working_dir::working_dir_marker_path(&output_dir),
+            weaver_server_core::jobs::working_dir::working_dir_marker_path(&Location::local(
+                &output_dir,
+            )),
             [],
         )
         .await
@@ -2215,7 +2208,9 @@ mod tests {
         })
         .await;
         tokio::fs::write(
-            weaver_server_core::jobs::working_dir::working_dir_marker_path(output_dir),
+            weaver_server_core::jobs::working_dir::working_dir_marker_path(&Location::local(
+                output_dir,
+            )),
             format!("weaver-job-v1:{}:{}\n", 99_999, "0".repeat(64)),
         )
         .await

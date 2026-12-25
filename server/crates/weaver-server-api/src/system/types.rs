@@ -1020,6 +1020,12 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 file_id: None,
                 message: weaver_server_core::events::model::sfv_mismatch_message(file, listing),
             },
+            PipelineEvent::StagedDeliveryLeft { job_id, left } => Self {
+                kind: EventKindGql::StagedDeliveryLeft,
+                job_id: Some(job_id.0),
+                file_id: None,
+                message: weaver_server_core::events::model::staged_delivery_left_message(*left),
+            },
             PipelineEvent::MoveToCompleteStarted { job_id } => Self {
                 kind: EventKindGql::MoveToCompleteStarted,
                 job_id: Some(job_id.0),

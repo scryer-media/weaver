@@ -968,6 +968,7 @@ fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
     job.output_share = Some(OutputShare {
         share_id: 3,
         host: "nas.home".to_string(),
+        port: Some(445),
         share: "media".to_string(),
         path: "tv/Sample".to_string(),
     });

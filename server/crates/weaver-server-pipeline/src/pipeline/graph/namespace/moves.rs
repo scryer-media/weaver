@@ -35,13 +35,13 @@
 // name are those of the member the database gives that name, and a restored
 // move never finds another member's file in its way.
 
-use std::path::Path;
-
 use weaver_graph::names::{INTERNAL_DIR, key};
 use weaver_graph::{MemberId, NodeId, Tree};
+use weaver_server_disk::store::{Disk, Location};
 
 use super::{NamespaceWriter, WriteError};
-use crate::pipeline::graph::leaf::Leaf;
+use crate::pipeline::graph::leaf::{Leaf, LeafError};
+use crate::pipeline::graph::limits::Device;
 
 // Where a restored member's file is: the one name of it the checkpoint
 // holds to. A file the checkpoint says waits to move is where it sat while
@@ -51,25 +51,25 @@ use crate::pipeline::graph::leaf::Leaf;
 // member's. A file at the name it wants while it still sits where it sat
 // is not the member's: the member's file never reached it.
 pub fn restored_at<'a>(
-    working_dir: &Path,
+    working_dir: &Location,
     output_name: &'a str,
     on_disk: Option<&'a str>,
-) -> Result<&'a str, super::super::leaf::LeafError> {
-    let exists = |name: &str| {
-        let path = Leaf::path_at(working_dir, name);
-        path.try_exists()
-            .map_err(|source| super::super::leaf::LeafError::Io {
-                device: crate::pipeline::graph::limits::Device::Working,
-                path,
-                source,
-            })
-    };
+) -> Result<&'a str, LeafError> {
+    let exists = |name: &str| sits_in(working_dir, name);
     if let Some(sat) = on_disk
         && (exists(sat)? || !exists(output_name)?)
     {
         return Ok(sat);
     }
     Ok(output_name)
+}
+
+// Whether a file sits at `name` under `dir`.
+fn sits_in(dir: &Location, name: &str) -> Result<bool, LeafError> {
+    let at = Leaf::place_at(dir, name);
+    Disk::local()
+        .exists_blocking(&at)
+        .map_err(LeafError::on(&at, Device::Working))
 }
 
 // How many files opened under a waiting name, how many files moved on
@@ -260,7 +260,7 @@ impl NamespaceWriter {
         (node, member): (NodeId, MemberId),
         name: &str,
         held_off: bool,
-        root: &Path,
+        root: &Location,
     ) -> Leaf {
         let to = self.disk_under(root);
         if !held_off && self.free_for_new(name, (node, member)) {
@@ -598,11 +598,9 @@ impl NamespaceWriter {
         (node, member): (NodeId, MemberId),
         output_name: &str,
         on_disk: Option<&str>,
-        root: &Path,
+        root: &Location,
     ) -> Result<Leaf, WriteError> {
-        let root = self
-            .restored_root(root, output_name, on_disk)?
-            .to_path_buf();
+        let root = self.restored_root(root, output_name, on_disk)?.clone();
         let at = restored_at(&root, output_name, on_disk)?;
         let mut leaf = Leaf::found(&root, at)?.through(self.disk_under(&root).as_ref());
         let Some(sat) = on_disk else {
@@ -623,28 +621,20 @@ impl NamespaceWriter {
 
     // The directories the job's files lie under: the working directory,
     // and the output directory when it is another.
-    pub(super) fn roots(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(self.working_dir.as_path())
-            .chain((self.output_dir != self.working_dir).then_some(self.output_dir.as_path()))
+    pub(super) fn roots(&self) -> impl Iterator<Item = &Location> {
+        std::iter::once(&self.working_at)
+            .chain((self.output_dir != self.working_at).then_some(&self.output_dir))
     }
 
     fn restored_root<'a>(
         &'a self,
-        root: &'a Path,
+        root: &'a Location,
         output_name: &str,
         on_disk: Option<&str>,
-    ) -> Result<&'a Path, WriteError> {
-        let there = |dir: &Path| -> Result<bool, WriteError> {
+    ) -> Result<&'a Location, WriteError> {
+        let there = |dir: &Location| -> Result<bool, WriteError> {
             for name in std::iter::once(output_name).chain(on_disk) {
-                let path = Leaf::path_at(dir, name);
-                if path
-                    .try_exists()
-                    .map_err(|source| super::super::leaf::LeafError::Io {
-                        device: crate::pipeline::graph::limits::Device::Working,
-                        path,
-                        source,
-                    })?
-                {
+                if sits_in(dir, name)? {
                     return Ok(true);
                 }
             }
@@ -890,7 +880,7 @@ fn above(name: &str) -> impl Iterator<Item = String> + '_ {
 fn waiting_name(
     given: &crate::pipeline::graph::envelope::Given,
     to: Option<&std::sync::Arc<weaver_server_disk::operations::disk::writer::Submitter>>,
-    dir: &std::path::Path,
+    dir: &Location,
     node: NodeId,
     member: MemberId,
     name: &str,

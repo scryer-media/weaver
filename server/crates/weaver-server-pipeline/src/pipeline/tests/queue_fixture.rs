@@ -187,8 +187,8 @@ pub fn report_status(pipeline: &mut Pipeline, id: JobId, status: JobStatus) {
     pipeline.jobs.get_mut(&id).unwrap().status = status;
     pipeline.report_job(id);
 }
-pub fn working_dir(pipeline: &Pipeline, id: JobId) -> &PathBuf {
-    &pipeline.jobs[&id].working_dir
+pub fn working_dir(pipeline: &Pipeline, id: JobId) -> PathBuf {
+    pipeline.jobs[&id].working_dir.clone().into_local().unwrap()
 }
 pub fn set_article_in_flight(pipeline: &mut Pipeline, id: JobId, active: bool) {
     if active {

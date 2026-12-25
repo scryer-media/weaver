@@ -207,6 +207,22 @@ impl AsyncWrite for ShareStream {
     }
 }
 
+// How a caller gets a connection to a saved share.
+#[async_trait::async_trait]
+pub trait ShareConnector: Send + Sync {
+    async fn connect(&self, share: &ShareConfig) -> Result<Share, ShareError>;
+}
+
+// Connects over the share's saved route.
+pub struct RoutedConnector(pub Arc<NetworkRuntime>);
+
+#[async_trait::async_trait]
+impl ShareConnector for RoutedConnector {
+    async fn connect(&self, share: &ShareConfig) -> Result<Share, ShareError> {
+        connect_share(Arc::clone(&self.0), share).await
+    }
+}
+
 // Connects to a saved share on its route and signs in. A share without a
 // password is refused before anything is dialled.
 pub async fn connect_share(

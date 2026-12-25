@@ -13,9 +13,9 @@ import { usePageVisible } from "@/lib/page-visible";
 import { refusalMessage } from "@/lib/refusal";
 import {
   foundAddress,
-  outcomeKey,
   sharePlace,
   smbAddress,
+  testResultText,
   type SmbServerFound,
   type SmbShare,
 } from "@/lib/smb-shares";
@@ -24,7 +24,7 @@ import { SecondaryButton, TextField } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RecordEditor } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { WorkingOverlay } from "../../../components/WorkingOverlay";
 import { formatSize } from "../../../data/format";
 import { settingsIds, testIds } from "../../../testids";
@@ -428,7 +428,7 @@ function ShareEditor({
               <Icon name="test" size={22} className="flex-none self-start" />
               <span className="flex min-w-0 flex-col gap-[5px]">
                 <span className="text-[13.5px] leading-[1.35] font-semibold tracking-[-0.005em]">
-                  {t(outcomeKey(result.outcome))}
+                  {testResultText(t, result)}
                 </span>
                 {result.freeBytes === null ||
                 result.totalBytes === null ? null : (

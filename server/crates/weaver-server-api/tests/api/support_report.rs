@@ -6,6 +6,7 @@
 use weaver_server_core::jobs::JobsSupportFactsPersistenceQueries;
 use weaver_server_core::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_core::jobs::repository::JobsRepositoryQueries;
+use weaver_server_disk::store::Location;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -55,7 +56,7 @@ fn seed_history_job_with_facts(h: &TestHarness, job_id: u64, facts: Option<Strin
         nzb_path: PathBuf::from(format!("/data/{SENTINEL}.nzb")),
         nzb_zstd: weaver_server_core::ingest::compress_nzb_bytes(sentinel_nzb().as_bytes())
             .unwrap(),
-        output_dir: PathBuf::from(format!("/data/{SENTINEL}")),
+        output_dir: Location::local(PathBuf::from(format!("/data/{SENTINEL}"))),
         created_at: 1_767_000_000,
         category: None,
         metadata: vec![],

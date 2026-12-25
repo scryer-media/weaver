@@ -52,6 +52,7 @@ weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-server-auth = { path = "../weaver-server-auth" }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-migrations = { path = "../weaver-server-migrations" }
 weaver-server-composition = { path = "../weaver-server-composition" }
 weaver-server-pipeline = { path = "../weaver-server-pipeline" }

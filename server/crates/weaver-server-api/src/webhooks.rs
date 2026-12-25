@@ -664,8 +664,7 @@ impl WebhooksQuery {
     ) -> Result<WebhookPageGql> {
         let limit = limit.clamp(1, PAGE_MAX);
         let asked = WebhookRowField::LastDelivery
-            .within(&WebhookPageField::Webhooks.within(&ctx.look_ahead()))
-            .exists();
+            .asked(&WebhookPageField::Webhooks.within(&ctx.look_ahead()));
         blocking(ctx, move |service| {
             let mut webhooks = service.list(after, limit + 1)?;
             let more = webhooks.len() > limit as usize;
@@ -831,9 +830,7 @@ impl WebhooksMutation {
         id: i64,
         input: WebhookInputGql,
     ) -> Result<WebhookRowGql> {
-        let asked = WebhookRowField::LastDelivery
-            .within(&ctx.look_ahead())
-            .exists();
+        let asked = WebhookRowField::LastDelivery.asked(&ctx.look_ahead());
         blocking(ctx, move |service| {
             service.update(WebhookId(id), input.edit()?)?;
             row(service, WebhookId(id), asked)
@@ -850,9 +847,7 @@ impl WebhooksMutation {
         id: i64,
         enabled: bool,
     ) -> Result<WebhookRowGql> {
-        let asked = WebhookRowField::LastDelivery
-            .within(&ctx.look_ahead())
-            .exists();
+        let asked = WebhookRowField::LastDelivery.asked(&ctx.look_ahead());
         blocking(ctx, move |service| {
             service.set_enabled(WebhookId(id), enabled)?;
             row(service, WebhookId(id), asked)

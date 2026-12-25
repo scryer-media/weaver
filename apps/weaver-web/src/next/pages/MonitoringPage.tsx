@@ -195,7 +195,6 @@ const MonitoringScreen = memo(function MonitoringScreen({
   // the charts keep the height of the screen.
   return (
     <>
-      <DashboardSlot slot="note">{t("next.monitoring.note")}</DashboardSlot>
       {touch ? null : (
         <>
           <DashboardSlot slot="controls">{rangePicker}</DashboardSlot>
@@ -218,7 +217,6 @@ const MonitoringScreen = memo(function MonitoringScreen({
         ) : null}
         <Chart
           title={t("next.shell.throughput")}
-          note={t("next.monitoring.throughputNote")}
           series={throughput}
           xLabels={labels}
           loading={series.isLoading}
@@ -226,7 +224,6 @@ const MonitoringScreen = memo(function MonitoringScreen({
         />
         <Chart
           title={t("next.monitoring.segments")}
-          note={t("next.monitoring.segmentsNote")}
           series={segments}
           xLabels={labels}
           loading={series.isLoading}
@@ -235,7 +232,6 @@ const MonitoringScreen = memo(function MonitoringScreen({
         <Chart
           testId={runtimeIds.monitoringDepths}
           title={t("next.monitoring.depths")}
-          note={t("next.monitoring.depthsNote")}
           series={depths}
           xLabels={labels}
           loading={series.isLoading}
@@ -457,15 +453,7 @@ const ProvidersSection = memo(function ProvidersSection() {
       data-testid={runtimeIds.monitoringProviders}
       className="flex flex-none flex-col"
     >
-      <SectionHeader
-        label={t("next.rail.providers")}
-        note={
-          <span className="wv-touch:hidden">
-            {t("next.monitoring.providersNote")}
-          </span>
-        }
-        sticky={false}
-      />
+      <SectionHeader label={t("next.rail.providers")} sticky={false} />
       {providers.length === 0 ? (
         <div className="wv-touch-card px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
           {t("next.monitoring.noProviders")}
@@ -658,11 +646,7 @@ const FailuresSection = memo(function FailuresSection({
 
   return (
     <section className="flex flex-none flex-col">
-      <SectionHeader
-        label={t("next.monitoring.failures")}
-        note={t("next.monitoring.failuresNote")}
-        sticky={false}
-      />
+      <SectionHeader label={t("next.monitoring.failures")} sticky={false} />
       <div className="wv-touch-card">
         {failures.map((failure) => (
           <div

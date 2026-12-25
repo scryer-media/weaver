@@ -30,7 +30,7 @@ import { useNextData } from "../../data/next-data";
 import { WV } from "../../data/palette";
 import { providerStateLabel } from "../../i18n/labels";
 import { COLS_CLASS, columnStyle } from "../../components/columns";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import { DashboardSlot } from "./shell-slots";
 import { dayText } from "./day-text";
 import { UsageRangeBar, useUsageRange } from "./RangeBar";

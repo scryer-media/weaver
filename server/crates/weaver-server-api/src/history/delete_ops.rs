@@ -481,7 +481,7 @@ fn left_in_place_note(outcome: &weaver_server_core::HistoryDeleteOutcome) -> Opt
     let dirs: Vec<String> = outcome
         .left_in_place
         .iter()
-        .map(|dir| dir.display().to_string())
+        .map(ToString::to_string)
         .collect();
     Some(format!(
         "record deleted; working directory left in place: {}",
@@ -526,6 +526,7 @@ mod tests {
     use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
     use weaver_server_core::settings::service::SettingsServiceQueries;
     use weaver_server_core::{JobHistoryRow, JobId};
+    use weaver_server_disk::store::Location;
 
     fn history(job_id: u64) -> JobHistoryRow {
         JobHistoryRow {
@@ -606,7 +607,9 @@ mod tests {
                 .join(format!("history-{id}"));
             tokio::fs::create_dir_all(&output_dir).await.unwrap();
             tokio::fs::write(
-                weaver_server_core::jobs::working_dir::working_dir_marker_path(&output_dir),
+                weaver_server_core::jobs::working_dir::working_dir_marker_path(&Location::local(
+                    &output_dir,
+                )),
                 [],
             )
             .await
@@ -633,7 +636,9 @@ mod tests {
         })
         .await;
         tokio::fs::write(
-            weaver_server_core::jobs::working_dir::working_dir_marker_path(&dirs[&21]),
+            weaver_server_core::jobs::working_dir::working_dir_marker_path(&Location::local(
+                &dirs[&21],
+            )),
             format!("weaver-job-v1:{}:{}\n", 99_999, "0".repeat(64)),
         )
         .await
@@ -684,8 +689,11 @@ mod tests {
         std::fs::create_dir(&gone).unwrap();
         let file = gone.join("a.bin");
         std::fs::write(&file, b"payload").unwrap();
-        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(&gone, JobId(41))
-            .unwrap();
+        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
+            &Location::local(&gone),
+            JobId(41),
+        )
+        .unwrap();
         let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
 
         let mut row = history(41);
@@ -709,8 +717,7 @@ mod tests {
                 &[],
                 &[],
                 None,
-                &[],
-            )
+                &[], &Default::default(),)
             .unwrap();
         let sql = db.datastore();
         SqlRuntime::execute(sql.write_exec(), "DELETE FROM torrent_file_paths", &[])
@@ -883,7 +890,7 @@ mod tests {
         assert!(operation.file_delete_authorized);
 
         weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-            &output_dir,
+            &Location::local(&output_dir),
             weaver_server_core::JobId(8),
         )
         .unwrap();
@@ -910,7 +917,7 @@ mod tests {
         std::fs::create_dir(&owned).unwrap();
         std::fs::write(owned.join("movie.mkv"), b"movie").unwrap();
         weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-            &owned,
+            &Location::local(&owned),
             weaver_server_core::JobId(30),
         )
         .unwrap();
@@ -1069,7 +1076,7 @@ mod tests {
         std::fs::create_dir(&output_dir).unwrap();
         std::fs::write(output_dir.join("payload.bin"), b"keep me").unwrap();
         weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-            &output_dir,
+            &Location::local(&output_dir),
             weaver_server_core::JobId(11),
         )
         .unwrap();

@@ -265,6 +265,10 @@ async fn save_categories(
                     result.refuse(path, code);
                 }
             }
+            CategoryAddition::AddedWithoutFolder(path) => {
+                result.applied += 1;
+                result.refuse(path, ImportRefusalCode::FolderUnreadable);
+            }
             CategoryAddition::AlreadySaved => result.already_saved += 1,
             CategoryAddition::NameRefused => {
                 result.refuse(name, ImportRefusalCode::CategoryNameInvalid);

@@ -52,6 +52,8 @@ use objc2_web_kit::{
     WKWebViewConfiguration, WKWindowFeatures,
 };
 
+use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
+
 use super::open_files::{
     self, OpenTarget, OpenedItem, PageMessage, PendingOpens, open_message_json, parse_page_message,
 };
@@ -224,25 +226,17 @@ fn run_interactive() -> Result<(), String> {
 // every exit path, including a crash — a stale pid file would leave the user
 // with a wrapper that refuses to start and no way to tell why.
 fn acquire_instance_lock(profile_dir: &Path) -> Result<Option<File>, String> {
-    let path = profile_dir.join(INSTANCE_LOCK_FILE);
-    let file = File::options()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|error| {
-            format!(
-                "failed to open the Weaver instance lock at {}: {error}",
-                path.display()
-            )
-        })?;
+    let at = Location::local(profile_dir).join(INSTANCE_LOCK_FILE);
+    // The lock is taken on the system's own file.
+    let file = Disk::local()
+        .open_blocking(&at, OpenMode::ReadWrite)
+        .and_then(DiskFile::into_local)
+        .map_err(|error| format!("failed to open the Weaver instance lock at {at}: {error}"))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(format!(
-            "failed to take the Weaver instance lock at {}: {error}",
-            path.display()
+            "failed to take the Weaver instance lock at {at}: {error}"
         )),
     }
 }

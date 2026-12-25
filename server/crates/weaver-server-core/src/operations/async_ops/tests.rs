@@ -9,6 +9,7 @@ use crate::jobs::model::HistoryStatus;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::{Database, JobHistoryRow};
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 fn history(job_id: u64, completed_at: i64) -> JobHistoryRow {
     JobHistoryRow {
@@ -466,7 +467,7 @@ fn active(job_id: u64) -> crate::ActiveJob {
         nzb_hash: [0xBC; 32],
         nzb_path: std::path::PathBuf::from(format!("/invented/job-{job_id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: std::path::PathBuf::from(format!("/invented/job-{job_id}")),
+        output_dir: Location::local(std::path::PathBuf::from(format!("/invented/job-{job_id}"))),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),

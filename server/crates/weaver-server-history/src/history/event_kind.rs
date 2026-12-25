@@ -73,6 +73,7 @@ event_kinds! {
     RecoverySetUnused,
     /// A file whose CRC32 disagrees with a checksum listing's.
     SfvMismatch,
+    StagedDeliveryLeft,
     MoveToCompleteStarted,
     MoveToCompleteFinished,
     SegmentRetryScheduled,

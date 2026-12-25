@@ -147,6 +147,18 @@ impl CategoryInput {
             MaybeUndefined::Null => None,
             MaybeUndefined::Value(layout) => Some(layout.into()),
         };
+        if let MaybeUndefined::Value(dir) = &self.incomplete_dir {
+            weaver_server_core::settings::folders::take_folder_here(
+                dir.trim(),
+                current.and_then(|category| category.incomplete.dir()),
+            )
+            .map_err(|refused| {
+                crate::auth::graphql_error(
+                    crate::refusal_code::RefusalCode::InvalidInput,
+                    refused.to_string(),
+                )
+            })?;
+        }
         let incomplete_dir = match &self.incomplete_dir {
             MaybeUndefined::Undefined => {
                 current.and_then(|category| category.incomplete.dir().map(str::to_owned))

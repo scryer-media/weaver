@@ -72,7 +72,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
         nzb_hash: [42; 32],
         nzb_path: directory.join("source.nzb"),
         nzb_zstd: Vec::new(),
-        output_dir: directory.into(),
+        output_dir: weaver_server_disk::store::Location::local(directory),
         created_at: 1,
         category: None,
         metadata: vec![("seed".into(), "input".into())],

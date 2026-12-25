@@ -3458,6 +3458,79 @@ async fn the_incomplete_folder_is_qbittorrents_temp_path() {
     assert_eq!(read().await, (json!(false), json!("")));
 }
 
+// A category may save to a share that answers, given whole or below the
+// complete folder, and its folder is listed as one here is. Folders torrents
+// download in are on this machine.
+#[tokio::test]
+async fn a_category_saves_to_a_share_and_downloads_here() {
+    let share = weaver_server_disk::store::test_shares::TestShare::installed(1 << 20);
+    let rig = rig().await;
+    let tv = share.root().join("tv");
+    let text = url_encode(&tv.to_string());
+    let make = |form: String| {
+        let rig = &rig;
+        async move { rig.post("/api/v2/torrents/createCategory", &form).await }
+    };
+    let made = make(format!("category=tv&savePath={text}")).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    rig.config.write().await.complete_dir = Some(share.root().to_string());
+    let made = make("category=films&savePath=kept%2Ffilms".to_owned()).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let categories = rig.get("/api/v2/torrents/categories").await.json();
+    assert_eq!(categories["tv"]["savePath"], tv.to_string());
+    assert_eq!(
+        categories["films"]["savePath"],
+        share.root().join("kept").join("films").to_string()
+    );
+
+    for refused in [
+        "savePath=%2Fsmb%2Fother%2FMedia".to_owned(),
+        "savePath=%2Fsmb%2Fnas".to_owned(),
+        format!("downloadPathEnabled=true&downloadPath={text}"),
+    ] {
+        assert_eq!(
+            make(format!("category=docs&{refused}")).await.status,
+            StatusCode::BAD_REQUEST,
+            "{refused}"
+        );
+        let edited = rig
+            .post(
+                "/api/v2/torrents/editCategory",
+                &format!("category=tv&{refused}"),
+            )
+            .await;
+        assert_eq!(edited.status, StatusCode::BAD_REQUEST, "{refused}");
+    }
+    let preferences = json!({ "temp_path_enabled": true, "temp_path": tv.to_string() });
+    assert_eq!(
+        rig.set_preferences(&preferences.to_string()).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        rig.get("/api/v2/torrents/categories").await.json(),
+        categories
+    );
+
+    let below = tv.clone();
+    Disk::local()
+        .run(move |disk| {
+            disk.create_dir_all_blocking(&below.join("Show"))?;
+            disk.write_blocking(&below.join("one.mkv"), b"x")
+        })
+        .await
+        .unwrap();
+    let listed = rig
+        .get(&format!("/api/v2/app/getDirectoryContent?dirPath={text}"))
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let mut listed: Vec<String> = serde_json::from_value(listed.json()).unwrap();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [tv.join("Show").to_string(), tv.join("one.mkv").to_string()]
+    );
+}
+
 // qBittorrent `createCategory` and `editCategory` take a category's download
 // path as `downloadPathEnabled` and `downloadPath`, and `categories` lists
 // it as `download_path` as qBittorrent's `CategoryOptions::toJSON` does:

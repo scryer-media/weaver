@@ -16,7 +16,7 @@ import {
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import { settingsIds, testIds } from "@/next/testids";
-import { Dialog } from "../../../components/Dialog";
+import { Dialog, DismissButton } from "../../../components/Dialog";
 import {
   ScriptStatusMark,
   TruncatedTag,
@@ -321,15 +321,12 @@ export function ScriptTestDialog({
               {t("next.postProcessing.testAgain")}
             </SecondaryButton>
           )}
-          <SecondaryButton onClick={onClose} testId={settingsIds.ppTestClose}>
+          <DismissButton onClick={onClose} testId={settingsIds.ppTestClose}>
             {t("next.networking.close")}
-          </SecondaryButton>
+          </DismissButton>
         </>
       }
     >
-      <div className={`${BAND} ${NOTE} wv-touch:hidden`}>
-        {t("next.postProcessing.testNote")}
-      </div>
       {starting ? (
         <div className={`${BAND} ${NOTE}`}>
           {t("next.postProcessing.testStarting")}
@@ -362,7 +359,6 @@ export function ScriptTestDialog({
             <SectionHeader
               label={t("next.postProcessing.testInputs")}
               count={run.inputs.length}
-              note={t("next.postProcessing.testInputsNote")}
               sticky={false}
             />
             {run.inputs.length === 0 ? (
@@ -445,7 +441,6 @@ export function ScriptTestDialog({
               <SectionHeader
                 label={t("next.postProcessing.testCommands")}
                 count={run.commands.length}
-                note={t("next.postProcessing.testCommandsNote")}
                 sticky={false}
               />
               {run.commands.map((command, index) => (

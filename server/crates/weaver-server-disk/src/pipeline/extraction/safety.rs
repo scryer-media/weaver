@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tracing::info;
 
 use crate::operations::StorageCapacity;
+use crate::store::Location;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -54,7 +54,7 @@ impl ExtractionLimits {
     // and says so once, so an operator who pinned the ceiling is not left
     // wondering why the profile did nothing.
     pub fn from_env_with_profile_ceiling(
-        complete_dir: &Path,
+        complete_dir: &Location,
         ceiling_bytes: u64,
     ) -> Result<Self, String> {
         if std::env::var(MAX_MEMORY_ENV).is_ok() {
@@ -83,7 +83,10 @@ impl ExtractionLimits {
         limits
     }
 
-    fn resolve(complete_dir: &Path, profile_ceiling_bytes: Option<u64>) -> Result<Self, String> {
+    fn resolve(
+        complete_dir: &Location,
+        profile_ceiling_bytes: Option<u64>,
+    ) -> Result<Self, String> {
         // The completed-download directory may not exist yet at startup; its
         // nearest existing ancestor answers for the filesystem the reserve is
         // derived from.

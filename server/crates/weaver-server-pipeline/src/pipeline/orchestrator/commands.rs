@@ -8,6 +8,7 @@ use crate::jobs::job_failure::{JobFailure, JobFailureCode};
 use crate::post_processing::effects::PostProcessingEffectsInternalQueries;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 impl Pipeline {
     pub(crate) fn activate_nntp(
@@ -124,7 +125,7 @@ impl Pipeline {
             return false;
         }
         let old_dir = state.working_dir.clone();
-        if old_dir.parent() != Some(self.intermediate_dir.as_path()) {
+        if old_dir.parent().as_ref() != Some(&self.intermediate_dir) {
             return true;
         }
         if old_dir.file_name()
@@ -168,26 +169,26 @@ impl Pipeline {
     pub(crate) async fn cleanup_cancelled_job_directories(
         db: &crate::Database,
         job_id: JobId,
-        working_dir: &std::path::Path,
-        staging_dir: Option<&std::path::Path>,
+        working_dir: &Location,
+        staging_dir: Option<&Location>,
     ) -> Result<bool, crate::StateError> {
         // Deletion scripts still need this cwd after archival. A cancelled
         // queue run must also leave its process group before files disappear.
         crate::post_processing::events::wait_for_job_events_stopped(db, job_id.0).await?;
         // Whether every folder is gone.
         let mut removed = true;
-        if let Err(error) = tokio::fs::remove_dir_all(working_dir).await
-            && error.kind() != std::io::ErrorKind::NotFound
+        if let Err(error) = Disk::local().remove_dir_all(working_dir.clone()).await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
-            tracing::warn!(dir = %working_dir.display(), %error, "failed to clean up cancelled job directory");
+            tracing::warn!(dir = %working_dir, %error, "failed to clean up cancelled job directory");
         }
         if let Some(staging) = staging_dir
-            && let Err(error) = tokio::fs::remove_dir_all(staging).await
-            && error.kind() != std::io::ErrorKind::NotFound
+            && let Err(error) = Disk::local().remove_dir_all(staging.clone()).await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
-            tracing::warn!(dir = %staging.display(), %error, "failed to clean up cancelled job staging directory");
+            tracing::warn!(dir = %staging, %error, "failed to clean up cancelled job staging directory");
         }
         Ok(removed)
     }
@@ -244,13 +245,13 @@ fn cancel_message(origin: CancellationOrigin) -> Option<String> {
 pub struct CancelledJobCleanup {
     job_id: JobId,
     post_processing_done: Option<tokio::sync::watch::Receiver<bool>>,
-    working_dir: PathBuf,
-    staging_dir: Option<PathBuf>,
+    working_dir: Location,
+    staging_dir: Option<Location>,
     // Takes what a send put on a share back off it.
     share_send: Option<super::super::share_send::SendUndo>,
     // The destination folder a final move held for a full disk had claimed
     // for this job and part filled.
-    destination: Option<PathBuf>,
+    destination: Option<Location>,
     // Whether a script named that folder is not known yet: the cleanup
     // reads it before it removes the folder, and leaves a named one.
     destination_unruled: bool,
@@ -630,7 +631,7 @@ impl Pipeline {
             failed_bytes: state.failed_bytes,
             health,
             category: state.spec.category.clone(),
-            output_dir: Some(state.working_dir.display().to_string()),
+            output_dir: Some(state.working_dir.to_string()),
             nzb_path: None,
             created_at,
             completed_at: now,
@@ -676,7 +677,7 @@ impl Pipeline {
         let working_dir = info
             .output_dir
             .clone()
-            .map(PathBuf::from)
+            .map(|dir| Location::from_text(&dir))
             .ok_or(crate::SchedulerError::JobNotFound(job_id))?;
         self.db.cancel_event_scripts(job_id.0);
         let row = crate::JobHistoryRow {
@@ -787,7 +788,7 @@ impl Pipeline {
             &db,
             job_id,
             &cleanup.working_dir,
-            cleanup.staging_dir.as_deref(),
+            cleanup.staging_dir.as_ref(),
         )
         .await
         {
@@ -806,11 +807,11 @@ impl Pipeline {
                 .is_ok_and(|effects| effects.is_ok_and(|effects| effects.final_directory.is_none()))
         };
         if let Some(destination) = cleanup.destination.filter(|_| own)
-            && let Err(error) = tokio::fs::remove_dir_all(&destination).await
-            && error.kind() != std::io::ErrorKind::NotFound
+            && let Err(error) = Disk::local().remove_dir_all(destination.clone()).await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
-            tracing::warn!(dir = %destination.display(), %error, "failed to clean up the part-filled destination of a cancelled job");
+            tracing::warn!(dir = %destination, %error, "failed to clean up the part-filled destination of a cancelled job");
         }
         removed
     }

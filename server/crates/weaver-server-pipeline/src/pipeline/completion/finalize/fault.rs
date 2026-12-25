@@ -9,11 +9,13 @@ use std::path::PathBuf;
 
 use tokio::task::JoinError;
 
+use super::output::EntryNotMoved;
 use crate::StateError;
 use crate::jobs::job_failure::JobFailure;
 use crate::persistence::error::WriteFailed;
 use crate::pipeline::graph::job::StorageInUse;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::{DiskError, Location};
 
 // The directories a delivery is taken from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,19 +33,46 @@ impl std::fmt::Display for DeliveryRoot {
     }
 }
 
-// What the scan before a move found it may not publish, or could not read.
+// A folder or a file of a delivery that could not be read, and the system's
+// error.
+#[derive(Debug, thiserror::Error)]
+#[error("could not read {path}: {error}")]
+pub struct SourceUnread {
+    pub path: Location,
+    pub error: io::Error,
+}
+
+impl SourceUnread {
+    pub(super) fn at(path: &Location) -> impl Fn(DiskError) -> Self + '_ {
+        move |error| Self {
+            path: path.clone(),
+            error: error.into(),
+        }
+    }
+
+    pub fn failure(&self) -> JobFailure {
+        JobFailure::of_move_io(&self.error, self)
+    }
+}
+
+// Why a delivery did not pass the scan before its move.
+#[derive(Debug, thiserror::Error)]
+pub enum ScanFailure {
+    // Part of it could not be read, so nothing says it may be delivered.
+    #[error(transparent)]
+    Unread(#[from] SourceUnread),
+    // What it holds may not be delivered.
+    #[error(transparent)]
+    Refused(#[from] DeliverySourceFault),
+}
+
+// What the scan before a move found it may not publish.
 #[derive(Debug, thiserror::Error)]
 pub enum DeliverySourceFault {
-    #[error("no delivery source exists at {}", .0.display())]
-    NoSource(PathBuf),
-    #[error("could not inspect delivery root {}: {source}", path.display())]
-    RootUnread { path: PathBuf, source: io::Error },
-    #[error("unsafe delivery root {}", .0.display())]
-    UnsafeRoot(PathBuf),
-    #[error("could not inspect delivery entry {}: {source}", path.display())]
-    EntryUnread { path: PathBuf, source: io::Error },
-    #[error("could not inspect delivery directory {}: {source}", path.display())]
-    DirectoryUnread { path: PathBuf, source: io::Error },
+    #[error("no delivery source exists at {0}")]
+    NoSource(Location),
+    #[error("unsafe delivery root {0}")]
+    UnsafeRoot(Location),
     #[error("unsafe delivery link or reparse point at {root}/{}", path.display())]
     Link { root: DeliveryRoot, path: PathBuf },
     #[error("unsupported delivery entry at {root}/{}", path.display())]
@@ -56,13 +85,13 @@ pub enum DeliverySourceFault {
     FileNotRemoved {
         root: DeliveryRoot,
         path: PathBuf,
-        source: io::Error,
+        source: DiskError,
     },
     #[error("could not remove {root}/{}, which the unwanted files left empty: {source}", path.display())]
     FolderNotRemoved {
         root: DeliveryRoot,
         path: PathBuf,
-        source: io::Error,
+        source: DiskError,
     },
 }
 
@@ -70,11 +99,9 @@ impl DeliverySourceFault {
     fn failure(&self) -> JobFailure {
         match self {
             Self::NoSource(_) => JobFailure::move_failed(self),
-            Self::RootUnread { source, .. }
-            | Self::EntryUnread { source, .. }
-            | Self::DirectoryUnread { source, .. }
-            | Self::FileNotRemoved { source, .. }
-            | Self::FolderNotRemoved { source, .. } => JobFailure::of_move_io(source, self),
+            Self::FileNotRemoved { source, .. } | Self::FolderNotRemoved { source, .. } => {
+                JobFailure::of_move_io(source.io(), self)
+            }
             Self::UnsafeRoot(_) | Self::Link { .. } | Self::Unsupported { .. } => {
                 JobFailure::unsafe_delivery(self)
             }
@@ -93,10 +120,10 @@ pub enum UnsafeDelivery {
     ScriptDirectoryChanged,
     #[error(transparent)]
     Source(#[from] DeliverySourceFault),
-    #[error("claimed complete destination changed before publication: {}", .0.display())]
-    DestinationChanged(PathBuf),
-    #[error("claimed complete directory was populated before publication: {}", .0.display())]
-    DestinationFilled(PathBuf),
+    #[error("claimed complete destination changed before publication: {0}")]
+    DestinationChanged(Location),
+    #[error("claimed complete directory was populated before publication: {0}")]
+    DestinationFilled(Location),
 }
 
 impl UnsafeDelivery {
@@ -114,8 +141,7 @@ impl UnsafeDelivery {
 // Why one entry of a delivery did not reach the destination.
 #[derive(Debug)]
 pub enum EntryFault {
-    // Neither the rename nor the copy that stands in for it worked.
-    Refused { rename: io::Error, copy: io::Error },
+    NotMoved(EntryNotMoved),
     TaskEnded(JoinError),
 }
 
@@ -130,10 +156,7 @@ impl std::fmt::Display for UnmovedEntry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = &self.name;
         match &self.fault {
-            EntryFault::Refused { rename, copy } => write!(
-                formatter,
-                "{name}: rename failed: {rename}; fallback failed: {copy}"
-            ),
+            EntryFault::NotMoved(why) => write!(formatter, "{name}: {why}"),
             EntryFault::TaskEnded(error) => write!(formatter, "{name}: move task failed: {error}"),
         }
     }
@@ -158,6 +181,29 @@ impl std::fmt::Display for EntriesUnmoved {
     }
 }
 
+// An entry the destination refused for its name.
+#[derive(Debug)]
+pub struct NameRefused {
+    pub dest: Location,
+    pub entry: UnmovedEntry,
+}
+
+impl NameRefused {
+    pub fn failure(&self) -> JobFailure {
+        JobFailure::name_refused(self)
+    }
+}
+
+impl std::fmt::Display for NameRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the destination {} does not take a name the job delivers: {}",
+            self.dest, self.entry
+        )
+    }
+}
+
 // The database did not take the row that says the move began.
 #[derive(Debug, thiserror::Error)]
 #[error("could not record the move before starting it: {0}")]
@@ -166,8 +212,8 @@ pub struct MoveNotRecorded(pub WriteFailed);
 // Why a move that may be published could not be made.
 #[derive(Debug, thiserror::Error)]
 pub enum MoveFault {
-    #[error("script final directory {} does not exist", .0.display())]
-    ScriptDirectoryMissing(PathBuf),
+    #[error("script final directory {0} does not exist")]
+    ScriptDirectoryMissing(Location),
     #[error("script destination validation worker failed: {0}")]
     ScriptCheckEnded(JoinError),
     #[error(transparent)]
@@ -178,31 +224,33 @@ pub enum MoveFault {
     PolicyUnread(StateError),
     #[error("delivery security scan worker failed: {0}")]
     ScanEnded(JoinError),
-    #[error("could not inspect claimed complete directory {}: {source}", path.display())]
-    DestinationUnread { path: PathBuf, source: io::Error },
+    #[error("delivery listing worker failed: {0}")]
+    ListingEnded(JoinError),
+    #[error("could not inspect claimed complete directory {path}: {source}")]
+    DestinationUnread { path: Location, source: DiskError },
     #[error("{0}")]
     Entries(EntriesUnmoved),
-    #[error("could not set ownership and modes of {}: {source}", path.display())]
-    OwnershipNotSet { path: PathBuf, source: io::Error },
-    #[error("ownership and mode worker failed for {}: {error}", path.display())]
-    OwnershipEnded { path: PathBuf, error: JoinError },
+    #[error("could not set ownership and modes of {path}: {source}")]
+    OwnershipNotSet { path: Location, source: io::Error },
+    #[error("ownership and mode worker failed for {path}: {error}")]
+    OwnershipEnded { path: Location, error: JoinError },
 }
 
 impl MoveFault {
     pub fn failure(&self) -> JobFailure {
         match self {
             Self::ScriptDirectoryMissing(_) => JobFailure::move_failed(self),
-            Self::DestinationUnread { source, .. } | Self::OwnershipNotSet { source, .. } => {
-                JobFailure::of_move_io(source, self)
-            }
+            Self::DestinationUnread { source, .. } => JobFailure::of_move_io(source.io(), self),
+            Self::OwnershipNotSet { source, .. } => JobFailure::of_move_io(source, self),
             Self::Entries(unmoved) => match &unmoved.first.fault {
-                EntryFault::Refused { copy, .. } => JobFailure::of_move_io(copy, self),
+                EntryFault::NotMoved(why) => JobFailure::of_move_io(why.cause(), self),
                 EntryFault::TaskEnded(_) => JobFailure::internal(self),
             },
             Self::NotRecorded(_) | Self::PolicyUnread(_) => JobFailure::store_unavailable(self),
             Self::ScriptCheckEnded(_)
             | Self::PolicyReadEnded(_)
             | Self::ScanEnded(_)
+            | Self::ListingEnded(_)
             | Self::OwnershipEnded { .. } => JobFailure::internal(self),
         }
     }
@@ -212,8 +260,10 @@ impl MoveFault {
 #[derive(Debug, thiserror::Error)]
 pub enum MoveNoRoom {
     // Booked before anything was written.
-    #[error("the disk of {} has no room above its reserve for the {bytes} bytes the move copies", dest.display())]
-    Reserve { dest: PathBuf, bytes: u64 },
+    #[error(
+        "the disk of {dest} has no room above its reserve for the {bytes} bytes the move copies"
+    )]
+    Reserve { dest: Location, bytes: u64 },
     #[error("{0}")]
     Entries(EntriesUnmoved),
 }
@@ -223,8 +273,8 @@ pub enum MoveNoRoom {
 pub enum ClaimFault {
     #[error("{0}")]
     Category(weaver_server_settings::categories::CompletionParentError),
-    #[error("failed to reserve a complete directory under {}: {source}", parent.display())]
-    NotReserved { parent: PathBuf, source: io::Error },
+    #[error("failed to reserve a complete directory under {parent}: {source}")]
+    NotReserved { parent: Location, source: io::Error },
 }
 
 impl ClaimFault {
@@ -287,12 +337,12 @@ impl MoveNotStarted {
 pub enum MoveNotResumed {
     #[error("could not find what is left to move after a restart: {0}")]
     SourceUnread(io::Error),
-    #[error("neither the working directory nor the destination {} survived the restart", .0.display())]
-    BothGone(PathBuf),
-    #[error("the destination {} of an interrupted move is gone", .0.display())]
-    DestinationGone(PathBuf),
-    #[error("could not make the destination {} again: {source}", path.display())]
-    DestinationNotRemade { path: PathBuf, source: io::Error },
+    #[error("neither the working directory nor the destination {0} survived the restart")]
+    BothGone(Location),
+    #[error("the destination {0} of an interrupted move is gone")]
+    DestinationGone(Location),
+    #[error("could not make the destination {path} again: {source}")]
+    DestinationNotRemade { path: Location, source: io::Error },
 }
 
 impl MoveNotResumed {

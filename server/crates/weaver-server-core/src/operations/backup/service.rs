@@ -29,6 +29,7 @@ use super::restore::{
 use crate::rss::RssService;
 use crate::settings::{Config, SharedConfig};
 use crate::{Database, SchedulerHandle};
+use weaver_server_disk::store::{Disk, Location};
 
 #[derive(Clone)]
 pub struct BackupService {
@@ -489,7 +490,9 @@ impl BackupService {
     ) -> Result<LoadedBackup, BackupServiceError> {
         let temp_dir = super::create_backup_temp_dir().map_err(io_err)?;
         let root = temp_dir.path().join("bundle");
-        std::fs::create_dir(&root).map_err(io_err)?;
+        Disk::local()
+            .create_dir_blocking(&Location::local(&root))
+            .map_err(io_err)?;
         super::permissions::set_directory_owner_only(&root).map_err(io_err)?;
         let archive = archive_path.to_path_buf();
         let extraction_root = root.clone();
@@ -518,7 +521,10 @@ impl BackupService {
                     "instance-secrets.json",
                 )?;
                 let secrets: BackupInstanceSecrets = serde_json::from_slice(
-                    &std::fs::read(validation_root.join("instance-secrets.json"))
+                    &Disk::local()
+                        .read_blocking(&Location::local(
+                            validation_root.join("instance-secrets.json"),
+                        ))
                         .map_err(io_err)?,
                 )
                 .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
@@ -565,7 +571,9 @@ impl BackupService {
         let extraction_root = root.clone();
         let manifest = tokio::task::spawn_blocking(move || {
             let extracted = maybe_decrypt_archive(&archive, password, &work_dir)?;
-            std::fs::create_dir(&extraction_root).map_err(io_err)?;
+            Disk::local()
+                .create_dir_blocking(&Location::local(&extraction_root))
+                .map_err(io_err)?;
             super::permissions::set_directory_owner_only(&extraction_root).map_err(io_err)?;
             unpack_plain_archive(&extracted, &extraction_root)
         })
@@ -747,12 +755,11 @@ pub(super) fn write_json(
     path: &Path,
     value: &impl serde::Serialize,
 ) -> Result<(), BackupServiceError> {
-    std::fs::write(
-        path,
-        serde_json::to_vec_pretty(value)
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?,
-    )
-    .map_err(io_err)
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    Disk::local()
+        .write_blocking(&Location::local(path), &bytes)
+        .map_err(io_err)
 }
 
 #[cfg(test)]

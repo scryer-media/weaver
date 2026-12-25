@@ -13,6 +13,7 @@ use weaver_server_composition::{
     JobHistoryRow,
     operations::{DiskSpace, StorageRoot},
 };
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_regressions::restart_as_it_stands;
 use weaver_server_pipeline::pipeline::tests::engines::stream_fixtures::xz;
@@ -1384,7 +1385,7 @@ async fn a_root_pointed_elsewhere_leaves_the_held_job_waiting_on_the_disk_that_f
 
     let elsewhere = temp_dir.path().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
-    capacity(&pipeline).retarget(StorageRoot::Intermediate, elsewhere);
+    capacity(&pipeline).retarget(StorageRoot::Intermediate, Location::local(elsewhere));
     hear_disk_reading(&mut pipeline);
     assert!(full_disk_held(&pipeline), "the job still waits");
     assert_eq!(
@@ -1951,7 +1952,7 @@ async fn a_usenet_job_and_a_torrent_held_on_one_disk_are_promised_the_same_room_
     let mut torrent = RoomWait::begin(
         &capacity,
         Disk::Root(StorageRoot::Complete),
-        complete_dir.clone(),
+        Location::local(complete_dir.clone()),
         Wants::from(Some(60 * UNIT)),
         reserve,
     );

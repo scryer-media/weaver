@@ -14,11 +14,13 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use weaver_server_db::persistence::StateError;
+use weaver_server_disk::store::Disk;
 use weaver_server_history::history::event_kind::EventKind;
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use super::database::PostprocDatabase;
 use super::deliveries::DeliveryCause;
+use super::effects::told;
 use super::events::{
     EventContext, PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries, ScriptRuntime,
     has_subscriber, job_is_queued, run_event,
@@ -561,9 +563,10 @@ async fn run_job_scripts<D: PostprocDatabase>(
     );
     // A job that failed early may have left no folder to run in.
     if context.event == ScriptEventLabel::Queue(QueueEvent::JobFinished)
-        && !tokio::fs::metadata(&context.cwd)
+        && !Disk::local()
+            .stat(told(&context.cwd))
             .await
-            .is_ok_and(|folder| folder.is_dir())
+            .is_ok_and(|folder| folder.is_folder())
         && let Some(data) = &context.facts.data_dir
     {
         context.cwd = data.clone();

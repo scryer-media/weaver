@@ -371,7 +371,7 @@ impl Pipeline {
             password: state.spec.password.clone(),
             category: state.spec.category.clone(),
             metadata: state.spec.metadata.clone(),
-            output_dir: Some(state.working_dir.display().to_string()),
+            output_dir: Some(state.working_dir.to_string()),
             server_attribution: state.server_attribution.contributions().to_vec(),
             disk_need_bytes,
             disk_free_bytes,

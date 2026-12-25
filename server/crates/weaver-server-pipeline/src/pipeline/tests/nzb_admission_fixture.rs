@@ -85,7 +85,7 @@ pub async fn restart_and_restore(temp: &tempfile::TempDir, pipeline: Pipeline) -
     let recovered = crate::operations::recover_server_state(
         &pipeline.db,
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();

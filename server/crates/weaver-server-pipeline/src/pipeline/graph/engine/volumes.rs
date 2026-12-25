@@ -14,7 +14,6 @@
 // here polls: every change to the shelf wakes the reads waiting on it.
 
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -26,9 +25,10 @@ use crate::pipeline::graph::envelope::{ReadFiles, Shelf, Shelved};
 use crate::pipeline::graph::leaf::read_exact_at;
 use weaver_server_disk::operations::disk::volume::Volume;
 use weaver_server_disk::operations::disk::writer::Barrier;
+use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
 
 // The file a read is in, and the barrier its bytes wait on, if any.
-type ReadAt = (std::path::PathBuf, Option<Barrier>);
+type ReadAt = (Location, Option<Barrier>);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unreadable {
@@ -267,16 +267,13 @@ impl RunVolumes {
                 Some(kept) if kept.open => {}
                 Some(kept) if kept.coverage.verified(want) => {
                     kept.reached = kept.reached.max(want.end);
-                    return Ok((
-                        want.len(),
-                        Some((kept.path().to_path_buf(), kept.settled())),
-                    ));
+                    return Ok((want.len(), Some((kept.location().clone(), kept.settled()))));
                 }
                 Some(kept) if kept.settled => {
                     return match settled(&kept.coverage, want) {
                         Ok(len) => {
                             kept.reached = kept.reached.max(want.start + len);
-                            Ok((len, Some((kept.path().to_path_buf(), kept.settled()))))
+                            Ok((len, Some((kept.location().clone(), kept.settled()))))
                         }
                         Err(range) => {
                             let at = kept.lost_at.map_or(range.start, |at| at.min(range.start));
@@ -391,13 +388,13 @@ impl Volumes for RunVolumes {
 
     fn read_at(&self, volume: VolumeIndex, offset: u64, into: &mut [u8]) -> io::Result<usize> {
         let range = ByteRange::at(offset, into.len() as u64);
-        let (len, path) = self.wait_for(volume, range).inspect_err(|error| {
+        let (len, at) = self.wait_for(volume, range).inspect_err(|error| {
             if let Unreadable::Lost(lost) = error {
                 self.spans()
                     .insert((lost.volume.0, lost.range.start, lost.range.end));
             }
         })?;
-        let Some((path, settled)) = path else {
+        let Some((at, settled)) = at else {
             return Ok(0);
         };
         // The coverage says the bytes were handed to the file; they are
@@ -463,11 +460,11 @@ impl Volumes for RunVolumes {
         let cached = files.open.get(&volume.0).cloned();
         let turn = files.reading.lend();
         drop(files);
-        let read = || -> io::Result<Option<Arc<File>>> {
+        let read = || -> io::Result<Option<Arc<DiskFile>>> {
             let (file, opened) = match cached {
                 Some(file) => (file, None),
                 None => {
-                    let file = Arc::new(File::open(&path)?);
+                    let file = Arc::new(Disk::local().open_blocking(&at, OpenMode::Read)?);
                     (Arc::clone(&file), Some(file))
                 }
             };

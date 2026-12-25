@@ -4,8 +4,8 @@
 import { useState, type ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { NetworkFlow as Flow } from "@/lib/networking";
-import { SecondaryButton } from "../../components/controls";
-import { Dialog } from "../../components/Dialog";
+import {} from "../../components/controls";
+import { Dialog, DismissButton } from "../../components/Dialog";
 import type { Consumer, useNetworkingWorkspace } from "./data";
 import type { useFlowDns } from "./dns-choices";
 import { FlowEditor } from "./FlowEditor";
@@ -136,9 +136,9 @@ export function FlowPreview({
         width={2400}
         onDismiss={() => setEnlarged(false)}
         footer={
-          <SecondaryButton onClick={() => setEnlarged(false)}>
+          <DismissButton onClick={() => setEnlarged(false)}>
             {t("next.networking.close")}
-          </SecondaryButton>
+          </DismissButton>
         }
       >
         <NetworkFlow

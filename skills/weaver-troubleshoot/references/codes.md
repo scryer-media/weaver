@@ -95,13 +95,15 @@ means writes wait for buffered data to reach disk.
 `failure` (`ShareSendFailure`) says why a job's files could not be sent to its
 SMB share. Null for a job that failed for anything else, and for one that
 failed before Weaver kept it: then only `error` says why. `file` is the file
-or folder it was about, or null.
+or folder it was about, or null: relative to the share for a refusal of the
+server's, relative to the job's folder for `NAME_INVALID`, `VERIFY_FAILED` and
+`LOCAL_READ`.
 
 | `code` | Meaning |
 |---|---|
 | `SIGN_IN_REFUSED` | The username or password is refused, or no password is saved |
 | `SESSION_REFUSED` | The server turned the session away without refusing the username or password |
-| `ACCESS_DENIED` | The account may not write there |
+| `ACCESS_DENIED` | The account may not write to `file`, or may not use the share at all when it is null |
 | `ENCRYPTION_UNAVAILABLE` | `requireEncryption` is on and the server does not encrypt |
 | `ENCRYPTION_REQUIRED` | The server requires encryption, and signed the account in as a guest |
 | `SHARE_NOT_FOUND` | The server has no share of that name |
@@ -160,6 +162,7 @@ The ones that explain a failure:
 | `ARCHIVE_DEMOTED` | An archive was set aside |
 | `RECOVERY_SET_UNUSED` | A recovery set was not used |
 | `SFV_MISMATCH` | A delivered file does not match its CRC32 in an SFV. A note only: it changes no status and fails no job |
+| `STAGED_DELIVERY_LEFT` | A failed job's delivered files stay in its staging folder: their names are taken in the working folder, or they could not be moved. Deleting the history entry removes them, kept files or not |
 | `SCRIPT_ERROR`, `SCRIPT_WARNING` | A post-processing script complained |
 | `JOB_FAILED` | The final failure |
 

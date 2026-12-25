@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_composition::operations::recover_server_state;
@@ -428,7 +429,7 @@ async fn restart_between_pause_intent_and_drain_restores_without_a_slot() {
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -730,7 +731,7 @@ async fn restart_under_global_pause_installs_every_restored_job_and_resume_admit
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();

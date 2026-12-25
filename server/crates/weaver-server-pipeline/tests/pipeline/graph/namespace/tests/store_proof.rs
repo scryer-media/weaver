@@ -228,7 +228,7 @@ impl Rig {
         let rig = Self {
             writer: NamespaceWriter::new(
                 1,
-                dir.path().to_path_buf(),
+                weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
                 Arc::new(HoldsAccountant::new(PLENTY)),
                 CapacityReader::unknown(),
             ),
@@ -613,7 +613,7 @@ fn replacement_map_custody(
     let dir = tempfile::tempdir().unwrap();
     let mut writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         Arc::new(HoldsAccountant::new(PLENTY)),
         CapacityReader::unknown(),
     );

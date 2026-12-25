@@ -4,6 +4,7 @@
 use super::*;
 use crate::post_processing::model::PipelineOutcome;
 use crate::post_processing::runner::CompatibilityFacts;
+use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 
@@ -112,7 +113,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
     ] {
         assert!(
             matches!(
-                validate_directory(&db, &context, shared),
+                validate_directory(&db, &context, &Location::local(shared)),
                 Err(ScriptDirectoryFault::HoldsRoot)
             ),
             "shared root must never become job-owned: {}",
@@ -120,14 +121,18 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
         );
     }
     assert_eq!(
-        validate_directory(&db, &context, &job_output).unwrap(),
+        validate_directory(&db, &context, &Location::local(&job_output)).unwrap(),
         job_output.canonicalize().unwrap()
     );
     let current = category.join("current-job");
     let relocated = category.join("relocated-job");
     std::fs::create_dir(&current).unwrap();
     std::fs::write(current.join("job.bin"), b"job").unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&current, crate::JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(
+        &Location::local(&current),
+        crate::JobId(1),
+    )
+    .unwrap();
     let mut context = context;
     context.working_directory = current.clone();
     context.final_directory = current.clone();
@@ -156,11 +161,11 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
     }
     std::fs::rename(&current, &relocated).unwrap();
     assert_eq!(
-        validate_postprocessing_directory(&db, &context, &relocated).unwrap(),
+        validate_postprocessing_directory(&db, &context, &Location::local(&relocated)).unwrap(),
         relocated.canonicalize().unwrap()
     );
     assert_eq!(
-        crate::jobs::working_dir::output_dir_owner(&relocated),
+        crate::jobs::working_dir::output_dir_owner(&Location::local(&relocated)),
         Some(crate::jobs::working_dir::OutputDirOwner::Job(crate::JobId(
             1
         )))

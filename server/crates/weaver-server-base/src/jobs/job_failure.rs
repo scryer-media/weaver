@@ -148,6 +148,8 @@ job_failures! {
         DiskError / disk_error = "disk_error",
         /// The finished files could not be moved to their folder.
         MoveFailed / move_failed = "move_failed",
+        /// The folder the finished files go to does not take the name of one.
+        NameRefused / name_refused = "name_refused",
         /// What the job would deliver is not safe to.
         UnsafeDelivery / unsafe_delivery = "unsafe_delivery",
         /// The files could not be sent to their share.
@@ -217,6 +219,7 @@ impl JobFailureCode {
             | Self::DiskFull
             | Self::DiskError
             | Self::MoveFailed
+            | Self::NameRefused
             | Self::UnsafeDelivery
             | Self::ShareSendFailed
             | Self::NzbUnreadable
@@ -434,6 +437,7 @@ mod tests {
                 | JobFailureCode::DiskFull
                 | JobFailureCode::DiskError
                 | JobFailureCode::MoveFailed
+                | JobFailureCode::NameRefused
                 | JobFailureCode::UnsafeDelivery
                 | JobFailureCode::ShareSendFailed
                 | JobFailureCode::NzbUnreadable

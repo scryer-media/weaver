@@ -11,6 +11,7 @@ use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceApp
 use weaver_server_core::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_core::operations::recovery::credentials::StoredCredentialQueries;
 use weaver_server_core::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 use weaver_model::files::FileRole;
 use weaver_server_core::ingest::{
@@ -133,7 +134,7 @@ fn active_backfill_job(job_id: u64, nzb_zstd: Vec<u8>) -> ActiveJob {
         nzb_hash: [job_id as u8; 32],
         nzb_path: PathBuf::from(format!("job-{job_id}.nzb")),
         nzb_zstd,
-        output_dir: PathBuf::from(format!("output-{job_id}")),
+        output_dir: Location::local(PathBuf::from(format!("output-{job_id}"))),
         created_at: job_id,
         category: None,
         metadata: Vec::new(),

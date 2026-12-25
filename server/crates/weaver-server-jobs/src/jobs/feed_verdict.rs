@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::StateError;
 use weaver_server_db::persistence::error::FeedVerdictFault;
 
-// The form written, and the only one read. Migration 198 rewrote version 1,
+// The form written, and the only one read. Migration 200 rewrote version 1,
 // which kept the stop as its sentence and the files alone.
 const VERSION: u8 = 2;
 

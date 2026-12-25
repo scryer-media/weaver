@@ -524,6 +524,7 @@ pub(crate) fn of_action(error: &ActionError) -> ActionResult {
         ActionError::State(_)
         | ActionError::Forbidden(_)
         | ActionError::Rename(_)
+        | ActionError::Unanswered(_)
         | ActionError::Stopping => ActionResult::Failed,
     }
 }

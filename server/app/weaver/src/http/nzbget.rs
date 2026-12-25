@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use weaver_server_core::history::event_kind::{EventKind, StoredEventKind};
@@ -41,6 +40,8 @@ use weaver_server_core::{
     Database, FieldUpdate, HistoryFilter, JobId, JobStatus, JobUpdate, RssSeenDecision,
     SchedulerError, SchedulerHandle,
 };
+use weaver_server_disk::operations::disk::StorageCapacity;
+use weaver_server_disk::store::Location;
 
 #[cfg(test)]
 use super::facade_shared::MAX_SUBMITTED_CATEGORY_BYTES;
@@ -2556,6 +2557,7 @@ fn history_statuses(cancelled: bool, failure: Option<JobFailureCode>) -> History
             ..NO_STATUSES
         },
         JobFailureCode::MoveFailed
+        | JobFailureCode::NameRefused
         | JobFailureCode::UnsafeDelivery
         | JobFailureCode::ShareSendFailed => HistoryStatuses {
             mv: StageStatus::Failure,
@@ -4009,6 +4011,7 @@ fn log_entry_kind(kind: &StoredEventKind) -> &'static str {
         | EventKind::ArchiveDemoted
         | EventKind::RecoverySetUnused
         | EventKind::SfvMismatch
+        | EventKind::StagedDeliveryLeft
         | EventKind::MoveToCompleteStarted
         | EventKind::MoveToCompleteFinished
         | EventKind::SegmentRetryScheduled
@@ -4198,16 +4201,22 @@ async fn resume_post_processing(ctx: &NzbgetFacadeContext) -> Result<Value, RpcE
 
 // Return the live NZBGet extension declarations, including every supported kind.
 async fn loadextensions(ctx: &NzbgetFacadeContext) -> Result<Value, RpcError> {
+    fn failed(error: impl std::fmt::Display) -> RpcError {
+        RpcError::invalid_parameter(format!("loadextensions failed: {error}"))
+    }
     let db = ctx.db.clone();
-    let listing = tokio::task::spawn_blocking(move || {
-        let script_directory = db
-            .post_processing_script_directory()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        weaver_server_core::post_processing::listing::list_scripts(&script_directory)
+    let directory = tokio::task::spawn_blocking(move || db.post_processing_script_directory())
+        .await
+        .map_err(failed)?
+        .map_err(failed)?;
+    let storage = ctx.queue.storage_capacity();
+    let at = Location::local(&directory);
+    let listing = StorageCapacity::request_read(storage.as_deref(), at, move || {
+        weaver_server_core::post_processing::listing::list_scripts(&directory)
     })
     .await
-    .map_err(|error| RpcError::invalid_parameter(format!("loadextensions failed: {error}")))?
-    .map_err(|error| RpcError::invalid_parameter(format!("loadextensions failed: {error}")))?;
+    .map_err(failed)?
+    .map_err(failed)?;
     tracing::info!(
         count = listing.scripts.len(),
         problems = listing.problems.len(),
@@ -4663,15 +4672,24 @@ fn config_entry(name: &str, value: &str) -> Value {
 }
 
 fn category_dest_dir(complete_dir: &str, name: &str) -> String {
-    Path::new(complete_dir)
-        .join(name)
-        .to_string_lossy()
-        .into_owned()
+    Location::from_text(complete_dir).join(name).to_string()
 }
 
 #[cfg(test)]
 mod count_param_tests {
     use super::*;
+
+    #[test]
+    fn a_category_folder_lies_in_the_complete_folder() {
+        assert_eq!(
+            category_dest_dir("/smb/nas/Media/done", "tv"),
+            "/smb/nas/Media/done/tv"
+        );
+        assert_eq!(
+            std::path::PathBuf::from(category_dest_dir("/srv/done", "tv")),
+            std::path::Path::new("/srv/done").join("tv")
+        );
+    }
 
     // A count or a feed number past 4G does not wrap to a small one, on
     // every pointer width.

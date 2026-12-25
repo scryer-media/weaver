@@ -60,7 +60,7 @@ fn active_job(id: u64) -> ActiveJob {
         nzb_hash: [0x11; 32],
         nzb_path: PathBuf::from(format!("/srv/{SENTINEL}/{id}.nzb")),
         nzb_zstd: crate::ingest::compress_nzb_bytes(&sentinel_nzb()).unwrap(),
-        output_dir: PathBuf::from(format!("/srv/{SENTINEL}/out")),
+        output_dir: Location::local(PathBuf::from(format!("/srv/{SENTINEL}/out"))),
         created_at: 1_767_000_000,
         category: Some(SENTINEL.to_string()),
         metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())],

@@ -2,9 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_disk::store::Location;
 
 impl Pipeline {
-    pub(crate) fn deterministic_extraction_staging_dir(&self, job_id: JobId) -> PathBuf {
+    pub(crate) fn deterministic_extraction_staging_dir(&self, job_id: JobId) -> Location {
         crate::pipeline::queue::staging_dir_for(&self.complete_dir, job_id)
     }
 

@@ -581,7 +581,7 @@ impl VpnProvidersQuery {
             .unwrap_or(vpn::VPN_SERVER_PAGE_DEFAULT)
             .clamp(1, vpn::VPN_SERVER_PAGE_MAX);
         // The page is read only when its servers are asked for.
-        let items = if VpnServerPageField::Items.within(&ctx.look_ahead()).exists() {
+        let items = if VpnServerPageField::Items.asked(&ctx.look_ahead()) {
             let db = ctx.data::<Database>()?.clone();
             let read = filter.clone();
             let port = descriptor.wireguard.port;

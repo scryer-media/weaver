@@ -22,8 +22,9 @@
 // of them is a marked torrent's (`leaving_tx`). Whichever of the two commits
 // first, the other sees it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::sync::Arc;
 use weaver_server_db::persistence::WriteLabel;
 
@@ -32,6 +33,7 @@ use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine, max_rows_for_tx,
 };
 use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_disk::store::Location;
 
 use super::file_index::{
     BACKFILL_BYTES, BACKFILL_PAGE, backfill_place, epoch_seconds, save_place_tx,
@@ -41,8 +43,8 @@ use super::metainfo;
 use super::model::Renamed;
 use super::persistence::{RetiringMark, stored};
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among};
-use super::relocate::key_of;
-use super::service::resolved;
+use super::relocate::place_key;
+use super::service::{named_whole, resolved};
 
 // The row of `duplicate_backfill_state` the pass keeps its place in.
 pub const BACKFILL_KEY: &str = "torrent-file-paths/v1";
@@ -67,9 +69,9 @@ pub const PLACED_NAME_SQL: &str =
 // takes for the same file hides one.
 pub type PathHash = [u8; 16];
 
-pub fn path_hash(path: &Path) -> PathHash {
+pub fn path_hash(path: &Location) -> PathHash {
     let mut hash = PathHash::default();
-    hash.copy_from_slice(&blake3::hash(key_of(path).as_bytes()).as_bytes()[..16]);
+    hash.copy_from_slice(&blake3::hash(place_key(path).as_bytes()).as_bytes()[..16]);
     hash
 }
 
@@ -77,15 +79,14 @@ pub fn path_hash(path: &Path) -> PathHash {
 // `root`: a path from there, or an absolute one under `root` as it is given
 // or as the filesystem spells it. None for one that is not under it, or
 // that goes up on its way. Reads the filesystem: run off the runtime.
-pub fn name_under(root: &Path, requested: &str) -> Option<String> {
-    let requested = Path::new(requested);
-    let under = if requested.is_absolute() {
-        requested
+pub fn name_under(root: &Location, requested: &str) -> Option<String> {
+    let whole = Location::from_text(requested);
+    let under = if named_whole(&whole) {
+        whole
             .strip_prefix(root)
-            .ok()
-            .or_else(|| requested.strip_prefix(resolved(root)).ok())?
+            .or_else(|| whole.strip_prefix(&resolved(root)))?
     } else {
-        requested
+        Cow::Borrowed(Path::new(requested))
     };
     let mut name = String::new();
     for part in under.components() {
@@ -137,8 +138,8 @@ pub enum FilesUnread {
 pub fn file_paths(
     metainfo: &[u8],
     renamed: &Renamed,
-    base: &Path,
-) -> Result<Vec<(u32, PathBuf)>, FilesUnread> {
+    base: &Location,
+) -> Result<Vec<(u32, Location)>, FilesUnread> {
     let parsed = metainfo::parse(metainfo)?;
     let base = resolved(base);
     let files = Files::new(&parsed.layout, renamed, base.clone())?;
@@ -191,7 +192,7 @@ impl PathOf {
 pub struct PathRows(Vec<(PathOf, PathHash)>);
 
 impl PathRows {
-    pub fn of(metainfo: &[u8], renamed: &Renamed, base: &Path) -> Result<Self, FilesUnread> {
+    pub fn of(metainfo: &[u8], renamed: &Renamed, base: &Location) -> Result<Self, FilesUnread> {
         Ok(Self(
             file_paths(metainfo, renamed, base)?
                 .into_iter()
@@ -201,7 +202,7 @@ impl PathRows {
     }
 
     // The rows of a torrent stored: its folder's for one that does not read.
-    pub fn of_stored(job_id: JobId, metainfo: &[u8], renamed: &Renamed, base: &Path) -> Self {
+    pub fn of_stored(job_id: JobId, metainfo: &[u8], renamed: &Renamed, base: &Location) -> Self {
         Self::of(metainfo, renamed, base).unwrap_or_else(|error| {
             tracing::warn!(job_id = job_id.0, %error, "a torrent's files do not read, so it is taken to list every file in its folder");
             Self::folder(base)
@@ -212,7 +213,7 @@ impl PathRows {
         matches!(self.0.as_slice(), [(PathOf::Folder, _)])
     }
 
-    fn folder(base: &Path) -> Self {
+    fn folder(base: &Location) -> Self {
         Self(vec![(PathOf::Folder, path_hash(&resolved(base)))])
     }
 
@@ -231,7 +232,7 @@ impl PathRows {
         )
     }
 
-    pub(super) fn unpacked(base: &Path, outputs: &[String]) -> Self {
+    pub(super) fn unpacked(base: &Location, outputs: &[String]) -> Self {
         Self(
             (0u32..)
                 .zip(outputs)
@@ -407,7 +408,7 @@ impl<T: TorrentDatabase> UnpackedPathRows for T {
             .map(|(id, (base, outputs))| {
                 (
                     id,
-                    PathRows::unpacked(&resolved(Path::new(&base)), &outputs),
+                    PathRows::unpacked(&resolved(&Location::from_text(&base)), &outputs),
                 )
             })
             .collect())
@@ -460,11 +461,11 @@ pub(super) struct StoredLayout {
 
 impl StoredLayout {
     // The folder its files are under.
-    pub fn base(&self) -> Option<&Path> {
+    pub fn base(&self) -> Option<Location> {
         self.files_dir
             .as_deref()
             .or(self.storage_dir.as_deref())
-            .map(Path::new)
+            .map(Location::from_text)
     }
 }
 
@@ -528,7 +529,7 @@ trait StoredPathRows {
         job_id: JobId,
         sealed: Vec<u8>,
         renamed: &Renamed,
-        base: &Path,
+        base: &Location,
     ) -> PathRows;
 }
 
@@ -538,7 +539,7 @@ impl<T: TorrentDatabase> StoredPathRows for T {
         job_id: JobId,
         sealed: Vec<u8>,
         renamed: &Renamed,
-        base: &Path,
+        base: &Location,
     ) -> PathRows {
         match super::sealed::open_metainfo(self.borrow().encryption_key(), sealed) {
             Ok(metainfo) => PathRows::of_stored(job_id, &metainfo, renamed, base),
@@ -575,7 +576,7 @@ pub trait TorrentFilePathsQueries {
     fn torrent_file_named(
         &self,
         job_id: JobId,
-        root: &Path,
+        root: &Location,
         name: &str,
     ) -> Result<NamedFile, StateError>;
 
@@ -628,7 +629,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
         let Some(base) = layout.base() else {
             return Ok(PathRows::default());
         };
-        Ok(self.rows_stored(job_id, sealed, &layout.renamed, base))
+        Ok(self.rows_stored(job_id, sealed, &layout.renamed, &base))
     }
 
     fn file_paths_backfill(&self) -> Result<Option<FilePathsBackfill>, StateError> {
@@ -647,7 +648,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
     fn torrent_file_named(
         &self,
         job_id: JobId,
-        root: &Path,
+        root: &Location,
         name: &str,
     ) -> Result<NamedFile, StateError> {
         let id = stored(job_id.0)?;
@@ -707,7 +708,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
             // Removed since the page was read, when it is not there.
             let read = layouts.remove(&job_id).and_then(|mut layout| {
                 let sealed = layout.metainfo.take()?;
-                Some(self.rows_stored(job_id, sealed, &layout.renamed, layout.base()?))
+                Some(self.rows_stored(job_id, sealed, &layout.renamed, &layout.base()?))
             });
             if let Some(read) = read {
                 pass.unreadable += u64::from(read.is_folder());

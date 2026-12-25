@@ -1453,6 +1453,7 @@ impl FailureGroup {
             | JobFailureCode::DiskError
             | JobFailureCode::Internal => Self::Unpack,
             JobFailureCode::MoveFailed
+            | JobFailureCode::NameRefused
             | JobFailureCode::UnsafeDelivery
             | JobFailureCode::ShareSendFailed => Self::Move,
             JobFailureCode::ScriptMarkedBad

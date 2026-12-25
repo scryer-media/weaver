@@ -1233,6 +1233,7 @@ fn every_failure_cause_has_its_group() {
         | JobFailureCode::DiskError
         | JobFailureCode::Internal => Some("unpack"),
         JobFailureCode::MoveFailed
+        | JobFailureCode::NameRefused
         | JobFailureCode::UnsafeDelivery
         | JobFailureCode::ShareSendFailed => Some("move"),
         JobFailureCode::MissingArticles

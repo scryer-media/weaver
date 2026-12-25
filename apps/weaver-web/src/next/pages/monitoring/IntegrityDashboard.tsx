@@ -140,11 +140,9 @@ export function IntegrityDashboard() {
           />
           {repaired === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-repairs"
               title={t("next.integrity.noRepairs")}
-              body={t("next.integrity.noRepairsBody")}
               loading={isLoading}
             />
           ) : (
@@ -169,11 +167,9 @@ export function IntegrityDashboard() {
           <SectionHeader label={t("next.integrity.causes")} sticky={false} />
           {failures.length === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-failures"
               title={t("next.integrity.noFailures")}
-              body={t("next.integrity.noFailuresBody")}
               loading={isLoading}
             />
           ) : (
@@ -198,11 +194,9 @@ export function IntegrityDashboard() {
           <SectionHeader label={t("next.integrity.stages")} sticky={false} />
           {stages.length === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-stages"
               title={t("next.integrity.noStages")}
-              body={t("next.integrity.noStagesBody")}
               loading={isLoading}
             />
           ) : touch ? (

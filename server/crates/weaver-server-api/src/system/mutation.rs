@@ -4,6 +4,7 @@
 use super::*;
 use crate::refusal_code::RefusalCode;
 use weaver_server_core::operations::CreateDirectoryError;
+use weaver_server_disk::store::Location;
 
 #[derive(Default)]
 pub(crate) struct SystemMutation;
@@ -26,7 +27,10 @@ impl SystemMutation {
         }
 
         let listing = tokio::task::spawn_blocking(move || {
-            weaver_server_core::operations::create_directory(Path::new(&requested_path), &name)
+            weaver_server_core::operations::create_directory(
+                &Location::from_text(&requested_path),
+                &name,
+            )
         })
         .await
         .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?

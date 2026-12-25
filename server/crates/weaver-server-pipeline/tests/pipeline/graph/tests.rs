@@ -9,6 +9,7 @@ use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use std::path::{Path, PathBuf};
 use weaver_server_db::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::recovery::RepairOutcome;
 use weaver_graph::{ByteRange, Kind, MemberId, Provenance};
@@ -60,7 +61,7 @@ async fn graph_job(
     .await;
     assert!(pipeline.graph_jobs.contains_key(&job_id));
     let working_dir = pipeline.jobs[&job_id].working_dir.clone();
-    (pipeline, working_dir)
+    (pipeline, working_dir.into_local().unwrap())
 }
 
 // Article `ordinal` of file `index` as the decoder hands it over, one
@@ -176,7 +177,7 @@ fn member_file(pipeline: &Pipeline, job_id: JobId, member: u32) -> Option<PathBu
         .member_files()
         .into_iter()
         .find(|(id, _)| *id == MemberId(member))
-        .map(|(_, path)| path)
+        .map(|(_, path)| path.into_local().unwrap())
 }
 
 // The assembly never saw a byte of the file.
@@ -356,11 +357,9 @@ async fn a_failed_release_starts_with_no_graph_handle_open() {
     *crate::pipeline::health::BEFORE_FAILED_RELEASE
         .lock()
         .unwrap() = Some(Box::new(
-        move |dir: &std::path::Path, graph: Option<&job::GraphJob>| {
-            *heard.lock().unwrap() = Some((
-                dir.to_path_buf(),
-                graph.map(|graph| graph.writer().open_files()),
-            ));
+        move |dir: &weaver_server_disk::store::Location, graph: Option<&job::GraphJob>| {
+            *heard.lock().unwrap() =
+                Some((dir.clone(), graph.map(|graph| graph.writer().open_files())));
         },
     ));
     pipeline.fail_job(
@@ -378,6 +377,50 @@ async fn a_failed_release_starts_with_no_graph_handle_open() {
 
     let released = pipeline.failed_release_rx.recv().await.unwrap();
     pipeline.handle_failed_job_released(released);
+    retire_pipeline_database(pipeline).await;
+}
+
+// A failed job whose staged file finds its name taken in the working
+// directory keeps both, and says so among its events.
+#[tokio::test]
+async fn a_failed_job_says_what_of_its_delivery_stays_staged() {
+    use weaver_server_base::events::model::StagedLeft;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let job_id = JobId(92_041);
+    let data = payload(2 * ARTICLE, 6);
+    let posts = vec![Post::plain("lantern.bin", data)];
+    let (mut pipeline, working_dir) = graph_job(&temp_dir, job_id, &posts).await;
+    let staging = temp_dir.path().join("staged");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::create_dir_all(&working_dir).unwrap();
+    std::fs::write(staging.join("extra.bin"), b"staged").unwrap();
+    std::fs::write(working_dir.join("extra.bin"), b"worked").unwrap();
+    pipeline.jobs.get_mut(&job_id).unwrap().staging_dir =
+        Some(weaver_server_disk::store::Location::local(&staging));
+    let mut events = pipeline.event_tx.subscribe();
+
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("the post failed it"),
+    );
+    let released = pipeline.failed_release_rx.recv().await.unwrap();
+    pipeline.handle_failed_job_released(released);
+
+    let mut said = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            PipelineEvent::StagedDeliveryLeft { job_id: id, left } if id == job_id => {
+                said.push(left);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(said, [StagedLeft::NamesTaken { entries: 1 }]);
+    assert_eq!(std::fs::read(staging.join("extra.bin")).unwrap(), b"staged");
+    assert_eq!(
+        std::fs::read(working_dir.join("extra.bin")).unwrap(),
+        b"worked"
+    );
     retire_pipeline_database(pipeline).await;
 }
 
@@ -2061,7 +2104,7 @@ async fn a_restart_parks_the_volume_again_from_the_objects_wants() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2124,7 +2167,7 @@ async fn a_restart_reads_a_recovery_volume_after_the_restore_and_writes_nothing(
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2199,7 +2242,7 @@ async fn a_restart_fetches_again_what_a_recovery_volume_cannot_read_back() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2456,9 +2499,13 @@ async fn a_graph_job_renamed_halfway_keeps_its_working_folder() {
     let (mut pipeline, dir) = graph_job(&temp_dir, job_id, &posts).await;
     // The add path stamps the marker with the job id; the harness leaves it
     // empty, which would refuse any move for a reason other than the graph.
-    crate::jobs::working_dir::stamp_working_dir(&pipeline.intermediate_dir, &dir, job_id)
-        .await
-        .unwrap();
+    crate::jobs::working_dir::stamp_working_dir(
+        &pipeline.intermediate_dir,
+        &Location::local(&dir),
+        job_id,
+    )
+    .await
+    .unwrap();
     for ordinal in 0..2 {
         decode(&mut pipeline, job_id, &posts, 0, ordinal, true).await;
     }

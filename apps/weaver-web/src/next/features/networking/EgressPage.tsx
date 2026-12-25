@@ -546,7 +546,6 @@ export function EgressEditor({
     {
       id: "binding",
       label: t("next.networking.egress.binding"),
-      help: t("next.networking.egress.bindingHelp"),
       control: system
         ? { kind: "static", value: bindingLabel(t, "SYSTEM") }
         : {
@@ -670,7 +669,6 @@ export function EgressEditor({
     {
       id: "enabled",
       label: t("next.networking.egress.enabled"),
-      help: system ? t("next.networking.egress.systemHelp") : undefined,
       control: {
         kind: "toggle",
         value: editing.enabled,
@@ -687,9 +685,7 @@ export function EgressEditor({
         testId={testIds.dialog("egress")}
         title={editing.id >= 0 ? editing.name : t("next.networking.egress.add")}
         note={
-          editing.id >= 0
-            ? bindingLabel(t, editing.bindingKind)
-            : t("next.networking.egress.newNote")
+          editing.id >= 0 ? bindingLabel(t, editing.bindingKind) : undefined
         }
         error={error}
         busy={busy}

@@ -766,11 +766,9 @@ fn moved(pipeline: &Pipeline, before: &Lying) -> bool {
     let writer = job.writer();
     let nodes: std::collections::HashSet<_> = before.keys().map(|(node, _)| *node).collect();
     nodes.into_iter().any(|node| {
-        writer.files(node).any(|(member, path)| {
-            before
-                .get(&(node, member))
-                .is_some_and(|was| was.as_path() != path)
-        })
+        writer
+            .files(node)
+            .any(|(member, path)| before.get(&(node, member)).is_some_and(|was| path != was))
     })
 }
 

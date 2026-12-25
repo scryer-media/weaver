@@ -452,11 +452,11 @@ async fn a_partial_cross_seed_with_no_link_is_refused() {
 struct Full;
 
 impl Links for Full {
-    fn clone_file(&self, _: &File, _: &Path) -> io::Result<Linked> {
+    fn clone_file(&self, _: &DiskFile, _: &Location) -> io::Result<Linked> {
         Ok(Linked::Unsupported)
     }
 
-    fn hard_link(&self, _: &Path, _: &Path) -> io::Result<Linked> {
+    fn hard_link(&self, _: &Location, _: &Location) -> io::Result<Linked> {
         Err(io::ErrorKind::TooManyLinks.into())
     }
 }

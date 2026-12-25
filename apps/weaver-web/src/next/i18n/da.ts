@@ -135,8 +135,6 @@ export const nextDa: LocaleDictionary = {
   "next.storage.noneConfigured": "intet lager konfigureret",
   "next.storage.caveat.dockerDesktop":
     "Docker Desktop-deling: kan være Mac'ens hoveddisk",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Docker Desktops VirtioFS-fildeling rapporterer Mac'ens hoveddisk for hver delt mappe, uanset hvilken disk mappen ligger på. Disse tal er måske ikke denne mappes. Hvis du skifter Docker Desktops fildeling til gRPC FUSE eller kører Weaver uden for Docker Desktop, rapporteres den rigtige disk.",
   "next.waterfall.extractedFiles": "Udpakkede filer ({{count}})",
   "next.chart.loading": "Indlæser {{title}}",
   "next.common.timeLeft": "Tid tilbage",
@@ -179,14 +177,8 @@ export const nextDa: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Vælg alle {{count}}",
   "next.downloads.selectionChanged": "Markeringen er ændret",
   "next.downloads.shown": "{{shown}} af {{total}} downloads vist",
-  "next.downloads.loadingBody": "Henter køen.",
   "next.downloads.emptyTitle": "Ingen aktive downloads",
-  "next.downloads.emptyBody":
-    "Tilføj en NZB eller torrent, eller slip en hvor som helst på listen.",
-  "next.downloads.emptyBodyNzb":
-    "Tilføj en NZB, eller slip en hvor som helst på listen.",
   "next.downloads.noMatchTitle": "Intet matcher denne visning",
-  "next.downloads.noMatchBody": "Ryd søgningen, eller vælg et andet filter.",
   "next.downloads.selectGroup": "Vælg alle downloads i {{group}}",
   "next.downloads.dropHint":
     "Slip for at tilføje disse NZB- eller torrentfiler",
@@ -228,8 +220,7 @@ export const nextDa: LocaleDictionary = {
   "next.inspector.rate": "Hastighed",
   "next.inspector.seedingTime": "Seedingtid",
   "next.inspector.destination": "Destination",
-  "next.inspector.noFiles":
-    "Intet skrevet endnu — filerne vises, når downloaden når sin destination.",
+  "next.inspector.noFiles": "Intet skrevet endnu.",
   "next.inspector.topOfQueue": "Øverst i køen",
   "next.inspector.stopScripts": "Stop scripts",
   "next.inspector.removeDownload": "Fjern download",
@@ -450,8 +441,6 @@ export const nextDa: LocaleDictionary = {
   "next.completed.done": "Færdig",
   "next.completed.freeOn": "{{size}} ledig på {{volume}}",
   "next.completed.freeAcross": "{{size}} ledig på tværs af {{count}} volumener",
-  "next.completed.loadingBody": "Henter historiksiden.",
-  "next.completed.noMatchBody": "Ryd filteret, eller vælg et andet resultat.",
   "next.completed.items.one": "{{count}} element",
   "next.completed.items.other": "{{count}} elementer",
   "next.completed.dayTotal": "{{size}} fuldført",
@@ -461,10 +450,7 @@ export const nextDa: LocaleDictionary = {
     "»Slet, behold filer« fjerner posterne og lader deres filer blive på disken. »Slet« fjerner også de downloadede filer. Begge kører i baggrunden; posterne bliver her, låst, indtil de er væk.",
   "next.job.title": "Job",
   "next.job.missingTitle": "Jobbet findes ikke",
-  "next.job.missingBody":
-    "Det er slettet fra historikken, eller linket peger på et id, som weaver ikke har.",
   "next.job.backToHistory": "Tilbage til historik",
-  "next.job.loadingBody": "Henter dette jobs øjebliksbillede.",
   "next.job.outcomeFailed": "Mislykket — ufuldstændigt, intet flyttet",
   "next.job.outcomePartial": "Delvis — leveret delvist, hele filer flyttet",
   "next.job.partial": "Delvis",
@@ -528,12 +514,10 @@ export const nextDa: LocaleDictionary = {
   "next.job.noSetPosted": "intet gendannelsessæt postet",
   "next.job.ofFetched": "af {{size}} hentet",
   "next.job.setSkipped": "par2-sæt sprunget over",
-  "next.job.noStages":
-    "Intet trin er startet endnu — pipelinen vises, når jobbet bliver taget op.",
+  "next.job.noStages": "Intet trin er startet endnu.",
   "next.job.nothingWritten": "intet skrevet endnu",
   "next.job.fileCount.one": "{{count}} fil",
   "next.job.fileCount.other": "{{count}} filer",
-  "next.job.filesAppear": "Filerne vises her, når jobbet når sin destination.",
   "next.job.copyPathTitle": "Kopiér den fulde sti",
   "next.job.downloadNzb": "Download NZB",
   "next.job.nzbSaved": "NZB'en for {{name}} er gemt",
@@ -548,9 +532,6 @@ export const nextDa: LocaleDictionary = {
     "Browseren blokerede udklipsholderen. Brug Download JSON i stedet.",
   "next.support.saved": "Supportrapporten er gemt.",
   "next.support.failed": "Supportrapporten kunne ikke oprettes.",
-  "next.analyzer.note":
-    "Læs en NZB eller en torrent uden at tilføje den til køen",
-  "next.analyzer.noteNzb": "Læs en NZB uden at tilføje den til køen",
   "next.analyzer.source": "NZB, torrent eller magnet",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -564,10 +545,6 @@ export const nextDa: LocaleDictionary = {
   "next.analyzer.magnetFailed": "Magnetlinket kunne ikke analyseres.",
   "next.analyzer.tooLarge": "Filen er større end {{size}}.",
   "next.analyzer.emptyTitle": "Intet analyseret endnu",
-  "next.analyzer.emptyBody":
-    "Rapporten viser struktur, trackere og advarselstegn uden navne, stier, grupper, besked-id'er eller passkeys, så den er sikker at indsætte offentligt.",
-  "next.analyzer.emptyBodyNzb":
-    "Rapporten viser struktur og advarselstegn uden navne, stier, grupper eller besked-id'er, så den er sikker at indsætte offentligt.",
   "next.analyzer.report": "Rapport",
   "next.job.download": "Download",
   "next.job.downloadFileTitle": "Download {{name}}",
@@ -602,8 +579,7 @@ export const nextDa: LocaleDictionary = {
   "next.job.originalTitle": "Oprindelig NZB-titel",
   "next.job.originalTorrentName": "Oprindeligt torrentnavn",
   "next.job.providersUsed": "Brugte udbydere",
-  "next.job.providersEmpty":
-    "Ikke registreret for dette job — enten er intet landet endnu, eller jobbet blev færdigt, før weaver førte tællinger pr. udbyder.",
+  "next.job.providersEmpty": "Ikke registreret for dette job.",
   "next.job.serverId": "Server {{id}}",
   "next.job.articles.one": "{{count}} artikel",
   "next.job.articles.other": "{{count}} artikler",
@@ -624,7 +600,6 @@ export const nextDa: LocaleDictionary = {
     "weaver holder op med at genkende denne udgivelse som en dublet af noget, den har set. En fremtidig hentning af samme udgivelse behandles som ny.",
   "next.common.yes": "Ja",
   "next.common.no": "Nej",
-  "next.monitoring.note": "pipelinebelastning, udbydere, fejl",
   "next.monitoring.range": "Tidsinterval",
   "next.monitoring.series.downloaded": "Downloadet",
   "next.monitoring.series.committed": "Skrevet",
@@ -654,22 +629,14 @@ export const nextDa: LocaleDictionary = {
   "next.monitoring.writeQueue": "Skrivekø",
   "next.monitoring.buffered": "{{unit}} i buffer",
   "next.monitoring.sampled": "målt hvert 5. sekund · vindue på {{window}}",
-  "next.monitoring.throughputNote": "bytes pr. sekund, downloadet vs. skrevet",
   "next.monitoring.segments": "Artikler",
-  "next.monitoring.segmentsNote":
-    "downloadet, afkodet og forsøgt igen pr. sekund",
   "next.monitoring.depths": "Kødybder",
-  "next.monitoring.depthsNote":
-    "opbygning af kø på tværs af download, afkodning og skrivning",
-  "next.monitoring.providersNote": "forbindelsesbelastning, svartid og fejl",
-  "next.monitoring.noProviders":
-    "Ingen udbydere konfigureret — tilføj en under Indstillinger → Udbydere.",
+  "next.monitoring.noProviders": "Ingen udbydere konfigureret.",
   "next.monitoring.roundTrip": "svartid",
   "next.monitoring.pinnedAddress": "adresse, som nye forbindelser bruger",
   "next.monitoring.failuresSinceStart": "fejl siden start",
   "next.monitoring.connectionShare": "andel af aktive forbindelser",
   "next.monitoring.failures": "Fejl",
-  "next.monitoring.failuresNote": "udledt af tællere, siden opstart",
   "next.monitoring.usedPercent": "{{size}} brugt · {{percent}} %",
   "next.monitoring.allowance": "{{size}} til rådighed",
   "next.logs.buffered.one": "live-visning · {{count}} linje i buffer",
@@ -679,13 +646,11 @@ export const nextDa: LocaleDictionary = {
   "next.logs.resumeTail": "Genoptag live-visning",
   "next.logs.pauseTail": "Sæt live-visning på pause",
   "next.logs.all": "alle",
-  "next.logs.pausedNote": "på pause — rul frit",
+  "next.logs.pausedNote": "på pause",
   "next.logs.following": "følger nye linjer",
   "next.logs.disconnected": "live-visning afbrudt",
   "next.logs.shown": "{{shown}} vist af {{total}}",
-  "next.logs.loadingBody": "Henter de seneste loglinjer.",
   "next.logs.noMatch": "Ingen linjer matcher dette filter",
-  "next.logs.noMatchBody": "Ryd søgningen, eller vælg et andet niveau.",
   "next.logs.filter.label": "Logniveau",
   "next.logs.filter.preset.default": "Standard",
   "next.logs.filter.preset.download": "Download-debug",
@@ -696,7 +661,6 @@ export const nextDa: LocaleDictionary = {
   "next.logs.filter.apply": "Anvend",
   "next.logs.filter.note": "Indtil genstart",
   "next.logs.filter.failed": "Logniveauet kunne ikke ændres: {{error}}",
-  "next.system.note": "kørselsmiljø, hardware og lager",
   "next.system.usedOf": "{{used}} af {{total}}",
   "next.system.copyFailed": "Kunne ikke kopiere til udklipsholderen.",
   "next.system.copied": "Kopieret",
@@ -705,7 +669,6 @@ export const nextDa: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Download diagnosticering",
   "next.system.collectedAt": "indsamlet {{time}}",
   "next.system.unavailable": "Systeminfo er ikke tilgængelig",
-  "next.system.loadingBody": "Læser dæmonens kørselsoplysninger.",
   "next.system.software": "Software",
   "next.system.softwareNote": "v{{version}} · oppe i {{uptime}}",
   "next.system.version": "Version",
@@ -713,7 +676,6 @@ export const nextDa: LocaleDictionary = {
   "next.system.operatingSystem": "Operativsystem",
   "next.system.database": "Database",
   "next.system.compute": "Beregning",
-  "next.system.computeNote": "dekoder og CPU",
   "next.system.decoderTier": "Dekoderniveau",
   "next.system.simd": "Registreret SIMD",
   "next.system.noneDetected": "intet registreret",
@@ -722,19 +684,16 @@ export const nextDa: LocaleDictionary = {
   "next.system.cpuQuota": "CPU-kvote for container",
   "next.system.notLimited": "Ikke begrænset",
   "next.system.memory": "Hukommelse",
-  "next.system.memoryNote": "vært og container",
   "next.system.totalMemory": "Samlet hukommelse",
   "next.system.availableAtStartup": "Ledig ved opstart",
   "next.system.containerLimit": "Containergrænse",
   "next.system.effectiveLimit": "Effektiv grænse",
   "next.system.articleCache": "Artikelcache i brug",
   "next.system.primaryStorage": "Primært lager",
-  "next.system.primaryStorageNote": "målt ved opstart",
   "next.system.filesystem": "Filsystem",
   "next.system.storageClass": "Lagerklasse",
   "next.system.randomRead": "Benchmark for tilfældig læsning",
   "next.system.volumes": "Volumener",
-  "next.system.volumesNote": "skrivehastighed, da siden blev indlæst",
   "next.system.volumeNotMeasured": "ikke målt",
   "next.system.volumeTakes": "klarer {{rate}}",
   "next.system.volumeWriting": "skriver {{rate}}",
@@ -743,12 +702,10 @@ export const nextDa: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} af {{limit}} i buffer",
   "next.system.noVolumes": "Intet er skrevet endnu.",
   "next.system.configuredStorage": "Konfigureret lager",
-  "next.system.configuredStorageNote": "stier skjules i eksporterede rapporter",
   "next.system.noStorage": "Ingen lagerplaceringer er konfigureret endnu.",
   "next.system.storageFallback": "lager",
   "next.settings.panel.general": "Generelt",
   "next.settings.panel.servers": "Udbydere",
-  "next.settings.panel.serversNote": "prøves i prioriteret rækkefølge",
   "next.settings.panel.shares": "SMB-delinger",
   "next.settings.panel.security": "Sikkerhed",
   "next.settings.panel.rss": "RSS",
@@ -760,17 +717,9 @@ export const nextDa: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Jobs",
   "next.settings.panel.secrets": "Hemmeligheder",
   "next.secrets.secret": "Hemmelighed",
-  "next.secrets.note":
-    "En værdi gemmes krypteret under sit navn og vises aldrig igen. Scriptinput henviser til en hemmelighed ved navn, så hvis du ændrer den her, ændres den for alle jobs, der henviser til den.",
   "next.secrets.name": "Navn",
-  "next.secrets.nameHelp":
-    "Sådan vælger scriptinput denne hemmelighed. Unikt, uden hensyn til store og små bogstaver.",
   "next.secrets.nameInvalid": "Giv hemmeligheden et navn på op til 128 bytes.",
   "next.secrets.value": "Værdi",
-  "next.secrets.valueHelp":
-    "Gemmes krypteret. Når den er gemt, vises den aldrig igen.",
-  "next.secrets.valueKeepHelp":
-    "Lad feltet være tomt for at beholde den gemte værdi, eller skriv en ny for at erstatte den.",
   "next.secrets.valueSaved": "Gemt · lad være tom for at beholde",
   "next.secrets.valueRequired": "Skriv den værdi, der skal gemmes.",
   "next.secrets.usedBy": "Bruges af",
@@ -787,7 +736,6 @@ export const nextDa: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Kørsler",
   "next.settings.panel.watchFolder": "Overvåget mappe",
   "next.settings.panel.torrents": "Torrents",
-  "next.settings.panel.torrentsNote": "seeding og forbindelse",
   "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Sikkerhedskopi",
   "next.settings.beta": "Beta",
@@ -798,7 +746,6 @@ export const nextDa: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Åbn {{panel}}",
   "next.settings.searchOpenNow": "Åbn nu",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Søger i alle indstillingspaneler.",
   "next.settings.revert": "Fortryd",
   "next.settings.discard": "Kassér",
   "next.settings.keepEditing": "Fortsæt redigering",
@@ -806,40 +753,21 @@ export const nextDa: LocaleDictionary = {
   "next.settings.saved": "Gemt",
   "next.settings.saveFailed": "Disse indstillinger kunne ikke gemmes.",
   "next.settings.noPanel": "Indstillingspanelet findes ikke",
-  "next.settings.noPanelBody":
-    "Vælg et fra listen over indstillinger i navigationen.",
-  "next.settings.loadingBody": "Henter disse indstillinger.",
   "next.settings.nothingHere": "Intet at konfigurere her",
   "next.settings.noMatch": "Ingen indstillinger matcher »{{search}}«",
-  "next.settings.nothingHereBody": "Dette panel har endnu ingen indstillinger.",
-  "next.settings.noMatchBody":
-    "Prøv et andet ord, eller ryd søgningen for at se denne side.",
   "next.settings.nothingConfigured": "Intet konfigureret endnu.",
   "next.general.duplicateAction.accept": "Accepter",
   "next.general.duplicateAction.warn": "Advar",
   "next.general.duplicateAction.pause": "Pause",
   "next.general.duplicateAction.block": "Bloker",
   "next.general.duplicate.strictActive": "Samme udgivelse, allerede her",
-  "next.general.duplicate.strictActiveHelp":
-    "En identisk NZB, der downloades nu eller er gennemført.",
   "next.general.duplicate.strictFailed": "Samme udgivelse, tidligere mislykket",
-  "next.general.duplicate.strictFailedHelp":
-    "En identisk NZB, hvis tidligere forsøg mislykkedes eller blev annulleret.",
   "next.general.duplicate.layoutActive": "Samme artikellayout, allerede her",
-  "next.general.duplicate.layoutActiveHelp":
-    "En anden NZB, der poster de samme artikler som et aktivt eller færdigt job.",
   "next.general.duplicate.layoutFailed":
     "Samme artikellayout, tidligere mislykket",
-  "next.general.duplicate.layoutFailedHelp":
-    "En anden NZB, der poster de samme artikler som et mislykket forsøg.",
   "next.general.duplicate.articleSet": "Overlappende artikelsæt",
-  "next.general.duplicate.articleSetHelp":
-    "Et delvist overlap med noget, weaver allerede har set.",
   "next.general.duplicate.normalizedName": "Samme normaliserede navn",
-  "next.general.duplicate.normalizedNameHelp":
-    "En udgivelse, hvis navn matcher, når store/små bogstaver, mellemrum og tags er fjernet.",
   "next.general.language": "Sprog",
-  "next.general.languageHelp": "Gælder kun for denne browser.",
   "next.shell.theme": "Tema",
   "next.shell.docs": "Dokumentation",
   "next.shell.social": "Sociale medier",
@@ -877,8 +805,6 @@ export const nextDa: LocaleDictionary = {
   "next.general.interface": "Brugerflade",
   "next.general.updates": "Opdateringer",
   "next.general.checkForUpdates": "Søg efter opdateringer",
-  "next.general.checkForUpdatesHelp":
-    "Weaver søger efter en ny udgivelse hver sjette time.",
   "next.general.checkNow": "Søg nu",
   "next.general.defaultApp": "Standardapp til .nzb-filer",
   "next.general.defaultAppTorrents":
@@ -894,8 +820,6 @@ export const nextDa: LocaleDictionary = {
   "next.general.attempts": "forsøg",
   "next.general.propagationDelay": "Udbredelsesforsinkelse",
   "next.general.maxConcurrentNzbs": "Maks. samtidige NZB'er",
-  "next.general.maxConcurrentNzbsHelp":
-    "Begræns Usenet-NZB'er fra start gennem reparation, udpakning og endelig fuldførelse. Deles på tværs af alle udbydere.",
   "next.status.wait.nzb_slot": "Venter på en NZB-plads",
   "next.status.wait.disk_space": "Lidt diskplads",
   "next.status.wait.disk_space_need":
@@ -930,18 +854,12 @@ export const nextDa: LocaleDictionary = {
   "next.attention.slowDisk":
     "Destinationsdisken er langsom: skriver med {{rate}}",
   "next.attention.slowDiskUnmeasured": "Destinationsdisken er langsom",
-  "next.general.propagationDelayHelp":
-    "Hold en ny NZB tilbage så længe før start, så alle artikler har nået serverne.",
   "next.general.seconds": "sekunder",
   "next.general.srrdb": "SRRDB-opslag af udgivelse",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "For slørede arkivmedlemmer sendes kun deres CRC32-kontrolsum til det offentlige SRRDB-indeks for at finde udgivelsens navn.",
   "next.general.unacceptableExtensions": "Uønskede filtyper",
-  "next.general.unacceptableExtensionsHelp":
-    "Kommasepareret. Hvad der sker med en færdig download, der indeholder en af disse, bestemmes af handlingen nedenfor.",
   "next.general.unwantedExtensionAction": "Handling ved uønsket filtype",
-  "next.general.unwantedExtensionActionHelp":
-    "En fil på listen åbnes aldrig som arkiv. »Lad jobbet mislykkes« afviser downloaden; »Slet kun uønskede filer« fjerner de filer og leverer resten som delvis.",
   "next.general.unwantedExtensionAction.fail": "Lad jobbet mislykkes",
   "next.general.unwantedExtensionAction.delete": "Slet kun uønskede filer",
   "next.archivePasswords.title": "Arkivadgangskoder",
@@ -953,23 +871,14 @@ export const nextDa: LocaleDictionary = {
   "next.archivePasswords.file": "Adgangskodefil",
   "next.archivePasswords.password": "Arkivadgangskode",
   "next.general.storage": "Lager",
-  "next.general.dataDirHelp":
-    "Angives, når dæmonen starter; databasen og standardmapperne ligger her.",
   "next.general.workingDir": "Arbejdsmappe",
-  "next.general.workingDirHelp":
-    "Hvor downloads samles før efterbehandling. Tom bruger datamappen.",
   "next.general.completeDir": "Mappe til færdige downloads",
-  "next.general.completeDirHelp":
-    "En kategori uden egen destination får en mappe her.",
   "next.general.cleanup": "Ryd op efter udpakning",
-  "next.general.cleanupHelp":
-    "Slet arkiver og reparationsfiler, når en udgivelse er udpakket korrekt.",
   "next.general.deleteFailedJobFiles":
     "Slet ufuldstændige filer for mislykkede jobs under oprydning",
   "next.general.historyRetentionDays": "Opbevaring af historik (dage)",
-  "next.general.historyRetentionDaysHelp":
-    "Ældre poster forlader historikken; deres filer bliver på disken. 0 beholder historikken for altid.",
   "next.general.days": "dage",
+  "next.general.forever": "for altid",
   "next.historyArchive.action": "Arkivér",
   "next.historyArchive.title": "Arkivér",
   "next.historyArchive.body":
@@ -998,8 +907,6 @@ export const nextDa: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Mislykket",
   "next.historyArchive.outcome.NOT_FINISHED": "Ikke færdig",
   "next.general.duplicates": "Dubletter",
-  "next.general.duplicatesNote":
-    "hvad der sker, når en ny NZB matcher noget, weaver har set",
   "next.weekday.mon": "Mandag",
   "next.weekday.tue": "Tirsdag",
   "next.weekday.wed": "Onsdag",
@@ -1036,40 +943,26 @@ export const nextDa: LocaleDictionary = {
   "next.schedules.days": "Dage",
   "next.schedules.action": "Handling",
   "next.schedules.label": "Etiket",
-  "next.schedules.empty":
-    "Ingen tidsplaner endnu. Weaver downloader, når der er arbejde.",
+  "next.schedules.empty": "Ingen tidsplaner endnu.",
   "next.schedules.add": "Tilføj tidsplan",
   "next.schedules.enabledAria": "Tidsplan kl. {{time}} aktiveret",
   "next.schedules.schedule": "Tidsplan",
   "next.schedules.remove": "Fjern tidsplan",
   "next.schedules.when": "Hvornår",
-  "next.schedules.daysHelp":
-    "Lad alle dage være slået fra for at køre den på dem alle.",
   "next.schedules.whatHappens": "Hvad der sker",
-  "next.schedules.speedLimitHelp": "Mebibyte pr. sekund.",
-  "next.schedules.labelHelp":
-    "Valgfri. Vises i tabellen, så et par poster læses som ét tidsvindue.",
   "next.schedules.labelPlaceholder": "Start uden for spidsbelastning",
   "next.schedules.enabled": "Aktiveret",
   "next.schedules.removeBody":
     "Køen beholder den tilstand, den har nu; intet andet ændres.",
   "next.categories.nameRequired": "En kategori skal have et navn.",
-  "next.categories.note":
-    "en tom destination betyder mappen til færdige downloads",
   "next.categories.name": "Navn",
   "next.categories.destination": "Destination",
   "next.categories.aliases": "Også kendt som",
-  "next.categories.empty": "Ingen kategorier endnu. Tilføj en nedenfor.",
+  "next.categories.empty": "Ingen kategorier endnu.",
   "next.categories.add": "Tilføj kategori",
   "next.categories.category": "Kategori",
   "next.categories.remove": "Fjern kategori",
-  "next.categories.nameHelp":
-    "Det, som køen, sidepanelet og din indekser kalder denne kategori.",
-  "next.categories.destinationHelp": "Lad være tom for at bruge {{path}}.",
-  "next.categories.completedFolder": "mappen til færdige downloads",
   "next.categories.namePlaceholder": "<navn>",
-  "next.categories.aliasesHelp":
-    "Kommaseparerede navne, som en indekser kan sende i stedet for dette.",
   "next.categories.removeBody":
     "Downloads, der allerede ligger under {{name}}, beholder deres mappe; nye havner i stedet i mappen til færdige downloads.",
   "next.watchFolder.polling": "Polling",
@@ -1078,18 +971,10 @@ export const nextDa: LocaleDictionary = {
     "Vælg en mappe, før du slår overvågningen til.",
   "next.watchFolder.saveFailed": "Den overvågede mappe kunne ikke gemmes.",
   "next.watchFolder.watching": "Overvågning",
-  "next.watchFolder.watchingHelp":
-    "Live bruger filsystemhændelser; polling genlæser mappen med faste mellemrum. Netværksdrev kræver som regel polling.",
   "next.watchFolder.folder": "Mappe",
-  "next.watchFolder.folderHelp":
-    "Hver .nzb, der lægges her, sættes i kø og flyttes derefter til side.",
   "next.watchFolder.pollInterval": "Pollinginterval",
   "next.watchFolder.settleTime": "Ventetid",
-  "next.watchFolder.settleTimeHelp":
-    "Vent så længe, efter at en fil er holdt op med at ændre sig, før den læses, så en halvt skrevet NZB aldrig sættes i kø.",
   "next.watchFolder.categoryFromSubfolder": "Kategori fra undermappe",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "En fil i watch/tv sættes i kø under kategorien tv.",
   "next.watchFolder.pauseScanning": "Sæt scanning på pause",
   "next.watchFolder.lastScan": "Seneste scanning",
   "next.watchFolder.lastScanNote": "{{queued}} sat i kø af {{found}} fundet",
@@ -1128,18 +1013,14 @@ export const nextDa: LocaleDictionary = {
   "next.proxies.type": "Type",
   "next.proxies.endpoint": "Endepunkt",
   "next.proxies.host": "Vært",
-  "next.proxies.endpointHelp":
-    "En indsat linje Endpoint = host:port virker også her.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Timeout",
   "next.proxies.enabled": "Aktiveret",
-  "next.proxies.storedKeep": "Gemt. Lad være tom for at beholde.",
   "next.proxies.optional": "Valgfri.",
   "next.proxies.privateKey": "Privat nøgle",
   "next.proxies.peerPublicKey": "Peerens offentlige nøgle",
   "next.proxies.presharedKey": "Forhåndsdelt nøgle",
   "next.proxies.addresses": "Interfaceadresser",
-  "next.proxies.addressesHelp": "Én pr. linje, for eksempel 10.6.0.2/32.",
   "next.dns.needsServer": "Tilføj mindst én DNS-server.",
   "next.proxies.resolvedBy": "Opløses af",
   "next.dns.who": "Hvem svarer",
@@ -1157,8 +1038,6 @@ export const nextDa: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC fra",
   "next.dns.trust.VALIDATE": "DNSSEC til",
   "next.dns.tooMany": "Behold højst {{count}} DNS-servere.",
-  "next.dns.orderHelp":
-    "Serverne spørges i denne rækkefølge, øverste først. Op til {{count}}.",
   "next.dns.badAddress":
     "DNS-server {{number}} kræver en IP-adresse, kun med port, hvis det ikke er den sædvanlige.",
   "next.dns.badUrl":
@@ -1168,20 +1047,10 @@ export const nextDa: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS-server {{number}} har et TLS-navn, der ikke er et gyldigt værtsnavn.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Gemte lister over DNS-servere og profiler. En profil for proxynavne finder en proxy, hvis adresse er et navn, og vælges i proxyens editor. Hver rute følger én ruteprofil, valgt i dens editor. En ændring gælder fra næste opslag.",
   "next.dns.who.SYSTEM": "Systemet",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "Værten",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "Værten slår denne proxy op. Inde i en kæde gør den proxy, der bærer den.",
   "next.dns.profiles.hostName": "Vært",
-  "next.dns.whoHelp.SYSTEM":
-    "Værtens egen resolver svarer, som den ville for ethvert andet program.",
-  "next.dns.whoHelp.PROXY":
-    "SOCKS5-, HTTP- og SSH-proxyer får navnet overdraget. En WireGuard-proxys egne DNS-servere spørges gennem tunnelen.",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver spørger serverne på en gemt liste i rækkefølge.",
   "next.dns.list": "Serverliste",
   "next.dns.listChoose": "Vælg en liste",
   "next.dns.listNew": "Ny liste",
@@ -1189,11 +1058,7 @@ export const nextDa: LocaleDictionary = {
   "next.dns.transit": "Transit",
   "next.dns.transit.EGRESS": "Via udgangen",
   "next.dns.transit.PROXY": "Via proxyen",
-  "next.dns.transitHelp":
-    "»Via proxyen« spørger gennem det sidste hop i strækningens aktive proxy. En strækning eller et trin uden proxy spørger fra sin udgang.",
   "next.dns.systemFallback": "Spørg systemet på en strækning uden proxy",
-  "next.dns.systemFallbackHelp":
-    "Fra: en rute med en direkte strækning eller en direkte reserve kan ikke bruge denne profil.",
   "next.dns.systemFallbackOn": "Systemet, hvor der ikke bruges proxy",
   "next.dns.routeNeedsWireGuard":
     "Kun svar fra en WireGuard-proxy kan valideres her, så hver strækning på denne rute skal ende ved en WireGuard-proxy uden direkte strækning eller direkte reserve.",
@@ -1238,8 +1103,6 @@ export const nextDa: LocaleDictionary = {
     "Slet DNS-profilen {{name}}? En profil, som en rute stadig følger, kan ikke slettes.",
   "next.dns.profiles.nameRequired": "Giv profilen et navn.",
   "next.dns.profiles.builtIn": "Indbygget",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver spørger serverne på en gemt liste i rækkefølge, fra udgangen.",
   "next.dns.nameProfiles.deleteBody":
     "Slet DNS-profilen {{name}}? En profil, som en proxy stadig bruger, kan ikke slettes.",
   "next.dns.nameProfiles.add": "Tilføj profil for proxynavne",
@@ -1262,18 +1125,11 @@ export const nextDa: LocaleDictionary = {
   "next.dns.test.ownWire": "den protokol, denne række bruger",
   "next.dns.test.signaturesValidated": "Signaturer valideret",
   "next.proxies.tunnelDns": "DNS-servere",
-  "next.proxies.tunnelDnsHelp":
-    "Tunnelens egne DNS-servere, én IP-adresse pr. linje. De svarer, når en rutes DNS-profil lader proxyen svare.",
   "next.proxies.tunnelDnsBad": "Tunnelens DNS-servere skal være IP-adresser.",
   "next.proxies.dnsProfileNumber": "DNS-profil #{{id}}",
   "next.proxies.dnsProfileDetail": "Fundet med {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Bruges til at slå proxyens adresse op, når den er et navn.",
   "next.proxies.dnsProfile": "Find denne proxy med",
-  "next.proxies.mtuHelp": "Tom bruger {{value}}.",
   "next.proxies.keepalive": "Keepalive",
-  "next.proxies.keepaliveHelp":
-    "Tom bruger {{seconds}} sekunder; 0 slår det fra.",
   "next.proxies.natpmp": "Portvideresendelse med NAT-PMP",
   "next.proxies.forwardedPort": "Videresendt port",
   "next.proxies.i2pMode": "Router",
@@ -1348,16 +1204,12 @@ export const nextDa: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Variation for udgående hop",
   "next.proxies.username": "Brugernavn",
   "next.proxies.password": "Adgangskode",
-  "next.proxies.sshKeyHelp":
-    "Ed25519- eller ML-DSA-nøgler (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Adgangsfrase til nøgle",
   "next.proxies.connection": "Forbindelse",
   "next.proxies.tunnel": "Tunnel",
   "next.proxies.credentials": "Loginoplysninger",
-  "next.proxies.secretsNote":
-    "hemmeligheder gemmes, så de kun kan skrives, ikke læses",
   "next.proxies.lastTest": "Seneste test",
-  "next.proxies.empty": "Ingen proxyer. Udbydere forbinder direkte.",
+  "next.proxies.empty": "Ingen proxyer.",
   "next.proxies.add": "Tilføj proxy",
   "next.proxies.testVia": "Test",
   "next.proxies.proxy": "Proxy",
@@ -1400,21 +1252,13 @@ export const nextDa: LocaleDictionary = {
     "Giv nøglen navn efter det, der skal bruge den.",
   "next.security.keyCreateFailed": "Nøglen kunne ikke oprettes.",
   "next.security.listenAddress": "Lytteadresse",
-  "next.security.listenHelp":
-    "Weaver svarer som standard på 127.0.0.1, som kun denne maskine kan nå. Brug 0.0.0.0 for alle interfaces. Træder i kraft ved næste genstart.",
   "next.security.listenPinnedHelp":
     "Fastlåst af {{variable}} i weavers miljø; ændr den i din udrulning i stedet.",
   "next.security.listenPlaceholder": "{{address}} (standard)",
   "next.security.browserAccess": "Browseradgang",
   "next.security.accessPinnedHelp": "Styres af {{variable}} i weavers miljø.",
-  "next.security.accessHelp":
-    "Hvem der må bruge webgrænsefladen uden at logge ind.",
   "next.security.trustedNetworks": "Betroede netværk",
-  "next.security.trustedNetworksHelp":
-    "Én CIDR pr. linje. Browsere inden for disse områder springer login over.",
   "next.security.mcpEnabled": "Tillad MCP-serveren",
-  "next.security.mcpEnabledHelp":
-    "Lader agenter med en API-nøgle køre operatørfærdighedernes handlinger på /mcp.",
   "next.security.signIn": "Login",
   "next.security.signedInAs": "logget ind som {{name}}",
   "next.security.notConfigured": "ikke konfigureret",
@@ -1426,13 +1270,11 @@ export const nextDa: LocaleDictionary = {
   "next.security.setUpLogin": "Opsæt et login",
   "next.security.networkAccess": "Netværksadgang",
   "next.security.apiKeys": "API-nøgler",
-  "next.security.keysNote": "vises én gang, i det øjeblik de oprettes",
   "next.security.name": "Navn",
   "next.security.scope": "Omfang",
   "next.security.created": "Oprettet",
   "next.security.lastUsed": "Senest brugt",
-  "next.security.keysEmpty":
-    "Ingen API-nøgler. Sonarr, Radarr og NZBGet-facaden skal hver have én.",
+  "next.security.keysEmpty": "Ingen API-nøgler.",
   "next.security.addKey": "Tilføj API-nøgle",
   "next.security.never": "aldrig",
   "next.security.revoke": "Tilbagekald",
@@ -1448,11 +1290,8 @@ export const nextDa: LocaleDictionary = {
   "next.security.newPassword": "Ny adgangskode",
   "next.security.repeatNewPassword": "Gentag den nye adgangskode",
   "next.security.newKey": "Ny API-nøgle",
-  "next.security.newKeyNote": "du ser den kun én gang",
   "next.security.createKey": "Opret nøgle",
   "next.security.key": "Nøgle",
-  "next.security.scopeHelp":
-    "Læsning ser køen; Styring kan tilføje og fjerne arbejde; Admin kan ændre indstillinger.",
   "next.security.keyCreated": "API-nøgle oprettet",
   "next.security.copied": "Kopieret",
   "next.security.copyFailed": "Kunne ikke kopiere; tryk Ctrl+C eller ⌘C",
@@ -1471,7 +1310,6 @@ export const nextDa: LocaleDictionary = {
     "Alt, der stadig bruger {{name}}, holder op med at virke med det samme.",
   "next.security.thisKey": "denne nøgle",
   "next.security.checkTitle": "Bekræft din adgangskode",
-  "next.security.checkNote": "spørges én gang pr. 15 minutter",
   "next.security.checkCancel": "Annuller",
   "next.security.checkContinue": "Fortsæt",
   "next.security.checking": "Kontrollerer…",
@@ -1479,8 +1317,6 @@ export const nextDa: LocaleDictionary = {
   "next.security.checkFailed": "Adgangskoden er forkert.",
   "next.security.checkUnreachable":
     "Weaver kunne ikke nås for at kontrollere adgangskoden.",
-  "next.security.passwordHelp":
-    "Når adgangskoden ændres, logges alle sessioner ud.",
   "next.security.signOutEverywhere": "Log ud overalt",
   "next.security.signOutEverywhereTitle": "Log alle browsere ud",
   "next.security.signOutEverywhereBody":
@@ -1491,19 +1327,11 @@ export const nextDa: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver bruger stadig denne adresse; den gemte træder i kraft ved næste genstart.",
   "next.security.rememberedNetworks": "Netværk med huskede sessioner",
-  "next.security.rememberedNetworksHelp":
-    "Browsere i disse områder kan sætte flueben ved »Husk denne browser«, når de logger ind. Én CIDR pr. linje; lad feltet være tomt for at tillade alle klienter.",
   "next.security.trustedProxies": "Betroede proxyer",
-  "next.security.trustedProxiesHelp":
-    "Videresendelsesheadere troes kun fra disse adresser eller CIDR'er. Angiv kun proxyer, som din udrulning kører.",
   "next.security.thisBrowser": "Denne browser",
-  "next.security.connectionHelp":
-    "Forbindelsens modpartsadresse og den klientadresse, weaver har udledt af den.",
   "next.security.headersIgnored": "Videresendelsesheadere blev ignoreret.",
   "next.security.unknown": "ukendt",
   "next.security.draft": "Kladde",
-  "next.security.draftHelp":
-    "Hvad de ikke-gemte ændringer giver, kontrolleret af weaver, mens du skriver.",
   "next.security.draftResolves":
     "Huskede sessioner fra {{networks}}; betroede proxyer: {{proxies}}.",
   "next.security.anyClient": "alle klienter",
@@ -1534,37 +1362,24 @@ export const nextDa: LocaleDictionary = {
     "Gendannelse klargjort · {{count}} downloads i historikken · genstart weaver for at anvende den",
   "next.backup.restored.one": "{{count}} download gendannet fra historikken",
   "next.backup.restored.other": "{{count}} downloads gendannet fra historikken",
-  "next.backup.theDataDirectory": "datamappen",
   "next.backup.archive": "Arkiv",
-  "next.backup.archiveHelp":
-    "Den .enc-fil, en sikkerhedskopi har lavet, fra denne maskine eller en anden.",
   "next.backup.noFile": "ingen fil valgt",
   "next.backup.chooseFile": "Vælg fil",
   "next.backup.password": "Adgangskode",
-  "next.backup.dataDirHelp":
-    "Hvor den gendannede database og tilstand skrives på denne maskine.",
+  "next.backup.passwordWarning":
+    "Arkivet krypteres med den. Weaver kan ikke gendanne den for dig.",
   "next.backup.intermediateDir": "Mellemliggende mappe",
-  "next.backup.blankUses": "Tom bruger {{path}}.",
   "next.backup.readTheArchive": "Læs arkivet",
-  "next.backup.readTheArchiveHelp":
-    "Weaver kontrollerer arkivet og rapporterer, hvad en gendannelse ville gøre, før den udføres.",
   "next.backup.checking": "kontrollerer…",
   "next.backup.restoreAvailable": "gendannelse mulig",
   "next.backup.restoreUnavailable": "gendannelse ikke mulig",
   "next.backup.readArchive": "Læs arkiv",
   "next.backup.restore": "Gendan",
-  "next.backup.restoreHelp":
-    "Erstatter denne maskines indstillinger, udbydere, kategorier og historik med arkivets.",
   "next.backup.restoreFromArchive": "Gendan fra arkiv",
-  "next.backup.exportNote":
-    "indstillinger, udbydere, kategorier, tidsplaner og historik",
-  "next.backup.passwordHelp":
-    "Arkivet krypteres med den. Weaver kan ikke gendanne den for dig.",
   "next.backup.confirmPassword": "Bekræft adgangskode",
   "next.backup.stagedRestore": "Klargjort gendannelse",
   "next.backup.waitingRestart": "Venter på genstart",
   "next.backup.lastAttemptFailed": "Seneste forsøg mislykkedes",
-  "next.backup.restoreNote": "anvendes ved dæmonens næste start",
   "next.backup.holds": "Hvad arkivet indeholder",
   "next.backup.keyIncompatibleNote": "nøgle ikke kompatibel",
   "next.backup.taken": "Oprettet",
@@ -1596,11 +1411,7 @@ export const nextDa: LocaleDictionary = {
   "next.postProcessing.execution": "Kørsel",
   "next.postProcessing.strictOn": "streng sikkerhed er slået til",
   "next.postProcessing.runScripts": "Kør scripts",
-  "next.postProcessing.runScriptsHelp":
-    "Når dette er slået fra, finder weaver scripts, men kører aldrig nogen.",
   "next.postProcessing.concurrency": "Samtidige scripts",
-  "next.postProcessing.concurrencyHelp":
-    "Hvor mange scripts der må køre på én gang på tværs af alle downloads og hændelser. En downloads egne scripts kører stadig ét ad gangen.",
   "next.postProcessing.grace": "Frist før afbrydelse",
   "next.postProcessing.interpreters": "Fortolkere",
   "next.scriptRuntime.autoUpdate": "Automatisk opdatering",
@@ -1644,13 +1455,8 @@ export const nextDa: LocaleDictionary = {
   "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Den version tilbydes ikke.",
   "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
     "Datamappen kunne ikke læses eller skrives.",
-  "next.postProcessing.interpretersNote":
-    "tom bruger det, der ligger i dæmonens PATH",
   "next.postProcessing.directory": "Scriptmappe",
-  "next.postProcessing.directoryNote": "læses fra dæmonens eget filsystem",
   "next.postProcessing.directoryLabel": "Mappe",
-  "next.postProcessing.directoryHelp":
-    "Scripts findes her. Weaver uploader, redigerer eller sletter dem aldrig.",
   "next.postProcessing.change": "Skift",
   "next.postProcessing.script": "Script",
   "next.postProcessing.timeout": "Timeout",
@@ -1662,28 +1468,17 @@ export const nextDa: LocaleDictionary = {
   "next.postProcessing.moveUp": "Flyt op",
   "next.postProcessing.moveDown": "Flyt ned",
   "next.postProcessing.adapter": "Adapter",
-  "next.postProcessing.discoveredEmpty":
-    "Ingen scripts fundet. Læg et i scriptmappen, og opdater.",
+  "next.postProcessing.discoveredEmpty": "Ingen scripts fundet.",
   "next.postProcessing.problems": "Scripts, der ikke kunne læses",
   "next.postProcessing.changeDirTitle": "Skift scriptmappe",
   "next.postProcessing.changeDirConfirm": "Skift mappe",
   "next.postProcessing.changeDirBody":
     "Alle scriptjobs slås fra, fordi et navn i den nye mappe måske ikke er det script, der var koblet på. Alt, hvad der er gemt i dem, bevares. Ingen filer på disken berøres.",
   "next.postProcessing.events": "Hændelsesscripts og opbevaring af output",
-  "next.postProcessing.eventsNote":
-    "en downloads køhændelser kører én ad gangen",
   "next.postProcessing.eventTimeout": "Standardtimeout for hændelser",
-  "next.postProcessing.eventTimeoutHelp":
-    "Bruges, når et scriptjob for en kø, scanning, tidsplan eller et feed ikke har sin egen timeout.",
   "next.postProcessing.fileEventInterval": "Interval for filhændelser",
-  "next.postProcessing.fileEventIntervalHelp":
-    "Mindste tid mellem filhændelser for én download. 0 begrænser dem ikke; -1 slår dem fra. En download med direkte lagring har måske ingen arkivfil, som et script kan undersøge.",
   "next.postProcessing.outputRuns": "Gemte kørsler pr. download",
-  "next.postProcessing.outputRunsHelp":
-    "Hvor mange af de nyeste kørsler der gemmes for hver download og for hver scanning, tidsplan eller feed.",
   "next.postProcessing.outputFailedRuns": "Gem mislykkede kørsler",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Mislykkede kørsler, der gemmes ud over det antal for hver download, så fejl kan undersøges.",
   "next.postProcessing.outputLoweringDeletes":
     "Hvis du sænker dette, slettes de ældre kørsler for alle downloads, så snart du gemmer.",
   "next.postProcessing.outputTruncatedChip": "Afkortet",
@@ -1693,21 +1488,14 @@ export const nextDa: LocaleDictionary = {
   "next.postProcessing.kindFeed": "Feed",
   "next.postProcessing.kindRule": "Regel",
   "next.postProcessing.instances": "Jobs",
-  "next.postProcessing.instancesNote":
-    "jobs for alle kategorier kører før en kategoris egne",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "jobs for alle kategorier kører kun, når kategorien ikke har sine egne",
   "next.postProcessing.noInstances": "Ingen jobs endnu.",
   "next.postProcessing.createInstance": "Tilføj job",
   "next.postProcessing.chooseScript": "Vælg et script",
   "next.postProcessing.queueEvent": "Køhændelse",
   "next.postProcessing.instanceName": "Jobnavn",
-  "next.postProcessing.instanceNameHelp": "Tom bruger scriptets navn.",
   "next.postProcessing.inputs": "Input",
   "next.postProcessing.noInputs": "Dette job har ingen input.",
   "next.postProcessing.secret": "Hemmelighed",
-  "next.postProcessing.secretLinkHelp":
-    "Henvist fra Indstillinger · Scripts · Hemmeligheder. Scriptet får værdien, når det kører; den vises aldrig her.",
   "next.postProcessing.chooseSecret": "Vælg en hemmelighed",
   "next.postProcessing.noSecret": "Ingen hemmelighed",
   "next.postProcessing.createSecret": "Opret ny hemmelighed…",
@@ -1725,8 +1513,6 @@ export const nextDa: LocaleDictionary = {
     "Dette job har allerede et input med det navn.",
   "next.postProcessing.runPolicy": "Sådan kører det",
   "next.postProcessing.categories": "Kategorier",
-  "next.postProcessing.categoriesHelp":
-    "Kører kun for downloads i disse kategorier. Er ingen valgt, kører det for alle kategorier.",
   "next.postProcessing.everyCategory": "Alle kategorier",
   "next.postProcessing.noCategories": "Ingen kategorier defineret",
   "next.postProcessing.runTimes": "Kørselstidspunkter",
@@ -1734,10 +1520,6 @@ export const nextDa: LocaleDictionary = {
     "Giv dette job et tidspunkt at køre på, eller slå kørsel ved opstart til.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} er ikke et tidspunkt. Brug TT:MM, eller *:MM for hver time.",
-  "next.postProcessing.runModeHelp":
-    "»Blokerende« afventes, før noget andet sker. »Start og glem« startes og får lov at blive færdigt af sig selv.",
-  "next.postProcessing.timeoutHelp":
-    "0 bruger standarden: én dag for et efterbehandlingsscript, standardtimeouten for hændelser for de andre. Det længste er 7 dage.",
   "next.postProcessing.timeoutDefault": "Standard",
   "next.postProcessing.enabledFor": "{{name}} aktiveret",
   "next.postProcessing.headerDrift": "Input afviger fra scriptets header",
@@ -1748,8 +1530,6 @@ export const nextDa: LocaleDictionary = {
     "Gemte værdier bevares, nye input tilføjes med deres standardværdier, og input, som headeren ikke længere erklærer, fjernes. Udløseren ændres ikke.",
   "next.postProcessing.reapplied": "{{name}} anvendt igen fra sin header",
   "next.postProcessing.setUpFromHeader": "Opsæt jobs fra header",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Opretter et job for hver udløser, som scriptets header erklærer, og som endnu ikke har et.",
   "next.postProcessing.setUpDone.one": "{{count}} job oprettet for {{name}}",
   "next.postProcessing.setUpDone.other": "{{count}} jobs oprettet for {{name}}",
   "next.postProcessing.instanceCreated": "{{name}} oprettet",
@@ -1758,39 +1538,30 @@ export const nextDa: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Slet job",
   "next.postProcessing.deleteBody":
     "Jobbet fjernes sammen med sin plads på alle feeds. Scriptfilen berøres ikke.",
-  "next.postProcessing.feedGroupNote": "kører på de feeds, det er knyttet til",
   "next.postProcessing.unconfinedChip": "Uden sandkasse",
   "next.postProcessing.sandbox": "Sandkasse",
   "next.postProcessing.sandboxScripts": "Kør scripts i sandkasse",
   "next.postProcessing.requireSandbox": "Kræv sandkasse",
   "next.postProcessing.sandboxFolders": "Ekstra mapper",
   "next.postProcessing.globalScriptsRun": "Kørsel af globale scripts",
-  "next.postProcessing.globalScriptsRunHelp":
-    "Et globalt script er et job uden egen kategori og kører før en kategoris egne. Dette afgør, om det også kører for en download, hvis kategori har scripts.",
   "next.postProcessing.globalAlways": "For alle downloads",
   "next.postProcessing.globalOnlyWithout": "Kun når kategorien ikke har nogen",
   "next.postProcessing.test": "Test",
   "next.postProcessing.testTitle": "Test {{name}}",
-  "next.postProcessing.testNote":
-    "Jobbet, som det er gemt, kørt én gang mod opdigtede input. Intet af det, scriptet beder om, udføres.",
   "next.postProcessing.testStarting": "Starter testen…",
   "next.postProcessing.testRunning": "Kører",
   "next.postProcessing.testGone": "Dæmonen har ikke længere denne testkørsel.",
   "next.postProcessing.testInputs": "Simulerede input",
-  "next.postProcessing.testInputsNote":
-    "opdigtet til denne kørsel · jobbets egne input er udeladt",
   "next.postProcessing.testArguments": "Argumenter",
   "next.postProcessing.testLog": "Kørselslog",
   "next.postProcessing.testLogWaiting":
     "Scriptet har ikke skrevet noget endnu.",
   "next.postProcessing.testLogEmpty": "Scriptet skrev intet.",
   "next.postProcessing.testCommands": "Hvad scriptet bad om",
-  "next.postProcessing.testCommandsNote": "intet af det blev udført",
   "next.postProcessing.testCommandsTruncated":
     "Scriptet bad om mere, end der vises her.",
   "next.postProcessing.testAgain": "Kør igen",
   "next.postProcessing.cancelTest": "Annuller test",
-  "next.scriptRuns.note": "nyeste først",
   "next.scriptRuns.finished": "Færdig",
   "next.scriptRuns.trigger": "Udløser",
   "next.scriptRuns.instance": "Scriptjob",
@@ -1824,24 +1595,15 @@ export const nextDa: LocaleDictionary = {
   "next.providers.connections": "Forbindelser",
   "next.providers.transport": "Transport",
   "next.providers.role": "Rolle",
-  "next.providers.empty":
-    "Ingen udbydere endnu. Tilføj en for at begynde at downloade.",
+  "next.providers.empty": "Ingen udbydere endnu.",
   "next.providers.add": "Tilføj udbyder",
   "next.providers.enabledAria": "{{host}} aktiveret",
   "next.providers.connection": "Forbindelse",
   "next.providers.port": "Port",
   "next.providers.username": "Brugernavn",
   "next.providers.password": "Adgangskode",
-  "next.providers.passwordKeep":
-    "Lad være tom for at beholde den gemte adgangskode.",
   "next.providers.enabled": "Aktiveret",
-  "next.providers.killSwitchHelp":
-    "Gem denne udbyder slået fra, utestet og uden at noget må gå ud. Angiv dens rute under Netværk, og aktivér den derefter her.",
-  "next.providers.priority": "Prioritet",
-  "next.providers.priorityHelp":
-    "Lavere tal har forrang. Udbydere med samme tal deler båndbredden. Højere tal bruges kun, når de tidligere grupper ikke kan levere artiklen; optagede forbindelser udløser ikke skift til reserve.",
-  "next.providers.backfillServerHelp":
-    "Udfylder kun artikler, som hovedserverne ikke har. Bruges aldrig, når en hovedserver er nede eller afviser sine loginoplysninger.",
+  "next.providers.priority": "Prioritet (laveste først)",
   "next.providers.retention": "Opbevaringstid",
   "next.providers.days": "dage",
   "next.providers.unlimitedSpeed": "Ubegrænset hastighed",
@@ -1868,7 +1630,6 @@ export const nextDa: LocaleDictionary = {
   "next.rss.accept": "Accepter",
   "next.rss.reject": "Afvis",
   "next.rss.match": "Match",
-  "next.rss.sizeHelp": "I bytes. Tom betyder ingen grænse.",
   "next.rss.sizeHelpValue": "I bytes — {{size}}.",
   "next.rss.everyHours.one": "Hver time.",
   "next.rss.everyHours.other": "Hver {{count}}. time.",
@@ -1904,19 +1665,16 @@ export const nextDa: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Interval",
   "next.rss.lastPoll": "Seneste hentning",
-  "next.rss.feedsEmpty":
-    "Ingen feeds. Tilføj et, så Weaver holder øje med en indeksers søgning.",
+  "next.rss.feedsEmpty": "Ingen feeds.",
   "next.rss.addFeed": "Tilføj feed",
   "next.rss.poll": "Hent",
   "next.rss.rules": "Feedregler",
-  "next.rss.rulesNote": "anvendes i rækkefølge, første match vinder",
   "next.rss.feed": "Feed",
   "next.rss.action": "Handling",
   "next.rss.order": "Rækkefølge",
   "next.rss.titleMatches": "Titel matcher",
   "next.rss.filesInto": "Placeres i",
-  "next.rss.rulesEmpty":
-    "Ingen regler. Alle elementer, et feed rapporterer, accepteres.",
+  "next.rss.rulesEmpty": "Ingen regler.",
   "next.rss.addRule": "Tilføj regel",
   "next.rss.anything": "hvad som helst",
   "next.rss.recentlySeen": "Set for nylig",
@@ -1926,48 +1684,25 @@ export const nextDa: LocaleDictionary = {
   "next.rss.decisionColumn": "Beslutning",
   "next.rss.size": "Størrelse",
   "next.rss.seen": "Set",
-  "next.rss.seenEmpty":
-    "Intet set endnu. Elementer vises her, når et feed er hentet.",
+  "next.rss.seenEmpty": "Intet set endnu.",
   "next.rss.clearHistory": "Ryd historik",
-  "next.rss.urlHelp":
-    "Indekserens RSS- eller Newznab-søgning med dens API-nøgle.",
   "next.rss.enabled": "Aktiveret",
-  "next.rss.killSwitchHelp":
-    "Gem dette feed slået fra, uden at noget må gå ud. Angiv dets rute under Netværk, og aktivér det derefter her.",
   "next.rss.pollInterval": "Hentningsinterval",
   "next.rss.defaultCategory": "Standardkategori",
-  "next.rss.defaultCategoryHelp":
-    "Hvad et accepteret element placeres under, når ingen regel tilsidesætter det.",
   "next.rss.feedScripts": "Feed-scripts",
-  "next.rss.feedScriptsHelp":
-    "De feed-jobs, dette feed kører, i denne rækkefølge. Uden nogen køres intet script på det.",
   "next.rss.attachScript": "Tilknyt et feed-job",
-  "next.rss.noFeedInstances":
-    "Der er ingen feed-jobs endnu. Opret et under Scripts.",
+  "next.rss.noFeedInstances": "Der er ingen feed-jobs endnu.",
   "next.rss.defaultMetadata": "Standardmetadata",
-  "next.rss.defaultMetadataHelp":
-    "Én nøgle = værdi pr. linje, knyttet til hvert element, dette feed sætter i kø.",
   "next.rss.credentials": "Loginoplysninger",
-  "next.rss.credentialsNote": "valgfri · kan kun skrives, ikke læses",
   "next.rss.username": "Brugernavn",
   "next.rss.password": "Adgangskode",
-  "next.rss.passwordStored": "Gemt. Lad være tom for at beholde.",
   "next.rss.forgetPassword": "Glem den gemte adgangskode",
-  "next.rss.orderHelp": "Lavere tal prøves først.",
-  "next.rss.titleMatchesHelp": "Et regulært udtryk. Tom matcher alle titler.",
   "next.rss.feedCategories": "Feed-kategorier",
-  "next.rss.feedCategoriesHelp":
-    "Kommaseparerede kategorier, som indekseren navngiver dem. Tom matcher alle.",
   "next.rss.minSize": "Minimumsstørrelse",
   "next.rss.maxSize": "Maksimumsstørrelse",
   "next.rss.fileInto": "Placer i",
-  "next.rss.fileIntoHelp":
-    "Tilsidesætter feedets standardkategori for elementer, som denne regel accepterer.",
   "next.rss.metadata": "Metadata",
-  "next.rss.metadataHelp":
-    "Én nøgle = værdi pr. linje, knyttet til elementer, som denne regel accepterer.",
   "next.rss.pollAll": "Hent alle",
-  "next.rss.newFeed": "nyt feed",
   "next.rss.removeFeed": "Fjern feed",
   "next.rss.editRule": "Rediger regel",
   "next.rss.rule": "Regel",
@@ -1990,8 +1725,6 @@ export const nextDa: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Fjernes ved gem",
   "next.proxies.storedCleared":
     "Den gemte værdi fjernes, når du gemmer. Skriv en ny for i stedet at erstatte den.",
-  "next.proxies.typeLocked":
-    "En profil beholder sin type. Tilføj en ny profil for at bruge en anden.",
   "next.inspector.removeFailed": "Denne download kunne ikke fjernes.",
   "next.schedules.pauseWatchFolder": "Sæt scanning af overvåget mappe på pause",
   "next.schedules.resumeWatchFolder": "Genoptag scanning af overvåget mappe",
@@ -2025,10 +1758,7 @@ export const nextDa: LocaleDictionary = {
     "Båndbreddefordeling: usenet {{usenet}} %, torrents {{torrent}} %",
   "next.schedules.splitLifted": "Båndbreddefordeling: ophævet",
   "next.schedules.profile": "Hardwareprofil",
-  "next.schedules.profileHelp":
-    "Gælder indtil næste profilregel. Kun de profiler, denne maskine kan håndtere, tilbydes.",
   "next.system.kernels": "Kernefunktioner",
-  "next.system.kernelsNote": "hurtigste først · fremhævet er i brug",
   "next.system.kernelLadder":
     "Kernefunktioner, som dette bibliotek kan vælge, hurtigste først",
   "next.system.kernelPinned": "fastlåst af {{variable}}",
@@ -2094,8 +1824,6 @@ export const nextDa: LocaleDictionary = {
   "next.firstRun.folders.title": "Opsætning af mapper",
   "next.firstRun.folders.saveFailed": "Mapperne kunne ikke gemmes: {{message}}",
   "next.firstRun.categories.title": "Kategorier",
-  "next.firstRun.categories.body":
-    "En kategori giver sine downloads deres egen mappe. Programmer, der sender downloads til Weaver, angiver som regel én, f.eks. tv eller movies.",
   "next.firstRun.categories.remove": "Fjern {{name}}",
   "next.firstRun.categories.saveFailed":
     "Kategorien kunne ikke gemmes: {{message}}",
@@ -2272,15 +2000,11 @@ export const nextDa: LocaleDictionary = {
   "next.firstRun.interests.title": "Hvad er du interesseret i?",
   "next.firstRun.network.title": "Proxyer, VPN og ruter",
   "next.firstRun.trackers.title": "Private trackere",
-  "next.firstRun.gate.body":
-    "Sæt disse op nu eller senere under Indstillinger.",
   "next.firstRun.gate.now": "Sæt op nu",
   "next.firstRun.addAnother": "Tilføj endnu en",
   "next.firstRun.torrentImport.title": "Importér torrents",
   "next.firstRun.scripts.saveFailed": "Scripts kunne ikke gemmes: {{message}}",
   "next.firstRun.done.title": "Du er klar",
-  "next.firstRun.done.body":
-    "Tilføj en NZB for at starte din første download. Alt her kan ændres senere under Indstillinger.",
   "next.firstRun.done.providers": "Udbydere",
   "next.firstRun.done.noProvider":
     "Ingen endnu. Tilføj en under Indstillinger, før du downloader.",
@@ -2290,13 +2014,9 @@ export const nextDa: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Ydeevne",
   "next.performance.profile": "Hardwareprofil",
-  "next.performance.body": "Vælg din ydeevneprofil.",
   "next.performance.efficient": "Effektiv",
   "next.performance.balanced": "Balanceret",
   "next.performance.performance": "Ydeevne",
-  "next.performance.efficientBody": "Skåner ressourcerne.",
-  "next.performance.balancedBody": "En balance mellem hastighed og ressourcer.",
-  "next.performance.performanceBody": "Bygget til hastighed.",
   "next.performance.recommendedTag": "Anbefalet",
   "next.performance.factDecodeMemory": "{{size}} hukommelse til 7z-afkodning",
   "next.performance.factThreads":
@@ -2304,8 +2024,6 @@ export const nextDa: LocaleDictionary = {
   "next.performance.factDownloads": "op til {{count}} downloads ad gangen",
   "next.performance.detected":
     "Anbefalet til denne maskine: {{memory}} RAM, {{cores}} kerner.",
-  "next.performance.timing":
-    "Ændringer gælder for den næste download eller udpakning, der starter; arbejde, der allerede kører, afsluttes med de indstillinger, det startede med.",
   "next.performance.notConfirmed":
     "Kører den anbefalede profil, endnu ikke bekræftet.",
   "next.performance.scheduled":
@@ -2354,11 +2072,7 @@ export const nextDa: LocaleDictionary = {
   "next.schedules.trackQuota": "Kvotemåling",
   "next.schedules.trackServers": "Servere",
   "next.schedules.trackOneShot": "Engangshandlinger",
-  "next.schedules.scriptTimeHelp":
-    "Lokal tid. TT:MM, eller *:MM for hver time; adskil flere med kommaer.",
   "next.schedules.runAtStartup": "Kør også ved opstart",
-  "next.schedules.trackNote": "lokal tid · gælder indtil næste regel i gruppen",
-  "next.schedules.oneShotNote": "lokal tid · kører én gang hver gang",
   "next.schedules.deleteFilesOf": "{{kind}}: slet også filer",
   "next.schedules.hourly": "Hver time",
   "next.schedules.minute": "Minut i timen",
@@ -2370,18 +2084,6 @@ export const nextDa: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Færdige",
   "next.schedules.pruneCancelled": "Annullerede",
   "next.schedules.deleteFiles": "Slet også filer",
-  "next.schedules.oneShotHelp":
-    "Kørsler, der blev misset, mens programmet var stoppet, springes over.",
-  "next.schedules.multipleTimesHelp":
-    "Valgfrit, kommasepareret. Disse erstatter det enkelte tidspunkt ovenfor.",
-  "next.schedules.pauseAllHelp":
-    "Sætter downloads, scanning af overvåget mappe og RSS på pause. Genoptag afslutter denne pause. Efterbehandling fortsætter.",
-  "next.schedules.postHelp":
-    "Igangværende arbejde afsluttes; ny verificering, reparation, udpakning, flytning og nye scripts venter, til der genoptages.",
-  "next.schedules.serverHelp":
-    "Gemmer aktiv-markeringen uden forbindelsestest og genindlæser forbindelserne for alle servere.",
-  "next.schedules.quotaHelp":
-    "Umålt trafik forbliver i statistikken, men tæller aldrig med i loftet. Dit konfigurerede loft forbliver uændret.",
   "next.schedules.pruneWarning":
     "Beskæring af færdig historik fjerner beskyttelsen mod dubletter.",
   "next.schedules.pruneFilesWarning":
@@ -2390,17 +2092,11 @@ export const nextDa: LocaleDictionary = {
   "next.backup.customPath": "Brugerdefineret sti til sikkerhedskopier",
   "next.backup.saveStorage": "Gem lagersti",
   "next.backup.automatic": "Automatiske sikkerhedskopier",
-  "next.backup.retention":
-    "Beholder tre sikkerhedskopier fra denne version og én fra den forrige version. Manuelle sikkerhedskopier beholdes, indtil de slettes.",
   "next.backup.verifyAccountPassword":
     "Bekræft adgangskoden til din konto for at fortsætte. Det er din loginadgangskode, ikke arkivets krypteringsnøgle.",
   "next.backup.autoEnabled": "Aktivér automatiske sikkerhedskopier",
   "next.backup.dailyTime": "Dagligt tidspunkt (lokal tid)",
   "next.backup.autoKey": "Nøgle til automatisk sikkerhedskopi",
-  "next.backup.keyPresent":
-    "Der er gemt en nøgle. Indtast en ny nøgle for at erstatte den.",
-  "next.backup.keyAbsent":
-    "Angiv en nøgle med mindst 8 tegn, der ikke er mellemrum, før du aktiverer.",
   "next.backup.clearKey": "Ryd nøgle til automatisk sikkerhedskopi",
   "next.backup.nextRun": "Næste kørsel",
   "next.backup.notScheduled": "Ikke planlagt",
@@ -2424,6 +2120,7 @@ export const nextDa: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Gemt",
   "next.networking.killSwitch": "Kill switch",
+  "next.networking.killSwitchNew": "Gem slået fra, med kill switch slået til",
   "next.networking.requestFailed": "Forespørgslen mislykkedes",
   "next.networking.loadFailed": "Netværk kunne ikke indlæses",
   "next.networking.retry": "Prøv igen",
@@ -2777,14 +2474,10 @@ export const nextDa: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} forbindelse",
   "next.networking.flow.holding.other": "{{count}} forbindelser",
   "next.networking.flow.parked": "{{count}} parkeret",
-  "next.networking.flow.expandGroup":
-    "Åbn en udgangsgruppe for at se dens strækninger.",
   "next.networking.flow.noLegs":
     "Tilføj en server eller et feed for at se dens rute.",
   "next.networking.flow.waiting": "Venter på en livemåling",
   "next.networking.flow.emptyTitle": "Intet at tegne endnu",
-  "next.networking.flow.emptyBody":
-    "Tilføj en server eller et RSS-feed for at se, hvor dens forbindelser går ud.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} åbne · {{opening}} åbnes · mål {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Fastlåst destination",
@@ -2807,13 +2500,10 @@ export const nextDa: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "Slet {{name}}? Ruter, der bruger den, skal ændres først.",
   "next.networking.egress.section": "Udgang",
-  "next.networking.egress.newNote": "hvor forbindelser forlader denne maskine",
   "next.networking.egress.empty": "Ingen udgående interfaces endnu.",
   "next.networking.egress.name": "Navn",
   "next.networking.egress.bindingColumn": "Binding / aktuelle adresser",
   "next.networking.egress.binding": "Binding",
-  "next.networking.egress.bindingHelp":
-    "Bind til et navngivet interface eller til én kildeadresse.",
   "next.networking.egress.health": "Tilstand",
   "next.networking.egress.limit": "Grænse",
   "next.networking.egress.interface": "Interface",
@@ -2852,7 +2542,6 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Dette annullerer alle torrents med magt og kan medføre et hit and run på private trackere.",
   "next.torrents.offStopNow": "Stop al torrentaktivitet nu",
-  "next.torrents.offStopNowNote": "Alle torrents stopper med det samme.",
   "next.torrents.stopNow": "Stop nu",
   "next.torrents.finishAllForced":
     "En tvungen torrent eller en uden seedinggrænse seeder, indtil der trykkes på »Stop nu«.",
@@ -2866,14 +2555,8 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Tilfældig",
   "next.torrents.encryption": "Kryptering",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Find modparter via DHT. Slået fra bruger ingen torrent det, uanset hvad dens trackerregel siger.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Udveksl modpartslister med forbundne modparter. Slået fra bruger ingen torrent det, uanset hvad dens trackerregel siger.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Find modparter på det lokale netværk. Slået fra bruger ingen torrent det, uanset hvad dens trackerregel siger.",
   "next.torrents.offGlobally": "Slået fra globalt",
   "next.torrents.encryptionOff": "Fra",
   "next.torrents.encryptionAllowed": "Tilladt",
@@ -2889,11 +2572,7 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Opret forbindelse til WebTorrent-peers via WebSocket-trackere.",
   "next.torrents.stunServer": "STUN-server",
-  "next.torrents.stunServerHelp":
-    "Angiv vært:port eller lad feltet være tomt for at slå STUN fra. Serveren kan se rutens offentlige IP-adresse.",
   "next.torrents.preferDownloading": "Foretræk under download",
   "next.torrents.preferSeeding": "Foretræk under seeding",
   "next.torrents.connectionsLimit": "Globale forbindelser",
@@ -2928,18 +2607,12 @@ export const nextDa: LocaleDictionary = {
     "Torrents fra denne tracker falder tilbage til deres kategoris seedingpolitik eller den globale.",
   "next.torrents.trackerRuleName": "Navn",
   "next.torrents.trackerRuleHosts": "Værter",
-  "next.torrents.trackerRuleHostsNote":
-    "En torrent får denne regel, når en af dens trackere er på en markeret vært. Ændringer gælder med det samme, både for de torrents, der allerede er her, og for nye.",
   "next.torrents.trackerRuleHostUnder": "og alle værter under den",
   "next.torrents.trackerRuleHostOnly": "kun denne vært",
   "next.torrents.trackerRuleHostLocked": "angivet af trackerfilen for {{name}}",
   "next.torrents.trackerRuleHostAdd": "Tilføj",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Tilføj mindst én vært.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Privat torrent: alle trackere, den angiver, er markeret.",
-  "next.torrents.trackerRuleFilePublic":
-    "Offentlig torrent: kun dens primære tracker er markeret. Markér andre, som reglen skal dække.",
   "next.torrents.trackerRuleHostKnown": "Kendt",
   "next.torrents.trackerRuleHostCustom": "Brugerdefineret",
   "next.torrents.trackerRuleHostFile": "Torrentfil",
@@ -2956,8 +2629,6 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Privat tracker",
   "next.torrents.trackerRulePublic": "Offentlig tracker",
   "next.torrents.trackerRuleAdvanced": "Avancerede indstillinger",
-  "next.torrents.trackerRuleCovers":
-    "Gælder for alle torrents med en tracker på en markeret vært og derefter for alle denne torrents trackere og modparter.",
   "next.torrents.trackerRuleEffective": "Gældende: {{value}}",
   "next.torrents.trackerRuleGoalInherited":
     "Fra de globale seedingindstillinger",
@@ -3135,17 +2806,12 @@ export const nextDa: LocaleDictionary = {
   "next.torrent.renamed": "Omdøbt",
   "next.torrent.useOriginalName": "Brug oprindeligt navn",
   "next.torrent.originalName": "Oprindeligt: {{name}}",
-  "next.torrent.nameHelp":
-    "Det navn, torrenten vises med. Ingen filer eller mapper ændres.",
   "next.torrent.folder": "Mappe",
-  "next.torrent.folderHelp":
-    "Torrentens egen mappe, omdøbt der, hvor den ligger.",
   "next.torrent.folders": "Mapper",
   "next.torrent.renameFolder": "Omdøb mappe",
   "next.torrent.renameFile": "Omdøb {{name}}",
   "next.torrent.renameFileTitle": "Omdøb fil",
   "next.torrent.path": "Sti",
-  "next.torrent.pathHelp": "Under torrentens mappe, med delene adskilt af /.",
   "next.torrent.originalPath": "Oprindelig: {{path}}",
   "next.torrent.useOriginalPath": "Brug oprindelig sti",
   "next.torrent.noCategory": "Ingen",
@@ -3387,8 +3053,6 @@ export const nextDa: LocaleDictionary = {
   "next.addNzb.pasteLink": "Indsæt link",
   "next.networking.egress.quota": "Kvote",
   "next.networking.egress.enabled": "Aktiveret",
-  "next.networking.egress.systemHelp":
-    "Systemudgangen er altid slået til; den er operativsystemets egen routing.",
   "next.networking.egress.nameRequired": "Giv udgangen et navn.",
   "next.networking.egress.interfaceRequired":
     "Vælg det interface, der skal bindes til.",
@@ -3426,20 +3090,13 @@ export const nextDa: LocaleDictionary = {
   "next.networking.pools.title": "Proxypuljer",
   "next.networking.pools.count.one": "{{count}} pulje",
   "next.networking.pools.count.other": "{{count}} puljer",
-  "next.networking.pools.note.one":
-    "Puljer lader proxyer af samme type konkurrere og foretrækker derefter de medlemmer, der har bevist, at de leverer. WireGuard tillader op til {{count}} tunnel på tværs af alle udgående veje, og den reserverer {{budget}} MiB.",
-  "next.networking.pools.note.other":
-    "Puljer lader proxyer af samme type konkurrere og foretrækker derefter de medlemmer, der har bevist, at de leverer. WireGuard tillader op til {{count}} tunneler på tværs af alle udgående veje, og hver reserverer {{budget}} MiB.",
   "next.networking.pools.name": "Navn",
   "next.networking.pools.type": "Proxytype",
-  "next.networking.pools.typeHelp":
-    "Alle medlemmer har denne type; hvis den ændres, ryddes medlemmerne.",
   "next.networking.pools.members": "Medlemmer",
   "next.networking.pools.noCandidates": "Ingen {{kind}}-proxyer endnu.",
   "next.networking.pools.state": "Tilstand",
   "next.networking.pools.enabled": "Aktiveret",
-  "next.networking.pools.empty":
-    "Ingen puljer endnu. En enkelt proxy kan også bruges direkte i en rute.",
+  "next.networking.pools.empty": "Ingen puljer endnu.",
   "next.networking.pools.add": "Tilføj pulje",
   "next.networking.pools.save": "Gem pulje",
   "next.networking.pools.section": "Pulje",
@@ -3450,7 +3107,6 @@ export const nextDa: LocaleDictionary = {
   "next.networking.pools.test": "Test pulje",
   "next.networking.pools.testVia": "Test",
   "next.networking.routes.title": "Forbrugerruter",
-  "next.networking.routes.note": "hver server og hvert feed har sin egen rute",
   "next.networking.routes.consumer": "Forbruger",
   "next.networking.routes.type": "Type",
   "next.networking.routes.typeHttp": "HTTP",
@@ -3466,8 +3122,6 @@ export const nextDa: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS-feed",
   "next.networking.routes.editorTitle": "Rute for {{name}}",
   "next.networking.routes.save": "Gem rute",
-  "next.networking.route.intro":
-    "Fordel op til {{count}} forbindelser på uafhængige veje. Overførsler, der allerede kører, afsluttes, hvor de er, når vægtene ændres.",
   "next.networking.route.distribution": "Fordeling af strækningsvægte",
   "next.networking.route.legWeight": "Vægt for strækning {{position}}",
   "next.networking.route.preview":
@@ -3782,10 +3436,8 @@ export const nextDa: LocaleDictionary = {
   "next.integrity.failed": "Mislykket",
   "next.integrity.repairsPerDay": "Repareret pr. dag",
   "next.integrity.noRepairs": "Ingen reparationer",
-  "next.integrity.noRepairsBody": "Jobs, der skulle repareres, vises her.",
   "next.integrity.causes": "Fejl efter årsag",
   "next.integrity.noFailures": "Ingen fejl",
-  "next.integrity.noFailuresBody": "Mislykkede jobs vises her efter årsag.",
   "next.integrity.cause.repair": "Reparation mislykkedes",
   "next.integrity.cause.password": "Forkert eller manglende adgangskode",
   "next.integrity.cause.disk_full": "Disken er fuld",
@@ -3796,8 +3448,6 @@ export const nextDa: LocaleDictionary = {
   "next.integrity.cause.other": "Andet",
   "next.integrity.stages": "Tid pr. trin",
   "next.integrity.noStages": "Ingen tider for trin",
-  "next.integrity.noStagesBody":
-    "Hvert trins tid vises her, når et job har kørt.",
   "next.integrity.stage": "Trin",
   "next.integrity.runs": "Kørsler",
   "next.integrity.average": "Gennemsnit",
@@ -3816,22 +3466,16 @@ export const nextDa: LocaleDictionary = {
   "next.torrentDash.peersNote": "Seeds: {{seeds}} · Torrents: {{torrents}}",
   "next.torrentDash.perDay": "Pr. dag",
   "next.torrentDash.trackers": "Trackere",
-  "next.torrentDash.trackersNote":
-    "En torrent tælles under sin trackerregel eller, hvis den ikke har en, under hver tracker, den angiver",
   "next.torrentDash.tracker": "Tracker",
   "next.torrentDash.downloaded": "Downloadet",
   "next.torrentDash.uploaded": "Uploadet",
   "next.torrentDash.noTracker": "Ingen tracker",
   "next.torrentDash.none": "Ingen torrents",
-  "next.torrentDash.noneBody":
-    "Forhold, seedingtid og trackere vises her, når en torrent er tilføjet.",
   "next.completed.since": "Siden {{time}}",
   "next.completed.showAll": "Vis alle",
   // VPN provider accounts
   "next.vpn.account": "Konto",
   "next.vpn.accounts": "Udbyderkonti",
-  "next.vpn.accountsNote":
-    "Tilknyt en konto hos en VPN-udbyder for at oprette WireGuard-proxyer fra dens serverliste. En tilknyttet kontos liste læses igen én gang om dagen.",
   "next.vpn.any": "Alle",
   "next.vpn.category": "Kategori",
   "next.vpn.chooseAccount": "Vælg en konto",
@@ -3839,8 +3483,6 @@ export const nextDa: LocaleDictionary = {
   "next.vpn.city": "By",
   "next.vpn.config": "WireGuard-konfiguration",
   "next.vpn.chooseConfig": "Vælg fil",
-  "next.vpn.configHelp":
-    "Indsæt eller vælg én .conf-fil fra udbyderen. Dens private nøgle og indstillinger bruges til alle de servere, du vælger.",
   "next.vpn.configRequired": "Indsæt udbyderens WireGuard-konfiguration.",
   "next.vpn.country": "Land",
   "next.vpn.create": "Opret proxyer",
@@ -3857,17 +3499,12 @@ export const nextDa: LocaleDictionary = {
   "next.vpn.fromAccount": "Fra en tilknyttet konto",
   "next.vpn.isp": "Internetudbyder",
   "next.vpn.label": "Navn",
-  "next.vpn.labelHelp": "Er som standard udbyderens navn.",
   "next.vpn.lastRefreshed": "Senest opdateret",
   "next.vpn.link": "Tilknyt konto",
   "next.vpn.linkAction": "Tilknyt",
-  "next.vpn.linkFirst":
-    "Tilknyt en konto under Udbyderkonti for at oprette proxyer fra en VPN-udbyders servere.",
   "next.vpn.linked": "Tilknyttet",
   "next.vpn.name": "Navn eller værtsnavn",
   "next.vpn.needsSignIn": "Kræver login",
-  "next.vpn.needsSignInHelp":
-    "Udbyderen afviste sessionen. Dens liste holder op med at blive opdateret, indtil du logger ind igen; dens proxyer virker fortsat.",
   "next.vpn.nextPage": "Næste",
   "next.vpn.noServers": "Ingen server matcher.",
   "next.vpn.notListed": "Serveren er ikke længere på listen",
@@ -3890,8 +3527,6 @@ export const nextDa: LocaleDictionary = {
   "next.vpn.signIn": "Log ind",
   "next.vpn.signInAction": "Log ind",
   "next.vpn.signInAgain": "Log ind igen",
-  "next.vpn.signInNote":
-    "Adgangskoden og koderne sendes til udbyderen én gang og gemmes aldrig.",
   "next.vpn.state": "Tilstand",
   "next.vpn.totp": "Totrinskode",
   "next.vpn.totpNeeded":
@@ -3904,22 +3539,6 @@ export const nextDa: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "Udbyderen beder dig bevise, at du er et menneske. Åbn verificeringssiden, gennemfør den, og prøv igen.",
   "next.vpn.verificationToken": "Verificeringstoken",
-  "next.vpn.providerHelp.AIRVPN":
-    "Generér en WireGuard-konfiguration med Config Generator i AirVPN Client Area.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Brug en WireGuard-konfiguration fra din FastestVPN-konto.",
-  "next.vpn.providerHelp.IVPN":
-    "Generér en WireGuard-konfiguration på din IVPN-kontoside.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Generér en WireGuard-konfiguration på din Mullvad-kontoside.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Brug en NordLynx-konfiguration (WireGuard) med din private nøgle. En manglende adresse udfyldes.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Opret en WireGuard-konfiguration i din Proton VPN-konto, og log derefter ind, så Weaver kan læse serverlisten.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Generér en WireGuard-konfiguration under Manual setup i din Surfshark-konto.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Generér en WireGuard-konfiguration med Windscribes config generator.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND": "Udbyderkontoen findes ikke længere.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
     "Der kan højst tilknyttes {{limit}} udbyderkonti.",
@@ -4186,11 +3805,7 @@ export const nextDa: LocaleDictionary = {
     "Slet profilen {{name}}? Jobs, der allerede er oprettet, beholder deres indstillinger.",
   "next.providers.posting": "Postning",
   "next.providers.postingAllowed": "Tillad postning",
-  "next.providers.postingAllowedHelp":
-    "Postningsjobs må poste til denne server.",
   "next.providers.postingDownloadRoute": "Brug downloadruten",
-  "next.providers.postingDownloadRouteHelp":
-    "Når det er slået fra, går postninger ud på deres egen rute, angivet nedenfor.",
   "next.providers.testPosting": "Test postningsrute",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "Serveren havde forbindelsesfejl; venter på at oprette forbindelse igen",
@@ -4878,6 +4493,7 @@ export const nextDa: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Serveren afviste login",
   "next.shares.outcome.SESSION_REFUSED": "Serveren afviste sessionen",
   "next.shares.outcome.ACCESS_DENIED": "Kontoen må ikke bruge delingen",
+  "next.shares.outcome.WRITE_REFUSED": "Kontoen må ikke skrive til delingen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serveren tilbyder ikke kryptering",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4886,6 +4502,8 @@ export const nextDa: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Serverens svar består ikke signaturkontrollen",
   "next.shares.outcome.PROTOCOL_ERROR": "Serveren brød SMB-protokollen",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Serveren nægtede adgang til {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Kategorien sender ikke længere til denne deling",
   "next.shares.failure.NAME_INVALID": "Delingen kan ikke rumme navnet",

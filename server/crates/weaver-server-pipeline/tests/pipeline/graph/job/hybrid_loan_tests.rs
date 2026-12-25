@@ -141,7 +141,7 @@ impl Rig {
         }));
         let writer = NamespaceWriter::new(
             1,
-            directory.path().to_owned(),
+            weaver_server_disk::store::Location::local(directory.path().to_owned()),
             accountant,
             CapacityReader::unknown(),
         );
@@ -509,7 +509,9 @@ async fn a_restored_hybrids_refusal_fails_only_the_coded_members() {
         &[file("lantern.7z", &sizes)],
         1,
         Storage {
-            working_dir: rig.directory.path().to_owned(),
+            working_dir: weaver_server_disk::store::Location::local(
+                rig.directory.path().to_owned(),
+            ),
             output: None,
             accountant: Arc::new(HoldsAccountant::new(HoldBudgets {
                 resident_limit: u64::MAX,

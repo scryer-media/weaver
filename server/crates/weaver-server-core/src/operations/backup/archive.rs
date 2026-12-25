@@ -14,6 +14,14 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use super::manifest::{BackupManifest, BackupServiceError, io_err, validate_manifest_structure};
 use super::permissions::set_file_owner_only;
 use weaver_server_base::security::RuntimeSecurityConfig;
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
+
+// A file its reader, a decoder or an archive library reads itself.
+fn open_local(path: &Path) -> Result<File, std::io::Error> {
+    Ok(Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .and_then(DiskFile::into_local)?)
+}
 
 #[cfg(test)]
 pub(crate) fn write_plain_archive(
@@ -69,7 +77,7 @@ struct AtomicOutputWriter {
 impl AtomicOutputWriter {
     fn new(destination: &Path) -> Result<Self, std::io::Error> {
         let parent = destination.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent)?;
+        Disk::local().create_dir_all_blocking(&Location::local(parent))?;
         let temp = tempfile::Builder::new()
             .prefix(".weaver-backup-")
             .tempfile_in(parent)?;
@@ -102,8 +110,11 @@ impl AtomicOutputWriter {
             .map_err(|error| error.error)?;
         set_file_owner_only(&self.destination)?;
         #[cfg(unix)]
-        std::fs::File::open(self.destination.parent().unwrap_or_else(|| Path::new(".")))?
-            .sync_all()?;
+        {
+            let parent = self.destination.parent().unwrap_or_else(|| Path::new("."));
+            let parent = Location::local(parent);
+            Disk::local().sync_blocking(&parent)?.noted(&parent);
+        }
         Ok(())
     }
 }
@@ -375,8 +386,9 @@ type BundleWriteEntry = (PathBuf, PathBuf, bool);
 
 fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, std::io::Error> {
     let manifest_path = staging_root.join("manifest.json");
-    let manifest: BackupManifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let manifest: BackupManifest =
+        serde_json::from_slice(&Disk::local().read_blocking(&Location::local(&manifest_path))?)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     validate_manifest_structure(&manifest)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 
@@ -388,14 +400,16 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
             false,
         ),
     ];
-    let mut tables =
-        std::fs::read_dir(staging_root.join("tables"))?.collect::<Result<Vec<_>, _>>()?;
-    tables.sort_by_key(std::fs::DirEntry::file_name);
+    let tables_dir = staging_root.join("tables");
+    let mut tables = Disk::local()
+        .list_blocking(&Location::local(&tables_dir))?
+        .collect::<Result<Vec<_>, _>>()?;
+    tables.sort_by(|one, other| one.name().cmp(&other.name()));
     let actual_tables = tables
         .iter()
         .filter_map(|entry| {
             entry
-                .file_name()
+                .name()
                 .to_str()
                 .and_then(|name| name.strip_suffix(".ndjson"))
                 .map(ToOwned::to_owned)
@@ -411,8 +425,8 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
     }
     entries.extend(tables.into_iter().map(|table| {
         (
-            table.path(),
-            Path::new("tables").join(table.file_name()),
+            tables_dir.join(table.name()),
+            Path::new("tables").join(table.name()),
             false,
         )
     }));
@@ -431,8 +445,8 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
     for (source, destination, _) in &entries {
         record_portable_bundle_path(destination, &mut seen, &mut path_bytes)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
-        let metadata = std::fs::symlink_metadata(source)?;
-        if !metadata.file_type().is_file() {
+        let stat = Disk::local().stat_entry_blocking(&Location::local(source))?;
+        if !stat.is_plain_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("{} is not a regular file", source.display()),
@@ -441,14 +455,14 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
         if matches!(
             destination.to_str(),
             Some("manifest.json" | "instance-secrets.json")
-        ) && metadata.len() > 1024 * 1024
+        ) && stat.len > 1024 * 1024
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("{} exceeds 1 MiB", destination.display()),
             ));
         }
-        total = total.checked_add(metadata.len()).ok_or_else(|| {
+        total = total.checked_add(stat.len).ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "backup archive is too large",
@@ -499,9 +513,10 @@ pub(crate) fn write_bundle_archive_cancellable(
     atomic.finish()?;
     let upload_limit =
         RuntimeSecurityConfig::from_env_or_default_for_tests().backup_upload_limit_bytes;
-    let artifact_bytes = std::fs::metadata(destination)?.len();
+    let artifact = Location::local(destination);
+    let artifact_bytes = Disk::local().stat_blocking(&artifact)?.len;
     if artifact_bytes > upload_limit {
-        let _ = std::fs::remove_file(destination);
+        let _ = Disk::local().remove_file_blocking(&artifact);
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("encrypted backup exceeds {upload_limit} bytes"),
@@ -517,7 +532,10 @@ pub(crate) fn unpack_bundle_archive(
 ) -> Result<BackupManifest, BackupServiceError> {
     let upload_limit =
         RuntimeSecurityConfig::from_env_or_default_for_tests().backup_upload_limit_bytes;
-    if std::fs::metadata(input).map_err(io_err)?.len() > upload_limit {
+    let stat = Disk::local()
+        .stat_blocking(&Location::local(input))
+        .map_err(io_err)?;
+    if stat.len > upload_limit {
         return Err(BackupServiceError::Validation(format!(
             "encrypted backup exceeds {upload_limit} bytes"
         )));
@@ -525,7 +543,7 @@ pub(crate) fn unpack_bundle_archive(
     let password = password
         .filter(|value| !value.trim().is_empty())
         .ok_or(BackupServiceError::PasswordRequired)?;
-    let file = File::open(input).map_err(io_err)?;
+    let file = open_local(input).map_err(io_err)?;
     let (encrypted, stream_error) = BundleChunkReader::new(BufReader::new(file), &password)?;
     let mut decoder = zstd::stream::read::Decoder::new(encrypted).map_err(|error| {
         take_bundle_stream_error(&stream_error).unwrap_or_else(|| map_bundle_stream_error(error))
@@ -756,7 +774,9 @@ fn unpack_bundle_entries<R: Read>(
                 ));
             }
             validate_manifest_structure(&parsed)?;
-            std::fs::write(output_dir.join("manifest.json"), bytes).map_err(io_err)?;
+            Disk::local()
+                .write_blocking(&Location::local(output_dir.join("manifest.json")), &bytes)
+                .map_err(io_err)?;
             manifest = Some(parsed);
             continue;
         }
@@ -793,7 +813,9 @@ fn unpack_bundle_entries<R: Read>(
         }
         let destination = output_dir.join(&path);
         if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent).map_err(io_err)?;
+            Disk::local()
+                .create_dir_all_blocking(&Location::local(parent))
+                .map_err(io_err)?;
         }
         unpack_regular_file_new(&mut entry, &destination)?;
     }
@@ -836,8 +858,10 @@ fn take_bundle_stream_error(
 
 pub(crate) fn is_bundle_encrypted(path: &Path) -> Result<bool, BackupServiceError> {
     let mut header = [0_u8; BUNDLE_MAGIC.len()];
-    let mut file = File::open(path).map_err(io_err)?;
-    let read = file.read(&mut header).map_err(io_err)?;
+    let read = Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .and_then(|file| file.read_at(0, &mut header))
+        .map_err(io_err)?;
     Ok(read == header.len() && header == BUNDLE_MAGIC)
 }
 
@@ -847,20 +871,23 @@ fn append_regular_file<W: Write>(
     destination: impl AsRef<Path>,
     preserve_executable: bool,
 ) -> Result<(), std::io::Error> {
-    let metadata = std::fs::symlink_metadata(source)?;
-    if !metadata.file_type().is_file() {
+    let stat = Disk::local().stat_entry_blocking(&Location::local(source))?;
+    if !stat.is_plain_file() {
         return Err(std::io::Error::other(format!(
             "{} is not a regular file",
             source.display()
         )));
     }
-    let mut file = File::open(source)?;
+    let mut file = open_local(source)?;
     let mut header = tar::Header::new_gnu();
-    header.set_size(metadata.len());
+    header.set_size(stat.len);
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt as _;
-        if preserve_executable && metadata.permissions().mode() & 0o111 != 0 {
+        let executable = stat
+            .permissions
+            .is_some_and(|permissions| permissions.mode() & 0o111 != 0);
+        if preserve_executable && executable {
             0o700
         } else {
             0o600
@@ -882,16 +909,14 @@ fn unpack_regular_file_new<R: Read>(
     destination: &Path,
 ) -> Result<(), BackupServiceError> {
     let executable = entry.header().mode().map_err(map_bundle_stream_error)? & 0o111 != 0;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(if executable { 0o700 } else { 0o600 });
-    }
-    let mut file = match options.open(destination) {
+    let disk = Disk::local();
+    let at = Location::local(destination);
+    let made = disk
+        .open_blocking(&at, OpenMode::CreateNewPrivate)
+        .and_then(DiskFile::into_local);
+    let mut file = match made {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(error) if error.cause() == Cause::Exists => {
             return Err(BackupServiceError::Validation(
                 "backup archive contains a duplicate or filesystem-colliding path".into(),
             ));
@@ -902,8 +927,8 @@ fn unpack_regular_file_new<R: Read>(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(
-                destination,
+            disk.set_permissions_blocking(
+                &at,
                 std::fs::Permissions::from_mode(if executable { 0o700 } else { 0o600 }),
             )
             .map_err(io_err)?;
@@ -918,7 +943,7 @@ fn unpack_regular_file_new<R: Read>(
     })();
     if result.is_err() {
         drop(file);
-        let _ = std::fs::remove_file(destination);
+        let _ = disk.remove_file_blocking(&at);
     }
     result
 }
@@ -982,18 +1007,16 @@ fn decrypt_archive(input: &Path, output: &Path, password: &str) -> Result<(), Ba
     use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
 
     let limit = RuntimeSecurityConfig::from_env_or_default_for_tests().backup_upload_limit_bytes;
-    let file_size = std::fs::metadata(input).map_err(io_err)?.len();
+    let disk = Disk::local();
+    let archive = Location::local(input);
+    let file_size = disk.stat_blocking(&archive).map_err(io_err)?.len;
     if file_size > limit {
         return Err(BackupServiceError::Validation(format!(
             "encrypted backup exceeds {limit} bytes"
         )));
     }
 
-    let mut data = Vec::new();
-    File::open(input)
-        .map_err(io_err)?
-        .read_to_end(&mut data)
-        .map_err(io_err)?;
+    let data = disk.read_blocking(&archive).map_err(io_err)?;
 
     let header_len = ENCRYPT_MAGIC.len() + SALT_LEN + 12;
     if data.len() < header_len {
@@ -1012,21 +1035,20 @@ fn decrypt_archive(input: &Path, output: &Path, password: &str) -> Result<(), Ba
         .decrypt(&nonce, ciphertext)
         .map_err(|_| BackupServiceError::InvalidPassword)?;
 
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(output).map_err(io_err)?;
+    let decrypted = Location::local(output);
+    let file = disk
+        .open_blocking(&decrypted, OpenMode::CreateNewPrivate)
+        .map_err(io_err)?;
     let result = set_file_owner_only(output)
-        .and_then(|()| file.write_all(&plaintext))
-        .and_then(|()| file.sync_all())
+        .and_then(|()| Ok(file.write_all_at(0, &plaintext)?))
+        .and_then(|()| {
+            file.sync()?.noted(&decrypted);
+            Ok(())
+        })
         .map_err(io_err);
     if result.is_err() {
         drop(file);
-        let _ = std::fs::remove_file(output);
+        let _ = disk.remove_file_blocking(&decrypted);
     }
     result
 }
@@ -1035,7 +1057,7 @@ pub(crate) fn unpack_plain_archive(
     input: &Path,
     output_dir: &Path,
 ) -> Result<BackupManifest, BackupServiceError> {
-    let file = File::open(input).map_err(io_err)?;
+    let file = open_local(input).map_err(io_err)?;
     let mut decoder = zstd::stream::read::Decoder::new(file).map_err(io_err)?;
     decoder
         .window_log_max(MAX_BACKUP_ZSTD_WINDOW_LOG)
@@ -1111,7 +1133,9 @@ pub(crate) fn unpack_plain_archive(
                     ));
                 }
                 validate_manifest_structure(&parsed)?;
-                std::fs::write(output_dir.join("manifest.json"), &bytes).map_err(io_err)?;
+                Disk::local()
+                    .write_blocking(&Location::local(output_dir.join("manifest.json")), &bytes)
+                    .map_err(io_err)?;
                 manifest = Some(parsed);
             }
             "backup.db" => {
@@ -1163,8 +1187,10 @@ pub(crate) fn unpack_plain_archive(
 
 fn is_encrypted(path: &Path) -> Result<bool, BackupServiceError> {
     let mut header = [0u8; 10];
-    let mut file = File::open(path).map_err(io_err)?;
-    let read = file.read(&mut header).map_err(io_err)?;
+    let read = Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .and_then(|file| file.read_at(0, &mut header))
+        .map_err(io_err)?;
     Ok(read >= ENCRYPT_MAGIC.len() && header[..ENCRYPT_MAGIC.len()] == *ENCRYPT_MAGIC)
 }
 

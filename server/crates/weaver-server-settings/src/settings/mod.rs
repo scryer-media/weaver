@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub mod faults;
+pub mod folders;
 pub mod holds;
 pub mod keys;
 pub mod levels;

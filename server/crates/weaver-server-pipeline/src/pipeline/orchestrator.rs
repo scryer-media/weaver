@@ -17,7 +17,7 @@ mod report;
 mod runtime;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use runtime::volume_buffer_figure;
-mod scripts;
+pub(super) mod scripts;
 mod state;
 
 pub(super) use commands::{CancelJobsDone, CancelledJobCleanup};

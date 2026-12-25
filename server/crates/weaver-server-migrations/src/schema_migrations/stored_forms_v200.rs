@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Migration 198, upgrade step: stored values take the one form Weaver writes
+// Migration 200, upgrade step: stored values take the one form Weaver writes
 // and reads.
 //
 // An API key's scope `integration`, the column's first value, becomes
@@ -22,26 +22,26 @@
 // A tracker rule's client `transmission`, which no torrent may go as, becomes
 // `weaver`, which is what it read as.
 //
-// Why a job failed becomes a code: see `failure_causes_v198`. Why the feed
-// gave a post up becomes its kind and figures: see `feed_verdicts_v198`. The
+// Why a job failed becomes a code: see `failure_causes_v200`. Why the feed
+// gave a post up becomes its kind and figures: see `feed_verdicts_v200`. The
 // older word for a script's output in a job's events becomes the present one:
-// see `event_kinds_v198`.
+// see `event_kinds_v200`.
 //
 // A restore of an older bundle runs the same step. The keys and the values
-// are spelled out here as they stood at schema 198, so later changes to the
+// are spelled out here as they stood at schema 200, so later changes to the
 // code do not change what this step does.
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
 
-use super::event_kinds_v198::rename_kinds;
-use super::failure_causes_v198::{store_history_causes, store_queue_causes};
-use super::feed_verdicts_v198::store_feed_verdicts;
+use super::event_kinds_v200::rename_kinds;
+use super::failure_causes_v200::{store_history_causes, store_queue_causes};
+use super::feed_verdicts_v200::store_feed_verdicts;
 
-pub const HOOK_ID: &str = "one_form_per_stored_value_v198";
+pub const HOOK_ID: &str = "one_form_per_stored_value_v200";
 // The schema from which these values have one form. A backup taken below it
 // can carry the older ones.
-pub const SCHEMA_VERSION: i64 = 198;
+pub const SCHEMA_VERSION: i64 = 200;
 
 const SWITCHES: [&str; 4] = [
     "mcp_enabled",

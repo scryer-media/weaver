@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use crate::jobs::assembly::DetectedArchiveIdentity;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
+use weaver_server_disk::store::Location;
 
 #[derive(Debug, Clone)]
 pub struct ActiveJob {
@@ -17,7 +18,7 @@ pub struct ActiveJob {
     pub nzb_hash: [u8; 32],
     pub nzb_path: PathBuf,
     pub nzb_zstd: Vec<u8>,
-    pub output_dir: PathBuf,
+    pub output_dir: Location,
     pub created_at: u64,
     pub category: Option<String>,
     pub metadata: Vec<(String, String)>,
@@ -88,7 +89,7 @@ pub struct RecoveredJob {
     pub job_id: JobId,
     pub nzb_hash: [u8; 32],
     pub nzb_path: PathBuf,
-    pub output_dir: PathBuf,
+    pub output_dir: Location,
     pub detected_archives: HashMap<u32, DetectedArchiveIdentity>,
     pub file_identities: HashMap<u32, ActiveFileIdentity>,
     pub complete_files: HashSet<NzbFileId>,

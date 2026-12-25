@@ -7,9 +7,10 @@
 use super::*;
 use crate::MessageId;
 use crate::jobs::job_failure::JobFailure;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::Weak;
 use weaver_server_disk::pipeline::extraction::safety::MemoryLimitReached;
+use weaver_server_disk::store::{Cause, Disk, DiskError, Location, OpenMode};
 
 // Why the cache could not keep an article or hand it back. It fails the job:
 // the reference it answers cannot be served.
@@ -34,6 +35,14 @@ pub enum ArticleCacheFault {
 }
 
 impl ArticleCacheFault {
+    fn not_opened(error: DiskError) -> Self {
+        Self::NotOpened(std::io::Error::from(error).into())
+    }
+
+    fn not_read(error: DiskError) -> Self {
+        Self::NotRead(std::io::Error::from(error).into())
+    }
+
     pub(in crate::pipeline) fn failure(&self) -> JobFailure {
         match self {
             Self::NoMemory(_) | Self::NoAllocation(_) => JobFailure::out_of_memory(self),
@@ -117,7 +126,7 @@ impl CacheRoot {
 
 impl Drop for CacheRoot {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = Disk::local().remove_dir_all_blocking(&Location::local(&self.path));
     }
 }
 
@@ -217,10 +226,11 @@ impl CachedBody {
                 .try_reserve_exact(self.bytes)
                 .map_err(ArticleCacheFault::NoAllocation)?;
             bytes.resize(self.bytes, 0);
-            let mut file = std::fs::File::open(self.path())
-                .map_err(|error| ArticleCacheFault::NotOpened(error.into()))?;
-            file.read_exact(&mut bytes)
-                .map_err(|error| ArticleCacheFault::NotRead(error.into()))?;
+            let file = Disk::local()
+                .open_blocking(&Location::local(self.path()), OpenMode::Read)
+                .map_err(ArticleCacheFault::not_opened)?;
+            file.read_exact_at(0, &mut bytes)
+                .map_err(ArticleCacheFault::not_read)?;
             if blake3_scryer_media::hash(&bytes) != self.hash {
                 return Err(ArticleCacheFault::ContentsChanged);
             }
@@ -241,7 +251,7 @@ impl CachedBody {
 
 impl Drop for CachedBody {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.path());
+        let _ = Disk::local().remove_file_blocking(&Location::local(self.path()));
     }
 }
 
@@ -309,12 +319,23 @@ pub(in crate::pipeline::download) struct SharedClaim {
     requested_excludes: weaver_nntp::ServerSet,
 }
 
+// The folder a job's cache goes in, always on this machine. Beside the job's
+// own files, not among them: the cache is this process's, and no checkpoint
+// names it. A job whose folder is on a share keeps it in the data folder's
+// scratch folder, which a start sweeps.
+pub(crate) fn cache_dir(working_dir: &Location, data_dir: &Path) -> PathBuf {
+    match working_dir.local_path() {
+        Some(working_dir) => working_dir.join(weaver_graph::names::CACHE_DIR),
+        None => data_dir.join(weaver_server_disk::scratch::SPARE_DIR),
+    }
+}
+
 impl RepeatedArticles {
     // The index of a job whose articles are being built, charged as it
     // stands and never refused, like everything else built then.
     pub(crate) fn new(
         spec: &crate::jobs::JobSpec,
-        root: &Path,
+        scratch_root: &Path,
         memory: Arc<ProcessMemoryBudget>,
     ) -> Result<Option<Arc<Self>>, ArticleCacheUnbuilt> {
         let count: usize = spec.files.iter().map(|file| file.segments.len()).sum();
@@ -348,24 +369,22 @@ impl RepeatedArticles {
             .map(|(id, _)| (MessageId::new(id), Arc::new(tokio::sync::Mutex::new(None))))
             .collect();
         drop(scratch);
-        // Beside the job's own files, not among them: the cache is this
-        // process's, and no checkpoint names it.
-        let scratch_root = root.join(weaver_graph::names::CACHE_DIR);
-        match std::fs::create_dir(&scratch_root) {
+        let scratch_at = Location::local(scratch_root);
+        match Disk::local().create_dir_blocking(&scratch_at) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if !std::fs::symlink_metadata(&scratch_root)
-                    .map_err(ArticleCacheUnbuilt::ScratchUnread)?
-                    .file_type()
-                    .is_dir()
+            Err(error) if error.cause() == Cause::Exists => {
+                if !Disk::local()
+                    .stat_entry_blocking(&scratch_at)
+                    .map_err(|error| ArticleCacheUnbuilt::ScratchUnread(error.into()))?
+                    .is_folder()
                 {
                     return Err(ArticleCacheUnbuilt::ScratchNotDirectory);
                 }
             }
-            Err(error) => return Err(ArticleCacheUnbuilt::ScratchNotCreated(error)),
+            Err(error) => return Err(ArticleCacheUnbuilt::ScratchNotCreated(error.into())),
         }
         let root = tempfile::Builder::new()
-            .prefix("article-cache-")
+            .prefix(weaver_server_disk::scratch::ARTICLE_CACHE_PREFIX)
             .tempdir_in(scratch_root)
             .map_err(ArticleCacheUnbuilt::DirectoryNotCreated)?
             .keep();

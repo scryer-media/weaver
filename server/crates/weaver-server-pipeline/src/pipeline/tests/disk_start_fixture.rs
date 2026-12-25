@@ -101,7 +101,7 @@ impl StartDisk {
         gate: crate::runtime::StartupDiskGate,
     ) -> Self {
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];
@@ -114,7 +114,7 @@ impl StartDisk {
         let probe = {
             let complete_dir = pipeline.complete_dir.clone();
             let (working, complete) = (working.clone(), complete.clone());
-            Arc::new(move |path: &std::path::Path| {
+            Arc::new(move |path: &Location| {
                 if path.starts_with(&complete_dir) {
                     complete.read()
                 } else {

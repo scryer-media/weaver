@@ -68,6 +68,11 @@ pub enum StateFault {
     MoveFailed(Shared<MoveError>),
     #[error("the torrent was not removed: its removal could not be recorded ({0})")]
     RemovalUnmarked(Shared<StateError>),
+    #[error("the torrent's names for its new folder could not be read: {0}")]
+    NamesEnded(Shared<JoinError>),
+    // Its metainfo did not read, for the names a folder would keep.
+    #[error("the torrent's names for its new folder could not be read: {0}")]
+    NamesUnread(Box<AddError>),
     // Bytes did not copy out of its side store.
     #[error("{0}")]
     Relevel(Shared<std::io::Error>),
@@ -250,6 +255,7 @@ fn of_add(error: &AddError) -> JobFailureCode {
             | AddInvalid::NotAMagnet(_) => JobFailureCode::TorrentInvalid,
             AddInvalid::SaveFolder(_)
             | AddInvalid::IncompleteFolder(_)
+            | AddInvalid::Place(_)
             | AddInvalid::NoCategory(_) => JobFailureCode::TorrentFolderUnusable,
             #[cfg(any(test, feature = "test-support"))]
             AddInvalid::Test(_) => JobFailureCode::TorrentFailed,
@@ -280,6 +286,7 @@ fn of_fault(fault: &StateFault) -> JobFailureCode {
         | StateFault::MoveEnded(_)
         | StateFault::RenameEnded(_)
         | StateFault::RemovalEnded(_)
+        | StateFault::NamesEnded(_)
         | StateFault::DirUnnamed => JobFailureCode::Internal,
         StateFault::TrackersUnknown => JobFailureCode::TorrentTrackerFailed,
         StateFault::CrossSeed(failure) => match failure {
@@ -299,8 +306,10 @@ fn of_fault(fault: &StateFault) -> JobFailureCode {
             | ActionError::Rename(_)
             | ActionError::Conflict(_)
             | ActionError::Moving
+            | ActionError::Unanswered(_)
             | ActionError::Stopping => JobFailureCode::StoreUnavailable,
         },
+        StateFault::NamesUnread(error) => of_add(error),
         StateFault::MoveUnheld(fault) | StateFault::RenameUnheld(fault) => of_fault(fault),
         StateFault::PiecesKept(error) | StateFault::Recheck(error) => of_session(error.as_ref()),
         StateFault::MoveFailed(_) => JobFailureCode::MoveFailed,

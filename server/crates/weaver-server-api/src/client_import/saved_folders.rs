@@ -7,6 +7,7 @@ use async_graphql::Result;
 use weaver_server_core::Database;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::Config;
+use weaver_server_disk::store::{Disk, Location};
 
 use super::read::ConfigFolder;
 use super::types::{ImportFolderKind, ImportFolderState};
@@ -62,5 +63,8 @@ impl SavedFolders {
 
 // The scripts folder is saved with its links followed.
 fn same_folder(saved: &Path, other: &Path) -> bool {
-    saved == other || std::fs::canonicalize(other).is_ok_and(|other| saved == other)
+    saved == other
+        || Disk::local()
+            .canonicalize_blocking(&Location::local(other))
+            .is_ok_and(|other| other.local_path() == Some(saved))
 }

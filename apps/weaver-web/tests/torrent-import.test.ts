@@ -42,6 +42,7 @@ import type { SavePaths } from "../src/next/data/client-import.ts";
 import { refusalKey } from "../src/lib/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
+import { serverCodes } from "./refusal-codes.ts";
 
 const picked = (path: string, size?: number): File => {
   const file = new File(["x"], path.slice(path.lastIndexOf("/") + 1));
@@ -616,17 +617,10 @@ function itemOf(signature: string): string {
 
 test("each refusal of a torrent the daemon names has a sentence", () => {
   // Torrents turned off answer with the code of their protocol.
-  const model = readFileSync(
-    new URL(
-      "../../../server/crates/weaver-server-jobs/src/jobs/model.rs",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  const off = model.match(/Self::Torrents => "([A-Z_]+)"/)?.[1];
+  const off = serverCodes("DisabledCode").get("Torrents");
   assert.ok(off, "the code of torrents turned off was not found");
   const refusals = [
-    ...itemOf("impl RefusalCode {").matchAll(/=> "([A-Z0-9_]+)"/g),
+    ...itemOf("impl NotImportedCode {").matchAll(/=> "([A-Z0-9_]+)"/g),
   ].map((match) => match[1]!);
   assert.deepEqual([...refusals, off].sort(), [...IMPORT_REFUSALS].sort());
   for (const refusal of IMPORT_REFUSALS) {

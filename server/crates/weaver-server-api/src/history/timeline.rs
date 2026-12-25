@@ -125,6 +125,7 @@ pub(crate) fn build_job_timeline(
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled
@@ -303,6 +304,7 @@ fn events_for_current_attempt(
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled
@@ -426,6 +428,7 @@ fn collect_verify_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
@@ -526,6 +529,7 @@ fn collect_download_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled
@@ -633,6 +637,7 @@ fn collect_finalizing_download_spans(events: &[StoredJobEvent]) -> Vec<JobTimeli
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
@@ -745,6 +750,7 @@ fn collect_pause_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
@@ -816,6 +822,7 @@ fn stage_boundary_state(kind: EventKind) -> Option<TimelineSpanState> {
         | EventKind::ArchiveDemoted
         | EventKind::RecoverySetUnused
         | EventKind::SfvMismatch
+        | EventKind::StagedDeliveryLeft
         | EventKind::MoveToCompleteStarted
         | EventKind::MoveToCompleteFinished
         | EventKind::SegmentRetryScheduled
@@ -891,6 +898,7 @@ fn collect_interruption_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan>
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled
@@ -1108,6 +1116,7 @@ fn build_extraction_groups(
             | EventKind::ArchiveDemoted
             | EventKind::RecoverySetUnused
             | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
             | EventKind::SegmentRetryScheduled
@@ -1243,6 +1252,7 @@ fn extraction_stage_boundary_state(kind: EventKind) -> Option<TimelineSpanState>
         | EventKind::ArchiveDemoted
         | EventKind::RecoverySetUnused
         | EventKind::SfvMismatch
+        | EventKind::StagedDeliveryLeft
         | EventKind::MoveToCompleteFinished
         | EventKind::SegmentRetryScheduled
         | EventKind::SegmentFailedPermanent
@@ -1296,6 +1306,7 @@ fn extraction_boundary_state(kind: EventKind) -> Option<TimelineSpanState> {
         | EventKind::ArchiveDemoted
         | EventKind::RecoverySetUnused
         | EventKind::SfvMismatch
+        | EventKind::StagedDeliveryLeft
         | EventKind::MoveToCompleteStarted
         | EventKind::MoveToCompleteFinished
         | EventKind::SegmentRetryScheduled

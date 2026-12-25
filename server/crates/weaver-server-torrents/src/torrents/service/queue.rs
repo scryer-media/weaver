@@ -696,7 +696,7 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
         ActionError::NotFound(job_id) => SchedulerError::JobNotFound(job_id),
         ActionError::UnmetGoal(_) | ActionError::Conflict(_) => conflict(error),
         ActionError::Invalid(_) | ActionError::Forbidden(_) | ActionError::Moving => refused(error),
-        ActionError::State(_) | ActionError::Stopping => {
+        ActionError::State(_) | ActionError::Unanswered(_) | ActionError::Stopping => {
             SchedulerError::Internal(InternalFault::Torrent(error.into()))
         }
         ActionError::Rename(ref refusal) => match refusal.code {

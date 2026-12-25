@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::Path;
+use weaver_server_disk::store::Location;
 
 use super::{TerminalPostProcessingEvent, settle_script_admissions};
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
@@ -115,7 +116,13 @@ pub async fn cleanup_cancelled_dirs(
     dir: &Path,
     staging: Option<&Path>,
 ) -> Result<bool, StateError> {
-    Pipeline::cleanup_cancelled_job_directories(db, id, dir, staging).await
+    Pipeline::cleanup_cancelled_job_directories(
+        db,
+        id,
+        &Location::local(dir),
+        staging.map(Location::local).as_ref(),
+    )
+    .await
 }
 
 pub fn finish_event(db: &Database, run_id: &str) {

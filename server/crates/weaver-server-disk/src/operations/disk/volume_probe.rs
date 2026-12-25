@@ -17,6 +17,10 @@
 // with `dir` a directory on the volume that is not a job's folder, and may
 // call `ProbeStore::apply_stored` wherever a volume is first seen,
 // which reads memory only.
+//
+// disk-guard: measures this machine's disk with a scratch file it
+// opens past the cache, syncs and removes, and keeps the figures. The
+// measurement is of the call itself.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -29,6 +33,7 @@ use tracing::{debug, info};
 
 use super::volume::Volume;
 use crate::runtime::system_probe::{ProbeFileGuard, ProbeWrite, synced_probe_write_until};
+use crate::store::Location;
 
 // The probe's own directory, made inside the directory probed, which is
 // never a job's folder: what is in it is no job's, so no job lists, moves,
@@ -294,11 +299,16 @@ impl ProbeStore {
 // and that must not fail the writes queued behind it.
 pub fn probe_once(
     volume: Arc<Volume>,
-    dir: PathBuf,
+    dir: Location,
     store: Arc<ProbeStore>,
 ) -> impl FnOnce() -> io::Result<()> + Send + 'static {
     move || {
-        remove_leftover_probe_dir(&dir);
+        // A share is never written to for a figure: its rate comes from real
+        // writes alone.
+        let Some(dir) = dir.local_path() else {
+            return Ok(());
+        };
+        remove_leftover_probe_dir(dir);
         if store.apply_stored(&volume) || volume.write_rate.load(Ordering::Relaxed) > 0 {
             return Ok(());
         }
@@ -307,7 +317,7 @@ pub fn probe_once(
         // output the queuing thread only carries in memory is not queued;
         // once its write is, its bytes are no longer carried.
         let writes_wait = || volume.uncarried_bytes() > 0;
-        let Some(measured) = (store.measure)(&dir, &writes_wait) else {
+        let Some(measured) = (store.measure)(dir, &writes_wait) else {
             debug!(
                 volume = %volume.label,
                 dir = %dir.display(),
@@ -574,7 +584,12 @@ mod tests {
             }),
         );
         volume.count_for_test(MIB);
-        probe_once(Arc::clone(&volume), data.path().to_path_buf(), early)().unwrap();
+        probe_once(
+            Arc::clone(&volume),
+            Location::local(data.path().to_path_buf()),
+            early,
+        )()
+        .unwrap();
         assert_eq!(
             asked.load(Ordering::Relaxed),
             1,
@@ -592,7 +607,7 @@ mod tests {
         assert!(!reopened.apply_stored(&after_restart));
         probe_once(
             Arc::clone(&after_restart),
-            data.path().to_path_buf(),
+            Location::local(data.path().to_path_buf()),
             reopened,
         )()
         .unwrap();
@@ -629,7 +644,12 @@ mod tests {
         );
         volume.count_for_test(MIB);
         volume.carry(MIB);
-        probe_once(Arc::clone(&volume), data.path().to_path_buf(), probe)().unwrap();
+        probe_once(
+            Arc::clone(&volume),
+            Location::local(data.path().to_path_buf()),
+            probe,
+        )()
+        .unwrap();
         assert_eq!(*told.lock().unwrap(), [false, true]);
     }
 
@@ -677,7 +697,7 @@ mod tests {
             leave();
             probe_once(
                 volume(Some(1), "/"),
-                dir.path().to_path_buf(),
+                Location::local(dir.path().to_path_buf()),
                 store.clone(),
             )()
             .unwrap();
@@ -732,7 +752,7 @@ mod tests {
         for _ in 0..2 {
             probe_once(
                 volume(Some(1), "/"),
-                dir.path().to_path_buf(),
+                Location::local(dir.path().to_path_buf()),
                 store.clone(),
             )()
             .unwrap();
@@ -753,7 +773,12 @@ mod tests {
         let (store, probes) = store(data.path(), 1000, Some(180_000_000));
         let volume = volume(Some(1), "/");
 
-        probe_once(Arc::clone(&volume), data.path().to_path_buf(), store)().unwrap();
+        probe_once(
+            Arc::clone(&volume),
+            Location::local(data.path().to_path_buf()),
+            store,
+        )()
+        .unwrap();
 
         assert_eq!(rate_of(&volume), 180_000_000);
         assert_eq!(probes.load(Ordering::Relaxed), 1);
@@ -767,7 +792,12 @@ mod tests {
         let volume = volume(Some(1), "/");
         volume.write_rate.store(90_000_000, Ordering::Relaxed);
 
-        probe_once(Arc::clone(&volume), data.path().to_path_buf(), store)().unwrap();
+        probe_once(
+            Arc::clone(&volume),
+            Location::local(data.path().to_path_buf()),
+            store,
+        )()
+        .unwrap();
 
         assert_eq!(rate_of(&volume), 90_000_000);
         assert_eq!(probes.load(Ordering::Relaxed), 0);
@@ -789,7 +819,12 @@ mod tests {
             }),
         );
 
-        probe_once(Arc::clone(&volume), data.path().to_path_buf(), store)().unwrap();
+        probe_once(
+            Arc::clone(&volume),
+            Location::local(data.path().to_path_buf()),
+            store,
+        )()
+        .unwrap();
         assert_eq!(rate_of(&volume), 90_000_000);
 
         let (reopened, probes) = self::store(data.path(), 1000, Some(1));
@@ -804,7 +839,12 @@ mod tests {
     fn a_stored_figure_does_not_replace_a_live_rate() {
         let data = tempfile::tempdir().unwrap();
         let (first, _) = store(data.path(), 1000, Some(180_000_000));
-        probe_once(volume(Some(1), "/"), data.path().to_path_buf(), first)().unwrap();
+        probe_once(
+            volume(Some(1), "/"),
+            Location::local(data.path().to_path_buf()),
+            first,
+        )()
+        .unwrap();
 
         let (reopened, _) = store(data.path(), 1000, Some(1));
         let volume = volume(Some(1), "/");
@@ -820,12 +860,22 @@ mod tests {
     fn a_stored_figure_survives_a_restart_without_a_second_probe() {
         let data = tempfile::tempdir().unwrap();
         let (first, first_probes) = store(data.path(), 1000, Some(180_000_000));
-        probe_once(volume(Some(1), "/"), data.path().to_path_buf(), first)().unwrap();
+        probe_once(
+            volume(Some(1), "/"),
+            Location::local(data.path().to_path_buf()),
+            first,
+        )()
+        .unwrap();
         assert_eq!(first_probes.load(Ordering::Relaxed), 1);
 
         let (second, second_probes) = store(data.path(), 1000 + DAY, Some(5));
         let volume = volume(Some(1), "/");
-        probe_once(Arc::clone(&volume), data.path().to_path_buf(), second)().unwrap();
+        probe_once(
+            Arc::clone(&volume),
+            Location::local(data.path().to_path_buf()),
+            second,
+        )()
+        .unwrap();
 
         assert_eq!(rate_of(&volume), 180_000_000);
         assert_eq!(second_probes.load(Ordering::Relaxed), 0);
@@ -845,7 +895,12 @@ mod tests {
         ];
         for (volume, rate) in &volumes {
             let (store, _) = store(data.path(), 1000, Some(*rate));
-            probe_once(Arc::clone(volume), data.path().to_path_buf(), store)().unwrap();
+            probe_once(
+                Arc::clone(volume),
+                Location::local(data.path().to_path_buf()),
+                store,
+            )()
+            .unwrap();
         }
 
         let (reopened, probes) = store(data.path(), 1000, None);
@@ -866,7 +921,7 @@ mod tests {
         let (first, _) = store(data.path(), 1000, Some(180_000_000));
         probe_once(
             volume(Some(1), "/mnt/pool"),
-            data.path().to_path_buf(),
+            Location::local(data.path().to_path_buf()),
             first,
         )()
         .unwrap();
@@ -874,7 +929,12 @@ mod tests {
         let (second, probes) = store(data.path(), 1000, Some(60_000_000));
         let replaced = volume(Some(9), "/mnt/pool");
         assert!(!second.apply_stored(&replaced));
-        probe_once(Arc::clone(&replaced), data.path().to_path_buf(), second)().unwrap();
+        probe_once(
+            Arc::clone(&replaced),
+            Location::local(data.path().to_path_buf()),
+            second,
+        )()
+        .unwrap();
 
         assert_eq!(rate_of(&replaced), 60_000_000);
         assert_eq!(probes.load(Ordering::Relaxed), 1);
@@ -888,20 +948,25 @@ mod tests {
         let (first, _) = store(data.path(), 1000, Some(180_000_000));
         probe_once(
             volume(Some(1), "/"),
-            data.path().to_path_buf(),
+            Location::local(data.path().to_path_buf()),
             Arc::clone(&first),
         )()
         .unwrap();
         probe_once(
             volume(Some(2), "/mnt/gone"),
-            data.path().to_path_buf(),
+            Location::local(data.path().to_path_buf()),
             first,
         )()
         .unwrap();
 
         let (later, probes) = store(data.path(), 1000 + 7 * DAY, Some(120_000_000));
         let volume = volume(Some(1), "/");
-        probe_once(Arc::clone(&volume), data.path().to_path_buf(), later)().unwrap();
+        probe_once(
+            Arc::clone(&volume),
+            Location::local(data.path().to_path_buf()),
+            later,
+        )()
+        .unwrap();
         assert_eq!(rate_of(&volume), 120_000_000);
         assert_eq!(probes.load(Ordering::Relaxed), 1);
 
@@ -920,7 +985,12 @@ mod tests {
         let (store, probes) = store(data.path(), 1000, None);
         let volume = volume(Some(1), "/");
 
-        probe_once(Arc::clone(&volume), data.path().to_path_buf(), store)().unwrap();
+        probe_once(
+            Arc::clone(&volume),
+            Location::local(data.path().to_path_buf()),
+            store,
+        )()
+        .unwrap();
 
         assert_eq!(rate_of(&volume), 0);
         assert_eq!(probes.load(Ordering::Relaxed), 1);

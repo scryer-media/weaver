@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Json;
@@ -28,6 +27,7 @@ use weaver_server_core::torrents::service::import::{
     ImportAdd, ImportContent, ImportFinal, ImportFolder, ImportLook, ImportName, ImportPriority,
     ImportRefusal,
 };
+use weaver_server_disk::store::Location;
 use weaver_server_import::path_map::{PathMap, PathPair, SourcePath, root_of};
 use weaver_server_import_torrents::{
     FilePriority, ImportedTorrent, MAX_QUEUE_BYTES, MAX_RESUME_BYTES, MAX_TORRENT_BYTES, Metadata,
@@ -579,6 +579,12 @@ fn read_saved(resume: &[u8], torrent: Option<&[u8]>) -> Result<Saved, TorrentImp
     })
 }
 
+// Where the path map puts a folder: on this server, or on a share.
+fn here(map: &PathMap, source: &SourcePath) -> Option<Location> {
+    map.of(source)
+        .map(|path| Location::from_text(&path.to_string_lossy()))
+}
+
 async fn brought(
     service: &TorrentService,
     mode: Mode,
@@ -587,7 +593,7 @@ async fn brought(
     saved: Saved,
 ) -> ImportAnswer {
     let source = SourcePath::read(&saved.torrent.current_path);
-    let mapped = source.as_ref().and_then(|source| map.of(source));
+    let mapped = source.as_ref().and_then(|source| here(map, source));
     let settings = service.settings();
     let category = saved
         .torrent
@@ -599,17 +605,17 @@ async fn brought(
     let final_dir = match &final_folder {
         FinalFolder::Stays | FinalFolder::NotKnown => ImportFinal::InPlace,
         FinalFolder::Moves(path) => SourcePath::read(path)
-            .and_then(|path| map.of(&path))
+            .and_then(|path| here(map, &path))
             .map_or(ImportFinal::NotMapped, ImportFinal::MovesTo),
     };
-    let mut answer = described(&saved.torrent, mapped.as_deref(), category);
+    let mut answer = described(&saved.torrent, mapped.as_ref(), category);
     answer.final_state = final_state(&final_folder);
     answer.final_source_path = match final_folder {
         FinalFolder::Moves(path) => Some(path),
         FinalFolder::Stays | FinalFolder::NotKnown => None,
     };
     answer.final_mapped_path = match &final_dir {
-        ImportFinal::MovesTo(dir) => Some(dir.to_string_lossy().into_owned()),
+        ImportFinal::MovesTo(dir) => Some(dir.to_string()),
         ImportFinal::InPlace | ImportFinal::NotMapped => None,
     };
     let windows = source.is_some_and(|source| source.root.windows());
@@ -672,7 +678,7 @@ fn final_folder(
 // What the saved files alone say of it.
 fn described(
     torrent: &ImportedTorrent,
-    mapped: Option<&Path>,
+    mapped: Option<&Location>,
     category: Option<u32>,
 ) -> ImportAnswer {
     let id = torrent.id().map(|id| id.to_string()).unwrap_or_default();
@@ -683,7 +689,7 @@ fn described(
         info_hash_v2: torrent.info_hash_v2.map(|hash| hex(&hash)),
         size_bytes: None,
         source_path: (!torrent.current_path.is_empty()).then(|| torrent.current_path.clone()),
-        mapped_path: mapped.map(|path| path.to_string_lossy().into_owned()),
+        mapped_path: mapped.map(Location::to_string),
         path_state: path_state(ImportFolder::NotMapped),
         auto_managed: torrent.auto_managed,
         final_state: final_state(&FinalFolder::Stays),
@@ -736,7 +742,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn to_add(
     saved: Saved,
-    files_dir: Option<PathBuf>,
+    files_dir: Option<Location>,
     final_dir: ImportFinal,
     category_id: Option<u32>,
     windows: bool,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Migration 198, upgrade step: why the feed gave a queued job's post up is
+// Migration 200, upgrade step: why the feed gave a queued job's post up is
 // kept as its kind and its figures.
 //
 // The releases from 0.17.0 to 0.18.1 kept the sentence the operator reads and
@@ -10,7 +10,7 @@
 // as it is for its reader to say so.
 //
 // The sentences and the form are spelled out here as they stood at schema
-// 198, so later changes to the code do not change what this step does.
+// 200, so later changes to the code do not change what this step does.
 
 use serde_json::{Map, Value, json};
 use weaver_server_db::persistence::StateError;

@@ -147,6 +147,7 @@ async fn each_failure_cause_has_the_words_a_sabnzbd_client_expects() {
         | JobFailureCode::DiskError
         | JobFailureCode::Internal => "Unpacking failed",
         JobFailureCode::MoveFailed
+        | JobFailureCode::NameRefused
         | JobFailureCode::UnsafeDelivery
         | JobFailureCode::ShareSendFailed => "Moving failed",
         JobFailureCode::MissingArticles

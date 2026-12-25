@@ -17,6 +17,7 @@ pub mod cancel;
 pub mod clock;
 pub mod delivered;
 pub mod driver;
+pub mod files;
 pub mod geometry;
 pub mod holds;
 pub mod identity;
@@ -50,6 +51,10 @@ pub use driver::{
     PostFailureReason, PostFile, PostJob, PostJobError, PostLimits, PostProgress, PostResume,
     PostStage, PostedJob, READ_CHUNK_BYTES, SaveFault, ServerRefusal, WholeFileHashes,
     article_reservation_bytes, post_files, post_files_resumable, reply_text,
+};
+pub use files::{
+    Entry, EntryKind, FileId, ListedEntry, Listing, Looks, MoveError, SourceFile, SourceFiles,
+    StagingFiles, WritableFile,
 };
 pub use geometry::{
     CutStyle, DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,

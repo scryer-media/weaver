@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 use weaver_server_composition::operations::recover_server_state;
 use weaver_server_composition::{JobId, JobSpec, JobStatus, MessageIds, QueueMoveTarget, RunState};
@@ -222,7 +223,7 @@ async fn a_position_write_that_does_not_commit_is_written_by_the_next_reorder() 
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -553,7 +554,7 @@ async fn restarted_long_queue_with(temp: &tempfile::TempDir, unoutlined: bool) -
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -681,7 +682,7 @@ async fn a_restart_reads_each_jobs_file_rows_when_it_installs_it() {
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -774,7 +775,7 @@ async fn a_failed_file_row_read_blocks_the_job_and_resume_reads_again() {
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -1031,7 +1032,7 @@ async fn a_restart_fails_the_jobs_stored_without_an_outline_whose_nzb_cannot_be_
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();

@@ -9,6 +9,7 @@ use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::{JobSpec, RestoreJobRequest};
 use weaver_server_composition::{JobStatus, SchedulerError};
+use weaver_server_disk::store::Location;
 use weaver_server_history::history::retention::HistoryInternalQueries;
 use weaver_server_pipeline::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_pipeline::history::queries::HistoryQueries;
@@ -56,7 +57,9 @@ async fn delete_history_removes_intermediate_output_dir() {
     // Historical versions wrote an empty marker; deletion upgrades it from
     // the durable job record without changing the existing history action.
     tokio::fs::write(
-        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&output_dir),
+        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&Location::local(
+            &output_dir,
+        )),
         [],
     )
     .await
@@ -97,8 +100,10 @@ async fn delete_history_with_a_stale_marker_removes_the_row_and_keeps_the_dir() 
     let output_dir = intermediate_dir.join("history-stale-marker-job");
     tokio::fs::create_dir_all(&output_dir).await.unwrap();
     tokio::fs::write(
-        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&output_dir),
-        format!("weaver-job-v1:{}:{}\n", job_id.0, "0".repeat(64)),
+        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&Location::local(
+            &output_dir,
+        )),
+        format!("weaver-job-v3:{}:{}\n", job_id.0, "0".repeat(64)),
     )
     .await
     .unwrap();
@@ -137,7 +142,9 @@ async fn delete_history_removes_db_only_history_row() {
     let output_dir = intermediate_dir.join("history-db-only-job");
     tokio::fs::create_dir_all(&output_dir).await.unwrap();
     tokio::fs::write(
-        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&output_dir),
+        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&Location::local(
+            &output_dir,
+        )),
         [],
     )
     .await
@@ -169,7 +176,9 @@ async fn delete_history_batch_keeps_complete_output_dir() {
 
     tokio::fs::create_dir_all(&failed_output_dir).await.unwrap();
     tokio::fs::write(
-        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&failed_output_dir),
+        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&Location::local(
+            &failed_output_dir,
+        )),
         [],
     )
     .await
@@ -233,8 +242,8 @@ async fn delete_history_with_files_removes_a_failed_job_s_whole_working_dir() {
         .await
         .unwrap();
     weaver_server_pipeline::jobs::working_dir::mark_weaver_owned_working_dir(
-        &intermediate_dir,
-        &output_dir,
+        &Location::local(&intermediate_dir),
+        &Location::local(&output_dir),
         job_id,
     )
     .unwrap();
@@ -348,7 +357,9 @@ async fn housekeeping_leaves_an_unmarked_recorded_folder_and_lists_its_job_once(
         sweep_job_files(&pipeline, Some(100), std::time::SystemTime::UNIX_EPOCH).await;
         assert!(working_dir.join("lantern.part01.rar").exists());
         assert!(
-            !weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(&working_dir)
+            !weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(
+                &Location::local(&working_dir)
+            )
         );
         assert!(swept_at(&pipeline, job_id).await.is_some());
         assert!(listed(&pipeline).is_empty());
@@ -719,9 +730,15 @@ async fn jobs_under_one_missing_folder_cost_one_check_and_are_not_stamped() {
     // One answer per folder, however many jobs name it.
     assert_eq!(
         *places.parents(),
-        std::collections::HashMap::from([(gone.clone(), false), (there, true)])
+        std::collections::HashMap::from([
+            (Location::local(&gone), false),
+            (Location::local(there), true)
+        ])
     );
-    assert_eq!(*places.waiting(), BTreeMap::from([(gone, 300)]));
+    assert_eq!(
+        *places.waiting(),
+        BTreeMap::from([(Location::local(gone), 300)])
+    );
     let stamped = database(&pipeline)
         .failed_job_history_page(100, None, 500)
         .unwrap();
@@ -769,7 +786,10 @@ async fn a_job_under_a_missing_folder_gives_up_what_the_reading_found_and_is_the
     );
     assert!(!working_dir.exists());
     assert_eq!(swept_at(&pipeline, id).await, None);
-    assert_eq!(*places.waiting(), BTreeMap::from([(gone.clone(), 1)]));
+    assert_eq!(
+        *places.waiting(),
+        BTreeMap::from([(Location::local(&gone), 1)])
+    );
     assert!(history_holds(&pipeline).is_empty());
 
     // Nothing of the job is in the reading now. A staging directory made
@@ -783,7 +803,10 @@ async fn a_job_under_a_missing_folder_gives_up_what_the_reading_found_and_is_the
     );
     assert!(staging.exists());
     assert_eq!(swept_at(&pipeline, id).await, None);
-    assert_eq!(*places.waiting(), BTreeMap::from([(gone, 2)]));
+    assert_eq!(
+        *places.waiting(),
+        BTreeMap::from([(Location::local(gone), 2)])
+    );
     retire_pipeline_database(pipeline).await;
 }
 
@@ -1198,16 +1221,19 @@ async fn a_restart_from_history_takes_the_job_s_left_working_directories() {
         std::fs::create_dir_all(dir.join("lantern.vol00+01.par2")).unwrap();
         std::fs::write(dir.join("lantern.vol00+01.par2/held"), b"held").unwrap();
         weaver_server_pipeline::jobs::working_dir::mark_weaver_owned_working_dir(
-            &intermediate_dir,
-            dir,
+            &Location::local(&intermediate_dir),
+            &Location::local(dir),
             job_id,
         )
         .unwrap();
     };
     let delivered = complete_dir.join("Lantern");
     std::fs::create_dir_all(&delivered).unwrap();
-    weaver_server_pipeline::jobs::working_dir::mark_weaver_owned_output_dir(&delivered, job_id)
-        .unwrap();
+    weaver_server_pipeline::jobs::working_dir::mark_weaver_owned_output_dir(
+        &Location::local(&delivered),
+        job_id,
+    )
+    .unwrap();
     let left = intermediate_dir.join("Lantern");
     mark(&left);
     let staging = staging_dir_for(&complete_dir, job_id);
@@ -1251,7 +1277,9 @@ async fn delete_history_reports_a_failed_cleanup_as_deleted_with_its_error() {
         let output_dir = intermediate_dir.join(name);
         tokio::fs::create_dir_all(&output_dir).await.unwrap();
         tokio::fs::write(
-            weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&output_dir),
+            weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&Location::local(
+                &output_dir,
+            )),
             [],
         )
         .await
@@ -1284,7 +1312,9 @@ async fn delete_history_reports_a_failed_cleanup_as_deleted_with_its_error() {
     .await;
     // The directory now names another job, so its removal is refused.
     tokio::fs::write(
-        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&dirs[&failing]),
+        weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&Location::local(
+            &dirs[&failing],
+        )),
         format!("weaver-job-v1:{}:{}\n", 99_999, "0".repeat(64)),
     )
     .await
@@ -1340,7 +1370,9 @@ async fn history_deletion_waits_for_scripts_without_blocking_commands() {
         let output_dir = intermediate_dir.join("script-delete-job");
         tokio::fs::create_dir_all(&output_dir).await.unwrap();
         tokio::fs::write(
-            weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&output_dir),
+            weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&Location::local(
+                &output_dir,
+            )),
             [],
         )
         .await
@@ -1602,8 +1634,8 @@ async fn a_failed_job_leaves_only_what_it_delivered_in_its_working_dir() {
         let spec = standalone_job_spec(name, &[("posted.zip".to_string(), 123)]);
         let working_dir = insert_active_job(&mut pipeline, job_id, spec).await;
         weaver_server_pipeline::jobs::working_dir::mark_weaver_owned_working_dir(
-            &intermediate_dir,
-            &working_dir,
+            &Location::local(&intermediate_dir),
+            &Location::local(&working_dir),
             job_id,
         )
         .unwrap();
@@ -1735,7 +1767,7 @@ async fn an_install_read_carries_the_post_processing_rows_of_a_job_in_post_proce
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         };
         let carries_post_processing =
@@ -1774,7 +1806,7 @@ async fn restore_job_rehydrates_existing_deterministic_staging_dir() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -1814,7 +1846,7 @@ async fn restore_job_normalizes_persisted_checking_to_queued_when_work_remains()
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -1860,7 +1892,7 @@ async fn restore_job_normalizes_persisted_checking_to_complete_when_no_work_rema
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -1895,7 +1927,7 @@ async fn restore_queued_postprocessing_schedules_completion_check() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -1963,7 +1995,7 @@ async fn restore_job_reemits_open_download_finalization_and_drains_it() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2098,8 +2130,8 @@ async fn renaming_a_quiet_job_preserves_existing_payload() {
         );
         let old_dir = insert_active_job(&mut pipeline, job_id, spec).await;
         weaver_server_pipeline::jobs::working_dir::mark_weaver_owned_working_dir(
-            &intermediate_dir,
-            &old_dir,
+            &Location::local(&intermediate_dir),
+            &Location::local(&old_dir),
             job_id,
         )
         .unwrap();
@@ -2124,7 +2156,11 @@ async fn renaming_a_quiet_job_preserves_existing_payload() {
         );
         assert_eq!(*dir, intermediate_dir.join(&new_name));
         assert!(!old_dir.exists());
-        assert!(weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(dir));
+        assert!(
+            weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(
+                &Location::local(&dir)
+            )
+        );
         if written {
             assert_eq!(std::fs::read(dir.join("rename.part")).unwrap(), b"written");
         }
@@ -2448,7 +2484,7 @@ async fn a_restart_finds_the_staging_directory_the_job_chose() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2535,7 +2571,7 @@ async fn a_restart_does_not_create_its_restored_jobs_again() {
     let recovered = weaver_server_composition::operations::recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();

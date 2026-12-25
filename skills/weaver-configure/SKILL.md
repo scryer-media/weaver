@@ -91,8 +91,8 @@ Each file's leading comment gives its purpose and a variables example.
 - A connection test contacts the operator's news provider. `AddServer` and
   `UpdateServer` on an active server test before saving, and
   `TestServerConnection` always does. `TestSmbShare` contacts the share's
-  server; saving a share contacts nothing. Each needs a yes that names the
-  host.
+  server, and writes and removes a small file there; saving a share contacts
+  nothing. Each needs a yes that names the host.
 - Logins and API keys only from a file or environment variable the operator set, via
   `scripts/add-secret.sh`. Never ask for one in the conversation, never print
   one, never put one on a command line.
@@ -226,7 +226,8 @@ file is then refused (`LINKS_NOT_SUPPORTED`).
 
 Weaver writes to no file of one in place. Either of the two torrents removed
 with its files leaves those the other lists; the last one takes them. One
-moved gets copies. A file both list is not renamed (`SHARED_FILE`).
+moved gets copies. A file both list is not renamed, and neither torrent moves
+to a folder that does not keep that file's name (`SHARED_FILE`).
 
 ## Search indexers for cross-seeds
 

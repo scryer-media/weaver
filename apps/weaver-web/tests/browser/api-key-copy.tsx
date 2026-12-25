@@ -105,22 +105,24 @@ const client = new Client({
           const data =
             name === "NetworkAccess"
               ? { networkAccess }
-              : name === "LoginStatus"
-                ? { adminLoginStatus: { enabled: true, username: "admin" } }
-                : name === "ApiKeys"
-                  ? { apiKeys: [] }
-                  : name === "CreateApiKey"
-                    ? {
-                        createApiKey: {
-                          key: {
-                            ...key,
-                            name: variables.name,
-                            scope: variables.scope,
+              : name === "OidcSettings"
+                ? { oidcSettings: { provider: null } }
+                : name === "LoginStatus"
+                  ? { adminLoginStatus: { enabled: true, username: "admin" } }
+                  : name === "ApiKeys"
+                    ? { apiKeys: [] }
+                    : name === "CreateApiKey"
+                      ? {
+                          createApiKey: {
+                            key: {
+                              ...key,
+                              name: variables.name,
+                              scope: variables.scope,
+                            },
+                            rawKey: RAW_KEY,
                           },
-                          rawKey: RAW_KEY,
-                        },
-                      }
-                    : {};
+                        }
+                      : {};
           return fromValue({ operation, data, stale: false, hasNext: false });
         }),
       ),

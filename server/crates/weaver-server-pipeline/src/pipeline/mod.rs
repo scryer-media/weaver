@@ -5,11 +5,14 @@ use crate::jobs::job_failure::JobFailure;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
+use weaver_server_disk::store::Location;
 pub mod activation;
 pub mod adoption;
 pub(crate) use activation::read_stored_spec_and_passwords;
 pub use completion::finalize::RuntimeRow;
-use completion::finalize::fault::{MoveFault, MoveNoRoom, MoveNotRecorded, UnsafeDelivery};
+use completion::finalize::fault::{
+    MoveFault, MoveNoRoom, MoveNotRecorded, NameRefused, SourceUnread, UnsafeDelivery,
+};
 pub(crate) use completion::finalize::{ActiveRuntimeValues, RestoredPostProcessing};
 pub mod archive;
 mod capacity;
@@ -1025,6 +1028,8 @@ pub(super) struct PendingDecodeWork {
 #[derive(Debug)]
 pub struct MoveToCompleteResult {
     pub moved_entries: u32,
+    // By which step they were placed.
+    pub tally: completion::finalize::output::MoveTally,
     // Delivered files the deobfuscation pass renamed on the way out.
     pub renamed_members: Vec<crate::ingest::FileRename>,
 }
@@ -1035,6 +1040,15 @@ pub struct MoveToCompleteResult {
 pub enum MoveToCompleteFailure {
     Security(UnsafeDelivery),
     Operational(MoveFault),
+    // An operational failure whose cause is known: the destination refused
+    // an entry for its name.
+    NameRefused(NameRefused),
+    // Part of the delivery could not be read by the scan before the move:
+    // nothing moved, and nothing says the delivery is safe.
+    Unscanned(SourceUnread),
+    // Part of the delivery could not be read as it was to move. What moved
+    // stays in the destination, the rest where it was.
+    Unread(SourceUnread),
     // The row that says the move began could not be written for want of
     // room on the database's disk: nothing moved, and the job waits for
     // room on the data folder's disk.
@@ -1047,10 +1061,10 @@ pub enum MoveToCompleteFailure {
     // destination those copies were writing: a copy removes what it wrote as
     // it fails, but not on every mount, so the move replaces them.
     OutOfSpace {
-        path: PathBuf,
+        path: Location,
         why: MoveNoRoom,
         needs: u64,
-        again: Vec<PathBuf>,
+        again: Vec<Location>,
         // An entry was refused by a quota, not by the disk.
         quota: bool,
     },
@@ -1061,6 +1075,8 @@ impl std::fmt::Display for MoveToCompleteFailure {
         match self {
             Self::Security(refusal) => refusal.fmt(formatter),
             Self::Operational(fault) => fault.fmt(formatter),
+            Self::NameRefused(refused) => refused.fmt(formatter),
+            Self::Unscanned(unread) | Self::Unread(unread) => unread.fmt(formatter),
             Self::RowFull(not_recorded) => not_recorded.fmt(formatter),
             Self::OutOfSpace { why, .. } => why.fmt(formatter),
         }
@@ -1072,11 +1088,13 @@ impl std::fmt::Display for MoveToCompleteFailure {
 pub struct FailedJobReleased {
     pub(super) job_id: JobId,
     pub(super) failure: JobFailure,
+    // Why part of its delivery is still staged, when it is.
+    pub(super) left: Option<weaver_server_base::events::model::StagedLeft>,
 }
 
 pub struct MoveToCompleteDone {
     pub(super) job_id: JobId,
-    pub(super) dest: PathBuf,
+    pub(super) dest: Location,
     pub result: Result<MoveToCompleteResult, MoveToCompleteFailure>,
 }
 
@@ -1219,7 +1237,10 @@ impl SegmentEncoding {
 // one the process stops with stays for the job's restart to take back.
 pub(super) enum ParkedBytes {
     Memory(DecodedChunk),
-    Spilled { path: PathBuf, decoded_bytes: usize },
+    Spilled {
+        path: Location,
+        decoded_bytes: usize,
+    },
 }
 
 impl ParkedBytes {
@@ -1667,6 +1688,7 @@ impl DecodedChunk {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn write_to<W>(&self, writer: &mut W) -> std::io::Result<()>
     where
         W: std::io::Write,
@@ -2048,9 +2070,9 @@ pub struct Pipeline {
     // an egress download quota rather than a server quota parked it.
     pub(super) egress_quota_parked: HashMap<SegmentId, u32>,
     // Directory for active downloads (per-job subdirectories).
-    pub intermediate_dir: PathBuf,
+    pub intermediate_dir: Location,
     // Directory for completed downloads (category subdirectories).
-    pub complete_dir: PathBuf,
+    pub complete_dir: Location,
     // Legacy logical NZB path base retained for compatibility with existing rows and tests.
     pub(super) nzb_dir: PathBuf,
     // Jobs whose provider shares have moved since the last checkpoint.
@@ -2531,7 +2553,7 @@ pub struct Pipeline {
     // does not.
     pub moves_awaiting_disk: HashMap<JobId, crate::pipeline::graph::disk::JobBarrier>,
     // Complete destinations reserved for in-flight moves so concurrent jobs do not collide.
-    pub(super) reserved_complete_destinations: HashMap<JobId, PathBuf>,
+    pub(super) reserved_complete_destinations: HashMap<JobId, Location>,
     // The renames the final move made in a job's delivery, kept until its
     // history row is written: the files it left not whole are listed under
     // the names they have.

@@ -1254,7 +1254,7 @@ crate::selected_field::selected_fields! {
 pub(crate) fn texts_selected(selection: &async_graphql::Lookahead<'_>) -> bool {
     UploadTorrentTextField::ALL
         .iter()
-        .any(|field| field.within(selection).exists())
+        .any(|field| field.asked(selection))
 }
 
 impl UploadTorrentGql {

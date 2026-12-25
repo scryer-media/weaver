@@ -36,7 +36,8 @@ export function insetFaults(page, { short = false } = {}) {
       if (!near(at.left, left) || !near(at.right, innerWidth)) continue;
       const style = getComputedStyle(part);
       for (const side of ["paddingLeft", "paddingRight"]) {
-        const pad = parseFloat(style[side]);
+        const pad =
+          Math.round(parseFloat(style[side]) * part.currentCSSZoom * 100) / 100;
         // The diagram's boxes, not its frame, stand on the line; see below.
         const frame = part.querySelector(":scope > div svg, :scope > svg");
         if (pad !== 0 && !near(pad, X) && !(frame !== null && pad === 16))

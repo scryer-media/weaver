@@ -8,6 +8,7 @@
 
 use weaver_server_composition::JobId;
 use weaver_server_composition::operations::{StorageRoot, recover_server_state};
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::jobs::wait_reason::WaitCode;
 use weaver_server_pipeline::pipeline::tests::{
     disk_start_fixture::*,
@@ -204,7 +205,7 @@ async fn a_restart_promises_the_held_slots_before_any_other_start() {
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -543,7 +544,7 @@ async fn held_slots_restored_with_no_outline_are_promised_what_they_have_left() 
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -586,7 +587,7 @@ async fn a_restored_slot_is_promised_on_the_complete_disk_only_what_it_has_left(
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();

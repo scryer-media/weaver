@@ -6,12 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 
 use crate::jobs::assembly::DetectedArchiveIdentity;
 use crate::jobs::record::ActiveFileIdentity;
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::Location;
 
 use crate::jobs::error::SchedulerError;
 use crate::jobs::model::{
@@ -389,7 +389,7 @@ pub struct RestoreJobRequest {
     pub paused_resume_status: Option<JobStatus>,
     pub paused_resume_download_state: Option<crate::jobs::model::DownloadState>,
     pub paused_resume_post_state: Option<crate::jobs::model::PostState>,
-    pub working_dir: PathBuf,
+    pub working_dir: Location,
     // What a restart read of the job's row, when the request comes from one.
     pub restart: Option<RestartRead>,
 }
@@ -482,7 +482,7 @@ pub struct NntpRuntimeActivation {
 // listed here so the caller can say so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistoryDeleteOutcome {
-    pub left_in_place: Vec<std::path::PathBuf>,
+    pub left_in_place: Vec<Location>,
 }
 
 // How many history ids one delete command carries. A batch is one

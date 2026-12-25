@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use weaver_server_composition::operations::StorageRoot;
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::jobs::wait_reason::WaitCode;
 use weaver_server_pipeline::jobs::working_dir::stamp_working_dir;
@@ -64,9 +65,13 @@ async fn split_job(complete: u64) -> Split {
     let (_temp_dir, pipeline, complete_dir) =
         admit_split_move(&scenario, room, Arc::clone(&complete_room)).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
     Split {
         _temp_dir,
         pipeline,
@@ -377,4 +382,34 @@ async fn a_move_resumed_after_a_hold_books_only_what_is_left() {
     assert_eq!(second.try_recv(), Ok(BYTES - 5 * ARTICLE as u64));
     assert_eq!(complete_promised(&split.pipeline), 0);
     all_delivered(&split.complete_dir, &split.working_dir);
+}
+
+// The working folder can be read when the move scans it, and no longer when
+// the move lists what to deliver: the job fails, and its files stay whole in
+// the working folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_working_folder_that_cannot_be_read_fails_the_move_and_keeps_its_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut split = split_job(PLENTY).await;
+    let shut = split.working_dir.clone();
+    when_booked(&split.pipeline, move |_| {
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    });
+    drive(&mut split.pipeline, &split.scenario, JOB, |_| false).await;
+    std::fs::set_permissions(&split.working_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(
+        matches!(
+            job_status(&split.pipeline, JOB),
+            Some(JobStatus::Failed { .. })
+        ),
+        "{:?}",
+        job_status(&split.pipeline, JOB)
+    );
+    assert!(delivered(&split.complete_dir).is_empty());
+    let kept = delivered(&split.working_dir);
+    for (name, body) in files() {
+        assert_eq!(file_named(&kept, &name), body.as_slice(), "{name}");
+    }
 }

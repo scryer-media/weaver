@@ -186,6 +186,9 @@ pub enum WorkingDirRenameFault {
     /// What is at the new name does not carry this job's marker.
     #[error("rename destination has a foreign ownership marker")]
     ForeignDestination,
+    /// The journal is text, and a name in it is not.
+    #[error("path contains invalid UTF-8 characters")]
+    NotUnicode,
 }
 
 /// Why it is not known which of a job's files a torrent has too.

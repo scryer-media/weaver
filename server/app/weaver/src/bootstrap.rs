@@ -15,6 +15,7 @@ use weaver_server_core::settings::Config;
 use weaver_server_core::settings::env_seed::{EnvSeedConfig, EnvSeedError};
 use weaver_server_core::settings::faults::ConfigFault;
 use weaver_server_core::{Database, StateError};
+use weaver_server_disk::store::{Disk, Location, OpenMode};
 
 pub(crate) const ENV_BOOTSTRAP_LOGIN_USERNAME: &str = "WEAVER_BOOTSTRAP_LOGIN_USERNAME";
 pub(crate) const ENV_BOOTSTRAP_LOGIN_PASSWORD: &str = "WEAVER_BOOTSTRAP_LOGIN_PASSWORD";
@@ -149,19 +150,20 @@ fn optional_unicode_env(name: &'static str) -> Result<Option<String>, BootstrapL
 }
 
 fn read_bootstrap_password_file(path: &Path) -> Result<String, BootstrapLoginError> {
-    let metadata = std::fs::metadata(path).map_err(|error| {
+    let at = Location::local(path);
+    let stat = Disk::local().stat_blocking(&at).map_err(|error| {
         BootstrapLoginError::new(format!(
             "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot read {}: {error}",
             path.display()
         ))
     })?;
-    if !metadata.is_file() {
+    if !stat.is_plain_file() {
         return Err(BootstrapLoginError::new(format!(
             "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} must name a regular file ({})",
             path.display()
         )));
     }
-    let bytes = std::fs::read(path).map_err(|error| {
+    let bytes = Disk::local().read_blocking(&at).map_err(|error| {
         BootstrapLoginError::new(format!(
             "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot read {}: {error}",
             path.display()
@@ -380,11 +382,21 @@ pub(crate) fn validate_config(config: &Config) -> Result<(), Vec<ConfigFault>> {
     config.validate()
 }
 
+// `path` with its links resolved, as this machine names it: the database,
+// the scripts folder and child processes are handed it.
+pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    Disk::local()
+        .canonicalize_blocking(&Location::local(path))?
+        .into_local()
+}
+
 pub(crate) fn ensure_runtime_directories(
     directories: &[(&str, &Path)],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let disk = Disk::local();
     for (label, dir) in directories {
-        std::fs::create_dir_all(dir).map_err(|error| {
+        let folder = Location::local(*dir);
+        disk.create_dir_all_blocking(&folder).map_err(|error| {
             std::io::Error::other(format!(
                 "cannot create {label} directory ({}): {error}",
                 dir.display()
@@ -392,10 +404,10 @@ pub(crate) fn ensure_runtime_directories(
         })?;
 
         // Verify we can actually write into the directory.
-        let probe = dir.join(".weaver-write-probe");
-        std::fs::File::create(&probe)
+        let probe = folder.join(".weaver-write-probe");
+        disk.open_blocking(&probe, OpenMode::Replace)
             .map(|_| {
-                let _ = std::fs::remove_file(&probe);
+                let _ = disk.remove_file_blocking(&probe);
             })
             .map_err(|error| {
                 std::io::Error::other(format!(

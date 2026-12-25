@@ -127,10 +127,7 @@ crate::selected_field::selected_fields! {
 pub(crate) async fn list(ctx: &Context<'_>) -> Result<OtherDevices> {
     let enabled = ctx.data::<RuntimeSecurityConfig>()?.other_devices_allowed();
     // The rows are read only when they are asked for.
-    let devices = if OtherDevicesField::Devices
-        .within(&ctx.look_ahead())
-        .exists()
-    {
+    let devices = if OtherDevicesField::Devices.asked(&ctx.look_ahead()) {
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(move || db.paired_devices(), state_error).await?
     } else {

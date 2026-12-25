@@ -547,6 +547,7 @@ impl SemanticTerminalCause {
             JobFailureCode::DiskFull
             | JobFailureCode::DiskError
             | JobFailureCode::MoveFailed
+            | JobFailureCode::NameRefused
             | JobFailureCode::ShareSendFailed => Self::DiskOrPermissionFailure,
             JobFailureCode::Shutdown => Self::Shutdown,
             JobFailureCode::OperatorCancelled

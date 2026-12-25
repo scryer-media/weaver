@@ -110,8 +110,8 @@ async fn an_unfinished_torrent_restarted_with_torrents_off_reads_as_queued() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_completed_torrent_restarted_with_torrents_off_reads_as_complete() {
     let seeded = seeded().await;
-    // Its session seeds before its completion is recorded, and a stop
-    // between the two leaves the completion to a start with torrents on.
+    // Its session seeds before its completion is written, and a stop between
+    // the two leaves the completion to a start with torrents on.
     view_once(&seeded.rig.service, seeded.job_id, |view| {
         view.completed_at_ms.is_some()
     })

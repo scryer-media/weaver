@@ -14,7 +14,7 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import type { Bandwidth, BandwidthSplit, Egress } from "@/lib/networking";
 import { SectionHeader } from "@/next/components/chrome";
 import { PrimaryButton, SecondaryButton } from "@/next/components/controls";
-import { Dialog } from "@/next/components/Dialog";
+import { Dialog, DismissButton } from "@/next/components/Dialog";
 import { FormRow } from "@/next/components/rows";
 import { formatRate } from "@/next/data/format";
 import { useNextData } from "@/next/data/next-data";
@@ -367,9 +367,9 @@ export function useSpeedLimitDialog() {
       form={{ edited }}
       footer={
         <>
-          <SecondaryButton onClick={() => setOpen(false)}>
+          <DismissButton onClick={() => setOpen(false)}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton disabled={busy || !saved} onClick={() => void save()}>
             {busy ? t("settings.saving") : t("action.apply")}
           </PrimaryButton>

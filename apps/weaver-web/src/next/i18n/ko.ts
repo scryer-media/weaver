@@ -135,8 +135,6 @@ export const nextKo: LocaleDictionary = {
   "next.storage.noneConfigured": "구성된 저장소 없음",
   "next.storage.caveat.dockerDesktop":
     "Docker Desktop 공유: Mac 기본 디스크의 값일 수 있음",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Docker Desktop의 VirtioFS 파일 공유는 공유 폴더가 어느 디스크에 있든 Mac 기본 디스크의 값을 보고합니다. 이 수치는 이 폴더의 것이 아닐 수 있습니다. Docker Desktop의 파일 공유를 gRPC FUSE로 바꾸거나 Docker Desktop 밖에서 Weaver를 실행하면 실제 디스크가 보고됩니다.",
   "next.waterfall.extractedFiles": "추출된 파일 ({{count}})",
   "next.chart.loading": "{{title}} 불러오는 중",
   "next.common.timeLeft": "남은 시간",
@@ -179,14 +177,8 @@ export const nextKo: LocaleDictionary = {
   "next.downloads.selectAllMatching": "{{count}}개 모두 선택",
   "next.downloads.selectionChanged": "선택 항목이 바뀌었습니다",
   "next.downloads.shown": "다운로드 {{total}}개 중 {{shown}}개 표시",
-  "next.downloads.loadingBody": "대기열을 불러오는 중입니다.",
   "next.downloads.emptyTitle": "활성 다운로드 없음",
-  "next.downloads.emptyBody":
-    "NZB 또는 토렌트를 추가하거나 이 목록 아무 곳에나 끌어다 놓으세요.",
-  "next.downloads.emptyBodyNzb":
-    "NZB를 추가하거나 이 목록 아무 곳에나 끌어다 놓으세요.",
   "next.downloads.noMatchTitle": "이 보기와 일치하는 항목 없음",
-  "next.downloads.noMatchBody": "검색을 지우거나 다른 필터를 선택하세요.",
   "next.downloads.selectGroup": "'{{group}}'의 다운로드 모두 선택",
   "next.downloads.dropHint": "놓으면 이 NZB 또는 토렌트 파일이 추가됩니다",
   "next.downloads.dropHintNzb": "놓으면 이 NZB 파일이 추가됩니다",
@@ -227,8 +219,7 @@ export const nextKo: LocaleDictionary = {
   "next.inspector.rate": "속도",
   "next.inspector.seedingTime": "시딩 시간",
   "next.inspector.destination": "저장 위치",
-  "next.inspector.noFiles":
-    "아직 기록된 파일이 없습니다 — 다운로드가 저장 위치에 도달하면 파일이 표시됩니다.",
+  "next.inspector.noFiles": "아직 기록된 파일이 없습니다.",
   "next.inspector.topOfQueue": "대기열 맨 앞으로",
   "next.inspector.stopScripts": "스크립트 중지",
   "next.inspector.removeDownload": "다운로드 제거",
@@ -447,8 +438,6 @@ export const nextKo: LocaleDictionary = {
   "next.completed.done": "완료",
   "next.completed.freeOn": "{{volume}}에 {{size}} 남음",
   "next.completed.freeAcross": "볼륨 {{count}}개에 {{size}} 남음",
-  "next.completed.loadingBody": "기록 페이지를 불러오는 중입니다.",
-  "next.completed.noMatchBody": "필터를 지우거나 다른 결과를 선택하세요.",
   "next.completed.items.one": "항목 {{count}}개",
   "next.completed.items.other": "항목 {{count}}개",
   "next.completed.dayTotal": "{{size}} 완료",
@@ -458,10 +447,7 @@ export const nextKo: LocaleDictionary = {
     "'삭제, 파일 유지'는 항목을 지우고 파일은 디스크에 남깁니다. '삭제'는 다운로드한 파일도 지웁니다. 둘 다 백그라운드에서 실행되며, 항목은 사라질 때까지 잠긴 채 여기에 남습니다.",
   "next.job.title": "작업",
   "next.job.missingTitle": "해당 작업 없음",
-  "next.job.missingBody":
-    "기록에서 삭제되었거나, 링크가 weaver에 없는 id를 가리킵니다.",
   "next.job.backToHistory": "기록으로 돌아가기",
-  "next.job.loadingBody": "이 작업의 상태를 불러오는 중입니다.",
   "next.job.outcomeFailed": "실패 — 불완전, 이동된 것 없음",
   "next.job.outcomePartial": "부분 완료 — 일부만 전달, 완전한 파일 이동됨",
   "next.job.partial": "부분 완료",
@@ -522,13 +508,10 @@ export const nextKo: LocaleDictionary = {
   "next.job.noSetPosted": "게시된 복구 세트 없음",
   "next.job.ofFetched": "{{size}} 중 받음",
   "next.job.setSkipped": "par2 세트 건너뜀",
-  "next.job.noStages":
-    "아직 시작된 단계가 없습니다 — 작업이 처리되기 시작하면 파이프라인이 표시됩니다.",
+  "next.job.noStages": "아직 시작된 단계가 없습니다.",
   "next.job.nothingWritten": "아직 기록된 것 없음",
   "next.job.fileCount.one": "파일 {{count}}개",
   "next.job.fileCount.other": "파일 {{count}}개",
-  "next.job.filesAppear":
-    "작업이 저장 위치에 도달하면 여기에 파일이 표시됩니다.",
   "next.job.copyPathTitle": "전체 경로 복사",
   "next.job.downloadNzb": "NZB 내려받기",
   "next.job.nzbSaved": "{{name}}의 NZB를 저장했습니다",
@@ -543,8 +526,6 @@ export const nextKo: LocaleDictionary = {
     "브라우저가 클립보드를 차단했습니다. 대신 JSON 내려받기를 사용하세요.",
   "next.support.saved": "지원 보고서를 저장했습니다.",
   "next.support.failed": "지원 보고서를 만들지 못했습니다.",
-  "next.analyzer.note": "대기열에 추가하지 않고 NZB 또는 토렌트를 검사합니다",
-  "next.analyzer.noteNzb": "대기열에 추가하지 않고 NZB를 검사합니다",
   "next.analyzer.source": "NZB, 토렌트 또는 마그넷 링크",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -558,10 +539,6 @@ export const nextKo: LocaleDictionary = {
   "next.analyzer.magnetFailed": "마그넷 링크를 분석하지 못했습니다.",
   "next.analyzer.tooLarge": "파일이 {{size}}를 초과합니다.",
   "next.analyzer.emptyTitle": "아직 분석한 항목이 없습니다",
-  "next.analyzer.emptyBody":
-    "보고서는 이름, 경로, 그룹, 메시지 ID, 패스키 없이 구조, 트래커, 경고 신호를 보여 주므로 공개적으로 붙여 넣어도 안전합니다.",
-  "next.analyzer.emptyBodyNzb":
-    "보고서는 이름, 경로, 그룹, 메시지 ID 없이 구조와 경고 신호를 보여 주므로 공개적으로 붙여 넣어도 안전합니다.",
   "next.analyzer.report": "보고서",
   "next.job.download": "내려받기",
   "next.job.downloadFileTitle": "{{name}} 내려받기",
@@ -595,8 +572,7 @@ export const nextKo: LocaleDictionary = {
   "next.job.originalTitle": "원래 NZB 제목",
   "next.job.originalTorrentName": "원래 토렌트 이름",
   "next.job.providersUsed": "사용한 공급자",
-  "next.job.providersEmpty":
-    "이 작업에는 기록되지 않았습니다 — 아직 받은 것이 없거나, weaver가 공급자별로 집계하기 전에 끝났습니다.",
+  "next.job.providersEmpty": "이 작업에는 기록되지 않았습니다.",
   "next.job.serverId": "서버 {{id}}",
   "next.job.articles.one": "기사 {{count}}개",
   "next.job.articles.other": "기사 {{count}}개",
@@ -616,7 +592,6 @@ export const nextKo: LocaleDictionary = {
     "weaver는 이 릴리스를 이전에 본 항목의 중복으로 더 이상 인식하지 않습니다. 같은 릴리스를 다시 받으면 새 항목으로 취급됩니다.",
   "next.common.yes": "예",
   "next.common.no": "아니요",
-  "next.monitoring.note": "파이프라인 부하, 공급자, 실패",
   "next.monitoring.range": "기간",
   "next.monitoring.series.downloaded": "다운로드됨",
   "next.monitoring.series.committed": "기록됨",
@@ -646,20 +621,14 @@ export const nextKo: LocaleDictionary = {
   "next.monitoring.writeQueue": "기록 대기열",
   "next.monitoring.buffered": "{{unit}} 버퍼됨",
   "next.monitoring.sampled": "5초마다 수집 · {{window}} 구간",
-  "next.monitoring.throughputNote": "초당 바이트, 다운로드 대 기록",
   "next.monitoring.segments": "기사",
-  "next.monitoring.segmentsNote": "초당 다운로드, 디코딩, 재시도",
   "next.monitoring.depths": "대기열 깊이",
-  "next.monitoring.depthsNote": "다운로드, 디코딩, 기록 전반의 적체",
-  "next.monitoring.providersNote": "연결 부하, 왕복 시간, 실패",
-  "next.monitoring.noProviders":
-    "설정된 공급자가 없습니다 — 설정 → 공급자에서 추가하세요.",
+  "next.monitoring.noProviders": "설정된 공급자가 없습니다.",
   "next.monitoring.roundTrip": "왕복 시간",
   "next.monitoring.pinnedAddress": "새 연결이 사용하는 주소",
   "next.monitoring.failuresSinceStart": "시작 이후 실패",
   "next.monitoring.connectionShare": "활성 연결 중 비율",
   "next.monitoring.failures": "실패",
-  "next.monitoring.failuresNote": "카운터 기반, 시작 이후",
   "next.monitoring.usedPercent": "{{size}} 사용 · {{percent}}%",
   "next.monitoring.allowance": "할당량 {{size}}",
   "next.logs.buffered.one": "실시간 보기 · {{count}}줄 버퍼됨",
@@ -669,13 +638,11 @@ export const nextKo: LocaleDictionary = {
   "next.logs.resumeTail": "따라가기 재개",
   "next.logs.pauseTail": "따라가기 일시정지",
   "next.logs.all": "전체",
-  "next.logs.pausedNote": "일시정지됨 — 자유롭게 스크롤",
+  "next.logs.pausedNote": "일시정지됨",
   "next.logs.following": "새 줄을 따라가는 중",
   "next.logs.disconnected": "따라가기 연결 끊김",
   "next.logs.shown": "{{total}}줄 중 {{shown}}줄 표시",
-  "next.logs.loadingBody": "최근 로그 줄을 불러오는 중입니다.",
   "next.logs.noMatch": "이 필터와 일치하는 줄이 없습니다",
-  "next.logs.noMatchBody": "검색을 지우거나 다른 수준을 선택하세요.",
   "next.logs.filter.label": "로그 수준",
   "next.logs.filter.preset.default": "기본값",
   "next.logs.filter.preset.download": "다운로드 디버그",
@@ -686,7 +653,6 @@ export const nextKo: LocaleDictionary = {
   "next.logs.filter.apply": "적용",
   "next.logs.filter.note": "재시작 전까지",
   "next.logs.filter.failed": "로그 수준을 변경하지 못했습니다: {{error}}",
-  "next.system.note": "런타임, 하드웨어, 스토리지",
   "next.system.usedOf": "{{total}} 중 {{used}}",
   "next.system.copyFailed": "클립보드에 복사하지 못했습니다.",
   "next.system.copied": "복사됨",
@@ -695,7 +661,6 @@ export const nextKo: LocaleDictionary = {
   "next.system.downloadDiagnostics": "진단 정보 다운로드",
   "next.system.collectedAt": "{{time}}에 수집",
   "next.system.unavailable": "시스템 정보를 사용할 수 없습니다",
-  "next.system.loadingBody": "데몬의 실행 정보를 읽는 중입니다.",
   "next.system.software": "소프트웨어",
   "next.system.softwareNote": "v{{version}} · {{uptime}} 동안 실행 중",
   "next.system.version": "버전",
@@ -703,7 +668,6 @@ export const nextKo: LocaleDictionary = {
   "next.system.operatingSystem": "운영체제",
   "next.system.database": "데이터베이스",
   "next.system.compute": "연산",
-  "next.system.computeNote": "디코더와 CPU",
   "next.system.decoderTier": "디코더 등급",
   "next.system.simd": "감지된 SIMD",
   "next.system.noneDetected": "감지되지 않음",
@@ -712,19 +676,16 @@ export const nextKo: LocaleDictionary = {
   "next.system.cpuQuota": "컨테이너 CPU 할당량",
   "next.system.notLimited": "제한 없음",
   "next.system.memory": "메모리",
-  "next.system.memoryNote": "호스트와 컨테이너",
   "next.system.totalMemory": "전체 메모리",
   "next.system.availableAtStartup": "시작 시 사용 가능",
   "next.system.containerLimit": "컨테이너 한도",
   "next.system.effectiveLimit": "실제 한도",
   "next.system.articleCache": "사용 중인 기사 캐시",
   "next.system.primaryStorage": "기본 스토리지",
-  "next.system.primaryStorageNote": "시작 시 측정",
   "next.system.filesystem": "파일 시스템",
   "next.system.storageClass": "스토리지 등급",
   "next.system.randomRead": "무작위 읽기 벤치마크",
   "next.system.volumes": "볼륨",
-  "next.system.volumesNote": "페이지를 불러온 시점의 쓰기 속도",
   "next.system.volumeNotMeasured": "측정 전",
   "next.system.volumeTakes": "한계 {{rate}}",
   "next.system.volumeWriting": "쓰는 중 {{rate}}",
@@ -733,12 +694,10 @@ export const nextKo: LocaleDictionary = {
   "next.system.volumeBufferedOf": "버퍼 {{size}} / {{limit}}",
   "next.system.noVolumes": "아직 기록된 내용이 없습니다.",
   "next.system.configuredStorage": "설정된 스토리지",
-  "next.system.configuredStorageNote": "내보낸 보고서에서는 경로가 숨겨집니다",
   "next.system.noStorage": "아직 설정된 저장 위치가 없습니다.",
   "next.system.storageFallback": "스토리지",
   "next.settings.panel.general": "일반",
   "next.settings.panel.servers": "공급자",
-  "next.settings.panel.serversNote": "우선순위 순서로 시도",
   "next.settings.panel.shares": "SMB 공유",
   "next.settings.panel.security": "보안",
   "next.settings.panel.rss": "RSS",
@@ -750,17 +709,9 @@ export const nextKo: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "작업",
   "next.settings.panel.secrets": "비밀 값",
   "next.secrets.secret": "비밀 값",
-  "next.secrets.note":
-    "값은 이름과 함께 암호화되어 저장되며 다시 표시되지 않습니다. 스크립트 입력은 이름으로 비밀 값을 연결하므로, 여기서 바꾸면 연결한 모든 작업에 적용됩니다.",
   "next.secrets.name": "이름",
-  "next.secrets.nameHelp":
-    "스크립트 입력이 이 비밀 값을 고를 때 쓰는 이름입니다. 대소문자를 구분하지 않고 고유해야 합니다.",
   "next.secrets.nameInvalid": "비밀 값의 이름은 128바이트 이하로 지정하세요.",
   "next.secrets.value": "값",
-  "next.secrets.valueHelp":
-    "암호화되어 저장됩니다. 저장한 뒤에는 다시 표시되지 않습니다.",
-  "next.secrets.valueKeepHelp":
-    "비워 두면 저장된 값을 유지하고, 새 값을 입력하면 바꿉니다.",
   "next.secrets.valueSaved": "저장됨 · 비워 두면 유지",
   "next.secrets.valueRequired": "저장할 값을 입력하세요.",
   "next.secrets.usedBy": "사용처",
@@ -777,7 +728,6 @@ export const nextKo: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "실행 기록",
   "next.settings.panel.watchFolder": "감시 폴더",
   "next.settings.panel.torrents": "토렌트",
-  "next.settings.panel.torrentsNote": "시딩 및 연결",
   "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "백업",
   "next.settings.beta": "베타",
@@ -788,7 +738,6 @@ export const nextKo: LocaleDictionary = {
   "next.settings.searchOpenPanel": "{{panel}} 열기",
   "next.settings.searchOpenNow": "열려 있음",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "모든 설정 패널을 검색하는 중입니다.",
   "next.settings.revert": "되돌리기",
   "next.settings.discard": "버리기",
   "next.settings.keepEditing": "계속 편집",
@@ -796,38 +745,20 @@ export const nextKo: LocaleDictionary = {
   "next.settings.saved": "저장됨",
   "next.settings.saveFailed": "이 설정을 저장하지 못했습니다.",
   "next.settings.noPanel": "해당 설정 패널이 없습니다",
-  "next.settings.noPanelBody": "탐색 메뉴의 설정 목록에서 하나를 고르세요.",
-  "next.settings.loadingBody": "설정을 가져오는 중입니다.",
   "next.settings.nothingHere": "여기에는 설정할 항목이 없습니다",
   "next.settings.noMatch": '"{{search}}"와 일치하는 설정이 없습니다',
-  "next.settings.nothingHereBody": "이 패널에는 아직 설정이 없습니다.",
-  "next.settings.noMatchBody":
-    "다른 검색어를 입력하거나 검색을 지워 이 페이지를 보세요.",
   "next.settings.nothingConfigured": "아직 설정된 항목이 없습니다.",
   "next.general.duplicateAction.accept": "수락",
   "next.general.duplicateAction.warn": "경고",
   "next.general.duplicateAction.pause": "일시 중지",
   "next.general.duplicateAction.block": "차단",
   "next.general.duplicate.strictActive": "같은 릴리스, 이미 있음",
-  "next.general.duplicate.strictActiveHelp":
-    "지금 다운로드 중이거나 성공적으로 완료된 동일한 NZB.",
   "next.general.duplicate.strictFailed": "같은 릴리스, 이전에 실패",
-  "next.general.duplicate.strictFailedHelp":
-    "이전 시도가 실패했거나 취소된 동일한 NZB.",
   "next.general.duplicate.layoutActive": "같은 기사 구성, 이미 있음",
-  "next.general.duplicate.layoutActiveHelp":
-    "진행 중이거나 완료된 작업과 같은 기사를 게시하는 다른 NZB.",
   "next.general.duplicate.layoutFailed": "같은 기사 구성, 이전에 실패",
-  "next.general.duplicate.layoutFailedHelp":
-    "실패한 시도와 같은 기사를 게시하는 다른 NZB.",
   "next.general.duplicate.articleSet": "겹치는 기사 집합",
-  "next.general.duplicate.articleSetHelp":
-    "weaver가 이미 본 항목과 일부가 겹침.",
   "next.general.duplicate.normalizedName": "같은 정규화 이름",
-  "next.general.duplicate.normalizedNameHelp":
-    "대소문자, 공백, 태그를 제거하면 이름이 일치하는 릴리스.",
   "next.general.language": "언어",
-  "next.general.languageHelp": "이 브라우저에만 적용됩니다.",
   "next.shell.theme": "테마",
   "next.shell.docs": "문서",
   "next.shell.social": "커뮤니티",
@@ -865,8 +796,6 @@ export const nextKo: LocaleDictionary = {
   "next.general.interface": "인터페이스",
   "next.general.updates": "업데이트",
   "next.general.checkForUpdates": "업데이트 확인",
-  "next.general.checkForUpdatesHelp":
-    "Weaver는 6시간마다 새 릴리스를 확인합니다.",
   "next.general.checkNow": "지금 확인",
   "next.general.defaultApp": ".nzb 파일의 기본 앱",
   "next.general.defaultAppTorrents": ".nzb, .torrent 및 마그넷 링크의 기본 앱",
@@ -881,8 +810,6 @@ export const nextKo: LocaleDictionary = {
   "next.general.attempts": "회",
   "next.general.propagationDelay": "전파 대기 시간",
   "next.general.maxConcurrentNzbs": "최대 동시 NZB 수",
-  "next.general.maxConcurrentNzbsHelp":
-    "시작부터 복구, 압축 해제 및 최종 완료까지 Usenet NZB 수를 제한합니다. 모든 제공업체에 공통으로 적용됩니다.",
   "next.status.wait.nzb_slot": "NZB 슬롯 대기 중",
   "next.status.wait.disk_space": "디스크 공간 부족",
   "next.status.wait.disk_space_need":
@@ -914,18 +841,12 @@ export const nextKo: LocaleDictionary = {
   "next.status.diskLeft": "디스크에 쓰는 중: {{volume}}에 쓸 {{left}} 남음",
   "next.attention.slowDisk": "대상 디스크가 느립니다: {{rate}}로 쓰는 중",
   "next.attention.slowDiskUnmeasured": "대상 디스크가 느립니다",
-  "next.general.propagationDelayHelp":
-    "모든 기사가 서버에 도달하도록 새 NZB의 시작을 이 시간만큼 보류합니다.",
   "next.general.seconds": "초",
   "next.general.srrdb": "SRRDB 릴리스 조회",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "난독화된 아카이브 멤버의 경우 CRC32 체크섬만 공개 SRRDB 색인에 보내 릴리스 이름을 복원합니다.",
   "next.general.unacceptableExtensions": "허용하지 않는 확장자",
-  "next.general.unacceptableExtensionsHelp":
-    "쉼표로 구분합니다. 이 중 하나를 포함한 완료된 다운로드의 처리는 아래 동작으로 정해집니다.",
   "next.general.unwantedExtensionAction": "허용하지 않는 확장자 처리",
-  "next.general.unwantedExtensionActionHelp":
-    "목록에 있는 파일은 압축 파일로 열지 않습니다. '작업 실패'는 다운로드를 거부하고, '원치 않는 파일만 삭제'는 해당 파일을 지우고 나머지를 부분 완료로 전달합니다.",
   "next.general.unwantedExtensionAction.fail": "작업 실패",
   "next.general.unwantedExtensionAction.delete": "원치 않는 파일만 삭제",
   "next.archivePasswords.title": "압축 파일 비밀번호",
@@ -937,23 +858,14 @@ export const nextKo: LocaleDictionary = {
   "next.archivePasswords.file": "비밀번호 파일",
   "next.archivePasswords.password": "압축 파일 비밀번호",
   "next.general.storage": "저장소",
-  "next.general.dataDirHelp":
-    "서비스 시작 시 정해지며, 데이터베이스와 기본 폴더가 여기에 있습니다.",
   "next.general.workingDir": "작업 디렉터리",
-  "next.general.workingDirHelp":
-    "후처리 전에 다운로드를 조립하는 곳입니다. 비워 두면 데이터 디렉터리를 사용합니다.",
   "next.general.completeDir": "완료 디렉터리",
-  "next.general.completeDirHelp":
-    "대상을 따로 지정하지 않은 카테고리는 이 안에 폴더가 만들어집니다.",
   "next.general.cleanup": "압축 해제 후 정리",
-  "next.general.cleanupHelp":
-    "릴리스 압축 해제에 성공하면 아카이브와 복구 파일을 삭제합니다.",
   "next.general.deleteFailedJobFiles":
     "유지 관리 중 실패한 작업의 불완전한 파일 삭제",
   "next.general.historyRetentionDays": "기록 보관 기간(일)",
-  "next.general.historyRetentionDaysHelp":
-    "이보다 오래된 항목은 기록에서 사라지며, 파일은 디스크에 남습니다. 0이면 기록을 영구 보관합니다.",
   "next.general.days": "일",
+  "next.general.forever": "영구",
   "next.historyArchive.action": "기록만 남기기",
   "next.historyArchive.title": "기록만 남기기",
   "next.historyArchive.body":
@@ -984,8 +896,6 @@ export const nextKo: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "실패",
   "next.historyArchive.outcome.NOT_FINISHED": "완료되지 않음",
   "next.general.duplicates": "중복",
-  "next.general.duplicatesNote":
-    "새 NZB가 weaver가 이미 본 항목과 일치할 때의 동작",
   "next.weekday.mon": "월요일",
   "next.weekday.tue": "화요일",
   "next.weekday.wed": "수요일",
@@ -1022,38 +932,26 @@ export const nextKo: LocaleDictionary = {
   "next.schedules.days": "요일",
   "next.schedules.action": "동작",
   "next.schedules.label": "레이블",
-  "next.schedules.empty":
-    "아직 일정이 없습니다. Weaver는 작업이 있으면 언제든 다운로드합니다.",
+  "next.schedules.empty": "아직 일정이 없습니다.",
   "next.schedules.add": "일정 추가",
   "next.schedules.enabledAria": "{{time}} 일정 사용",
   "next.schedules.schedule": "일정",
   "next.schedules.remove": "일정 삭제",
   "next.schedules.when": "언제",
-  "next.schedules.daysHelp": "요일을 하나도 선택하지 않으면 매일 실행합니다.",
   "next.schedules.whatHappens": "동작 내용",
-  "next.schedules.speedLimitHelp": "초당 메비바이트.",
-  "next.schedules.labelHelp":
-    "선택 사항. 표에 표시되어 두 항목을 하나의 시간대로 읽을 수 있게 합니다.",
   "next.schedules.labelPlaceholder": "비혼잡 시간 시작",
   "next.schedules.enabled": "사용",
   "next.schedules.removeBody":
     "대기열은 현재 상태를 그대로 유지하며, 다른 것은 바뀌지 않습니다.",
   "next.categories.nameRequired": "카테고리에는 이름이 필요합니다.",
-  "next.categories.note": "저장 위치를 비워 두면 완료 폴더",
   "next.categories.name": "이름",
   "next.categories.destination": "저장 위치",
   "next.categories.aliases": "다른 이름",
-  "next.categories.empty": "아직 카테고리가 없습니다. 아래에서 추가하세요.",
+  "next.categories.empty": "아직 카테고리가 없습니다.",
   "next.categories.add": "카테고리 추가",
   "next.categories.category": "카테고리",
   "next.categories.remove": "카테고리 삭제",
-  "next.categories.nameHelp":
-    "대기열, 사이드바, 인덱서에서 이 카테고리를 부르는 이름입니다.",
-  "next.categories.destinationHelp": "비워 두면 {{path}}을(를) 사용합니다.",
-  "next.categories.completedFolder": "완료 폴더",
   "next.categories.namePlaceholder": "<이름>",
-  "next.categories.aliasesHelp":
-    "인덱서가 이 이름 대신 보낼 수 있는 쉼표로 구분된 이름입니다.",
   "next.categories.removeBody":
     "이미 {{name}}에 분류된 다운로드는 폴더를 유지하고, 새 다운로드는 완료 폴더에 저장됩니다.",
   "next.watchFolder.polling": "폴링",
@@ -1061,18 +959,10 @@ export const nextKo: LocaleDictionary = {
   "next.watchFolder.folderRequired": "감시를 켜기 전에 폴더를 선택하세요.",
   "next.watchFolder.saveFailed": "감시 폴더를 저장하지 못했습니다.",
   "next.watchFolder.watching": "감시",
-  "next.watchFolder.watchingHelp":
-    "실시간은 파일 시스템 이벤트를 사용하고, 폴링은 주기적으로 폴더를 다시 읽습니다. 네트워크 공유는 보통 폴링이 필요합니다.",
   "next.watchFolder.folder": "폴더",
-  "next.watchFolder.folderHelp":
-    "여기에 넣은 모든 .nzb는 대기열에 추가된 뒤 다른 곳으로 옮겨집니다.",
   "next.watchFolder.pollInterval": "폴링 간격",
   "next.watchFolder.settleTime": "안정화 대기 시간",
-  "next.watchFolder.settleTimeHelp":
-    "쓰는 중인 NZB가 대기열에 들어가지 않도록, 파일 변경이 멈춘 뒤 읽기 전에 이만큼 기다립니다.",
   "next.watchFolder.categoryFromSubfolder": "하위 폴더로 카테고리 지정",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "watch/tv 안의 파일은 tv 카테고리로 대기열에 추가됩니다.",
   "next.watchFolder.pauseScanning": "스캔 일시 중지",
   "next.watchFolder.lastScan": "마지막 스캔",
   "next.watchFolder.lastScanNote": "{{found}}개 중 {{queued}}개 대기열 추가",
@@ -1109,18 +999,14 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.type": "유형",
   "next.proxies.endpoint": "엔드포인트",
   "next.proxies.host": "호스트",
-  "next.proxies.endpointHelp":
-    "Endpoint = host:port 줄을 그대로 붙여 넣어도 됩니다.",
   "next.proxies.port": "포트",
   "next.proxies.timeout": "시간 제한",
   "next.proxies.enabled": "사용",
-  "next.proxies.storedKeep": "저장됨. 비워 두면 그대로 유지합니다.",
   "next.proxies.optional": "선택 사항.",
   "next.proxies.privateKey": "개인 키",
   "next.proxies.peerPublicKey": "피어 공개 키",
   "next.proxies.presharedKey": "사전 공유 키",
   "next.proxies.addresses": "인터페이스 주소",
-  "next.proxies.addressesHelp": "한 줄에 하나씩(예: 10.6.0.2/32).",
   "next.dns.needsServer": "DNS 서버를 하나 이상 추가하세요.",
   "next.proxies.resolvedBy": "확인 주체",
   "next.dns.who": "응답 주체",
@@ -1137,8 +1023,6 @@ export const nextKo: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC 끔",
   "next.dns.trust.VALIDATE": "DNSSEC 켬",
   "next.dns.tooMany": "DNS 서버는 최대 {{count}}개입니다.",
-  "next.dns.orderHelp":
-    "서버는 위에서부터 이 순서대로 질의합니다. 최대 {{count}}개입니다.",
   "next.dns.badAddress":
     "DNS 서버 {{number}}에는 IP 주소가 필요하며, 포트는 기본값이 아닐 때만 적습니다.",
   "next.dns.badUrl":
@@ -1148,19 +1032,10 @@ export const nextKo: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS 서버 {{number}}의 TLS 이름이 올바른 호스트 이름이 아닙니다.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "저장된 DNS 서버 목록과 프로필입니다. 프록시 이름 프로필은 주소가 이름인 프록시를 찾으며, 프록시 편집기에서 고릅니다. 각 경로는 편집기에서 고른 경로 프로필 하나를 따릅니다. 변경은 다음 조회부터 적용됩니다.",
   "next.dns.who.SYSTEM": "시스템",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "호스트",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "호스트가 이 프록시를 조회합니다. 체인 안에서는 이 프록시를 실어 나르는 프록시가 조회합니다.",
   "next.dns.profiles.hostName": "호스트",
-  "next.dns.whoHelp.SYSTEM":
-    "호스트 자체 리졸버가 다른 프로그램과 마찬가지로 응답합니다.",
-  "next.dns.whoHelp.PROXY":
-    "SOCKS5, HTTP, SSH 프록시에는 이름을 그대로 넘깁니다. WireGuard 프록시는 자체 DNS 서버에 터널을 통해 묻습니다.",
-  "next.dns.whoHelp.WEAVER": "Weaver가 저장된 목록의 서버에 순서대로 묻습니다.",
   "next.dns.list": "서버 목록",
   "next.dns.listChoose": "목록 선택",
   "next.dns.listNew": "새 목록",
@@ -1168,11 +1043,7 @@ export const nextKo: LocaleDictionary = {
   "next.dns.transit": "경로",
   "next.dns.transit.EGRESS": "출구 경유",
   "next.dns.transit.PROXY": "프록시 경유",
-  "next.dns.transitHelp":
-    "프록시 경유는 레그의 활성 프록시 마지막 홉을 통해 묻습니다. 프록시가 없는 레그나 단계는 출구에서 묻습니다.",
   "next.dns.systemFallback": "프록시가 없는 레그에서는 시스템에 묻기",
-  "next.dns.systemFallbackHelp":
-    "끄면 직접 레그나 직접 대체 경로가 있는 경로는 이 프로필을 쓸 수 없습니다.",
   "next.dns.systemFallbackOn": "프록시를 쓰지 않는 곳에서는 시스템",
   "next.dns.routeNeedsWireGuard":
     "여기서는 WireGuard 프록시의 응답만 검증할 수 있으므로, 이 경로의 모든 레그는 WireGuard 프록시에서 끝나야 하며 직접 레그나 직접 대체 경로가 없어야 합니다.",
@@ -1217,8 +1088,6 @@ export const nextKo: LocaleDictionary = {
     "DNS 프로필 {{name}}을(를) 삭제할까요? 경로가 아직 따르는 프로필은 삭제할 수 없습니다.",
   "next.dns.profiles.nameRequired": "프로필 이름을 입력하세요.",
   "next.dns.profiles.builtIn": "기본 제공",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver가 저장된 목록의 서버에 이그레스에서 순서대로 묻습니다.",
   "next.dns.nameProfiles.deleteBody":
     "DNS 프로필 {{name}}을(를) 삭제할까요? 프록시가 아직 사용하는 프로필은 삭제할 수 없습니다.",
   "next.dns.nameProfiles.add": "프록시 이름 프로필 추가",
@@ -1241,18 +1110,11 @@ export const nextKo: LocaleDictionary = {
   "next.dns.test.ownWire": "이 행이 쓰는 프로토콜",
   "next.dns.test.signaturesValidated": "서명 검증됨",
   "next.proxies.tunnelDns": "DNS 서버",
-  "next.proxies.tunnelDnsHelp":
-    "터널 자체 DNS 서버로, 한 줄에 IP 주소 하나씩 입력합니다. 경로의 DNS 프로필이 프록시 응답일 때 응답합니다.",
   "next.proxies.tunnelDnsBad": "터널 DNS 서버는 IP 주소여야 합니다.",
   "next.proxies.dnsProfileNumber": "DNS 프로필 #{{id}}",
   "next.proxies.dnsProfileDetail": "{{name}}(으)로 찾음",
-  "next.proxies.dnsProfileHelp":
-    "이 프록시의 주소가 이름일 때 조회하는 데 씁니다.",
   "next.proxies.dnsProfile": "이 프록시를 찾는 방법",
-  "next.proxies.mtuHelp": "비워 두면 {{value}}을(를) 사용합니다.",
   "next.proxies.keepalive": "킵얼라이브",
-  "next.proxies.keepaliveHelp":
-    "비워 두면 {{seconds}}초를 사용하며, 0이면 끕니다.",
   "next.proxies.natpmp": "NAT-PMP 포트 포워딩",
   "next.proxies.forwardedPort": "포워딩된 포트",
   "next.proxies.i2pMode": "라우터",
@@ -1327,14 +1189,12 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "송신 홉 수 편차",
   "next.proxies.username": "사용자 이름",
   "next.proxies.password": "비밀번호",
-  "next.proxies.sshKeyHelp": "Ed25519 또는 ML-DSA(ssh-mldsa44-ed25519) 키.",
   "next.proxies.passphrase": "키 암호",
   "next.proxies.connection": "연결",
   "next.proxies.tunnel": "터널",
   "next.proxies.credentials": "자격 증명",
-  "next.proxies.secretsNote": "비밀 정보는 쓰기 전용으로 저장됩니다",
   "next.proxies.lastTest": "마지막 테스트",
-  "next.proxies.empty": "프록시가 없습니다. 공급자는 직접 연결합니다.",
+  "next.proxies.empty": "프록시가 없습니다.",
   "next.proxies.add": "프록시 추가",
   "next.proxies.testVia": "테스트",
   "next.proxies.proxy": "프록시",
@@ -1375,22 +1235,14 @@ export const nextKo: LocaleDictionary = {
   "next.security.keyNameRequired": "키를 사용할 대상의 이름을 붙이세요.",
   "next.security.keyCreateFailed": "키를 만들지 못했습니다.",
   "next.security.listenAddress": "수신 주소",
-  "next.security.listenHelp":
-    "Weaver는 기본적으로 이 컴퓨터에서만 접근할 수 있는 127.0.0.1에서 응답합니다. 모든 인터페이스에서 받으려면 0.0.0.0을 사용하세요. 다음 재시작 때 적용됩니다.",
   "next.security.listenPinnedHelp":
     "weaver 환경의 {{variable}}에 의해 고정되어 있습니다. 배포 설정에서 변경하세요.",
   "next.security.listenPlaceholder": "{{address}}(기본값)",
   "next.security.browserAccess": "브라우저 접근",
   "next.security.accessPinnedHelp":
     "weaver 환경의 {{variable}}에서 관리합니다.",
-  "next.security.accessHelp":
-    "로그인 없이 웹 인터페이스를 사용할 수 있는 대상입니다.",
   "next.security.trustedNetworks": "신뢰할 수 있는 네트워크",
-  "next.security.trustedNetworksHelp":
-    "한 줄에 CIDR 하나. 이 범위 안의 브라우저는 로그인을 건너뜁니다.",
   "next.security.mcpEnabled": "MCP 서버 허용",
-  "next.security.mcpEnabledHelp":
-    "API 키가 있는 에이전트가 /mcp에서 운영자 스킬의 작업을 실행할 수 있게 합니다.",
   "next.security.signIn": "로그인",
   "next.security.signedInAs": "{{name}}(으)로 로그인됨",
   "next.security.notConfigured": "설정되지 않음",
@@ -1402,13 +1254,11 @@ export const nextKo: LocaleDictionary = {
   "next.security.setUpLogin": "로그인 설정",
   "next.security.networkAccess": "네트워크 접근",
   "next.security.apiKeys": "API 키",
-  "next.security.keysNote": "만들 때 한 번만 표시됩니다",
   "next.security.name": "이름",
   "next.security.scope": "범위",
   "next.security.created": "생성",
   "next.security.lastUsed": "마지막 사용",
-  "next.security.keysEmpty":
-    "API 키가 없습니다. Sonarr, Radarr, NZBGet 호환 인터페이스는 각각 하나씩 필요합니다.",
+  "next.security.keysEmpty": "API 키가 없습니다.",
   "next.security.addKey": "API 키 추가",
   "next.security.never": "없음",
   "next.security.revoke": "폐기",
@@ -1424,11 +1274,8 @@ export const nextKo: LocaleDictionary = {
   "next.security.newPassword": "새 비밀번호",
   "next.security.repeatNewPassword": "새 비밀번호 확인",
   "next.security.newKey": "새 API 키",
-  "next.security.newKeyNote": "한 번만 볼 수 있습니다",
   "next.security.createKey": "키 만들기",
   "next.security.key": "키",
-  "next.security.scopeHelp":
-    "읽기는 대기열 보기, 제어는 작업 추가와 삭제, 관리는 설정 변경까지 할 수 있습니다.",
   "next.security.keyCreated": "API 키를 만들었습니다",
   "next.security.copied": "복사됨",
   "next.security.copyFailed": "복사하지 못했습니다. Ctrl+C 또는 ⌘C를 누르세요",
@@ -1447,7 +1294,6 @@ export const nextKo: LocaleDictionary = {
     "아직 {{name}}을(를) 사용하는 모든 것이 즉시 작동을 멈춥니다.",
   "next.security.thisKey": "이 키",
   "next.security.checkTitle": "비밀번호 확인",
-  "next.security.checkNote": "15분마다 한 번 확인합니다",
   "next.security.checkCancel": "취소",
   "next.security.checkContinue": "계속",
   "next.security.checking": "확인 중…",
@@ -1456,7 +1302,6 @@ export const nextKo: LocaleDictionary = {
   "next.security.checkFailed": "비밀번호가 올바르지 않습니다.",
   "next.security.checkUnreachable":
     "비밀번호를 확인하기 위해 Weaver에 연결할 수 없습니다.",
-  "next.security.passwordHelp": "비밀번호를 바꾸면 모든 세션이 로그아웃됩니다.",
   "next.security.signOutEverywhere": "모든 곳에서 로그아웃",
   "next.security.signOutEverywhereTitle": "모든 브라우저 로그아웃",
   "next.security.signOutEverywhereBody":
@@ -1467,19 +1312,11 @@ export const nextKo: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver는 아직 이 주소에서 수신 중입니다. 저장한 주소는 다음 재시작 때 적용됩니다.",
   "next.security.rememberedNetworks": "로그인 유지 허용 네트워크",
-  "next.security.rememberedNetworksHelp":
-    "이 범위의 브라우저는 로그인할 때 로그인 유지를 사용할 수 있습니다. 한 줄에 CIDR 하나, 비워 두면 모든 클라이언트를 허용합니다.",
   "next.security.trustedProxies": "신뢰하는 프록시",
-  "next.security.trustedProxiesHelp":
-    "전달 헤더는 이 주소 또는 CIDR에서만 신뢰합니다. 직접 운영하는 프록시만 입력하세요.",
   "next.security.thisBrowser": "이 브라우저",
-  "next.security.connectionHelp":
-    "연결의 피어 주소와 weaver가 그로부터 확인한 클라이언트 주소입니다.",
   "next.security.headersIgnored": "전달 헤더가 무시되었습니다.",
   "next.security.unknown": "알 수 없음",
   "next.security.draft": "초안",
-  "next.security.draftHelp":
-    "저장하지 않은 변경 사항의 결과로, 입력하는 동안 weaver가 확인합니다.",
   "next.security.draftResolves":
     "{{networks}}에서 로그인 유지, 신뢰하는 프록시: {{proxies}}.",
   "next.security.anyClient": "모든 클라이언트",
@@ -1508,36 +1345,24 @@ export const nextKo: LocaleDictionary = {
     "복원 준비됨 · 기록에 다운로드 {{count}}개 · 적용하려면 weaver를 다시 시작하세요",
   "next.backup.restored.one": "기록에서 다운로드 {{count}}개를 복원했습니다",
   "next.backup.restored.other": "기록에서 다운로드 {{count}}개를 복원했습니다",
-  "next.backup.theDataDirectory": "데이터 디렉터리",
   "next.backup.archive": "아카이브",
-  "next.backup.archiveHelp":
-    "이 컴퓨터나 다른 컴퓨터에서 백업이 만든 .enc 파일입니다.",
   "next.backup.noFile": "선택한 파일 없음",
   "next.backup.chooseFile": "파일 선택",
   "next.backup.password": "비밀번호",
-  "next.backup.dataDirHelp":
-    "복원한 데이터베이스와 상태를 이 컴퓨터의 어디에 기록할지 정합니다.",
+  "next.backup.passwordWarning":
+    "아카이브는 이 비밀번호로 암호화됩니다. Weaver는 비밀번호를 복구해 줄 수 없습니다.",
   "next.backup.intermediateDir": "중간 디렉터리",
-  "next.backup.blankUses": "비워 두면 {{path}}을(를) 사용합니다.",
   "next.backup.readTheArchive": "아카이브 확인",
-  "next.backup.readTheArchiveHelp":
-    "Weaver가 아카이브를 검사하고, 복원하기 전에 복원 시 무엇이 바뀌는지 알려 줍니다.",
   "next.backup.checking": "확인 중…",
   "next.backup.restoreAvailable": "복원 가능",
   "next.backup.restoreUnavailable": "복원 불가",
   "next.backup.readArchive": "아카이브 읽기",
   "next.backup.restore": "복원",
-  "next.backup.restoreHelp":
-    "이 컴퓨터의 설정, 공급자, 카테고리, 기록을 아카이브의 내용으로 바꿉니다.",
   "next.backup.restoreFromArchive": "아카이브에서 복원",
-  "next.backup.exportNote": "설정, 공급자, 카테고리, 일정, 기록",
-  "next.backup.passwordHelp":
-    "아카이브는 이 비밀번호로 암호화됩니다. Weaver는 비밀번호를 복구해 줄 수 없습니다.",
   "next.backup.confirmPassword": "비밀번호 확인",
   "next.backup.stagedRestore": "준비된 복원",
   "next.backup.waitingRestart": "재시작 대기 중",
   "next.backup.lastAttemptFailed": "마지막 시도가 실패했습니다",
-  "next.backup.restoreNote": "서비스를 다음에 시작할 때 적용",
   "next.backup.holds": "이 아카이브의 내용",
   "next.backup.keyIncompatibleNote": "키 호환 안 됨",
   "next.backup.taken": "생성",
@@ -1568,11 +1393,7 @@ export const nextKo: LocaleDictionary = {
   "next.postProcessing.execution": "실행",
   "next.postProcessing.strictOn": "엄격한 보안이 켜져 있음",
   "next.postProcessing.runScripts": "스크립트 실행",
-  "next.postProcessing.runScriptsHelp":
-    "끄면 weaver가 스크립트를 찾기만 하고 실행하지는 않습니다.",
   "next.postProcessing.concurrency": "동시 스크립트",
-  "next.postProcessing.concurrencyHelp":
-    "모든 다운로드와 이벤트를 통틀어 동시에 실행할 수 있는 스크립트 수. 한 다운로드의 스크립트는 지금처럼 차례대로 실행됩니다.",
   "next.postProcessing.grace": "종료 유예 시간",
   "next.postProcessing.interpreters": "인터프리터",
   "next.scriptRuntime.autoUpdate": "자동 업데이트",
@@ -1616,13 +1437,8 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "제공되지 않는 버전입니다.",
   "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
     "데이터 디렉터리를 읽거나 쓸 수 없습니다.",
-  "next.postProcessing.interpretersNote":
-    "비워 두면 데몬의 PATH에 있는 것을 사용",
   "next.postProcessing.directory": "스크립트 디렉터리",
-  "next.postProcessing.directoryNote": "데몬 자체 파일 시스템에서 읽음",
   "next.postProcessing.directoryLabel": "디렉터리",
-  "next.postProcessing.directoryHelp":
-    "스크립트는 여기에서 찾습니다. Weaver는 스크립트를 업로드, 편집, 삭제하지 않습니다.",
   "next.postProcessing.change": "변경",
   "next.postProcessing.script": "스크립트",
   "next.postProcessing.timeout": "제한 시간",
@@ -1634,28 +1450,17 @@ export const nextKo: LocaleDictionary = {
   "next.postProcessing.moveUp": "위로 이동",
   "next.postProcessing.moveDown": "아래로 이동",
   "next.postProcessing.adapter": "어댑터",
-  "next.postProcessing.discoveredEmpty":
-    "스크립트를 찾을 수 없습니다. 스크립트 디렉터리에 넣고 새로 고치세요.",
+  "next.postProcessing.discoveredEmpty": "스크립트를 찾을 수 없습니다.",
   "next.postProcessing.problems": "읽을 수 없는 스크립트",
   "next.postProcessing.changeDirTitle": "스크립트 디렉터리 변경",
   "next.postProcessing.changeDirConfirm": "디렉터리 변경",
   "next.postProcessing.changeDirBody":
     "새 디렉터리의 같은 이름이 연결해 둔 스크립트와 같다고 볼 수 없으므로 모든 스크립트 작업이 꺼집니다. 저장된 내용은 모두 유지됩니다. 디스크의 파일은 건드리지 않습니다.",
   "next.postProcessing.events": "이벤트 스크립트와 출력 보존",
-  "next.postProcessing.eventsNote":
-    "한 다운로드의 대기열 이벤트는 한 번에 하나씩 실행",
   "next.postProcessing.eventTimeout": "기본 이벤트 제한 시간",
-  "next.postProcessing.eventTimeoutHelp":
-    "대기열, 스캔, 일정, 피드 스크립트 작업에 자체 제한 시간이 없을 때 사용됩니다.",
   "next.postProcessing.fileEventInterval": "파일 이벤트 간격",
-  "next.postProcessing.fileEventIntervalHelp":
-    "한 다운로드에서 파일 이벤트 사이의 최소 시간입니다. 0은 제한하지 않고, -1은 끕니다. 다이렉트 스토어 다운로드에는 스크립트가 살펴볼 압축 파일이 없을 수 있습니다.",
   "next.postProcessing.outputRuns": "다운로드당 보존 실행 수",
-  "next.postProcessing.outputRunsHelp":
-    "각 다운로드와 각 스캔, 일정, 피드마다 보존하는 최신 실행 수입니다.",
   "next.postProcessing.outputFailedRuns": "실패한 실행 보존",
-  "next.postProcessing.outputFailedRunsHelp":
-    "다운로드마다 그 수를 넘어서도 보존되는 실패한 실행 수로, 실패를 계속 확인할 수 있습니다.",
   "next.postProcessing.outputLoweringDeletes":
     "이 값을 낮추면 저장하는 즉시 모든 다운로드의 오래된 실행이 삭제됩니다.",
   "next.postProcessing.outputTruncatedChip": "잘림",
@@ -1665,21 +1470,14 @@ export const nextKo: LocaleDictionary = {
   "next.postProcessing.kindFeed": "피드",
   "next.postProcessing.kindRule": "규칙",
   "next.postProcessing.instances": "작업",
-  "next.postProcessing.instancesNote":
-    "모든 카테고리용 작업이 카테고리 전용 작업보다 먼저 실행됩니다",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "모든 카테고리용 작업은 카테고리 전용 작업이 없을 때만 실행됩니다",
   "next.postProcessing.noInstances": "아직 작업이 없습니다.",
   "next.postProcessing.createInstance": "작업 추가",
   "next.postProcessing.chooseScript": "스크립트 선택",
   "next.postProcessing.queueEvent": "대기열 이벤트",
   "next.postProcessing.instanceName": "작업 이름",
-  "next.postProcessing.instanceNameHelp": "비워 두면 스크립트 이름을 씁니다.",
   "next.postProcessing.inputs": "입력",
   "next.postProcessing.noInputs": "이 작업에는 입력이 없습니다.",
   "next.postProcessing.secret": "비밀 값",
-  "next.postProcessing.secretLinkHelp":
-    "설정 · 스크립트 · 비밀 값에서 연결합니다. 스크립트는 실행할 때 값을 받으며, 여기에는 표시되지 않습니다.",
   "next.postProcessing.chooseSecret": "비밀 값 선택",
   "next.postProcessing.noSecret": "비밀 값 없음",
   "next.postProcessing.createSecret": "새 비밀 값 만들기…",
@@ -1697,8 +1495,6 @@ export const nextKo: LocaleDictionary = {
     "이 작업에 같은 이름의 입력이 이미 있습니다.",
   "next.postProcessing.runPolicy": "실행 방법",
   "next.postProcessing.categories": "카테고리",
-  "next.postProcessing.categoriesHelp":
-    "이 카테고리의 다운로드에만 실행됩니다. 아무것도 고르지 않으면 모든 카테고리에 실행됩니다.",
   "next.postProcessing.everyCategory": "모든 카테고리",
   "next.postProcessing.noCategories": "정의된 카테고리가 없습니다",
   "next.postProcessing.runTimes": "실행 시각",
@@ -1706,10 +1502,6 @@ export const nextKo: LocaleDictionary = {
     "이 작업의 실행 시각을 지정하거나 시작 시 실행을 켜십시오.",
   "next.postProcessing.runTimeInvalid":
     "{{time}}은(는) 시각이 아닙니다. HH:MM 또는 매시간을 뜻하는 *:MM을 사용하십시오.",
-  "next.postProcessing.runModeHelp":
-    "블로킹은 끝날 때까지 기다린 뒤 다음으로 넘어갑니다. 완료를 기다리지 않음은 시작만 하고 끝나기를 기다리지 않습니다.",
-  "next.postProcessing.timeoutHelp":
-    "0이면 기본값을 씁니다. 후처리 스크립트는 하루, 나머지는 기본 이벤트 제한 시간입니다. 최대 7일입니다.",
   "next.postProcessing.timeoutDefault": "기본값",
   "next.postProcessing.enabledFor": "{{name}} 사용",
   "next.postProcessing.headerDrift": "입력이 스크립트 헤더와 다릅니다",
@@ -1720,8 +1512,6 @@ export const nextKo: LocaleDictionary = {
     "저장된 값은 유지되고, 새 입력은 기본값으로 추가되며, 헤더에 더 이상 선언되지 않은 입력은 제거됩니다. 트리거는 바뀌지 않습니다.",
   "next.postProcessing.reapplied": "{{name}}을(를) 헤더에서 다시 적용했습니다",
   "next.postProcessing.setUpFromHeader": "헤더로 작업 설정",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "스크립트 헤더에 선언된 트리거 가운데 아직 작업이 없는 것마다 작업을 만듭니다.",
   "next.postProcessing.setUpDone.one":
     "{{name}}의 작업 {{count}}개를 만들었습니다",
   "next.postProcessing.setUpDone.other":
@@ -1732,27 +1522,20 @@ export const nextKo: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "작업 삭제",
   "next.postProcessing.deleteBody":
     "작업이 제거되며, 피드에 지정된 자리도 함께 제거됩니다. 스크립트 파일은 건드리지 않습니다.",
-  "next.postProcessing.feedGroupNote": "연결된 피드에서 실행",
   "next.postProcessing.unconfinedChip": "샌드박스 없음",
   "next.postProcessing.sandbox": "샌드박스",
   "next.postProcessing.sandboxScripts": "샌드박스에서 스크립트 실행",
   "next.postProcessing.requireSandbox": "샌드박스 필수",
   "next.postProcessing.sandboxFolders": "추가 폴더",
   "next.postProcessing.globalScriptsRun": "전역 스크립트 실행",
-  "next.postProcessing.globalScriptsRunHelp":
-    "전역 스크립트는 자체 카테고리가 없는 작업이며, 카테고리의 스크립트보다 먼저 실행됩니다. 카테고리에 스크립트가 있는 다운로드에도 실행할지 여기서 정합니다.",
   "next.postProcessing.globalAlways": "모든 다운로드에",
   "next.postProcessing.globalOnlyWithout": "카테고리에 스크립트가 없을 때만",
   "next.postProcessing.test": "테스트",
   "next.postProcessing.testTitle": "{{name}} 테스트",
-  "next.postProcessing.testNote":
-    "저장된 그대로의 작업을 지어낸 입력으로 한 번 실행합니다. 스크립트가 요청한 것은 아무것도 적용되지 않습니다.",
   "next.postProcessing.testStarting": "테스트를 시작하는 중…",
   "next.postProcessing.testRunning": "실행 중",
   "next.postProcessing.testGone": "데몬에 이 테스트 실행이 더 이상 없습니다.",
   "next.postProcessing.testInputs": "시뮬레이션된 입력",
-  "next.postProcessing.testInputsNote":
-    "이번 실행을 위해 지어낸 값 · 작업 자체 입력은 제외",
   "next.postProcessing.testArguments": "인수",
   "next.postProcessing.testLog": "실행 로그",
   "next.postProcessing.testLogWaiting":
@@ -1760,12 +1543,10 @@ export const nextKo: LocaleDictionary = {
   "next.postProcessing.testLogEmpty":
     "스크립트가 아무것도 출력하지 않았습니다.",
   "next.postProcessing.testCommands": "스크립트가 요청한 것",
-  "next.postProcessing.testCommandsNote": "어느 것도 적용되지 않았습니다",
   "next.postProcessing.testCommandsTruncated":
     "스크립트가 여기 표시된 것보다 더 많이 요청했습니다.",
   "next.postProcessing.testAgain": "다시 실행",
   "next.postProcessing.cancelTest": "테스트 취소",
-  "next.scriptRuns.note": "최신순",
   "next.scriptRuns.finished": "종료 시각",
   "next.scriptRuns.trigger": "트리거",
   "next.scriptRuns.instance": "스크립트 작업",
@@ -1799,23 +1580,15 @@ export const nextKo: LocaleDictionary = {
   "next.providers.connections": "연결 수",
   "next.providers.transport": "전송",
   "next.providers.role": "역할",
-  "next.providers.empty":
-    "아직 공급자가 없습니다. 하나를 추가하면 다운로드를 시작할 수 있습니다.",
+  "next.providers.empty": "아직 공급자가 없습니다.",
   "next.providers.add": "공급자 추가",
   "next.providers.enabledAria": "{{host}} 사용",
   "next.providers.connection": "연결",
   "next.providers.port": "포트",
   "next.providers.username": "사용자 이름",
   "next.providers.password": "비밀번호",
-  "next.providers.passwordKeep": "저장된 비밀번호를 유지하려면 비워 두세요.",
   "next.providers.enabled": "사용",
-  "next.providers.killSwitchHelp":
-    "이 공급자를 사용하지 않는 상태로, 연결 테스트 없이, 나가는 경로 없이 저장합니다. 네트워크에서 경로를 설정한 다음 여기에서 사용하도록 설정하세요.",
-  "next.providers.priority": "우선순위",
-  "next.providers.priorityHelp":
-    "낮은 숫자가 우선이며 같은 숫자의 공급자는 대역폭을 공유합니다. 앞선 그룹이 해당 기사를 제공할 수 없을 때만 다음 그룹을 사용합니다. 연결이 사용 중이라는 이유로 전환하지 않습니다.",
-  "next.providers.backfillServerHelp":
-    "기본 서버에 없는 기사를 채우는 데만 사용합니다. 기본 서버가 다운되었거나 자격 증명을 거부할 때는 사용하지 않습니다.",
+  "next.providers.priority": "우선순위(낮은 숫자 먼저)",
   "next.providers.retention": "보존 기간",
   "next.providers.days": "일",
   "next.providers.unlimitedSpeed": "속도 제한 없음",
@@ -1842,7 +1615,6 @@ export const nextKo: LocaleDictionary = {
   "next.rss.accept": "수락",
   "next.rss.reject": "거부",
   "next.rss.match": "일치 찾기",
-  "next.rss.sizeHelp": "바이트 단위. 비워 두면 제한 없음입니다.",
   "next.rss.sizeHelpValue": "바이트 단위 — {{size}}.",
   "next.rss.everyHours.one": "1시간마다.",
   "next.rss.everyHours.other": "{{count}}시간마다.",
@@ -1878,19 +1650,16 @@ export const nextKo: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "간격",
   "next.rss.lastPoll": "마지막 확인",
-  "next.rss.feedsEmpty":
-    "피드가 없습니다. 하나를 추가하면 weaver가 인덱서의 검색을 지켜봅니다.",
+  "next.rss.feedsEmpty": "피드가 없습니다.",
   "next.rss.addFeed": "피드 추가",
   "next.rss.poll": "확인",
   "next.rss.rules": "피드 규칙",
-  "next.rss.rulesNote": "순서대로 적용, 처음 일치한 규칙이 결정",
   "next.rss.feed": "피드",
   "next.rss.action": "동작",
   "next.rss.order": "순서",
   "next.rss.titleMatches": "제목 일치",
   "next.rss.filesInto": "분류 위치",
-  "next.rss.rulesEmpty":
-    "규칙이 없습니다. 피드가 알리는 모든 항목을 수락합니다.",
+  "next.rss.rulesEmpty": "규칙이 없습니다.",
   "next.rss.addRule": "규칙 추가",
   "next.rss.anything": "모두",
   "next.rss.recentlySeen": "최근 확인한 항목",
@@ -1900,47 +1669,25 @@ export const nextKo: LocaleDictionary = {
   "next.rss.decisionColumn": "결정",
   "next.rss.size": "크기",
   "next.rss.seen": "확인 시각",
-  "next.rss.seenEmpty":
-    "아직 확인한 항목이 없습니다. 피드를 확인하면 여기에 항목이 표시됩니다.",
+  "next.rss.seenEmpty": "아직 확인한 항목이 없습니다.",
   "next.rss.clearHistory": "기록 지우기",
-  "next.rss.urlHelp": "API 키가 포함된 인덱서의 RSS 또는 Newznab 검색.",
   "next.rss.enabled": "사용",
-  "next.rss.killSwitchHelp":
-    "이 피드를 사용하지 않는 상태로, 나가는 경로 없이 저장합니다. 네트워크에서 경로를 설정한 다음 여기에서 사용하도록 설정하세요.",
   "next.rss.pollInterval": "확인 간격",
   "next.rss.defaultCategory": "기본 카테고리",
-  "next.rss.defaultCategoryHelp":
-    "규칙이 덮어쓰지 않을 때 수락한 항목을 분류할 카테고리.",
   "next.rss.feedScripts": "피드 스크립트",
-  "next.rss.feedScriptsHelp":
-    "이 피드가 이 순서대로 실행하는 피드 작업입니다. 없으면 이 피드에서는 스크립트가 실행되지 않습니다.",
   "next.rss.attachScript": "피드 작업 연결",
-  "next.rss.noFeedInstances":
-    "아직 피드 작업이 없습니다. 스크립트에서 만드세요.",
+  "next.rss.noFeedInstances": "아직 피드 작업이 없습니다.",
   "next.rss.defaultMetadata": "기본 메타데이터",
-  "next.rss.defaultMetadataHelp":
-    "한 줄에 하나의 키 = 값. 이 피드가 대기열에 넣는 모든 항목에 붙습니다.",
   "next.rss.credentials": "자격 증명",
-  "next.rss.credentialsNote": "선택 사항 · 쓰기 전용으로 저장",
   "next.rss.username": "사용자 이름",
   "next.rss.password": "비밀번호",
-  "next.rss.passwordStored": "저장됨. 유지하려면 비워 두세요.",
   "next.rss.forgetPassword": "저장된 비밀번호 지우기",
-  "next.rss.orderHelp": "낮은 숫자를 먼저 시도합니다.",
-  "next.rss.titleMatchesHelp": "정규 표현식. 비워 두면 모든 제목과 일치합니다.",
   "next.rss.feedCategories": "피드 카테고리",
-  "next.rss.feedCategoriesHelp":
-    "인덱서가 붙이는 카테고리를 쉼표로 구분합니다. 비워 두면 모두와 일치합니다.",
   "next.rss.minSize": "최소 크기",
   "next.rss.maxSize": "최대 크기",
   "next.rss.fileInto": "분류 위치",
-  "next.rss.fileIntoHelp":
-    "이 규칙이 수락한 항목에 대해 피드의 기본 카테고리를 덮어씁니다.",
   "next.rss.metadata": "메타데이터",
-  "next.rss.metadataHelp":
-    "한 줄에 하나의 키 = 값. 이 규칙이 수락한 항목에 붙습니다.",
   "next.rss.pollAll": "모두 확인",
-  "next.rss.newFeed": "새 피드",
   "next.rss.removeFeed": "피드 제거",
   "next.rss.editRule": "규칙 편집",
   "next.rss.rule": "규칙",
@@ -1963,8 +1710,6 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "저장 시 삭제됨",
   "next.proxies.storedCleared":
     "저장하면 저장된 값이 삭제됩니다. 대신 바꾸려면 새 값을 입력하세요.",
-  "next.proxies.typeLocked":
-    "프로필의 유형은 바꿀 수 없습니다. 다른 유형을 쓰려면 새 프로필을 추가하세요.",
   "next.inspector.removeFailed": "이 다운로드를 제거하지 못했습니다.",
   "next.schedules.pauseWatchFolder": "감시 폴더 스캔 일시정지",
   "next.schedules.resumeWatchFolder": "감시 폴더 스캔 재개",
@@ -1997,10 +1742,7 @@ export const nextKo: LocaleDictionary = {
     "대역폭 배분: 유즈넷 {{usenet}}%, 토렌트 {{torrent}}%",
   "next.schedules.splitLifted": "대역폭 배분: 해제",
   "next.schedules.profile": "하드웨어 프로필",
-  "next.schedules.profileHelp":
-    "다음 프로필 규칙이 실행될 때까지 유지됩니다. 이 컴퓨터에서 실행할 수 있는 프로필만 제공됩니다.",
   "next.system.kernels": "커널",
-  "next.system.kernelsNote": "빠른 순서 · 강조 표시가 사용 중",
   "next.system.kernelLadder": "이 라이브러리가 선택할 수 있는 커널, 빠른 순서",
   "next.system.kernelPinned": "{{variable}}(으)로 고정됨",
   "next.system.kernel.yencDecode": "yEnc 디코딩",
@@ -2064,8 +1806,6 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.folders.title": "폴더 설정",
   "next.firstRun.folders.saveFailed": "폴더를 저장하지 못했습니다: {{message}}",
   "next.firstRun.categories.title": "카테고리",
-  "next.firstRun.categories.body":
-    "카테고리는 해당 다운로드에 전용 폴더를 제공합니다. Weaver로 다운로드를 보내는 앱은 보통 tv나 movies 같은 카테고리를 지정합니다.",
   "next.firstRun.categories.remove": "{{name}} 삭제",
   "next.firstRun.categories.saveFailed":
     "카테고리를 저장하지 못했습니다: {{message}}",
@@ -2241,15 +1981,12 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.interests.title": "무엇에 관심이 있으신가요?",
   "next.firstRun.network.title": "프록시, VPN 및 경로",
   "next.firstRun.trackers.title": "비공개 트래커",
-  "next.firstRun.gate.body": "지금 설정하거나 나중에 설정에서 구성하세요.",
   "next.firstRun.gate.now": "지금 설정",
   "next.firstRun.addAnother": "하나 더 추가",
   "next.firstRun.torrentImport.title": "토렌트 가져오기",
   "next.firstRun.scripts.saveFailed":
     "스크립트를 저장하지 못했습니다: {{message}}",
   "next.firstRun.done.title": "준비가 끝났습니다",
-  "next.firstRun.done.body":
-    "NZB를 추가하면 첫 다운로드가 시작됩니다. 여기의 모든 항목은 나중에 설정에서 바꿀 수 있습니다.",
   "next.firstRun.done.providers": "제공업체",
   "next.firstRun.done.noProvider":
     "아직 없습니다. 다운로드하기 전에 설정에서 추가하세요.",
@@ -2258,25 +1995,15 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.finishFailed": "설정을 완료하지 못했습니다: {{message}}",
   "next.performance.title": "성능",
   "next.performance.profile": "하드웨어 프로필",
-  "next.performance.body":
-    "Weaver가 이 컴퓨터를 얼마나 사용할지 선택하세요. 이 컴퓨터에서 실행할 수 없는 프로필은 제공되지 않습니다.",
   "next.performance.efficient": "절약",
   "next.performance.balanced": "균형",
   "next.performance.performance": "성능",
-  "next.performance.efficientBody":
-    "가장 작은 사용량. 소형 보드나 다른 작업과 함께 쓰는 컴퓨터에 적합합니다.",
-  "next.performance.balancedBody":
-    "데스크톱이나 홈 서버를 위한 일반적인 선택입니다.",
-  "next.performance.performanceBody":
-    "가장 넓은 한도. 메모리와 코어가 넉넉한 대형 컴퓨터에 적합합니다.",
   "next.performance.recommendedTag": "권장",
   "next.performance.factDecodeMemory": "7z 디코딩 메모리 {{size}}",
   "next.performance.factThreads":
     "스레드: 디코딩 {{decode}} · 압축 해제 {{extract}}",
   "next.performance.factDownloads": "동시 다운로드 최대 {{count}}개",
   "next.performance.detected": "이 컴퓨터 권장: RAM {{memory}}, {{cores}}코어.",
-  "next.performance.timing":
-    "변경 사항은 다음에 시작하는 다운로드나 압축 해제부터 적용됩니다. 이미 실행 중인 작업은 시작할 때의 설정으로 끝납니다.",
   "next.performance.notConfirmed":
     "권장 프로필로 실행 중이며 아직 확인되지 않았습니다.",
   "next.performance.scheduled":
@@ -2325,11 +2052,7 @@ export const nextKo: LocaleDictionary = {
   "next.schedules.trackQuota": "할당량 집계",
   "next.schedules.trackServers": "서버",
   "next.schedules.trackOneShot": "일회성 작업",
-  "next.schedules.scriptTimeHelp":
-    "현지 시각. HH:MM 또는 매시를 뜻하는 *:MM. 여러 개는 쉼표로 구분합니다.",
   "next.schedules.runAtStartup": "시작할 때도 실행",
-  "next.schedules.trackNote": "현지 시각 · 그룹의 다음 규칙까지 유지",
-  "next.schedules.oneShotNote": "현지 시각 · 매번 한 번 실행",
   "next.schedules.deleteFilesOf": "{{kind}}: 파일도 삭제",
   "next.schedules.hourly": "매시간",
   "next.schedules.minute": "실행할 분",
@@ -2341,17 +2064,6 @@ export const nextKo: LocaleDictionary = {
   "next.schedules.pruneCompleted": "완료",
   "next.schedules.pruneCancelled": "취소",
   "next.schedules.deleteFiles": "파일도 삭제",
-  "next.schedules.oneShotHelp": "중지 중 놓친 실행은 건너뜁니다.",
-  "next.schedules.multipleTimesHelp":
-    "선택 사항이며 쉼표로 구분합니다. 위의 단일 시각을 대체합니다.",
-  "next.schedules.pauseAllHelp":
-    "다운로드, 폴더 스캔 및 RSS를 중지합니다. 재개하면 해제됩니다. 후처리는 계속됩니다.",
-  "next.schedules.postHelp":
-    "실행 중인 작업은 완료되며 새 검증, 복구, 압축 해제, 이동 및 스크립트는 재개까지 기다립니다.",
-  "next.schedules.serverHelp":
-    "연결 테스트 없이 활성 상태를 저장하고 모든 서버 연결을 다시 불러옵니다.",
-  "next.schedules.quotaHelp":
-    "집계하지 않은 트래픽은 통계에 남지만 할당량에는 포함되지 않습니다. 설정된 한도는 바뀌지 않습니다.",
   "next.schedules.pruneWarning": "완료 기록을 정리하면 중복 방지도 제거됩니다.",
   "next.schedules.pruneFilesWarning":
     "완료 파일을 삭제하면 출력 폴더도 삭제됩니다.",
@@ -2359,17 +2071,11 @@ export const nextKo: LocaleDictionary = {
   "next.backup.customPath": "사용자 지정 백업 경로",
   "next.backup.saveStorage": "저장 경로 저장",
   "next.backup.automatic": "자동 백업",
-  "next.backup.retention":
-    "현재 버전 3개와 이전 버전 1개를 보관합니다. 수동 백업은 삭제할 때까지 유지됩니다.",
   "next.backup.verifyAccountPassword":
     "계속하려면 계정 비밀번호를 확인하세요. 보관 파일 암호화 키가 아닌 로그인 비밀번호입니다.",
   "next.backup.autoEnabled": "자동 백업 활성화",
   "next.backup.dailyTime": "매일 실행 시각 (현지)",
   "next.backup.autoKey": "자동 백업 키",
-  "next.backup.keyPresent":
-    "키가 저장되어 있습니다. 교체하려면 새 키를 입력하세요.",
-  "next.backup.keyAbsent":
-    "활성화 전에 공백을 제외한 8자 이상의 키를 설정하세요.",
   "next.backup.clearKey": "자동 백업 키 삭제",
   "next.backup.nextRun": "다음 실행",
   "next.backup.notScheduled": "예약 없음",
@@ -2392,6 +2098,7 @@ export const nextKo: LocaleDictionary = {
   // Networking
   "next.networking.saved": "저장됨",
   "next.networking.killSwitch": "킬 스위치",
+  "next.networking.killSwitchNew": "킬 스위치를 켜고 사용하지 않는 상태로 저장",
   "next.networking.requestFailed": "요청 실패",
   "next.networking.loadFailed": "네트워크를 불러오지 못했습니다",
   "next.networking.retry": "다시 시도",
@@ -2747,12 +2454,9 @@ export const nextKo: LocaleDictionary = {
   "next.networking.flow.holding.one": "연결 {{count}}개",
   "next.networking.flow.holding.other": "연결 {{count}}개",
   "next.networking.flow.parked": "{{count}}개 보류",
-  "next.networking.flow.expandGroup": "레그를 보려면 송신 그룹을 여세요.",
   "next.networking.flow.noLegs": "경로를 보려면 서버나 피드를 추가하세요.",
   "next.networking.flow.waiting": "실시간 샘플 대기 중",
   "next.networking.flow.emptyTitle": "아직 표시할 내용이 없습니다",
-  "next.networking.flow.emptyBody":
-    "연결이 어디로 나가는지 보려면 서버나 RSS 피드를 추가하세요.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}}개 열림 · {{opening}}개 여는 중 · 목표 {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "대상 고정",
@@ -2773,13 +2477,10 @@ export const nextKo: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "{{name}}을(를) 삭제할까요? 이를 사용하는 경로를 먼저 변경해야 합니다.",
   "next.networking.egress.section": "송신",
-  "next.networking.egress.newNote": "연결이 이 기기를 나가는 곳",
   "next.networking.egress.empty": "아직 송신 인터페이스가 없습니다.",
   "next.networking.egress.name": "이름",
   "next.networking.egress.bindingColumn": "바인딩 / 현재 주소",
   "next.networking.egress.binding": "바인딩",
-  "next.networking.egress.bindingHelp":
-    "이름이 있는 인터페이스 또는 하나의 소스 주소에 바인딩합니다.",
   "next.networking.egress.health": "상태",
   "next.networking.egress.limit": "제한",
   "next.networking.egress.interface": "인터페이스",
@@ -2820,7 +2521,6 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.offForceBody":
     "모든 토렌트가 강제로 취소되며 비공개 트래커에서 힛앤런이 될 수 있습니다.",
   "next.torrents.offStopNow": "모든 토렌트 활동 즉시 중지",
-  "next.torrents.offStopNowNote": "모든 토렌트가 즉시 중지됩니다.",
   "next.torrents.stopNow": "지금 중지",
   "next.torrents.finishAllForced":
     "강제 시작되었거나 시딩 한도가 없는 토렌트는 '지금 중지'까지 시딩합니다.",
@@ -2834,14 +2534,8 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.sslPortRandom": "무작위",
   "next.torrents.encryption": "암호화",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "DHT 네트워크에서 피어를 찾습니다. 끄면 트래커 규칙과 관계없이 어떤 토렌트도 사용하지 않습니다.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "연결된 피어와 피어 목록을 주고받습니다. 끄면 트래커 규칙과 관계없이 어떤 토렌트도 사용하지 않습니다.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "로컬 네트워크에서 피어를 찾습니다. 끄면 트래커 규칙과 관계없이 어떤 토렌트도 사용하지 않습니다.",
   "next.torrents.offGlobally": "전역으로 꺼짐",
   "next.torrents.encryptionOff": "끔",
   "next.torrents.encryptionAllowed": "허용",
@@ -2857,11 +2551,7 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "WebSocket 트래커를 통해 WebTorrent 피어에 연결합니다.",
   "next.torrents.stunServer": "STUN 서버",
-  "next.torrents.stunServerHelp":
-    "호스트:포트를 입력하세요. 비워 두면 STUN이 꺼집니다. 서버는 경로의 공인 IP 주소를 볼 수 있습니다.",
   "next.torrents.preferDownloading": "다운로드 중 우선",
   "next.torrents.preferSeeding": "시딩 중 우선",
   "next.torrents.connectionsLimit": "전역 최대 연결",
@@ -2895,18 +2585,12 @@ export const nextKo: LocaleDictionary = {
     "이 트래커의 토렌트는 카테고리 또는 전역 시딩 정책으로 돌아갑니다.",
   "next.torrents.trackerRuleName": "이름",
   "next.torrents.trackerRuleHosts": "호스트",
-  "next.torrents.trackerRuleHostsNote":
-    "트래커 중 하나가 체크한 호스트에 있는 토렌트가 이 규칙을 따릅니다. 변경 사항은 기존 토렌트와 새 토렌트 모두에 바로 적용됩니다.",
   "next.torrents.trackerRuleHostUnder": "및 그 아래의 모든 호스트",
   "next.torrents.trackerRuleHostOnly": "이 호스트만",
   "next.torrents.trackerRuleHostLocked": "{{name}} 트래커 파일이 설정함",
   "next.torrents.trackerRuleHostAdd": "추가",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "호스트를 하나 이상 추가하세요.",
-  "next.torrents.trackerRuleFilePrivate":
-    "비공개 토렌트: 명시된 모든 트래커가 체크됩니다.",
-  "next.torrents.trackerRuleFilePublic":
-    "공개 토렌트: 기본 트래커만 체크됩니다. 규칙에 포함할 다른 트래커도 체크하세요.",
   "next.torrents.trackerRuleHostKnown": "알려진 호스트",
   "next.torrents.trackerRuleHostCustom": "직접 입력",
   "next.torrents.trackerRuleHostFile": "토렌트 파일",
@@ -2922,8 +2606,6 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "비공개 트래커",
   "next.torrents.trackerRulePublic": "공개 트래커",
   "next.torrents.trackerRuleAdvanced": "고급 설정",
-  "next.torrents.trackerRuleCovers":
-    "체크한 호스트에 트래커가 있는 토렌트에 적용되며, 그 토렌트의 모든 트래커와 피어에도 적용됩니다.",
   "next.torrents.trackerRuleEffective": "적용 값: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "전역 시딩 설정에서",
   "next.torrents.trackerRuleRouteOwn": "경로에서 편집",
@@ -3093,17 +2775,12 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.renamed": "이름을 바꿨습니다",
   "next.torrent.useOriginalName": "원래 이름 사용",
   "next.torrent.originalName": "원래 이름: {{name}}",
-  "next.torrent.nameHelp":
-    "토렌트가 표시되는 이름입니다. 파일이나 폴더는 바뀌지 않습니다.",
   "next.torrent.folder": "폴더",
-  "next.torrent.folderHelp": "토렌트 자체 폴더를 제자리에서 이름을 바꿉니다.",
   "next.torrent.folders": "폴더",
   "next.torrent.renameFolder": "폴더 이름 바꾸기",
   "next.torrent.renameFile": "{{name}} 이름 바꾸기",
   "next.torrent.renameFileTitle": "파일 이름 바꾸기",
   "next.torrent.path": "경로",
-  "next.torrent.pathHelp":
-    "토렌트 폴더 아래의 경로이며, 각 부분은 /로 구분합니다.",
   "next.torrent.originalPath": "원래 경로: {{path}}",
   "next.torrent.useOriginalPath": "원래 경로 사용",
   "next.torrent.noCategory": "없음",
@@ -3341,8 +3018,6 @@ export const nextKo: LocaleDictionary = {
   "next.addNzb.pasteLink": "링크 붙여넣기",
   "next.networking.egress.quota": "할당량",
   "next.networking.egress.enabled": "사용",
-  "next.networking.egress.systemHelp":
-    "시스템 송신은 항상 켜져 있으며 운영체제 자체 라우팅입니다.",
   "next.networking.egress.nameRequired": "송신 이름을 입력하세요.",
   "next.networking.egress.interfaceRequired":
     "바인딩할 인터페이스를 선택하세요.",
@@ -3379,20 +3054,13 @@ export const nextKo: LocaleDictionary = {
   "next.networking.pools.title": "프록시 풀",
   "next.networking.pools.count.one": "풀 {{count}}개",
   "next.networking.pools.count.other": "풀 {{count}}개",
-  "next.networking.pools.note.one":
-    "풀은 같은 유형의 프록시를 경쟁시킨 뒤 전송 근거가 있는 구성원을 우선합니다. WireGuard는 모든 송신 경로에서 터널을 최대 {{count}}개까지 허용하며 터널마다 {{budget}} MiB를 예약합니다.",
-  "next.networking.pools.note.other":
-    "풀은 같은 유형의 프록시를 경쟁시킨 뒤 전송 근거가 있는 구성원을 우선합니다. WireGuard는 모든 송신 경로에서 터널을 최대 {{count}}개까지 허용하며 터널마다 {{budget}} MiB를 예약합니다.",
   "next.networking.pools.name": "이름",
   "next.networking.pools.type": "프록시 유형",
-  "next.networking.pools.typeHelp":
-    "모든 구성원은 이 유형입니다. 바꾸면 구성원이 비워집니다.",
   "next.networking.pools.members": "구성원",
   "next.networking.pools.noCandidates": "아직 {{kind}} 프록시가 없습니다.",
   "next.networking.pools.state": "상태",
   "next.networking.pools.enabled": "사용",
-  "next.networking.pools.empty":
-    "아직 풀이 없습니다. 단일 프록시를 경로에서 바로 사용할 수도 있습니다.",
+  "next.networking.pools.empty": "아직 풀이 없습니다.",
   "next.networking.pools.add": "풀 추가",
   "next.networking.pools.save": "풀 저장",
   "next.networking.pools.section": "풀",
@@ -3403,7 +3071,6 @@ export const nextKo: LocaleDictionary = {
   "next.networking.pools.test": "풀 테스트",
   "next.networking.pools.testVia": "테스트",
   "next.networking.routes.title": "소비자 경로",
-  "next.networking.routes.note": "서버와 피드마다 고유한 경로가 있습니다",
   "next.networking.routes.consumer": "소비자",
   "next.networking.routes.type": "유형",
   "next.networking.routes.typeHttp": "HTTP",
@@ -3419,8 +3086,6 @@ export const nextKo: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS 피드",
   "next.networking.routes.editorTitle": "{{name}} 경로",
   "next.networking.routes.save": "경로 저장",
-  "next.networking.route.intro":
-    "최대 {{count}}개의 연결을 독립된 경로로 나눕니다. 가중치를 바꿔도 진행 중인 전송은 원래 경로에서 끝납니다.",
   "next.networking.route.distribution": "레그별 가중치 분배",
   "next.networking.route.legWeight": "레그 {{position}} 가중치",
   "next.networking.route.preview":
@@ -3736,10 +3401,8 @@ export const nextKo: LocaleDictionary = {
   "next.integrity.failed": "실패",
   "next.integrity.repairsPerDay": "일별 복구",
   "next.integrity.noRepairs": "복구 없음",
-  "next.integrity.noRepairsBody": "복구가 필요했던 작업이 여기에 표시됩니다.",
   "next.integrity.causes": "원인별 실패",
   "next.integrity.noFailures": "실패 없음",
-  "next.integrity.noFailuresBody": "실패한 작업이 원인별로 여기에 표시됩니다.",
   "next.integrity.cause.repair": "복구 실패",
   "next.integrity.cause.password": "비밀번호가 틀리거나 없음",
   "next.integrity.cause.disk_full": "디스크 가득 참",
@@ -3750,8 +3413,6 @@ export const nextKo: LocaleDictionary = {
   "next.integrity.cause.other": "기타",
   "next.integrity.stages": "단계별 시간",
   "next.integrity.noStages": "단계 시간 없음",
-  "next.integrity.noStagesBody":
-    "작업이 실행되면 각 단계의 시간이 여기에 표시됩니다.",
   "next.integrity.stage": "단계",
   "next.integrity.runs": "실행 횟수",
   "next.integrity.average": "평균",
@@ -3770,22 +3431,16 @@ export const nextKo: LocaleDictionary = {
   "next.torrentDash.peersNote": "시드: {{seeds}} · 토렌트: {{torrents}}",
   "next.torrentDash.perDay": "일별",
   "next.torrentDash.trackers": "트래커",
-  "next.torrentDash.trackersNote":
-    "토렌트는 트래커 규칙에, 규칙이 없으면 나열된 각 트래커에 집계됩니다",
   "next.torrentDash.tracker": "트래커",
   "next.torrentDash.downloaded": "다운로드",
   "next.torrentDash.uploaded": "업로드",
   "next.torrentDash.noTracker": "트래커 없음",
   "next.torrentDash.none": "토렌트 없음",
-  "next.torrentDash.noneBody":
-    "토렌트를 추가하면 비율, 시딩 시간, 트래커가 여기에 표시됩니다.",
   "next.completed.since": "{{time}} 이후",
   "next.completed.showAll": "모두 보기",
   // VPN provider accounts
   "next.vpn.account": "계정",
   "next.vpn.accounts": "공급자 계정",
-  "next.vpn.accountsNote":
-    "VPN 공급자 계정을 연결하면 서버 목록에서 WireGuard 프록시를 만들 수 있습니다. 연결된 계정의 목록은 하루에 한 번 다시 읽습니다.",
   "next.vpn.any": "전체",
   "next.vpn.category": "카테고리",
   "next.vpn.chooseAccount": "계정 선택",
@@ -3793,8 +3448,6 @@ export const nextKo: LocaleDictionary = {
   "next.vpn.city": "도시",
   "next.vpn.config": "WireGuard 구성",
   "next.vpn.chooseConfig": "파일 선택",
-  "next.vpn.configHelp":
-    "공급자의 .conf 파일 하나를 붙여 넣거나 선택하세요. 개인 키와 설정이 선택한 모든 서버에 사용됩니다.",
   "next.vpn.configRequired": "공급자의 WireGuard 구성을 붙여 넣으세요.",
   "next.vpn.country": "국가",
   "next.vpn.create": "프록시 만들기",
@@ -3811,17 +3464,12 @@ export const nextKo: LocaleDictionary = {
   "next.vpn.fromAccount": "연결된 계정에서",
   "next.vpn.isp": "ISP",
   "next.vpn.label": "이름",
-  "next.vpn.labelHelp": "기본값은 공급자 이름입니다.",
   "next.vpn.lastRefreshed": "마지막 새로 고침",
   "next.vpn.link": "계정 연결",
   "next.vpn.linkAction": "연결",
-  "next.vpn.linkFirst":
-    "VPN 공급자의 서버로 프록시를 만들려면 공급자 계정에서 계정을 연결하세요.",
   "next.vpn.linked": "연결됨",
   "next.vpn.name": "이름 또는 호스트 이름",
   "next.vpn.needsSignIn": "로그인 필요",
-  "next.vpn.needsSignInHelp":
-    "공급자가 세션을 거부했습니다. 다시 로그인할 때까지 목록이 새로 고쳐지지 않지만 프록시는 계속 작동합니다.",
   "next.vpn.nextPage": "다음",
   "next.vpn.noServers": "일치하는 서버가 없습니다.",
   "next.vpn.notListed": "서버가 더 이상 목록에 없음",
@@ -3844,8 +3492,6 @@ export const nextKo: LocaleDictionary = {
   "next.vpn.signIn": "로그인",
   "next.vpn.signInAction": "로그인",
   "next.vpn.signInAgain": "다시 로그인",
-  "next.vpn.signInNote":
-    "비밀번호와 코드는 공급자에게 한 번 전송되며 저장되지 않습니다.",
   "next.vpn.state": "상태",
   "next.vpn.totp": "2단계 인증 코드",
   "next.vpn.totpNeeded":
@@ -3858,22 +3504,6 @@ export const nextKo: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "공급자가 사람인지 확인을 요청합니다. 인증 페이지를 열어 완료한 뒤 다시 시도하세요.",
   "next.vpn.verificationToken": "인증 토큰",
-  "next.vpn.providerHelp.AIRVPN":
-    "AirVPN Client Area의 Config Generator로 WireGuard 구성을 생성하세요.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "FastestVPN 계정의 WireGuard 구성을 사용하세요.",
-  "next.vpn.providerHelp.IVPN":
-    "IVPN 계정 페이지에서 WireGuard 구성을 생성하세요.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Mullvad 계정 페이지에서 WireGuard 구성을 생성하세요.",
-  "next.vpn.providerHelp.NORDVPN":
-    "개인 키가 포함된 NordLynx(WireGuard) 구성을 사용하세요. 주소가 없으면 채워집니다.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Proton VPN 계정에서 WireGuard 구성을 만든 뒤 Weaver가 서버 목록을 읽을 수 있도록 로그인하세요.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Surfshark 계정의 수동 설정에서 WireGuard 구성을 생성하세요.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Windscribe 구성 생성기로 WireGuard 구성을 생성하세요.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND":
     "공급자 계정이 더 이상 존재하지 않습니다.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
@@ -4201,11 +3831,7 @@ export const nextKo: LocaleDictionary = {
     "프로필 {{name}}을(를) 삭제할까요? 이미 만든 작업은 설정을 유지합니다.",
   "next.providers.posting": "게시",
   "next.providers.postingAllowed": "게시 허용",
-  "next.providers.postingAllowedHelp":
-    "게시 작업이 이 서버에 게시할 수 있습니다.",
   "next.providers.postingDownloadRoute": "다운로드 경로 사용",
-  "next.providers.postingDownloadRouteHelp":
-    "끄면 게시는 아래에서 설정하는 별도 경로로 나갑니다.",
   "next.providers.testPosting": "게시 경로 테스트",
   "next.nav.more": "더보기",
   "next.shell.mainNavigation": "주 탐색",
@@ -4819,12 +4445,15 @@ export const nextKo: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "서버가 로그인을 거부함",
   "next.shares.outcome.SESSION_REFUSED": "서버가 세션을 거부함",
   "next.shares.outcome.ACCESS_DENIED": "계정이 공유를 사용할 수 없음",
+  "next.shares.outcome.WRITE_REFUSED": "계정이 공유에 쓸 수 없음",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "서버가 암호화를 제공하지 않음",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "서버가 암호화를 요구하며, 암호화에는 계정이 필요함",
   "next.shares.outcome.SHARE_NOT_FOUND": "서버에 해당 공유가 없음",
   "next.shares.outcome.TAMPERED": "서버 응답이 서명 검사에 실패함",
   "next.shares.outcome.PROTOCOL_ERROR": "서버가 SMB 프로토콜을 위반함",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "서버가 {{path}}에 대한 접근을 거부함",
   "next.shares.failure.SHARE_GONE": "카테고리가 더 이상 이 공유로 보내지 않음",
   "next.shares.failure.NAME_INVALID": "공유에서 이 이름을 사용할 수 없음",
   "next.shares.failure.VERIFY_FAILED": "공유의 파일이 작업의 파일과 다름",

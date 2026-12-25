@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use weaver_server_disk::store::Location;
 
 use bytes::Bytes;
 use weaver_server_base::jobs::ids::{JobId, SegmentId};
@@ -152,7 +153,10 @@ async fn insert_queued_job(
         .create_active_job(&crate::ActiveJob {
             job_id,
             nzb_hash: [0; 32],
-            nzb_path: working_dir.join(format!("{}.nzb", job_id.0)),
+            nzb_path: working_dir
+                .join(format!("{}.nzb", job_id.0))
+                .into_local()
+                .unwrap(),
             nzb_zstd,
             output_dir: working_dir.clone(),
             created_at: 0,
@@ -217,7 +221,7 @@ async fn insert_queued_job(
     );
     pipeline.job_order.push(job_id);
     pipeline.report_all_for_test();
-    working_dir
+    working_dir.into_local().unwrap()
 }
 
 fn decode_result_for(posts: &[Post], segment_id: SegmentId) -> DecodeResult {
@@ -629,7 +633,7 @@ pub async fn run_adopted_job_restarted_after(
     let startup = crate::operations::recovery::recover_server_state(
         &pipeline.db,
         &temp_dir.path().join("data"),
-        &intermediate_dir,
+        &Location::local(&intermediate_dir),
     )
     .await
     .unwrap();

@@ -361,6 +361,7 @@ impl StartWait {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::Location;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;
@@ -375,9 +376,9 @@ mod tests {
     // One disk under every root, read with `RESERVE + 100` free.
     fn one_disk(dir: &Path) -> StorageCapacity {
         let capacity = StorageCapacity::with_probe(
-            [0, 1, 2].map(|_| dir.to_path_buf()),
+            [0, 1, 2].map(|_| Location::local(dir)),
             Duration::from_secs(365 * 24 * 60 * 60),
-            Arc::new(|_: &Path| {
+            Arc::new(|_: &Location| {
                 Ok(DiskSpace {
                     total_bytes: 1 << 40,
                     available_bytes: RESERVE + 100,

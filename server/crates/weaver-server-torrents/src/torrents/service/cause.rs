@@ -10,6 +10,7 @@ use super::intake::OUTSIDE_SAVE_FOLDERS;
 use super::restore::RestoreFault;
 use super::trackers::{PRIVATE_TAKES_NO_PEERS, UNKNOWN_TRACKERS, WEB_SEED_SCHEMES};
 use weaver_server_base::runtime::panic_trap::Crash;
+use weaver_server_disk::store::LocationRefused;
 use weaver_server_settings::categories::model::{CompletionParentError, IncompleteFolderError};
 use weaver_server_settings::settings::SeedingPolicyFault;
 use weaver_server_torrent_store::torrents::metainfo::MetainfoFault;
@@ -87,6 +88,9 @@ pub enum InvalidCause {
     KeepsItsName,
     #[error("the location must be an absolute path")]
     RelativeLocation,
+    // The location names a share no server can hold.
+    #[error("{0}")]
+    Place(LocationRefused),
     #[error("the torrent is being removed")]
     BeingRemoved,
     #[error("the torrent's files are not where they were")]
@@ -162,6 +166,9 @@ pub enum AddInvalid {
     SaveFolder(CompletionParentError),
     #[error("{0}")]
     IncompleteFolder(IncompleteFolderError),
+    // A path names a share no server can hold.
+    #[error("{0}")]
+    Place(LocationRefused),
     #[error("no category {0}")]
     NoCategory(String),
     #[error("{}", weaver_server_composition::ingest::classify::magnet_too_long())]

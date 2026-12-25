@@ -12,8 +12,8 @@ use weaver_server_core::shares::discovery::{
     FoundBy, FoundServer, SearchOutcome, SearchState, ServerSearch, ServerSearches,
 };
 use weaver_server_core::shares::{
-    DEFAULT_SMB_PORT, RoutedLister, SendOutcome, ShareHost, ShareLister, SharesPersistenceQueries,
-    list_host_shares,
+    About, DEFAULT_SMB_PORT, RoutedLister, SendOutcome, ShareHost, ShareLister,
+    SharesPersistenceQueries, list_host_shares,
 };
 
 use crate::auth::AdminGuard;
@@ -283,7 +283,7 @@ impl SmbDiscoveryMutation {
                 shares,
             },
             Err(error) => SmbHostSharesResult {
-                outcome: SendOutcome::of(error, &host.host).into(),
+                outcome: SendOutcome::of(error, About::Whole(&host.host)).into(),
                 shares: Vec::new(),
             },
         })

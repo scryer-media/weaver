@@ -4,6 +4,7 @@
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use super::reference::*;
 use super::*;
@@ -15,7 +16,7 @@ fn active_job(id: u64, metadata: Vec<(String, String)>) -> ActiveJob {
         nzb_hash: [0xBC; 32],
         nzb_path: PathBuf::from(format!("/srv/nzbs/Job.{id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: PathBuf::from(format!("/srv/complete/Job.{id}")),
+        output_dir: Location::local(PathBuf::from(format!("/srv/complete/Job.{id}"))),
         created_at: 1,
         category: None,
         metadata,

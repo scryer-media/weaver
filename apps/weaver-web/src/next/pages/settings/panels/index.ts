@@ -3,7 +3,7 @@
 
 import type { ComponentType } from "react";
 import { isDeviceSession } from "@/lib/login-required";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import {
   availablePanels,
   PANEL_ENTRIES,

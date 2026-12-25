@@ -3,6 +3,7 @@
 
 use super::*;
 use tokio::sync::oneshot;
+use weaver_server_disk::store::Location;
 
 // A recorded folder is the job's working directory only as a plain child
 // of the intermediate root: never a destination root that sits there,
@@ -11,19 +12,31 @@ use tokio::sync::oneshot;
 fn a_recorded_destination_root_is_never_a_working_dir() {
     let intermediate = std::path::Path::new("/data/intermediate");
     let complete = intermediate.join("complete");
-    let destinations = [complete.clone()];
+    let destinations = [Location::local(&complete)];
     assert_eq!(
-        working_dir_on_record(intermediate, &complete, &destinations),
+        working_dir_on_record(
+            &Location::local(intermediate),
+            &Location::local(&complete),
+            &destinations
+        ),
         None
     );
     assert_eq!(
-        working_dir_on_record(intermediate, &complete.join("show"), &destinations),
+        working_dir_on_record(
+            &Location::local(intermediate),
+            &Location::local(complete.join("show")),
+            &destinations
+        ),
         None
     );
     let working = intermediate.join("show.42");
     assert_eq!(
-        working_dir_on_record(intermediate, &working, &destinations),
-        Some(working)
+        working_dir_on_record(
+            &Location::local(intermediate),
+            &Location::local(&working),
+            &destinations
+        ),
+        Some(Location::local(working))
     );
 }
 

@@ -105,7 +105,7 @@ async fn load(ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
     let admin = ctx
         .data_opt::<CallerScope>()
         .is_some_and(CallerScope::is_admin);
-    let with_route = admin && PostingServerField::Route.within(&ctx.look_ahead()).exists();
+    let with_route = admin && PostingServerField::Route.asked(&ctx.look_ahead());
     let mut servers: Vec<(u32, u32, String, bool)> = {
         let config = ctx.data::<SharedConfig>()?.read().await;
         config

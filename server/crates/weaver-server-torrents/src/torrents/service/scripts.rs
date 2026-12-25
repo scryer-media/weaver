@@ -11,6 +11,7 @@
 use crate::jobs::JobId;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use super::retire::whole_files;
 use super::{FailCause, Live, TorrentService, TorrentView};
@@ -21,7 +22,7 @@ use crate::post_processing::facts::{
     DeliveredFiles, JobFacts, JobFinishedFacts, TorrentFacts, origin,
 };
 use crate::post_processing::handlers::RaisedEvent;
-use crate::post_processing::model::{PipelineOutcome, QueueEvent, vars};
+use crate::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent, vars};
 use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 
 /// Where the scripts a torrent's job runs are told weaver keeps its data,
@@ -30,7 +31,7 @@ use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 pub struct ScriptDirs {
     pub data: Option<PathBuf>,
     pub intermediate: Option<PathBuf>,
-    pub complete: Option<PathBuf>,
+    pub complete: Option<Location>,
 }
 
 // The event as a torrent's job raises it. The job's directory is the
@@ -53,8 +54,11 @@ fn torrent_context(
     dirs: &ScriptDirs,
     of_job: impl FnOnce(&JobExecutionContext) -> EventContext,
 ) -> EventContext {
-    let (holds, content) = view.places();
-    let content = PathBuf::from(content);
+    let told = |at: &Location| PathBuf::from(at.to_string());
+    let (holds, content) = view.places().unzip();
+    // The folder its scripts run in; what it holds is where it is.
+    let folder = holds.as_ref().or(dirs.complete.as_ref());
+    let content = content.as_ref().map_or_default(told);
     let mut context = of_job(&JobExecutionContext {
         job_id: view.job_id.0,
         name: view.name.clone(),
@@ -74,14 +78,13 @@ fn torrent_context(
             downloaded_bytes: view.wanted_have_bytes,
             data_dir: dirs.data.clone(),
             intermediate_dir: dirs.intermediate.clone(),
-            complete_dir: dirs.complete.clone(),
+            complete_dir: dirs.complete.as_ref().map(told),
+            directory_kind: folder.map_or_default(DirectoryKind::of),
             ..Default::default()
         },
     });
-    if !holds.is_empty() {
-        context.cwd = PathBuf::from(holds);
-    } else if let Some(complete) = &dirs.complete {
-        context.cwd = complete.clone();
+    if let Some(folder) = folder {
+        context.cwd = told(folder);
     }
     let tracker = view
         .current_tracker()

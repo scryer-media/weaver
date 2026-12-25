@@ -46,6 +46,7 @@ use crate::persistence::Database;
 use crate::proxies::{Consumer, ProxyRuntime, with_routed_client};
 use crate::update_check::{UpdateCheckService, release_tag_for_version};
 use weaver_server_base::runtime::restart::RestartController;
+use weaver_server_disk::store::{Disk, Location};
 
 // Stable progress phase names the upgrade UI reads.
 pub use application_updater::phases;
@@ -762,12 +763,11 @@ impl ApplicationUpgradeService {
             current_version: WEAVER_VERSION,
             written_at: Utc::now(),
         })?;
-        if let Some(existing_backup) = handoff
-            .journal
-            .backup_paths
-            .iter()
-            .find(|path| path.exists())
-        {
+        if let Some(existing_backup) = handoff.journal.backup_paths.iter().find(|path| {
+            Disk::local()
+                .exists_blocking(&Location::local(*path))
+                .unwrap_or(false)
+        }) {
             return Err(ApplicationUpgradeError::Validation(format!(
                 "refusing to overwrite existing application backup '{}'",
                 existing_backup.display()
@@ -1165,7 +1165,11 @@ impl ApplicationUpgradeService {
     // plan nor the journal carries it; only an MSI install creates the file.
     fn installer_log_path(&self, run_id: &str) -> Option<String> {
         application_updater::msi_log_path_beside_journal(&self.journal_path(), run_id)
-            .filter(|path| path.is_file())
+            .filter(|path| {
+                Disk::local()
+                    .stat_blocking(&Location::local(path))
+                    .is_ok_and(|stat| stat.is_plain_file())
+            })
             .map(|path| path.display().to_string())
     }
 
@@ -1553,7 +1557,8 @@ fn staging_space_requirement(artifact: &UpgradeArtifact) -> u64 {
 
 // The free-space admission check, over Weaver's own disk probe.
 fn ensure_available_space(path: &Path, required_bytes: u64) -> ApplicationUpgradeResult<()> {
-    let space = crate::operations::StorageCapacity::read_nearest_now(path).map_err(|error| {
+    let at = weaver_server_disk::store::Location::local(path);
+    let space = crate::operations::StorageCapacity::read_nearest_now(&at).map_err(|error| {
         ApplicationUpgradeError::Repository(format!(
             "failed to inspect upgrade filesystem space: {error}"
         ))

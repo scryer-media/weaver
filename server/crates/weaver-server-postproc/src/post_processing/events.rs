@@ -18,6 +18,7 @@ use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
+use weaver_server_disk::store::{Disk, Location};
 
 use super::callbacks::{RequestRefused, RunAction, RunRequest, RunRequests};
 use super::confinement::Confinement;
@@ -34,8 +35,8 @@ use super::handlers::{
 use super::instances::{InstanceTrigger, ScriptInstance};
 use super::listing::{DiscoveredScript, ListingError};
 use super::model::{
-    PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptResult,
-    ScriptStatus, vars,
+    DirectoryKind, PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel,
+    ScriptResult, ScriptStatus, vars,
 };
 use super::offer::{ExecutionRefusal, ScriptOffer, launch_refusal};
 use super::runner::{
@@ -473,7 +474,10 @@ impl EventContext {
             category: None,
             cwd: PathBuf::from(&job.base_dir),
             env,
-            facts: CompatibilityFacts::default(),
+            facts: CompatibilityFacts {
+                directory_kind: DirectoryKind::of(&Location::from_text(&job.base_dir)),
+                ..Default::default()
+            },
             instances: None,
             scratch: None,
         }
@@ -766,10 +770,11 @@ pub async fn launch_event<D: PostprocDatabase>(
             break;
         }
         if context.event == ScriptEventLabel::Scan
-            && context
-                .env
-                .get("NZBNP_FILENAME")
-                .is_some_and(|path| !std::path::Path::new(path).exists())
+            && context.env.get("NZBNP_FILENAME").is_some_and(|path| {
+                !Disk::local()
+                    .exists_blocking(&Location::local(path))
+                    .unwrap_or(false)
+            })
         {
             break;
         }
@@ -1241,6 +1246,8 @@ pub fn apply_directive<D: PostprocDatabase>(
             directive
         };
         super::effects::apply_queue_directive(db, &mut job, directive)?;
+        // The event's own folders stay where they are.
+        job.compatibility.directory_kind = context.facts.directory_kind;
         context.facts = job.compatibility;
         return Ok(());
     }

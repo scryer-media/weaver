@@ -391,7 +391,6 @@ const pools = {
     sourceAddressHint: null,
     container: false,
     bridgeNetworkSuspected: false,
-    maxWireguardInstances: 4,
     notes: [],
   },
 } as unknown as NetworkingData;

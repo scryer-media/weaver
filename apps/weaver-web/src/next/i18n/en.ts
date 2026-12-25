@@ -143,8 +143,6 @@ export const nextEn: LocaleDictionary = {
   "next.storage.noneConfigured": "no storage configured",
   "next.storage.caveat.dockerDesktop":
     "Docker Desktop share: may be the Mac's main disk",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Docker Desktop's VirtioFS file sharing reports the Mac's main disk for every shared folder, whatever disk the folder is on. These figures may not be this folder's. Switching Docker Desktop's file sharing to gRPC FUSE, or running Weaver outside Docker Desktop, reports the real disk.",
   "next.waterfall.extractedFiles": "Extracted files ({{count}})",
   "next.chart.loading": "Loading {{title}}",
   "next.common.timeLeft": "Time left",
@@ -187,14 +185,8 @@ export const nextEn: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Select all {{count}}",
   "next.downloads.selectionChanged": "The selection changed",
   "next.downloads.shown": "{{shown}} of {{total}} downloads shown",
-  "next.downloads.loadingBody": "Fetching the queue.",
   "next.downloads.emptyTitle": "No active downloads",
-  "next.downloads.emptyBody":
-    "Add an NZB or torrent, or drop one anywhere on this list.",
-  "next.downloads.emptyBodyNzb":
-    "Add an NZB, or drop one anywhere on this list.",
   "next.downloads.noMatchTitle": "Nothing matches this view",
-  "next.downloads.noMatchBody": "Clear the search or pick another filter.",
   "next.downloads.selectGroup": "Select every download in {{group}}",
   "next.downloads.dropHint": "Drop to add these NZB or torrent files",
   "next.downloads.dropHintNzb": "Drop to add these NZB files",
@@ -234,8 +226,7 @@ export const nextEn: LocaleDictionary = {
   "next.inspector.rate": "Rate",
   "next.inspector.seedingTime": "Seeding time",
   "next.inspector.destination": "Destination",
-  "next.inspector.noFiles":
-    "Nothing written yet — files appear once the download reaches its destination.",
+  "next.inspector.noFiles": "Nothing written yet.",
   "next.inspector.topOfQueue": "Top of queue",
   "next.inspector.stopScripts": "Stop scripts",
   "next.inspector.removeDownload": "Remove download",
@@ -455,8 +446,6 @@ export const nextEn: LocaleDictionary = {
   "next.completed.done": "Done",
   "next.completed.freeOn": "{{size}} free on {{volume}}",
   "next.completed.freeAcross": "{{size}} free across {{count}} volumes",
-  "next.completed.loadingBody": "Fetching the history page.",
-  "next.completed.noMatchBody": "Clear the filter or pick another outcome.",
   "next.completed.items.one": "{{count}} item",
   "next.completed.items.other": "{{count}} items",
   "next.completed.dayTotal": "{{size}} completed",
@@ -466,10 +455,7 @@ export const nextEn: LocaleDictionary = {
     "“Delete, keep files” removes the entries and leaves their files on disk. “Delete” removes the downloaded files too. Both run in the background; the entries stay here, locked, until they are gone.",
   "next.job.title": "Job",
   "next.job.missingTitle": "No such job",
-  "next.job.missingBody":
-    "It was deleted from history, or the link points at an id weaver does not hold.",
   "next.job.backToHistory": "Back to History",
-  "next.job.loadingBody": "Fetching this job's snapshot.",
   "next.job.outcomeFailed": "Failed — incomplete, nothing moved",
   "next.job.outcomePartial": "Partial — delivered in part, whole files moved",
   "next.job.partial": "Partial",
@@ -530,13 +516,10 @@ export const nextEn: LocaleDictionary = {
   "next.job.noSetPosted": "no recovery set posted",
   "next.job.ofFetched": "of {{size}} fetched",
   "next.job.setSkipped": "par2 set skipped",
-  "next.job.noStages":
-    "No stage has started yet — the pipeline appears once the job is picked up.",
+  "next.job.noStages": "No stage has started yet.",
   "next.job.nothingWritten": "nothing written yet",
   "next.job.fileCount.one": "{{count}} file",
   "next.job.fileCount.other": "{{count}} files",
-  "next.job.filesAppear":
-    "Files appear here once the job reaches its destination.",
   "next.job.copyPathTitle": "Copy the full path",
   "next.job.downloadNzb": "Download NZB",
   "next.job.nzbSaved": "Saved the NZB for {{name}}",
@@ -551,9 +534,6 @@ export const nextEn: LocaleDictionary = {
     "The browser blocked the clipboard. Use Download JSON instead.",
   "next.support.saved": "Support report saved.",
   "next.support.failed": "The support report could not be built.",
-  "next.analyzer.note":
-    "Read an NZB or a torrent without adding it to the queue",
-  "next.analyzer.noteNzb": "Read an NZB without adding it to the queue",
   "next.analyzer.source": "NZB, torrent or magnet",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -567,10 +547,6 @@ export const nextEn: LocaleDictionary = {
   "next.analyzer.magnetFailed": "The magnet link could not be analyzed.",
   "next.analyzer.tooLarge": "The file is larger than {{size}}.",
   "next.analyzer.emptyTitle": "Nothing analyzed yet",
-  "next.analyzer.emptyBody":
-    "The report lists the shape, trackers and red flags without names, paths, groups, message IDs or passkeys, so it is safe to paste in public.",
-  "next.analyzer.emptyBodyNzb":
-    "The report lists the shape and red flags without names, paths, groups or message IDs, so it is safe to paste in public.",
   "next.analyzer.report": "Report",
   "next.job.download": "Download",
   "next.job.downloadFileTitle": "Download {{name}}",
@@ -604,8 +580,7 @@ export const nextEn: LocaleDictionary = {
   "next.job.originalTitle": "Original NZB title",
   "next.job.originalTorrentName": "Original torrent name",
   "next.job.providersUsed": "Providers used",
-  "next.job.providersEmpty":
-    "Not recorded for this job — either nothing has landed yet, or it finished before weaver kept per-provider counts.",
+  "next.job.providersEmpty": "Not recorded for this job.",
   "next.job.serverId": "Server {{id}}",
   "next.job.articles.one": "{{count}} article",
   "next.job.articles.other": "{{count}} articles",
@@ -625,7 +600,6 @@ export const nextEn: LocaleDictionary = {
     "weaver stops recognising this release as a duplicate of anything it has seen. A future grab of the same release will be treated as new.",
   "next.common.yes": "Yes",
   "next.common.no": "No",
-  "next.monitoring.note": "pipeline pressure, providers, failures",
   "next.monitoring.range": "Time range",
   "next.monitoring.series.downloaded": "Downloaded",
   "next.monitoring.series.committed": "Committed",
@@ -655,20 +629,14 @@ export const nextEn: LocaleDictionary = {
   "next.monitoring.writeQueue": "Write queue",
   "next.monitoring.buffered": "{{unit}} buffered",
   "next.monitoring.sampled": "sampled every 5s · {{window}} window",
-  "next.monitoring.throughputNote": "bytes per second, downloaded vs committed",
   "next.monitoring.segments": "Articles",
-  "next.monitoring.segmentsNote": "downloaded, decoded and retried per second",
   "next.monitoring.depths": "Queue depths",
-  "next.monitoring.depthsNote": "backlog across download, decode and commit",
-  "next.monitoring.providersNote": "connection load, round-trip and failures",
-  "next.monitoring.noProviders":
-    "No providers configured — add one in Settings → Providers.",
+  "next.monitoring.noProviders": "No providers configured.",
   "next.monitoring.roundTrip": "round-trip",
   "next.monitoring.pinnedAddress": "address new connections use",
   "next.monitoring.failuresSinceStart": "failures since start",
   "next.monitoring.connectionShare": "share of active connections",
   "next.monitoring.failures": "Failures",
-  "next.monitoring.failuresNote": "counter-derived, since startup",
   "next.monitoring.usedPercent": "{{size}} used · {{percent}}%",
   "next.monitoring.allowance": "{{size}} allowance",
   "next.logs.buffered.one": "live tail · {{count}} line buffered",
@@ -678,13 +646,11 @@ export const nextEn: LocaleDictionary = {
   "next.logs.resumeTail": "Resume tail",
   "next.logs.pauseTail": "Pause tail",
   "next.logs.all": "all",
-  "next.logs.pausedNote": "paused — scroll freely",
+  "next.logs.pausedNote": "paused",
   "next.logs.following": "following new lines",
   "next.logs.disconnected": "tail disconnected",
   "next.logs.shown": "{{shown}} shown of {{total}}",
-  "next.logs.loadingBody": "Fetching recent log lines.",
   "next.logs.noMatch": "No lines match this filter",
-  "next.logs.noMatchBody": "Clear the search or pick another level.",
   "next.logs.filter.label": "Log level",
   "next.logs.filter.preset.default": "Default",
   "next.logs.filter.preset.download": "Download debug",
@@ -695,7 +661,6 @@ export const nextEn: LocaleDictionary = {
   "next.logs.filter.apply": "Apply",
   "next.logs.filter.note": "Until restart",
   "next.logs.filter.failed": "Could not change the log level: {{error}}",
-  "next.system.note": "runtime, hardware and storage",
   "next.system.usedOf": "{{used}} of {{total}}",
   "next.system.copyFailed": "Could not copy to the clipboard.",
   "next.system.copied": "Copied",
@@ -704,7 +669,6 @@ export const nextEn: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Download diagnostics",
   "next.system.collectedAt": "collected at {{time}}",
   "next.system.unavailable": "System info is unavailable",
-  "next.system.loadingBody": "Reading the daemon's runtime facts.",
   "next.system.software": "Software",
   "next.system.softwareNote": "v{{version}} · up {{uptime}}",
   "next.system.version": "Version",
@@ -712,7 +676,6 @@ export const nextEn: LocaleDictionary = {
   "next.system.operatingSystem": "Operating system",
   "next.system.database": "Database",
   "next.system.compute": "Compute",
-  "next.system.computeNote": "decoder and CPU",
   "next.system.decoderTier": "Decoder tier",
   "next.system.simd": "Detected SIMD",
   "next.system.noneDetected": "none detected",
@@ -721,19 +684,16 @@ export const nextEn: LocaleDictionary = {
   "next.system.cpuQuota": "Container CPU quota",
   "next.system.notLimited": "Not limited",
   "next.system.memory": "Memory",
-  "next.system.memoryNote": "host and container",
   "next.system.totalMemory": "Total memory",
   "next.system.availableAtStartup": "Available at startup",
   "next.system.containerLimit": "Container limit",
   "next.system.effectiveLimit": "Effective limit",
   "next.system.articleCache": "Article cache in use",
   "next.system.primaryStorage": "Primary storage",
-  "next.system.primaryStorageNote": "measured at startup",
   "next.system.filesystem": "Filesystem",
   "next.system.storageClass": "Storage class",
   "next.system.randomRead": "Random-read benchmark",
   "next.system.volumes": "Volumes",
-  "next.system.volumesNote": "write rate when this page loaded",
   "next.system.volumeNotMeasured": "not measured",
   "next.system.volumeTakes": "takes {{rate}}",
   "next.system.volumeWriting": "writing {{rate}}",
@@ -742,12 +702,10 @@ export const nextEn: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} of {{limit}} buffered",
   "next.system.noVolumes": "Nothing has been written yet.",
   "next.system.configuredStorage": "Configured storage",
-  "next.system.configuredStorageNote": "paths are hidden in exported reports",
   "next.system.noStorage": "No storage locations are configured yet.",
   "next.system.storageFallback": "storage",
   "next.settings.panel.general": "General",
   "next.settings.panel.servers": "Providers",
-  "next.settings.panel.serversNote": "tried in priority order",
   "next.settings.panel.shares": "SMB shares",
   "next.settings.panel.security": "Security",
   "next.settings.panel.rss": "RSS",
@@ -759,17 +717,9 @@ export const nextEn: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Jobs",
   "next.settings.panel.secrets": "Secrets",
   "next.secrets.secret": "Secret",
-  "next.secrets.note":
-    "A value is kept encrypted under its name and is never shown again. Script inputs link a secret by name, so changing it here changes it for every job that links it.",
   "next.secrets.name": "Name",
-  "next.secrets.nameHelp":
-    "How script inputs pick this secret. Unique, ignoring case.",
   "next.secrets.nameInvalid": "Give the secret a name of up to 128 bytes.",
   "next.secrets.value": "Value",
-  "next.secrets.valueHelp":
-    "Stored encrypted. Once saved, it is never shown again.",
-  "next.secrets.valueKeepHelp":
-    "Leave blank to keep the saved value, or type a new one to replace it.",
   "next.secrets.valueSaved": "Saved · leave blank to keep",
   "next.secrets.valueRequired": "Type the value to keep.",
   "next.secrets.usedBy": "Used by",
@@ -786,7 +736,6 @@ export const nextEn: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Runs",
   "next.settings.panel.watchFolder": "Watch folder",
   "next.settings.panel.torrents": "Torrents",
-  "next.settings.panel.torrentsNote": "seeding and connection",
   "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Backup",
   "next.settings.beta": "Beta",
@@ -797,7 +746,6 @@ export const nextEn: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Open {{panel}}",
   "next.settings.searchOpenNow": "Open now",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Searching every settings panel.",
   "next.settings.revert": "Revert",
   "next.settings.discard": "Discard",
   "next.settings.keepEditing": "Keep editing",
@@ -805,40 +753,21 @@ export const nextEn: LocaleDictionary = {
   "next.settings.saved": "Saved",
   "next.settings.saveFailed": "Could not save these settings.",
   "next.settings.noPanel": "No such settings panel",
-  "next.settings.noPanelBody":
-    "Pick one from the settings list in the navigation.",
-  "next.settings.loadingBody": "Fetching these settings.",
   "next.settings.nothingHere": "Nothing to configure here",
   "next.settings.noMatch": 'No settings match "{{search}}"',
-  "next.settings.nothingHereBody": "This panel has no settings yet.",
-  "next.settings.noMatchBody":
-    "Try another term, or clear the search to see this page.",
   "next.settings.nothingConfigured": "Nothing configured yet.",
   "next.general.duplicateAction.accept": "Accept",
   "next.general.duplicateAction.warn": "Warn",
   "next.general.duplicateAction.pause": "Pause",
   "next.general.duplicateAction.block": "Block",
   "next.general.duplicate.strictActive": "Same release, already here",
-  "next.general.duplicate.strictActiveHelp":
-    "An identical NZB that is downloading now or finished successfully.",
   "next.general.duplicate.strictFailed": "Same release, previously failed",
-  "next.general.duplicate.strictFailedHelp":
-    "An identical NZB whose earlier attempt failed or was cancelled.",
   "next.general.duplicate.layoutActive": "Same article layout, already here",
-  "next.general.duplicate.layoutActiveHelp":
-    "A different NZB that posts the same articles as a live or finished job.",
   "next.general.duplicate.layoutFailed":
     "Same article layout, previously failed",
-  "next.general.duplicate.layoutFailedHelp":
-    "A different NZB that posts the same articles as a failed attempt.",
   "next.general.duplicate.articleSet": "Overlapping article set",
-  "next.general.duplicate.articleSetHelp":
-    "A partial overlap with something weaver has already seen.",
   "next.general.duplicate.normalizedName": "Same normalised name",
-  "next.general.duplicate.normalizedNameHelp":
-    "A release whose name matches once casing, spacing and tags are stripped.",
   "next.general.language": "Language",
-  "next.general.languageHelp": "Applies to this browser only.",
   "next.shell.theme": "Theme",
   "next.shell.docs": "Docs",
   "next.shell.social": "Social",
@@ -876,8 +805,6 @@ export const nextEn: LocaleDictionary = {
   "next.general.interface": "Interface",
   "next.general.updates": "Updates",
   "next.general.checkForUpdates": "Check for updates",
-  "next.general.checkForUpdatesHelp":
-    "Weaver looks for a new release every six hours.",
   "next.general.checkNow": "Check now",
   "next.general.defaultApp": "Default app for .nzb files",
   "next.general.defaultAppTorrents":
@@ -893,8 +820,6 @@ export const nextEn: LocaleDictionary = {
   "next.general.attempts": "attempts",
   "next.general.propagationDelay": "Propagation delay",
   "next.general.maxConcurrentNzbs": "Maximum concurrent NZBs",
-  "next.general.maxConcurrentNzbsHelp":
-    "Limit Usenet NZBs from start through repair, extraction and final completion. Shared across all providers.",
   "next.status.wait.nzb_slot": "Waiting for an NZB slot",
   "next.status.wait.disk_space": "Low disk space",
   "next.status.wait.disk_space_need":
@@ -928,18 +853,12 @@ export const nextEn: LocaleDictionary = {
     "Writing to disk: {{left}} left to write on {{volume}}",
   "next.attention.slowDisk": "Destination disk is slow: writing at {{rate}}",
   "next.attention.slowDiskUnmeasured": "Destination disk is slow",
-  "next.general.propagationDelayHelp":
-    "Hold a new NZB this long before starting, so every article has reached the servers.",
   "next.general.seconds": "seconds",
   "next.general.srrdb": "SRRDB release lookup",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "For obfuscated archive members, send only their CRC32 checksum to the public SRRDB index to recover a release name.",
   "next.general.unacceptableExtensions": "Unacceptable extensions",
-  "next.general.unacceptableExtensionsHelp":
-    "Comma-separated. What happens to a finished download holding one of these is set by the action below.",
   "next.general.unwantedExtensionAction": "Unwanted extension action",
-  "next.general.unwantedExtensionActionHelp":
-    "A file on the list is never opened as an archive. Fail job refuses the download; delete only unwanted files removes those files and delivers the rest as partial.",
   "next.general.unwantedExtensionAction.fail": "Fail job",
   "next.general.unwantedExtensionAction.delete": "Delete only unwanted files",
   "next.archivePasswords.title": "Archive passwords",
@@ -951,23 +870,14 @@ export const nextEn: LocaleDictionary = {
   "next.archivePasswords.file": "Password file",
   "next.archivePasswords.password": "Archive password",
   "next.general.storage": "Storage",
-  "next.general.dataDirHelp":
-    "Set when the daemon starts; the database and the default folders live here.",
   "next.general.workingDir": "Working directory",
-  "next.general.workingDirHelp":
-    "Where downloads are assembled before post-processing. Blank uses the data directory.",
   "next.general.completeDir": "Completed directory",
-  "next.general.completeDirHelp":
-    "A category without its own destination gets a folder here.",
   "next.general.cleanup": "Clean up after unpacking",
-  "next.general.cleanupHelp":
-    "Delete archives and repair files once a release has been unpacked successfully.",
   "next.general.deleteFailedJobFiles":
     "Delete incomplete files for failed jobs during housekeeping",
   "next.general.historyRetentionDays": "History retention (days)",
-  "next.general.historyRetentionDaysHelp":
-    "Older entries leave history; their files stay on disk. 0 keeps history forever.",
   "next.general.days": "days",
+  "next.general.forever": "forever",
   "next.historyArchive.action": "Archive",
   "next.historyArchive.title": "Archive",
   "next.historyArchive.body":
@@ -995,8 +905,6 @@ export const nextEn: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Failed",
   "next.historyArchive.outcome.NOT_FINISHED": "Not finished",
   "next.general.duplicates": "Duplicates",
-  "next.general.duplicatesNote":
-    "what happens when a new NZB matches something weaver has seen",
   "next.weekday.mon": "Monday",
   "next.weekday.tue": "Tuesday",
   "next.weekday.wed": "Wednesday",
@@ -1033,38 +941,26 @@ export const nextEn: LocaleDictionary = {
   "next.schedules.days": "Days",
   "next.schedules.action": "Action",
   "next.schedules.label": "Label",
-  "next.schedules.empty":
-    "No schedules yet. Weaver downloads whenever there is work.",
+  "next.schedules.empty": "No schedules yet.",
   "next.schedules.add": "Add schedule",
   "next.schedules.enabledAria": "{{time}} schedule enabled",
   "next.schedules.schedule": "Schedule",
   "next.schedules.remove": "Remove schedule",
   "next.schedules.when": "When",
-  "next.schedules.daysHelp": "Leave every day off to run this on all of them.",
   "next.schedules.whatHappens": "What happens",
-  "next.schedules.speedLimitHelp": "Mebibytes per second.",
-  "next.schedules.labelHelp":
-    "Optional. Shown in the table so a pair of entries reads as one window.",
   "next.schedules.labelPlaceholder": "Off-peak start",
   "next.schedules.enabled": "Enabled",
   "next.schedules.removeBody":
     "The queue keeps whatever state it is in now; nothing else changes.",
   "next.categories.nameRequired": "A category needs a name.",
-  "next.categories.note": "a blank destination means the completed folder",
   "next.categories.name": "Name",
   "next.categories.destination": "Destination",
   "next.categories.aliases": "Also known as",
-  "next.categories.empty": "No categories yet. Add one below.",
+  "next.categories.empty": "No categories yet.",
   "next.categories.add": "Add category",
   "next.categories.category": "Category",
   "next.categories.remove": "Remove category",
-  "next.categories.nameHelp":
-    "What the queue, the rail and your indexer call this category.",
-  "next.categories.destinationHelp": "Leave blank to use {{path}}.",
-  "next.categories.completedFolder": "the completed folder",
   "next.categories.namePlaceholder": "<name>",
-  "next.categories.aliasesHelp":
-    "Comma-separated names an indexer may send instead of this one.",
   "next.categories.removeBody":
     "Downloads already filed under {{name}} keep their folder; new ones land in the completed folder instead.",
   "next.watchFolder.polling": "Polling",
@@ -1073,18 +969,10 @@ export const nextEn: LocaleDictionary = {
     "Choose a folder before switching the watcher on.",
   "next.watchFolder.saveFailed": "Could not save the watch folder.",
   "next.watchFolder.watching": "Watching",
-  "next.watchFolder.watchingHelp":
-    "Live uses filesystem events; polling re-reads the folder on a timer. Network shares usually need polling.",
   "next.watchFolder.folder": "Folder",
-  "next.watchFolder.folderHelp":
-    "Every .nzb dropped here is queued and then moved aside.",
   "next.watchFolder.pollInterval": "Poll interval",
   "next.watchFolder.settleTime": "Settle time",
-  "next.watchFolder.settleTimeHelp":
-    "Wait this long after a file stops changing before reading it, so a half-written NZB is never queued.",
   "next.watchFolder.categoryFromSubfolder": "Category from subfolder",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "A file in watch/tv is queued under the tv category.",
   "next.watchFolder.pauseScanning": "Pause scanning",
   "next.watchFolder.lastScan": "Last scan",
   "next.watchFolder.lastScanNote": "{{queued}} queued of {{found}} found",
@@ -1123,18 +1011,14 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.type": "Type",
   "next.proxies.endpoint": "Endpoint",
   "next.proxies.host": "Host",
-  "next.proxies.endpointHelp":
-    "A pasted Endpoint = host:port line works here too.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Timeout",
   "next.proxies.enabled": "Enabled",
-  "next.proxies.storedKeep": "Stored. Leave blank to keep it.",
   "next.proxies.optional": "Optional.",
   "next.proxies.privateKey": "Private key",
   "next.proxies.peerPublicKey": "Peer public key",
   "next.proxies.presharedKey": "Preshared key",
   "next.proxies.addresses": "Interface addresses",
-  "next.proxies.addressesHelp": "One per line, for example 10.6.0.2/32.",
   "next.dns.needsServer": "Add at least one DNS server.",
   "next.proxies.resolvedBy": "Resolved by",
   "next.dns.who": "Who answers",
@@ -1151,8 +1035,6 @@ export const nextEn: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC off",
   "next.dns.trust.VALIDATE": "DNSSEC on",
   "next.dns.tooMany": "Keep at most {{count}} DNS servers.",
-  "next.dns.orderHelp":
-    "Servers are asked in this order, top first. Up to {{count}}.",
   "next.dns.badAddress":
     "DNS server {{number}} needs an IP address, with a port only if it is not the usual one.",
   "next.dns.badUrl":
@@ -1162,20 +1044,10 @@ export const nextEn: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS server {{number}} has a TLS name that is not a valid host name.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Saved DNS server lists and profiles. A proxy name profile finds a proxy whose address is a name, chosen in the proxy's editor. Each route follows one route profile, chosen in its editor. A change applies from the next lookup.",
   "next.dns.who.SYSTEM": "The system",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "The host",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "The host looks this proxy up. Inside a chain, the proxy that carries it does.",
   "next.dns.profiles.hostName": "Host",
-  "next.dns.whoHelp.SYSTEM":
-    "The host's own resolver answers, as it would for any program.",
-  "next.dns.whoHelp.PROXY":
-    "SOCKS5, HTTP and SSH proxies are handed the name. A WireGuard proxy's own DNS servers are asked through the tunnel.",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver asks the servers on a saved list, in order.",
   "next.dns.list": "Server list",
   "next.dns.listChoose": "Choose a list",
   "next.dns.listNew": "New list",
@@ -1183,11 +1055,7 @@ export const nextEn: LocaleDictionary = {
   "next.dns.transit": "Transit",
   "next.dns.transit.EGRESS": "Via the egress",
   "next.dns.transit.PROXY": "Via the proxy",
-  "next.dns.transitHelp":
-    "Via the proxy asks through the last hop of the leg's active proxy. A leg or rung with no proxy asks from its egress.",
   "next.dns.systemFallback": "Ask the system on a leg with no proxy",
-  "next.dns.systemFallbackHelp":
-    "Off: a route with a direct leg or a direct fallback cannot use this profile.",
   "next.dns.systemFallbackOn": "System where no proxy is used",
   "next.dns.routeNeedsWireGuard":
     "Only a WireGuard proxy's answers can be validated here, so every leg of this route must end at a WireGuard proxy, with no direct leg or direct fallback.",
@@ -1232,8 +1100,6 @@ export const nextEn: LocaleDictionary = {
     "Delete the DNS profile {{name}}? A profile a route still follows cannot be deleted.",
   "next.dns.profiles.nameRequired": "Give the profile a name.",
   "next.dns.profiles.builtIn": "Built in",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver asks the servers on a saved list, in order, from the egress.",
   "next.dns.nameProfiles.deleteBody":
     "Delete the DNS profile {{name}}? A profile a proxy still uses cannot be deleted.",
   "next.dns.nameProfiles.add": "Add proxy name profile",
@@ -1256,18 +1122,11 @@ export const nextEn: LocaleDictionary = {
   "next.dns.test.ownWire": "the protocol this row uses",
   "next.dns.test.signaturesValidated": "Signatures validated",
   "next.proxies.tunnelDns": "DNS servers",
-  "next.proxies.tunnelDnsHelp":
-    "The tunnel's own DNS servers, one IP address per line. They answer when a route's DNS profile has the proxy answer.",
   "next.proxies.tunnelDnsBad": "Tunnel DNS servers must be IP addresses.",
   "next.proxies.dnsProfileNumber": "DNS profile #{{id}}",
   "next.proxies.dnsProfileDetail": "Found with {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Used to look up this proxy's address when it is a name.",
   "next.proxies.dnsProfile": "Find this proxy with",
-  "next.proxies.mtuHelp": "Blank uses {{value}}.",
   "next.proxies.keepalive": "Keepalive",
-  "next.proxies.keepaliveHelp":
-    "Blank uses {{seconds}} seconds; 0 switches it off.",
   "next.proxies.natpmp": "NAT-PMP port forwarding",
   "next.proxies.forwardedPort": "Forwarded port",
   "next.proxies.i2pMode": "Router",
@@ -1342,14 +1201,12 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Outbound hop variance",
   "next.proxies.username": "Username",
   "next.proxies.password": "Password",
-  "next.proxies.sshKeyHelp": "Ed25519 or ML-DSA (ssh-mldsa44-ed25519) keys.",
   "next.proxies.passphrase": "Key passphrase",
   "next.proxies.connection": "Connection",
   "next.proxies.tunnel": "Tunnel",
   "next.proxies.credentials": "Credentials",
-  "next.proxies.secretsNote": "secrets are stored write-only",
   "next.proxies.lastTest": "Last test",
-  "next.proxies.empty": "No proxies. Providers connect directly.",
+  "next.proxies.empty": "No proxies.",
   "next.proxies.add": "Add proxy",
   "next.proxies.testVia": "Test",
   "next.proxies.proxy": "Proxy",
@@ -1389,22 +1246,14 @@ export const nextEn: LocaleDictionary = {
   "next.security.keyNameRequired": "Name the key after whatever will use it.",
   "next.security.keyCreateFailed": "The key could not be created.",
   "next.security.listenAddress": "Listen address",
-  "next.security.listenHelp":
-    "Weaver answers on 127.0.0.1 by default, which only this machine can reach. Use 0.0.0.0 for every interface. Takes effect at the next restart.",
   "next.security.listenPinnedHelp":
     "Pinned by {{variable}} in weaver's environment; change it in your deployment instead.",
   "next.security.listenPlaceholder": "{{address}} (default)",
   "next.security.browserAccess": "Browser access",
   "next.security.accessPinnedHelp":
     "Managed by {{variable}} in weaver's environment.",
-  "next.security.accessHelp":
-    "Who may use the web interface without signing in.",
   "next.security.trustedNetworks": "Trusted networks",
-  "next.security.trustedNetworksHelp":
-    "One CIDR per line. Browsers inside these ranges skip the sign-in.",
   "next.security.mcpEnabled": "Allow the MCP server",
-  "next.security.mcpEnabledHelp":
-    "Lets agents with an API key run the operator skills' operations at /mcp.",
   "next.security.signIn": "Sign-in",
   "next.security.signedInAs": "signed in as {{name}}",
   "next.security.notConfigured": "not configured",
@@ -1416,13 +1265,11 @@ export const nextEn: LocaleDictionary = {
   "next.security.setUpLogin": "Set up a login",
   "next.security.networkAccess": "Network access",
   "next.security.apiKeys": "API keys",
-  "next.security.keysNote": "shown once, at the moment they are created",
   "next.security.name": "Name",
   "next.security.scope": "Scope",
   "next.security.created": "Created",
   "next.security.lastUsed": "Last used",
-  "next.security.keysEmpty":
-    "No API keys. Sonarr, Radarr and the NZBGet facade each need one.",
+  "next.security.keysEmpty": "No API keys.",
   "next.security.addKey": "Add API key",
   "next.security.never": "never",
   "next.security.revoke": "Revoke",
@@ -1438,11 +1285,8 @@ export const nextEn: LocaleDictionary = {
   "next.security.newPassword": "New password",
   "next.security.repeatNewPassword": "Repeat the new password",
   "next.security.newKey": "New API key",
-  "next.security.newKeyNote": "you will only see it once",
   "next.security.createKey": "Create key",
   "next.security.key": "Key",
-  "next.security.scopeHelp":
-    "Read sees the queue; Control may add and remove work; Admin may change settings.",
   "next.security.keyCreated": "API key created",
   "next.security.copied": "Copied",
   "next.security.copyFailed": "Could not copy; press Ctrl+C or ⌘C",
@@ -1461,7 +1305,6 @@ export const nextEn: LocaleDictionary = {
     "Anything still using {{name}} will stop working immediately.",
   "next.security.thisKey": "this key",
   "next.security.checkTitle": "Confirm your password",
-  "next.security.checkNote": "asked once per 15 minutes",
   "next.security.checkCancel": "Cancel",
   "next.security.checkContinue": "Continue",
   "next.security.checking": "Checking…",
@@ -1469,8 +1312,6 @@ export const nextEn: LocaleDictionary = {
   "next.security.checkFailed": "That password is not correct.",
   "next.security.checkUnreachable":
     "Weaver could not be reached to check the password.",
-  "next.security.passwordHelp":
-    "Changing the password signs out every session.",
   "next.security.signOutEverywhere": "Sign out everywhere",
   "next.security.signOutEverywhereTitle": "Sign out every browser",
   "next.security.signOutEverywhereBody":
@@ -1481,19 +1322,11 @@ export const nextEn: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver is still on this address; the saved one applies at the next restart.",
   "next.security.rememberedNetworks": "Remembered-session networks",
-  "next.security.rememberedNetworksHelp":
-    "Browsers in these ranges may tick Remember this browser when they sign in. One CIDR per line; leave it empty to allow any client.",
   "next.security.trustedProxies": "Trusted proxies",
-  "next.security.trustedProxiesHelp":
-    "Forwarding headers are believed only from these addresses or CIDRs. List only proxies your deployment runs.",
   "next.security.thisBrowser": "This browser",
-  "next.security.connectionHelp":
-    "The connection's peer address, and the client address weaver resolved from it.",
   "next.security.headersIgnored": "Forwarding headers were ignored.",
   "next.security.unknown": "unknown",
   "next.security.draft": "Draft",
-  "next.security.draftHelp":
-    "What the unsaved changes resolve to, checked by weaver as you type.",
   "next.security.draftResolves":
     "Remembered sessions from {{networks}}; trusted proxies: {{proxies}}.",
   "next.security.anyClient": "any client",
@@ -1523,37 +1356,24 @@ export const nextEn: LocaleDictionary = {
     "Restore staged · {{count}} downloads in history · restart weaver to apply it",
   "next.backup.restored.one": "Restored {{count}} download from history",
   "next.backup.restored.other": "Restored {{count}} downloads from history",
-  "next.backup.theDataDirectory": "the data directory",
   "next.backup.archive": "Archive",
-  "next.backup.archiveHelp":
-    "The .enc file a backup produced, from this machine or another one.",
   "next.backup.noFile": "no file chosen",
   "next.backup.chooseFile": "Choose file",
   "next.backup.password": "Password",
-  "next.backup.dataDirHelp":
-    "Where the restored database and state are written on this machine.",
+  "next.backup.passwordWarning":
+    "The archive is encrypted with it. Weaver cannot recover it for you.",
   "next.backup.intermediateDir": "Intermediate directory",
-  "next.backup.blankUses": "Blank uses {{path}}.",
   "next.backup.readTheArchive": "Read the archive",
-  "next.backup.readTheArchiveHelp":
-    "Weaver checks the archive and reports what restoring it would do, before it does it.",
   "next.backup.checking": "checking…",
   "next.backup.restoreAvailable": "restore available",
   "next.backup.restoreUnavailable": "restore unavailable",
   "next.backup.readArchive": "Read archive",
   "next.backup.restore": "Restore",
-  "next.backup.restoreHelp":
-    "Replaces this machine's settings, providers, categories and history with the archive's.",
   "next.backup.restoreFromArchive": "Restore from archive",
-  "next.backup.exportNote":
-    "settings, providers, categories, schedules and history",
-  "next.backup.passwordHelp":
-    "The archive is encrypted with it. Weaver cannot recover it for you.",
   "next.backup.confirmPassword": "Confirm password",
   "next.backup.stagedRestore": "Staged restore",
   "next.backup.waitingRestart": "Waiting for a restart",
   "next.backup.lastAttemptFailed": "The last attempt failed",
-  "next.backup.restoreNote": "applied on the daemon's next start",
   "next.backup.holds": "What this archive holds",
   "next.backup.keyIncompatibleNote": "key not compatible",
   "next.backup.taken": "Taken",
@@ -1585,11 +1405,7 @@ export const nextEn: LocaleDictionary = {
   "next.postProcessing.execution": "Execution",
   "next.postProcessing.strictOn": "strict security is on",
   "next.postProcessing.runScripts": "Run scripts",
-  "next.postProcessing.runScriptsHelp":
-    "With this off, weaver discovers scripts but never executes one.",
   "next.postProcessing.concurrency": "Concurrent scripts",
-  "next.postProcessing.concurrencyHelp":
-    "How many scripts may run at once, across every download and event. A download's own scripts still run one after another.",
   "next.postProcessing.grace": "Termination grace",
   "next.postProcessing.interpreters": "Interpreters",
   "next.scriptRuntime.autoUpdate": "Auto-update",
@@ -1633,13 +1449,8 @@ export const nextEn: LocaleDictionary = {
     "That version is not offered.",
   "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
     "The data directory could not be read or written.",
-  "next.postProcessing.interpretersNote":
-    "blank uses whatever is on the daemon's PATH",
   "next.postProcessing.directory": "Scripts directory",
-  "next.postProcessing.directoryNote": "read from the daemon's own filesystem",
   "next.postProcessing.directoryLabel": "Directory",
-  "next.postProcessing.directoryHelp":
-    "Scripts are discovered here. Weaver never uploads, edits or deletes them.",
   "next.postProcessing.change": "Change",
   "next.postProcessing.script": "Script",
   "next.postProcessing.timeout": "Timeout",
@@ -1651,28 +1462,17 @@ export const nextEn: LocaleDictionary = {
   "next.postProcessing.moveUp": "Move up",
   "next.postProcessing.moveDown": "Move down",
   "next.postProcessing.adapter": "Adapter",
-  "next.postProcessing.discoveredEmpty":
-    "No scripts found. Put one in the scripts directory, then refresh.",
+  "next.postProcessing.discoveredEmpty": "No scripts found.",
   "next.postProcessing.problems": "Scripts that could not be read",
   "next.postProcessing.changeDirTitle": "Change scripts directory",
   "next.postProcessing.changeDirConfirm": "Change directory",
   "next.postProcessing.changeDirBody":
     "Every script job is turned off, because a name in the new directory may not be the script that was wired up. Everything saved in them is kept. No file on disk is touched.",
   "next.postProcessing.events": "Event scripts and output retention",
-  "next.postProcessing.eventsNote":
-    "a download's queue events run one at a time",
   "next.postProcessing.eventTimeout": "Default event timeout",
-  "next.postProcessing.eventTimeoutHelp":
-    "Used when a script job for a queue, scan, schedule or feed has no timeout of its own.",
   "next.postProcessing.fileEventInterval": "File event interval",
-  "next.postProcessing.fileEventIntervalHelp":
-    "The least time between file events for one download. 0 does not throttle them; -1 turns them off. A direct-store download may have no archive file for a script to inspect.",
   "next.postProcessing.outputRuns": "Retained runs per download",
-  "next.postProcessing.outputRunsHelp":
-    "How many of the newest runs are kept for each download, and for each scan, schedule or feed.",
   "next.postProcessing.outputFailedRuns": "Retain failed runs",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Failed runs kept past that count for each download, so failures stay inspectable.",
   "next.postProcessing.outputLoweringDeletes":
     "Lowering this deletes the older runs of every download as soon as you save.",
   "next.postProcessing.outputTruncatedChip": "Truncated",
@@ -1682,21 +1482,14 @@ export const nextEn: LocaleDictionary = {
   "next.postProcessing.kindFeed": "Feed",
   "next.postProcessing.kindRule": "Rule",
   "next.postProcessing.instances": "Jobs",
-  "next.postProcessing.instancesNote":
-    "jobs for every category run ahead of a category's own",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "jobs for every category run only when the category has none of its own",
   "next.postProcessing.noInstances": "No jobs yet.",
   "next.postProcessing.createInstance": "Add job",
   "next.postProcessing.chooseScript": "Choose a script",
   "next.postProcessing.queueEvent": "Queue event",
   "next.postProcessing.instanceName": "Job name",
-  "next.postProcessing.instanceNameHelp": "Blank uses the script's name.",
   "next.postProcessing.inputs": "Inputs",
   "next.postProcessing.noInputs": "This job has no inputs.",
   "next.postProcessing.secret": "Secret",
-  "next.postProcessing.secretLinkHelp":
-    "Linked from Settings · Scripts · Secrets. The script is given its value when it runs; it is never shown here.",
   "next.postProcessing.chooseSecret": "Choose a secret",
   "next.postProcessing.noSecret": "No secret",
   "next.postProcessing.createSecret": "Create new secret…",
@@ -1714,8 +1507,6 @@ export const nextEn: LocaleDictionary = {
     "This job already has an input with that name.",
   "next.postProcessing.runPolicy": "How it runs",
   "next.postProcessing.categories": "Categories",
-  "next.postProcessing.categoriesHelp":
-    "Runs only for downloads in these categories. With none chosen, it runs for every category.",
   "next.postProcessing.everyCategory": "Every category",
   "next.postProcessing.noCategories": "No categories defined",
   "next.postProcessing.runTimes": "Run times",
@@ -1723,10 +1514,6 @@ export const nextEn: LocaleDictionary = {
     "Give this job a time to run at, or turn on running at startup.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} is not a time. Use HH:MM, or *:MM for every hour.",
-  "next.postProcessing.runModeHelp":
-    "Blocking is waited for before anything else happens. Fire and forget is started and left to finish on its own.",
-  "next.postProcessing.timeoutHelp":
-    "0 uses the default: one day for a post-processing script, the default event timeout for the others. The longest is 7 days.",
   "next.postProcessing.timeoutDefault": "Default",
   "next.postProcessing.enabledFor": "{{name}} enabled",
   "next.postProcessing.headerDrift": "Inputs differ from the script's header",
@@ -1737,8 +1524,6 @@ export const nextEn: LocaleDictionary = {
     "Saved values are kept, new inputs are added at their defaults, and inputs the header no longer declares are dropped. The trigger does not change.",
   "next.postProcessing.reapplied": "{{name}} re-applied from its header",
   "next.postProcessing.setUpFromHeader": "Set up jobs from header",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Creates a job for every trigger the script's header declares that has none yet.",
   "next.postProcessing.setUpDone.one": "{{count}} job created for {{name}}",
   "next.postProcessing.setUpDone.other": "{{count}} jobs created for {{name}}",
   "next.postProcessing.instanceCreated": "{{name}} created",
@@ -1747,38 +1532,29 @@ export const nextEn: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Delete job",
   "next.postProcessing.deleteBody":
     "The job is removed, along with its place on any feed. The script file is not touched.",
-  "next.postProcessing.feedGroupNote": "runs on the feeds it is attached to",
   "next.postProcessing.unconfinedChip": "Unconfined",
   "next.postProcessing.sandbox": "Sandbox",
   "next.postProcessing.sandboxScripts": "Sandbox scripts",
   "next.postProcessing.requireSandbox": "Require sandbox",
   "next.postProcessing.sandboxFolders": "Extra folders",
   "next.postProcessing.globalScriptsRun": "Global scripts run",
-  "next.postProcessing.globalScriptsRunHelp":
-    "A global script is a job with no category of its own, and runs ahead of a category's own. This decides whether it also runs for a download whose category has scripts.",
   "next.postProcessing.globalAlways": "For every download",
   "next.postProcessing.globalOnlyWithout": "Only when the category has none",
   "next.postProcessing.test": "Test",
   "next.postProcessing.testTitle": "Test {{name}}",
-  "next.postProcessing.testNote":
-    "The job as saved, run once against made-up inputs. Nothing the script asks for is applied.",
   "next.postProcessing.testStarting": "Starting the test…",
   "next.postProcessing.testRunning": "Running",
   "next.postProcessing.testGone": "The daemon no longer has this test run.",
   "next.postProcessing.testInputs": "Simulated inputs",
-  "next.postProcessing.testInputsNote":
-    "made up for this run · the job's own inputs are left out",
   "next.postProcessing.testArguments": "Arguments",
   "next.postProcessing.testLog": "Run log",
   "next.postProcessing.testLogWaiting": "The script has printed nothing yet.",
   "next.postProcessing.testLogEmpty": "The script printed nothing.",
   "next.postProcessing.testCommands": "What the script asked for",
-  "next.postProcessing.testCommandsNote": "none of it was applied",
   "next.postProcessing.testCommandsTruncated":
     "The script asked for more than is shown here.",
   "next.postProcessing.testAgain": "Run again",
   "next.postProcessing.cancelTest": "Cancel test",
-  "next.scriptRuns.note": "newest first",
   "next.scriptRuns.finished": "Finished",
   "next.scriptRuns.trigger": "Trigger",
   "next.scriptRuns.instance": "Script job",
@@ -1812,22 +1588,15 @@ export const nextEn: LocaleDictionary = {
   "next.providers.connections": "Connections",
   "next.providers.transport": "Transport",
   "next.providers.role": "Role",
-  "next.providers.empty": "No providers yet. Add one to start downloading.",
+  "next.providers.empty": "No providers yet.",
   "next.providers.add": "Add provider",
   "next.providers.enabledAria": "{{host}} enabled",
   "next.providers.connection": "Connection",
   "next.providers.port": "Port",
   "next.providers.username": "Username",
   "next.providers.password": "Password",
-  "next.providers.passwordKeep": "Leave blank to keep the stored password.",
   "next.providers.enabled": "Enabled",
-  "next.providers.killSwitchHelp":
-    "Save this provider switched off, untested, with nothing allowed out. Set its route under Networking, then enable it here.",
-  "next.providers.priority": "Priority",
-  "next.providers.priorityHelp":
-    "Lower numbers have priority. Providers with the same number share bandwidth. Higher numbers are used only when the earlier groups cannot supply that article; busy connections do not trigger fallback.",
-  "next.providers.backfillServerHelp":
-    "Only fills articles the main servers do not have. Never used when a main server is down or refuses its credentials.",
+  "next.providers.priority": "Priority (lowest first)",
   "next.providers.retention": "Retention",
   "next.providers.days": "days",
   "next.providers.unlimitedSpeed": "Unlimited speed",
@@ -1854,7 +1623,6 @@ export const nextEn: LocaleDictionary = {
   "next.rss.accept": "Accept",
   "next.rss.reject": "Reject",
   "next.rss.match": "Match",
-  "next.rss.sizeHelp": "In bytes. Blank means no limit.",
   "next.rss.sizeHelpValue": "In bytes — {{size}}.",
   "next.rss.everyHours.one": "Every hour.",
   "next.rss.everyHours.other": "Every {{count}} hours.",
@@ -1890,18 +1658,16 @@ export const nextEn: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Interval",
   "next.rss.lastPoll": "Last poll",
-  "next.rss.feedsEmpty":
-    "No feeds. Add one to have weaver watch an indexer's search.",
+  "next.rss.feedsEmpty": "No feeds.",
   "next.rss.addFeed": "Add feed",
   "next.rss.poll": "Poll",
   "next.rss.rules": "Feed rules",
-  "next.rss.rulesNote": "applied in order, first match wins",
   "next.rss.feed": "Feed",
   "next.rss.action": "Action",
   "next.rss.order": "Order",
   "next.rss.titleMatches": "Title matches",
   "next.rss.filesInto": "Files into",
-  "next.rss.rulesEmpty": "No rules. Every item a feed reports is accepted.",
+  "next.rss.rulesEmpty": "No rules.",
   "next.rss.addRule": "Add rule",
   "next.rss.anything": "anything",
   "next.rss.recentlySeen": "Recently seen",
@@ -1911,48 +1677,25 @@ export const nextEn: LocaleDictionary = {
   "next.rss.decisionColumn": "Decision",
   "next.rss.size": "Size",
   "next.rss.seen": "Seen",
-  "next.rss.seenEmpty":
-    "Nothing seen yet. Items appear here once a feed has been polled.",
+  "next.rss.seenEmpty": "Nothing seen yet.",
   "next.rss.clearHistory": "Clear history",
-  "next.rss.urlHelp": "The indexer's RSS or Newznab search, with its API key.",
   "next.rss.enabled": "Enabled",
-  "next.rss.killSwitchHelp":
-    "Save this feed switched off with nothing allowed out. Set its route under Networking, then enable it here.",
   "next.rss.pollInterval": "Poll interval",
   "next.rss.defaultCategory": "Default category",
-  "next.rss.defaultCategoryHelp":
-    "What an accepted item is filed under when no rule overrides it.",
   "next.rss.feedScripts": "Feed scripts",
-  "next.rss.feedScriptsHelp":
-    "The feed jobs this feed runs, in this order. With none, no script runs on it.",
   "next.rss.attachScript": "Attach a feed job",
-  "next.rss.noFeedInstances":
-    "There are no feed jobs yet. Create one under Scripts.",
+  "next.rss.noFeedInstances": "There are no feed jobs yet.",
   "next.rss.defaultMetadata": "Default metadata",
-  "next.rss.defaultMetadataHelp":
-    "One key = value per line, attached to every item this feed queues.",
   "next.rss.credentials": "Credentials",
-  "next.rss.credentialsNote": "optional · stored write-only",
   "next.rss.username": "Username",
   "next.rss.password": "Password",
-  "next.rss.passwordStored": "Stored. Leave blank to keep it.",
   "next.rss.forgetPassword": "Forget the stored password",
-  "next.rss.orderHelp": "Lower numbers are tried first.",
-  "next.rss.titleMatchesHelp":
-    "A regular expression. Blank matches every title.",
   "next.rss.feedCategories": "Feed categories",
-  "next.rss.feedCategoriesHelp":
-    "Comma-separated categories as the indexer labels them. Blank matches any.",
   "next.rss.minSize": "Minimum size",
   "next.rss.maxSize": "Maximum size",
   "next.rss.fileInto": "File into",
-  "next.rss.fileIntoHelp":
-    "Overrides the feed's default category for items this rule accepts.",
   "next.rss.metadata": "Metadata",
-  "next.rss.metadataHelp":
-    "One key = value per line, attached to items this rule accepts.",
   "next.rss.pollAll": "Poll all",
-  "next.rss.newFeed": "new feed",
   "next.rss.removeFeed": "Remove feed",
   "next.rss.editRule": "Edit rule",
   "next.rss.rule": "Rule",
@@ -1975,8 +1718,6 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Removed on save",
   "next.proxies.storedCleared":
     "The stored value is removed when you save. Type a new one to replace it instead.",
-  "next.proxies.typeLocked":
-    "A profile keeps its type. Add a new profile to use another one.",
   "next.inspector.removeFailed": "Could not remove this download.",
   "next.schedules.pauseWatchFolder": "Pause watch folder scanning",
   "next.schedules.resumeWatchFolder": "Resume watch folder scanning",
@@ -2010,10 +1751,7 @@ export const nextEn: LocaleDictionary = {
     "Bandwidth split: usenet {{usenet}}%, torrents {{torrent}}%",
   "next.schedules.splitLifted": "Bandwidth split: lift",
   "next.schedules.profile": "Hardware profile",
-  "next.schedules.profileHelp":
-    "Stays in force until the next profile rule. Only the profiles this machine can honour are offered.",
   "next.system.kernels": "Kernels",
-  "next.system.kernelsNote": "fastest first · highlighted is in use",
   "next.system.kernelLadder": "Kernels this library can select, fastest first",
   "next.system.kernelPinned": "pinned by {{variable}}",
   "next.system.kernel.yencDecode": "yEnc decode",
@@ -2077,8 +1815,6 @@ export const nextEn: LocaleDictionary = {
   "next.firstRun.folders.title": "Setup folders",
   "next.firstRun.folders.saveFailed": "Could not save the folders: {{message}}",
   "next.firstRun.categories.title": "Categories",
-  "next.firstRun.categories.body":
-    "A category gives its downloads their own folder. Apps that send Weaver downloads usually name one, such as tv or movies.",
   "next.firstRun.categories.remove": "Remove {{name}}",
   "next.firstRun.categories.saveFailed":
     "Could not save the category: {{message}}",
@@ -2254,14 +1990,11 @@ export const nextEn: LocaleDictionary = {
   "next.firstRun.interests.title": "What are you interested in?",
   "next.firstRun.network.title": "Proxies, VPN and routes",
   "next.firstRun.trackers.title": "Private trackers",
-  "next.firstRun.gate.body": "Set these up now or later in Settings.",
   "next.firstRun.gate.now": "Set up now",
   "next.firstRun.addAnother": "Add another",
   "next.firstRun.torrentImport.title": "Import torrents",
   "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "You're ready",
-  "next.firstRun.done.body":
-    "Add an NZB to start your first download. Everything here can be changed later in Settings.",
   "next.firstRun.done.providers": "Providers",
   "next.firstRun.done.noProvider":
     "None yet. Add one in Settings before downloading.",
@@ -2271,13 +2004,9 @@ export const nextEn: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Performance",
   "next.performance.profile": "Hardware profile",
-  "next.performance.body": "Choose your performance profile.",
   "next.performance.efficient": "Efficient",
   "next.performance.balanced": "Balanced",
   "next.performance.performance": "Performance",
-  "next.performance.efficientBody": "Light on resources.",
-  "next.performance.balancedBody": "A balance of speed and resources.",
-  "next.performance.performanceBody": "Built for speed.",
   "next.performance.recommendedTag": "Recommended",
   "next.performance.factDecodeMemory": "{{size}} 7z decode memory",
   "next.performance.factThreads":
@@ -2285,8 +2014,6 @@ export const nextEn: LocaleDictionary = {
   "next.performance.factDownloads": "up to {{count}} downloads at once",
   "next.performance.detected":
     "Recommended for this machine: {{memory}} RAM, {{cores}} cores.",
-  "next.performance.timing":
-    "Changes apply to the next download or extraction that starts; work already running finishes with the settings it started with.",
   "next.performance.notConfirmed":
     "Running the recommended profile, not yet confirmed.",
   "next.performance.scheduled":
@@ -2335,12 +2062,7 @@ export const nextEn: LocaleDictionary = {
   "next.schedules.trackQuota": "Quota metering",
   "next.schedules.trackServers": "Servers",
   "next.schedules.trackOneShot": "One-shot actions",
-  "next.schedules.scriptTimeHelp":
-    "Local time. HH:MM, or *:MM for every hour; separate several with commas.",
   "next.schedules.runAtStartup": "Also run at startup",
-  "next.schedules.trackNote":
-    "local time · holds until the next rule in the group",
-  "next.schedules.oneShotNote": "local time · runs once each time",
   "next.schedules.deleteFilesOf": "{{kind}}: delete files too",
   "next.schedules.hourly": "Every hour",
   "next.schedules.minute": "Minute of the hour",
@@ -2352,17 +2074,6 @@ export const nextEn: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Completed",
   "next.schedules.pruneCancelled": "Cancelled",
   "next.schedules.deleteFiles": "Delete files too",
-  "next.schedules.oneShotHelp": "Missed runs while stopped are skipped.",
-  "next.schedules.multipleTimesHelp":
-    "Optional, comma separated. These replace the single time above.",
-  "next.schedules.pauseAllHelp":
-    "Pauses downloads, watch-folder scanning and RSS. Resume ends this hold. Post-processing continues.",
-  "next.schedules.postHelp":
-    "Running work finishes; new verification, repair, extraction, moves and scripts wait until resumed.",
-  "next.schedules.serverHelp":
-    "Saves the active flag without a connection test and reloads connections for all servers.",
-  "next.schedules.quotaHelp":
-    "Unmetered traffic remains in statistics but never counts toward the cap. Your configured cap stays unchanged.",
   "next.schedules.pruneWarning":
     "Pruning completed history removes duplicate protection.",
   "next.schedules.pruneFilesWarning":
@@ -2371,16 +2082,11 @@ export const nextEn: LocaleDictionary = {
   "next.backup.customPath": "Custom backup path",
   "next.backup.saveStorage": "Save storage path",
   "next.backup.automatic": "Automatic backups",
-  "next.backup.retention":
-    "Keeps three backups from this version and one from the previous version. Manual backups are kept until deleted.",
   "next.backup.verifyAccountPassword":
     "Confirm your account password to continue. This is your sign-in password, not the archive encryption key.",
   "next.backup.autoEnabled": "Enable automatic backups",
   "next.backup.dailyTime": "Daily time (local)",
   "next.backup.autoKey": "Automatic backup key",
-  "next.backup.keyPresent": "A key is stored. Enter a new key to replace it.",
-  "next.backup.keyAbsent":
-    "Set a key with at least 8 non-whitespace characters before enabling.",
   "next.backup.clearKey": "Clear automatic backup key",
   "next.backup.nextRun": "Next run",
   "next.backup.notScheduled": "Not scheduled",
@@ -2403,6 +2109,7 @@ export const nextEn: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Saved",
   "next.networking.killSwitch": "Kill switch",
+  "next.networking.killSwitchNew": "Save switched off, with the kill switch on",
   "next.networking.requestFailed": "Request failed",
   "next.networking.loadFailed": "Networking could not be loaded",
   "next.networking.retry": "Retry",
@@ -2752,12 +2459,9 @@ export const nextEn: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} connection",
   "next.networking.flow.holding.other": "{{count}} connections",
   "next.networking.flow.parked": "{{count}} parked",
-  "next.networking.flow.expandGroup": "Open an egress group to see its legs.",
   "next.networking.flow.noLegs": "Add a server or feed to see its route.",
   "next.networking.flow.waiting": "Waiting for a live sample",
   "next.networking.flow.emptyTitle": "Nothing to draw yet",
-  "next.networking.flow.emptyBody":
-    "Add a server or RSS feed to see where its connections leave.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} open · {{opening}} opening · target {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Destination pin",
@@ -2778,13 +2482,10 @@ export const nextEn: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "Delete {{name}}? Routes that use it must be changed first.",
   "next.networking.egress.section": "Egress",
-  "next.networking.egress.newNote": "where connections leave this machine",
   "next.networking.egress.empty": "No egress interfaces yet.",
   "next.networking.egress.name": "Name",
   "next.networking.egress.bindingColumn": "Binding / live addresses",
   "next.networking.egress.binding": "Binding",
-  "next.networking.egress.bindingHelp":
-    "Bind to a named interface, or to one source address.",
   "next.networking.egress.health": "Health",
   "next.networking.egress.limit": "Limit",
   "next.networking.egress.interface": "Interface",
@@ -2823,7 +2524,6 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.offForceBody":
     "This will forcibly cancel all torrents and may result in a hit and run on private trackers.",
   "next.torrents.offStopNow": "Stop all torrent activity now",
-  "next.torrents.offStopNowNote": "Every torrent stops at once.",
   "next.torrents.stopNow": "Stop now",
   "next.torrents.finishAllForced":
     "A forced torrent, or one with no seeding limit, seeds until Stop now.",
@@ -2837,14 +2537,8 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Random",
   "next.torrents.encryption": "Encryption",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Find peers on the DHT. Off, no torrent uses it, whatever its tracker rule says.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Swap peer lists with connected peers. Off, no torrent uses it, whatever its tracker rule says.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Find peers on the local network. Off, no torrent uses it, whatever its tracker rule says.",
   "next.torrents.offGlobally": "Off globally",
   "next.torrents.encryptionOff": "Off",
   "next.torrents.encryptionAllowed": "Allowed",
@@ -2860,11 +2554,7 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Connect to WebTorrent peers through WebSocket trackers.",
   "next.torrents.stunServer": "STUN server",
-  "next.torrents.stunServerHelp":
-    "Enter host:port or leave blank to disable STUN. The server sees the route’s public IP address.",
   "next.torrents.preferDownloading": "Prefer while downloading",
   "next.torrents.preferSeeding": "Prefer while seeding",
   "next.torrents.connectionsLimit": "Global connections",
@@ -2897,18 +2587,12 @@ export const nextEn: LocaleDictionary = {
     "Torrents from this tracker fall back to their category's seeding policy, or the global one.",
   "next.torrents.trackerRuleName": "Name",
   "next.torrents.trackerRuleHosts": "Hosts",
-  "next.torrents.trackerRuleHostsNote":
-    "A torrent takes this rule when one of its trackers is on a ticked host. Changes apply at once, to the torrents already here as well as new ones.",
   "next.torrents.trackerRuleHostUnder": "and every host under it",
   "next.torrents.trackerRuleHostOnly": "this host only",
   "next.torrents.trackerRuleHostLocked": "set by {{name}}'s tracker file",
   "next.torrents.trackerRuleHostAdd": "Add",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Add at least one host.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Private torrent: every tracker it names is ticked.",
-  "next.torrents.trackerRuleFilePublic":
-    "Public torrent: only its main tracker is ticked. Tick any others the rule should cover.",
   "next.torrents.trackerRuleHostKnown": "Known",
   "next.torrents.trackerRuleHostCustom": "Custom",
   "next.torrents.trackerRuleHostFile": "Torrent file",
@@ -2924,8 +2608,6 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Private Tracker",
   "next.torrents.trackerRulePublic": "Public Tracker",
   "next.torrents.trackerRuleAdvanced": "Advanced Settings",
-  "next.torrents.trackerRuleCovers":
-    "Applies to any torrent with a tracker on a ticked host, and then to all of that torrent's trackers and peers.",
   "next.torrents.trackerRuleEffective": "Effective: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "From the global seeding settings",
   "next.torrents.trackerRuleRouteOwn": "Edit in Routes",
@@ -3099,17 +2781,12 @@ export const nextEn: LocaleDictionary = {
   "next.torrent.renamed": "Renamed",
   "next.torrent.useOriginalName": "Use original name",
   "next.torrent.originalName": "Original: {{name}}",
-  "next.torrent.nameHelp":
-    "The name the torrent is shown by. No file or folder changes.",
   "next.torrent.folder": "Folder",
-  "next.torrent.folderHelp": "The torrent's own folder, renamed where it is.",
   "next.torrent.folders": "Folders",
   "next.torrent.renameFolder": "Rename folder",
   "next.torrent.renameFile": "Rename {{name}}",
   "next.torrent.renameFileTitle": "Rename file",
   "next.torrent.path": "Path",
-  "next.torrent.pathHelp":
-    "Under the torrent's folder, its parts separated by /.",
   "next.torrent.originalPath": "Original: {{path}}",
   "next.torrent.useOriginalPath": "Use original path",
   "next.torrent.noCategory": "None",
@@ -3347,8 +3024,6 @@ export const nextEn: LocaleDictionary = {
   "next.addNzb.pasteLink": "Paste link",
   "next.networking.egress.quota": "Quota",
   "next.networking.egress.enabled": "Enabled",
-  "next.networking.egress.systemHelp":
-    "The system egress always stays on; it is the operating system's own routing.",
   "next.networking.egress.nameRequired": "Give the egress a name.",
   "next.networking.egress.interfaceRequired":
     "Choose the interface to bind to.",
@@ -3386,20 +3061,13 @@ export const nextEn: LocaleDictionary = {
   "next.networking.pools.title": "Proxy pools",
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} pools",
-  "next.networking.pools.note.one":
-    "Pools race proxies of one type, then prefer the members with delivery evidence behind them. WireGuard allows up to {{count}} tunnel across all egress paths, and it reserves {{budget}} MiB.",
-  "next.networking.pools.note.other":
-    "Pools race proxies of one type, then prefer the members with delivery evidence behind them. WireGuard allows up to {{count}} tunnels across all egress paths, and each reserves {{budget}} MiB.",
   "next.networking.pools.name": "Name",
   "next.networking.pools.type": "Proxy type",
-  "next.networking.pools.typeHelp":
-    "Every member has this type; changing it clears the members.",
   "next.networking.pools.members": "Members",
   "next.networking.pools.noCandidates": "No {{kind}} proxies yet.",
   "next.networking.pools.state": "State",
   "next.networking.pools.enabled": "Enabled",
-  "next.networking.pools.empty":
-    "No pools yet. A single proxy can also be used directly in a route.",
+  "next.networking.pools.empty": "No pools yet.",
   "next.networking.pools.add": "Add pool",
   "next.networking.pools.save": "Save pool",
   "next.networking.pools.section": "Pool",
@@ -3410,7 +3078,6 @@ export const nextEn: LocaleDictionary = {
   "next.networking.pools.test": "Test pool",
   "next.networking.pools.testVia": "Test",
   "next.networking.routes.title": "Consumer routes",
-  "next.networking.routes.note": "each server and feed owns its route",
   "next.networking.routes.consumer": "Consumer",
   "next.networking.routes.type": "Type",
   "next.networking.routes.typeHttp": "HTTP",
@@ -3426,8 +3093,6 @@ export const nextEn: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS feed",
   "next.networking.routes.editorTitle": "Route for {{name}}",
   "next.networking.routes.save": "Save route",
-  "next.networking.route.intro":
-    "Split up to {{count}} connections across independent paths. Transfers already running finish where they are when the weights change.",
   "next.networking.route.distribution": "Leg weight distribution",
   "next.networking.route.legWeight": "Leg {{position}} weight",
   "next.networking.route.preview":
@@ -3740,10 +3405,8 @@ export const nextEn: LocaleDictionary = {
   "next.integrity.failed": "Failed",
   "next.integrity.repairsPerDay": "Repaired per day",
   "next.integrity.noRepairs": "No repairs",
-  "next.integrity.noRepairsBody": "Jobs that needed a repair show here.",
   "next.integrity.causes": "Failures by cause",
   "next.integrity.noFailures": "No failures",
-  "next.integrity.noFailuresBody": "Failed jobs show here by cause.",
   "next.integrity.cause.repair": "Repair failed",
   "next.integrity.cause.password": "Wrong or missing password",
   "next.integrity.cause.disk_full": "Disk full",
@@ -3754,8 +3417,6 @@ export const nextEn: LocaleDictionary = {
   "next.integrity.cause.other": "Other",
   "next.integrity.stages": "Stage times",
   "next.integrity.noStages": "No stage times",
-  "next.integrity.noStagesBody":
-    "Each stage's time shows here once a job runs.",
   "next.integrity.stage": "Stage",
   "next.integrity.runs": "Runs",
   "next.integrity.average": "Average",
@@ -3774,22 +3435,16 @@ export const nextEn: LocaleDictionary = {
   "next.torrentDash.peersNote": "Seeds: {{seeds}} · Torrents: {{torrents}}",
   "next.torrentDash.perDay": "Per day",
   "next.torrentDash.trackers": "Trackers",
-  "next.torrentDash.trackersNote":
-    "A torrent counts under its tracker rule, or failing one under each tracker it lists",
   "next.torrentDash.tracker": "Tracker",
   "next.torrentDash.downloaded": "Downloaded",
   "next.torrentDash.uploaded": "Uploaded",
   "next.torrentDash.noTracker": "No tracker",
   "next.torrentDash.none": "No torrents",
-  "next.torrentDash.noneBody":
-    "Ratio, seed time and trackers show here once a torrent is added.",
   "next.completed.since": "Since {{time}}",
   "next.completed.showAll": "Show all",
   // VPN provider accounts
   "next.vpn.account": "Account",
   "next.vpn.accounts": "Provider accounts",
-  "next.vpn.accountsNote":
-    "Link a VPN provider account to make WireGuard proxies from its server list. A linked account's list is read again once a day.",
   "next.vpn.any": "Any",
   "next.vpn.category": "Category",
   "next.vpn.chooseAccount": "Choose an account",
@@ -3797,8 +3452,6 @@ export const nextEn: LocaleDictionary = {
   "next.vpn.city": "City",
   "next.vpn.config": "WireGuard configuration",
   "next.vpn.chooseConfig": "Choose file",
-  "next.vpn.configHelp":
-    "Paste or choose one .conf file from the provider. Its private key and settings serve every server you pick.",
   "next.vpn.configRequired": "Paste the provider's WireGuard configuration.",
   "next.vpn.country": "Country",
   "next.vpn.create": "Create proxies",
@@ -3815,17 +3468,12 @@ export const nextEn: LocaleDictionary = {
   "next.vpn.fromAccount": "From a linked account",
   "next.vpn.isp": "ISP",
   "next.vpn.label": "Name",
-  "next.vpn.labelHelp": "Defaults to the provider's name.",
   "next.vpn.lastRefreshed": "Last refreshed",
   "next.vpn.link": "Link account",
   "next.vpn.linkAction": "Link",
-  "next.vpn.linkFirst":
-    "To make proxies from a VPN provider's servers, link an account under Provider accounts.",
   "next.vpn.linked": "Linked",
   "next.vpn.name": "Name or hostname",
   "next.vpn.needsSignIn": "Needs sign-in",
-  "next.vpn.needsSignInHelp":
-    "The provider rejected the session. Its list stops refreshing until you sign in again; its proxies keep working.",
   "next.vpn.nextPage": "Next",
   "next.vpn.noServers": "No server matches.",
   "next.vpn.notListed": "Server no longer listed",
@@ -3847,8 +3495,6 @@ export const nextEn: LocaleDictionary = {
   "next.vpn.signIn": "Sign in",
   "next.vpn.signInAction": "Sign in",
   "next.vpn.signInAgain": "Sign in again",
-  "next.vpn.signInNote":
-    "The password and codes are sent to the provider once and never stored.",
   "next.vpn.state": "State",
   "next.vpn.totp": "Two-factor code",
   "next.vpn.totpNeeded":
@@ -3861,22 +3507,6 @@ export const nextEn: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "The provider asks you to prove you are a person. Open the verification page, finish it, then try again.",
   "next.vpn.verificationToken": "Verification token",
-  "next.vpn.providerHelp.AIRVPN":
-    "Generate a WireGuard configuration with the Config Generator in the AirVPN Client Area.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Use a WireGuard configuration from your FastestVPN account.",
-  "next.vpn.providerHelp.IVPN":
-    "Generate a WireGuard configuration on your IVPN account page.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Generate a WireGuard configuration on your Mullvad account page.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Use a NordLynx (WireGuard) configuration with your private key. A missing address is filled in.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Create a WireGuard configuration in your Proton VPN account, then sign in so Weaver can read the server list.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Generate a WireGuard configuration under Manual setup in your Surfshark account.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Generate a WireGuard configuration with the Windscribe config generator.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND":
     "The provider account no longer exists.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
@@ -4215,10 +3845,7 @@ export const nextEn: LocaleDictionary = {
     "Delete the profile {{name}}? Jobs already made keep their settings.",
   "next.providers.posting": "Posting",
   "next.providers.postingAllowed": "Allow posting",
-  "next.providers.postingAllowedHelp": "Posting jobs may post to this server.",
   "next.providers.postingDownloadRoute": "Use the download route",
-  "next.providers.postingDownloadRouteHelp":
-    "Off, posts leave on a route of their own, set below.",
   "next.providers.testPosting": "Test posting route",
   "next.nav.more": "More",
   "next.shell.mainNavigation": "Main navigation",
@@ -4843,6 +4470,7 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "The server refused the sign-in",
   "next.shares.outcome.SESSION_REFUSED": "The server refused the session",
   "next.shares.outcome.ACCESS_DENIED": "The account may not use the share",
+  "next.shares.outcome.WRITE_REFUSED": "The account may not write to the share",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "The server does not offer encryption",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4851,6 +4479,8 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "The server's answers fail their signature check",
   "next.shares.outcome.PROTOCOL_ERROR": "The server broke the SMB protocol",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "The server refused access to {{path}}",
   "next.shares.failure.SHARE_GONE":
     "The category no longer sends to this share",
   "next.shares.failure.NAME_INVALID": "The share cannot hold the name",

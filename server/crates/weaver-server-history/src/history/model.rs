@@ -89,13 +89,15 @@ pub struct HistoryFilter {
 }
 
 // What a history row records of how and where its job ended: its status,
-// its output folder, its protocol and when it was archived.
+// its output folder, its protocol, when it was archived and its share.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryOutput {
     pub status: HistoryStatus,
     pub output_dir: Option<String>,
     pub protocol: weaver_server_jobs::jobs::model::Protocol,
     pub archived_at: Option<i64>,
+    // Where its files were sent; `None` when they stayed on this machine.
+    pub output_share: Option<weaver_server_jobs::jobs::share_send::OutputShare>,
 }
 
 // Who reads one history row, for the timing probe that counts each apart.

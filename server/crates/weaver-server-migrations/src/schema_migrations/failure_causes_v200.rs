@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Migration 198, upgrade step: every failed job is given the code of why it
+// Migration 200, upgrade step: every failed job is given the code of why it
 // failed.
 //
 // Jobs that failed before the code was kept have only their words, and a
@@ -11,14 +11,14 @@
 // already is not written.
 //
 // The words searched and the codes are spelled out here as they stood at
-// schema 198, so later changes to the code do not change what this step does.
+// schema 200, so later changes to the code do not change what this step does.
 
 use std::collections::BTreeMap;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
 
-use super::feed_verdicts_v198::store_values;
+use super::feed_verdicts_v200::store_values;
 use super::history_release_name_v87::PAGE_ROWS;
 
 // What the older versions took a failure for by its words.

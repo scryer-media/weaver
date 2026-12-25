@@ -87,7 +87,60 @@ pub enum FilesystemType {
     Ntfs,
     Nfs,
     Smb,
+    ExFat,
+    Fat,
+    // A filesystem a helper program serves from a block device, of a kind
+    // the mount table does not name.
+    FuseBlock,
+    // Any other, by the name the mount gives it, for display only.
     Unknown(String),
+}
+
+impl FilesystemType {
+    // The filesystem a mount or a volume names `name`, in any case. The
+    // whole name is matched, never a part of it: `fuse.unionfs` is no NFS.
+    // A helper program's mount names what it serves after its own kind
+    // (`fuseblk.ntfs-3g`).
+    pub fn named(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        let served = lower
+            .strip_prefix("fuseblk.")
+            .or_else(|| lower.strip_prefix("fuse."))
+            .unwrap_or(&lower);
+        match served {
+            "apfs" => Self::Apfs,
+            "ext4" => Self::Ext4,
+            "xfs" => Self::Xfs,
+            "zfs" => Self::Zfs,
+            "btrfs" => Self::Btrfs,
+            "ntfs" | "ntfs3" | "ntfs-3g" => Self::Ntfs,
+            "nfs" | "nfs3" | "nfs4" => Self::Nfs,
+            "smb" | "smb2" | "smb3" | "smbfs" | "cifs" => Self::Smb,
+            "exfat" => Self::ExFat,
+            "fat" | "fat12" | "fat16" | "fat32" | "msdos" | "vfat" => Self::Fat,
+            "fuseblk" => Self::FuseBlock,
+            _ => Self::Unknown(name.to_owned()),
+        }
+    }
+
+    // What the system report calls it.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Ext4 => "ext4",
+            Self::Xfs => "XFS",
+            Self::Zfs => "ZFS",
+            Self::Btrfs => "Btrfs",
+            Self::Apfs => "APFS",
+            Self::Ntfs => "NTFS",
+            Self::Nfs => "NFS",
+            Self::Smb => "SMB",
+            Self::ExFat => "exFAT",
+            Self::Fat => "FAT",
+            Self::FuseBlock => "fuseblk",
+            Self::Unknown(name) if name.is_empty() => "Unknown",
+            Self::Unknown(name) => name,
+        }
+    }
 }
 
 #[cfg(test)]

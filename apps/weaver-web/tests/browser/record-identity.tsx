@@ -245,7 +245,6 @@ const client = new Client({
                                             sourceAddressHint: null,
                                             container: false,
                                             bridgeNetworkSuspected: false,
-                                            maxWireguardInstances: 1,
                                             notes: [],
                                           },
                                         }

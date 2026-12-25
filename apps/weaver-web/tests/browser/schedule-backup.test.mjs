@@ -63,6 +63,10 @@ async function open(query = "") {
   return page;
 }
 
+/** The automatic key's field while a key is stored: dots, and never the key. */
+const storedKey = (region) =>
+  region.getByPlaceholder("••••••••", { exact: true });
+
 test("backup settings, retained create, token download and delete use the rendered controls", async () => {
   const page = await open();
   try {
@@ -87,11 +91,7 @@ test("backup settings, retained create, token download and delete use the render
     await automatic
       .getByRole("button", { name: "Save changes", exact: true })
       .click();
-    await automatic
-      .getByText("A key is stored. Enter a new key to replace it.", {
-        exact: true,
-      })
-      .waitFor();
+    await storedKey(automatic).waitFor();
     assert.equal(
       await automatic
         .getByLabel("Automatic backup key", { exact: true })
@@ -107,12 +107,7 @@ test("backup settings, retained create, token download and delete use the render
     await automatic
       .getByRole("button", { name: "Save changes", exact: true })
       .click();
-    await automatic
-      .getByText(
-        "Set a key with at least 8 non-whitespace characters before enabling.",
-        { exact: true },
-      )
-      .waitFor();
+    await storedKey(automatic).waitFor({ state: "detached" });
     const manual = page.getByRole("region", { name: "Backup", exact: true });
     await manual
       .getByLabel("Password", { exact: true })
@@ -356,7 +351,7 @@ test("the schedules are one list with one Add, headed only by the groups that ho
   try {
     const list = page.getByRole("region", { name: "Schedules", exact: true });
     await list
-      .getByText("No schedules yet. Weaver downloads whenever there is work.", {
+      .getByText("No schedules yet.", {
         exact: true,
       })
       .waitFor();
@@ -693,11 +688,7 @@ test("an automatic backup and next run update while the backup panel stays open"
       name: "Stored backups",
       exact: true,
     });
-    await automatic
-      .getByText("A key is stored. Enter a new key to replace it.", {
-        exact: true,
-      })
-      .waitFor();
+    await storedKey(automatic).waitFor();
     await stored
       .getByText("Nothing configured yet.", { exact: true })
       .waitFor();
@@ -791,11 +782,7 @@ test("expired backup administration verifies the account password before replayi
       .getByRole("button", { name: "Continue", exact: true })
       .click();
     await verification.waitFor({ state: "hidden" });
-    await automatic
-      .getByText("A key is stored. Enter a new key to replace it.", {
-        exact: true,
-      })
-      .waitFor();
+    await storedKey(automatic).waitFor();
     assert.deepEqual(
       await page.evaluate(() =>
         fetch("/fixture/auth-state").then((response) => response.json()),
@@ -864,6 +851,20 @@ test("expired REST backup creation verifies the account password and retries onc
         acceptedBackupCreates: 1,
       },
     );
+  } finally {
+    await page.close();
+  }
+});
+
+test("the backup password says that it cannot be recovered", async () => {
+  const page = await open();
+  try {
+    const manual = page.getByRole("region", { name: "Backup", exact: true });
+    await manual.getByLabel("Password", { exact: true }).waitFor();
+    const warning = manual.getByTestId("warning-password");
+    assert.equal(await warning.count(), 1);
+    assert.equal(await warning.isVisible(), true);
+    assert.match(await warning.innerText(), /recover/);
   } finally {
     await page.close();
   }
