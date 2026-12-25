@@ -365,7 +365,7 @@ fn refusal(error: StateError) -> (String, serde_json::Map<String, Value>) {
         panic!("not a refusal: {error}");
     };
     (
-        refusal.code.to_string(),
+        refusal.code.as_str().to_string(),
         refusal.params.into_iter().collect(),
     )
 }
@@ -1272,6 +1272,8 @@ async fn a_preview_and_a_test_use_the_same_sample() {
                 .unwrap_err()
         )
         .0,
-        WebhookRefusal::EventNotOffered(QueueEvent::NzbNamed).code()
+        WebhookRefusal::EventNotOffered(QueueEvent::NzbNamed)
+            .code()
+            .as_str()
     );
 }

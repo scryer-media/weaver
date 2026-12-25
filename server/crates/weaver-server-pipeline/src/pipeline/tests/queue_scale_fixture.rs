@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_db::persistence::WriteLabel;
 
 pub const QUEUED: u64 = 200;
 
@@ -49,7 +50,7 @@ pub fn row_run_state(pipeline: &Pipeline, id: JobId) -> crate::RunState {
     })
 }
 
-pub const NZB_SLOT_WAIT_REASON: &str = crate::pipeline::nzb_admission::NZB_SLOT_WAIT_REASON;
+pub const NZB_SLOT_WAIT_REASON: &str = crate::jobs::wait_reason::WaitCode::NzbSlot.as_str();
 
 pub struct WaitReason {
     pub id: JobId,
@@ -65,10 +66,15 @@ pub fn wait_reasons(pipeline: &Pipeline) -> Vec<WaitReason> {
             .iter()
             .map(|row| WaitReason {
                 id: row.id,
-                stored: row.report.job.download_wait_reason.clone(),
+                stored: row
+                    .report
+                    .job
+                    .download_wait_reason
+                    .as_ref()
+                    .map(ToString::to_string),
                 computed: pipeline
                     .stored_wait_reason(row, pipeline.login_refusal_view())
-                    .map(std::borrow::Cow::into_owned),
+                    .map(|reason| reason.to_string()),
                 admitted: pipeline.nzb_admitted.contains(&row.id),
             })
             .collect()
@@ -194,12 +200,16 @@ pub fn counter_samples() -> u64 {
 
 pub async fn sql(db: &crate::Database, statement: &'static str) {
     let datastore = db.datastore();
-    crate::persistence::sql_runtime::SqlRuntime::run_in_transaction(&datastore, "test_sql", |tx| {
-        Box::pin(async move {
-            tx.execute(statement, &[]).await?;
-            Ok(())
-        })
-    })
+    crate::persistence::sql_runtime::SqlRuntime::run_in_transaction(
+        &datastore,
+        WriteLabel::Test,
+        |tx| {
+            Box::pin(async move {
+                tx.execute(statement, &[]).await?;
+                Ok(())
+            })
+        },
+    )
     .await
     .unwrap();
 }
@@ -209,7 +219,7 @@ pub async fn sql(db: &crate::Database, statement: &'static str) {
 pub async fn hold_writer(db: &crate::Database) -> std::sync::mpsc::Sender<()> {
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let (held, holding) = tokio::sync::oneshot::channel();
-    db.try_queue_write("test_hold_writer", move |_| {
+    db.try_queue_write(WriteLabel::Test, move |_| {
         let _ = held.send(());
         let _ = gate.recv();
         Ok(())
@@ -382,8 +392,11 @@ pub fn persisted_admissions(db: &Database) -> HashSet<JobId> {
     db.load_nzb_admissions().unwrap()
 }
 
-pub fn failure_error(pipeline: &Pipeline, id: JobId) -> Option<&str> {
-    pipeline.jobs[&id].failure_error.as_deref()
+pub fn failure_error(pipeline: &Pipeline, id: JobId) -> Option<String> {
+    pipeline.jobs[&id]
+        .failure_error
+        .as_ref()
+        .map(ToString::to_string)
 }
 
 pub fn hold_first_lane_work(pipeline: &mut Pipeline, job_id: JobId) -> SegmentId {
@@ -419,7 +432,7 @@ pub async fn hear_closed_lane_and_refill(
                 segment_id,
                 data: Err(DownloadError::Fetch(
                     DownloadFailure::from_lane_acquire_failure(Some(
-                        &weaver_nntp::NntpError::ConnectionClosed,
+                        weaver_nntp::NntpError::ConnectionClosed,
                     )),
                 )),
                 attempts: Vec::new(),
@@ -549,7 +562,13 @@ pub fn reported_wait_reasons(pipeline: &Pipeline) -> Vec<Option<String>> {
         inner
             .jobs
             .iter()
-            .map(|row| row.report.job.download_wait_reason.clone())
+            .map(|row| {
+                row.report
+                    .job
+                    .download_wait_reason
+                    .as_ref()
+                    .map(ToString::to_string)
+            })
             .collect()
     })
 }

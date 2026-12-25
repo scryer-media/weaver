@@ -9,8 +9,11 @@ use crate::common::{TestHarness, assert_no_errors, response_data};
 use async_graphql::{Request, Response};
 use serde_json::json;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
-use weaver_server_core::post_processing::callbacks::{RunAction, RunRequest, RunRequests};
+use weaver_server_core::post_processing::callbacks::{
+    RequestRefused, RunAction, RunRequest, RunRequests,
+};
 use weaver_server_core::post_processing::directives::{Directive, DupeMode, ScriptLogLevel};
+use weaver_server_core::post_processing::effects::{DirectiveRefused, ScriptDirectoryFault};
 use weaver_server_core::post_processing::model::{QueueEvent, ScriptEventLabel};
 use weaver_server_core::post_processing::runner::RunIdentity;
 
@@ -387,14 +390,16 @@ async fn what_the_run_makes_of_a_request_is_what_the_script_is_told() {
     let (response, ()) = tokio::join!(as_run(&harness, "run-post", &query), async {
         let RunRequest { reply, .. } = requests.next().await;
         reply
-            .send(Err("the directory is outside the download roots".into()))
+            .send(Err(RequestRefused::Command(DirectiveRefused::Directory(
+                ScriptDirectoryFault::OutsideRoots,
+            ))))
             .unwrap();
     });
     assert_eq!(
         refused(&response),
         (
             "REFUSED".into(),
-            "the directory is outside the download roots".into()
+            "script directory is outside the complete and category roots".into()
         )
     );
 

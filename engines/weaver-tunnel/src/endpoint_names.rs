@@ -41,7 +41,7 @@ pub(crate) fn of_endpoint(slot: &NamesSlot) -> Names {
     slot.get()
         .unwrap_or_else(|| {
             Names::new(
-                DnsChoice::Refused("the proxy's DNS profile is not set".into()),
+                DnsChoice::Refused(crate::pipe::NamesRefused::ProxyProfileUnset),
                 None,
             )
         })

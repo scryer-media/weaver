@@ -915,7 +915,7 @@ impl ServerSupervisor {
     // here — but it is also why a caller that has just torn the server down
     // must wait for the old process to disappear first.
     pub(crate) fn start(&mut self) -> Result<(), String> {
-        LogFilePolicy::from_env()?;
+        LogFilePolicy::from_env().map_err(|error| error.to_string())?;
         match probe_port(self.port) {
             PortProbe::Weaver => return Ok(()),
             // Spawning a server here would only make it fail to bind, and the

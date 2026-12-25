@@ -611,7 +611,7 @@ async fn cancel_mid_download_archives_then_cleans_up() {
     }
     assert_eq!(
         harness.db.get_job_history(id.0).unwrap().unwrap().status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     assert!(path.exists());
     drop(script);
@@ -1224,7 +1224,12 @@ async fn unacceptable_extension_rejection_never_starts_a_final_move_or_scripts()
     let JobStatus::Failed { error } = status else {
         panic!("unacceptable extension must fail the job");
     };
-    assert_eq!(error, "unwanted extension '.exe' in 'nested/payload.EXE'");
+    assert_eq!(
+        error,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unwanted_content(
+            "unwanted extension '.exe' in 'nested/payload.EXE'"
+        )
+    );
     assert!(
         database(&pipeline)
             .job_post_processing_summary(job_id.0)
@@ -1433,7 +1438,10 @@ async fn failed_final_move_marks_job_failed_instead_of_complete() {
     let JobStatus::Failed { error } = &status else {
         unreachable!();
     };
-    assert!(error.contains("no delivery source exists"), "{error}");
+    assert!(
+        error.to_string().contains("no delivery source exists"),
+        "{error}"
+    );
     assert!(
         !complete_dir
             .join(weaver_server_pipeline::jobs::working_dir::sanitize_dirname(

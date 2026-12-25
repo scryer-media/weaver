@@ -166,7 +166,7 @@ async fn shutdown_settles_recorded_cancel_and_refuses_new_admission() {
     assert!(handle.is_closed());
     assert_eq!(
         db.get_job_history(id.0).unwrap().unwrap().status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
 }
 
@@ -199,7 +199,7 @@ async fn history_delete_waits_for_retirement_but_never_needs_a_pipeline_turn() {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     // There is no actor task: history deletion owns its persistence and cleanup.
     handle.delete_history(id, false).await.unwrap();
@@ -364,7 +364,13 @@ async fn redownload_clears_the_committed_feed_verdict(cancel: bool) {
         finish_cancel_jobs(&mut pipeline).await;
         finish_retiring_graph(&mut pipeline, id).await;
     } else {
-        fail_job(&mut pipeline, id, "fixture feed refusal".into());
+        fail_job(
+            &mut pipeline,
+            id,
+            weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified(
+                "fixture feed refusal",
+            ),
+        );
         settle_failed_releases(&mut pipeline).await;
     }
     database(&pipeline).flush_write_queue().await.unwrap();
@@ -471,7 +477,7 @@ async fn metadata_intents_past_the_attribute_bounds_are_refused_whole() {
         weaver_server_composition::SchedulerError::State(
             weaver_server_composition::StateError::Refused(refusal),
         ) => assert_eq!(
-            (refusal.code, refusal.params.get("reason")),
+            (refusal.code.as_str(), refusal.params.get("reason")),
             ("INVALID_INPUT", Some(&"ATTRIBUTE_BYTES".into()))
         ),
         other => panic!("{other:?}"),
@@ -601,7 +607,7 @@ async fn an_rss_jobs_edit_does_not_count_the_appended_pairs() {
         weaver_server_composition::SchedulerError::State(
             weaver_server_composition::StateError::Refused(refusal),
         ) => assert_eq!(
-            (refusal.code, refusal.params.get("reason")),
+            (refusal.code.as_str(), refusal.params.get("reason")),
             ("INVALID_INPUT", Some(&"ATTRIBUTE_COUNT".into()))
         ),
         other => panic!("{other:?}"),
@@ -726,7 +732,7 @@ async fn final_delete_archives_before_the_event_and_erases_history_after_cleanup
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     assert!(path.exists());
     drop(script);

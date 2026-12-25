@@ -25,6 +25,7 @@ use weaver_server_core::auth::{
 use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::operations::metrics::PipelineMetrics;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::model::{Config, SharedConfig};
@@ -160,7 +161,7 @@ fn drone_metadata(drone_id: &str) -> Vec<(String, String)> {
 
 fn nzbget_history_row(
     job_id: u64,
-    status: &str,
+    status: HistoryStatus,
     completed_at: i64,
     metadata: Option<Vec<(String, String)>>,
 ) -> weaver_server_core::JobHistoryRow {
@@ -171,14 +172,28 @@ fn nzbget_history_row(
         job_id,
         job_hash: None,
         name: format!("History.Release.{job_id}"),
-        status: status.to_string(),
-        error_message: (status == "failed").then(|| "article failures".to_string()),
+        status,
+        failure_cause: (status == HistoryStatus::Failed)
+            .then(|| weaver_server_core::jobs::job_failure::JobFailureCode::MissingArticles.into()),
+        error_message: (status == HistoryStatus::Failed).then(|| "article failures".to_string()),
         total_bytes: 456,
-        downloaded_bytes: if status == "complete" { 456 } else { 100 },
+        downloaded_bytes: if status == HistoryStatus::Complete {
+            456
+        } else {
+            100
+        },
         optional_recovery_bytes: 0,
         optional_recovery_downloaded_bytes: 0,
-        failed_bytes: if status == "failed" { 356 } else { 0 },
-        health: if status == "failed" { 100 } else { 1000 },
+        failed_bytes: if status == HistoryStatus::Failed {
+            356
+        } else {
+            0
+        },
+        health: if status == HistoryStatus::Failed {
+            100
+        } else {
+            1000
+        },
         category: Some("tv".into()),
         output_dir: Some(format!("/downloads/tv/History.Release.{job_id}")),
         nzb_path: None,
@@ -468,6 +483,7 @@ fn nzbget_test_job(
         category: Some("tv".into()),
         metadata: metadata.into(),
         output_dir: Some("/downloads/tv/Silver.Horizon".into()),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -939,6 +955,7 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
         category: Some("tv".into()),
         metadata: Default::default(),
         output_dir: None,
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

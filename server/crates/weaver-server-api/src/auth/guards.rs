@@ -10,15 +10,30 @@ use crate::auth::CallerIdentity;
 use crate::refusal_code::RefusalCode;
 use weaver_server_core::auth::CallerScope;
 
+// The general queries a script run's token may ask.
+crate::selected_field::selected_fields! {
+    ScriptRunQuery of "QueryRoot" {
+        QueueItems => "queueItems",
+        HistoryItems => "historyItems",
+        JobDetailSnapshot => "jobDetailSnapshot",
+        JobTimeline => "jobTimeline",
+        JobEvents => "jobEvents",
+    }
+}
+
 // The only general queries exposed to run credentials: the two lists, and
 // the details of the one job the run is about. The unguarded `scriptRun`
 // field separately checks the live run and scopes its callbacks.
 fn script_run_verdict(ctx: &Context<'_>) -> Result<()> {
     let allowed = ctx.query_env.operation.node.ty == OperationType::Query
-        && match ctx.field().name() {
-            "queueItems" | "historyItems" => true,
-            "jobDetailSnapshot" | "jobTimeline" | "jobEvents" => asks_for_own_job(ctx),
-            _ => false,
+        && match ScriptRunQuery::named(ctx.field().name()) {
+            Some(ScriptRunQuery::QueueItems | ScriptRunQuery::HistoryItems) => true,
+            Some(
+                ScriptRunQuery::JobDetailSnapshot
+                | ScriptRunQuery::JobTimeline
+                | ScriptRunQuery::JobEvents,
+            ) => asks_for_own_job(ctx),
+            None => false,
         };
     if allowed {
         Ok(())
@@ -194,10 +209,9 @@ impl Guard for ControlGuard {
     }
 }
 
-pub fn graphql_error(code: impl Into<&'static str>, message: impl Into<String>) -> Error {
-    let code: &'static str = code.into();
+pub fn graphql_error(code: RefusalCode, message: impl Into<String>) -> Error {
     Error::new(message.into()).extend_with(|_, ext| {
-        ext.set("code", code);
+        ext.set("code", code.as_str());
     })
 }
 

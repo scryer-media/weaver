@@ -7,6 +7,8 @@ use weaver_server_import::path_map::PathMapError;
 
 use super::types::{InvalidReason, PathMapReason};
 use crate::auth::graphql_error;
+pub use crate::refusal_code::ClientConfigCode;
+use crate::refusal_code::RefusalCode;
 
 /// Why an uploaded config was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,13 +38,13 @@ impl ClientConfigError {
         }
     }
 
-    const fn code(self) -> &'static str {
+    const fn code(self) -> ClientConfigCode {
         match self {
-            Self::TooLarge => "CLIENT_CONFIG_TOO_LARGE",
-            Self::NotRecognised => "CLIENT_CONFIG_NOT_RECOGNISED",
-            Self::WrongClient => "CLIENT_CONFIG_WRONG_CLIENT",
-            Self::Invalid { .. } => "CLIENT_CONFIG_INVALID",
-            Self::PathMap(_) => "CLIENT_CONFIG_PATH_MAP_INVALID",
+            Self::TooLarge => ClientConfigCode::TooLarge,
+            Self::NotRecognised => ClientConfigCode::NotRecognised,
+            Self::WrongClient => ClientConfigCode::WrongClient,
+            Self::Invalid { .. } => ClientConfigCode::Invalid,
+            Self::PathMap(_) => ClientConfigCode::PathMapInvalid,
         }
     }
 
@@ -93,7 +95,7 @@ impl From<PathMapError> for ClientConfigError {
 
 impl From<ClientConfigError> for async_graphql::Error {
     fn from(error: ClientConfigError) -> Self {
-        let refused = graphql_error(error.code(), error.message());
+        let refused = graphql_error(RefusalCode::ClientConfig(error.code()), error.message());
         match error {
             ClientConfigError::Invalid { reason, line } => refused.extend_with(|_, extensions| {
                 extensions.set("reason", enum_value(reason));

@@ -7,8 +7,8 @@
 // describes is renamed after the job as before.
 
 use super::harness::{Outcome, Post, Scenario, par2_volumes_sliced, par3_set_sized, payload, run};
-use crate::jobs::model::JobStatus;
 use weaver_server_composition::ingest::{FullFileName, full_file_names};
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // A job name a path cannot hold whole: a rename writes it cleaned and the
 // job reports the full name beside it, so the report says whether one ran.

@@ -27,8 +27,8 @@ use super::harness::{
     ARTICLE, Outcome, Post, Scenario, par2_set, payload, run, run_holding_inspecting_reads,
 };
 use super::rar_rev::lz_four;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::single_member_rar4_old_numbering_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 fn delivered(name: &str) -> String {
     format!("lantern beacon/{name}")

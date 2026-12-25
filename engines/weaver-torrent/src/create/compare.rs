@@ -5,8 +5,8 @@
 
 use bytes::Bytes;
 
-use super::CreateError;
 use super::hash::load;
+use super::{CreateError, UnloadableFault};
 use crate::core::torrent_metainfo::torrent_from_bytes;
 use crate::torrent_state::TorrentMetadata;
 
@@ -44,7 +44,7 @@ fn same_data(
     ours: &TorrentMetadata,
     theirs: &TorrentMetadata,
 ) -> Result<bool, CreateError> {
-    let unloadable = |e: crate::core::Error| CreateError::Unloadable(format!("{e:#}"));
+    let unloadable = |e| CreateError::Unloadable(UnloadableFault::Metainfo(e));
     let ours_raw = torrent_from_bytes(made).map_err(unloadable)?;
     let theirs_raw = torrent_from_bytes(copy).map_err(unloadable)?;
     if ours_raw.info.data.piece_length != theirs_raw.info.data.piece_length {

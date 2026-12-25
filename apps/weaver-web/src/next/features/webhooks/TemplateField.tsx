@@ -17,6 +17,7 @@ import { useWebhookApi } from "./data";
 import type { OfferedFact } from "./form";
 import { indexAtByte, insertAt } from "./template-text";
 import type {
+  Named,
   WebhookContentType,
   WebhookEvent,
   WebhookTemplateField,
@@ -27,7 +28,7 @@ import { eventLabel, templateProblemText } from "./words";
 /** A preview, and what it was made from: it shows only while that has not changed. */
 interface Preview {
   template: string;
-  contentType: WebhookContentType;
+  contentType: Named<WebhookContentType>;
   sample: WebhookEvent;
   text: string | null;
   error: string | null;
@@ -59,7 +60,7 @@ export function TemplateField({
   facts: readonly OfferedFact[];
   /** The events chosen for the webhook. */
   events: readonly WebhookEvent[];
-  contentType: WebhookContentType;
+  contentType: Named<WebhookContentType>;
   /** What the server last found wrong with the template as it stands. */
   problem: WebhookTemplateProblem | null;
   onProblem: (problem: WebhookTemplateProblem | null) => void;

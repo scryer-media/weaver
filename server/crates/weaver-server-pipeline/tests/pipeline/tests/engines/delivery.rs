@@ -136,7 +136,7 @@ async fn an_article_no_server_sends_with_its_ybegin_line_is_lost_once() {
         );
         assert_eq!(
             graph.status,
-            Some(crate::jobs::model::JobStatus::Partial),
+            Some(weaver_server_pipeline::jobs::model::JobStatus::Partial),
             "{servers}: {:?}",
             graph.failure
         );

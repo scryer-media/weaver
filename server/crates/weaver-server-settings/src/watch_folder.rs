@@ -60,6 +60,15 @@ impl Default for WatchFolderConfig {
     }
 }
 
+// What is wrong with the watch folder's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WatchFolderFault {
+    #[error("watch_folder.poll_interval_secs must be greater than 0")]
+    NoInterval,
+    #[error("watch_folder.path must be set when watch folder mode is not off")]
+    NoPath,
+}
+
 impl WatchFolderConfig {
     pub fn normalized_path(&self) -> Option<String> {
         self.path
@@ -69,14 +78,12 @@ impl WatchFolderConfig {
             .map(str::to_string)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), WatchFolderFault> {
         if self.poll_interval_secs == 0 {
-            return Err("watch_folder.poll_interval_secs must be greater than 0".to_string());
+            return Err(WatchFolderFault::NoInterval);
         }
         if !matches!(self.mode, WatchFolderMode::Off) && self.normalized_path().is_none() {
-            return Err(
-                "watch_folder.path must be set when watch folder mode is not off".to_string(),
-            );
+            return Err(WatchFolderFault::NoPath);
         }
         Ok(())
     }

@@ -5,6 +5,7 @@ use bytes::{Buf, BytesMut};
 use tokio_util::codec::{Decoder, Encoder};
 
 use crate::error::NntpError;
+use crate::response_fault::ResponseFault;
 
 // Maximum size for a single response line (generous limit).
 const MAX_LINE_LENGTH: usize = 16 * 1024;
@@ -165,9 +166,7 @@ impl NntpCodec {
         };
 
         if scan.data_end > MAX_MULTILINE_LENGTH {
-            return Err(NntpError::MalformedResponse(
-                "multi-line response too large".into(),
-            ));
+            return Err(ResponseFault::BlockTooLarge.into());
         }
 
         let chunk = take_multiline_output(src, scan);
@@ -187,9 +186,7 @@ impl NntpCodec {
     fn decode_line(&self, src: &mut BytesMut) -> Result<Option<NntpFrame>, NntpError> {
         if let Some((pos, term_len)) = find_line_ending(src) {
             if pos > MAX_LINE_LENGTH {
-                return Err(NntpError::MalformedResponse(
-                    "response line too long".into(),
-                ));
+                return Err(ResponseFault::LineTooLong.into());
             }
             let line_bytes = src.split_to(pos);
             // Skip the line terminator (\r\n or \n)
@@ -201,9 +198,7 @@ impl NntpCodec {
         } else {
             // Not enough data yet
             if src.len() > MAX_LINE_LENGTH {
-                return Err(NntpError::MalformedResponse(
-                    "response line too long".into(),
-                ));
+                return Err(ResponseFault::LineTooLong.into());
             }
             Ok(None)
         }
@@ -220,9 +215,7 @@ impl NntpCodec {
         match scan_result {
             Some(scan) => {
                 if scan.data_end > MAX_MULTILINE_LENGTH {
-                    return Err(NntpError::MalformedResponse(
-                        "multi-line response too large".into(),
-                    ));
+                    return Err(ResponseFault::BlockTooLarge.into());
                 }
                 let chunk = take_multiline_output(src, scan);
                 self.raw_multiline_scan_offset = 0;
@@ -230,9 +223,7 @@ impl NntpCodec {
             }
             None => {
                 if src.len() > MAX_MULTILINE_LENGTH {
-                    return Err(NntpError::MalformedResponse(
-                        "multi-line response too large".into(),
-                    ));
+                    return Err(ResponseFault::BlockTooLarge.into());
                 }
                 Ok(None)
             }

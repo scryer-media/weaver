@@ -1173,7 +1173,7 @@ impl Pipeline {
             Err(weaver_nntp::client::DecodedBodyError::Decode { raw_size, error }) => {
                 Err(DownloadError::Decode {
                     raw_size: raw_size as u64,
-                    error: error.to_string(),
+                    error: Arc::new(error),
                 })
             }
         };

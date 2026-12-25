@@ -4273,7 +4273,7 @@ fn names_placed_while_the_policy_is_unreadable_are_judged_once_it_reads() {
                     ..PostProcessingSettings::default()
                 }))
             } else {
-                Err("database is locked".into())
+                Err(crate::StateError::Database("database is locked".into()))
             }
         })
     };
@@ -4289,13 +4289,16 @@ fn names_placed_while_the_policy_is_unreadable_are_judged_once_it_reads() {
 
     let unread = job.writer.learn_policy();
     assert_eq!(
-        unread,
-        Err("The Unacceptable extensions setting could not be read: database is locked".into())
+        unread.map_err(|error| error.to_string()),
+        Err(
+            "The Unacceptable extensions setting could not be read: database error: database is locked"
+                .into()
+        )
     );
     assert!(job.writer.refusal().is_none());
 
     readable.store(true, Ordering::SeqCst);
-    assert_eq!(job.writer.learn_policy(), Ok(()));
+    assert!(job.writer.learn_policy().is_ok());
     let refusal = job.writer.refusal().expect("the waiting name is refused");
     assert_eq!(refusal.reason(), ExtractionRejectionReason::ContentPolicy);
     assert_eq!(
@@ -4329,7 +4332,7 @@ fn nothing_opens_until_the_policy_reads_and_then_only_what_it_does_not_list() {
                         ..PostProcessingSettings::default()
                     }))
                 } else {
-                    Err("database is locked".into())
+                    Err(crate::StateError::Database("database is locked".into()))
                 }
             })
         };
@@ -4366,7 +4369,7 @@ fn nothing_opens_until_the_policy_reads_and_then_only_what_it_does_not_list() {
         );
 
         readable.store(true, Ordering::SeqCst);
-        assert_eq!(job.writer.learn_policy(), Ok(()));
+        assert!(job.writer.learn_policy().is_ok());
         let mut build = job.build();
         job.writer
             .rule_known(&mut job.tree, &mut build, &Source, &mut job.out)

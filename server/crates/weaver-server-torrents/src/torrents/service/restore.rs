@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cause::{RestoreHeld, Sealed, Secret};
 use super::disk_room::{OwedLanding, PlaceBatch, StartHold};
+use super::fault::Shared;
 use super::file_work::Working;
 use super::intake::{AddError, Parsed, Resolving, parse};
 use super::live::Live;
@@ -44,7 +46,7 @@ use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan, TrackerAddress};
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::storage::{PieceStorageFactory, Pieces};
 use crate::torrents::store::{Kept, Replayed, TorrentStore};
-use crate::torrents::tee::{Parts, Plan, Reading, Tee, Unrestored};
+use crate::torrents::tee::{Parts, Plan, Reading, Tee, UnpackRefusal, Unrestored};
 use crate::torrents::{
     FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TorrentRecord, TrackerEntry,
 };
@@ -282,8 +284,7 @@ impl TorrentService {
     pub async fn global_passwords(&self) -> Arc<[ArchivePasswordCandidate]> {
         self.db(|db| Ok(db.global_archive_password_candidates()))
             .await
-            .map_err(|error| error.to_string())
-            .and_then(|read| read.map_err(|error| error.to_string()))
+            .and_then(|read| read.map_err(StateError::from))
             .unwrap_or_else(|error| {
                 tracing::warn!(error = %error, "could not load global archive passwords");
                 Vec::new()
@@ -300,11 +301,8 @@ impl TorrentService {
         passwords: Vec<ArchivePasswordCandidate>,
     ) -> Storage {
         let db = self.inner.db.clone();
-        let policy: limits::PolicyRead = Arc::new(move || {
-            db.post_processing_settings()
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        });
+        let policy: limits::PolicyRead =
+            Arc::new(move || db.post_processing_settings().map(Arc::new));
         let env = &self.inner.env;
         Storage {
             working_dir: work,
@@ -581,9 +579,7 @@ impl TorrentService {
             crate::jobs::working_dir::claim_named_working_dir(&root, &own, job_id)
         });
         if let Err(error) = cleared {
-            tee.refuse(format!(
-                "could not claim the torrent's unpacking directory: {error}"
-            ));
+            tee.refuse(UnpackRefusal::WorkDir(error.into()));
         }
         Ok((tee, fresh))
     }
@@ -1121,13 +1117,14 @@ impl TorrentService {
                 // error until a restore reads it.
                 let mut live = self.inner.live.lock().await;
                 if let Some(torrent) = live.get_mut(&job_id) {
-                    let why = format!("its restore is held: {error}");
+                    let why = Shared::from(error);
                     // It still waits for its job: the next tick tries again.
                     self.inner.restore_wanted.store(true, Ordering::Release);
-                    if torrent.restore_held.replace(why).is_none() {
-                        tracing::warn!(job_id = job_id.0, error = %error, "a torrent's restore is held; it is tried again");
+                    let held = RestoreHeld::Waits(why.clone());
+                    if torrent.restore_held.replace(held).is_none() {
+                        tracing::warn!(job_id = job_id.0, error = %why, "a torrent's restore is held; it is tried again");
                     } else {
-                        tracing::debug!(job_id = job_id.0, error = %error, "a torrent's restore is still held");
+                        tracing::debug!(job_id = job_id.0, error = %why, "a torrent's restore is still held");
                     }
                 }
                 return false;
@@ -1241,7 +1238,7 @@ impl TorrentService {
             torrent.settle(self.inner.clock.unix_ms());
             torrent.keep_intent(KeptIntent::Intent(TorrentIntent::Paused));
         }
-        torrent.restore_held = Some(why);
+        torrent.restore_held = Some(RestoreHeld::Crashed(why));
         true
     }
 
@@ -2645,7 +2642,10 @@ impl TorrentService {
         torrent.restored_unjudged = true;
         let (listed, unopened) = match row.trackers {
             Ok(listed) => (listed, None),
-            Err(error) => (Vec::new(), Some(format!("a tracker URL: {error}"))),
+            Err(error) => (
+                Vec::new(),
+                Some(Sealed::Unopened(Secret::TrackerUrl, error)),
+            ),
         };
         torrent.trackers = in_table_order(listed);
         torrent.rule_id = self.rule_id(torrent.trackers.iter());
@@ -2656,7 +2656,7 @@ impl TorrentService {
                 torrent.pending_web_seeds = pending;
                 unopened
             }
-            Err(error) => unopened.or(Some(format!("a web seed URL: {error}"))),
+            Err(error) => unopened.or(Some(Sealed::Unopened(Secret::WebSeedUrl, error))),
         };
         torrent.operator_web_seeds = Arc::from(row.operator_web_seeds);
         // A torrent whose stored secrets do not decrypt with the
@@ -2664,12 +2664,11 @@ impl TorrentService {
         // from what it lacks, nor fetched again, nor failed.
         if let Some(why) = row
             .sealed
-            .map(|error| format!("its metainfo: {error}"))
+            .map(|error| Sealed::Unopened(Secret::Metainfo, error))
             .or(unopened)
         {
-            let why = format!("its stored secrets do not decrypt: {why}");
             tracing::warn!(job_id = job_id.0, error = %why, "a torrent is held");
-            torrent.restore_held = Some(why.clone());
+            torrent.restore_held = Some(RestoreHeld::Sealed(why.clone()));
             torrent.sealed = Some(why);
             return Read {
                 torrent,

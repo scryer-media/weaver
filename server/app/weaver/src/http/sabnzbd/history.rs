@@ -10,9 +10,9 @@ use std::sync::atomic::Ordering;
 
 use axum::response::Response;
 use serde_json::{Value, json};
-use weaver_server_core::history::nzbget_state::{HistoryNzbgetStateQueries, NzbgetHistoryState};
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
+use weaver_server_core::jobs::job_failure::JobFailureCode;
 use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::pipeline::queue::{HistoryList, QueueInner};
 use weaver_server_core::{
@@ -27,8 +27,7 @@ use super::reply::{self, ApiError};
 use super::request::Params;
 use super::status::{Past, Place, fail_message, place_of_job, place_of_view};
 use crate::http::facade_shared::{
-    HISTORY_STAGE_KINDS, ended_queue_jobs, failure_kind_for, history_timings, implied_failure_kind,
-    reported_category,
+    HISTORY_STAGE_KINDS, ended_queue_jobs, history_timings, reported_category,
 };
 
 // Most rows one page has, as the NZBGet facade's `history` lists at most. A
@@ -109,12 +108,7 @@ impl Asked {
 // `statuses`: a row a client archived is left out.
 pub(super) fn shown_rows(statuses: &[HistoryStatus]) -> HistoryFilter {
     HistoryFilter {
-        statuses: Some(
-            statuses
-                .iter()
-                .map(|status| status.as_str().to_string())
-                .collect(),
-        ),
+        statuses: Some(statuses.to_vec()),
         protocol: Some(Protocol::Nzb),
         nzbget_shown_only: true,
         ..HistoryFilter::default()
@@ -161,8 +155,7 @@ struct Kept {
     unkept_matched: usize,
     rows: Vec<JobHistoryRow>,
     matched: usize,
-    states: HashMap<u64, NzbgetHistoryState>,
-    bounds: HashMap<u64, Vec<(String, i64, i64)>>,
+    bounds: HashMap<u64, Vec<(weaver_server_core::history::event_kind::EventKind, i64, i64)>>,
     // Every row this facade shows, whatever was asked.
     shown: u32,
 }
@@ -229,11 +222,6 @@ fn kept(db: &Database, asked: &Asked, live: &Live) -> Result<Kept, StateError> {
         None => (Vec::new(), 0),
     };
     let row_ids: Vec<_> = rows.iter().map(|row| row.job_id).collect();
-    let states = if row_ids.is_empty() {
-        HashMap::new()
-    } else {
-        db.nzbget_history_states(&row_ids)?
-    };
     let page: Vec<_> = working
         .iter()
         .map(|job| job.job_id.0)
@@ -251,7 +239,6 @@ fn kept(db: &Database, asked: &Asked, live: &Live) -> Result<Kept, StateError> {
         unkept_matched,
         rows,
         matched,
-        states,
         bounds,
         shown,
     })
@@ -295,7 +282,10 @@ struct Slot<'a> {
 }
 
 impl Slot<'_> {
-    fn into_value(self, bounds: &HashMap<u64, Vec<(String, i64, i64)>>) -> Value {
+    fn into_value(
+        self,
+        bounds: &HashMap<u64, Vec<(weaver_server_core::history::event_kind::EventKind, i64, i64)>>,
+    ) -> Value {
         let timings = history_timings(bounds.get(&self.id.0));
         let name = shown_name(self.name, self.metadata);
         let category = reported_category(self.category, self.metadata);
@@ -333,6 +323,20 @@ impl Slot<'_> {
     }
 }
 
+// What a slot says of its failure: nothing under any other status.
+fn said_of(status: Past, cause: Option<JobFailureCode>, said: Option<&str>) -> String {
+    match status {
+        Past::Failed => fail_message(cause.unwrap_or(JobFailureCode::Unrecorded), said),
+        Past::Queued
+        | Past::Verifying
+        | Past::Repairing
+        | Past::Extracting
+        | Past::Moving
+        | Past::Running
+        | Past::Completed => String::new(),
+    }
+}
+
 // The slot of a job of the queue: being worked on, or ended with no kept row.
 fn live_slot(job: &JobInfo, now: i64) -> Option<Slot<'_>> {
     let (status, working) = match place_of_job(job) {
@@ -340,12 +344,6 @@ fn live_slot(job: &JobInfo, now: i64) -> Option<Slot<'_>> {
         Place::Ended(status) => (status, false),
         Place::Queue(_) => return None,
     };
-    let kind = failure_kind_for(
-        status == Past::Failed,
-        implied_failure_kind(job),
-        job.error.as_deref(),
-        job.health,
-    );
     Some(Slot {
         id: job.job_id,
         name: &job.name,
@@ -357,8 +355,7 @@ fn live_slot(job: &JobInfo, now: i64) -> Option<Slot<'_>> {
             Some(folder) if !working => folder,
             _ => "",
         },
-        fail_message: kind
-            .map_or_else(String::new, |kind| fail_message(kind, job.error.as_deref())),
+        fail_message: said_of(status, job.failure_cause, job.error.as_deref()),
         bytes: job.total_bytes,
         downloaded: job.downloaded_bytes,
         completed: now,
@@ -367,14 +364,8 @@ fn live_slot(job: &JobInfo, now: i64) -> Option<Slot<'_>> {
     })
 }
 
-fn kept_slot<'a>(row: &'a JobHistoryRow, state: Option<&NzbgetHistoryState>) -> Option<Slot<'a>> {
-    let status = Past::of_ended(HistoryStatus::parse(&row.status)?)?;
-    let kind = failure_kind_for(
-        status == Past::Failed,
-        state.and_then(|state| state.failure_kind),
-        row.error_message.as_deref(),
-        row.health,
-    );
+fn kept_slot(row: &JobHistoryRow) -> Option<Slot<'_>> {
+    let status = Past::of_ended(row.status)?;
     Some(Slot {
         id: JobId(row.job_id),
         name: &row.name,
@@ -382,9 +373,7 @@ fn kept_slot<'a>(row: &'a JobHistoryRow, state: Option<&NzbgetHistoryState>) -> 
         category: row.category.as_deref(),
         status,
         storage: row.output_dir.as_deref().unwrap_or_default(),
-        fail_message: kind.map_or_else(String::new, |kind| {
-            fail_message(kind, row.error_message.as_deref())
-        }),
+        fail_message: said_of(status, row.failure_code(), row.error_message.as_deref()),
         bytes: row.total_bytes,
         downloaded: row.downloaded_bytes,
         completed: row.completed_at,
@@ -428,11 +417,7 @@ pub(super) async fn list(
                 .iter()
                 .chain(&kept.unkept)
                 .filter_map(|job| live_slot(job, now))
-                .chain(
-                    kept.rows
-                        .iter()
-                        .filter_map(|row| kept_slot(row, kept.states.get(&row.job_id))),
-                )
+                .chain(kept.rows.iter().filter_map(kept_slot))
                 .map(|slot| slot.into_value(&kept.bounds))
                 .collect();
             let matched = live.working_matched + kept.unkept_matched + kept.matched;

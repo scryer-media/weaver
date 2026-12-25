@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::networking::LegState;
+use crate::refusal_code::RefusalCode;
 use crate::{
     auth::AdminGuard,
     observability::{refusal_error, spawn_blocking_db},
@@ -388,9 +390,9 @@ impl ProxyProfileInput {
                 .unwrap_or(proxies::SYSTEM_DNS_PROFILE_ID),
             secrets,
         };
-        profile.revision = profile
-            .saved_revision(existing)
-            .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "proxy revision exhausted"))?;
+        profile.revision = profile.saved_revision(existing).ok_or_else(|| {
+            crate::auth::graphql_error(RefusalCode::Internal, "proxy revision exhausted")
+        })?;
         profile.validate().map_err(refusal_error)?;
         Ok(profile)
     }
@@ -399,7 +401,9 @@ impl ProxyProfileInput {
 pub(crate) fn runtime(ctx: &Context<'_>) -> Result<Arc<ProxyRuntime>> {
     ctx.data::<SchedulerHandle>()?
         .proxy_runtime()
-        .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "proxy runtime unavailable"))
+        .ok_or_else(|| {
+            crate::auth::graphql_error(RefusalCode::Internal, "proxy runtime unavailable")
+        })
 }
 pub(crate) fn draft_route(
     ctx: &Context<'_>,
@@ -444,13 +448,18 @@ pub(crate) fn route_error(error: proxies::RouteError) -> async_graphql::Error {
     match error {
         RouteError::Refused(refusal) => refusal_error(refusal),
         RouteError::Missing(_) | RouteError::ConsumerGone => {
-            crate::auth::graphql_error("NOT_FOUND", message)
+            crate::auth::graphql_error(RefusalCode::NotFound, message)
         }
-        RouteError::Invalid(_) => crate::auth::graphql_error("INVALID_INPUT", message),
-        RouteError::Changing | RouteError::Stopped | RouteError::Full => {
-            crate::auth::graphql_error("CONFLICT", message)
+        RouteError::Invalid(_) | RouteError::NoFetches(_) => {
+            crate::auth::graphql_error(RefusalCode::InvalidInput, message)
         }
-        RouteError::Fault(_) => crate::auth::graphql_error("INTERNAL", message),
+        RouteError::Changing
+        | RouteError::Stopped
+        | RouteError::Full
+        | RouteError::Allocation(_)
+        | RouteError::MemberUnusable { .. }
+        | RouteError::LegDown(_) => crate::auth::graphql_error(RefusalCode::Conflict, message),
+        RouteError::Fault(_) => crate::auth::graphql_error(RefusalCode::Internal, message),
     }
 }
 
@@ -468,13 +477,33 @@ mod route_error_tests {
         assert_eq!(refused.message, direct.message);
         assert_eq!(refused.extensions, direct.extensions);
         let cases = [
-            (RouteError::Missing("proxy does not exist"), "NOT_FOUND"),
+            (
+                RouteError::Missing(proxies::MissingPart::Proxy),
+                "NOT_FOUND",
+            ),
             (RouteError::ConsumerGone, "NOT_FOUND"),
-            (RouteError::Invalid("bad hop".into()), "INVALID_INPUT"),
+            (
+                RouteError::Invalid(proxies::HopInvalid::Http3NotFirst),
+                "INVALID_INPUT",
+            ),
             (RouteError::Changing, "CONFLICT"),
             (RouteError::Stopped, "CONFLICT"),
             (RouteError::Full, "CONFLICT"),
-            (RouteError::Fault("boom".into()), "INTERNAL"),
+            (RouteError::MemberUnusable { proxy: 4, pool: 2 }, "CONFLICT"),
+            (
+                RouteError::LegDown(proxies::LegDown::QuotaReached),
+                "CONFLICT",
+            ),
+            (
+                RouteError::NoFetches(proxies::FetchlessRoute::Share),
+                "INVALID_INPUT",
+            ),
+            (
+                RouteError::Fault(proxies::RouteFault::Bridge(
+                    proxies::BridgeFault::Credentials,
+                )),
+                "INTERNAL",
+            ),
         ];
         for (error, code) in cases {
             let message = error.to_string();
@@ -496,10 +525,9 @@ pub(crate) fn refresh<'a>(
 // Reload the routes from what is saved, when the server runs them.
 pub(crate) async fn reload_routes(handle: &SchedulerHandle) -> Result<()> {
     if let Some(runtime) = handle.proxy_runtime() {
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
     }
     Ok(())
 }
@@ -525,7 +553,7 @@ fn refresh_profile<'a>(
     })
 }
 
-mod i2p;
+pub(crate) mod i2p;
 
 #[derive(Default, async_graphql::MergedObject)]
 pub(crate) struct ProxiesQuery(ProfilesQuery, i2p::I2pQuery);
@@ -595,7 +623,9 @@ impl ProfilesMutation {
                 .max()
                 .unwrap_or(0)
                 .checked_add(1)
-                .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "proxy IDs exhausted"))?,
+                .ok_or_else(|| {
+                    crate::auth::graphql_error(RefusalCode::Internal, "proxy IDs exhausted")
+                })?,
         );
         let profile = input.profile(id, existing)?;
         // A save that changes nothing keeps the revision, and everything
@@ -645,10 +675,9 @@ impl ProfilesMutation {
             return Err(refusal_error(NetworkRefusal::ProxyHostKeyNotSsh));
         }
         profile.host_key_fingerprint = None;
-        profile.revision = profile
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "proxy revision exhausted"))?;
+        profile.revision = profile.revision.checked_add(1).ok_or_else(|| {
+            crate::auth::graphql_error(RefusalCode::Internal, "proxy revision exhausted")
+        })?;
         let saved = profile.clone();
         let profile = spawn_blocking_db("proxies.reset_trust", move || {
             db.reset_proxy_host_key(&saved)
@@ -695,7 +724,7 @@ fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
             .status(),
         None => proxies::RoutingStatus::default(),
     };
-    let active = legs.iter().find(|leg| leg.state == "UP");
+    let active = legs.iter().find(|leg| leg.state == LegState::Up);
     let selected_proxy_id = active.map_or(status.selected_proxy_id, |leg| leg.selected_proxy_id);
     let state = if let Some(leg) = active {
         if leg.selected_proxy_id.is_some() {
@@ -706,7 +735,7 @@ fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
     } else if !legs.is_empty()
         && legs
             .iter()
-            .all(|leg| matches!(leg.state.as_str(), "DOWN" | "BLOCKED"))
+            .all(|leg| matches!(leg.state, LegState::Down | LegState::Blocked))
     {
         RoutingState::Blocked
     } else {

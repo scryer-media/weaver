@@ -12,8 +12,8 @@ use ::zip::ZipWriter;
 use ::zip::write::SimpleFileOptions;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_volumes_sliced, payload, try_run};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // A zip of mixed deflated and stored entries whose `broken` stored entry
 // carries a CRC its data does not match, the same in its local and central

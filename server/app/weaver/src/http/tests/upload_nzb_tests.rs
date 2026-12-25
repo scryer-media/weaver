@@ -3,7 +3,7 @@
 
 use super::*;
 use weaver_server_core::posting::store::{
-    NewUploadJob, PostingStore, Settle, UploadCounters, UploadKind, UploadStatus,
+    NewUploadJob, PostingCode, PostingStore, Settle, UploadCounters, UploadKind, UploadStatus,
 };
 
 const READ_KEY: &str = "upload-read-key";
@@ -143,7 +143,7 @@ async fn a_failed_jobs_nzb_is_served_under_the_failed_name() {
                 settled_at: 1,
                 counters: UploadCounters::default(),
                 totals: None,
-                error: Some(("POSTING_POST_FAILED".to_owned(), "refused".to_owned())),
+                error: Some((PostingCode::PostFailed.into(), "refused".to_owned())),
                 failure: None,
                 nzb: Some((path.to_string_lossy().into_owned(), nzb.len() as u64, hash)),
             },

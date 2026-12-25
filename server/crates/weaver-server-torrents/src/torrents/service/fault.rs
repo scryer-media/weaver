@@ -4,52 +4,25 @@
 //! Why work on a torrent did not go through, by cause. The words are made
 //! where they are shown.
 
+use super::cause::{AddInvalid, EngineFault, NoNetworkCause, RestoreHeld, Sealed};
 use super::cross_seed::CrossSeedFailure;
 use super::intake::AddError;
-use super::restore::{GiveError, UnmadeFault};
+use super::restore::{GiveError, RestoreFault, UnmadeFault};
+use super::trackers::UNKNOWN_TRACKERS;
 use super::{ActionError, NEEDS_DHT};
 use crate::StateError;
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
+use crate::persistence::error::TorrentRowStoreFault;
+use crate::pipeline::graph::leaf::LeafError;
+use crate::torrents::admission::Refusal;
 use crate::torrents::intake::StoreFault;
 use crate::torrents::relocate::MoveError;
-use std::fmt;
-use std::sync::Arc;
+use crate::torrents::sessions::RouteDetail;
+use crate::torrents::status::{Fault, TorrentDetail};
+use crate::torrents::tee::Unrestored;
 use tokio::sync::oneshot::error::RecvError;
 use tokio::task::JoinError;
-
-// An error held by each answer it is given to. Its words are the error's
-// own, under `Debug` too, so a dump of an answer says no more than the
-// answer does. Equal to itself alone.
-pub struct Shared<E>(Arc<E>);
-
-impl<E> From<E> for Shared<E> {
-    fn from(error: E) -> Self {
-        Self(Arc::new(error))
-    }
-}
-
-impl<E> Clone for Shared<E> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<E> PartialEq for Shared<E> {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl<E: fmt::Display> fmt::Display for Shared<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl<E: fmt::Display> fmt::Debug for Shared<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.0)
-    }
-}
+pub use weaver_server_torrent_store::torrents::fault::Shared;
 
 // What of Weaver's own failed an action, an add or the load.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -62,6 +35,9 @@ pub enum StateFault {
     // A queued write went without an answer.
     #[error("{0}")]
     Unanswered(RecvError),
+    // Whether a tracker change was stored is not known.
+    #[error("database error: {}", UNKNOWN_TRACKERS)]
+    TrackersUnknown,
     #[error("{0}")]
     CrossSeed(CrossSeedFailure),
     #[error("the read of the stored torrents ended: {0}")]
@@ -157,5 +133,232 @@ pub enum FailCause {
 impl From<&'static str> for FailCause {
     fn from(why: &'static str) -> Self {
         Self::Test(why)
+    }
+}
+
+// The code of each cause a torrent fails for, or is held stopped for. One
+// `match` for each type a cause holds, so a new cause is given its code here
+// and nowhere else.
+
+impl FailCause {
+    // The failure the torrent's job ends with, in the cause's own words.
+    pub fn job_failure(&self) -> JobFailure {
+        JobFailure::of(self.code(), self)
+    }
+
+    pub fn code(&self) -> JobFailureCode {
+        match self {
+            Self::Write(fault) => of_chain(fault.error()).unwrap_or(JobFailureCode::DiskError),
+            Self::Metainfo(error) => of_give(error),
+            Self::AddedTwice => JobFailureCode::TorrentConflict,
+            Self::NeedsDht | Self::NoMetainfo => JobFailureCode::TorrentMetadataMissing,
+            Self::NotTaken => JobFailureCode::TorrentSessionFailed,
+            Self::Session(error) => of_session(error.as_ref()),
+            Self::Refused(error) => of_add(error),
+            Self::Unmade(fault) => of_unmade(fault),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Test(_) => JobFailureCode::TorrentFailed,
+        }
+    }
+}
+
+impl TorrentDetail {
+    // The code of what a torrent says went wrong with it.
+    pub fn code(&self) -> JobFailureCode {
+        match self {
+            Self::Fault(Fault::Engine(fault)) => match fault {
+                EngineFault::Session(weaver_torrent::TorrentFault::Stopped(error)) => {
+                    of_session(error.as_ref())
+                }
+                EngineFault::Run(error) => of_session(error.as_ref()),
+                EngineFault::Session(weaver_torrent::TorrentFault::NoState)
+                | EngineFault::Unsaid => JobFailureCode::TorrentSessionFailed,
+                EngineFault::RestoreHeld(held) => of_held(held),
+            },
+            Self::Fault(Fault::RestoreHeld(held)) => of_held(held),
+            Self::Fault(Fault::MoveFailed(_)) => JobFailureCode::MoveFailed,
+            Self::CopyFailed => JobFailureCode::DiskError,
+            Self::CopyFailedWith(error) => JobFailureCode::of_io(error.as_ref()),
+            Self::Route(detail) => match detail {
+                RouteDetail::Down(_)
+                | RouteDetail::Leg(_)
+                | RouteDetail::Blocklist(_)
+                | RouteDetail::Hop(_) => JobFailureCode::TorrentNoRoute,
+                RouteDetail::StateDirectory(error) => JobFailureCode::of_io(error),
+                RouteDetail::StoredPorts(_) | RouteDetail::Session(_) => {
+                    JobFailureCode::TorrentSessionFailed
+                }
+            },
+            // Another torrent has the files too: nothing of its own failed.
+            Self::Linked(_) | Self::ListedByAnother { .. } => JobFailureCode::TorrentFailed,
+        }
+    }
+}
+
+// The code of the first i/o error behind `error`, if there is one.
+fn of_chain(error: &anyhow::Error) -> Option<JobFailureCode> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .map(JobFailureCode::of_io)
+}
+
+// The engine's error is its own; an i/o error in it is the disk's.
+fn of_session(error: &anyhow::Error) -> JobFailureCode {
+    of_chain(error).unwrap_or(JobFailureCode::TorrentSessionFailed)
+}
+
+fn of_give(error: &GiveError) -> JobFailureCode {
+    match error {
+        GiveError::Levels(error) => of_state(error),
+        GiveError::MakerStopped(_) | GiveError::StorePanicked => JobFailureCode::Internal,
+        GiveError::Store(fault) => of_unmade(fault),
+    }
+}
+
+fn of_unmade(fault: &UnmadeFault) -> JobFailureCode {
+    match fault {
+        UnmadeFault::Files(error) | UnmadeFault::SideStore(error) => JobFailureCode::of_io(error),
+        UnmadeFault::Held(fault) => of_restore(fault),
+        UnmadeFault::Panicked => JobFailureCode::Internal,
+    }
+}
+
+fn of_restore(fault: &RestoreFault) -> JobFailureCode {
+    match fault {
+        RestoreFault::Store(error) | RestoreFault::Rows(error) => of_state(error),
+        RestoreFault::Listers(error) => JobFailureCode::of_io(error),
+        RestoreFault::Rebuild(unrestored) => match unrestored {
+            Unrestored::Rows(_) => JobFailureCode::StoreUnavailable,
+            Unrestored::Job(_) => JobFailureCode::Internal,
+            Unrestored::Storage(LeafError::Io { source, .. }) => JobFailureCode::of_io(source),
+        },
+    }
+}
+
+fn of_held(held: &RestoreHeld) -> JobFailureCode {
+    match held {
+        RestoreHeld::Waits(fault) => of_restore(fault.as_ref()),
+        RestoreHeld::Sealed(Sealed::Unopened(..)) => JobFailureCode::SecretUnreadable,
+        RestoreHeld::Sealed(Sealed::UnknownTrackers) => JobFailureCode::TorrentTrackerFailed,
+        RestoreHeld::Crashed(_) => JobFailureCode::Internal,
+    }
+}
+
+fn of_add(error: &AddError) -> JobFailureCode {
+    match error {
+        AddError::Invalid(invalid) => match invalid {
+            AddInvalid::NotATorrent
+            | AddInvalid::Metainfo(_)
+            | AddInvalid::Unread(_)
+            | AddInvalid::MagnetTooLong
+            | AddInvalid::NotAMagnet(_) => JobFailureCode::TorrentInvalid,
+            AddInvalid::SaveFolder(_)
+            | AddInvalid::IncompleteFolder(_)
+            | AddInvalid::Place(_)
+            | AddInvalid::NoCategory(_) => JobFailureCode::TorrentFolderUnusable,
+            #[cfg(any(test, feature = "test-support"))]
+            AddInvalid::Test(_) => JobFailureCode::TorrentFailed,
+        },
+        AddError::Refused(refusal) => match refusal {
+            Refusal::Executable(_) => JobFailureCode::UnwantedContent,
+            Refusal::Unnamed => JobFailureCode::TorrentInvalid,
+            Refusal::Removing(_) | Refusal::FilesLeaving(_) => JobFailureCode::TorrentConflict,
+        },
+        AddError::Duplicate(_) | AddError::EndedFor(_) => JobFailureCode::TorrentConflict,
+        AddError::NoNetwork(cause) => match cause {
+            NoNetworkCause::NeedsDht => JobFailureCode::TorrentMetadataMissing,
+            #[cfg(any(test, feature = "test-support"))]
+            NoNetworkCause::Test(_) => JobFailureCode::TorrentFailed,
+        },
+        AddError::Off => JobFailureCode::TorrentSessionFailed,
+        AddError::State(fault) => of_fault(fault),
+        AddError::Forbidden(_) => JobFailureCode::TorrentFolderUnusable,
+    }
+}
+
+fn of_fault(fault: &StateFault) -> JobFailureCode {
+    match fault {
+        StateFault::Store(error) | StateFault::RemovalUnmarked(error) => of_state(error.as_ref()),
+        StateFault::Task(_)
+        | StateFault::Unanswered(_)
+        | StateFault::LoadEnded(_)
+        | StateFault::MoveEnded(_)
+        | StateFault::RenameEnded(_)
+        | StateFault::RemovalEnded(_)
+        | StateFault::NamesEnded(_)
+        | StateFault::DirUnnamed => JobFailureCode::Internal,
+        StateFault::TrackersUnknown => JobFailureCode::TorrentTrackerFailed,
+        StateFault::CrossSeed(failure) => match failure {
+            CrossSeedFailure::Store => JobFailureCode::StoreUnavailable,
+            CrossSeedFailure::Stopped => JobFailureCode::Internal,
+            CrossSeedFailure::Folder => JobFailureCode::TorrentFolderUnusable,
+            CrossSeedFailure::Trackers => JobFailureCode::TorrentTrackerFailed,
+        },
+        #[cfg(any(test, feature = "test-support"))]
+        StateFault::PageRefused => JobFailureCode::StoreUnavailable,
+        StateFault::HeldUnread(error) => match error.as_ref() {
+            ActionError::State(fault) => of_fault(fault),
+            ActionError::NotFound(_)
+            | ActionError::UnmetGoal(_)
+            | ActionError::Invalid(_)
+            | ActionError::Forbidden(_)
+            | ActionError::Rename(_)
+            | ActionError::Conflict(_)
+            | ActionError::Moving
+            | ActionError::Unanswered(_)
+            | ActionError::Stopping => JobFailureCode::StoreUnavailable,
+        },
+        StateFault::NamesUnread(error) => of_add(error),
+        StateFault::MoveUnheld(fault) | StateFault::RenameUnheld(fault) => of_fault(fault),
+        StateFault::PiecesKept(error) | StateFault::Recheck(error) => of_session(error.as_ref()),
+        StateFault::MoveFailed(_) => JobFailureCode::MoveFailed,
+        StateFault::Relevel(error)
+        | StateFault::DownloadFolder(error)
+        | StateFault::Directory(error) => JobFailureCode::of_io(error.as_ref()),
+    }
+}
+
+fn of_state(error: &StateError) -> JobFailureCode {
+    match error {
+        StateError::Io(error) => JobFailureCode::of_io(error),
+        StateError::OutOfSpace(_) => JobFailureCode::DiskFull,
+        StateError::TaskEnded(_) => JobFailureCode::Internal,
+        StateError::TorrentRow(
+            TorrentRowStoreFault::TrackerUnread { .. } | TorrentRowStoreFault::WebSeedUnread(_),
+        ) => JobFailureCode::SecretUnreadable,
+        StateError::TorrentRow(
+            TorrentRowStoreFault::NotValid { .. }
+            | TorrentRowStoreFault::JobId(_)
+            | TorrentRowStoreFault::PastRange(_)
+            | TorrentRowStoreFault::PolicyUnwritable(_)
+            | TorrentRowStoreFault::TooManyPendingWebSeeds { .. }
+            | TorrentRowStoreFault::WebSeedTooLong { .. }
+            | TorrentRowStoreFault::CrossSeedUnplaced
+            | TorrentRowStoreFault::NoInfohash
+            | TorrentRowStoreFault::NoRowForMove
+            | TorrentRowStoreFault::PathDigest
+            | TorrentRowStoreFault::FileOutOfRange(_)
+            | TorrentRowStoreFault::TooManyPeers { .. }
+            | TorrentRowStoreFault::MetainfoTooLarge { .. },
+        )
+        | StateError::Database(_)
+        | StateError::Conflict(_)
+        | StateError::Refused(_)
+        | StateError::I2p(_)
+        | StateError::Network(_)
+        | StateError::Torrent(_)
+        | StateError::ApiKey(_)
+        | StateError::Server(_)
+        | StateError::Schedule(_)
+        | StateError::Confirmation(_)
+        | StateError::Routing(_)
+        | StateError::Vpn(_)
+        | StateError::Share(_)
+        | StateError::Setting(_)
+        | StateError::Seal(_)
+        | StateError::FeedVerdict(_)
+        | StateError::Script(_)
+        | StateError::NoRandomBytes(_) => JobFailureCode::StoreUnavailable,
     }
 }

@@ -14,7 +14,6 @@ use serde::Deserialize;
 use std::net::SocketAddr;
 use tokio_util::io::ReaderStream;
 
-use weaver_server_api::refusal_code::RefusalCode;
 use weaver_server_core::Database;
 use weaver_server_core::SchedulerHandle;
 use weaver_server_core::SharedPipelineState;
@@ -518,7 +517,7 @@ impl IntoResponse for Unsent {
             Self::Refused(status) => super::coded_status_response(status),
             Self::Unanswered(unanswered) => super::coded_error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                RefusalCode::Unanswered(unanswered),
+                unanswered.into(),
                 &unanswered.to_string(),
             ),
         }

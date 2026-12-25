@@ -8,6 +8,30 @@ use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 
+// The words a refused directory reads as in the script's run.
+#[test]
+fn a_refused_directory_says_why() {
+    let read = || std::io::Error::other("lantern");
+    for (fault, words) in [
+        (
+            ScriptDirectoryFault::NotAbsolute,
+            "script directory must be absolute",
+        ),
+        (
+            ScriptDirectoryFault::OutsideRoots,
+            "script directory is outside the complete and category roots",
+        ),
+        (
+            ScriptDirectoryFault::ForeignJob,
+            "script directory belongs to another job",
+        ),
+        (ScriptDirectoryFault::RootUnresolved(read()), "lantern"),
+        (ScriptDirectoryFault::NotMarked(read()), "lantern"),
+    ] {
+        assert_eq!(fault.to_string(), words);
+    }
+}
+
 #[test]
 fn directory_directives_cannot_claim_shared_destination_roots() {
     let data = tempfile::tempdir().unwrap();
@@ -88,9 +112,10 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
         &future_parent,
     ] {
         assert!(
-            validate_directory(&db, &context, &Location::local(shared))
-                .unwrap_err()
-                .contains("configured complete or category root"),
+            matches!(
+                validate_directory(&db, &context, &Location::local(shared)),
+                Err(ScriptDirectoryFault::HoldsRoot)
+            ),
             "shared root must never become job-owned: {}",
             shared.display()
         );
@@ -119,6 +144,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
         assert!(
             apply_job_directive(&db, &mut context, directive)
                 .unwrap_err()
+                .to_string()
                 .contains("current or relocated owned output")
         );
         assert_eq!(context.working_directory, current);

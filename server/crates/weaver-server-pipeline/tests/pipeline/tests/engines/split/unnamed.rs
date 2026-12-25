@@ -11,8 +11,8 @@
 
 use super::super::harness::{Outcome, Post, Scenario, kinds, par2_set, payload, run};
 use super::super::streams::xz;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::single_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const SET: &str = "e81b6d3f0a4c9725";
 

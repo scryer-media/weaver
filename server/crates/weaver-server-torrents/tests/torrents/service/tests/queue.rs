@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::settings::TorrentLimit;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::queries::TorrentsQueries;
@@ -57,7 +58,7 @@ async fn the_queue_orders_torrents_and_jobs_by_when_they_were_added() {
     assert_eq!(
         finished.0.status,
         JobStatus::Failed {
-            error: "cancelled".into()
+            error: crate::jobs::job_failure::JobFailure::Cancelled
         }
     );
     assert_eq!(finished.0.protocol, Protocol::Torrent);
@@ -414,11 +415,11 @@ async fn a_refused_unpause_keeps_the_intent_and_shows_the_error() {
     );
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stopped);
-    assert_eq!(view.detail.as_deref(), Some("already live"));
+    assert_eq!(view.detail_words().as_deref(), Some("already live"));
     assert_eq!(
         job_status(&view),
         JobStatus::Failed {
-            error: "already live".into()
+            error: crate::jobs::job_failure::JobFailure::torrent_session_failed("already live")
         }
     );
 }
@@ -462,7 +463,7 @@ async fn a_forced_torrent_seeds_past_its_goal() {
     assert_eq!(intent(&rig), TorrentIntent::Stopped);
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.stated, view.detail.as_deref()),
+        (view.state, view.stated, view.detail_words().as_deref()),
         (TorrentState::Stopped, Some(status::Stated::GoalMet), None)
     );
 }
@@ -1193,7 +1194,7 @@ async fn a_client_that_fails_to_start_is_not_seated_as_the_torrent_class() {
     let store = rig.db.datastore();
     rig.db
         .run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "missing_tracker_rules_fixture", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
                 Box::pin(async move {
                     tx.execute("DROP TABLE tracker_rules", &[]).await?;
                     Ok(())

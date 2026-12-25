@@ -442,7 +442,7 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
                 harness.client.lapse_login_refusal_for_test(ServerId(0));
             })
             .expect_err(case.reason);
-        assert_eq!(error.reason(), case.reason, "{error:?}");
+        assert_eq!(error.reason().code(), case.reason, "{error:?}");
         let text = error.to_string();
         assert!(text.ends_with(case.text), "{}: {text}", case.reason);
         let at = error

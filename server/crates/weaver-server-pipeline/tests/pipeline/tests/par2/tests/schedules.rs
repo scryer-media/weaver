@@ -14,14 +14,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::engines::harness::{
     ARTICLE, Outcome, Post, Scenario, par2_volumes_sliced, recovery_blocks, recovery_packet, run,
 };
 use crate::pipeline::tests::engines::restart::{
     Down, Restarted, run_restarted_while_repairing, run_restarting_at,
 };
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 #[derive(Clone, Copy, Debug)]
 enum Shape {
@@ -356,8 +356,8 @@ fn judge(fixture: &Fixture, whole: &Outcome, sufficient: bool, context: &str) {
         Some(JobStatus::Failed { .. }) => {
             assert!(!any, "{context}: a failed job delivered a file");
             assert_eq!(
-                whole.failure_kind,
-                Some(HistoryFailureKind::Repair),
+                whole.failure_cause,
+                Some(JobFailureCode::RepairFailed),
                 "{context}: {:?}",
                 whole.failure
             );

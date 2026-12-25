@@ -255,6 +255,15 @@ pub fn resolve_submission_category(
     validate_category_path_component(input).map(Some)
 }
 
+// Why a category gives no completion folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CompletionParentError {
+    #[error("unsafe completion category: {0}")]
+    Unsafe(#[from] CategoryValidationError),
+    #[error("unsafe completion category escaped the complete directory")]
+    Escaped,
+}
+
 // Resolve the configured completion parent for a category.
 //
 // Explicit destination overrides are trusted administrator input. Categories
@@ -264,7 +273,7 @@ pub fn completion_parent(
     complete_dir: &Location,
     categories: &[CategoryConfig],
     category: Option<&str>,
-) -> Result<Location, String> {
+) -> Result<Location, CompletionParentError> {
     let Some(category) = category.filter(|category| !category.is_empty()) else {
         return Ok(complete_dir.clone());
     };
@@ -278,11 +287,10 @@ pub fn completion_parent(
         return Ok(Location::from_text(custom_dest));
     }
 
-    let category = validate_category_path_component(category)
-        .map_err(|error| format!("unsafe completion category: {error}"))?;
+    let category = validate_category_path_component(category)?;
     let parent = complete_dir.join(category);
     if !parent.lies_in(complete_dir) {
-        return Err("unsafe completion category escaped the complete directory".to_string());
+        return Err(CompletionParentError::Escaped);
     }
     Ok(parent)
 }
@@ -372,6 +380,22 @@ impl CategoryConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_category_without_a_completion_folder_says_why() {
+        for error in [
+            CompletionParentError::Unsafe(CategoryValidationError),
+            CompletionParentError::Escaped,
+        ] {
+            let words = match error {
+                CompletionParentError::Unsafe(why) => format!("unsafe completion category: {why}"),
+                CompletionParentError::Escaped => {
+                    "unsafe completion category escaped the complete directory".to_owned()
+                }
+            };
+            assert_eq!(error.to_string(), words);
+        }
+    }
 
     // Each choice's folder, with and without a global one, as qBittorrent's
     // `categoryDownloadPath`.

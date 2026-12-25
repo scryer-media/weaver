@@ -13,7 +13,7 @@ use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{Post, Scenario, par2_doubling, payload, try_run};
 use super::sfv::{crc, listing};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FRAME: usize = 384_000;
 const SLICE: u64 = 3 * FRAME as u64;

@@ -179,7 +179,7 @@ impl DispatchFixture {
         !self.0.segment_terminal_states.is_empty()
     }
     pub fn login_refusal_words(&self, id: JobId) -> Option<String> {
-        self.0.login_refusal_words(id)
+        self.0.login_refusal(id).map(|refused| refused.to_string())
     }
     pub fn note_login_refusals(&mut self, id: JobId, servers: weaver_nntp::ServerSet) {
         self.0.note_login_refusals(id, servers);
@@ -187,10 +187,10 @@ impl DispatchFixture {
     pub fn login_refusal_count(&self, id: JobId) -> usize {
         self.0.login_refusals[&id].len()
     }
-    pub fn fail_job_on_health(&mut self, id: JobId, error: String) {
+    pub fn fail_job_on_health(&mut self, id: JobId, error: crate::jobs::job_failure::JobFailure) {
         self.0.fail_job_on_health(id, error);
     }
-    pub fn fail_job(&mut self, id: JobId, error: String) {
+    pub fn fail_job(&mut self, id: JobId, error: crate::jobs::job_failure::JobFailure) {
         self.0.fail_job(id, error);
     }
     pub fn pool_generation(&self) -> u64 {

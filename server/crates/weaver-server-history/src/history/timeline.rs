@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::borrow::Borrow;
+use weaver_server_db::persistence::WriteLabel;
 
+use super::event_kind::{EventKind, StoredEventKind};
 use sqlx::{Postgres, QueryBuilder, Sqlite};
 use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx, StoreDatastore,
@@ -15,7 +17,7 @@ use weaver_server_db::persistence::{StateError, connection::Database};
 pub struct JobEvent {
     pub job_id: u64,
     pub timestamp: i64,
-    pub kind: String,
+    pub kind: StoredEventKind,
     pub message: String,
     pub file_id: Option<String>,
 }
@@ -38,7 +40,7 @@ impl std::ops::Deref for JobEventRecord {
 pub const JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER: &str = "__timeline:finalizing-download";
 
 // Per-job (kind, first_ts, last_ts) event bounds keyed by job id.
-pub type JobEventStageBounds = std::collections::HashMap<u64, Vec<(String, i64, i64)>>;
+pub type JobEventStageBounds = std::collections::HashMap<u64, Vec<(EventKind, i64, i64)>>;
 
 #[expect(
     clippy::disallowed_methods,
@@ -62,7 +64,7 @@ async fn bulk_insert_job_events_tx(
                 builder.push_values(chunk, |mut row, event| {
                     row.push_bind(event.job_id as i64)
                         .push_bind(event.timestamp)
-                        .push_bind(&event.kind)
+                        .push_bind(event.kind.as_str())
                         .push_bind(&event.message)
                         .push_bind(&event.file_id);
                 });
@@ -81,7 +83,7 @@ async fn bulk_insert_job_events_tx(
                 builder.push_values(chunk, |mut row, event| {
                     row.push_bind(event.job_id as i64)
                         .push_bind(event.timestamp)
-                        .push_bind(&event.kind)
+                        .push_bind(event.kind.as_str())
                         .push_bind(&event.message)
                         .push_bind(&event.file_id);
                 });
@@ -139,7 +141,7 @@ pub async fn insert_job_events_sql(
 ) -> Result<(), StateError> {
     match datastore.engine() {
         SqlEngine::Sqlite => {
-            SqlRuntime::run_in_transaction(&datastore, "insert_job_events", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertJobEvents, |tx| {
                 let events = events.clone();
                 Box::pin(async move {
                     bulk_insert_job_events_tx(tx, &events).await?;
@@ -162,15 +164,15 @@ pub async fn insert_job_events_sql(
                 for event in chunk {
                     args.push(SqlArg::I64(event.job_id as i64));
                     args.push(SqlArg::I64(event.timestamp));
-                    args.push(SqlArg::Text(event.kind.clone()));
+                    args.push(SqlArg::Text(event.kind.as_str().to_string()));
                     args.push(SqlArg::Text(event.message.clone()));
                     args.push(SqlArg::OptText(event.file_id.clone()));
                 }
                 SqlRuntime::execute(datastore.write_exec(), &sql, &args).await?;
             }
             weaver_server_base::runtime::perf_probe::record_sql_op(
-                "postgres",
-                "insert_job_events",
+                SqlEngine::Postgres.as_str(),
+                WriteLabel::InsertJobEvents.as_str(),
                 started.elapsed(),
             );
             Ok(())
@@ -183,7 +185,7 @@ pub trait HistoryTimelineQueries {
         &self,
         job_id: u64,
         timestamp: i64,
-        kind: &str,
+        kind: impl Into<StoredEventKind>,
         message: &str,
         file_id: Option<&str>,
     ) -> Result<(), StateError>;
@@ -207,16 +209,18 @@ pub trait HistoryTimelineQueries {
     fn get_job_events_of_kinds(
         &self,
         job_id: u64,
-        kinds: &[&str],
+        kinds: &[EventKind],
     ) -> Result<Vec<JobEvent>, StateError>;
     fn get_last_job_event_of_kinds(
         &self,
         job_id: u64,
-        kinds: &[&str],
+        kinds: &[EventKind],
         download_finished_file_id: &str,
     ) -> Result<Option<JobEvent>, StateError>;
-    fn get_job_event_kind_counts(&self, job_id: u64)
-    -> Result<Vec<(String, u64, u64)>, StateError>;
+    fn get_job_event_kind_counts(
+        &self,
+        job_id: u64,
+    ) -> Result<Vec<(StoredEventKind, u64, u64)>, StateError>;
     fn get_job_event_records_latest(
         &self,
         job_id: u64,
@@ -225,7 +229,7 @@ pub trait HistoryTimelineQueries {
     fn get_job_event_stage_bounds(
         &self,
         job_ids: &[u64],
-        kinds: &[&str],
+        kinds: &[EventKind],
     ) -> Result<JobEventStageBounds, StateError>;
     fn get_recent_job_events_multi(
         &self,
@@ -243,13 +247,13 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
         &self,
         job_id: u64,
         timestamp: i64,
-        kind: &str,
+        kind: impl Into<StoredEventKind>,
         message: &str,
         file_id: Option<&str>,
     ) -> Result<(), StateError> {
         let database = self.borrow();
         let datastore = database.datastore();
-        let kind = kind.to_string();
+        let kind = kind.into().as_str().to_string();
         let message = message.to_string();
         let file_id = file_id.map(str::to_string);
         database.run_sql_blocking(async move {
@@ -301,7 +305,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
                     Ok(JobEvent {
                         job_id: row.i64("job_id")? as u64,
                         timestamp: row.i64("timestamp")?,
-                        kind: row.text("kind")?,
+                        kind: StoredEventKind::of_stored(row.text("kind")?),
                         message: row.text("message")?,
                         file_id: row.opt_text("file_id")?,
                     })
@@ -363,7 +367,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
                         event: JobEvent {
                             job_id,
                             timestamp: row.i64("timestamp")?,
-                            kind: row.text("kind")?,
+                            kind: StoredEventKind::of_stored(row.text("kind")?),
                             message: row.text("message")?,
                             file_id: row.opt_text("file_id")?,
                         },
@@ -395,13 +399,17 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
     fn get_job_events_of_kinds(
         &self,
         job_id: u64,
-        kinds: &[&str],
+        kinds: &[EventKind],
     ) -> Result<Vec<JobEvent>, StateError> {
         if kinds.is_empty() {
             return Ok(Vec::new());
         }
         let mut args = vec![SqlArg::I64(job_id as i64)];
-        args.extend(kinds.iter().map(|kind| SqlArg::Text((*kind).to_string())));
+        args.extend(
+            kinds
+                .iter()
+                .map(|kind| SqlArg::Text(kind.as_str().to_string())),
+        );
         let sql = format!(
             "SELECT job_id, timestamp, kind, message, file_id
                FROM job_events
@@ -419,7 +427,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
                     Ok(JobEvent {
                         job_id: row.i64("job_id")? as u64,
                         timestamp: row.i64("timestamp")?,
-                        kind: row.text("kind")?,
+                        kind: StoredEventKind::of_stored(row.text("kind")?),
                         message: row.text("message")?,
                         file_id: row.opt_text("file_id")?,
                     })
@@ -433,14 +441,18 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
     fn get_last_job_event_of_kinds(
         &self,
         job_id: u64,
-        kinds: &[&str],
+        kinds: &[EventKind],
         download_finished_file_id: &str,
     ) -> Result<Option<JobEvent>, StateError> {
         if kinds.is_empty() {
             return Ok(None);
         }
         let mut args = vec![SqlArg::I64(job_id as i64)];
-        args.extend(kinds.iter().map(|kind| SqlArg::Text((*kind).to_string())));
+        args.extend(
+            kinds
+                .iter()
+                .map(|kind| SqlArg::Text(kind.as_str().to_string())),
+        );
         args.push(SqlArg::Text(download_finished_file_id.to_string()));
         let sql = format!(
             "SELECT job_id, timestamp, kind, message, file_id
@@ -460,7 +472,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
                 Ok(JobEvent {
                     job_id: row.i64("job_id")? as u64,
                     timestamp: row.i64("timestamp")?,
-                    kind: row.text("kind")?,
+                    kind: StoredEventKind::of_stored(row.text("kind")?),
                     message: row.text("message")?,
                     file_id: row.opt_text("file_id")?,
                 })
@@ -474,7 +486,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
     fn get_job_event_kind_counts(
         &self,
         job_id: u64,
-    ) -> Result<Vec<(String, u64, u64)>, StateError> {
+    ) -> Result<Vec<(StoredEventKind, u64, u64)>, StateError> {
         let database = self.borrow();
         let datastore = database.datastore();
         database.run_sql_blocking_read(async move {
@@ -491,7 +503,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
             rows.into_iter()
                 .map(|row| {
                     Ok((
-                        row.text("kind")?,
+                        StoredEventKind::of_stored(row.text("kind")?),
                         row.i64("count")? as u64,
                         row.i64("last_id")? as u64,
                     ))
@@ -528,7 +540,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
                         event: JobEvent {
                             job_id: row.i64("job_id")? as u64,
                             timestamp: row.i64("timestamp")?,
-                            kind: row.text("kind")?,
+                            kind: StoredEventKind::of_stored(row.text("kind")?),
                             message: row.text("message")?,
                             file_id: row.opt_text("file_id")?,
                         },
@@ -544,7 +556,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
     fn get_job_event_stage_bounds(
         &self,
         job_ids: &[u64],
-        kinds: &[&str],
+        kinds: &[EventKind],
     ) -> Result<JobEventStageBounds, StateError> {
         if job_ids.is_empty() || kinds.is_empty() {
             return Ok(std::collections::HashMap::new());
@@ -553,7 +565,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
         let mut job_ids = job_ids.to_vec();
         job_ids.sort_unstable();
         job_ids.dedup();
-        let kinds: Vec<String> = kinds.iter().map(|kind| kind.to_string()).collect();
+        let kinds: Vec<String> = kinds.iter().map(|kind| kind.as_str().to_string()).collect();
         let database = self.borrow();
         let datastore = database.datastore();
         database.run_sql_blocking_read(async move {
@@ -561,7 +573,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
                 .saturating_sub(kinds.len())
                 .max(1);
             let kind_placeholders = vec!["{}"; kinds.len()].join(", ");
-            let mut bounds: std::collections::HashMap<u64, Vec<(String, i64, i64)>> =
+            let mut bounds: std::collections::HashMap<u64, Vec<(EventKind, i64, i64)>> =
                 std::collections::HashMap::new();
             for chunk in job_ids.chunks(chunk_size) {
                 let id_placeholders = vec!["{}"; chunk.len()].join(", ");
@@ -577,8 +589,12 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
                     .chain(kinds.iter().cloned().map(SqlArg::Text))
                     .collect();
                 for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
+                    // Only the kinds asked for are read.
+                    let Some(kind) = EventKind::parse(&row.text("kind")?) else {
+                        continue;
+                    };
                     bounds.entry(row.i64("job_id")? as u64).or_default().push((
-                        row.text("kind")?,
+                        kind,
                         row.i64("first_ts")?,
                         row.i64("last_ts")?,
                     ));
@@ -637,7 +653,7 @@ impl<T: Borrow<Database>> HistoryTimelineQueries for T {
                         event: JobEvent {
                             job_id: row.i64("job_id")? as u64,
                             timestamp: row.i64("timestamp")?,
-                            kind: row.text("kind")?,
+                            kind: StoredEventKind::of_stored(row.text("kind")?),
                             message: row.text("message")?,
                             file_id: row.opt_text("file_id")?,
                         },
@@ -682,7 +698,7 @@ pub trait HistoryTimelineInternalQueries {
     fn get_last_job_events_of_kinds(
         &self,
         job_ids: &[u64],
-        kinds: &[&str],
+        kinds: &[EventKind],
         download_finished_file_id: &str,
     ) -> Result<std::collections::HashMap<u64, JobEvent>, StateError>;
 }
@@ -694,7 +710,7 @@ impl<T: Borrow<Database>> HistoryTimelineInternalQueries for T {
     fn get_last_job_events_of_kinds(
         &self,
         job_ids: &[u64],
-        kinds: &[&str],
+        kinds: &[EventKind],
         download_finished_file_id: &str,
     ) -> Result<std::collections::HashMap<u64, JobEvent>, StateError> {
         if kinds.is_empty() || job_ids.is_empty() {
@@ -702,7 +718,7 @@ impl<T: Borrow<Database>> HistoryTimelineInternalQueries for T {
         }
         let fixed = kinds
             .iter()
-            .map(|kind| SqlArg::Text((*kind).to_string()))
+            .map(|kind| SqlArg::Text(kind.as_str().to_string()))
             .chain(std::iter::once(SqlArg::Text(
                 download_finished_file_id.to_string(),
             )))
@@ -738,7 +754,7 @@ impl<T: Borrow<Database>> HistoryTimelineInternalQueries for T {
                     let event = JobEvent {
                         job_id: row.i64("job_id")? as u64,
                         timestamp: row.i64("timestamp")?,
-                        kind: row.text("kind")?,
+                        kind: StoredEventKind::of_stored(row.text("kind")?),
                         message: row.text("message")?,
                         file_id: row.opt_text("file_id")?,
                     };

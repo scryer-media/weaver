@@ -52,16 +52,6 @@ pub enum Unanswered {
     Stopping,
 }
 
-impl Unanswered {
-    // The code a client decides on.
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::TimedOut | Self::Held => "STORAGE_NOT_ANSWERING",
-            Self::Stopping => "INTERNAL",
-        }
-    }
-}
-
 // The reads out under one root.
 #[derive(Debug, Default)]
 struct Out {

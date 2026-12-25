@@ -373,12 +373,12 @@ mod tests {
             };
             let (code, reason) = refusal(&error);
             assert_eq!(code, "INVALID_INPUT");
-            assert_eq!(reason, super::super::mismatch_reason(cause));
+            assert_eq!(reason, super::super::I2pReason::from(cause).as_str());
             assert!(reasons.insert(reason), "{cause:?} shares its reason");
             // The validator's error carries the same cause to the same reason.
             let carried = weaver_server_core::proxies::I2pSettingsRefusal::Mismatch(cause);
             let decided = refusal(&super::super::rejected(carried)).1;
-            assert_eq!(decided, super::super::mismatch_reason(cause));
+            assert_eq!(decided, super::super::I2pReason::from(cause).as_str());
         }
     }
 }

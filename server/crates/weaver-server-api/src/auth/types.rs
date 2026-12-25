@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::refusal_code::RefusalCode;
 use std::collections::HashSet;
 use std::net::SocketAddr;
 
-use async_graphql::{Enum, Error, ErrorExtensions, InputObject, SimpleObject};
+use async_graphql::{Enum, Error, InputObject, SimpleObject};
 use weaver_server_core::auth::{ApiKeyRow, CallerScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
@@ -327,7 +328,7 @@ pub(crate) fn preview_network_access(
                         .map(|network| network.trunc().to_string())
                         .ok_or_else(|| {
                             network_access_error(
-                                "INVALID_TRUSTED_PROXIES",
+                                RefusalCode::InvalidTrustedProxies,
                                 format!("Invalid proxy address or CIDR: {entry}"),
                             )
                         })
@@ -365,7 +366,7 @@ pub(crate) fn preview_network_access(
         .any(|proxy| !seen_proxies.insert(proxy))
     {
         return Err(network_access_error(
-            "DUPLICATE_TRUSTED_PROXY",
+            RefusalCode::DuplicateTrustedProxy,
             "Trusted proxies contains duplicate addresses",
         ));
     }
@@ -409,17 +410,20 @@ pub(crate) fn preview_network_access(
 }
 
 fn normalize_trusted_networks(values: &[String]) -> Result<Vec<String>, Error> {
-    let json = serde_json::to_string(values)
-        .map_err(|error| network_access_error("INVALID_TRUSTED_NETWORKS", error.to_string()))?;
-    let parsed = weaver_server_core::security::parse_trusted_networks_json(&json)
-        .map_err(|error| network_access_error("INVALID_TRUSTED_NETWORKS", error.to_string()))?;
+    let json = serde_json::to_string(values).map_err(|error| {
+        network_access_error(RefusalCode::InvalidTrustedNetworks, error.to_string())
+    })?;
+    let parsed =
+        weaver_server_core::security::parse_trusted_networks_json(&json).map_err(|error| {
+            network_access_error(RefusalCode::InvalidTrustedNetworks, error.to_string())
+        })?;
     let mut seen = HashSet::new();
     let mut normalized = Vec::with_capacity(parsed.len());
     for network in parsed {
         let network = network.trunc().to_string();
         if !seen.insert(network.clone()) {
             return Err(network_access_error(
-                "DUPLICATE_TRUSTED_NETWORK",
+                RefusalCode::DuplicateTrustedNetwork,
                 format!("trusted networks contains duplicate CIDR {network:?}"),
             ));
         }
@@ -437,14 +441,14 @@ fn normalize_bind_address(value: Option<&str>) -> Result<Option<String>, Error> 
         return Ok(None);
     }
     let (address, _) = weaver_server_core::security::resolve_bind_address(None, Some(value))
-        .map_err(|error| network_access_error("INVALID_BIND_ADDRESS", error.to_string()))?;
+        .map_err(|error| {
+            network_access_error(RefusalCode::InvalidBindAddress, error.to_string())
+        })?;
     Ok(Some(address.to_string()))
 }
 
-fn network_access_error(code: &'static str, message: impl Into<String>) -> Error {
-    Error::new(message.into()).extend_with(|_, extensions| {
-        extensions.set("code", code);
-    })
+fn network_access_error(code: RefusalCode, message: impl Into<String>) -> Error {
+    crate::auth::graphql_error(code, message)
 }
 
 #[cfg(test)]

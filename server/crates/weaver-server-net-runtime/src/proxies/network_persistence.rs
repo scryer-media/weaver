@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::HashMap;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::settings::schedules::SettingsSchedulesInternalQueries;
 
 use super::{
@@ -10,15 +11,15 @@ use super::{
 };
 use crate::servers::ServerDownloadQuotaPeriod;
 use crate::servers::record::{parse_quota_weekday, quota_weekday_str};
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::{RoutingStoreFault, StateError};
 use weaver_server_net::bandwidth::limits::BandwidthSplit;
 
 // A storage fault: a row that cannot be read back, or an id that cannot be
 // allocated. Input the operator can correct is a `NetworkRefusal` instead.
-fn error(value: impl std::fmt::Display) -> StateError {
-    StateError::Database(value.to_string())
+fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
+    fault.into().into()
 }
 
 // The columns `egress_row` reads, named rather than `*`: a pooled connection
@@ -42,15 +43,15 @@ fn egress_row(row: SqlRow) -> Result<EgressInterface, StateError> {
     let binding = match row.text("binding_kind")?.as_str() {
         "system" => EgressBinding::System,
         "interface" => EgressBinding::Interface {
-            name: value.ok_or_else(|| error("missing interface binding"))?,
+            name: value.ok_or_else(|| error(RoutingStoreFault::InterfaceMissing))?,
         },
         "sourceAddress" => EgressBinding::SourceAddress {
             address: value
-                .ok_or_else(|| error("missing source address"))?
+                .ok_or_else(|| error(RoutingStoreFault::SourceAddressMissing))?
                 .parse()
                 .map_err(error)?,
         },
-        _ => return Err(error("unknown stored egress binding")),
+        _ => return Err(error(RoutingStoreFault::UnknownBinding)),
     };
     let egress = EgressInterface {
         id: u32::try_from(row.i64("id")?).map_err(error)?,
@@ -61,7 +62,9 @@ fn egress_row(row: SqlRow) -> Result<EgressInterface, StateError> {
         upload_bps: opt_u64(&row, "upload_bps")?,
         quota: quota_row(&row)?,
     };
-    egress.validate().map_err(error)?;
+    egress
+        .validate()
+        .map_err(|refusal| error(RoutingStoreFault::EgressInvalid(refusal.into())))?;
     Ok(egress)
 }
 
@@ -87,11 +90,11 @@ fn quota_row(row: &SqlRow) -> Result<EgressQuota, StateError> {
         upload_trickle_bps: u64::try_from(row.i64("quota_upload_trickle_bps")?).map_err(error)?,
         upload_hard_bytes: opt_u64(row, "quota_upload_hard_bytes")?,
         period: ServerDownloadQuotaPeriod::parse(&period)
-            .ok_or_else(|| error(format!("invalid egress quota period '{period}'")))?,
+            .ok_or_else(|| error(RoutingStoreFault::UnknownQuotaPeriod(period.clone())))?,
         reset_time_minutes_local: u16::try_from(row.i64("quota_reset_time_minutes_local")?)
             .map_err(error)?,
         weekly_reset_weekday: parse_quota_weekday(&weekday)
-            .ok_or_else(|| error(format!("invalid egress quota weekday '{weekday}'")))?,
+            .ok_or_else(|| error(RoutingStoreFault::UnknownQuotaWeekday(weekday.clone())))?,
         monthly_reset_day: u8::try_from(row.i64("quota_monthly_reset_day")?).map_err(error)?,
     })
 }
@@ -152,7 +155,7 @@ pub(super) async fn routes_by_holder(
     .map(|row| {
         let key = row.text("consumer")?;
         let holder = Consumer::from_key(&key)
-            .ok_or_else(|| error(format!("unknown stored route consumer {key}")))?;
+            .ok_or_else(|| error(RoutingStoreFault::UnknownConsumer(key.clone())))?;
         Ok((holder, stored_route(&row.text("policy")?)?))
     })
     .collect()
@@ -168,7 +171,7 @@ async fn next_egress_id(tx: &mut SqlTx<'_>) -> Result<u32, StateError> {
             &[],
         )
         .await?
-        .ok_or_else(|| error("cannot allocate egress id"))?;
+        .ok_or_else(|| error(RoutingStoreFault::NoEgressId))?;
     let stored = u32::try_from(row.i64("max_id")?).map_err(error)?;
     let referenced = routes(tx)
         .await?
@@ -179,7 +182,7 @@ async fn next_egress_id(tx: &mut SqlTx<'_>) -> Result<u32, StateError> {
     stored
         .max(referenced)
         .checked_add(1)
-        .ok_or_else(|| error("egress ids are exhausted"))
+        .ok_or_else(|| error(RoutingStoreFault::EgressIdsExhausted))
 }
 
 // Serialize networking resource edits on a row that cannot be removed.
@@ -417,7 +420,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
         let bandwidth = *bandwidth;
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "set_network_bandwidth", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SetNetworkBandwidth, |tx| {
                 Box::pin(write_bandwidth(tx, bandwidth))
             })
             .await
@@ -455,7 +458,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_egress", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteEgress, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if let Some((holder, _)) = routes_by_holder(tx)
@@ -503,7 +506,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
     fn delete_proxy_pool(&self, id: u32) -> Result<(), StateError> {
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_proxy_pool", |tx| Box::pin(async move {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteProxyPool, |tx| Box::pin(async move {
                 lock_network(tx).await?;
                 for (holder, route) in routes_by_holder(tx).await? {
                     for leg in route.legs {
@@ -538,7 +541,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
         let egress = egress.clone();
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_egress", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveEgress, |tx| {
                 let mut egress = egress.clone();
                 Box::pin(async move {
                     lock_network(tx).await?;
@@ -574,12 +577,12 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
         let pool = pool.clone();
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_proxy_pool", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveProxyPool, |tx| {
                 let mut pool = pool.clone();
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if create {
-                        let row = tx.fetch_optional("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM proxy_pools", &[]).await?.ok_or_else(|| error("cannot allocate pool id"))?;
+                        let row = tx.fetch_optional("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM proxy_pools", &[]).await?.ok_or_else(|| error(RoutingStoreFault::NoPoolId))?;
                         pool.id = u32::try_from(row.i64("next_id")?).map_err(error)?;
                     } else if tx.fetch_optional("SELECT id FROM proxy_pools WHERE id = {}", &[SqlArg::I64(i64::from(pool.id))]).await?.is_none() {
                         return Err(NetworkRefusal::PoolGone.into());

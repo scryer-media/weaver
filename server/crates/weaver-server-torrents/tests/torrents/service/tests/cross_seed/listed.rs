@@ -120,7 +120,7 @@ async fn a_torrent_stops_before_it_writes_what_another_seeds() {
     assert_serves(service, held.source, &held_metainfo(), &whole).await;
     let job_id = held.placed(rival(), false).await;
     let view = stopped_for(service, job_id, held.source).await;
-    assert!(view.detail.unwrap().contains("\"held\""));
+    assert!(view.detail_words().unwrap().contains("\"held\""));
     held.assert_held_whole();
     assert_serves(service, held.source, &held_metainfo(), &whole).await;
 

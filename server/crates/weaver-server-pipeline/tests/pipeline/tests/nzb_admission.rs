@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_disk::store::Location;
 
 use weaver_server_base::events::model::PipelineEvent;
@@ -160,7 +161,7 @@ async fn twenty_four_providers_cannot_admit_more_than_ten_of_124_nzbs() {
         (2, weaver_nntp::NntpError::ConnectionClosed),
         (3, weaver_nntp::NntpError::ArticleNotFound),
     ] {
-        deliver_fetch_failure(&mut pipeline, JobId(id), &error).await;
+        deliver_fetch_failure(&mut pipeline, JobId(id), error).await;
         apply_intents(&mut pipeline).await;
         assert_eq!(admissions(&pipeline).len(), 10);
         assert!(!dispatch_eligible(&pipeline).contains(&JobId(11)));
@@ -187,7 +188,12 @@ async fn twenty_four_providers_cannot_admit_more_than_ten_of_124_nzbs() {
             .filter(|row| row.job_id.0 > 10)
             .all(|info| {
                 info.download_state == DownloadState::Queued
-                    && info.download_wait_reason.as_deref() == Some("nzb_slot")
+                    && info
+                        .download_wait_reason
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .as_deref()
+                        == Some("nzb_slot")
             })
     );
 }
@@ -329,7 +335,7 @@ async fn legacy_migration_grandfathers_started_work_but_not_paused_or_untouched_
         pool: sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap(),
         writer_gate: new_writer_gate(None),
     };
-    SqlRuntime::run_in_transaction(&datastore, "legacy_nzb_admission", |tx| {
+    SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
         Box::pin(async move {
             let SqlTx::Sqlite(tx) = tx else {
                 unreachable!("fixture uses SQLite");
@@ -623,6 +629,8 @@ async fn nzb_added_with_every_slot_taken_is_announced_and_waits_to_dispatch() {
     assert!(
         queue_info(&pipeline, JobId(2))
             .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
             .as_deref()
             == Some(NZB_SLOT_WAIT_REASON)
     );
@@ -650,7 +658,10 @@ fn assert_restored_installed(pipeline: &Pipeline, id: JobId) {
     assert_eq!(info.total_files as usize, spec.files.len());
     assert_eq!(info.total_bytes, spec.total_bytes);
     assert_ne!(
-        info.download_wait_reason.as_deref(),
+        info.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
         Some("Restoring saved job")
     );
 }
@@ -675,6 +686,8 @@ async fn restart_installs_every_restored_job_and_admission_waits_for_a_slot() {
     assert!(
         queue_info(&pipeline, JobId(2))
             .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
             .as_deref()
             == Some(NZB_SLOT_WAIT_REASON)
     );

@@ -111,7 +111,7 @@ impl AuthMutation {
         // falls back to loopback with a banner instead of refusing to start,
         // and why this mutation may accept a value the next boot cannot use.
         let (parsed, _) = resolve_bind_address(None, Some(trimmed.as_str()))
-            .map_err(|error| graphql_error("INVALID_BIND_ADDRESS", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::InvalidBindAddress, error.to_string()))?;
 
         // Refuse a combination strict security will refuse at the next boot,
         // rather than storing a time bomb: under WEAVER_STRICT_SECURITY=1 a
@@ -123,7 +123,7 @@ impl AuthMutation {
                 .is_some();
             if !login_enabled {
                 return Err(graphql_error(
-                    "STRICT_SECURITY",
+                    RefusalCode::StrictSecurity,
                     "WEAVER_STRICT_SECURITY=1 refuses a non-loopback bind address while \
                      login is disabled; enable login first",
                 ));
@@ -214,7 +214,7 @@ impl AuthMutation {
         let security = ctx.data::<weaver_server_core::security::RuntimeSecurityConfig>()?;
         if !security.authenticated_access_mode() {
             return Err(crate::auth::graphql_error(
-                "LEGACY_NETWORK_ACCESS",
+                RefusalCode::LegacyNetworkAccess,
                 "updateNetworkAccess requires authenticated browser access; use the legacy access-policy settings until migration is enabled",
             ));
         }
@@ -225,7 +225,7 @@ impl AuthMutation {
             .await;
         if !security.remembered_policy_valid() && input.trusted_proxies.is_none() {
             return Err(crate::auth::graphql_error(
-                "INVALID_NETWORK_POLICY",
+                RefusalCode::InvalidNetworkPolicy,
                 "Review and submit both trusted networks and trusted proxies to repair the stored policy",
             ));
         }
@@ -238,12 +238,12 @@ impl AuthMutation {
         let trusted_networks_json = (!security.trust_env_pinned)
             .then(|| serde_json::to_string(&preview.trusted_networks))
             .transpose()
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
         let trusted_proxies_json = (!security.proxies_env_pinned()
             && input.trusted_proxies.is_some())
         .then(|| serde_json::to_string(&preview.trusted_proxies))
         .transpose()
-        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
         let bind_address = if bind_status.editable {
             match input.bind_address.as_deref() {
                 None => NetworkBindAddressUpdate::Unchanged,
@@ -309,7 +309,7 @@ impl AuthMutation {
         let security = ctx.data::<RuntimeSecurityConfig>()?;
         if security.authenticated_access_mode() {
             return Err(crate::auth::graphql_error(
-                "AUTHENTICATED_NETWORK_ACCESS",
+                RefusalCode::AuthenticatedNetworkAccess,
                 "authenticated browser access does not support legacy access modes; use updateNetworkAccess to restrict remembered browser sessions",
             ));
         }
@@ -320,12 +320,12 @@ impl AuthMutation {
                  precedence; change it there instead",
             ));
         }
-        let Some(parsed_mode) = AccessMode::parse_setting_value(&mode) else {
+        let Some(parsed_mode) = AccessMode::parse_setting_value(mode.trim()) else {
             return Err(invalid_input("unknown access mode"));
         };
         if security.strict_security && !matches!(parsed_mode, AccessMode::LoginRequired) {
             return Err(graphql_error(
-                "STRICT_SECURITY",
+                RefusalCode::StrictSecurity,
                 "WEAVER_STRICT_SECURITY=1 refuses trusting access modes",
             ));
         }
@@ -338,7 +338,7 @@ impl AuthMutation {
             .is_some();
         if matches!(parsed_mode, AccessMode::NoLogin) && login_enabled {
             return Err(graphql_error(
-                "CONFLICT",
+                RefusalCode::Conflict,
                 "disable login before switching to no-login mode",
             ));
         }
@@ -367,7 +367,7 @@ impl AuthMutation {
         // Validate through the exact parser startup settles with — one JSON
         // round-trip, all-or-nothing, no second grammar to drift.
         let networks_json = serde_json::to_string(&networks)
-            .map_err(|e| graphql_error("INTERNAL", e.to_string()))?;
+            .map_err(|e| graphql_error(RefusalCode::Internal, e.to_string()))?;
         let parsed_networks =
             weaver_server_core::security::parse_trusted_networks_json(&networks_json)
                 .map_err(|error| invalid_input(error.to_string()))?;
@@ -414,7 +414,7 @@ impl AuthMutation {
             .authenticated_access_mode()
         {
             return Err(graphql_error(
-                "CONFLICT",
+                RefusalCode::Conflict,
                 "login is already required; use changePassword to change credentials",
             ));
         }
@@ -424,21 +424,21 @@ impl AuthMutation {
         crate::auth::check_password_length(&password)
             .map_err(|error| invalid_input(error.to_string()))?;
         let permit = weaver_server_core::auth::service::password_work_permit()
-            .map_err(|message| crate::auth::guards::graphql_error("AUTH_BUSY", message))?;
+            .map_err(|busy| graphql_error(RefusalCode::AuthBusy, busy.to_string()))?;
         // Hashing fails only inside Weaver: a salt or argon2 fault.
         let hash = spawn_blocking_with(
             move || {
                 let _permit = permit;
                 crate::auth::hash_password(&password)
             },
-            |error| graphql_error("INTERNAL", error.to_string()),
+            |error| graphql_error(RefusalCode::Internal, error.to_string()),
         )
         .await?;
         let db = ctx.data::<Database>()?.clone();
         let auth_cache = ctx.data::<crate::auth::LoginAuthCache>()?.clone();
         // The new hash is a new signing key: nothing is stored for it.
         let signing_keys = SigningKeys::for_database(&db)
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
         let username_for_db = username.clone();
         let hash_for_db = hash.clone();
         spawn_blocking_with(
@@ -462,7 +462,7 @@ impl AuthMutation {
             .authenticated_access_mode()
         {
             return Err(graphql_error(
-                "CONFLICT",
+                RefusalCode::Conflict,
                 "authenticated browser access cannot be downgraded by disabling login",
             ));
         }
@@ -488,11 +488,11 @@ impl AuthMutation {
         let db2 = db.clone();
         let creds = auth_cache
             .snapshot()
-            .ok_or_else(|| graphql_error("LOGIN_NOT_ENABLED", "login is not enabled"))?;
+            .ok_or_else(|| graphql_error(RefusalCode::LoginNotEnabled, "login is not enabled"))?;
 
         let hash = creds.password_hash.clone();
         let permit = weaver_server_core::auth::service::password_work_permit()
-            .map_err(|message| crate::auth::guards::graphql_error("AUTH_BUSY", message))?;
+            .map_err(|busy| graphql_error(RefusalCode::AuthBusy, busy.to_string()))?;
         // A wrong current password is the caller's; a hash that failed is a
         // fault inside Weaver.
         let new_hash = spawn_blocking_with(
@@ -500,12 +500,12 @@ impl AuthMutation {
                 let _permit = permit;
                 if !crate::auth::verify_password(&current_password, &hash) {
                     return Err(graphql_error(
-                        "INVALID_PASSWORD",
+                        RefusalCode::InvalidPassword,
                         "current password is incorrect",
                     ));
                 }
                 crate::auth::hash_password(&new_password)
-                    .map_err(|error| graphql_error("INTERNAL", error.to_string()))
+                    .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))
             },
             |error| error,
         )
@@ -513,7 +513,7 @@ impl AuthMutation {
         // The new hash is a new signing key, so every token signed under the
         // old password stops verifying once the cache holds it.
         let signing_keys = SigningKeys::for_database(&db)
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
         let username = creds.username.clone();
         let new_hash_for_db = new_hash.clone();
         spawn_blocking_with(

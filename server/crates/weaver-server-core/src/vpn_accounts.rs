@@ -123,7 +123,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, StateError> {
     tokio::task::spawn_blocking(task)
         .await
-        .map_err(|error| StateError::Database(error.to_string()))?
+        .map_err(StateError::TaskEnded)?
 }
 
 impl VpnAccountsService {

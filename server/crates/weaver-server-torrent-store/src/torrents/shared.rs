@@ -26,17 +26,19 @@ use std::io;
 use std::path::PathBuf;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlEngine, SqlRuntime, StoreDatastore, max_rows_for_engine,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_server_disk::store::{Cause, Disk, Location};
 use weaver_server_jobs::jobs::working_dir::{
     OutputDirOwner, mark_weaver_owned_output_dir, output_dir_owner, remove_emptied_output_dir_but,
 };
 
 use super::file_index::{IndexedFile, backfill_place};
-use super::file_paths::{BACKFILL_KEY, PathHash, PathOf, StoredLayout, path_hash, stored_layouts};
+use super::file_paths::{
+    BACKFILL_KEY, FilesUnread, PathHash, PathOf, StoredLayout, path_hash, stored_layouts,
+};
 use super::files::Files;
 use super::history_persistence::HistoryFile;
 use super::metainfo;
@@ -44,6 +46,7 @@ use super::persistence::stored;
 use super::protected::{Protected, Roots};
 use super::queries::{TorrentDatabase, count};
 use super::relocate::{Shares, place_key};
+use super::row_fault::TorrentRowFault;
 use super::service::{Deletion, LiveHeld, resolved};
 
 // Who lists a file at one of the paths asked for, other than the torrent
@@ -83,27 +86,20 @@ const LAYOUTS_AT_ONCE: usize = 16;
 
 /// Why it is not known which files another torrent lists. Every file is
 /// then taken as shared.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum Doubt {
     /// A stored torrent's paths are not indexed yet, so it may list any.
     #[error("torrent {} is not indexed by its files' paths yet", .0.0)]
     NotIndexed(JobId),
     #[error("the torrents at the same paths could not be read ({0})")]
-    LookupFailed(#[from] StateError),
+    LookupFailed(super::fault::Shared<StateError>),
     #[error("more torrents list these paths than are looked at")]
     TooMany,
 }
 
-impl Doubt {
-    // The same doubt, for another it holds for too.
-    fn again(&self) -> Self {
-        match self {
-            Self::NotIndexed(job_id) => Self::NotIndexed(*job_id),
-            Self::LookupFailed(error) => {
-                Self::LookupFailed(StateError::Database(error.to_string()))
-            }
-            Self::TooMany => Self::TooMany,
-        }
+impl From<StateError> for Doubt {
+    fn from(error: StateError) -> Self {
+        Self::LookupFailed(error.into())
     }
 }
 
@@ -454,7 +450,7 @@ async fn placed_rows(
             .collect();
         for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
             found.push(PlacedRow {
-                job_id: JobId(count(&row, "job_id")?),
+                job_id: JobId(count(&row, TorrentColumn::JobId)?),
                 name: row.text("name")?,
                 dir: row.opt_text("dir")?,
             });
@@ -481,7 +477,10 @@ async fn listed(
         )
         .await?;
         if let Some(row) = unindexed {
-            return Ok(Err(Doubt::NotIndexed(JobId(count(&row, "job_id")?))));
+            return Ok(Err(Doubt::NotIndexed(JobId(count(
+                &row,
+                TorrentColumn::JobId,
+            )?))));
         }
     }
     let mut hits = Vec::new();
@@ -503,11 +502,10 @@ async fn listed(
             .collect();
         for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
             let hash = PathHash::try_from(row.bytes("path_hash")?.as_slice())
-                .map_err(|_| StateError::Database("a path digest is not 16 bytes".to_owned()))?;
+                .map_err(|_| TorrentRowFault::PathDigest)?;
             let index = row.i64("file_index")?;
-            let of = PathOf::of_index(index)
-                .ok_or_else(|| StateError::Database(format!("file {index} is out of range")))?;
-            hits.push((hash, JobId(count(&row, "job_id")?), of));
+            let of = PathOf::of_index(index).ok_or(TorrentRowFault::FileOutOfRange(index))?;
+            hits.push((hash, JobId(count(&row, TorrentColumn::JobId)?), of));
         }
         if hits.len() > HITS_AT_MOST {
             return Ok(Err(Doubt::TooMany));
@@ -516,14 +514,13 @@ async fn listed(
     Ok(Ok(hits))
 }
 
-fn sharer<D: TorrentDatabase>(db: &D, mut layout: StoredLayout) -> Result<Sharer, String> {
-    let sealed = layout.metainfo.take().ok_or("it has no metainfo")?;
-    let dir = layout.base().ok_or("it has no folder")?;
+fn sharer<D: TorrentDatabase>(db: &D, mut layout: StoredLayout) -> Result<Sharer, FilesUnread> {
+    let sealed = layout.metainfo.take().ok_or(FilesUnread::NoMetainfo)?;
+    let dir = layout.base().ok_or(FilesUnread::NoFolder)?;
     let metainfo = super::sealed::open_metainfo(db.borrow().encryption_key(), sealed)?;
     let parsed = metainfo::parse(&metainfo)?;
     let base = resolved(&dir);
-    let files = Files::new(&parsed.layout, &layout.renamed, base.clone())
-        .map_err(|error| error.to_string())?;
+    let files = Files::new(&parsed.layout, &layout.renamed, base.clone())?;
     Ok(Sharer {
         dir,
         base,
@@ -622,12 +619,12 @@ impl Kept {
 
     /// Every file of each of `going` stays: what is kept of them could not
     /// be read.
-    pub fn unread(going: impl IntoIterator<Item = JobId>, error: &str) -> Self {
-        let doubt = Doubt::LookupFailed(StateError::Database(error.to_owned()));
+    pub fn unread(going: impl IntoIterator<Item = JobId>, error: StateError) -> Self {
+        let doubt = Doubt::from(error);
         Self(
             going
                 .into_iter()
-                .map(|job_id| (job_id, Err(doubt.again())))
+                .map(|job_id| (job_id, Err(doubt.clone())))
                 .collect(),
         )
     }
@@ -643,7 +640,7 @@ impl Kept {
         let Some(kept) = self.0.get(&job_id) else {
             return shared;
         };
-        let kept = kept.as_ref().map_err(Doubt::again)?;
+        let kept = kept.as_ref().map_err(Doubt::clone)?;
         let mut shared = shared?;
         for (at, path) in asked.iter().enumerate() {
             if let Some(by) = kept.files.get(path) {
@@ -775,7 +772,7 @@ fn each_shared<D: TorrentDatabase>(db: &D, asks: &[Asked<'_>]) -> Vec<Result<Sha
             shared.extend(each_shared(db, other));
             shared
         }
-        Err(doubt) => asks.iter().map(|_| Err(doubt.again())).collect(),
+        Err(doubt) => asks.iter().map(|_| Err(doubt.clone())).collect(),
     }
 }
 

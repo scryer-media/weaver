@@ -35,8 +35,7 @@ use super::rar_fixtures::store::{
     MEMBER, SECRET, assert_delivers, assert_volumes_complete, body, opening_lost_recovery_refused,
 };
 use super::rar_fixtures::{delivered, posts, with_par2};
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::scenarios::{
     HeaderCheck, encrypted_rar4_store_set, encrypted_store_set, header_encrypted_store_set,
 };
@@ -46,6 +45,7 @@ use crate::pipeline::tests::direct_store::{
 };
 use std::io::Write;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 fn xz(bytes: &[u8]) -> Vec<u8> {
     let props = lzma_turbo::LzmaEncProps::xz_preset(0, false).unwrap();
@@ -812,7 +812,7 @@ async fn an_encrypted_rar4_set_posted_with_flipped_bytes_and_a_wrong_password_fa
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Password));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
     assert!(
         matches!(
             graph.graph().outcomes.as_slice(),
@@ -915,7 +915,7 @@ async fn a_rar5_volume_damaged_past_what_its_recovery_record_covers_ends_impossi
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert_eq!(
         graph.graph().rulings,
         vec![(
@@ -1117,7 +1117,7 @@ async fn a_rar5_record_that_repairs_one_volume_vouches_for_no_other_volume() {
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     let view = graph.graph();
     assert_eq!(
@@ -1160,7 +1160,7 @@ async fn a_rar_set_whose_middle_volume_is_past_repair_delivers_no_volume_whole()
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
 }
 
 // A one-volume stored RAR5 holding an empty directory beside a member.
@@ -1445,7 +1445,7 @@ async fn a_rar4_hp_set_with_recovery_records_and_no_password_fails_for_the_passw
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Password));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     assert_eq!(kinds(&graph), ["rar_store"]);
     assert!(
@@ -1507,7 +1507,7 @@ async fn a_rar4_volume_damaged_past_what_its_recovery_record_covers_ends_impossi
         "{:?}",
         graph.status
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert!(
         matches!(
             graph.graph().rulings[..],

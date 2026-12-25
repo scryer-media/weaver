@@ -28,8 +28,10 @@ pub use server_attribution_persistence::JobsServerAttributionPersistenceInternal
 pub mod stored_passwords;
 pub mod support_facts;
 pub mod support_facts_persistence;
+pub mod wait_reason;
 pub mod working_dir;
 pub use weaver_server_base::jobs::ids;
+pub use weaver_server_base::jobs::job_failure;
 pub mod duplicate;
 pub mod duplicate_persistence;
 pub mod error;

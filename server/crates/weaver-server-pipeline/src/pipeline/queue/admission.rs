@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_server_disk::store::Location;
+use weaver_server_jobs::jobs::error::{ConflictCause, InternalFault};
 
 use super::{Change, JobRow, Queue};
 use crate::jobs::AddJobOptions;
@@ -82,7 +83,7 @@ impl Queue {
                 &request.working_dir,
                 request.status == JobStatus::Paused,
             );
-            info.download_wait_reason = Some("Restoring saved job".into());
+            info.download_wait_reason = Some(crate::jobs::wait_reason::WaitCode::Restoring.into());
             if let Some(read) = &request.restart {
                 info.created_at_epoch_ms = read.created_at_epoch_ms;
             }
@@ -119,7 +120,7 @@ impl Queue {
             }
             if inner.history_operations.contains(&id) {
                 return Change::unchanged(Err(SchedulerError::Conflict(
-                    "a history operation is still running".into(),
+                    ConflictCause::HistoryOperation,
                 )));
             }
             if inner.contains_job(id) || !inner.admissions.insert(id) {
@@ -160,7 +161,7 @@ impl Queue {
             Ok(())
         })
         .await
-        .map_err(|error| SchedulerError::Internal(format!("admission worker failed: {error}")))?
+        .map_err(|error| SchedulerError::Internal(InternalFault::Admission(error)))?
     }
 
     pub(crate) async fn finish_admissions(&self) {
@@ -317,6 +318,7 @@ pub fn initial_info(
         metadata: spec.metadata.clone(),
         output_dir: Some(working_dir.to_string()),
         server_attribution: Vec::new(),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

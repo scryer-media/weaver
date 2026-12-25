@@ -12,7 +12,8 @@ use weaver_torrent::core::v2_tree;
 use weaver_torrent::{NamedBy, TorrentVersion, WebSeed, WebSeedKind, torrent_from_bytes};
 
 use super::admission::Manifest;
-use super::layout::{PieceLayout, layout_of};
+use super::fault::Shared;
+use super::layout::{LayoutError, PieceLayout, layout_of};
 use super::model::{Renamed, TrackerEntry};
 
 // A tracker the torrent's metainfo names.
@@ -58,15 +59,31 @@ pub fn metainfo_is_private(bytes: &[u8]) -> bool {
     parse(bytes).is_ok_and(|parsed| parsed.private)
 }
 
-pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
-    let invalid = |error: &dyn std::fmt::Display| format!("not a torrent: {error}");
-    let metainfo = torrent_from_bytes(bytes).map_err(|error| invalid(&error))?;
-    let info = metainfo
-        .info
-        .data
-        .validate()
-        .map_err(|error| invalid(&error))?;
-    let layout = Arc::new(layout_of(&info).map_err(|error| invalid(&error))?);
+/// Why bytes are not a torrent.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum MetainfoFault {
+    #[error("not a torrent: {0}")]
+    Unread(Shared<weaver_torrent::core::Error>),
+    #[error("not a torrent: {0}")]
+    Layout(Shared<LayoutError>),
+}
+
+impl From<weaver_torrent::core::Error> for MetainfoFault {
+    fn from(error: weaver_torrent::core::Error) -> Self {
+        Self::Unread(error.into())
+    }
+}
+
+impl From<LayoutError> for MetainfoFault {
+    fn from(error: LayoutError) -> Self {
+        Self::Layout(error.into())
+    }
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Parsed, MetainfoFault> {
+    let metainfo = torrent_from_bytes(bytes)?;
+    let info = metainfo.info.data.validate()?;
+    let layout = Arc::new(layout_of(&info)?);
     let name = info.name().map_or_default(|name| name.into_owned());
     let mut trackers: Vec<TrackerEntry> = metainfo
         .announce_list
@@ -145,18 +162,15 @@ pub fn names_under(
     metainfo: &[u8],
     layout: &PieceLayout,
     rules: NameRules,
-) -> Result<Renamed, String> {
+) -> Result<Renamed, MetainfoFault> {
     if rules == NameRules::HOST || rules == NameRules::Portable {
         return Ok(Renamed::new());
     }
-    let invalid = |error: &dyn std::fmt::Display| format!("not a torrent: {error}");
-    let info = torrent_from_bytes(metainfo)
-        .map_err(|error| invalid(&error))?
+    let info = torrent_from_bytes(metainfo)?
         .info
         .data
-        .validate_for(engine_rules(rules))
-        .map_err(|error| invalid(&error))?;
-    let there = layout_of(&info).map_err(|error| invalid(&error))?;
+        .validate_for(engine_rules(rules))?;
+    let there = layout_of(&info)?;
     Ok((0u32..)
         .zip(layout.files().zip(there.files()))
         .filter(|(_, (file, there))| !file.padding && file.name != there.name)
@@ -174,7 +188,7 @@ pub fn names_in(
     layout: &PieceLayout,
     base: &Location,
     then: Option<&Location>,
-) -> Result<Renamed, String> {
+) -> Result<Renamed, MetainfoFault> {
     // The second folder is looked at only where it is another, and may be the
     // stricter.
     let rules = match (name_rules(base), then.filter(|then| *then != base)) {
@@ -200,7 +214,7 @@ pub fn names_moved(
     layout: &PieceLayout,
     names: &[Option<std::path::PathBuf>],
     rules: NameRules,
-) -> Result<Vec<(usize, String)>, String> {
+) -> Result<Vec<(usize, String)>, MetainfoFault> {
     let under = names_under(metainfo, layout, rules)?;
     let mut moved = Vec::new();
     for (index, (file, name)) in layout.files().zip(names).enumerate() {

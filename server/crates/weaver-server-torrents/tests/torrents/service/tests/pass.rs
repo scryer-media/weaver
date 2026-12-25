@@ -106,7 +106,7 @@ pub(super) async fn written(
                 "view: state {:?} stated {:?} detail {:?} paused_by {:?} forced {} queue_position {:?}\n",
                 view.state,
                 view.stated,
-                view.detail,
+                view.detail_words(),
                 view.paused_by,
                 view.forced,
                 view.queue_position,

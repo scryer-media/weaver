@@ -16,9 +16,21 @@
 
 use super::*;
 use crate::jobs::model::{JobArticles, MessageIds, SegmentSpec};
+use weaver_server_db::persistence::WriteLabel;
 
 // How many jobs past the slots have their lists read ahead.
 pub(crate) const NEXT_UP_DEPTH: usize = 3;
+
+// Why a job's lists were not read ahead: it reads them as it activates.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ListsUnread {
+    #[error("{0}")]
+    StoredNzb(crate::jobs::unread::StoredNzbUnread),
+    #[error("the lists cannot be held packed")]
+    NotPacked,
+    #[error("read ahead worker failed: {0}")]
+    ReadEnded(tokio::task::JoinError),
+}
 
 pub(crate) struct NextUp {
     pub(crate) depth: usize,
@@ -253,12 +265,12 @@ impl Pipeline {
             let read = self.next_up.next_read;
             self.next_up.entries.insert(job_id, Entry::Reading(read));
             let (written_tx, written_rx) = tokio::sync::oneshot::channel();
-            if let Err(error) = self
-                .db
-                .try_queue_job_write(job_id, "next_up_read", move |_| {
-                    let _ = written_tx.send(());
-                    Ok(())
-                })
+            if let Err(error) =
+                self.db
+                    .try_queue_job_write(job_id, WriteLabel::NextUpRead, move |_| {
+                        let _ = written_tx.send(());
+                        Ok(())
+                    })
             {
                 warn!(job_id = job_id.0, error = %error, "could not queue the job's read ahead behind its writes");
             }
@@ -267,12 +279,12 @@ impl Pipeline {
             tokio::spawn(async move {
                 let _ = written_rx.await;
                 let lists = tokio::task::spawn_blocking(move || {
-                    let (_, read) = super::activation::read_stored_lists(&db, job_id)?;
-                    HeldLists::pack(&read.lists)
-                        .ok_or_else(|| "the lists cannot be held packed".to_string())
+                    let (_, read) = super::activation::read_stored_lists(&db, job_id)
+                        .map_err(ListsUnread::StoredNzb)?;
+                    HeldLists::pack(&read.lists).ok_or(ListsUnread::NotPacked)
                 })
                 .await
-                .unwrap_or_else(|error| Err(format!("read ahead worker failed: {error}")));
+                .unwrap_or_else(|error| Err(ListsUnread::ReadEnded(error)));
                 let _ = replies.send(crate::pipeline::db_reply::DbReply::NextUp {
                     job_id,
                     read,
@@ -287,7 +299,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         read: u64,
-        lists: Result<HeldLists, String>,
+        lists: Result<HeldLists, ListsUnread>,
     ) {
         let Some(entry) = self.next_up.entries.get_mut(&job_id) else {
             return;

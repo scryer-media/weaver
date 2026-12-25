@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::StatusCode;
 #[cfg(test)]
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use tokio::sync::Mutex;
@@ -12,12 +13,15 @@ use tracing::warn;
 #[cfg(test)]
 use crate::RssRuleAction;
 use crate::SchedulerHandle;
+use crate::history::attributes::AttributeLimit;
 use crate::ingest::{Kind, SubmissionOptions, classify, submit_nzb_bytes_with_options};
 use crate::jobs::class::{AddRefusal, ClassIntake, RefusalReason, Route, Submission};
 use crate::jobs::{CallerScopedIdempotency, SubmissionOrigin};
-use crate::proxies::{Consumer, FetchOptions, read_body, routed_fetch};
-use crate::rss::matching::FetchFault;
-use crate::rss::model::{FeedItem, apply_basic_auth, build_submission_metadata, unix_now_secs};
+use crate::proxies::{BodyError, Consumer, FetchFailure, FetchOptions, read_body, routed_fetch};
+use crate::rss::matching::Unmatched;
+use crate::rss::model::{
+    FeedFault, FeedItem, apply_basic_auth, build_submission_metadata, unix_now_secs,
+};
 #[cfg(test)]
 use crate::rss::model::{compile_rules, evaluate_item, parse_feed_items};
 use crate::settings::SharedConfig;
@@ -63,48 +67,163 @@ pub enum RssServiceError {
     #[error("feed {0} not found")]
     FeedNotFound(u32),
     #[error("feed parse error: {0}")]
-    Parse(String),
+    Parse(FeedUnread),
     #[error("HTTP error: {0}")]
-    Http(String),
+    Http(FeedUnfetched),
     // The proxy routes were mid-reload: not a feed failure.
     #[error("{}", crate::proxies::ROUTES_CHANGING)]
     RoutesChanging,
+}
+
+/// Why what a feed answered did not read.
+#[derive(Debug, thiserror::Error)]
+pub enum FeedUnread {
+    /// A script of the feed's failed on it, in the words of the scripts.
+    #[error("{0}")]
+    Script(String),
+    #[error("{0}")]
+    Xml(#[from] FeedFault),
+}
+
+/// Why a feed was not fetched, or what came of it not kept.
+#[derive(Debug, thiserror::Error)]
+pub enum FeedUnfetched {
+    /// The task that reads the store ended before it answered.
+    #[error("{0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error("{0}")]
+    Store(#[from] crate::StateError),
+    #[error("feed returned HTTP {0}")]
+    PreviewStatus(StatusCode),
+    #[error("feed {feed_id} returned HTTP {status}")]
+    Status { feed_id: u32, status: StatusCode },
+    #[error("{0}")]
+    Url(UrlFault),
+    #[error("RSS request has no route")]
+    NoRoute,
+    #[error("{0}")]
+    Transport(FetchFailure),
+    #[error("{0}")]
+    Body(#[from] BodyError),
+}
+
+/// Why a text is no URL.
+pub type UrlFault = <reqwest::Url as std::str::FromStr>::Err;
+
+impl From<tokio::task::JoinError> for RssServiceError {
+    fn from(error: tokio::task::JoinError) -> Self {
+        Self::Http(error.into())
+    }
+}
+
+impl From<crate::StateError> for RssServiceError {
+    fn from(error: crate::StateError) -> Self {
+        Self::Http(error.into())
+    }
+}
+
+impl From<BodyError> for RssServiceError {
+    fn from(error: BodyError) -> Self {
+        Self::Http(error.into())
+    }
+}
+
+impl From<FeedFault> for RssServiceError {
+    fn from(fault: FeedFault) -> Self {
+        Self::Parse(fault.into())
+    }
+}
+
+// Why a request on a feed's route got no answer.
+#[derive(Debug)]
+pub(super) enum RequestFault {
+    // The feed's URL, or the one asked for, is none.
+    Url(UrlFault),
+    NoRoute,
+    Transport(FetchFailure),
+}
+
+impl From<RequestFault> for RssServiceError {
+    fn from(fault: RequestFault) -> Self {
+        match fault {
+            RequestFault::Transport(failure)
+                if failure.kind == crate::proxies::FetchFailureKind::RoutesChanging =>
+            {
+                Self::RoutesChanging
+            }
+            RequestFault::Url(error) => Self::Http(FeedUnfetched::Url(error)),
+            RequestFault::NoRoute => Self::Http(FeedUnfetched::NoRoute),
+            RequestFault::Transport(failure) => Self::Http(FeedUnfetched::Transport(failure)),
+        }
+    }
+}
+
+// What of an item made no job.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ItemFault {
+    // Its class refused it.
+    #[error("{0}")]
+    Refused(AddRefusal),
+    // Nothing came of matching it to a torrent here.
+    #[error("{0}")]
+    Unmatched(Unmatched),
+    #[error("accepted item has no download URL")]
+    Unlinked,
+    #[error("the item's attributes are refused: {0}")]
+    Attributes(AttributeLimit),
+    #[error("scheduled RSS sync cancelled")]
+    Cancelled,
+    #[error("failed to fetch item: {0}")]
+    Fetch(RssServiceError),
+    #[error("failed to fetch item: HTTP {0}")]
+    Status(StatusCode),
+    #[error("failed to read item body: {0}")]
+    Body(BodyError),
+    #[error("invalid NZB: {0}")]
+    Nzb(weaver_nzb::NzbError),
+    // Its link and id were not sealed.
+    #[error("{0}")]
+    Seal(crate::StateError),
+    #[error("{0}")]
+    Submit(crate::ingest::SubmitNzbError),
 }
 
 // Why an accepted item made no job: one already holds it, its class takes
 // no new jobs now, or it failed.
 #[derive(Debug)]
 pub(super) enum NotAdded {
-    Ignored(String),
+    Ignored(ItemFault),
     // Held, not seen, with the class's word on why: judged anew once its
     // class takes new jobs.
-    Waiting(String),
+    Waiting(AddRefusal),
     // Its file did not come, and is to be asked for again.
-    Unfetched(String),
+    Unfetched(ItemFault),
     // Its file did not come before, and is not to be asked for again yet.
     NotYet,
-    Failed(String),
+    Failed(ItemFault),
 }
 
 impl From<AddRefusal> for NotAdded {
     fn from(refusal: AddRefusal) -> Self {
         match refusal.reason {
-            RefusalReason::Duplicate(_) | RefusalReason::Removing => Self::Ignored(refusal.text),
-            RefusalReason::Off | RefusalReason::Unavailable => Self::Waiting(refusal.text),
+            RefusalReason::Duplicate(_) | RefusalReason::Removing => {
+                Self::Ignored(ItemFault::Refused(refusal))
+            }
+            RefusalReason::Off | RefusalReason::Unavailable => Self::Waiting(refusal),
             RefusalReason::NotRunning
             | RefusalReason::NoIntake
             | RefusalReason::Invalid
             | RefusalReason::Refused
             | RefusalReason::FilesLeaving
             | RefusalReason::NoNetwork
-            | RefusalReason::State => Self::Failed(refusal.text),
+            | RefusalReason::State => Self::Failed(ItemFault::Refused(refusal)),
         }
     }
 }
 
-impl From<String> for NotAdded {
-    fn from(error: String) -> Self {
-        Self::Failed(error)
+impl From<ItemFault> for NotAdded {
+    fn from(fault: ItemFault) -> Self {
+        Self::Failed(fault)
     }
 }
 
@@ -227,11 +346,11 @@ impl RssService {
         cancellation: &crate::bandwidth::schedule::ScheduleCancellation,
     ) -> Result<u64, NotAdded> {
         let Some(download_url) = item.download_url.clone() else {
-            return Err("accepted item has no download URL".to_string().into());
+            return Err(ItemFault::Unlinked.into());
         };
         let category = self.category(feed, rule).await;
-        let metadata = build_submission_metadata(feed, rule, item)
-            .map_err(|limit| format!("the item's attributes are refused: {limit}"))?;
+        let metadata =
+            build_submission_metadata(feed, rule, item).map_err(ItemFault::Attributes)?;
 
         let classes = self.inner.handle.state().classes();
         let (kind, body, supplied_password_candidates) = match classify(download_url.as_bytes()) {
@@ -253,11 +372,11 @@ impl RssService {
                 }
                 let response = tokio::select! {
                     biased;
-                    _ = cancellation.cancelled() => return Err("scheduled RSS sync cancelled".to_string().into()),
-                    result = self.send_rss_request(feed, &download_url, false) => result.map_err(|e| format!("failed to fetch item: {e}"))?,
+                    _ = cancellation.cancelled() => return Err(ItemFault::Cancelled.into()),
+                    result = self.send_rss_request(feed, &download_url, false) => result.map_err(ItemFault::Fetch)?,
                 };
                 if !response.status().is_success() {
-                    return Err(format!("failed to fetch item: HTTP {}", response.status()).into());
+                    return Err(ItemFault::Status(response.status()).into());
                 }
                 let supplied_password_candidates =
                     crate::ingest::header_archive_password_candidates(
@@ -267,14 +386,14 @@ impl RssService {
                     );
                 let body = tokio::select! {
                     biased;
-                    _ = cancellation.cancelled() => return Err("scheduled RSS sync cancelled".to_string().into()),
-                    result = read_body(response, self.inner.security.nzb_decompressed_limit_bytes) => result.map_err(|e| format!("failed to read item body: {e}"))?,
+                    _ = cancellation.cancelled() => return Err(ItemFault::Cancelled.into()),
+                    result = read_body(response, self.inner.security.nzb_decompressed_limit_bytes) => result.map_err(ItemFault::Body)?,
                 };
                 (classify(&body), body, supplied_password_candidates)
             }
         };
         if cancellation.is_cancelled() {
-            return Err("scheduled RSS sync cancelled".to_string().into());
+            return Err(ItemFault::Cancelled.into());
         }
         match classes.route(&kind)? {
             Route::Class(intake) => {
@@ -294,7 +413,7 @@ impl RssService {
             }
             Route::Pipeline => {
                 let nzb = body;
-                weaver_nzb::parse_nzb(&nzb).map_err(|e| format!("invalid NZB: {e}"))?;
+                weaver_nzb::parse_nzb(&nzb).map_err(ItemFault::Nzb)?;
                 // A usenet job keeps the item's link and id sealed: only an
                 // admin reads them back, through `rss_link_attributes`.
                 let mut metadata = metadata;
@@ -302,7 +421,7 @@ impl RssService {
                     self.inner.db.sealing_key(),
                     &mut metadata,
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(ItemFault::Seal)?;
                 // Submission owns durable writes. Once started it must finish before shutdown.
                 // The item is named by its seen key, never by its id: the id
                 // is often the link, which carries the passkey.
@@ -333,7 +452,7 @@ impl RssService {
                     },
                 )
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(ItemFault::Submit)?;
                 Ok(submitted.job_id.0)
             }
         }
@@ -384,26 +503,7 @@ impl RssService {
         url: &str,
         conditional: bool,
     ) -> Result<reqwest::Response, RssServiceError> {
-        for url in [&feed.url, url] {
-            reqwest::Url::parse(url).map_err(|e| RssServiceError::Http(e.to_string()))?;
-        }
-        self.request_on_feed_route(feed, url, conditional)
-            .await
-            .map_err(|fault| match fault {
-                FetchFault::NoRoute => RssServiceError::Http("RSS request has no route".into()),
-                FetchFault::Transport(failure)
-                    if failure.kind == crate::proxies::FetchFailureKind::RoutesChanging =>
-                {
-                    RssServiceError::RoutesChanging
-                }
-                FetchFault::Transport(failure) => RssServiceError::Http(failure.message),
-                fault @ (FetchFault::Url
-                | FetchFault::Refused(_)
-                | FetchFault::Status(_)
-                | FetchFault::Broken(_)
-                | FetchFault::Torrent(_)
-                | FetchFault::Indexer(_)) => RssServiceError::Http(fault.to_string()),
-            })
+        Ok(self.request_on_feed_route(feed, url, conditional).await?)
     }
 
     // One request on the route of `feed`, by what it came to.
@@ -412,14 +512,14 @@ impl RssService {
         feed: &RssFeedRow,
         url: &str,
         conditional: bool,
-    ) -> Result<reqwest::Response, FetchFault> {
-        let feed_url = reqwest::Url::parse(&feed.url).map_err(|_| FetchFault::Url)?;
-        let url = reqwest::Url::parse(url).map_err(|_| FetchFault::Url)?;
+    ) -> Result<reqwest::Response, RequestFault> {
+        let feed_url = reqwest::Url::parse(&feed.url).map_err(RequestFault::Url)?;
+        let url = reqwest::Url::parse(url).map_err(RequestFault::Url)?;
         let runtime = self
             .inner
             .handle
             .proxy_runtime()
-            .ok_or(FetchFault::NoRoute)?;
+            .ok_or(RequestFault::NoRoute)?;
         let options = FetchOptions {
             label: "RSS",
             timeout: Duration::from_secs(120),
@@ -449,7 +549,7 @@ impl RssService {
             },
         )
         .await
-        .map_err(FetchFault::Transport)
+        .map_err(RequestFault::Transport)
     }
 
     // The seen row of `item`, written with the rest of its poll's.

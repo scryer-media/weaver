@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_db::persistence::WriteLabel;
 
 // The query plan of deleting three keys of one table.
 fn delete_plan<R: Row>(db: &Database, keys: &[R::Key]) -> Vec<String> {
@@ -55,7 +56,7 @@ fn seeded() -> Database {
     let db = Database::open_in_memory().unwrap();
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "seed_graph_parts", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 for job in 1..=3_i64 {
                     for node in 0..40_i64 {

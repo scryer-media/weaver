@@ -17,40 +17,71 @@ pub struct LogFilePolicy {
     pub max_files: usize,
 }
 
+/// A setting of the log files, read from the environment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogSetting {
+    MaxSize,
+    MaxFiles,
+}
+
+impl LogSetting {
+    /// The variable it is read from.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MaxSize => "WEAVER_LOG_MAX_SIZE",
+            Self::MaxFiles => "WEAVER_LOG_MAX_FILES",
+        }
+    }
+}
+
+/// Why a log file setting is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LogPolicyFault {
+    #[error("{} must be a positive integer", .0.name())]
+    NotPositive(LogSetting),
+    #[error("{} is out of range", .0.name())]
+    OutOfRange(LogSetting),
+}
+
 impl LogFilePolicy {
-    pub fn parse(size: Option<&str>, count: Option<&str>) -> Result<Self, String> {
-        fn positive<T: std::str::FromStr>(value: &str, name: &str) -> Result<T, String> {
+    pub fn parse(size: Option<&str>, count: Option<&str>) -> Result<Self, LogPolicyFault> {
+        fn positive<T: std::str::FromStr>(
+            value: &str,
+            setting: LogSetting,
+        ) -> Result<T, LogPolicyFault> {
             if value.is_empty()
                 || !value.bytes().all(|b| b.is_ascii_digit())
                 || value.bytes().all(|b| b == b'0')
             {
-                return Err(format!("{name} must be a positive integer"));
+                return Err(LogPolicyFault::NotPositive(setting));
             }
-            value.parse().map_err(|_| format!("{name} is out of range"))
+            value
+                .parse()
+                .map_err(|_| LogPolicyFault::OutOfRange(setting))
         }
         Ok(Self {
             max_bytes: size
-                .map(|v| positive(v, "WEAVER_LOG_MAX_SIZE"))
+                .map(|v| positive(v, LogSetting::MaxSize))
                 .transpose()?
                 .unwrap_or(10 * 1024 * 1024),
             max_files: count
-                .map(|v| positive(v, "WEAVER_LOG_MAX_FILES"))
+                .map(|v| positive(v, LogSetting::MaxFiles))
                 .transpose()?
                 .unwrap_or(5),
         })
     }
 
-    pub fn from_env() -> Result<Self, String> {
-        fn value(name: &str) -> Result<Option<String>, String> {
-            match std::env::var(name) {
+    pub fn from_env() -> Result<Self, LogPolicyFault> {
+        fn value(setting: LogSetting) -> Result<Option<String>, LogPolicyFault> {
+            match std::env::var(setting.name()) {
                 Ok(value) => Ok(Some(value)),
                 Err(std::env::VarError::NotPresent) => Ok(None),
-                Err(_) => Err(format!("{name} must be a positive integer")),
+                Err(std::env::VarError::NotUnicode(_)) => Err(LogPolicyFault::NotPositive(setting)),
             }
         }
         Self::parse(
-            value("WEAVER_LOG_MAX_SIZE")?.as_deref(),
-            value("WEAVER_LOG_MAX_FILES")?.as_deref(),
+            value(LogSetting::MaxSize)?.as_deref(),
+            value(LogSetting::MaxFiles)?.as_deref(),
         )
     }
 }

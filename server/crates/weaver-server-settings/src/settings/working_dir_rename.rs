@@ -7,7 +7,7 @@
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 use weaver_server_jobs::jobs::database::JobsDatabase;
-use weaver_server_jobs::jobs::error::SchedulerError;
+use weaver_server_jobs::jobs::error::{InternalFault, SchedulerError, WorkingDirRenameFault};
 use weaver_server_jobs::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_jobs::jobs::working_dir::{
     MarkerMatch, marker_job_id, match_marker, open_working_directory, owned_working_directory,
@@ -19,6 +19,10 @@ use crate::settings::queries::SettingsQueries;
 
 pub fn rename_journal_key(id: JobId) -> String {
     format!("working_dir_rename:{}", id.0)
+}
+
+fn refused(fault: WorkingDirRenameFault) -> SchedulerError {
+    SchedulerError::Internal(InternalFault::WorkingDirRename(fault))
 }
 
 pub fn rename_job_working_dir<D: JobsDatabase>(
@@ -35,18 +39,15 @@ pub fn rename_job_working_dir<D: JobsDatabase>(
         if marker_job_id(&read_working_marker(&dir)?) != Some(id)
             || new.parent().as_ref() != Some(root)
         {
-            return Err(
-                std::io::Error::other("rename directory belongs to another job or root").into(),
-            );
+            return Err(refused(WorkingDirRenameFault::ForeignDirectory));
         }
     }
     let named = |at: &Location| {
-        at.exact_text().ok_or_else(|| {
-            SchedulerError::Internal("path contains invalid UTF-8 characters".to_owned())
-        })
+        at.exact_text()
+            .ok_or_else(|| refused(WorkingDirRenameFault::NotUnicode))
     };
     let journal = serde_json::to_string(&(named(old)?, named(new)?))
-        .map_err(|error| SchedulerError::Internal(error.to_string()))?;
+        .map_err(|error| SchedulerError::Internal(InternalFault::RenameJournal(error)))?;
     db.borrow().set_setting(&rename_journal_key(id), &journal)?;
     recover_working_dir_rename(db, root, old, id)
 }
@@ -77,16 +78,13 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
         return Ok(current.clone());
     };
     let (old, new): (String, String) = serde_json::from_str(&journal)
-        .map_err(|error| SchedulerError::Internal(error.to_string()))?;
+        .map_err(|error| SchedulerError::Internal(InternalFault::RenameJournal(error)))?;
     let (old, new) = (Location::from_text(&old), Location::from_text(&new));
     if old.parent().as_ref() != Some(root)
         || new.parent().as_ref() != Some(root)
         || (*current != old && *current != new)
     {
-        return Err(std::io::Error::other(
-            "rename journal does not belong to this working directory",
-        )
-        .into());
+        return Err(refused(WorkingDirRenameFault::ForeignJournal));
     }
     let old_is_there = || {
         Disk::local()
@@ -98,7 +96,7 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
         {
             let dir = owned_working_directory(root, &old)?;
             if marker_job_id(&read_working_marker(&dir)?) != Some(id) {
-                return Err(std::io::Error::other("rename source belongs to another job").into());
+                return Err(refused(WorkingDirRenameFault::ForeignSource));
             }
         }
         if let Err(error) = weaver_server_disk::runtime::fs::rename_path_exclusive(&old, &new) {
@@ -117,9 +115,7 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
         || (matches!(match_marker(&old, &stored, id), MarkerMatch::Mismatch)
             && matches!(match_marker(&new, &stored, id), MarkerMatch::Mismatch))
     {
-        return Err(
-            std::io::Error::other("rename destination has a foreign ownership marker").into(),
-        );
+        return Err(refused(WorkingDirRenameFault::ForeignDestination));
     }
     // Once the move succeeds the runtime must use its new path, even if a
     // later persistence write fails. Keep the journal until every step commits.

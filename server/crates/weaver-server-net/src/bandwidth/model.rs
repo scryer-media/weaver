@@ -91,16 +91,32 @@ pub struct SpeedLimitChange {
     pub upload_bytes_per_sec: Option<u64>,
 }
 
+// Why a rule cannot set a limit, by cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeedLimitFault {
+    UploadNotGlobal,
+    ServerZero,
+}
+
+impl std::fmt::Display for SpeedLimitFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UploadNotGlobal => "only the global speed limit has an upload limit",
+            Self::ServerZero => "a provider's speed limit cannot be zero",
+        })
+    }
+}
+
+impl std::error::Error for SpeedLimitFault {}
+
 impl SpeedLimitChange {
     // Why a rule cannot set this limit, if it cannot.
-    pub const fn fault(&self) -> Option<&'static str> {
+    pub const fn fault(&self) -> Option<SpeedLimitFault> {
         match self.target {
             SpeedTarget::Global => None,
-            _ if self.upload_bytes_per_sec.is_some() => {
-                Some("only the global speed limit has an upload limit")
-            }
+            _ if self.upload_bytes_per_sec.is_some() => Some(SpeedLimitFault::UploadNotGlobal),
             SpeedTarget::Server(_) if matches!(self.bytes_per_sec, Some(0)) => {
-                Some("a provider's speed limit cannot be zero")
+                Some(SpeedLimitFault::ServerZero)
             }
             _ => None,
         }

@@ -17,6 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use weaver_server_db::persistence::WriteLabel;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -28,6 +29,7 @@ use weaver_server_composition::jobs::share_send::{
 
 use super::*;
 use crate::history::delete_files::DeliveredCopy;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::RunState;
 use crate::shares::{DialRefused, SendFailure, Share, ShareConfig, ShareError, connect_share};
 use source::SourceFile;
@@ -170,7 +172,7 @@ impl SendLedger {
     // last one saved.
     fn save(&self, db: &crate::Database, job_id: JobId, row: ShareSendRow) {
         self.notes().row = Some(row.clone());
-        if let Err(error) = db.try_queue_job_write(job_id, "save_share_send", move |db| {
+        if let Err(error) = db.try_queue_job_write(job_id, WriteLabel::SaveShareSend, move |db| {
             db.save_share_send(job_id, &row)
         }) {
             warn!(job_id = job_id.0, %error, "could not queue the record of a send to a share");
@@ -187,7 +189,7 @@ impl SendLedger {
         files: Arc<[SentFile]>,
     ) -> Option<oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>> {
         self.notes().row = Some(row.clone());
-        db.try_queue_job_write_committed(job_id, "save_share_sent", move |db| {
+        db.try_queue_job_write_committed(job_id, WriteLabel::SaveShareSent, move |db| {
             db.save_share_sent(job_id, &row, files)
         })
         .inspect_err(|error| {
@@ -402,7 +404,7 @@ impl Pipeline {
         self.transition_postprocessing_status(
             job_id,
             JobStatus::Sending,
-            Some(Self::persist_active_status_for(&JobStatus::Sending)),
+            crate::pipeline::RuntimeRow::Written,
         );
         self.queue_share_send(job_id, share_id);
         self.report_job(job_id);
@@ -620,7 +622,9 @@ impl Pipeline {
         );
         self.finalize_failed_job_after_terminal_post_processing(
             job_id,
-            format!("could not send the files to the share: {failure}"),
+            JobFailure::share_send_failed(format_args!(
+                "could not send the files to the share: {failure}"
+            )),
         );
         self.report_job(job_id);
     }

@@ -6,6 +6,7 @@
 // and what a reprocess or a redownload rebuilds from the row.
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use weaver_server_pipeline::jobs::model::HistoryStatus;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
 
 use std::path::PathBuf;
@@ -261,7 +262,7 @@ async fn archive_password_override_is_durable_for_history_reprocess_and_redownlo
         let mut row = history_row_with_output_dir(
             job_id,
             "Archive Fixture",
-            "failed",
+            HistoryStatus::Failed,
             temp_dir.path().join("unused-output"),
         );
         row.output_dir = None;
@@ -314,7 +315,7 @@ async fn the_no_memory_limit_flag_is_kept_with_the_job_and_dropped_by_a_plain_re
         let mut row = history_row_with_output_dir(
             job_id,
             "Wide Fixture",
-            "failed",
+            HistoryStatus::Failed,
             temp_dir.path().join("unused-output"),
         );
         row.output_dir = None;
@@ -363,7 +364,7 @@ async fn a_passworded_job_retried_with_no_memory_limit_keeps_its_password() {
     let mut row = history_row_with_output_dir(
         job_id,
         "Wide Password Fixture",
-        "failed",
+        HistoryStatus::Failed,
         temp_dir.path().join("unused-output"),
     );
     row.output_dir = None;
@@ -386,7 +387,7 @@ async fn a_passworded_job_retried_with_no_memory_limit_keeps_its_password() {
 
 // A reprocess over nothing on disk fetches the job again: its spec is
 // rebuilt from the history row's persisted NZB, and its articles are queued.
-async fn reprocess_rebuilds_from_history(job_id: JobId, name: &str, status: &str) {
+async fn reprocess_rebuilds_from_history(job_id: JobId, name: &str, status: HistoryStatus) {
     let temp_dir = tempfile::tempdir().unwrap();
     let (mut pipeline, _, _) = new_direct_pipeline(&temp_dir).await;
     let mut row = history_row_with_output_dir(
@@ -396,7 +397,7 @@ async fn reprocess_rebuilds_from_history(job_id: JobId, name: &str, status: &str
         temp_dir.path().join("unused-output-dir"),
     );
     row.output_dir = None;
-    if status == "failed" {
+    if status == HistoryStatus::Failed {
         row.error_message = Some("boom".to_string());
     }
     row.category = Some("tv".to_string());
@@ -429,10 +430,16 @@ async fn reprocess_rebuilds_from_history(job_id: JobId, name: &str, status: &str
 
 #[tokio::test]
 async fn reprocess_job_rebuilds_failed_history_from_streamed_persisted_nzb() {
-    reprocess_rebuilds_from_history(JobId(30037), "Failed History Job", "failed").await;
+    reprocess_rebuilds_from_history(JobId(30037), "Failed History Job", HistoryStatus::Failed)
+        .await;
 }
 
 #[tokio::test]
 async fn reprocess_job_rebuilds_complete_history_from_streamed_persisted_nzb() {
-    reprocess_rebuilds_from_history(JobId(30039), "Complete History Job", "complete").await;
+    reprocess_rebuilds_from_history(
+        JobId(30039),
+        "Complete History Job",
+        HistoryStatus::Complete,
+    )
+    .await;
 }

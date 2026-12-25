@@ -25,7 +25,7 @@ use crate::jobs::JobId;
 use crate::jobs::class::{ClassIntake, FinishedTorrent, Route};
 use crate::jobs::model::Protocol;
 use crate::proxies::{
-    BodyError, Consumer, FetchFailureKind, FetchOptions, read_bounded_body, routed_fetch,
+    BodyError, Consumer, FetchFailureKind, FetchOptions, read_body, routed_fetch,
 };
 use crate::rss::persistence::guid_hash;
 use crate::rss::torznab::{
@@ -1309,7 +1309,7 @@ impl RssService {
                 status => IndexerFault::Status(status.as_u16()),
             }));
         }
-        match read_bounded_body(response, asked.most()).await {
+        match read_body(response, asked.most()).await {
             Ok(body) => Ok(Told { body, elsewhere }),
             Err(BodyError::TooLarge { .. }) => Err(failed(IndexerFault::TooLarge)),
             Err(BodyError::Broken) => Err(failed(IndexerFault::Connection)),

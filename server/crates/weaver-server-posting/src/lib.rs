@@ -27,9 +27,11 @@ pub use retention::PRUNE_BATCH;
 pub use service::{
     CreateRequest, FolderSource, GENERATED_PASSWORD_CHARS, LiveProgress, MAX_PASSWORD_CHARS,
     NntpSource, PasswordRefusal, PlanPreview, PostingEnv, PostingError, PostingFolders,
-    PostingService, RunMemory, buffer_bytes_for, new_archive_password,
+    PostingRefusalCode, PostingService, RunMemory, buffer_bytes_for, new_archive_password,
 };
 pub use sizing::PlanSize;
+// What `PostingError` carries when the system has no random bytes to give.
+pub use getrandom::Error as RandomnessError;
 // The most files, empty files and empty folders one job may hold.
 pub use weaver_posting::MAX_JOB_FILES;
 // Why a running job's lanes wait, as its live progress carries it.

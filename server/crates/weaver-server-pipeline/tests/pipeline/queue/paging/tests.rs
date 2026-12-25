@@ -45,6 +45,7 @@ fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> 
         metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -95,7 +96,8 @@ fn rows() -> Vec<JobRow> {
             row.report.download_work_pending = variant & 2 != 0;
             if variant & 4 != 0 {
                 row.report.propagation_until_epoch_ms = Some(epoch_ms_now() + 3_600_000.0);
-                row.report.job.download_wait_reason = Some("nzb_slot".into());
+                row.report.job.download_wait_reason =
+                    Some(crate::jobs::wait_reason::WaitCode::NzbSlot.into());
             }
             match variant % 3 {
                 0 => {}
@@ -193,7 +195,7 @@ fn a_view_reads_every_state_field_as_info_does() {
                 assert_eq!(view.download_state(), info.download_state, "{id:?}");
                 assert_eq!(
                     view.download_wait_reason(),
-                    info.download_wait_reason.as_deref(),
+                    info.download_wait_reason.as_ref(),
                     "{id:?}"
                 );
                 assert_eq!(

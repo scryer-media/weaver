@@ -119,6 +119,21 @@ impl NodeId {
     pub const ROOT: NodeId = NodeId(0);
 }
 
+// How often each bound object is named in a namespace, and how many of each
+// kind are bound there.
+#[cfg(any(test, feature = "test-support"))]
+type BoundKinds = (BTreeMap<NodeId, u32>, BTreeMap<String, u32>);
+
+// A node whose kept count of bound objects is not what is bound in it.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{node:?}: kept {kept:?}, recounted {recounted:?}")]
+pub struct Miscounted {
+    pub node: NodeId,
+    pub kept: BoundKinds,
+    pub recounted: BoundKinds,
+}
+
 // Where a node sits: which members of which namespace are its volumes, by
 // volume index. One object may own several members of its parent, one per
 // volume: a RAR set's twenty parts are one node with twenty volumes. A map,
@@ -1421,7 +1436,7 @@ impl Tree {
     // and how many owned members and windows name each. The first node
     // where they differ, with both.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn bound_kinds_recounted(&self) -> Result<(), String> {
+    pub fn bound_kinds_recounted(&self) -> Result<(), Miscounted> {
         for (node, found) in self.nodes.iter() {
             let mut refs: BTreeMap<NodeId, u32> = BTreeMap::new();
             let owners = found.children.values().map(|(child, _)| child);
@@ -1434,10 +1449,11 @@ impl Tree {
             }
             let kept = (found.bound.refs(), found.bound.counts());
             if kept != (refs.clone(), kinds.clone()) {
-                return Err(format!(
-                    "{node:?}: kept {kept:?}, recounted {:?}",
-                    (refs, kinds)
-                ));
+                return Err(Miscounted {
+                    node: *node,
+                    kept,
+                    recounted: (refs, kinds),
+                });
             }
         }
         Ok(())

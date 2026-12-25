@@ -19,8 +19,6 @@ import {
   ScriptRunName,
   ScriptStatusMark,
   UnconfinedTag,
-  isMarkedUnconfined,
-  type ScriptUnconfinedCause,
   TruncatedTag,
   scriptRunName,
 } from "../../../components/JobScriptResults";
@@ -41,9 +39,20 @@ import {
   type ScriptKind,
 } from "../../../data/script-instances";
 import {
+  SCRIPT_STATUSES,
+  adapterLabel,
   formatRunDuration,
+  isMarkedUnconfined,
+  readAdapter,
+  readOutcome,
   readTrigger,
+  readUnconfinedCause,
   triggerLabel,
+  type NamedUnconfinedCause,
+  type ScriptAdapter,
+  type ScriptOutcome,
+  type ScriptStatus,
+  type ScriptTrigger,
 } from "../../../data/script-runs";
 import {
   PanelControls,
@@ -70,21 +79,8 @@ const ANY_KIND = "";
 /** No status chosen: runs are listed however they ended. */
 const ANY_STATUS = "ALL";
 
-/** How a run can end, in the order the tabs list them. */
-const STATUSES = [
-  "SUCCEEDED",
-  "WARNING",
-  "FAILED",
-  "TIMED_OUT",
-  "INTERRUPTED",
-  "SKIPPED",
-  "CANCELLED",
-] as const;
-
-type ScriptStatus = (typeof STATUSES)[number];
-
 /** The tabs over the list: every run, then one tab for each way of ending. */
-const STATUS_TABS = [ANY_STATUS, ...STATUSES] as const;
+const STATUS_TABS = [ANY_STATUS, ...SCRIPT_STATUSES] as const;
 
 /** Translation keys. */
 const STATUS_LABELS: Record<ScriptStatus | typeof ANY_STATUS, string> = {
@@ -116,10 +112,10 @@ interface ScriptRun {
   instanceId: string | null;
   instanceName: string | null;
   event: string;
-  kind: ScriptKind;
+  trigger: ScriptTrigger;
   background: boolean;
-  adapter: "SABNZBD" | "NZBGET" | null;
-  status: string;
+  adapter: ScriptAdapter | null;
+  outcome: ScriptOutcome;
   exitCode: number | null;
   durationMs: number;
   outputTail: string;
@@ -127,7 +123,7 @@ interface ScriptRun {
   outputRetained: boolean;
   errorMessage: string | null;
   finishedAtEpochMs: number;
-  unconfinedCause: ScriptUnconfinedCause | null;
+  unconfinedCause: NamedUnconfinedCause | null;
 }
 
 interface ScriptRunPage {
@@ -135,7 +131,41 @@ interface ScriptRunPage {
   nextBefore: string | null;
   total: number;
   /** How the runs of the chosen trigger ended; a status none ended with is absent. */
-  statusCounts: { status: ScriptStatus; count: number }[];
+  statusCounts: { outcome: ScriptOutcome; count: number }[];
+}
+
+/** A run as the API answers it, its names not read yet. */
+type AnsweredRun = Omit<
+  ScriptRun,
+  "outcome" | "trigger" | "adapter" | "unconfinedCause"
+> & {
+  status: string;
+  kind: string;
+  adapter: string | null;
+  unconfinedCause: string | null;
+};
+
+/** A page as the API answers it, its names not read yet. */
+type AnsweredPage = Omit<ScriptRunPage, "runs" | "statusCounts"> & {
+  runs: AnsweredRun[];
+  statusCounts: { status: string; count: number }[];
+};
+
+function readPage(answered: AnsweredPage): ScriptRunPage {
+  return {
+    ...answered,
+    runs: answered.runs.map(({ status, kind, ...run }) => ({
+      ...run,
+      outcome: readOutcome(status),
+      trigger: readTrigger({ kind, event: run.event }),
+      adapter: run.adapter === null ? null : readAdapter(run.adapter),
+      unconfinedCause: readUnconfinedCause(run.unconfinedCause),
+    })),
+    statusCounts: answered.statusCounts.map(({ status, count }) => ({
+      outcome: readOutcome(status),
+      count,
+    })),
+  };
 }
 
 const NO_RUNS: ScriptRunPage = {
@@ -175,12 +205,6 @@ function RunDetail({
     !run.outputRetained ||
     (output?.state === "loaded" && output.output === null);
   const name = scriptRunName(run);
-  const adapter =
-    run.adapter === null
-      ? null
-      : run.adapter === "SABNZBD"
-        ? "SABnzbd"
-        : "NZBGet";
   const copy = () => {
     if (shown === null) {
       onCopied(false);
@@ -204,7 +228,7 @@ function RunDetail({
                 ? "next.postProcessing.fireAndForget"
                 : "next.postProcessing.blocking",
             ),
-            adapter,
+            run.adapter === null ? null : adapterLabel(t, run.adapter),
             run.event,
           ]
             .filter((part) => part !== null)
@@ -289,7 +313,7 @@ export function ScriptRunsPanel() {
       let index = Math.min(target, cursorsRef.current.length - 1);
       while (true) {
         const result = await client
-          .query<{ scriptRuns: ScriptRunPage }>(
+          .query<{ scriptRuns: AnsweredPage }>(
             SCRIPT_RUNS_QUERY,
             {
               limit: pageSize,
@@ -311,7 +335,7 @@ export function ScriptRunsPanel() {
           setPage((current) => current ?? NO_RUNS);
           return;
         }
-        const next = result.data?.scriptRuns ?? NO_RUNS;
+        const next = result.data ? readPage(result.data.scriptRuns) : NO_RUNS;
         const cursors = cursorsRef.current.slice(0, index + 1);
         if (next.nextBefore !== null) {
           cursors.push(next.nextBefore);
@@ -409,7 +433,11 @@ export function ScriptRunsPanel() {
   const ended =
     page === null
       ? null
-      : new Map(page.statusCounts.map((entry) => [entry.status, entry.count]));
+      : new Map(
+          page.statusCounts.flatMap(({ outcome, count }) =>
+            outcome.kind === "KNOWN" ? [[outcome.status, count] as const] : [],
+          ),
+        );
   const tabs = STATUS_TABS.map((id) => ({
     id,
     label: t(STATUS_LABELS[id]),
@@ -451,7 +479,7 @@ export function ScriptRunsPanel() {
       onRowClick: toggle,
       rows: runs.map((run) => {
         const finished = formatDate(run.finishedAtEpochMs);
-        const trigger = triggerLabel(t, readTrigger(run));
+        const trigger = triggerLabel(t, run.trigger);
         const expanded = open.has(run.id);
         return {
           id: run.id,
@@ -466,7 +494,7 @@ export function ScriptRunsPanel() {
           ) : undefined,
           touch: {
             name: scriptRunName(run),
-            status: <ScriptStatusMark status={run.status} />,
+            status: <ScriptStatusMark outcome={run.outcome} />,
             lines: [
               <span key="ran" className="flex flex-wrap gap-x-2">
                 <span>{run.jobId === null ? trigger : jobLabel(run)}</span>
@@ -549,7 +577,7 @@ export function ScriptRunsPanel() {
                 {jobLabel(run)}
               </Link>
             ),
-            <ScriptStatusMark key="status" status={run.status} />,
+            <ScriptStatusMark key="status" outcome={run.outcome} />,
             <Cell
               key="exitCode"
               mono

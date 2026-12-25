@@ -8,6 +8,7 @@
 
 use crate::jobs::JobsDownloadSummaryPersistenceQueries;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_graph::recovery::{RepairOutcome, SetRuling};
 use weaver_graph::{Kind, NodeId, NodeState, Why};
@@ -280,7 +281,7 @@ impl Pipeline {
         };
         if let Err(error) =
             self.db
-                .try_queue_job_write(job_id, "active_download_summary", move |db| {
+                .try_queue_job_write(job_id, WriteLabel::ActiveDownloadSummary, move |db| {
                     db.save_active_download_summary(job_id, json)
                 })
         {

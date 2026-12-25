@@ -9,9 +9,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use tokio::sync::watch;
+use weaver_server_core::persistence::ConfirmationStoreFault;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
 use weaver_server_core::{Database, Refusal, StateError};
+
+use crate::refusal_code::RefusalCode;
 
 const KEY: &str = "web.dismissed_confirmations.v1";
 
@@ -19,12 +22,6 @@ const KEY: &str = "web.dismissed_confirmations.v1";
 pub const MAX_ID_CHARS: usize = 64;
 /// The most ids kept.
 pub const MAX_DISMISSED: usize = 64;
-
-/// An id that is empty, too long, or holds a character other than `a-z`,
-/// `0-9`, `.` and `-`.
-pub const CONFIRMATION_ID_INVALID: &str = "CONFIRMATION_ID_INVALID";
-/// A new id past the most kept.
-pub const CONFIRMATIONS_FULL: &str = "CONFIRMATIONS_FULL";
 
 /// Whether `id` has the shape of a confirmation id.
 pub fn valid_id(id: &str) -> bool {
@@ -68,7 +65,7 @@ impl DismissedConfirmations {
     pub fn dismiss(&self, db: &Database, id: String) -> Result<Vec<String>, StateError> {
         if !valid_id(&id) {
             return Err(refused(
-                CONFIRMATION_ID_INVALID,
+                RefusalCode::ConfirmationIdInvalid,
                 format!(
                     "A confirmation id is 1 to {MAX_ID_CHARS} characters of a-z, 0-9, '.' and '-'."
                 ),
@@ -77,32 +74,32 @@ impl DismissedConfirmations {
         let _writer = self
             .writer
             .lock()
-            .map_err(|_| StateError::Database("confirmations writer unavailable".into()))?;
+            .map_err(|_| ConfirmationStoreFault::WriterGone)?;
         let mut ids = self.current();
         if ids.contains(&id) {
             return Ok(ids);
         }
         if ids.len() >= MAX_DISMISSED {
             return Err(refused(
-                CONFIRMATIONS_FULL,
+                RefusalCode::ConfirmationsFull,
                 format!("At most {MAX_DISMISSED} confirmations are kept dismissed."),
             ));
         }
         ids.push(id);
-        let value =
-            serde_json::to_string(&ids).map_err(|error| StateError::Database(error.to_string()))?;
+        let value = serde_json::to_string(&ids).map_err(ConfirmationStoreFault::Unwritable)?;
         db.set_setting(KEY, &value)?;
         self.saved.send_replace(ids.clone());
         Ok(ids)
     }
 }
 
-fn refused(code: &'static str, message: String) -> StateError {
+fn refused(code: RefusalCode, message: String) -> StateError {
     let mut params = serde_json::Map::new();
     params.insert("maxIdChars".into(), json!(MAX_ID_CHARS));
     params.insert("maxDismissed".into(), json!(MAX_DISMISSED));
     StateError::Refused(Refusal {
         code,
+        reason: None,
         message,
         params,
     })
