@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use crate::{AcceptError, Listener};
+use crate::Listener;
 use ntcp2::{Initiator, Request};
 use std::net::SocketAddr;
 use tokio::io::AsyncWriteExt;
@@ -94,11 +94,6 @@ impl<E: Env> Socket<'_, E> {
     }
 }
 
-pub struct Incoming<'a> {
-    tcp: &'a Tcp,
-    pub(crate) listener: Box<dyn Listener>,
-}
-
 pub struct Accepted<'a> {
     tcp: &'a Tcp,
     stream: Stream,
@@ -112,21 +107,17 @@ pub struct Accepted<'a> {
 }
 
 impl Tcp {
-    pub async fn listen(&self) -> Result<Incoming<'_>> {
+    pub async fn listen(&self) -> Result<Box<dyn Listener>> {
         if self.incoming.iter().all(Option::is_none) {
             return Err(Error::Address);
         }
         let route = &self.shared.route;
-        let listener = route
+        route
             .guard(async {
                 let opened = self.net.listen().await?;
                 Ok(route.take(opened.ok_or(RouteFault::Down)?)?)
             })
-            .await?;
-        Ok(Incoming {
-            tcp: self,
-            listener,
-        })
+            .await
     }
 
     /// A cached signature remains valid. Age, route and endpoint admission
@@ -142,43 +133,16 @@ impl Tcp {
         }
         let peer = record::dial(
             &remote.view(),
-            self.network,
+            crate::NETWORK,
             &self.shared.route.caps.borrow(),
         )?;
-        self.open(env, entropy, async { Ok(peer) }).await
+        self.open(env, entropy, peer).await
     }
 
-    pub async fn connect(&self, env: &impl Env, remote: Bytes, entropy: Entropy) -> Result<Link> {
-        if remote.len() > ROUTER_INFO_MAX {
-            return Err(Error::Signature);
-        }
-        let route = &self.shared.route;
-        self.open(env, entropy, async {
-            let network = self.network;
-            let now = wall(env)?;
-            let caps = route.caps.borrow().clone();
-            let result = self
-                .workers
-                .run(route.generation, 8192, move || {
-                    let ri = record::signed(&remote, network, now)?;
-                    record::dial(&ri, network, &caps)
-                })
-                .await?;
-            route.take(result)?
-        })
-        .await
-    }
-
-    async fn open(
-        &self,
-        env: &impl Env,
-        entropy: Entropy,
-        endpoint: impl Future<Output = Result<record::Endpoint>>,
-    ) -> Result<Link> {
-        let (slot, _charge) = self.admit(env.now())?;
+    async fn open(&self, env: &impl Env, entropy: Entropy, peer: record::Endpoint) -> Result<Link> {
+        let (slot, _charge) = self.admit(env.now(), false)?;
         let route = &self.shared.route;
         let work = async {
-            let peer = endpoint.await?;
             let hash = RouterHash::new(peer.target.hash);
             if hash == self.hash {
                 return Err(Error::Identity);
@@ -190,7 +154,7 @@ impl Tcp {
                 env,
             };
             let mut payload = Vec::new();
-            frame::encode_confirmed(&self.local.borrow(), None, entropy.pad(1), &mut payload)?;
+            frame::encode_confirmed(&self.local.borrow(), entropy.pad(1), &mut payload)?;
             let (initiator, first) = Initiator::start(
                 peer.target,
                 &entropy.secret,
@@ -217,33 +181,6 @@ impl Tcp {
             .await
             .map_err(|_| Error::Expired)?
     }
-}
-
-impl<'a> Incoming<'a> {
-    pub async fn accept(&self, env: &impl Env) -> Result<Accepted<'a>> {
-        self.tcp.accept_on(env, self.listener.as_ref()).await
-    }
-}
-impl Tcp {
-    pub(crate) async fn accept_on(
-        &self,
-        env: &impl Env,
-        listener: &dyn Listener,
-    ) -> Result<Accepted<'_>> {
-        let (stream, addr) = self
-            .shared
-            .route
-            .guard(async {
-                listener.accept().await.map_err(|error| match error {
-                    AcceptError::Final(error)
-                    | AcceptError::Transient(error)
-                    | AcceptError::Again(error) => Error::from(error),
-                    AcceptError::Route(fault) => Error::Route(fault),
-                })
-            })
-            .await?;
-        self.admit_socket(env, stream, addr)
-    }
 
     pub(crate) fn admit_socket(
         &self,
@@ -263,7 +200,7 @@ impl Tcp {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Busy)?;
-        let (slot, charge) = self.admit_direction(env.now(), true)?;
+        let (slot, charge) = self.admit(env.now(), true)?;
         Ok(Accepted {
             inbound,
             _opening: opening,
@@ -309,12 +246,11 @@ impl Accepted<'_> {
             let wire = socket.read(responder.confirmed_len()).await?;
             let confirmed = responder.finish(&wire)?;
             let now = wall(env)?;
-            let network = tcp.network;
             let result = tcp
                 .workers
                 .run(route.generation, 8192, move || -> Result<_> {
                     let wire = frame::decode_confirmed(&confirmed.payload)?;
-                    let ri = record::signed(wire, network, now)?;
+                    let ri = record::signed(wire, crate::NETWORK, now)?;
                     let hash = record::bind(&ri, &confirmed.peer_static, Some(self.addr.ip()))?;
                     let signed = crate::directory::Verified::from_checked(ri, now)
                         .map_err(|_| Error::Signature)?;

@@ -244,7 +244,12 @@ async fn compare(
             peer.tx.write_all(waves.as_bytes()).await.unwrap();
             peer.ready().await;
             let stream = address
-                .connect_hash(hash, 0, weaver_i2p_proto::session::Caller::SHARED)
+                .connect_first(
+                    hash,
+                    0,
+                    weaver_i2p_proto::session::Caller::SHARED,
+                    weaver_i2p_proto::session::FirstBytes::NONE,
+                )
                 .await
                 .unwrap()
                 .stream;
@@ -380,7 +385,12 @@ fn stream_pool<const STREAMS: usize, const WAVES: usize>(quantity: u8, pinned: b
                 peer.ready().await;
                 streams.push(
                     address
-                        .connect_hash(target, 0, weaver_i2p_proto::session::Caller::SHARED)
+                        .connect_first(
+                            target,
+                            0,
+                            weaver_i2p_proto::session::Caller::SHARED,
+                            weaver_i2p_proto::session::FirstBytes::NONE,
+                        )
                         .await
                         .unwrap()
                         .stream,
@@ -474,7 +484,12 @@ fn private_default_renewal() {
             peer.tx.write_all(b"RENEW\n").await.unwrap();
             peer.ready().await;
             let mut stream = address
-                .connect_hash(target, 0, weaver_i2p_proto::session::Caller::SHARED)
+                .connect_first(
+                    target,
+                    0,
+                    weaver_i2p_proto::session::Caller::SHARED,
+                    weaver_i2p_proto::session::FirstBytes::NONE,
+                )
                 .await
                 .unwrap()
                 .stream;

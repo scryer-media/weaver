@@ -1000,10 +1000,17 @@ fn a_backup_keeps_which_i2p_names_are_the_operators() {
         |db: &Database| SqlRouterStore::new(db.datastore(), db.encryption_key().unwrap()).unwrap();
     run.block_on(async {
         let s = store(&source);
-        s.accept_list(&list, entries[..3].to_vec()).await.unwrap();
-        s.set_name(&named("edited.i2p", 2)).await.unwrap();
+        let listed = entries[..3].iter().map(|e| e.clone().check().unwrap());
+        s.accept_with_upload(&list, listed.collect(), None)
+            .await
+            .unwrap();
+        s.set_name(named("edited.i2p", 2).check().unwrap())
+            .await
+            .unwrap();
         s.remove_name("removed.i2p").await.unwrap();
-        s.set_name(&named("mine.i2p", 2)).await.unwrap();
+        s.set_name(named("mine.i2p", 2).check().unwrap())
+            .await
+            .unwrap();
     });
 
     let archive = source.export_logical_backup().unwrap();

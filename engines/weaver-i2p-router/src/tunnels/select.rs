@@ -204,36 +204,6 @@ fn index(env: &mut impl Env, len: usize) -> usize {
     ((u128::from(u64::from_be_bytes(draw)) * len as u128) >> 64) as usize
 }
 
-/// Return a complete path of 1–8 distinct remote peers in delivery order.
-/// Sample without replacement. A failed bounded draw goes back to the
-/// build scheduler without relaxing any path exclusions.
-pub fn choose<'a, S: Into<Standing>>(
-    dir: &'a Directory,
-    local: RouterHash,
-    count: usize,
-    env: &mut impl Env,
-    budget: &Budget,
-    profile: impl Fn(RouterHash) -> S,
-) -> Result<Vec<&'a Verified>> {
-    choose_avoiding(
-        dir,
-        local,
-        count,
-        env,
-        budget,
-        profile,
-        Avoid {
-            opposite: &[],
-            occupied: &HashSet::new(),
-            cooling: |_| false,
-            direction: Direction::Any,
-            client: false,
-            fixed: None,
-            gateway: None,
-        },
-    )
-}
-
 /// A single inbound hop is also the return link to a hidden router. Only
 /// consider authenticated neighbors, without dialing a published gateway.
 /// A neighbor on leave after a refusal comes after every other.
@@ -369,13 +339,13 @@ fn linked_hop(
 /// then for the gateway too when it asks for both ends. A path that finds no
 /// hop is tried once without each, then once over a linked router at any
 /// link count.
-pub(crate) fn choose_near<'a, S: Into<Standing>, F: Fn(RouterHash) -> bool + Clone>(
+pub(crate) fn choose_near<'a, F: Fn(RouterHash) -> bool + Clone>(
     dir: &'a Directory,
     local: RouterHash,
     count: usize,
     env: &mut impl Env,
     budget: &Budget,
-    profile: impl Fn(RouterHash) -> S,
+    profile: impl Fn(RouterHash) -> Standing,
     (avoid, linked): (
         Avoid<'_, F>,
         Linked<impl Iterator<Item = RouterHash> + Clone, impl Fn(RouterHash) -> bool>,
@@ -441,8 +411,6 @@ pub(crate) struct Avoid<'a, F> {
 /// Which end of a path is ours. A path is in delivery order either way.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Direction {
-    /// No end is checked: only adjacent hops must reach each other.
-    Any,
     /// We send to the first hop; the last is the outbound endpoint.
     Outbound,
     /// Other routers send to the first hop, the gateway; the last sends
@@ -476,7 +444,6 @@ fn fits(
         return false;
     }
     match direction {
-        Direction::Any => true,
         Direction::Outbound => {
             (pos > 0 || Transports::link(local, hop))
                 && (pos < last || hop.supported & Transports::V4 != 0)
@@ -488,15 +455,18 @@ fn fits(
     }
 }
 
+/// A complete path of 1 to 8 distinct remote peers in delivery order,
+/// sampled without replacement. A failed bounded draw goes back to the
+/// build scheduler without relaxing any path exclusions.
 /// Try hops on the opposite path only after exhausting other candidates.
 /// Its first hop can never be our first hop, even in a small network.
-pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
+pub(crate) fn choose_avoiding<'a>(
     dir: &'a Directory,
     local: RouterHash,
     count: usize,
     env: &mut impl Env,
     budget: &Budget,
-    profile: impl Fn(RouterHash) -> S,
+    profile: impl Fn(RouterHash) -> Standing,
     Avoid {
         opposite,
         occupied,
@@ -537,7 +507,7 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
             && peer.published_ms() >= cutoff
             && ends.iter().flatten().all(|(_, end)| end.hash() != hash)
         {
-            let standing: Standing = profile(hash).into();
+            let standing = profile(hash);
             let rank = if standing.declined {
                 DECLINED
             } else if opposite.contains(&hash) {
@@ -562,13 +532,16 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
     // does not reliably sit at the first hop. A fill that runs out of
     // candidates (a hop placed before its neighbours that no neighbour can
     // reach, or only the opposite path's first hop left for ours) is tried
-    // once more on the same sample, growing from the end that is pinned:
-    // the outbound endpoint, otherwise the first hop.
+    // again on the same sample from each end whose order it did not have:
+    // first growing from the end that is pinned, the outbound endpoint or
+    // the inbound gateway, then growing from the other end.
     let straight: [usize; HOPS] = std::array::from_fn(|i| i);
-    let mut anchored = straight;
-    if direction == Direction::Outbound {
-        anchored[..count].reverse();
-    }
+    let mut reversed = straight;
+    reversed[..count].reverse();
+    let retries = match direction {
+        Direction::Outbound => [reversed, straight],
+        Direction::Inbound => [straight, reversed],
+    };
     let mut order = straight;
     for last in (1..count).rev() {
         order.swap(last, index(env, last + 1));
@@ -621,12 +594,13 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         }
         Ok(slots)
     };
-    let slots = match fill(&order[..count], tiers.clone()) {
-        Ok(slots) => slots,
-        Err(_) if order[..count] != anchored[..count] => fill(&anchored[..count], tiers)?,
-        Err(e) => return Err(e),
-    };
-    let slots = &slots[..count];
+    let mut filled = fill(&order[..count], tiers.clone());
+    for retry in retries {
+        if filled.is_err() && retry[..count] != order[..count] {
+            filled = fill(&retry[..count], tiers.clone());
+        }
+    }
+    let slots = &filled?[..count];
     let mut path: Vec<&Verified> = slots.iter().map(|p| p.unwrap()).collect();
     // Spread parallel gateways: move a first hop that already serves
     // another path, when a swap keeps every link. Reuse is allowed only
@@ -752,7 +726,50 @@ pub(crate) mod tests {
     pub(crate) const LOCAL: RouterHash = RouterHash::new([5; 32]);
     pub(crate) const NOW: u64 = 1_800_000_000_000;
 
-    fn env() -> impl Env {
+    /// An outbound path with no link held and no hop avoided.
+    pub(crate) fn outbound<'a>(
+        dir: &'a Directory,
+        local: RouterHash,
+        count: usize,
+        env: &mut impl Env,
+        budget: &Budget,
+        profile: impl Fn(RouterHash) -> Standing,
+    ) -> Result<Vec<&'a Verified>> {
+        choose_near(
+            dir,
+            local,
+            count,
+            env,
+            budget,
+            profile,
+            (
+                Avoid {
+                    opposite: &[],
+                    occupied: &HashSet::new(),
+                    cooling: |_| false,
+                    direction: Direction::Outbound,
+                    client: false,
+                    fixed: None,
+                    gateway: None,
+                },
+                Linked {
+                    held: 0,
+                    hashes: std::iter::empty(),
+                    usable: |_| true,
+                    first: LinkedFirst::AboveCount,
+                },
+            ),
+        )
+    }
+
+    fn known(profile: Option<Profile>) -> Standing {
+        Standing {
+            profile,
+            declined: false,
+        }
+    }
+
+    fn env() -> crate::sim::SimEnv {
         Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW)).env(17)
     }
 
@@ -946,17 +963,17 @@ pub(crate) mod tests {
                 &mut env,
                 &budget,
                 |h| {
-                    (h != b).then_some(Profile {
+                    known((h != b).then_some(Profile {
                         successes: 5,
                         failures: 0,
                         last_response_ms: Some(50),
-                    })
+                    }))
                 },
                 Avoid {
                     opposite: &[],
                     occupied: &occupied,
                     cooling: |h| blocked.contains(&h),
-                    direction: Direction::Any,
+                    direction: Direction::Outbound,
                     client: false,
                     fixed: None,
                     gateway: None,
@@ -1006,12 +1023,12 @@ pub(crate) mod tests {
                 count,
                 &mut env,
                 &budget,
-                |_| None,
+                |_| known(None),
                 Avoid {
                     opposite: &opposite,
                     occupied: &HashSet::new(),
                     cooling: |_| false,
-                    direction: Direction::Any,
+                    direction: Direction::Outbound,
                     client: false,
                     fixed: None,
                     gateway: None,
@@ -1024,6 +1041,47 @@ pub(crate) mod tests {
         assert_ne!(pick(&dir, 2).unwrap()[0], opposite[0]);
         dir.direct(peer(3, &["203.0.113.1"], b"", b"XR")).unwrap();
         assert!(!pick(&dir, 2).unwrap().contains(&opposite[0]));
+    }
+
+    #[test]
+    fn a_stranded_outbound_fill_is_tried_again_from_the_first_hop() {
+        let budget = Budget::new(64).unwrap();
+        // Draws of zero fill two hops as [1, 0] and three as [1, 2, 0]; the
+        // endpoint's order is [1, 0] and [2, 1, 0]. Each leaves only the
+        // opposite path's first hop for ours.
+        let mut env = crate::sim::Failed(env());
+        for count in [2, 3] {
+            let mut dir = Directory::new(budget.clone()).unwrap();
+            let mut hashes = Vec::new();
+            for (seed, host) in (1u8..).zip(["192.0.2.1", "198.51.100.1", "203.0.113.1"]) {
+                if hashes.len() < count {
+                    let record = peer(seed, &[host], b"", b"XR");
+                    hashes.push(record.hash());
+                    dir.direct(record).unwrap();
+                }
+            }
+            let path = choose_avoiding(
+                &dir,
+                LOCAL,
+                count,
+                &mut env,
+                &budget,
+                |_| known(None),
+                Avoid {
+                    opposite: &hashes[..1],
+                    occupied: &HashSet::new(),
+                    cooling: |_| false,
+                    direction: Direction::Outbound,
+                    client: false,
+                    fixed: None,
+                    gateway: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(path.len(), count);
+            assert_ne!(path[0].hash(), hashes[0]);
+            assert!(path.iter().any(|hop| hop.hash() == hashes[0]));
+        }
     }
 
     #[test]
@@ -1050,13 +1108,13 @@ pub(crate) mod tests {
                 &budget,
                 |hash| {
                     assert!(!blocked.contains(&hash));
-                    None
+                    known(None)
                 },
                 Avoid {
                     opposite: &opposite,
                     occupied: &HashSet::new(),
                     cooling: |hash| blocked.contains(&hash),
-                    direction: Direction::Any,
+                    direction: Direction::Outbound,
                     client: false,
                     fixed: None,
                     gateway: None,
@@ -1090,7 +1148,7 @@ pub(crate) mod tests {
         let mut env = env();
         for count in [0, 2, 9, usize::MAX] {
             assert!(matches!(
-                choose(&dir, LOCAL, count, &mut env, &budget, |_| None),
+                outbound(&dir, LOCAL, count, &mut env, &budget, |_| known(None)),
                 Err(Error::Path)
             ));
             assert_eq!(budget.used(Class::Control), rows);
@@ -1099,7 +1157,7 @@ pub(crate) mod tests {
             .charge(Class::Control, budget.limit(Class::Control) - rows)
             .unwrap();
         assert!(matches!(
-            choose(&dir, LOCAL, 1, &mut env, &budget, |_| None),
+            outbound(&dir, LOCAL, 1, &mut env, &budget, |_| known(None)),
             Err(Error::Budget(_))
         ));
     }
@@ -1118,40 +1176,40 @@ pub(crate) mod tests {
         // The rows' Control share; selection adds nothing to it.
         let rows = budget.used(Class::Control);
         let profile = |hash| {
-            (hash != c).then_some(Profile {
+            known((hash != c).then_some(Profile {
                 successes: 2,
                 failures: 0,
                 last_response_ms: Some(if hash == a { 300 } else { 3000 }),
-            })
+            }))
         };
         let mut env = env();
         // The fast proven peer wins every pick not reserved for a cold one.
         let mut picks = std::collections::HashMap::new();
         for _ in 0..400 {
-            let best = choose(&dir, LOCAL, 1, &mut env, &budget, profile).unwrap();
+            let best = outbound(&dir, LOCAL, 1, &mut env, &budget, profile).unwrap();
             *picks.entry(best[0].hash()).or_insert(0) += 1;
         }
         assert_eq!(picks.get(&b), None);
         assert!((60..140).contains(&picks[&c]), "{picks:?}");
         assert_eq!(picks[&a] + picks[&c], 400);
         let warm = |hash| {
-            Some(Profile {
+            known(Some(Profile {
                 successes: 2,
                 failures: 0,
                 last_response_ms: Some(if hash == a { 300 } else { 3000 }),
-            })
+            }))
         };
-        let next = choose(&dir, a, 1, &mut env, &budget, warm).unwrap();
+        let next = outbound(&dir, a, 1, &mut env, &budget, warm).unwrap();
         assert_ne!(next[0].hash(), a);
-        let unproven = choose(&dir, LOCAL, 1, &mut env, &budget, |hash| {
-            profile(hash).map(|mut p| {
+        let unproven = outbound(&dir, LOCAL, 1, &mut env, &budget, |hash| {
+            known(profile(hash).profile.map(|mut p| {
                 p.failures = u32::MAX;
                 p
-            })
+            }))
         })
         .unwrap();
         assert_eq!(unproven[0].hash(), c);
-        let cold = choose(&dir, LOCAL, 3, &mut env, &budget, |_| None).unwrap();
+        let cold = outbound(&dir, LOCAL, 3, &mut env, &budget, |_| known(None)).unwrap();
         assert_eq!(cold.len(), 3);
         assert!(diverse(&cold));
         assert_eq!(budget.used(Class::Control), rows);
@@ -1160,7 +1218,7 @@ pub(crate) mod tests {
         )
         .env(9);
         assert!(matches!(
-            choose(&dir, LOCAL, 1, &mut later, &budget, profile),
+            outbound(&dir, LOCAL, 1, &mut later, &budget, profile),
             Err(Error::Path)
         ));
     }
@@ -1185,11 +1243,11 @@ pub(crate) mod tests {
         let (stale, edge) = (stale_hash, edge_hash);
         let mut env = env();
         for _ in 0..64 {
-            let path = choose(&dir, LOCAL, 1, &mut env, &budget, |_| None).unwrap();
+            let path = outbound(&dir, LOCAL, 1, &mut env, &budget, |_| known(None)).unwrap();
             assert_eq!(path[0].hash(), edge);
         }
         // With no recent one left, the older record still builds.
-        let path = choose(&dir, LOCAL, 2, &mut env, &budget, |_| None).unwrap();
+        let path = outbound(&dir, LOCAL, 2, &mut env, &budget, |_| known(None)).unwrap();
         assert!(path.iter().any(|p| p.hash() == stale));
     }
 
@@ -1201,7 +1259,7 @@ pub(crate) mod tests {
             let host = format!("10.{id}.0.1");
             dir.bootstrap(peer(id, &[&host], b"", b"XR")).unwrap();
         }
-        let path = choose(&dir, LOCAL, 8, &mut env(), &budget, |_| None).unwrap();
+        let path = outbound(&dir, LOCAL, 8, &mut env(), &budget, |_| known(None)).unwrap();
         assert_eq!(path.len(), 8);
         assert!(diverse(&path));
     }
@@ -1260,7 +1318,7 @@ pub(crate) mod tests {
                     count,
                     &mut env,
                     &budget,
-                    |_| None,
+                    |_| known(None),
                     Avoid {
                         opposite: &[],
                         occupied: &HashSet::new(),
@@ -1291,7 +1349,7 @@ pub(crate) mod tests {
             .unwrap();
         }
         let v4 = |p: &Verified| p.transports().published & Transports::V4 != 0;
-        for direction in [Direction::Any, Direction::Outbound, Direction::Inbound] {
+        for direction in [Direction::Outbound, Direction::Inbound] {
             let paths = draws(&dir, 3, direction, 64);
             assert_eq!(paths.len(), 64);
             for path in &paths {
@@ -1304,10 +1362,6 @@ pub(crate) mod tests {
                 if direction == Direction::Inbound {
                     assert!(v4(path[0]));
                 }
-            }
-            // Both families still serve where nothing pins the family.
-            if direction == Direction::Any {
-                assert!(paths.iter().any(|p| v4(p[0])) && paths.iter().any(|p| !v4(p[0])));
             }
         }
     }
@@ -1419,7 +1473,7 @@ pub(crate) mod tests {
             count,
             env,
             &budget,
-            |_| None,
+            |_| known(None),
             (
                 Avoid {
                     opposite: &[],

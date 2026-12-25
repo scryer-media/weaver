@@ -49,18 +49,10 @@ impl Control {
 
 impl Configured {
     /// Call on first demand. Each environment clone must draw fresh
-    /// independent entropy and share the same monotonic timeline.
-    pub async fn serve<E: Env + Clone + Sync>(
-        self,
-        env: E,
-        signers: Vec<Signer>,
-    ) -> Result<Control> {
-        self.serve_guarded(env, signers, ()).await
-    }
-
-    /// Like [`Self::serve`], but the driver owns the generation guard through
-    /// activation, all pending writes and shutdown. Cancelling either the
-    /// startup or shutdown waiter cannot release it while the owner runs.
+    /// independent entropy and share the same monotonic timeline. The driver
+    /// owns the generation guard through activation, all pending writes and
+    /// shutdown. Cancelling either the startup or shutdown waiter cannot
+    /// release it while the owner runs.
     pub async fn serve_guarded<E: Env + Clone + Sync>(
         self,
         env: E,
@@ -79,19 +71,12 @@ impl Configured {
             if ready.is_closed() {
                 return Ok(());
             }
-            let demand = Demand {
-                downloading: 1,
-                ..Demand::default()
-            };
-            let mut active = configured
-                .activate(&mut env, demand, false)
-                .await?
-                .ok_or(Error::Settings)?;
+            let mut active = configured.activate(&mut env, false).await?;
             check(&active.caps, active.generation)?;
             if active.needs_seed() && active.owner.port.sources().is_empty() {
                 active.progress.blocked = Some(Reason::NeedsSources);
             }
-            let count = active.owner.settings.unwrap_or_default().addresses;
+            let count = active.owner.settings.addresses;
             let (handle, requests) = active
                 .addresses(count.into())
                 .map_err(|_| Error::Settings)?;

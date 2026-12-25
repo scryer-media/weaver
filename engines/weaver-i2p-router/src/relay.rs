@@ -236,14 +236,11 @@ impl Relay {
         let budget = shared.budget.clone();
         let data = if let Some(p) = policy {
             p.endpoint(&shared.route.caps.borrow())?;
-            let bytes = p.share(
-                limits
-                    .inbound_kib
-                    .into_iter()
-                    .chain(limits.outbound_kib)
-                    .min(),
-            );
-            Some(data::Data::new(budget.clone(), tcp.hash(), bytes)?)
+            Some(data::Data::new(
+                budget.clone(),
+                tcp.hash(),
+                p.capacity(limits),
+            )?)
         } else {
             None
         };
@@ -303,6 +300,9 @@ impl Relay {
         self.queues
             .output
             .apply(now, policy.share(limits.outbound_kib));
+        if let Some(data) = &mut self.data {
+            data.apply(now, policy.capacity(limits));
+        }
         if republish {
             self.publish = Some(now);
         }
@@ -422,13 +422,6 @@ impl Relay {
     }
     /// Select a ready peer in priority order, rotating within a priority.
     /// A busy peer remains queued until its link can accept another frame.
-    pub fn next_ready(
-        &mut self,
-        now: Instant,
-        mut ready: impl FnMut(RouterHash) -> bool,
-    ) -> Option<(Priority, RouterHash)> {
-        self.next_lane(now, |_, hash| ready(hash))
-    }
     pub(crate) fn next_lane(
         &mut self,
         now: Instant,
@@ -436,33 +429,17 @@ impl Relay {
     ) -> Option<(Priority, RouterHash)> {
         self.queues.ready(now, &mut self.stats, ready)
     }
-    pub fn send(&mut self, env: &impl Env, link: &mut impl Transport) -> Result<bool> {
-        self.send_lane(env, link, None)
-    }
     pub(crate) fn send_lane(
         &mut self,
         env: &impl Env,
         link: &mut impl Transport,
-        priority: Option<Priority>,
+        priority: Priority,
     ) -> Result<bool> {
         self.shared.route.check()?;
         if link.generation() != self.shared.route.generation {
             return Err(Error::Route);
         }
         self.queues.send(env, &mut self.stats, link, priority)
-    }
-    pub async fn forward(
-        &mut self,
-        env: &mut impl Env,
-        pool: &mut Pool,
-        link: &impl Transport,
-        message: &Message<'_>,
-    ) -> Result<()> {
-        for wire in self.forward_data(env, link, message)? {
-            let nested = Message::parse(Header::Short, &wire, 4352).map_err(|_| Error::Invalid)?;
-            self.build(env, pool, link, &nested, true).await?;
-        }
-        Ok(())
     }
     pub(crate) fn forward_data(
         &mut self,
@@ -617,31 +594,6 @@ impl Relay {
 
     /// Floodfills acknowledge nonzero tokens directly to this router.
     /// Never use an address owner or address directory for publication.
-    #[cfg(test)]
-    pub(crate) async fn publish(
-        &mut self,
-        env: &mut impl Env,
-        signed: Bytes,
-        targets: &[RouterHash],
-    ) -> Result<usize> {
-        if !self.publication_due(env.now()) {
-            return Ok(0);
-        }
-        self.retry_publication(env.now());
-        if targets.iter().take(3).all(|target| *target == self.local) {
-            return Ok(0);
-        }
-        let route = &self.shared.route;
-        route.check()?;
-        let gzip = route
-            .guard_job(self.workers.run(route.generation, 65536, move || {
-                weaver_i2p_proto::ssu2::packet::gzip_record(&signed)
-                    .map_err(|_| tcp::Error::Signature)
-            }))
-            .await??;
-        self.publish_compressed(env, gzip, targets)
-    }
-
     pub(crate) fn publish_compressed(
         &mut self,
         env: &mut impl Env,

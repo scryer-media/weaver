@@ -54,16 +54,9 @@ use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
 use super::draw;
 use super::id::{CompactNode, NodeId, QueryPort};
-use super::node::{self, Announcer, Ending, Found, Keep, Lookup, NodeHandle, Outcome};
+use super::node::{self, Announcer, Ending, Found, Keep, Lookup, NodeHandle, Outcome, Pace};
 use super::saved::I2pDhtNodeStore;
-use super::wire::{DhtDatagrams, LegDht};
-
-/// The query ports a node draws from: i2psnark's
-/// (`TrackerClient.PORT + 10` up, KRPC.java:185).
-const PORTS: std::ops::RangeInclusive<u16> = 6891..=65524;
-
-/// How many ports [`PORTS`] holds.
-const PORT_COUNT: NonZeroU32 = NonZeroU32::new((*PORTS.end() - *PORTS.start()) as u32 + 1).unwrap();
+use super::wire::LegDht;
 
 /// The least wait after a lookup some node answered, and the seconds it
 /// may be longer by, less a millisecond.
@@ -191,14 +184,7 @@ impl I2pDht {
         if let Some(before) = before {
             before.ending.stop().await;
         }
-        // Every port of `PORTS` is a query port.
-        let drawn = draw::below(&self.random, PORT_COUNT)?;
-        let Some(port) = u16::try_from(drawn)
-            .ok()
-            .and_then(|drawn| QueryPort::new(PORTS.start() + drawn))
-        else {
-            return Ok(None);
-        };
+        let port = QueryPort::drawn(&self.random)?;
         let id = NodeId::generate(&local.hash, port, &self.random)?;
         let ports = match datagrams.bind(port).await {
             Ok(ports) => ports,
@@ -226,7 +212,13 @@ impl I2pDht {
             }),
             None => None,
         };
-        let node = Arc::new(node::start(ports, own, Arc::clone(&self.random), keep));
+        let node = Arc::new(node::start(
+            ports,
+            own,
+            Arc::clone(&self.random),
+            Pace::SIZED,
+            keep,
+        ));
         *self.node.lock() = Some(Started {
             generation: local.generation,
             node: Arc::downgrade(&node),

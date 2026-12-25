@@ -34,8 +34,8 @@ pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelSh
 #[cfg(test)]
 pub(crate) use provider::DESTINATION_SHOWN;
 pub use provider::{
-    ACCEPT_RETRY_FIRST, FULL_DESTINATION, I2pTunnelProvider, LocalSession, MAX_NAME,
-    SESSION_RETRY_FIRST, SamBridge, SessionState,
+    ACCEPT_RETRY_FIRST, FULL_DESTINATION, I2pTunnelProvider, LocalSession, SESSION_RETRY_FIRST,
+    SamBridge, SessionState,
 };
 pub(crate) use provider::{
     BRIDGE_UNREACHABLE, SESSION_CREATING, SESSION_FAILED, no_datagrams, shown,

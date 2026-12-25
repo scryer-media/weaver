@@ -1049,7 +1049,7 @@ metric_families! {
     I2P_FRAGMENT_EXPIRIES_BY_TUNNEL = ("weaver_i2p_router_fragment_expiries_by_tunnel_total", Counter, ["tunnel"],
         "Partial I2P messages that expired, by inbound tunnel index.");
     I2P_SSU2_FRAGMENT_DISCARDS = ("weaver_i2p_router_ssu2_fragment_discards_total", Counter, ["reason"],
-        "SSU2 messages dropped before all their fragments arrived, by reason.");
+        "SSU2 messages dropped before all their fragments arrived, and fragments dropped before they were acknowledged, by reason.");
     I2P_DIALS_STARTED = ("weaver_i2p_router_dials_started_total", Counter, ["router", "transport", "attempt"],
         "I2P router dials started, by transport and first or fallback attempt.");
     I2P_DIALS = ("weaver_i2p_router_dials_total", Counter, ["router", "transport", "attempt", "result"],
@@ -1081,7 +1081,7 @@ metric_families! {
     I2P_GARLIC_ESTABLISH_DURATION = ("weaver_i2p_router_garlic_session_establish_duration_seconds", Histogram, ["router", "by"],
         "Time from a garlic session's first handshake message to its establishment, by which side began it.");
     I2P_GARLIC_EVENTS = ("weaver_i2p_router_garlic_session_events_total", Counter, ["router", "event"],
-        "I2P garlic session restarts after silence, early restarts of stalled sessions by cause, exhausted tag windows, terminations, displacements, and expiries by phase.");
+        "I2P garlic session restarts after silence, early restarts of stalled sessions by cause, exhausted tag windows, terminations, displacements, key steps deferred for memory, and expiries by phase.");
     I2P_LEASE_SET_PUBLICATIONS = ("weaver_i2p_router_lease_set_publications_total", Counter, ["router", "trigger"],
         "I2P lease set stores sent to floodfills, by what caused them.");
     I2P_LEASE_SET_CONFIRM_DURATION = ("weaver_i2p_router_lease_set_confirm_duration_seconds", Histogram, ["router"],
@@ -1133,7 +1133,7 @@ metric_families! {
     I2P_STREAM_ACK_MOVES = ("weaver_i2p_router_stream_ack_moves_total", Counter, ["router", "cause"],
         "Times a peer's resend of what an I2P stream had acknowledged moved the stream's acknowledgements to the next tunnel and lease, by which resend.");
     I2P_STREAM_SIGNALS = ("weaver_i2p_router_stream_signals_total", Counter, ["router", "signal"],
-        "I2P stream chokes sent and received, retransmission timeouts, tail probes, and paths that went silent or came back.");
+        "I2P stream chokes sent and received, retransmission timeouts, tail probes, paths that went silent or came back, and packets returned unsent because their path was withdrawn.");
     I2P_STREAM_HELD_SECONDS = ("weaver_i2p_router_stream_held_seconds_total", Counter, ["router", "limit"],
         "Time I2P streams spent with their next send held, by what held it, counted when the limit changes or the stream closes.");
     I2P_STREAM_PATHS = ("weaver_i2p_router_stream_paths_total", Counter, ["router", "change"],

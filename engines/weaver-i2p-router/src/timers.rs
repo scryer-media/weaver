@@ -20,33 +20,9 @@ pub(crate) struct Timers<T = Instant, I = u64> {
     // Free slots in the top half of the table.
     high: usize,
     limit: usize,
-    lazy: bool,
 }
 
 impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
-    /// Every slot allocated up front, for measurement against the lazy
-    /// tables.
-    #[cfg(test)]
-    pub(crate) fn new(limit: usize) -> Self {
-        let mut levels = Vec::with_capacity(3);
-        let mut n = limit;
-        while n > 0 {
-            levels.push(vec![None; n].into_boxed_slice());
-            if n <= WIDTH {
-                break;
-            }
-            n = n.div_ceil(WIDTH);
-        }
-        Self {
-            levels,
-            first: None,
-            free: (0..limit as u32).map(Reverse).collect(),
-            high: limit - limit / 2,
-            limit,
-            lazy: false,
-        }
-    }
-
     /// Slots allocated as they are first used: the table doubles when
     /// every slot is taken, and halves when a quarter or fewer are taken
     /// and its top half is free, each at a cost linear in the slots it
@@ -59,7 +35,6 @@ impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
             free: BinaryHeap::new(),
             high: 0,
             limit: u32::MAX as usize,
-            lazy: true,
         }
     }
 
@@ -81,7 +56,6 @@ impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
             free: BinaryHeap::new(),
             high: 0,
             limit: self.limit,
-            lazy: self.lazy,
         };
     }
 
@@ -228,9 +202,7 @@ impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
                 self.high += 1;
             }
             self.free.push(Reverse(index));
-            if self.lazy {
-                self.shrink();
-            }
+            self.shrink();
         }
     }
 
@@ -252,14 +224,14 @@ mod tests {
     #[test]
     fn exact_deadlines_match_ordered_set_across_cancellation_and_slot_reuse() {
         let start = Instant::now();
-        for (count, lazy) in [8, 16, 17, 255, 256, 257, 4000]
+        for (count, bounded) in [8, 16, 17, 255, 256, 257, 4000]
             .into_iter()
             .flat_map(|count| [(count, false), (count, true)])
         {
-            let mut timers = if lazy {
-                Timers::lazy()
+            let mut timers = if bounded {
+                Timers::bounded(count)
             } else {
-                Timers::new(count)
+                Timers::lazy()
             };
             // The hub reserves 256 bytes per link for session indices.
             assert!(timers.heap_bytes() <= 48 * count);
@@ -299,23 +271,16 @@ mod tests {
                 }
                 assert!(timers.fire(start + Duration::from_secs(1)).is_none());
             }
-            // A lazy table doubles to the slots used at once.
-            let slots = if lazy {
-                count.next_power_of_two().max(WIDTH)
-            } else {
-                count
-            };
+            // A table doubles to the slots used at once, up to its limit.
+            let doubled = count.next_power_of_two().max(WIDTH);
+            let slots = if bounded { count } else { doubled };
             assert_eq!(timers.len(), slots);
             assert!(timers.heap_bytes() <= 48 * slots);
             for handle in handles {
                 timers.release(handle);
             }
-            // With every slot free a lazy table holds nothing.
-            if lazy {
-                assert_eq!(timers.heap_bytes(), 0);
-            } else {
-                assert_eq!(timers.free.len(), slots);
-            }
+            // With every slot free a table holds nothing.
+            assert_eq!(timers.heap_bytes(), 0);
         }
     }
 

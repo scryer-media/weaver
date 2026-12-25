@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use frame::{Block, Blocks};
+use frame::Block;
 use ntcp2::Secrets;
 
 struct Pending {
@@ -105,9 +105,6 @@ impl Link {
     pub fn generation(&self) -> Generation {
         self.io.route.generation
     }
-    pub fn received(&self) -> u64 {
-        self.rx.received()
-    }
 
     /// Queuing never waits or borrows the caller's blocks after returning.
     /// On Busy flush the existing frame before trying again.
@@ -190,36 +187,13 @@ impl Link {
         self.write.is_some()
     }
 
-    /// Process authenticated blocks in place and return the buffer credit
-    /// before waiting for more data. RouterInfo signatures remain unchecked.
-    pub async fn receive<T>(
-        &mut self,
-        env: &impl Env,
-        handle: impl FnOnce(Blocks<'_>) -> T,
-    ) -> Result<T> {
-        self.progress(env, false, handle)
-            .await?
-            .ok_or(Error::Closed)
-    }
-
-    /// A write completion returns None. When a read wins, the next poll
-    /// resumes the pending write with its original deadline and offset.
-    pub(crate) async fn progress<T>(
-        &mut self,
-        env: &impl Env,
-        duplex: bool,
-        handle: impl FnOnce(Blocks<'_>) -> T,
-    ) -> Result<Option<T>> {
-        Ok(self
-            .progress_frame(env, duplex)
-            .await?
-            .map(|(body, _credit)| handle(body.blocks())))
-    }
-
+    /// One authenticated frame, with the buffer credit it holds until it
+    /// is dropped. RouterInfo signatures remain unchecked. A write
+    /// completion returns None. When a read wins, the next poll resumes
+    /// the pending write with its original deadline and offset.
     pub(crate) async fn progress_frame(
         &mut self,
         env: &impl Env,
-        duplex: bool,
     ) -> Result<Option<(frame::Opened, Charge)>> {
         let (stream, writer) = self.stream.as_mut().ok_or(Error::Closed)?;
         let result = self
@@ -228,7 +202,7 @@ impl Link {
             .guard(async {
                 tokio::select! {
                     read = self.read.fill(&self.io, stream, env, &mut self.rx) => read?,
-                    sent = Self::send(&self.io, writer, &mut self.write, env), if duplex && self.write.is_some() => {
+                    sent = Self::send(&self.io, writer, &mut self.write, env), if self.write.is_some() => {
                         sent?;
                         return Ok(None);
                     }

@@ -795,7 +795,7 @@ impl Fault {
             | Self::Busy(_)
             | Self::Settings
             | Self::Random
-            | Self::Router(_) => !self.is_destinations(),
+            | Self::Router(_) => true,
             Self::Unreached(_)
             | Self::Name(_)
             | Self::Unsupported(_)

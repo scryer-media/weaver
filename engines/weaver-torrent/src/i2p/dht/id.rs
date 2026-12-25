@@ -12,6 +12,7 @@
 //! TorrentsDHT.cpp:42-45,369-372).
 
 use std::fmt;
+use std::num::NonZeroU16;
 
 use crate::network::DestHash;
 use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
@@ -80,6 +81,22 @@ impl QueryPort {
             0 | u16::MAX => None,
             port => Some(Self(port)),
         }
+    }
+
+    /// The first port [`Self::drawn`] draws, and how many from it: i2psnark's
+    /// range, 6891 to 65524 (`TrackerClient.PORT + 10` up, KRPC.java:185).
+    const FIRST_DRAWN: u16 = 6891;
+    const PORTS_DRAWN: NonZeroU16 = NonZeroU16::new(65524 - Self::FIRST_DRAWN + 1).unwrap();
+
+    /// A port for a node of ours, drawn from `random`.
+    pub(crate) fn drawn(random: &Random) -> Result<Self, RandomFailed> {
+        let drawn = super::draw::below(random, Self::PORTS_DRAWN.into())?;
+        // Below a `u16`, and the last port drawn is under 65535.
+        u16::try_from(drawn)
+            .ok()
+            .and_then(|drawn| Self::FIRST_DRAWN.checked_add(drawn))
+            .map(Self)
+            .ok_or(RandomFailed)
     }
 
     pub(crate) const fn get(self) -> u16 {

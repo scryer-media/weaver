@@ -154,38 +154,56 @@ async fn reply(peer: &mut Peer, others: &mut [&mut Peer]) -> String {
     line
 }
 
-/// The newest limit samples, for the report each cell prints when it ends
-/// or fails. A stream yields one per second of activity.
-static SAMPLES: std::sync::Mutex<std::collections::VecDeque<String>> =
+/// The newest reports of what held the streams, for the report each cell
+/// prints when it ends or fails.
+static HELD: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
-const KEPT_SAMPLES: usize = 256;
+const KEPT_HELD: usize = 256;
 
-/// Keeps limit samples from the router this test builds, and prints each
-/// as it comes with `WEAVER_I2P_TRACE_LIMITS=1`. The sink is set once per
-/// process, however many tests ask for it.
-fn sample_limits() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(set_sample_sink);
+/// The lab's clock and random source. It keeps each report of what held the
+/// router's streams, and prints it as it comes with
+/// `WEAVER_I2P_TRACE_LIMITS=1`.
+#[derive(Clone)]
+struct Watched {
+    lab: tcp::tests::Lab,
+    live: bool,
 }
 
-fn set_sample_sink() {
-    let live = std::env::var_os("WEAVER_I2P_TRACE_LIMITS").is_some_and(|on| on == "1");
-    set_limit_sink(Box::new(move |sample| {
-        if live {
-            eprintln!("{sample}");
+impl Watched {
+    fn new() -> Self {
+        Self {
+            lab: tcp::tests::Lab,
+            live: std::env::var_os("WEAVER_I2P_TRACE_LIMITS").is_some_and(|on| on == "1"),
         }
-        let mut kept = SAMPLES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if kept.len() == KEPT_SAMPLES {
-            kept.pop_front();
-        }
-        kept.push_back(sample.to_string());
-    }))
-    .unwrap_or_else(|_| panic!("one limit sink"));
+    }
 }
 
-/// Stream events, drops by reason and the limit samples since the last
+impl Env for Watched {
+    fn now(&self) -> Instant {
+        self.lab.now()
+    }
+    fn wall(&self) -> std::time::SystemTime {
+        self.lab.wall()
+    }
+    fn fill(&mut self, bytes: &mut [u8]) {
+        self.lab.fill(bytes)
+    }
+    fn emit(&self, event: &events::Event) {
+        if let events::Event::Stream(events::Stream::Held { limit, ms }) = event {
+            let line = format!("limit={limit:?} ms={ms}");
+            if self.live {
+                eprintln!("{line}");
+            }
+            let mut kept = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if kept.len() == KEPT_HELD {
+                kept.pop_front();
+            }
+            kept.push_back(line);
+        }
+    }
+}
+
+/// Stream events, drops by reason and what held the streams since the last
 /// report.
 fn report(label: &str, s: &driver::Diagnostics) {
     eprintln!("EVENTS {:?}", s.stream_events);
@@ -199,12 +217,10 @@ fn report(label: &str, s: &driver::Diagnostics) {
         )
     });
     eprintln!("DISCARDS {label} {discards:?}");
-    let mut kept = SAMPLES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut kept = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     eprintln!("LIMITS {label} newest={}", kept.len());
-    for sample in kept.drain(..) {
-        eprintln!("{sample}");
+    for line in kept.drain(..) {
+        eprintln!("{line}");
     }
 }
 
@@ -225,7 +241,7 @@ static WATCHED: std::sync::Mutex<Option<tokio::sync::watch::Receiver<driver::Dia
 
 /// Prints the report when the lab batch ends this process at a cell's
 /// budget, then exits as `timeout` would. A killed run otherwise leaves no
-/// counters or limit samples. A later router replaces an earlier one.
+/// counters or stream limits. A later router replaces an earlier one.
 fn report_on_term(diagnostics: tokio::sync::watch::Receiver<driver::Diagnostics>) {
     use tokio::signal::unix::{SignalKind, signal};
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -466,9 +482,6 @@ const BULK: usize = 16 << 20;
 async fn private_stream_bulk() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     assert_eq!(NETWORK, 77);
-    // This router's streams are the `router` module's copy, not the
-    // dependency crate's: its sink is the one they report to.
-    sample_limits();
     let fixture = Arc::new(store::Fixture::open().await);
     let control = driver::Configured::new(
         lab_net().await,
@@ -477,7 +490,7 @@ async fn private_stream_bulk() {
         driver::Settings::default(),
     )
     .unwrap()
-    .serve(tcp::tests::Lab, fixture.signers())
+    .serve_guarded(Watched::new(), fixture.signers(), ())
     .await
     .unwrap();
     let mut state = control.diagnostics();
@@ -586,7 +599,12 @@ async fn private_stream_bulk() {
             expect(&mut origin, "ACCEPTING").await;
             let warm = async {
                 let mut warm = address
-                    .connect_hash(remote.hash(), 0, weaver_i2p_proto::session::Caller::SHARED)
+                    .connect_first(
+                        remote.hash(),
+                        0,
+                        weaver_i2p_proto::session::Caller::SHARED,
+                        weaver_i2p_proto::session::FirstBytes::NONE,
+                    )
                     .await
                     .unwrap()
                     .stream;
@@ -700,7 +718,12 @@ async fn private_stream_bulk() {
                     expect_watched(&mut sink, &mut [&mut origin], "ACCEPTING").await;
                     let before = counters();
                     let mut stream = watched(
-                        address.connect_hash(target, 0, weaver_i2p_proto::session::Caller::SHARED),
+                        address.connect_first(
+                            target,
+                            0,
+                            weaver_i2p_proto::session::Caller::SHARED,
+                            weaver_i2p_proto::session::FirstBytes::NONE,
+                        ),
                         &mut [&mut sink, &mut origin],
                     )
                     .await
@@ -849,7 +872,7 @@ async fn private(payload: Payload) {
             driver::Settings::default(),
         )
         .unwrap()
-        .serve(tcp::tests::Lab, fixture.signers())
+        .serve_guarded(Watched::new(), fixture.signers(), ())
         .await
         .unwrap()
     };

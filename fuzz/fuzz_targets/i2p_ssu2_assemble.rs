@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 use weaver_i2p_proto::{i2np::Header, ssu2::packet::blocks};
 use weaver_i2p_router::{
     budget::{Budget, Class},
-    udp::data::Data,
+    udp::data::{Data, Fragments},
 };
 
 // Each record: length (2), packet number (4), clock advance in ms (2),
@@ -17,7 +17,7 @@ use weaver_i2p_router::{
 // session's receive path, which reassembles First and Follow blocks.
 fuzz_target!(|input: &[u8]| {
     let budget = Budget::new(64).unwrap();
-    let mut data = Data::new(budget.clone(), 1500, 0, 0).unwrap();
+    let mut data = Data::new(budget.clone(), 1500, 0, &Fragments::default()).unwrap();
     let (mut now, mut wall) = (Instant::now(), 1_800_000_000_000u64);
     let mut rest = input;
     while let Some((head, tail)) = rest.split_first_chunk::<8>() {

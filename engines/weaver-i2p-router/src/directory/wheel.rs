@@ -53,10 +53,6 @@ impl Wheel {
         self.len
     }
 
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
-    }
-
     /// Gives back the place column past `slots`, none of which is in the
     /// wheel: the directory gave those rows' charge back.
     pub(crate) fn truncate(&mut self, slots: usize) {

@@ -199,19 +199,13 @@ pub(super) fn data(bytes: &[u8]) -> Result<(Blocks<'_>, bool), Error> {
 }
 
 /// Write SessionConfirmed part 2 plaintext, omitting padding when empty.
-pub fn encode_confirmed(
-    ri: &[u8],
-    options: Option<&[u8]>,
-    padding: &[u8],
-    out: &mut Vec<u8>,
-) -> Result<(), Error> {
+pub fn encode_confirmed(ri: &[u8], padding: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
     let record = Block::RouterInfo {
         flood: false,
         record: ri,
     };
     let blocks = [
         Some(record),
-        options.map(Block::Options),
         (!padding.is_empty()).then_some(Block::Padding(padding)),
     ];
     let mut len = 0;

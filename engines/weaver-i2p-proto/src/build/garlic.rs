@@ -4,9 +4,10 @@
 //! Single-clove garlic messages for the two build directions only. These
 //! neither establish a ratchet nor grant remote garlic delivery instructions.
 
-use super::{Error, Garlic, MAX, WIDTH, encrypt};
+use super::{Error, Garlic, MAX, WIDTH, seal};
 use crate::i2np::{Header, Message, MessageType};
 use crate::noise::ChaChaPoly;
+use crate::ratchet::payload;
 use zeroize::Zeroizing;
 
 const SHORT_MAX: usize = Header::Short.size() + 1 + MAX * WIDTH;
@@ -30,17 +31,12 @@ pub fn wrap_inbound(
         return Err(Error::Expired);
     }
     let date = u32::try_from(now_secs).map_err(|_| Error::InvalidPath)?;
-    let short = message
-        .encode(Header::Short, SHORT_MAX)
-        .map_err(|_| Error::InvalidPath)?;
-    let mut body = Zeroizing::new(Vec::with_capacity(11 + short.len() + 16));
-    body.extend_from_slice(&[0, 0, 4]);
-    body.extend_from_slice(&date.to_be_bytes());
-    body.push(11);
-    body.extend_from_slice(&((1 + short.len()) as u16).to_be_bytes());
-    body.push(0); // local delivery
-    body.extend_from_slice(&short);
-    let (public, _) = encrypt(gateway_key, ephemeral, &mut body)?;
+    if message.payload.len() > SHORT_MAX - Header::Short.size() {
+        return Err(Error::InvalidPath);
+    }
+    let mut body =
+        payload::local_clove(Some(date), *message, None).map_err(|_| Error::InvalidPath)?;
+    let (public, _) = seal(gateway_key, ephemeral, &mut body)?;
     let mut payload = Vec::with_capacity(36 + body.len());
     payload.extend_from_slice(&((32 + body.len()) as u32).to_be_bytes());
     payload.extend_from_slice(&public);

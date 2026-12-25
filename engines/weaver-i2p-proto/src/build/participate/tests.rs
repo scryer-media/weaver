@@ -3,6 +3,19 @@
 
 use super::*;
 use crate::build::{self, Direction, ENTROPY_LEN, Hop, nonce};
+use crate::noise;
+
+impl Request {
+    /// `respond_with_bandwidth`, without a capacity estimate.
+    fn respond(
+        self,
+        code: build::Code,
+        padding: &[u8; 199],
+        now_ms: u64,
+    ) -> Result<Forward, Error> {
+        self.respond_with_bandwidth(code, padding, now_ms, 0)
+    }
+}
 
 mod long;
 
@@ -197,7 +210,7 @@ fn body() -> [u8; 154] {
 fn encrypted(body: &[u8; 154]) -> Vec<u8> {
     let h = hop(1);
     let mut clear = body.to_vec();
-    let (public, _) = build::encrypt(&h.public_key, &[75; 32], &mut clear).unwrap();
+    let (public, _) = noise::seal_n(&h.public_key, &[75; 32], &mut clear).unwrap();
     let mut wire = vec![1];
     wire.extend_from_slice(&h.hash.as_bytes()[..16]);
     wire.extend_from_slice(&public);

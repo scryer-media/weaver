@@ -35,7 +35,7 @@ pub(super) fn sample_i2p() -> Snapshot {
         udp_framing_bytes: 83,
         dropped_messages: 8,
         drops: Drops::from([201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211]),
-        ssu2_discards: Ssu2Discards::from([441, 442, 443, 444]),
+        ssu2_discards: Ssu2Discards::from([441, 442, 443, 444, 445, 446, 447, 448]),
         fragment_expiries: FragmentExpiries::from((
             std::array::from_fn(|i| 401 + i as u64),
             std::array::from_fn(|i| 421 + i as u64),
@@ -56,7 +56,6 @@ pub(super) fn sample_i2p() -> Snapshot {
             unsupported: 240,
             timed_out: 245,
             lookups_failed: 246,
-            cached_misses: 0,
             publishes_sent: 247,
             publishes_confirmed: 248,
             publishes_unconfirmed: 249,
@@ -87,7 +86,6 @@ pub(super) fn sample_i2p() -> Snapshot {
         },
         maintenance_wakeups: 9,
         selection_misses: 17,
-        interfaces: [Some("en7".into()), None],
         relayed_tunnels: 10,
         relay: RelayCounters {
             accepted: 11,
@@ -348,6 +346,10 @@ ssu2_fragment_discards_total{reason="expired"} 441
 ssu2_fragment_discards_total{reason="displaced"} 442
 ssu2_fragment_discards_total{reason="memory"} 443
 ssu2_fragment_discards_total{reason="invalid"} 444
+ssu2_fragment_discards_total{reason="send_shed"} 445
+ssu2_fragment_discards_total{reason="send_expired"} 446
+ssu2_fragment_discards_total{reason="retry_expired"} 447
+ssu2_fragment_discards_total{reason="retries_exhausted"} 448
 maintenance_wakeups_total 9
 relayed_tunnels 10
 relay_requests_total{result="accepted"} 11

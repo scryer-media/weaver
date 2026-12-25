@@ -6,10 +6,9 @@
 use super::*;
 use crate::proxies::{AttemptError, FetchFailureKind, FetchOptions, FetchPath, fetch_on};
 use bytes::Bytes;
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, time::Duration};
 use weaver_i2p_router::{Bootstrap, BootstrapError as Error, ConnectFault, ReadFault, SourceId};
 use weaver_server_db::persistence::i2p::{Source, SourceKind, SqlRouterStore};
-use weaver_server_disk::store::{Disk, Location as DiskLocation, OpenMode};
 use weaver_tunnel::{
     TunnelError, TunnelProvider,
     pipe::{DialError, Names, NamesSlot, Resolution},
@@ -18,7 +17,6 @@ use weaver_tunnel::{
 
 enum Location {
     Https(reqwest::Url),
-    File(PathBuf),
     Upload(String),
 }
 
@@ -26,7 +24,6 @@ fn location(source: Source) -> Result<Location, Error> {
     source.validate().map_err(|_| Error::UnknownSource)?;
     let value = source.location;
     match source.kind {
-        SourceKind::File => Ok(Location::File(PathBuf::from(value))),
         SourceKind::Upload => Ok(Location::Upload(value)),
         SourceKind::Https => {
             let mut url = reqwest::Url::parse(&value).map_err(|_| Error::UnknownSource)?;
@@ -145,29 +142,8 @@ fn connect_error(fault: ConnectFault) -> Error {
     Error::Connect(fault)
 }
 
-fn read_file(path: PathBuf, limit: usize) -> Result<Bytes, Error> {
-    // Only trusted operator configuration reaches this branch. Refuse
-    // non-files before opening a device or waiting for the writer of a FIFO.
-    let (disk, at) = (Disk::local(), DiskLocation::local(path));
-    if !disk
-        .stat_blocking(&at)
-        .is_ok_and(|found| found.is_plain_file())
-    {
-        return Err(read_error(ReadFault::NotAFile));
-    }
-    let file = disk
-        .open_blocking(&at, OpenMode::Read)
-        .map_err(|_| read_error(ReadFault::File))?;
-    let found = file.stat().map_err(|_| read_error(ReadFault::File))?;
-    if !found.is_plain_file() {
-        return Err(read_error(ReadFault::NotAFile));
-    }
-    if found.len > limit as u64 {
-        return Err(Error::TooLarge);
-    }
-    let bytes = file
-        .read_up_to(limit as u64 + 1)
-        .map_err(|_| read_error(ReadFault::File))?;
+/// `bytes` within the size the router asked for.
+fn within(bytes: Vec<u8>, limit: usize) -> Result<Bytes, Error> {
     if bytes.len() > limit {
         return Err(Error::TooLarge);
     }
@@ -188,12 +164,6 @@ impl Bootstrap for Sources {
             let limit = limit.min(512 * 1024);
             let read = async {
                 match source {
-                    Location::File(path) => {
-                        let path = path.clone();
-                        tokio::task::spawn_blocking(move || read_file(path, limit))
-                            .await
-                            .map_err(|_| read_error(ReadFault::Worker))?
-                    }
                     Location::Upload(digest) => {
                         let bytes = self
                             .store
@@ -202,10 +172,7 @@ impl Bootstrap for Sources {
                             .uploaded_su3(digest)
                             .await
                             .map_err(|_| read_error(ReadFault::Store))?;
-                        if bytes.len() > limit {
-                            return Err(Error::TooLarge);
-                        }
-                        Ok(bytes.into())
+                        within(bytes, limit)
                     }
                     Location::Https(url) => self.https(url, limit).await,
                 }
@@ -518,6 +485,15 @@ mod tests {
 
     impl std::error::Error for Empty {}
 
+    #[test]
+    fn an_upload_is_given_whole_and_only_within_the_size_asked_for() {
+        assert_eq!(within(b"starter".to_vec(), 7).unwrap().as_ref(), b"starter");
+        assert!(matches!(
+            within(b"starter".to_vec(), 6),
+            Err(Error::TooLarge)
+        ));
+    }
+
     struct Mock {
         answers: Option<Vec<IpAddr>>,
         // A negative answer the resolvers hold, whether the name does not
@@ -547,7 +523,6 @@ mod tests {
         let caps = FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         };
         let path = Path {
             host: "source.example".into(),
@@ -801,7 +776,6 @@ mod tests {
                 Some(FamilyCaps {
                     udp_payload_max: None,
                     inbound: None,
-                    ..Default::default()
                 }),
                 None,
             );

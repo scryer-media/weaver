@@ -3,10 +3,13 @@
 
 //! Generation-local totals shared by sockets even when the caller owns
 //! the hub. Dropping a pending handshake never counts as a live link.
+#[cfg(test)]
+mod tests;
+
 use crate::{BootstrapError, SourceId, bootstrap};
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+    atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
 
 #[derive(Default)]
@@ -355,7 +358,8 @@ impl Drops {
 }
 
 /// Why an SSU2 message that arrived in fragments was dropped before it was
-/// whole.
+/// whole, or a fragment of one to send before it was acknowledged. Those
+/// to send are counted a fragment at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ssu2Discard {
     /// Its fragments did not all arrive within the reassembly age.
@@ -367,13 +371,30 @@ pub enum Ssu2Discard {
     /// A fragment conflicted with the others, or the joined message was
     /// not a valid one.
     Invalid,
+    /// Relayed traffic queued to send, given up for want of relay share.
+    SendShed,
+    /// Its message expired while it waited to be sent.
+    SendExpired,
+    /// It was lost, and its message had expired by then.
+    RetryExpired,
+    /// It was lost as often as one is sent.
+    RetriesExhausted,
 }
 
 impl Ssu2Discard {
-    pub const ALL: [Self; 4] = [Self::Expired, Self::Displaced, Self::Memory, Self::Invalid];
+    pub const ALL: [Self; 8] = [
+        Self::Expired,
+        Self::Displaced,
+        Self::Memory,
+        Self::Invalid,
+        Self::SendShed,
+        Self::SendExpired,
+        Self::RetryExpired,
+        Self::RetriesExhausted,
+    ];
 }
 
-/// Dropped SSU2 fragmented messages, by reason.
+/// Dropped SSU2 messages and fragments, by [`Ssu2Discard`].
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Ssu2Discards([u64; Ssu2Discard::ALL.len()]);
 
@@ -642,8 +663,6 @@ pub struct LeaseSets {
     pub timed_out: u64,
     /// Lookups given up after their last round.
     pub lookups_failed: u64,
-    /// Lookups answered at once from recent misses, without a query.
-    pub cached_misses: u64,
     pub publishes_sent: u64,
     pub publishes_confirmed: u64,
     /// Publication rounds that ended without an acknowledgement.
@@ -739,111 +758,6 @@ impl Progress {
     }
 }
 
-#[test]
-fn reseed_passes_are_numbered_and_only_the_last_few_are_kept() {
-    let mut progress = Progress::default();
-    for n in 0..20 {
-        progress.imported(n, bootstrap::Report::default(), &[], false, Vec::new());
-    }
-    let passes = &progress.passes;
-    assert_eq!(passes.count, 20);
-    assert_eq!(passes.recent.len(), RECENT_SEED_PASSES);
-    let numbers: Vec<u64> = passes.recent.iter().map(|p| p.number).collect();
-    assert_eq!(numbers, (13..=20).collect::<Vec<_>>());
-    assert_eq!(passes.last().map(|p| p.imported), Some(19));
-}
-
-#[test]
-fn a_pass_whose_only_source_was_out_of_date_is_a_failed_source_with_its_skips() {
-    let mut progress = Progress::default();
-    let report = bootstrap::Report {
-        tried: 1,
-        productive: 0,
-        skipped: bootstrap::Skipped {
-            age: 75,
-            ..Default::default()
-        },
-    };
-    progress.failed(
-        &bootstrap::Error::Failed(bootstrap::Rejected {
-            failures: vec![(SourceId(7), bootstrap::Failure::Stale)],
-            report,
-        }),
-        vec![SourceId(7)],
-    );
-    assert_eq!(
-        &*progress.issues,
-        &[SourceIssue {
-            position: 1,
-            reason: IssueReason::Stale
-        }]
-    );
-    assert_eq!(progress.blocked, Some(Reason::BootstrapFailed));
-    let seeds = progress.seeds;
-    assert_eq!(
-        (seeds.failed, seeds.source_failures, seeds.imported),
-        (1, 1, 0)
-    );
-    assert_eq!(seeds.skipped.age, 75);
-    assert_eq!(
-        progress.passes.last(),
-        Some(SeedPass {
-            succeeded: false,
-            imported: 0,
-            report,
-        })
-    );
-}
-
-#[test]
-fn bootstrap_issues_hide_transport_details_and_expire_on_success() {
-    let mut progress = Progress::default();
-    let order = vec![SourceId(55), SourceId(7)];
-    let problem = bootstrap::Failure::Fetch(BootstrapError::Connect(crate::ConnectFault::Sent));
-    progress.failed(
-        &bootstrap::Error::Failed(bootstrap::Rejected {
-            failures: vec![(SourceId(7), problem)],
-            report: bootstrap::Report::default(),
-        }),
-        order.clone(),
-    );
-    assert_eq!(
-        &*progress.issues,
-        &[SourceIssue {
-            position: 2,
-            reason: IssueReason::Connect
-        }]
-    );
-    let previous = progress.issues.clone();
-    progress.failed(
-        &bootstrap::Error::Budget(crate::budget::Error::Exhausted(
-            crate::budget::Class::Control,
-        )),
-        order.clone(),
-    );
-    assert_eq!(progress.issues, previous);
-    assert_eq!(progress.blocked, Some(Reason::BootstrapFailed));
-    // Only a verdict on the sources counts as a failed bootstrap.
-    assert_eq!(progress.seeds.failed, 1);
-    progress.failed(&bootstrap::Error::Route, order.clone());
-    assert_eq!(progress.seeds.failed, 1);
-    progress.failed(&bootstrap::Error::NoSources, order.clone());
-    progress.failed(&bootstrap::Error::InvalidManifest, order.clone());
-    assert_eq!(progress.seeds.failed, 3);
-    assert_eq!(progress.blocked, Some(Reason::InvalidSources));
-    progress.imported(
-        4,
-        bootstrap::Report::default(),
-        &[(SourceId(55), bootstrap::Failure::Empty)],
-        false,
-        order.clone(),
-    );
-    assert_eq!(progress.issues[0].position, 1);
-    progress.imported(4, bootstrap::Report::default(), &[], false, order);
-    assert!(progress.issues.is_empty());
-    assert_eq!(progress.seeds.source_failures, 2);
-}
-
 /// Logical message and router record lengths. These include stream
 /// control, encryption and headers within the message. They do not measure
 /// torrent payload, transport padding, retransmissions or socket bytes.
@@ -895,7 +809,6 @@ pub(crate) enum LeaseEvent {
     PublishConfirmed,
     PublishUnconfirmed,
     Verified,
-    CachedMiss,
 }
 
 /// One step in the life of a stream, counted without its peer.
@@ -965,10 +878,10 @@ pub(crate) struct AddressBytes {
     stream_resend_bytes: AtomicU64,
     drained_bytes: AtomicU64,
     // Paced packets held before sealing: the driver no longer offered
-    // their path, so they spent no tag.
-    held_unoffered: AtomicU64,
+    // their path, so they spent no tag. Each stream report takes them.
+    held_unoffered: AtomicU32,
     // Indexed by `LeaseEvent`.
-    lease_sets: [AtomicU64; 12],
+    lease_sets: [AtomicU64; 11],
     // Indexed by `VerifyMiss`.
     verify_failures: [AtomicU64; <crate::events::VerifyMiss as crate::events::Label>::VALUES.len()],
     // Indexed by `StreamEvent`.
@@ -1030,7 +943,6 @@ impl AddressBytes {
             unsupported: at(LeaseEvent::Unsupported),
             timed_out: at(LeaseEvent::TimedOut),
             lookups_failed: at(LeaseEvent::LookupFailed),
-            cached_misses: at(LeaseEvent::CachedMiss),
             publishes_sent: at(LeaseEvent::PublishSent),
             publishes_confirmed: at(LeaseEvent::PublishConfirmed),
             publishes_unconfirmed: at(LeaseEvent::PublishUnconfirmed),
@@ -1047,9 +959,9 @@ impl AddressBytes {
     pub(crate) fn held_unoffered(&self) {
         self.held_unoffered.fetch_add(1, Relaxed);
     }
-    #[cfg(test)]
-    pub(crate) fn held_unoffered_count(&self) -> u64 {
-        self.held_unoffered.load(Relaxed)
+    /// Takes the packets held so since the last call.
+    pub(crate) fn take_held_unoffered(&self) -> u32 {
+        self.held_unoffered.swap(0, Relaxed)
     }
     pub(crate) fn stream_resend(&self, bytes: usize) {
         self.stream_resend_bytes.fetch_add(bytes as u64, Relaxed);

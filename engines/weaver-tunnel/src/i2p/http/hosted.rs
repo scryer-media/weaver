@@ -4,7 +4,7 @@
 // A route's I2P leg for tests of HTTP to I2P hosts, here and in the crates
 // that ask for it: it reaches one loopback listener and nothing else.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -15,8 +15,8 @@ use crate::i2p::session::{Caller, Capabilities, DatagramKinds, Fault, FirstBytes
 use crate::i2p::{B32Host, I2pDatagrams, I2pLeg, Peer, SessionState, unsupported_datagrams};
 use crate::pipe::{DialError, Dialed, DialedStream, InboundListener};
 
-/// The hosts a test leg was asked for: name, port, and the addresses given.
-pub type Asked = Arc<Mutex<Vec<(String, u16, Vec<IpAddr>)>>>;
+/// The hosts a test leg was asked for: name and port.
+pub type Asked = Arc<Mutex<Vec<(String, u16)>>>;
 
 /// A route's I2P leg whose every stream opens at one loopback listener.
 /// It records each host it was asked for, by name, or by the `.b32.i2p`
@@ -24,7 +24,7 @@ pub type Asked = Arc<Mutex<Vec<(String, u16, Vec<IpAddr>)>>>;
 /// that reaches the listener.
 pub struct Hosted {
     at: SocketAddr,
-    /// The hosts asked for, with their ports, and no address.
+    /// The hosts asked for, with their ports.
     pub asked: Asked,
     state: watch::Sender<SessionState>,
     /// What each open answers while it is set.
@@ -82,7 +82,7 @@ impl I2pLeg for Hosted {
             Peer::Destination(destination) => destination.hash().b32_host(),
             Peer::Name(name) => name.to_owned(),
         };
-        self.asked.lock().push((host, port, Vec::new()));
+        self.asked.lock().push((host, port));
         self.callers.lock().push(caller);
         self.opens.send_modify(|opens| *opens += 1);
         let mut hold = self.hold.subscribe();

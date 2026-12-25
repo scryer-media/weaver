@@ -110,7 +110,7 @@ async fn kept_with(
         swarm: swarm.clone(),
         tasks: tasks.clone(),
     };
-    let node = start_paced(ports, own, random, Pace::SIZED, Some(keep));
+    let node = start(ports, own, random, Pace::SIZED, Some(keep));
     Kept {
         h: Harness {
             far,
@@ -155,7 +155,7 @@ async fn a_saved_table_loads_into_a_new_node_by_pings_its_nodes_answer() {
 
     let mut run = reload(&store).await;
     // Not entered on the row's word.
-    assert_eq!(run.h.node.stats().nodes, 0);
+    assert_eq!(run.h.node.counted().nodes, 0);
     // The most recently heard is asked first, then the other.
     let ping = next_to(&mut run.h, &second, 17).await;
     assert!(matches!(
@@ -334,7 +334,7 @@ async fn kept_nodes_whose_pings_the_leg_refused_at_start_are_each_pinged_once_it
     run.h.far.refuse_sends(None);
     tokio::time::advance(QUERY_WAIT).await;
     pinged_once_each(&mut run.h, &nodes).await;
-    assert_eq!(run.h.node.stats().sent(Method::Ping), 3);
+    assert_eq!(run.h.node.counted().sent(Method::Ping), 3);
     run.stop().await;
     assert!(nodes.iter().all(|node| store.holds(node)));
 }
@@ -353,7 +353,7 @@ async fn kept_nodes_not_pinged_for_want_of_a_transaction_id_are_each_pinged_once
         .until(|stats| stats.dropped(Dropped::Random) == 1)
         .await;
     run.h.node.held().await;
-    assert_eq!(run.h.node.stats().dropped(Dropped::Random), 1);
+    assert_eq!(run.h.node.counted().dropped(Dropped::Random), 1);
     assert!(run.h.far.try_next().is_none());
     tokio::time::advance(QUERY_WAIT).await;
     run.h

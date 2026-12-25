@@ -128,6 +128,56 @@ export interface I2pSettings {
   dnsProfileId: number | null;
 }
 
+/** What the built-in router is doing. */
+export type I2pState =
+  | "OFF"
+  | "IDLE"
+  | "BOOTSTRAPPING"
+  | "CONNECTING"
+  | "BUILDING"
+  | "READY"
+  | "DEGRADED"
+  | "ROUTE_DOWN"
+  | "BLOCKED"
+  | "STOPPING";
+
+/** The dictionary key that words each state. */
+export const i2pStateKey: Record<I2pState, string> = {
+  OFF: "next.common.off",
+  IDLE: "next.networking.state.idle",
+  BOOTSTRAPPING: "next.i2p.state.bootstrapping",
+  CONNECTING: "next.i2p.state.connecting",
+  BUILDING: "next.i2p.state.building",
+  READY: "next.networking.state.ready",
+  DEGRADED: "next.i2p.state.degraded",
+  ROUTE_DOWN: "next.i2p.issue.routeDown",
+  BLOCKED: "next.networking.state.blocked",
+  STOPPING: "next.i2p.state.stopping",
+};
+
+/** Why the router is blocked. */
+export type I2pBlockedReason =
+  | "NEEDS_SOURCES"
+  | "INVALID_SOURCES"
+  | "BOOTSTRAP_FAILED"
+  | "UNREADABLE_IDENTITY"
+  | "NO_TRANSPORT"
+  | "STORAGE"
+  | "RANDOM_UNAVAILABLE"
+  | "LOCAL_RECORD";
+
+/** The dictionary key that words each blocked reason. */
+export const i2pBlockedKey: Record<I2pBlockedReason, string> = {
+  NEEDS_SOURCES: "next.i2p.blocked.needsSources",
+  INVALID_SOURCES: "next.i2p.blocked.invalidSources",
+  BOOTSTRAP_FAILED: "next.i2p.blocked.bootstrapFailed",
+  UNREADABLE_IDENTITY: "next.i2p.blocked.unreadableIdentity",
+  NO_TRANSPORT: "next.i2p.blocked.noTransport",
+  STORAGE: "next.i2p.blocked.storage",
+  RANDOM_UNAVAILABLE: "next.i2p.blocked.randomUnavailable",
+  LOCAL_RECORD: "next.i2p.blocked.localRecord",
+};
+
 /** Why one accepted bootstrap source failed its last pass. */
 export type I2pSourceIssueReason =
   | "UNKNOWN_SOURCE"
@@ -195,17 +245,35 @@ export function i2pChangeOutcome(
   return status.reason ? "blocked" : "done";
 }
 
+/** Why a router change is refused with `CONFLICT`. */
+export type I2pConflictReason = "I2P_CHANGE_IN_PROGRESS" | "I2P_STOPPING";
+
 /** The dictionary key for each reason a router change is refused with `CONFLICT`. */
-export const i2pConflictKey: Record<string, string> = {
+export const i2pConflictKey: Record<I2pConflictReason, string> = {
   I2P_CHANGE_IN_PROGRESS: "next.i2p.conflict.changeInProgress",
   I2P_STOPPING: "next.i2p.conflict.stopping",
 };
+
+/** Why the built-in router's path does not fit. */
+export type I2pRouteReason =
+  | "I2P_ROUTE_NO_PATH"
+  | "I2P_ROUTE_PATHS_DIFFER"
+  | "I2P_ROUTE_DISCOVERY_NEEDS_DIRECT_PATH"
+  | "I2P_ROUTE_LISTEN_PORT_DIFFERS"
+  | "I2P_ROUTE_ENDPOINT_NOT_PUBLIC"
+  | "I2P_ROUTE_PATH_DISABLED"
+  | "I2P_ROUTE_EXIT_UNFIT"
+  | "I2P_ROUTE_DNS_PROFILE_UNFIT"
+  | "I2P_ROUTE_ENDPOINT_MISSING"
+  | "I2P_ROUTE_ENDPOINT_STALE"
+  | "I2P_ROUTE_FAMILY_DIFFERS"
+  | "I2P_ROUTE_FIREWALLED";
 
 /**
  * The dictionary key for each reason a router change is refused with
  * `INVALID_INPUT` because the built-in router's path does not fit.
  */
-export const i2pRouteKey: Record<string, string> = {
+export const i2pRouteKey: Record<I2pRouteReason, string> = {
   I2P_ROUTE_NO_PATH: "next.i2p.route.noPath",
   I2P_ROUTE_PATHS_DIFFER: "next.i2p.route.pathsDiffer",
   I2P_ROUTE_DISCOVERY_NEEDS_DIRECT_PATH:
@@ -227,14 +295,32 @@ export interface I2pFetchedList {
   json: string;
 }
 
+/** The codes a signed starter list is refused with. */
+export type I2pFetchCode =
+  | "I2P_LIST_FETCH"
+  | "I2P_LIST_NOT_PUBLISHED"
+  | "I2P_LIST_STATUS"
+  | "I2P_LIST_SIGNATURE"
+  | "I2P_LIST_OLDER";
+
 /** Why the signed starter list was not fetched, by the refusal's code. */
-export const i2pFetchKey: Record<string, string> = {
+export const i2pFetchKey: Record<I2pFetchCode, string> = {
   I2P_LIST_FETCH: "next.i2p.fetch.unreachable",
   I2P_LIST_NOT_PUBLISHED: "next.i2p.fetch.notPublished",
   I2P_LIST_STATUS: "next.i2p.fetch.status",
   I2P_LIST_SIGNATURE: "next.i2p.fetch.signature",
   I2P_LIST_OLDER: "next.i2p.fetch.older",
 };
+
+// The key `keys` holds for a value off the wire, when it is one it names.
+function keyFor<K extends string>(
+  keys: Record<K, string>,
+  value: unknown,
+): string | undefined {
+  return typeof value === "string" && Object.hasOwn(keys, value)
+    ? keys[value as K]
+    : undefined;
+}
 
 /**
  * What to show for a signed list that was not fetched, by the refusal's
@@ -246,7 +332,7 @@ export function i2pFetchFailure(
   fallback: string,
 ): string {
   const code = error?.graphQLErrors[0]?.extensions?.code;
-  const key = typeof code === "string" ? i2pFetchKey[code] : undefined;
+  const key = keyFor(i2pFetchKey, code);
   return key ? t(key) : fallback;
 }
 
@@ -262,15 +348,13 @@ export function i2pChangeFailure(
 ): string {
   const refusal = error?.graphQLErrors[0];
   const { code, reason } = refusal?.extensions ?? {};
-  if (typeof reason === "string") {
-    const key =
-      code === "CONFLICT"
-        ? i2pConflictKey[reason]
-        : code === "INVALID_INPUT"
-          ? i2pRouteKey[reason]
-          : undefined;
-    if (key) return t(key);
-  }
+  const key =
+    code === "CONFLICT"
+      ? keyFor(i2pConflictKey, reason)
+      : code === "INVALID_INPUT"
+        ? keyFor(i2pRouteKey, reason)
+        : undefined;
+  if (key) return t(key);
   if (!refusal) return fallback;
   return typeof code === "string"
     ? codedSentence(t, refusalKey(code), undefined, refusal.message)
@@ -278,8 +362,8 @@ export function i2pChangeFailure(
 }
 
 export interface I2pStatus {
-  state: string;
-  reason: string | null;
+  state: I2pState;
+  reason: I2pBlockedReason | null;
   supported: boolean;
   changePending: boolean;
   outboundOnly: boolean | null;

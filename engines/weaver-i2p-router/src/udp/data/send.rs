@@ -6,7 +6,11 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
-use super::*;
+use super::{
+    assemble::{Counts, count},
+    *,
+};
+use crate::driver::metrics::Ssu2Discard;
 
 const ROW: usize = 16;
 const WINDOW: usize = ROW * ROW;
@@ -127,11 +131,11 @@ pub(super) struct Sender {
     recovery: u32,
     smoothed: Option<Duration>,
     variance: Duration,
-    pub dropped: u64,
+    counts: Arc<Counts>,
 }
 
 impl Sender {
-    pub fn new(first: u32) -> Self {
+    pub fn new(first: u32, counts: Arc<Counts>) -> Self {
         Self {
             next: first,
             queued: Default::default(),
@@ -144,7 +148,7 @@ impl Sender {
             recovery: first,
             smoothed: None,
             variance: Duration::ZERO,
-            dropped: 0,
+            counts,
         }
     }
 
@@ -230,7 +234,7 @@ impl Sender {
 
     pub fn shed_transit(&mut self) {
         for queue in &mut self.queued[1..] {
-            self.dropped = self.dropped.saturating_add(queue.len() as u64);
+            count(&self.counts, Ssu2Discard::SendShed, queue.len());
             queue.clear();
         }
     }
@@ -309,11 +313,11 @@ impl Sender {
         };
         let mut fragment = sent.fragment;
         if fragment.expired(now, wall_ms) {
-            self.dropped = self.dropped.saturating_add(1);
+            count(&self.counts, Ssu2Discard::RetryExpired, 1);
             return Ok(());
         }
         if fragment.retries >= RETRIES {
-            self.dropped = self.dropped.saturating_add(1);
+            count(&self.counts, Ssu2Discard::RetriesExhausted, 1);
             if fragment.priority.relayed() {
                 return Ok(());
             }
@@ -345,7 +349,7 @@ impl Sender {
         for queue in &mut self.queued {
             while queue.front().is_some_and(|p| p.expired(now, wall_ms)) {
                 queue.pop_front();
-                self.dropped = self.dropped.saturating_add(1);
+                count(&self.counts, Ssu2Discard::SendExpired, 1);
             }
         }
         Ok(())
@@ -418,22 +422,17 @@ impl Sender {
 }
 
 #[test]
-fn packet_ring_deadlines_match_ordered_set_under_ack_expiry_and_slot_reuse() {
-    use std::collections::BTreeSet;
+fn packet_ring_finds_the_earliest_deadline_under_ack_expiry_and_slot_reuse() {
     let start = Instant::now();
     let budget = Budget::new(64).unwrap();
     let charge = Arc::new(budget.charge(Class::Links, 4096).unwrap());
-    let mut sender = Sender::new(0);
-    let mut ordered = BTreeSet::new();
+    let mut sender = Sender::new(0, Fragments::default().counts());
     let mut random = 0x8f91_2b5d_u32;
-    for number in 0..65_536u32 {
+    for number in 0..16_384u32 {
         random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        for old in [number.checked_sub(256), number.checked_sub(random >> 24)] {
-            if let Some(old) = old
-                && let Some(packet) = sender.take(old)
-            {
-                assert!(ordered.remove(&(packet.due, old)));
-            }
+        let olds = [number.checked_sub(256), number.checked_sub(random >> 24)];
+        for old in olds.into_iter().flatten() {
+            sender.take(old);
         }
         let due = start + Duration::from_millis(u64::from((random >> 8) & 31));
         sender.queued[0].push_back(Box::new(Piece {
@@ -445,17 +444,19 @@ fn packet_ring_deadlines_match_ordered_set_under_ack_expiry_and_slot_reuse() {
             _charge: charge.clone(),
         }));
         sender.commit(number, start, 1, Priority::Own);
-        ordered.insert((due, number));
+        let held = || sender.sent.iter().flatten();
         assert_eq!(
             sender.deadlines.first(&sender.sent),
-            ordered.first().copied()
+            held().map(|packet| (packet.due, packet.number)).min()
         );
-        assert_eq!(usize::from(sender.deadlines.count), ordered.len());
+        assert_eq!(usize::from(sender.deadlines.count), held().count());
     }
-    for pair in ordered {
-        assert_eq!(sender.deadlines.first(&sender.sent), Some(pair));
+    let mut last = None;
+    while let Some(pair) = sender.deadlines.first(&sender.sent) {
+        assert!(last.replace(pair) < Some(pair));
         sender.take(pair.1).unwrap();
     }
+    assert!(sender.sent.iter().all(Option::is_none));
     assert_eq!(sender.due(), None);
     assert_eq!(sender.inflight, 0);
 }

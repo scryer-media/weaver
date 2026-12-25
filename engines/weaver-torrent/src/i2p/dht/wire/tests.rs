@@ -68,7 +68,7 @@ async fn a_dropped_read_loses_no_datagram() {
     let from = DestHash::new([7; 32]);
     let read = |inbound: Inbound| (inbound.carry, inbound.payload);
     for carry in [Carry::Repliable, Carry::Raw] {
-        let mut waiting = ports.recv();
+        let mut waiting = Box::pin(ports.recv());
         assert!(futures::poll!(&mut waiting).is_pending());
         far.deliver(from, 9, carry, b"kept");
         drop(waiting);

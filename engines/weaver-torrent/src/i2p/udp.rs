@@ -47,7 +47,7 @@ use weaver_tunnel::pipe::DialError;
 use crate::network::DestHash;
 use crate::tracker::tracker_comms_udp::{
     ACTION_ANNOUNCE, ACTION_CONNECT, ACTION_ERROR, AnnounceFields, ConnectionId, Random, Request,
-    TransactionId, new_transaction_id, system_random,
+    TransactionId, WireFault, new_transaction_id, system_random,
 };
 
 /// The port our requests leave from and replies come to: i2psnark's, one
@@ -86,6 +86,9 @@ pub enum UdpFault {
     /// The leg bound no datagram port.
     #[error("no datagram port on the route's I2P: {0}")]
     Bind(#[source] DialError),
+    /// The request could not be written.
+    #[error("the request was not written: {0}")]
+    Unwritten(#[source] WireFault),
     /// The leg did not send the request.
     #[error("the request was not sent: {0}")]
     Send(#[source] DialError),
@@ -130,6 +133,7 @@ impl UdpFault {
         match self {
             Self::Refused(said) => Self::Refused(said.said_by(url)),
             fault @ (Self::Bind(_)
+            | Self::Unwritten(_)
             | Self::Send(_)
             | Self::Closed(_)
             | Self::Busy
@@ -148,6 +152,7 @@ impl UdpFault {
             Self::Bind(DialError::I2p(fault)) | Self::Send(DialError::I2p(fault)) => Some(*fault),
             Self::Closed(fault) => *fault,
             Self::Bind(_)
+            | Self::Unwritten(_)
             | Self::Send(_)
             | Self::Busy
             | Self::Random
@@ -327,7 +332,7 @@ impl UdpTrackers {
         let mut buf = [0u8; REQUEST_MAX];
         let len = request
             .serialize(waiting.tid, &mut buf)
-            .expect("a request fits its largest size");
+            .map_err(UdpFault::Unwritten)?;
         loop {
             let port = self.bound().await?;
             self.shared
@@ -496,10 +501,9 @@ impl Shared {
     // Hands a reply to the request whose id it carries, sent to the
     // destination it came from.
     fn deliver(&self, got: Received) {
-        let Some(tid) = got.payload.get(4..8) else {
+        let Some(tid) = word(&got.payload, 4) else {
             return;
         };
-        let tid = TransactionId::from_be_bytes(tid.try_into().expect("four bytes"));
         let mut pending = self.pending.lock();
         let Entry::Occupied(waiter) = pending.entry(tid) else {
             return;
@@ -514,8 +518,7 @@ impl Shared {
 }
 
 fn word(payload: &[u8], at: usize) -> Option<u32> {
-    let bytes = payload.get(at..at + 4)?;
-    Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    Some(u32::from_be_bytes(*payload.get(at..)?.first_chunk()?))
 }
 
 // The reply's action, checked against `expected`; an error reply is the
@@ -573,8 +576,11 @@ impl std::fmt::Display for TrackerMessage {
 /// A connect reply's connection id and its lifetime.
 fn read_connect(payload: &[u8]) -> Result<(ConnectionId, Duration), UdpFault> {
     checked(payload, ACTION_CONNECT)?;
-    let id = payload.get(8..16).ok_or(UdpFault::Unparsed)?;
-    let id = ConnectionId::from_be_bytes(id.try_into().expect("eight bytes"));
+    let id = payload
+        .get(8..)
+        .and_then(<[u8]>::first_chunk)
+        .ok_or(UdpFault::Unparsed)?;
+    let id = ConnectionId::from_be_bytes(*id);
     let lifetime = match payload.get(16..18) {
         Some(secs) => Duration::from_secs(u16::from_be_bytes([secs[0], secs[1]]).into()),
         None => LIFETIME,

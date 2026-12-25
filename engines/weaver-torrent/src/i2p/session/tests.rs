@@ -60,7 +60,6 @@ impl Controls {
         self.state.send_replace(SessionState::Up(LocalSession {
             generation,
             destination: me.clone(),
-            hybrid_requested: false,
         }));
         me
     }
@@ -253,7 +252,6 @@ async fn local_takes_a_new_generation_for_each_session() {
     controls.state.send_replace(SessionState::Up(LocalSession {
         generation,
         destination: third.clone(),
-        hybrid_requested: false,
     }));
     let seen = local
         .wait_for(|now| now.as_ref().is_some_and(|now| now.generation != 2))

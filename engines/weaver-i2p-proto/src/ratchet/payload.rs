@@ -9,6 +9,7 @@ use crate::{
     DestHash,
     i2np::{Header, Message},
 };
+use zeroize::Zeroizing;
 
 pub const MAX_BLOCKS: usize = 128;
 const LIMIT: usize = MAX_WIRE - 24;
@@ -53,6 +54,30 @@ pub fn decode(payload: &[u8]) -> Result<Vec<Block<'_>>> {
 
 pub(super) fn check(data: &[u8], stage: Stage) -> Result<Option<u32>> {
     scan(data, stage, |_| {})
+}
+
+/// One message for the receiver itself, after `date` and before `padding`,
+/// with room for the tag that seals it.
+pub(crate) fn local_clove(
+    date: Option<u32>,
+    message: Message<'_>,
+    padding: Option<&[u8]>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let mut wire = Zeroizing::new(Vec::new());
+    let clove = Block::Clove(message);
+    let mut write = |blocks: &[Block<'_>]| {
+        wire.reserve_exact(encoded_len(blocks)? + 16);
+        append(blocks, &mut wire)
+    };
+    match (date, padding) {
+        (Some(date), Some(padding)) => {
+            write(&[Block::DateTime(date), clove, Block::Padding(padding)])
+        }
+        (Some(date), None) => write(&[Block::DateTime(date), clove]),
+        (None, Some(padding)) => write(&[clove, Block::Padding(padding)]),
+        (None, None) => write(&[clove]),
+    }?;
+    Ok(wire)
 }
 
 /// Build and directory replies permit one local clove only. Unknown

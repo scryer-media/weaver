@@ -23,8 +23,24 @@ fn local(seed: u8) -> Local {
 // One pair, "a=b;", in the Mapping wire form.
 const PAIRS: [u8; 6] = [1, b'a', b'=', 1, b'b', b';'];
 
-fn mapping() -> Mapping<'static> {
-    Mapping::parse(&PAIRS).unwrap()
+// A sender that writes an options field, as Weaver does not.
+fn with_options3(from: DestHash, payload: &[u8]) -> Vec<u8> {
+    let mut out = from.as_bytes().to_vec();
+    out.extend([0, 0x13, 0, 6]);
+    out.extend(PAIRS);
+    out.extend(payload);
+    out
+}
+
+fn with_options2(local: &Local, payload: &[u8]) -> Vec<u8> {
+    let mut out = local.destination().to_vec();
+    let at = out.len();
+    out.extend([0, 0x12, 0, 6]);
+    out.extend(PAIRS);
+    out.extend(payload);
+    let signature = with_target(&mut out, at, TARGET, |region| local.sign(region)).unwrap();
+    out.extend(signature);
+    out
 }
 
 fn gzipped(protocol: u8, from: u16, to: u16, body: &[u8]) -> Vec<u8> {
@@ -203,26 +219,13 @@ fn a_malformed_envelope_is_refused() {
 #[test]
 fn datagram3_is_the_sender_hash_flags_options_and_payload() {
     let from = DestHash::new([3; 32]);
-    let plain = Datagram3::encode(from, None, b"announce").unwrap();
+    let plain = Datagram3::encode(from, b"announce").unwrap();
     let mut expected = vec![3; 32];
     expected.extend([0, 3]);
     expected.extend(b"announce");
     assert_eq!(plain, expected);
 
-    let with = Datagram3::encode(from, Some(mapping()), b"announce").unwrap();
-    let mut expected = vec![3; 32];
-    expected.extend([0, 0x13, 0, 6]);
-    expected.extend(PAIRS);
-    expected.extend(b"announce");
-    assert_eq!(with, expected);
-
-    // An empty mapping is not written, as Java does not write one.
-    let empty = Mapping::parse(&[]).unwrap();
-    assert_eq!(
-        Datagram3::encode(from, Some(empty), b"announce").unwrap(),
-        plain
-    );
-
+    let with = with_options3(from, b"announce");
     let read = Datagram3::decode(&with).unwrap();
     assert_eq!(read.from, from);
     assert_eq!(
@@ -243,7 +246,7 @@ fn datagram3_is_the_sender_hash_flags_options_and_payload() {
 #[test]
 fn datagram3_reads_are_bounded_and_typed() {
     let from = DestHash::new([3; 32]);
-    let good = Datagram3::encode(from, Some(mapping()), b"x").unwrap();
+    let good = with_options3(from, b"x");
 
     assert_eq!(err3(&good[..33]), Error::Size);
     assert!(Datagram3::decode(&good[..34]).is_err());
@@ -272,11 +275,11 @@ fn datagram3_reads_are_bounded_and_typed() {
     reserved[33] |= 0xe0;
     assert_eq!(Datagram3::decode(&reserved).unwrap().payload, b"x");
 
-    let max = Datagram3::encode(from, None, &[0; MAX_BODY - 34]).unwrap();
+    let max = Datagram3::encode(from, &[0; MAX_BODY - 34]).unwrap();
     assert_eq!(max.len(), MAX_BODY);
     assert!(Datagram3::decode(&max).is_ok());
     assert_eq!(
-        Datagram3::encode(from, None, &[0; MAX_BODY - 33]).unwrap_err(),
+        Datagram3::encode(from, &[0; MAX_BODY - 33]).unwrap_err(),
         Error::Size
     );
 }
@@ -285,7 +288,7 @@ fn datagram3_reads_are_bounded_and_typed() {
 fn datagram2_layout_and_signature_follow_the_specification() {
     let local = local(5);
     let payload = b"connect";
-    let wire = Datagram2::encode(&local, TARGET, None, payload).unwrap();
+    let wire = Datagram2::encode(&local, TARGET, payload).unwrap();
     let destination = ed_destination(5);
     assert_eq!(&wire[..391], destination);
     assert_eq!(&wire[391..393], &[0, 2]);
@@ -300,38 +303,32 @@ fn datagram2_layout_and_signature_follow_the_specification() {
         .unwrap();
     let signature = ed25519_dalek::Signature::from_bytes(&wire[400..].try_into().unwrap());
     key.verify_strict(&signed, &signature).unwrap();
-
-    let with = Datagram2::encode(&local, TARGET, Some(mapping()), payload).unwrap();
-    assert_eq!(&with[391..397], &[0, 0x12, 0, 6, 1, b'a']);
-    assert_eq!(&with[397..401], &PAIRS[2..]);
-    assert_eq!(&with[401..408], payload);
 }
 
 #[test]
 fn datagram2_round_trips_for_its_recipient() {
     let local = local(5);
-    for options in [None, Some(mapping())] {
-        let mut wire = Datagram2::encode(&local, TARGET, options, b"connect").unwrap();
+    for (mut wire, options) in [
+        (Datagram2::encode(&local, TARGET, b"connect").unwrap(), None),
+        (with_options2(&local, b"connect"), Some(&b"b"[..])),
+    ] {
         let copy = wire.clone();
         let read = Datagram2::verify(&mut wire, TARGET).unwrap();
         assert_eq!(read.from, ed_destination(5));
         assert_eq!(read.from_hash, local.hash());
         assert_eq!(read.flags.options, options.is_some());
-        assert_eq!(
-            read.options.map(|m| m.get(b"a")),
-            options.map(|_| Some(&b"b"[..]))
-        );
+        assert_eq!(read.options.and_then(|m| m.get(b"a")), options);
         assert_eq!(read.payload, b"connect");
         assert_eq!(wire, copy);
     }
-    let mut empty = Datagram2::encode(&local, TARGET, None, b"").unwrap();
+    let mut empty = Datagram2::encode(&local, TARGET, b"").unwrap();
     assert_eq!(Datagram2::verify(&mut empty, TARGET).unwrap().payload, b"");
 }
 
 #[test]
 fn a_tampered_datagram2_is_refused_and_left_as_it_came() {
     let local = local(5);
-    let good = Datagram2::encode(&local, TARGET, Some(mapping()), b"connect").unwrap();
+    let good = with_options2(&local, b"connect");
     let check = |mut wire: Vec<u8>, target: DestHash| {
         let copy = wire.clone();
         let result = Datagram2::verify(&mut wire, target).map(|_| ());
@@ -387,7 +384,7 @@ fn a_tampered_datagram2_is_refused_and_left_as_it_came() {
 #[test]
 fn datagram2_from_any_signature_type_but_ed25519_or_dsa_is_refused() {
     let local = local(5);
-    let good = Datagram2::encode(&local, TARGET, None, b"connect").unwrap();
+    let good = Datagram2::encode(&local, TARGET, b"connect").unwrap();
     // ECDSA P-256, P-384, P-521, RSA, Ed25519ph and RedDSA.
     for kind in [1u16, 2, 3, 4, 5, 6, 8, 11] {
         let mut other = good.clone();
@@ -408,12 +405,12 @@ fn datagram2_from_any_signature_type_but_ed25519_or_dsa_is_refused() {
 fn datagram2_size_is_bounded_on_send() {
     let local = local(5);
     let room = MAX_BODY - 391 - 2 - 64;
-    let max = Datagram2::encode(&local, TARGET, None, &vec![0; room]).unwrap();
+    let max = Datagram2::encode(&local, TARGET, &vec![0; room]).unwrap();
     assert_eq!(max.len(), MAX_BODY);
     let mut max = max;
     assert!(Datagram2::verify(&mut max, TARGET).is_ok());
     assert_eq!(
-        Datagram2::encode(&local, TARGET, None, &vec![0; room + 1]).unwrap_err(),
+        Datagram2::encode(&local, TARGET, &vec![0; room + 1]).unwrap_err(),
         Error::Size
     );
 }

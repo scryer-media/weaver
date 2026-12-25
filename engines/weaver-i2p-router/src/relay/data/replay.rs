@@ -119,6 +119,18 @@ impl Second {
             *credit = credit.saturating_sub(KEY as u64);
         }
     }
+
+    /// Moves to a new rate: the time so far accrues at the old one, and no
+    /// more than a second's worth of the new one is held.
+    fn apply(&mut self, now: Instant, old: u32, new: u32) {
+        if self.0.is_none() {
+            return;
+        }
+        self.room(now, old);
+        if let Some((_, credit)) = &mut self.0 {
+            *credit = (*credit).min((u64::from(new) + 1) * KEY as u64 - 1);
+        }
+    }
 }
 
 /// Why a key was refused.
@@ -305,6 +317,22 @@ impl Filter {
         let mut filter = Self::with(budget, Class::Relay, 0, LIFETIME, Some(rate as u32))?;
         filter.adaptive = Some(adaptive);
         Ok(filter)
+    }
+
+    /// Takes a new share for the relay data filter. Admission follows it at
+    /// once; the array taking keys stays, and the next is sized for it.
+    pub(super) fn apply(&mut self, now: Instant, bytes_per_second: Option<u64>) {
+        let Some(adaptive) = &mut self.adaptive else {
+            return;
+        };
+        if adaptive.bytes_per_second == bytes_per_second {
+            return;
+        }
+        adaptive.bytes_per_second = bytes_per_second;
+        let rate = adaptive.sizing(&self.budget, self.class).rate as u32;
+        if let Some(old) = self.per_second.replace(rate) {
+            self.second.apply(now, old, rate);
+        }
     }
 
     /// The filter for this router's own inbound endpoints: one array of

@@ -90,6 +90,7 @@ impl Standard {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(msg: Message<'_>) -> Result<Self> {
         let wire = msg
             .encode(Header::Standard, 65535)
@@ -183,20 +184,6 @@ impl Pool {
     /// Data from the authenticated final hop. Only local delivery survives.
     /// The owner and inbound tunnel travel with the message to its consumer.
     /// `replay` is the filter of this router's own inbound endpoints.
-    #[cfg(test)]
-    pub(crate) fn receive(
-        &mut self,
-        env: &impl Env,
-        replay: Keyed<'_>,
-        link: &impl Transport,
-        packet: &mut [u8; 1028],
-        mut deliver: impl FnMut(Owner, TunnelId, Message<'_>),
-    ) -> Result<()> {
-        self.receive_with(env, replay, link, packet, |_, owner, id, item, _| {
-            deliver(owner, id, item)
-        })
-    }
-
     pub(crate) fn receive_with(
         &mut self,
         env: &impl Env,

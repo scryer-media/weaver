@@ -314,11 +314,7 @@ impl SqlRouterStore {
             .await
     }
 
-    pub(super) async fn save_delta<const HISTORY_BATCH: usize>(
-        &self,
-        delta: Delta,
-    ) -> Result<(), StoreFault> {
-        const { assert!(HISTORY_BATCH > 0 && HISTORY_BATCH <= HISTORY_CHECKPOINT_BATCH) }
+    pub(super) async fn save_delta(&self, delta: Delta) -> Result<(), StoreFault> {
         let delta = Arc::new(delta);
         Sql::run_in_transaction(&self.db, WriteLabel::I2pSaveDirectory, move |tx| {
             let delta = delta.clone();
@@ -335,7 +331,7 @@ impl SqlRouterStore {
                 })
                 .await?;
                 HISTORY
-                    .upsert(tx, &delta.history, HISTORY_BATCH, |row| {
+                    .upsert(tx, &delta.history, HISTORY_CHECKPOINT_BATCH, |row| {
                         (
                             row.hash,
                             row.last_used_at,

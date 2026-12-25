@@ -6,7 +6,9 @@
 //! long headers are fresh random u32 values supplied by the caller.
 
 use super::packet::{self, Block, Header, MAX_PACKET};
-use crate::noise::{ChaChaPoly, CryptoError, MlKem, MlKemKey, SymmetricState, X25519, hkdf_sha256};
+use crate::noise::{
+    ChaChaPoly, CryptoError, MlKem, MlKemKey, SectionError, SymmetricState, X25519, hkdf_sha256,
+};
 use zeroize::Zeroizing;
 
 mod confirmed;
@@ -45,6 +47,15 @@ pub enum Error {
 impl From<CryptoError> for Error {
     fn from(_: CryptoError) -> Self {
         Self::Crypto
+    }
+}
+
+impl From<SectionError> for Error {
+    fn from(error: SectionError) -> Self {
+        match error {
+            SectionError::Length => Self::Length,
+            SectionError::Crypto => Self::Crypto,
+        }
     }
 }
 
@@ -269,20 +280,9 @@ fn mix(state: &mut SymmetricState, header: &[u8], ephemeral: &[u8; 32], shared: 
     Ok(())
 }
 
-fn append(state: &mut SymmetricState, wire: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
-    let mut section = Zeroizing::new(Vec::with_capacity(bytes.len() + 16));
-    section.extend_from_slice(bytes);
-    state.encrypt_and_hash(&mut section)?;
-    wire.extend_from_slice(&section);
-    Ok(())
-}
-
-fn decrypt(state: &mut SymmetricState, wire: &mut &[u8], size: usize) -> Result<Vec<u8>> {
-    let (section, remaining) = wire.split_at_checked(size).ok_or(Error::Length)?;
-    let mut bytes = section.to_vec();
-    state.decrypt_and_hash(&mut bytes)?;
-    *wire = remaining;
-    Ok(bytes)
+// A payload is handed over as the bytes it opened to.
+fn open(state: &mut SymmetricState, wire: &mut &[u8], size: usize) -> Result<Vec<u8>> {
+    Ok(std::mem::take(&mut *state.open_section(wire, size)?))
 }
 
 pub struct Initiator {
@@ -334,12 +334,12 @@ impl Initiator {
         wire.extend_from_slice(&x);
         let kem = if let Some((suite, _, _)) = target.kem()? {
             let key = suite.generate()?;
-            append(&mut state, &mut wire, key.public_key()?.as_ref())?;
+            state.seal_section(&mut wire, key.public_key()?.as_ref())?;
             Some(key)
         } else {
             None
         };
-        append(&mut state, &mut wire, payload)?;
+        state.seal_section(&mut wire, payload)?;
         packet::mask(&mut wire, Header::Handshake, &target.intro, &target.intro)?;
         Ok((
             Self {
@@ -390,11 +390,11 @@ impl Initiator {
         let mut rest = &wire[64..];
         if let Some(key) = &self.kem {
             let (_, _, size) = self.target.kem()?.ok_or(Error::Version)?;
-            let ciphertext = decrypt(&mut state, &mut rest, size + 16)?;
+            let ciphertext = state.open_section(&mut rest, size + 16)?;
             state.mix_key(key.decapsulate(&ciphertext)?.as_ref())?;
         }
         let n = rest.len();
-        let payload = decrypt(&mut state, &mut rest, n)?;
+        let payload = open(&mut state, &mut rest, n)?;
         Ok((state, ids, y, payload))
     }
 }
@@ -421,10 +421,10 @@ impl Responder {
         wire.extend_from_slice(&y);
         if let Some((suite, peer)) = self.kem {
             let (ciphertext, shared) = suite.encapsulate(&peer)?;
-            append(&mut self.state, &mut wire, ciphertext.as_ref())?;
+            self.state.seal_section(&mut wire, ciphertext.as_ref())?;
             self.state.mix_key(shared.as_ref())?;
         }
-        append(&mut self.state, &mut wire, payload)?;
+        self.state.seal_section(&mut wire, payload)?;
         packet::mask(
             &mut wire,
             Header::Handshake,

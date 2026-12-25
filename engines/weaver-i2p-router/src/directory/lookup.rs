@@ -69,10 +69,6 @@ impl State {
         }
     }
 
-    pub(super) fn clear(&mut self) {
-        self.pending.clear();
-    }
-
     pub(super) fn expire(&mut self, now_ms: u64) {
         self.pending.retain(|_, p| p.expires > now_ms);
     }
@@ -369,11 +365,6 @@ impl AddressDirectory {
 
     pub fn cancel_lookup(&mut self, request: &Tunnel) -> Result<()> {
         self.records.lookup.remove(&request.handle.token)
-    }
-
-    #[cfg(test)]
-    pub fn expire_lookups(&mut self, now_ms: u64) {
-        self.records.lookup.expire(now_ms);
     }
 
     pub fn finish_lookup(

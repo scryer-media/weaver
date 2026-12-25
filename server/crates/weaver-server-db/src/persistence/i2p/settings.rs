@@ -35,6 +35,42 @@ pub enum Reachability {
     Firewalled,
 }
 
+impl Reachability {
+    /// The choice as it is stored.
+    const fn code(self) -> i32 {
+        match self {
+            Self::Auto => 0,
+            Self::Published => 1,
+            Self::Firewalled => 2,
+        }
+    }
+
+    fn from_code(code: i32) -> I2pResult<Self> {
+        Ok(match code {
+            0 => Self::Auto,
+            1 => Self::Published,
+            2 => Self::Firewalled,
+            _ => return Err(refused()),
+        })
+    }
+}
+
+/// The relay's address family as it is stored.
+const fn family_code(family: Family) -> i64 {
+    match family {
+        Family::V4 => 4,
+        Family::V6 => 6,
+    }
+}
+
+fn family_from_code(code: i64) -> I2pResult<Family> {
+    Ok(match code {
+        4 => Family::V4,
+        6 => Family::V6,
+        _ => return Err(refused()),
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub router: driver::Settings,
@@ -165,11 +201,7 @@ impl Settings {
     fn decode(row: SqlRow) -> I2pResult<Self> {
         let relay = if flag(&row, "relaying")? {
             Some(relay::Options {
-                family: match row.i64("relay_family").map_err(storage)? {
-                    4 => Family::V4,
-                    6 => Family::V6,
-                    _ => return Err(refused()),
-                },
+                family: family_from_code(row.i64("relay_family").map_err(storage)?)?,
                 share_percent: number(&row, "relay_share_percent")?,
                 max_tunnels: number(&row, "relay_max_tunnels")?,
                 stop_after: Duration::from_millis(number(&row, "relay_stop_ms")?),
@@ -201,12 +233,7 @@ impl Settings {
             },
             inherit_inbound: flag(&row, "inherit_inbound")?,
             inherit_outbound: flag(&row, "inherit_outbound")?,
-            reachability: match row.i32("reachability").map_err(storage)? {
-                0 => Reachability::Auto,
-                1 => Reachability::Published,
-                2 => Reachability::Firewalled,
-                _ => return Err(refused()),
-            },
+            reachability: Reachability::from_code(row.i32("reachability").map_err(storage)?)?,
             listen_port: optional(&row, "listen_port")?,
             public_endpoint: match (
                 row.opt_bytes("public_route").map_err(storage)?,
@@ -296,22 +323,9 @@ impl SqlRouterStore {
                 "public_endpoint",
                 Arg::OptText(value.public_endpoint.map(|(_, addr)| addr.to_string())),
             ),
-            (
-                "reachability",
-                Arg::I32(match value.reachability {
-                    Reachability::Auto => 0,
-                    Reachability::Published => 1,
-                    Reachability::Firewalled => 2,
-                }),
-            ),
+            ("reachability", Arg::I32(value.reachability.code())),
             ("relaying", Arg::I32(i32::from(s.relay.is_some()))),
-            (
-                "relay_family",
-                Arg::I64(match r.family {
-                    Family::V4 => 4,
-                    Family::V6 => 6,
-                }),
-            ),
+            ("relay_family", Arg::I64(family_code(r.family))),
             ("relay_share_percent", Arg::I64(r.share_percent.into())),
             ("relay_max_tunnels", Arg::I64(r.max_tunnels.into())),
             ("relay_stop_ms", Arg::I64(r.stop_after.as_millis() as i64)),

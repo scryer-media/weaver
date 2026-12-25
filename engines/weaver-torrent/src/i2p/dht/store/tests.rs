@@ -19,8 +19,8 @@ fn peer(n: u16) -> DestHash {
 fn announces_are_kept_renewed_and_a_seed_stays_one() {
     let now = Instant::now();
     let mut store = PeerStore::default();
-    assert_eq!(store.announce(ih(1), peer(1), true, now), Stored::Added);
-    assert_eq!(store.announce(ih(1), peer(1), false, now), Stored::Renewed);
+    assert_eq!(store.announce(ih(1), peer(1), true, now), Stored::Kept);
+    assert_eq!(store.announce(ih(1), peer(1), false, now), Stored::Kept);
     assert_eq!(store.len(), 1);
     // Still a seed: left out for an asker who wants none.
     assert!(store.peers(&ih(1), &peer(9), true, 0, now).is_empty());
@@ -55,14 +55,14 @@ fn bounds_per_info_hash_in_info_hashes_and_in_all() {
     let now = Instant::now();
     let mut store = PeerStore::default();
     for n in 0..u16::try_from(PEERS_PER_TORRENT).unwrap() {
-        assert_eq!(store.announce(ih(0), peer(n), false, now), Stored::Added);
+        assert_eq!(store.announce(ih(0), peer(n), false, now), Stored::Kept);
     }
     assert_eq!(store.announce(ih(0), peer(999), false, now), Stored::Full);
-    assert_eq!(store.announce(ih(0), peer(0), false, now), Stored::Renewed);
+    assert_eq!(store.announce(ih(0), peer(0), false, now), Stored::Kept);
 
     let mut store = PeerStore::default();
     for n in 0..u16::try_from(TORRENTS).unwrap() {
-        assert_eq!(store.announce(ih(n), peer(0), false, now), Stored::Added);
+        assert_eq!(store.announce(ih(n), peer(0), false, now), Stored::Kept);
     }
     assert_eq!(store.announce(ih(9999), peer(0), false, now), Stored::Full);
     assert_eq!(store.torrents(), TORRENTS);
@@ -70,7 +70,7 @@ fn bounds_per_info_hash_in_info_hashes_and_in_all() {
     let mut store = PeerStore::default();
     for n in 0..u16::try_from(PEERS).unwrap() {
         let stored = store.announce(ih(n / 100), peer(n), false, now);
-        assert_eq!(stored, Stored::Added);
+        assert_eq!(stored, Stored::Kept);
     }
     assert_eq!(store.announce(ih(0), peer(9999), false, now), Stored::Full);
     assert_eq!(

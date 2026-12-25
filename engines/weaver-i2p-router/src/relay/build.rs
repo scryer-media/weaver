@@ -24,30 +24,6 @@ pub(crate) struct Checked {
 pub(crate) type Job = crate::BoxFuture<'static, Result<Box<Checked>>>;
 
 impl Relay {
-    /// The previous hop comes only from the authenticated transport.
-    /// Pause for a worker before reserving a tunnel ID, so cancellation
-    /// leaves no half-installed tunnel.
-    pub async fn request(
-        &mut self,
-        env: &mut impl Env,
-        pool: &mut Pool,
-        link: &impl Transport,
-        message: &Message<'_>,
-    ) -> Result<bool> {
-        self.build(env, pool, link, message, false).await
-    }
-    pub(super) async fn build(
-        &mut self,
-        env: &mut impl Env,
-        pool: &mut Pool,
-        link: &impl Transport,
-        message: &Message<'_>,
-        via_tunnel: bool,
-    ) -> Result<bool> {
-        let checked = self.prepare(env, pool, link, message, via_tunnel)?.await?;
-        self.finish(env, pool, *checked)
-    }
-
     /// Lets the starts that are a second old go, and gives back what the
     /// limiter held for them.
     pub(super) fn end_starts(&mut self, now: Instant) {
@@ -77,6 +53,9 @@ impl Relay {
             .settle(&self.shared.budget, Class::Control, want)?)
     }
 
+    /// The previous hop comes only from the authenticated transport. No
+    /// tunnel ID is reserved until `finish`, so a cancelled job leaves no
+    /// half-installed tunnel.
     pub(crate) fn prepare(
         &mut self,
         env: &impl Env,

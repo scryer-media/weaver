@@ -165,15 +165,6 @@ pub struct Standing {
     pub declined: bool,
 }
 
-impl From<Option<Profile>> for Standing {
-    fn from(profile: Option<Profile>) -> Self {
-        Self {
-            profile,
-            declined: false,
-        }
-    }
-}
-
 /// Refusals in a row since the last accepted build, and when the leave of
 /// the latest runs out. Kept in memory only: a restart forgets it.
 #[derive(Clone, Copy)]
@@ -286,7 +277,8 @@ pub(crate) const MAX_BYTES: usize = sets_bytes(LIMIT, LIMIT, grown_table(LIMIT),
 /// hold one, the least recently used leaving first.
 #[derive(Default)]
 pub(crate) struct History {
-    // None: nothing is charged (a test's history).
+    // None: nothing is charged. An address's own directory keeps no
+    // profiles.
     budget: Option<Budget>,
     charge: Storage,
     entries: Vec<Entry>,
@@ -971,10 +963,7 @@ mod tests {
             budget::Budget,
             directory::Directory,
             sim::Simulation,
-            tunnels::select::{
-                choose,
-                tests::{LOCAL, NOW, peer},
-            },
+            tunnels::select::tests::{LOCAL, NOW, outbound, peer},
         };
         use std::time::UNIX_EPOCH;
 
@@ -1003,7 +992,7 @@ mod tests {
             let at = crate::Env::now(&clock);
             (0..64)
                 .filter(|_| {
-                    let path = choose(dir, LOCAL, 1, env, &budget, |h| {
+                    let path = outbound(dir, LOCAL, 1, env, &budget, |h| {
                         history.standing(&h, seconds, at)
                     })
                     .unwrap();

@@ -85,6 +85,43 @@ pub(super) fn udp_keys(id: &Identity) -> Result<(X25519, [u8; 32])> {
     Ok((X25519::new(secret).map_err(|_| Error::Key)?, *intro))
 }
 
+// What both signed records are built from: the signing seed, the padding
+// and the public keys, the transports' in the form their options carry.
+struct Material<'a> {
+    signing: &'a [u8; 32],
+    padding: &'a [u8; 32],
+    encryption: [u8; 32],
+    ntcp: String,
+    udp: String,
+    intro: String,
+}
+
+fn material(id: &Identity) -> Result<Material<'_>> {
+    let ([_, signing, padding, _], []) = id.keys.as_chunks::<32>() else {
+        return Err(Error::Unreadable);
+    };
+    let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Key);
+    let (udp, intro) = udp_keys(id)?;
+    Ok(Material {
+        signing,
+        padding,
+        encryption: public(&encryption_key(id)?)?,
+        ntcp: I2P.encode(public(&static_key(id)?)?),
+        udp: I2P.encode(public(&udp)?),
+        intro: I2P.encode(intro),
+    })
+}
+
+// The SSU2 post-quantum handshake a packet of this limit carries: a single
+// digit, for peers which do not parse a preference list.
+fn pq(limit: Option<crate::udp::Limit>) -> &'static [u8] {
+    if limit.is_some_and(|limit| limit.bytes() >= 1290) {
+        b"4"
+    } else {
+        b"3"
+    }
+}
+
 /// Outbound only. The route's last published IP is input to the identity
 /// decision, never authority to advertise a reachable listener.
 pub(super) fn sign(
@@ -93,15 +130,14 @@ pub(super) fn sign(
     families: &[u8],
     caps: Option<&crate::Capabilities>,
 ) -> Result<Bytes> {
-    let (fields, []) = id.keys.as_chunks::<32>() else {
-        return Err(Error::Unreadable);
-    };
-    let [_, signing, padding, encryption] = fields else {
-        return Err(Error::Unreadable);
-    };
-    let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Key);
-    let ntcp = I2P.encode(public(&static_key(id)?)?);
-    let encryption_key = public(&X25519::new(encryption).map_err(|_| Error::Key)?)?;
+    let Material {
+        signing,
+        padding,
+        encryption,
+        ntcp,
+        udp,
+        intro,
+    } = material(id)?;
     let ntcp_options: &[(&[u8], &[u8])] =
         &[(b"caps", families), (b"s", ntcp.as_bytes()), (b"v", b"2")];
     let mut addresses = vec![LocalAddress {
@@ -109,9 +145,6 @@ pub(super) fn sign(
         transport: b"NTCP2",
         options: ntcp_options,
     }];
-    let (udp, intro) = udp_keys(id)?;
-    let intro = I2P.encode(intro);
-    let key = I2P.encode(public(&udp)?);
     let limits = [crate::Family::V4, crate::Family::V6].map(|family| {
         caps.and_then(|c| c.family(family))
             .and_then(|f| f.udp_payload_max)
@@ -120,18 +153,12 @@ pub(super) fn sign(
     let mtu = limits.map(|v| v.map(|l| l.mtu().to_string()).unwrap_or_default());
     let options: [[(&[u8], &[u8]); 6]; 2] = std::array::from_fn(|i| {
         let family: &[u8] = if i == 0 { b"4" } else { b"6" };
-        // Single digit for peers which do not parse a preference list.
-        let pq: &[u8] = if limits[i].is_some_and(|v| v.bytes() >= 1290) {
-            b"4"
-        } else {
-            b"3"
-        };
         [
             (b"caps".as_slice(), family),
             (b"i", intro.as_bytes()),
             (b"mtu", mtu[i].as_bytes()),
-            (b"pq", pq),
-            (b"s", key.as_bytes()),
+            (b"pq", pq(limits[i])),
+            (b"s", udp.as_bytes()),
             (b"v", b"2"),
         ]
     });
@@ -146,7 +173,7 @@ pub(super) fn sign(
     }
     let record = LocalRouterInfo {
         published_ms,
-        encryption_key: &encryption_key,
+        encryption_key: &encryption,
         padding,
         addresses: &addresses,
         options: &[
@@ -191,26 +218,25 @@ pub(super) fn reachable(
         .udp_payload_max
         .and_then(|n| crate::udp::Limit::route(family, n))
         .ok_or(Error::Route)?;
-    let [_, signing, padding, _] = id.keys.as_chunks::<32>().0 else {
-        return Err(Error::Unreadable);
-    };
-    let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Key);
-    let ntcp = I2P.encode(public(&static_key(id)?)?);
+    let Material {
+        signing,
+        padding,
+        encryption,
+        ntcp,
+        udp,
+        intro,
+    } = material(id)?;
     let iv = I2P.encode(
         weaver_i2p_proto::noise::hkdf_sha256::<16>(&[], &id.keys, b"Weaver I2P NTCP2 IV v1")
             .map_err(|_| Error::Key)?
             .as_slice(),
     );
-    let (udp, intro) = udp_keys(id)?;
-    let key = I2P.encode(public(&udp)?);
-    let intro = I2P.encode(intro);
     let host = addr.ip().to_string();
     let port = addr.port().to_string();
     let mtu = limit.mtu().to_string();
-    let pq = if limit.bytes() >= 1290 { b"4" } else { b"3" };
     let signed = LocalRouterInfo {
         published_ms,
-        encryption_key: &public(&encryption_key(id)?)?,
+        encryption_key: &encryption,
         padding,
         addresses: &[
             LocalAddress {
@@ -233,8 +259,8 @@ pub(super) fn reachable(
                     (b"i", intro.as_bytes()),
                     (b"mtu", mtu.as_bytes()),
                     (b"port", port.as_bytes()),
-                    (b"pq", pq),
-                    (b"s", key.as_bytes()),
+                    (b"pq", pq(Some(limit))),
+                    (b"s", udp.as_bytes()),
                     (b"v", b"2"),
                 ],
             },

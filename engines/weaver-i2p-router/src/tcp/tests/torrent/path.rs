@@ -33,8 +33,18 @@ impl Transport for Path {
     ) -> std::result::Result<(), tunnels::Error> {
         match self {
             Self::Tcp(t) => t.enqueue(env, wire),
-            Self::Udp(h, id) => h.writable(*id)?.enqueue(env, wire),
+            Self::Udp(h, id) => h
+                .writable(*id)
+                .map_err(|_| tunnels::Error::Full)?
+                .enqueue(env, wire),
         }
+    }
+    fn enqueue_shared(
+        &mut self,
+        env: &impl Env,
+        wire: &Bytes,
+    ) -> std::result::Result<(), tunnels::Error> {
+        self.enqueue(env, wire.to_vec())
     }
 }
 
@@ -57,7 +67,7 @@ impl Path {
             .await
             .unwrap()
             .unwrap();
-        let id = hub.connect(&mut Lab, peer, None).await.unwrap();
+        let id = hub.start_connect(&mut Lab, peer, None).unwrap();
         match hub.next(&mut Lab).await.unwrap() {
             Event::Connected { id: live, .. } => assert_eq!(id, live),
             Event::Ended { reason, .. } => panic!("SSU2 establishment: {reason}"),

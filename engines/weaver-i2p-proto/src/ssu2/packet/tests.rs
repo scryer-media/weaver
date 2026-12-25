@@ -59,7 +59,9 @@ fn data_packet_authenticates_header_and_little_endian_packet_number() {
         count: 2,
         ranges: &[1, 2, 2, 3],
     };
-    let mut wire = cipher.seal(123, 0x01020304, true, &[ack]).unwrap();
+    let mut wire = cipher
+        .seal_payload(123, 0x01020304, true, &encode(&[ack]).unwrap())
+        .unwrap();
     assert_eq!(destination(&wire, &INTRO), Ok(123));
     let mut plain = wire.clone();
     mask(&mut plain, Header::Short, &INTRO, &HEADER).unwrap();
@@ -110,13 +112,15 @@ fn tiny_data_is_padded_once_and_allocation_is_bounded() {
     }
     let largest = Block::Padding(&[0; MAX_DATA - 3]);
     assert_eq!(
-        cipher.seal(5, 9, false, &[largest]).unwrap().len(),
+        cipher
+            .seal_payload(5, 9, false, &encode(&[largest]).unwrap())
+            .unwrap()
+            .len(),
         MAX_PACKET
     );
+    let over = encode(&[Block::Padding(&[0; MAX_DATA - 2])]).unwrap();
     assert_eq!(
-        cipher
-            .seal(5, 10, false, &[Block::Padding(&[0; MAX_DATA - 2])])
-            .err(),
+        cipher.seal_payload(5, 10, false, &over).err(),
         Some(Error::Size)
     );
     assert_eq!(blocks(&[0; MAX_PAYLOAD + 1]).err(), Some(Error::Size));

@@ -34,6 +34,7 @@ struct Assembly {
     _permit: Charge,
 }
 
+#[derive(Default)]
 pub(super) struct Table {
     entries: HashMap<Key, Box<Assembly>>,
     tunnels: HashMap<u32, Vec<u32>>,
@@ -41,8 +42,9 @@ pub(super) struct Table {
     tail: Option<Key>,
     retained: usize,
     pub(super) evictions: u64,
-    // The maps' charge, in steps of INDEX_STEP up to the limit. Grown as
-    // assemblies begin; given back down to twice the use, with the maps
+    // The two maps grow with the assemblies held, charged separately from
+    // live fragment buffers, in steps of INDEX_STEP up to the limit. Grown
+    // as assemblies begin; given back down to twice the use, with the maps
     // shrunk, once a quarter or less is used, and wholly when none is.
     index: Option<Charge>,
 }
@@ -53,21 +55,6 @@ fn limit(budget: &Budget) -> usize {
 }
 
 impl Table {
-    pub(super) fn new(budget: &Budget) -> Result<Self> {
-        // The two maps grow with the assemblies held and are charged as
-        // they grow, separately from live fragment buffers.
-        let _ = budget;
-        Ok(Self {
-            entries: HashMap::new(),
-            tunnels: HashMap::new(),
-            head: None,
-            tail: None,
-            retained: 0,
-            evictions: 0,
-            index: None,
-        })
-    }
-
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         self.head.map(|k| self.entries[&k].until)
     }
