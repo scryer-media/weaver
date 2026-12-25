@@ -3076,6 +3076,12 @@ export const nextPt: LocaleDictionary = {
     "O que foi pesquisado nela é esquecido.",
   "next.crossSeed.announce": "Anúncio",
   "next.crossSeed.lastSweep": "Última passagem",
+  "next.crossSeed.routeNotSaved": "Nenhuma rota guardada",
+  "next.crossSeed.lastFault": "Última falha",
+  "next.crossSeed.nextAttempt": "Próxima tentativa {{time}}",
+  "next.crossSeed.status.UNREAD": "Não foi possível ler a resposta",
+  "next.crossSeed.decision.UNREADABLE":
+    "Não é possível abrir o ficheiro torrent",
   "next.crossSeed.snoozedUntil": "Em pausa até {{time}}",
   "next.crossSeed.status.OK": "Responde",
   "next.crossSeed.status.RATE_LIMITED": "Demasiados pedidos",

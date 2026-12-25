@@ -33,7 +33,7 @@ impl TorrentFile {
     }
 
     pub(crate) fn end(&self) -> u64 {
-        self.offset + self.length
+        self.offset.saturating_add(self.length)
     }
 }
 
@@ -100,16 +100,15 @@ impl Torrent {
         (0u32..).zip(&self.files).filter(|(_, file)| !file.padding)
     }
 
-    pub(crate) fn file(&self, index: u32) -> &TorrentFile {
-        &self.files[index as usize]
+    pub(crate) fn file(&self, index: u32) -> Option<&TorrentFile> {
+        self.files.get(index as usize)
     }
 
     // The pieces the file at `index` has bytes in.
     pub(crate) fn pieces_of(&self, index: u32) -> Range<u64> {
-        let file = self.file(index);
-        if file.length == 0 {
+        let Some(file) = self.file(index).filter(|file| file.length > 0) else {
             return 0..0;
-        }
+        };
         file.offset / self.piece_length..file.end().div_ceil(self.piece_length)
     }
 }

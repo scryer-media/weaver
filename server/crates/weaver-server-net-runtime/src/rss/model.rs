@@ -12,6 +12,8 @@ use tracing::warn;
 use weaver_server_ingest::ingest::classify::{Kind, classify};
 use weaver_server_rss::rss::record::{RssFeedRow, RssRuleRow};
 
+use super::search_feed::{SaidHash, SearchItem};
+
 pub(crate) use weaver_server_rss::rss::model::RssFeedSchedule;
 pub const RSS_SYNC_TICK_SECS: u64 = 60;
 pub const RSS_SEEN_RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
@@ -230,29 +232,14 @@ pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, FeedFault> {
 
 // The items of an answer to a search: as a feed's, with the size
 // and the hash it states of each.
-pub(super) fn parse_search_entries(
-    xml: &[u8],
-) -> Result<Vec<super::search_feed::SearchItem>, FeedFault> {
+pub(super) fn parse_search_entries(xml: &[u8]) -> Result<Vec<SearchItem>, FeedFault> {
     parse_entries(xml, |entry| {
-        let v1 = entry.infohash.as_deref().and_then(v1_hash);
+        let hash = entry.infohash.as_deref().and_then(SaidHash::read);
         let stated = entry.stated_size.or(entry.size).filter(|size| *size > 0);
         let mut item = feed_item_from_entry(entry);
         item.size_bytes = item.size_bytes.filter(|size| *size > 0).or(stated);
-        super::search_feed::SearchItem { item, v1 }
+        SearchItem { item, hash }
     })
-}
-
-// A v1 info hash as a feed writes it, in hex.
-fn v1_hash(text: &str) -> Option<[u8; 20]> {
-    let text = text.trim();
-    if text.len() != 40 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut hash = [0; 20];
-    for (byte, digits) in hash.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-        *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
-    }
-    Some(hash)
 }
 
 fn parse_entries<T>(xml: &[u8], made: impl Fn(ParsedFeedEntry) -> T) -> Result<Vec<T>, FeedFault> {

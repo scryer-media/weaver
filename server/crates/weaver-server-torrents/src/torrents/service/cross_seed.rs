@@ -22,9 +22,9 @@ use weaver_server_torrent_store::torrents::cross_place::{
     self, InPlace, Links, OnMount, Placement, ToPlace, tracker_dir,
 };
 use weaver_server_torrent_store::torrents::cross_seed::{
-    CrossSeedQueries, SourceRefusal, StoredTorrents, ToProve,
+    CrossSeedQueries, Lookup, SourceRefusal, StoredTorrents, ToProve,
 };
-use weaver_server_torrent_store::torrents::file_index::TorrentFileIndexQueries;
+use weaver_server_torrent_store::torrents::file_index::{FilesOf, TorrentFileIndexQueries};
 use weaver_server_torrent_store::torrents::files::Files;
 use weaver_server_torrent_store::torrents::metainfo::names_under;
 use weaver_server_torrent_store::torrents::snatches::{CrossSeedSnatches, SnatchMade};
@@ -463,6 +463,15 @@ fn stays(source: &Live, proven: &Proven, there: &InPlace) -> bool {
         })
 }
 
+// Whether `source` is as it was when `proven` was: complete and checked, on
+// the same files, and neither moving nor on its way out.
+fn still_whole(source: &Live, proven: &Proven) -> bool {
+    source.moving.is_none()
+        && standing(source).is_some_and(|standing| {
+            standing.state == SearcheeState::Complete && Arc::ptr_eq(&standing.files, &proven.files)
+        })
+}
+
 // What of a torrent's a proof goes by, as it stands.
 struct Standing {
     state: SearcheeState,
@@ -673,19 +682,25 @@ impl TorrentService {
         // Asked before the lookup: one indexed between the two is found.
         looked.waits_on_index = !self.files_are_indexed().await?;
         let alike = Arc::clone(&candidate);
-        let found = self
-            .db(move |db| find(&StoredTorrents(db), &alike, mode, None))
+        // Those that are whole first, and by a lookup of their own: however
+        // many are still fetching, none is in the way of one that is not,
+        // and one of them may be waited for.
+        let [ended, unfinished] = self
+            .db(move |db| {
+                let of = |of| find(&Lookup { db, of }, &alike, mode, None);
+                Ok([of(FilesOf::Ended)?, of(FilesOf::Unfinished)?])
+            })
             .await
             .map_err(CrossSeedFailure::store)?;
-        let more = found.more;
+        let more = ended.more || unfinished.more;
         let unseen = if looked.waits_on_index {
             Some(Unseen::Indexing)
         } else {
-            (found.unread > 0).then_some(Unseen::Unread)
+            (ended.unread > 0 || unfinished.unread > 0).then_some(Unseen::Unread)
         };
         let mut nothing = CameToNothing::default();
         let mut matched = Vec::new();
-        for examined in found.examined {
+        for examined in ended.examined.into_iter().chain(unfinished.examined) {
             match examined.decision {
                 Decision::MatchedExactly(pairing)
                 | Decision::MatchedByLength(pairing)
@@ -978,9 +993,9 @@ impl TorrentService {
             // Heard from before the attempt, so none that ends meanwhile is
             // missed.
             let ended = self.inner.placing.ended();
-            let (to_place, links) = (Arc::clone(&to_place), Arc::clone(&links));
+            let (to_place, by) = (Arc::clone(&to_place), Arc::clone(&links));
             let placed = self
-                .db(move |db| Ok(to_place.run(&*links, &StoredTorrents(db))))
+                .db(move |db| Ok(to_place.run(&*by, &StoredTorrents(db))))
                 .await
                 .map_err(CrossSeedFailure::store)?;
             match placed {
@@ -997,7 +1012,7 @@ impl TorrentService {
                     self.duplicate(parsed.hashes).await?;
                 }
                 Err(refusal) if refusal.is_no_link() && proven.start == CrossSeedStart::Seeds => {
-                    let torrent = self.add_in_place(&adding).await?;
+                    let torrent = self.add_in_place(&adding, links).await?;
                     return Ok(self.cross_seeded(torrent, &adding, LinkKind::InPlace).await);
                 }
                 Err(refusal) => return Err(proven.not_placed(refusal)),
@@ -1009,14 +1024,32 @@ impl TorrentService {
             ..self.cross_seed_record(&adding, link)
         };
         let held = held_at(&record, held_tops(current_names(&parsed.layout, &renamed))).await;
-        let inserted = self
-            .insert(record, &parsed.trackers, Some(held), adding.begins(renamed))
-            .await;
+        let inserted = {
+            // Under the lock its source's removal and move begin under, and
+            // its pieces are given up: the row is there before any of them.
+            let live = self.inner.live.lock().await;
+            if live
+                .get(&proven.source)
+                .is_some_and(|source| still_whole(source, &proven))
+            {
+                let begins = adding.begins(renamed);
+                Some(
+                    self.insert(record, &parsed.trackers, Some(held), begins)
+                        .await,
+                )
+            } else {
+                None
+            }
+        };
         let torrent = match inserted {
-            Ok(torrent) => torrent,
-            Err(why) => {
+            Some(Ok(torrent)) => torrent,
+            Some(Err(why)) => {
                 undo(placement).await;
                 return Err(self.not_inserted(why).await.into());
+            }
+            None => {
+                undo(placement).await;
+                return Err(proven.not_placed(PlaceRefusal::SourceClosed));
             }
         };
         let placement = stored(placement).await;
@@ -1126,7 +1159,11 @@ impl TorrentService {
     // is the source's; where the source's files sit in a folder others share,
     // its files are there and it has no folder of its own, as any torrent
     // added there. Nothing of one refused is left.
-    async fn add_in_place(&self, adding: &Adding<'_>) -> Result<Live, CrossSeedRefusal> {
+    async fn add_in_place(
+        &self,
+        adding: &Adding<'_>,
+        links: Arc<dyn Links>,
+    ) -> Result<Live, CrossSeedRefusal> {
         let Adding { parsed, proven, .. } = *adding;
         let (layout, files) = (Arc::clone(&parsed.layout), Arc::clone(&proven.files));
         let (pairs, missing) = (
@@ -1134,7 +1171,7 @@ impl TorrentService {
             proven.pairing.missing().to_vec(),
         );
         let looked = tokio::task::spawn_blocking(move || {
-            cross_place::in_place(&layout, &pairs, &missing, &files)
+            cross_place::in_place(&*links, &layout, &pairs, &missing, &files)
         })
         .await
         .map_err(CrossSeedFailure::stopped)?;
@@ -1144,10 +1181,13 @@ impl TorrentService {
         // Whether the source's files are in a folder that is not its own.
         let shared = {
             let live = self.inner.live.lock().await;
-            match live.get(&proven.source) {
-                Some(source) if stays(source, proven, &there) => source.record.files_dir.is_some(),
-                Some(_) | None => return Err(changing()),
-            }
+            live.get(&proven.source)
+                .filter(|source| stays(source, proven, &there))
+                .map(|source| source.record.files_dir.is_some())
+        };
+        let Some(shared) = shared else {
+            undo_in_place(there).await;
+            return Err(changing());
         };
         let dir = there.dir.to_string();
         let mut record = self.cross_seed_record(adding, LinkKind::InPlace);
@@ -1165,7 +1205,7 @@ impl TorrentService {
             if source.is_some_and(|source| {
                 stays(source, proven, &there) && source.record.files_dir.is_some() == shared
             }) {
-                let begins = adding.begins(there.renamed);
+                let begins = adding.begins(there.renamed.clone());
                 let trackers = &parsed.trackers;
                 Some(self.insert(record, trackers, Some(held), begins).await)
             } else {
@@ -1174,8 +1214,14 @@ impl TorrentService {
         };
         match inserted {
             Some(Ok(torrent)) => Ok(torrent),
-            Some(Err(why)) => Err(self.not_inserted(why).await.into()),
-            None => Err(changing()),
+            Some(Err(why)) => {
+                undo_in_place(there).await;
+                Err(self.not_inserted(why).await.into())
+            }
+            None => {
+                undo_in_place(there).await;
+                Err(changing())
+            }
         }
     }
 
@@ -1343,5 +1389,13 @@ async fn undo(placement: Placement) {
     let dir = placement.dir.clone();
     if let Err(error) = tokio::task::spawn_blocking(move || placement.undo()).await {
         tracing::warn!(dir = %dir, %error, "the files of a cross-seed that was not added stay");
+    }
+}
+
+// The same of what was made for one in place.
+async fn undo_in_place(there: InPlace) {
+    let dir = there.dir.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || there.undo()).await {
+        tracing::warn!(dir = %dir, %error, "the files made for a cross-seed that was not added stay");
     }
 }

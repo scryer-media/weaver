@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Which complete torrents are of a name. What a torrent's name is compared by
+// Which torrents are of a name. What a torrent's name is compared by
 // (`weaver_server_cross_seed::title`) is kept beside it as a digest and
 // written with it, so a release that is announced by name is looked up in an
 // index. The name of a torrent of one file may end as the file's does, which
@@ -19,11 +19,24 @@ use super::file_index::totals_about;
 use super::persistence::update_column_tx;
 use super::queries::{TorrentDatabase, count};
 
-/// The complete torrents that have either of two keys, as either of theirs,
-/// and are not on their way out; `sized` ones, those whose total is within a
-/// range. Each of the four is a range of an index in order, and they are
-/// merged: nothing is sorted.
-pub fn by_title_sql(sized: bool) -> String {
+/// How far the torrents looked for are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// Their download ended.
+    Complete,
+    /// It did not end yet.
+    Unfinished,
+}
+
+/// The torrents that are `held` so and have either of two keys, as either of
+/// theirs, and are not on their way out; `sized` ones, those whose total is
+/// within a range. Each of the four is a range of an index in order, and they
+/// are merged: nothing is sorted.
+pub fn by_title_sql(held: Held, sized: bool) -> String {
+    let ended = match held {
+        Held::Complete => "IS NOT NULL",
+        Held::Unfinished => "IS NULL",
+    };
     let total = if sized {
         " AND total_length BETWEEN {} AND {}"
     } else {
@@ -33,7 +46,7 @@ pub fn by_title_sql(sized: bool) -> String {
         format!(
             "SELECT job_id FROM torrents \
               WHERE {column} = {{}}{total} \
-                AND completed_at_ms IS NOT NULL AND retiring IS NULL"
+                AND completed_at_ms {ended} AND retiring IS NULL"
         )
     };
     let each = KEYED_BY.map(of).join(" UNION ");
@@ -93,6 +106,38 @@ pub trait TorrentTitleQueries {
         size: Option<u64>,
         limit: usize,
     ) -> Result<Vec<JobId>, StateError>;
+    /// Whether [`Self::torrents_titled`] would have one, were the downloads
+    /// under way ended.
+    fn unfinished_torrent_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError>;
+}
+
+fn titled<T: TorrentDatabase + ?Sized>(
+    db: &T,
+    held: Held,
+    name: &str,
+    size: Option<u64>,
+    limit: usize,
+) -> Result<Vec<JobId>, StateError> {
+    let Some(whole) = key_of(whole(name)) else {
+        return Ok(Vec::new());
+    };
+    let stem = key_of(stem(name)).unwrap_or(whole);
+    let about = size.map(|size| <[i64; 2]>::from(totals_about(size)));
+    let mut args = Vec::with_capacity(3 * KEYED_BY.len() + 1);
+    for key in [whole, whole, stem, stem] {
+        args.push(SqlArg::Bytes(key.to_vec()));
+        args.extend(about.into_iter().flatten().map(SqlArg::I64));
+    }
+    args.push(SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
+    let sql = by_title_sql(held, about.is_some());
+    let datastore = db.borrow().datastore();
+    db.borrow().run_sql_blocking_read(async move {
+        SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
+            .await?
+            .iter()
+            .map(|row| count(row, TorrentColumn::JobId).map(JobId))
+            .collect()
+    })
 }
 
 impl<T: TorrentDatabase> TorrentTitleQueries for T {
@@ -102,25 +147,10 @@ impl<T: TorrentDatabase> TorrentTitleQueries for T {
         size: Option<u64>,
         limit: usize,
     ) -> Result<Vec<JobId>, StateError> {
-        let Some(whole) = key_of(whole(name)) else {
-            return Ok(Vec::new());
-        };
-        let stem = key_of(stem(name)).unwrap_or(whole);
-        let about = size.map(|size| <[i64; 2]>::from(totals_about(size)));
-        let mut args = Vec::with_capacity(3 * KEYED_BY.len() + 1);
-        for key in [whole, whole, stem, stem] {
-            args.push(SqlArg::Bytes(key.to_vec()));
-            args.extend(about.into_iter().flatten().map(SqlArg::I64));
-        }
-        args.push(SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
-        let sql = by_title_sql(about.is_some());
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
-                .await?
-                .iter()
-                .map(|row| count(row, TorrentColumn::JobId).map(JobId))
-                .collect()
-        })
+        titled(self, Held::Complete, name, size, limit)
+    }
+
+    fn unfinished_torrent_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError> {
+        titled(self, Held::Unfinished, name, size, 1).map(|titled| !titled.is_empty())
     }
 }

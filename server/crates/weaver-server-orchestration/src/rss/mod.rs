@@ -6,7 +6,9 @@
 pub use weaver_server_composition::rss::*;
 
 mod announcing;
+mod holding;
 mod matching;
+mod owned;
 mod poller;
 mod searching;
 pub mod service;

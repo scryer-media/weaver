@@ -7,7 +7,12 @@ use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::settings::model::CrossSeedMatch;
 use weaver_server_core::torrents::TorrentRecord;
 use weaver_server_core::torrents::model::{CrossSeed, CrossSeedOrigin, LinkKind};
-use weaver_server_core::torrents::snatches::{CrossSeedSnatches, SnatchDecision, SnatchKey};
+use weaver_server_core::torrents::persistence::{
+    BeginsWith, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
+};
+use weaver_server_core::torrents::snatches::{
+    CrossSeedSnatches, Skip, SnatchDecision, SnatchKey, SnatchMade,
+};
 
 use super::*;
 
@@ -238,8 +243,12 @@ async fn the_items_asked_for_are_paged_newest_first() {
                     origin_id: 5,
                     guid_hash: [item; 32],
                 },
-                SnatchDecision::NoSizeAlike,
-                1_000 + i64::from(item / 3),
+                Skip {
+                    decision: SnatchDecision::NoSizeAlike,
+                    at: 1_000 + i64::from(item / 3),
+                    next: (item == 6).then_some(1_900),
+                },
+                1_002,
             )
             .unwrap();
     }
@@ -249,7 +258,7 @@ async fn the_items_asked_for_are_paged_newest_first() {
             data(
                 rig.execute(&format!(
                     "{{ crossSeedSnatches{arguments} {{ nextCursor \
-                     items {{ state decision at origin feedId attempts }} }} }}"
+                     items {{ state decision at origin feedId attempts nextAttemptAt madeJobId }} }} }}"
                 ))
                 .await,
             )["crossSeedSnatches"]
@@ -269,8 +278,11 @@ async fn the_items_asked_for_are_paged_newest_first() {
             "origin": "FEED",
             "feedId": 5,
             "attempts": 0,
+            "nextAttemptAt": "1970-01-01T00:31:40+00:00",
+            "madeJobId": null,
         })
     );
+    assert_eq!(every[1]["nextAttemptAt"], Value::Null);
 
     let mut paged = Vec::new();
     let mut arguments = "(first: 2)".to_owned();
@@ -283,6 +295,65 @@ async fn the_items_asked_for_are_paged_newest_first() {
         arguments = format!("(first: 2, after: \"{next}\")");
     }
     assert_eq!(paged, every);
+}
+
+// The torrent made for an item is named while it is here, and not after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_names_the_torrent_made_for_it() {
+    let (rig, source, _) = rig_with_cross_seeds(0).await;
+    let db = &rig.harness.db;
+    let key = SnatchKey {
+        origin: CrossSeedOrigin::Feed,
+        origin_id: 5,
+        guid_hash: [1; 32],
+    };
+    assert_eq!(db.begin_snatch(key, 1).unwrap(), None);
+    db.keep_snatch(key, b"d4:infodee", 1).unwrap();
+    let record = db.get_torrent(JobId(source)).unwrap().unwrap();
+    let made = TorrentRecord {
+        job_id: JobId(source + 1),
+        infohash_v1: Some([9; 20]),
+        ..record
+    };
+    let snatch = Some(SnatchMade {
+        key,
+        decision: SnatchDecision::Added,
+    });
+    db.insert_placed_torrent(
+        &made,
+        &[],
+        None,
+        BeginsWith {
+            snatch,
+            ..BeginsWith::default()
+        },
+    )
+    .unwrap();
+    let read = async || {
+        let page = data(
+            rig.execute("{ crossSeedSnatches { items { decision madeJobId } } }")
+                .await,
+        );
+        page["crossSeedSnatches"]["items"][0].clone()
+    };
+    let added = |made: Value| serde_json::json!({"decision": "ADDED", "madeJobId": made});
+    assert_eq!(read().await, added(made.job_id.0.into()));
+    db.delete_torrent(made.job_id).unwrap();
+    assert_eq!(read().await, added(Value::Null));
+}
+
+// What the items came to is read with any key, and not by a running script,
+// whose token reads its own job alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_script_does_not_read_the_items_asked_for() {
+    let rig = rig().await;
+    let query = "{ crossSeedSnatches { items { at } } }";
+    let refused = rig.execute_as_key(query, CallerScope::ScriptRun).await;
+    assert_eq!(
+        code(&refused).as_deref(),
+        Some("NOT_ALLOWED_FOR_SCRIPT_RUN")
+    );
+    data(rig.execute_as_key(query, CallerScope::Read).await);
 }
 
 // However many are asked for, a page is at most 500.
@@ -300,7 +371,11 @@ async fn a_page_of_items_asked_for_is_bounded() {
                     origin_id: 5,
                     guid_hash,
                 },
-                SnatchDecision::NoSize,
+                Skip {
+                    decision: SnatchDecision::NoSize,
+                    at: 1_000,
+                    next: None,
+                },
                 1_000,
             )
             .unwrap();

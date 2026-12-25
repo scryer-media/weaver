@@ -1135,6 +1135,22 @@ enum CrossSeedSearchMethod {
 }
 
 """
+Whether the search sources can be asked, on the cross-seed search route
+and no other.
+"""
+enum CrossSeedSearchRoute {
+	OPEN
+	"""
+	No route was saved for it: nothing is asked before one is.
+	"""
+	NOT_SAVED
+	"""
+	Its route is closed, down or being changed.
+	"""
+	DOWN
+}
+
+"""
 A source searched for cross-seeds, and the request it is asked with.
 `{query}` in the URL, a header value or the body stands for the words
 searched for, and `{key}` for the secret.
@@ -1164,6 +1180,23 @@ type CrossSeedSearchSource {
 	the first.
 	"""
 	lastSweepAt: DateTime
+	"""
+	The last time it gave no answer since its request or secret was
+	changed; null for none. A later answer leaves it.
+	"""
+	lastFault: CrossSeedSearchSourceFault
+}
+
+"""
+A time a search source gave no answer.
+"""
+type CrossSeedSearchSourceFault {
+	status: CrossSeedSearchSourceStatus!
+	"""
+	The HTTP status of an HTTP error.
+	"""
+	httpStatus: Int
+	at: DateTime!
 }
 
 """
@@ -1263,6 +1296,14 @@ enum CrossSeedSearchSourceStatus {
 	It refused the request.
 	"""
 	REFUSED
+	"""
+	Its answer could not be gone through.
+	"""
+	UNREAD
+	"""
+	One this version does not know.
+	"""
+	UNKNOWN
 }
 
 """
@@ -1316,6 +1357,15 @@ type CrossSeedSnatch {
 	How many times its .torrent was asked for.
 	"""
 	attempts: Int!
+	"""
+	From when on it may be asked for or looked at again; null when it is
+	not to be, or its .torrent came.
+	"""
+	nextAttemptAt: DateTime
+	"""
+	The torrent added for it; null for none, or one removed since.
+	"""
+	madeJobId: Int
 }
 
 """
@@ -1383,6 +1433,10 @@ enum CrossSeedSnatchDecision {
 	What it links to is no .torrent.
 	"""
 	NOT_A_TORRENT
+	"""
+	Its .torrent is kept, and does not open with this instance's key.
+	"""
+	UNREADABLE
 	"""
 	Its .torrent is larger than one may be.
 	"""
@@ -5302,7 +5356,7 @@ type MutationRoot {
 	addCrossSeedSearchSource(input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
 	Change a search source. One given another request or secret is no
-	longer snoozed.
+	longer snoozed, and its last fault is forgotten.
 	"""
 	updateCrossSeedSearchSource(id: Int!, input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
@@ -13346,6 +13400,11 @@ type TorrentSettings {
 	here.
 	"""
 	crossSeedSearch: Boolean!
+	"""
+	Whether the search sources can be asked on the cross-seed search
+	route.
+	"""
+	crossSeedSearchRoute: CrossSeedSearchRoute!
 }
 
 input TorrentSettingsInput {

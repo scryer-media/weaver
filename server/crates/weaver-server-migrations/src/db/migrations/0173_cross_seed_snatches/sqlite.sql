@@ -32,7 +32,8 @@ CREATE TABLE cross_seed_snatches (
     at           INTEGER NOT NULL,
     PRIMARY KEY (origin, origin_id, guid_hash)
 );
-CREATE INDEX idx_cross_seed_snatches_at ON cross_seed_snatches (at);
+CREATE INDEX idx_cross_seed_snatches_at
+    ON cross_seed_snatches (at DESC, origin, origin_id, guid_hash);
 
 CREATE TABLE cross_seed_snatch_metainfo (
     origin    TEXT NOT NULL,

@@ -984,6 +984,24 @@ fn a_folder_taken_under_shared_ones_is_refused_and_leaves_nothing_made() {
     assert!(!root.join("new").exists());
 }
 
+// A shared folder's name that is a link is no folder there: nothing is made
+// where it leads.
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_shared_folders_place_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = Location::local(temp.path().join("complete"));
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(root.as_ref() as &std::path::Path).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("cross-seed")).unwrap();
+    for shared in [&["cross-seed"][..], &["cross-seed", "one"]] {
+        let refused = make_under_shared_dirs(&root, shared, "a", JobId(1)).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::NotADirectory);
+    }
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
 // The mark of a folder unfinished goes with its marker, and comes off only
 // for the job the marker names; alone, it says nothing of whose it is.
 #[test]

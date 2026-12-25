@@ -32,8 +32,37 @@ pub enum AnswerFault {
 #[derive(Debug, Clone)]
 pub struct SearchItem {
     pub item: FeedItem,
-    /// The v1 hash of the torrent, when the source says it.
-    pub v1: Option<[u8; 20]>,
+    /// The hash of the torrent, when the source says it.
+    pub hash: Option<SaidHash>,
+}
+
+/// A torrent's hash, as a source says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaidHash {
+    /// Its v1 hash, or the first bytes of its v2 one.
+    Short([u8; 20]),
+    V2([u8; 32]),
+}
+
+impl SaidHash {
+    // The hash `text` is, in hex.
+    pub(super) fn read(text: &str) -> Option<Self> {
+        let digits = text.trim().as_bytes();
+        match digits.len() {
+            40 => from_hex(digits).map(Self::Short),
+            64 => from_hex(digits).map(Self::V2),
+            _ => None,
+        }
+    }
+}
+
+fn from_hex<const N: usize>(digits: &[u8]) -> Option<[u8; N]> {
+    let mut hash = [0; N];
+    for (byte, digits) in hash.iter_mut().zip(digits.as_chunks::<2>().0) {
+        let [high, low] = digits.map(|digit| char::from(digit).to_digit(16));
+        *byte = u8::try_from(high? * 16 + low?).ok()?;
+    }
+    Some(hash)
 }
 
 fn local(name: &str) -> &str {
@@ -175,8 +204,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(results[0].item.size_bytes, Some(300));
-        assert_eq!(results[0].v1.unwrap()[..3], [0x00, 0x11, 0x22]);
+        assert_eq!(
+            results[0].hash,
+            SaidHash::read("00112233445566778899aabbccddeeff00112233")
+        );
         assert_eq!(results[1].item.size_bytes, Some(400));
-        assert_eq!(results[1].v1, None);
+        assert_eq!(results[1].hash, None);
+        assert_eq!(
+            SaidHash::read(&"0a".repeat(20)),
+            Some(SaidHash::Short([10; 20]))
+        );
+        assert_eq!(
+            SaidHash::read(&"0A".repeat(32)),
+            Some(SaidHash::V2([10; 32]))
+        );
+        for none in ["", "0a", "+a".repeat(20).as_str(), "é".repeat(20).as_str()] {
+            assert_eq!(SaidHash::read(none), None, "{none}");
+        }
     }
 }

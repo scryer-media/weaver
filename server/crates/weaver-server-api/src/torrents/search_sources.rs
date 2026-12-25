@@ -12,20 +12,22 @@ use async_graphql::{
 };
 use chrono::{DateTime, Utc};
 use weaver_server_core::Database;
+use weaver_server_core::proxies::{Consumer, LegPath, ProxiesPersistenceQueries};
 use weaver_server_core::rss::SearchSourceFault;
 use weaver_server_core::rss::search_request::{
     MAX_BODY_BYTES, MAX_HEADER_NAME_BYTES, MAX_HEADER_VALUE_BYTES, MAX_HEADERS, MAX_NAME_CHARS,
     MAX_URL_BYTES, RequestTemplate, TemplateFault, is_secret,
 };
 use weaver_server_core::torrents::search_sources::{
-    AddedSource, CrossSeedSearchSources, EditedSource, MAX_SEARCH_SOURCES, SearchHeader,
-    SearchMethod, SearchParts, SearchSource, SearchSourceEdit, SearchSourceState, SecretEdit,
-    SourceSecret,
+    AddedSource, CrossSeedSearchSources, EditedSource, LastFault, MAX_SEARCH_SOURCES, SearchFault,
+    SearchHeader, SearchMethod, SearchParts, SearchSource, SearchSourceEdit, SearchSourceState,
+    SecretEdit, SourceSecret,
 };
 
 use crate::auth::{AdminGuard, invalid_input, not_found};
 use crate::jobs::types::ms_to_datetime;
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::proxies::RoutingState;
 use crate::rss::RssService;
 use crate::selected_field::selected_fields;
 
@@ -91,6 +93,30 @@ pub struct CrossSeedSearchSourceGql {
     /// When the last daily pass over the torrents began on it; null before
     /// the first.
     pub last_sweep_at: Option<DateTime<Utc>>,
+    /// The last time it gave no answer since its request or secret was
+    /// changed; null for none. A later answer leaves it.
+    pub last_fault: Option<CrossSeedSearchSourceFaultGql>,
+}
+
+/// A time a search source gave no answer.
+#[derive(Clone, Copy, Debug, SimpleObject)]
+#[graphql(name = "CrossSeedSearchSourceFault")]
+pub struct CrossSeedSearchSourceFaultGql {
+    pub status: CrossSeedSearchSourceStatusGql,
+    /// The HTTP status of an HTTP error.
+    pub http_status: Option<u16>,
+    pub at: DateTime<Utc>,
+}
+
+impl From<LastFault> for CrossSeedSearchSourceFaultGql {
+    fn from(LastFault { fault, at }: LastFault) -> Self {
+        let (status, http_status) = CrossSeedSearchSourceStatusGql::of(fault);
+        Self {
+            status,
+            http_status,
+            at: secs_to_datetime(at),
+        }
+    }
 }
 
 selected_fields! {
@@ -122,6 +148,7 @@ impl CrossSeedSearchSourceGql {
                 .filter(|until| *until > now)
                 .map(secs_to_datetime),
             last_sweep_at: state.swept_at.map(secs_to_datetime),
+            last_fault: state.last_fault.map(Into::into),
         }
     }
 }
@@ -325,6 +352,76 @@ pub enum CrossSeedSearchSourceStatusGql {
     NotAFeed,
     /// It refused the request.
     Refused,
+    /// Its answer could not be gone through.
+    Unread,
+    /// One this version does not know.
+    Unknown,
+}
+
+impl CrossSeedSearchSourceStatusGql {
+    // What `fault` is, and the HTTP status of an HTTP error.
+    fn of(fault: SearchFault) -> (Self, Option<u16>) {
+        let status = match fault {
+            SearchFault::SecretSealed => Self::SecretSealed,
+            SearchFault::SecretMissing => Self::SecretMissing,
+            SearchFault::RateLimited => Self::RateLimited,
+            SearchFault::NoRoute => Self::NoRoute,
+            SearchFault::RoutesChanging => Self::RoutesChanging,
+            SearchFault::Resolve => Self::NameUnresolved,
+            SearchFault::AddressRefused => Self::AddressRefused,
+            SearchFault::Tls => Self::TlsFailed,
+            SearchFault::TimedOut => Self::TimedOut,
+            SearchFault::Connection => Self::ConnectionFailed,
+            SearchFault::Url => Self::BadUrl,
+            SearchFault::Unauthorized => Self::Unauthorized,
+            SearchFault::Status(status) => return (Self::HttpError, status),
+            SearchFault::TooLarge | SearchFault::TooMany => Self::TooLarge,
+            SearchFault::Malformed => Self::NotAFeed,
+            SearchFault::Refused => Self::Refused,
+            SearchFault::Unread => Self::Unread,
+            SearchFault::Unknown => Self::Unknown,
+        };
+        (status, None)
+    }
+}
+
+/// Whether the search sources can be asked, on the cross-seed search route
+/// and no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedSearchRoute")]
+pub enum CrossSeedSearchRouteGql {
+    Open,
+    /// No route was saved for it: nothing is asked before one is.
+    NotSaved,
+    /// Its route is closed, down or being changed.
+    Down,
+}
+
+impl CrossSeedSearchRouteGql {
+    pub(crate) async fn read(ctx: &Context<'_>) -> Result<Self> {
+        let consumer = Consumer::CrossSeedSearch;
+        let db = ctx.data::<Database>()?.clone();
+        let saved =
+            spawn_blocking_with(move || db.saved_routing_policy(consumer), state_error).await?;
+        let Some(route) = saved.map(|policy| policy.route()) else {
+            return Ok(Self::NotSaved);
+        };
+        let closed = route.legs.iter().all(|leg| match &leg.path {
+            LegPath::Direct => false,
+            LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            } => rungs.is_empty() && !direct_fallback,
+        });
+        // One being changed has no state: nothing leaves on it now.
+        Ok(match crate::proxies::status_for(ctx, consumer) {
+            Ok(status) if !closed => match status.state {
+                RoutingState::Idle | RoutingState::Proxy | RoutingState::Direct => Self::Open,
+                RoutingState::Blocked => Self::Down,
+            },
+            Ok(_) | Err(_) => Self::Down,
+        })
+    }
 }
 
 /// What came of searching a source for one fixed word.
@@ -485,7 +582,7 @@ impl CrossSeedSearchSourcesMutation {
     }
 
     /// Change a search source. One given another request or secret is no
-    /// longer snoozed.
+    /// longer snoozed, and its last fault is forgotten.
     #[graphql(guard = "AdminGuard")]
     async fn update_cross_seed_search_source(
         &self,

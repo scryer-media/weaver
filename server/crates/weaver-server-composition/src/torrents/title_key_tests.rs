@@ -103,6 +103,29 @@ async fn a_complete_torrent_is_found_by_the_letters_and_digits_of_its_name() {
     .await;
 }
 
+// A torrent whose download has not ended is told from none, by the same
+// names and sizes, and is not one that is complete or on its way out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_torrent_is_told_from_none() {
+    on_each_engine("title_key_unfinished", |db| {
+        add_of(db, 1, "Some.Tool.Live.iso", &["Some.Tool.Live.iso"]);
+        let held = |name, size| db.unfinished_torrent_titled(name, size).unwrap();
+        for name in ["Some Tool Live", "some.tool.live.iso"] {
+            assert!(held(name, None) && held(name, Some(700)), "{name}");
+        }
+        assert!(!held("Some Tool Live", Some(900)));
+        assert!(!held("Some Tool", None));
+        assert_eq!(titled(db, "Some Tool Live", None), [0; 0]);
+        execute(db, "UPDATE torrents SET retiring = 'removing'", vec![]);
+        assert!(!held("Some Tool Live", None));
+        execute(db, "UPDATE torrents SET retiring = NULL", vec![]);
+        complete(db);
+        assert!(!held("Some Tool Live", None));
+        assert_eq!(titled(db, "Some Tool Live", Some(700)), [1]);
+    })
+    .await;
+}
+
 // A magnet goes by its hash or what its link calls it until its metainfo
 // says its name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

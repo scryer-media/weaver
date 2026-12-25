@@ -824,7 +824,9 @@ async fn unsettled_files<D: DeleteFilesDatabase>(
                 warn!(job_id = job_id.0, %doubt, "a removed torrent's entry stays: another torrent may list its files");
                 let why = match doubt {
                     Doubt::NotIndexed(_) => FilesUnsettled::Indexing,
-                    Doubt::LookupFailed(_) | Doubt::TooMany => FilesUnsettled::Unread,
+                    Doubt::LookupFailed(_) | Doubt::TooMany | Doubt::Misplaced => {
+                        FilesUnsettled::Unread
+                    }
                 };
                 unsettled.insert(job_id, why);
             }

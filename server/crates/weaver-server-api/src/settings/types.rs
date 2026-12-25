@@ -10,6 +10,7 @@ use weaver_server_core::runtime::system_profile::SystemProfile;
 use weaver_server_core::settings::{Leaf, Level};
 
 use crate::jobs::types::{DuplicateActionGql, ProtocolGql};
+use crate::torrents::search_sources::CrossSeedSearchRouteGql;
 
 #[derive(SimpleObject)]
 pub struct ArchivePasswordSettings {
@@ -1996,6 +1997,7 @@ impl From<TorrentCrossSeedMatchGql> for weaver_server_core::settings::model::Cro
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
+#[graphql(complex)]
 pub struct TorrentSettings {
     pub enabled: bool,
     /// The first route's listen port: the one `WEAVER_TORRENT_PORT` pins
@@ -2082,6 +2084,18 @@ pub struct TorrentSettings {
     /// Whether the search sources are searched for cross-seeds of the torrents held
     /// here.
     pub cross_seed_search: bool,
+}
+
+#[async_graphql::ComplexObject]
+impl TorrentSettings {
+    /// Whether the search sources can be asked on the cross-seed search
+    /// route.
+    async fn cross_seed_search_route(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<CrossSeedSearchRouteGql> {
+        CrossSeedSearchRouteGql::read(ctx).await
+    }
 }
 
 impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {

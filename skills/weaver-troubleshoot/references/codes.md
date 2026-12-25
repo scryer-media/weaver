@@ -291,8 +291,11 @@ A search (`weaver-configure`) treats each result as such an item, against the to
 A release announced to `POST /api/announce` (`weaver-configure`) is asked for
 only when its name has the same letters and digits, in order, as that of a
 complete torrent held here; from there it goes the same way.
-One nothing here is like leaves no row. One accepted whose .torrent had not
-come when Weaver stopped stays `FETCHING` until it is announced again, and is
+One nothing here is like leaves no row. One of the name and about the size of a
+torrent held that is not complete is accepted, leaves no row, and is asked for
+only once such a torrent is complete: looked at after 15 minutes, 1 hour, 6
+hours, then daily, for 2 weeks or until Weaver stops. One accepted whose
+.torrent had not come when Weaver stopped stays `FETCHING` until it is announced again, and is
 then asked for again, three times at most in all. A `FAILED` one is asked for
 again by itself while Weaver runs, and at an announce after a restart.
 
@@ -302,9 +305,15 @@ again by itself while Weaver runs, and at an announce after a restart.
 |---|---|
 | `FETCHING` | Asked for, or about to be |
 | `FETCHED` | Its .torrent came; never asked for again. With no `decision`: the torrent that may have its files is not ready, or something else stands in the way for now. Looked at again when that torrent changes, or after 15 minutes, 1 hour, 6 hours, then daily |
-| `FAILED` | It did not come; asked for again 1 hour after the first request and 6 hours after the second |
+| `FAILED` | It did not come, or could not be kept; asked for again 1 hour after the first request and 6 hours after the second |
 | `GAVE_UP` | Three requests failed; not asked for again |
-| `SKIPPED` | Never asked for; `decision` says why |
+| `SKIPPED` | Not asked for; `decision` says why |
+
+Each of these waits is made up to a tenth longer. `nextAttemptAt` is when the
+next one is over, null for an item that is over or whose .torrent came; `madeJobId` is the torrent
+made for it, null once that one is removed. A `FETCHING` item of a feed or a
+search that Weaver stopped in the middle of counts as one that failed when it
+was asked for.
 
 The rule's items are listed as accepted in the RSS sync report; what came of
 each is here alone. They are decided one at a time after the sync, and one a
@@ -314,7 +323,8 @@ restart cut short is taken up at the next.
 little, and downloads it once checked), `ADDED_WAITING` (it lacks over 50 MiB,
 and waits to be resumed), `ALREADY_HELD`, `NO_SIZE` (the
 item says no size), `NO_SIZE_ALIKE` (no complete torrent here of about that
-size), `NOTHING_ALIKE` (none has a file like its largest), `NO_MATCH` (none
+size; a feed's item is looked at again after 15 minutes, 1 hour, 6 hours, then
+daily, while its feed still shows it, for 2 weeks), `NOTHING_ALIKE` (none has a file like its largest), `NO_MATCH` (none
 has all its files), `TOO_MUCH_MISSING` (one lacks more than the 2 percent a
 `PARTIAL` match allows), `NOT_PROVEN` (files paired but not shown to be the same;
 rechecking the torrent held may help), `NOT_PLACED` (its files could not be
@@ -322,7 +332,8 @@ linked), `PATH_TAKEN` (the disk takes the names of two of its files for one),
 `SHARED_PIECE` (a file that would be a hard link shares a piece with
 one that is missing), `NOT_ADMITTED` (an ordinary add would be refused), `FETCH_FAILED`,
 `NOT_A_TORRENT`, `TOO_LARGE`, `EXPIRED` (nothing was decided in the 30 days its
-.torrent is kept). `UNKNOWN`: written by a newer version.
+.torrent is kept), `UNREADABLE` (its kept .torrent does not open with this
+instance's key). `UNKNOWN`: written by a newer version.
 
 Route `reason` (`TorrentRouteReason`, on a torrent as `routeReason`):
 

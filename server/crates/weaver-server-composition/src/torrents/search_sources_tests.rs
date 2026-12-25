@@ -6,12 +6,14 @@ use weaver_torrent::TorrentFormat;
 
 use super::file_index_tests::{add, execute, made};
 use super::model::CrossSeedOrigin;
+use super::persistence::TorrentsPersistenceInsertTorrentQueries;
 use super::search_sources::{
-    AddedSource, AskedSource, CrossSeedSearchSources, EditedSource, MAX_SEARCH_SOURCES,
-    SearchAgain, SearchHeader, SearchMethod, SearchParts, SearchSourceEdit, SearchSourceState,
-    SearchedPlace, SecretEdit, SourceSecret,
+    AddedSource, AskedSource, CrossSeedSearchSources, EditedSource, LastFault, MAX_SEARCH_SOURCES,
+    SearchAgain, SearchFault, SearchHeader, SearchMethod, SearchParts, SearchSourceEdit,
+    SearchSourceState, SearchedPlace, SecretEdit, SourceSecret,
 };
 use super::snatches::{BegunSnatch, CrossSeedSnatches, SnatchKey, SnatchState};
+use super::test_fixture::torrent;
 use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::persistence::Database;
 use crate::persistence::encryption::EncryptionKey;
@@ -106,6 +108,7 @@ fn a_sources_secret_is_sealed() {
     let learned = SearchSourceState {
         snoozed_until: Some(90),
         swept_at: Some(50),
+        last_fault: None,
     };
     assert_eq!(edits(edit(url, SecretEdit::Keep)), EditedSource::Edited);
     assert_eq!(db.cross_seed_search_source(id).unwrap().unwrap(), source);
@@ -350,6 +353,68 @@ fn a_search_of_a_time_to_come_is_one_of_now() {
     assert_eq!(read(2), [(5, 1), (900, 2)]);
 }
 
+// Each fault is read back as it was kept, the last one only, until the source
+// is asked another way; one learnt of another request is not kept.
+#[test]
+fn the_last_fault_of_a_source_is_kept() {
+    let db = Database::open_in_memory().unwrap();
+    let id = add_source(&db, SecretEdit::Clear);
+    let last = || db.cross_seed_search_source_state(id).unwrap().last_fault;
+    assert_eq!(last(), None);
+    for (at, fault) in (1..).zip(
+        SearchFault::ALL
+            .into_iter()
+            .chain([SearchFault::Status(Some(503))]),
+    ) {
+        db.note_cross_seed_search_fault(asks(&db, id), fault, at)
+            .unwrap();
+        assert_eq!(last(), Some(LastFault { fault, at }));
+    }
+    execute(
+        &db,
+        "UPDATE cross_seed_search_source_state SET fault = 'later'",
+        vec![],
+    );
+    assert_eq!(last().map(|last| last.fault), Some(SearchFault::Unknown));
+
+    let before = asks(&db, id);
+    let url = "https://other.test/";
+    let edited = db.edit_cross_seed_search_source(id, edit(url, SecretEdit::Keep));
+    assert_eq!(edited.unwrap(), EditedSource::Edited);
+    assert_eq!(last(), None);
+    db.note_cross_seed_search_fault(before, SearchFault::Tls, 9)
+        .unwrap();
+    assert_eq!(last(), None);
+}
+
+// A hash of twenty bytes is held as a v1 hash or as the start of a v2 one,
+// and one of 32 as a v2 hash only, however many are asked about.
+#[test]
+fn held_torrents_are_told_by_either_hash() {
+    let db = Database::open_in_memory().unwrap();
+    let hold = |id, v1, v2| {
+        db.insert_torrent(&torrent(id, v1, v2), &[]).unwrap();
+    };
+    hold(1, Some([1; 20]), None);
+    hold(2, None, Some([2; 32]));
+    hold(3, Some([3; 20]), Some([4; 32]));
+    let short: Vec<[u8; 20]> = (0..=9).map(|byte| [byte; 20]).collect();
+    let held = db.held_short_hashes(&short).unwrap();
+    assert_eq!(held, [1, 2, 3, 4].map(|byte| [byte; 20]).into());
+    let long: Vec<[u8; 32]> = (0..=9).map(|byte| [byte; 32]).collect();
+    let held = db.held_v2_hashes(&long).unwrap();
+    assert_eq!(held, [2, 4].map(|byte| [byte; 32]).into());
+    let many: Vec<[u8; 20]> = (0..450u32)
+        .map(|n| {
+            let mut hash = [9; 20];
+            hash[..4].copy_from_slice(&n.to_be_bytes());
+            hash
+        })
+        .chain([[2; 20]])
+        .collect();
+    assert_eq!(db.held_short_hashes(&many).unwrap(), [[2; 20]].into());
+}
+
 // A torrent is read to be searched for while it has not been, or not for
 // long enough, and not once its time is over; one whose download is not
 // over, one on its way out and one made from another's files never are.
@@ -373,7 +438,15 @@ fn the_torrents_to_search_for_are_read_by_page() {
     }
     db.note_cross_seed_search(asks(&db, id), JobId(4), 20)
         .unwrap();
-    assert_eq!(db.last_cross_seed_search(id).unwrap(), Some(20));
+    // One never searched has no last search.
+    let other = add_source(&db, SecretEdit::Clear);
+    assert_eq!(db.last_cross_seed_searches().unwrap(), [(id, 20)].into());
+    db.note_cross_seed_search(asks(&db, other), JobId(2), 7)
+        .unwrap();
+    assert_eq!(
+        db.last_cross_seed_searches().unwrap(),
+        [(id, 20), (other, 7)].into()
+    );
     let never = |after, limit| -> Vec<u64> {
         let page = db.cross_seed_never_searched(id, after, limit).unwrap();
         page.into_iter().map(|searchee| searchee.job_id.0).collect()

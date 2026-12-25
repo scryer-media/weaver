@@ -14,6 +14,7 @@ import {
 import type { Translate } from "@/lib/context/translate-context";
 import {
   CROSS_SEED_SEARCH_METHODS,
+  searchSourceFaultText,
   searchSourceRefusalText,
   searchSourceTestText,
   type CrossSeedSearchMethod,
@@ -342,11 +343,12 @@ export function useCrossSeedSearchSources(t: Translate): {
     id: "crossSeedSearchSources",
     title: t("next.crossSeed.searchSources"),
     columns:
-      "minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 1.2fr) 84px",
+      "minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 1.2fr) minmax(0, 1fr) 84px",
     headers: [
       t("next.rss.name"),
       t("next.rss.url"),
       t("next.crossSeed.lastSweep"),
+      t("next.crossSeed.lastFault"),
       t("next.networking.pools.state"),
       "",
     ],
@@ -366,6 +368,10 @@ export function useCrossSeedSearchSources(t: Translate): {
       const state = stateOf(source);
       const swept =
         source.lastSweepAt === null ? EM_DASH : localTime(source.lastSweepAt);
+      const fault =
+        source.lastFault === null
+          ? EM_DASH
+          : searchSourceFaultText(t, localTime, source.lastFault);
       return {
         id: String(source.id),
         searchText: `${source.name} ${source.url}`,
@@ -377,6 +383,11 @@ export function useCrossSeedSearchSources(t: Translate): {
               key="swept"
               label={t("next.crossSeed.lastSweep")}
               value={swept}
+            />,
+            <TouchFact
+              key="fault"
+              label={t("next.crossSeed.lastFault")}
+              value={fault}
             />,
             <span key="url" className="block truncate">
               {source.url}
@@ -394,6 +405,9 @@ export function useCrossSeedSearchSources(t: Translate): {
           </Cell>,
           <Cell key="swept" mono className="text-wv-muted">
             {swept}
+          </Cell>,
+          <Cell key="fault" className="text-wv-muted" title={fault}>
+            {fault}
           </Cell>,
           <Cell key="state" className="text-wv-secondary" title={state.text}>
             {state.text}

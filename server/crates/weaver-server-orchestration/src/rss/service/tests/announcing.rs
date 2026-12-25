@@ -19,7 +19,7 @@ use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
 use crate::proxies::ProxyRuntime;
 use crate::rss::announcing::{MAX_PARKED, MAX_PARKED_OF_HOST, MAX_WAITING, STORE_WAIT_SECS};
-use crate::rss::matching::WAITS_SECS;
+use crate::rss::matching::{LAST_WAIT_SECS, WAITS_SECS};
 use crate::rss::persistence::announce_hash;
 use crate::rss::{AnnounceRefusal, Announced, Announcement};
 use crate::torrents::cross_seed::Reached;
@@ -185,6 +185,15 @@ impl Told {
         self.service.announce(release).await.unwrap()
     }
 
+    fn sql(&self, sql: &'static str) {
+        let datastore = self.db.datastore();
+        self.db
+            .run_sql_blocking(
+                async move { SqlRuntime::execute(datastore.write_exec(), sql, &[]).await },
+            )
+            .unwrap();
+    }
+
     fn comes(&self, comes: Comes) {
         *self.torrents.comes.lock().unwrap() = comes;
     }
@@ -261,6 +270,70 @@ async fn a_release_whose_fetch_fails_is_asked_for_three_times() {
     pass(86_400).await;
     assert_eq!(told.told(release("a")).await, Announced::Nothing);
     assert_eq!((told.asked(), told.snatch("a")), (3, Some(gave_up)));
+}
+
+// The torrent it may be is not whole: it is taken, and asked for only once
+// there is a whole one, when its wait is over.
+#[tokio::test]
+async fn a_release_of_a_torrent_not_whole_waits_for_it() {
+    let told = Told::new();
+    told.comes(Comes::Body);
+    let sized = || Announcement {
+        size: Some(SIZE),
+        ..release("a")
+    };
+    told.sql("UPDATE torrents SET completed_at_ms = NULL");
+    count_writes(&told.db);
+    assert_eq!(told.told(sized()).await, Announced::Taken);
+    for wait in WAITS_SECS {
+        pass(wait).await;
+        told.service.unpark().await;
+        // Held already, it is not taken twice.
+        assert_eq!(told.told(sized()).await, Announced::Taken);
+    }
+    assert_eq!((writes(&told.db), told.snatch("a")), (0, None));
+    // Of a size none held is near it is none's.
+    let other = Announcement {
+        size: Some(2 * SIZE),
+        ..release("b")
+    };
+    assert_eq!(told.told(other).await, Announced::Nothing);
+
+    told.sql("UPDATE torrents SET completed_at_ms = 1");
+    pass(LAST_WAIT_SECS - 60).await;
+    told.service.unpark().await;
+    assert_eq!(told.snatch("a"), None);
+    pass(60).await;
+    told.service.unpark().await;
+    told.service.fetch_announced().await;
+    let came = told.snatch("a").unwrap();
+    assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 1));
+    assert_eq!(told.asked(), 1);
+}
+
+// The torrent gone, what waited for it is let go; and those that wait take
+// up the places there are, so many of one tracker's and so many in all.
+#[tokio::test]
+async fn releases_that_wait_for_a_torrent_are_bounded() {
+    let told = Told::new();
+    told.sql("UPDATE torrents SET completed_at_ms = NULL");
+    let hosts = MAX_PARKED / MAX_PARKED_OF_HOST;
+    for host in 0..hosts {
+        for at in 0..MAX_PARKED_OF_HOST {
+            let next = release_of(host, &format!("{host}-{at}"));
+            assert_eq!(told.told(next).await, Announced::Taken);
+        }
+        let refused = told.service.announce(release_of(host, "more")).await;
+        assert!(matches!(refused, Err(AnnounceRefusal::Full)), "{refused:?}");
+    }
+    let refused = told.service.announce(release_of(hosts, "late")).await;
+    assert!(matches!(refused, Err(AnnounceRefusal::Full)), "{refused:?}");
+    told.sql("DELETE FROM torrents");
+    pass(WAITS_SECS[0]).await;
+    told.service.unpark().await;
+    assert!(!told.service.inner.announcing.full(&release("a").link));
+    assert_eq!(told.told(release_of(0, "0-0")).await, Announced::Nothing);
+    assert_eq!(told.asked(), 0);
 }
 
 // One that names nothing held, or is of a size nothing held is near, is no
@@ -395,14 +468,7 @@ async fn a_release_is_taken_up_three_times_in_all() {
 async fn an_answer_that_was_not_kept_is_asked_for_again() {
     let told = Told::new();
     told.comes(Comes::Body);
-    let sql = |sql: &'static str| {
-        let datastore = told.db.datastore();
-        told.db
-            .run_sql_blocking(
-                async move { SqlRuntime::execute(datastore.write_exec(), sql, &[]).await },
-            )
-            .unwrap();
-    };
+    let sql = |sql| told.sql(sql);
     assert_eq!(told.told(release("a")).await, Announced::Taken);
     sql(
         "CREATE TRIGGER broken BEFORE UPDATE ON cross_seed_snatches \
@@ -580,14 +646,7 @@ async fn a_clock_set_back_or_on_moves_no_release() {
 #[tokio::test]
 async fn a_release_outlasts_a_store_that_does_not_answer() {
     let told = Told::new();
-    let sql = |sql: &'static str| {
-        let datastore = told.db.datastore();
-        told.db
-            .run_sql_blocking(
-                async move { SqlRuntime::execute(datastore.write_exec(), sql, &[]).await },
-            )
-            .unwrap();
-    };
+    let sql = |sql| told.sql(sql);
     assert_eq!(told.told(release("a")).await, Announced::Taken);
     told.service.fetch_announced().await;
     pass(FETCH_WAITS_SECS[0] + 60).await;

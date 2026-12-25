@@ -8,7 +8,16 @@ import {
   UPDATE_CROSS_SEED_SETTINGS_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
-import { crossSeedMatchOptions, type CrossSeedMatch } from "@/lib/cross-seeds";
+import {
+  crossSeedMatchOptions,
+  crossSeedSearchRouteKey,
+  type CrossSeedMatch,
+  type CrossSeedSearchRoute,
+} from "@/lib/cross-seeds";
+import { RecordStatus } from "../../../components/cards";
+import { Toggle } from "../../../components/controls";
+import { WV } from "../../../data/palette";
+import { testIds } from "../../../testids";
 import {
   SettingsBlocks,
   usePanelStatus,
@@ -25,8 +34,18 @@ interface CrossSeedSettings {
 }
 
 interface Answer {
-  torrent: CrossSeedSettings | null;
+  torrent:
+    | (CrossSeedSettings & {
+        crossSeedSearchRoute: CrossSeedSearchRoute;
+      })
+    | null;
 }
+
+const ROUTE_COLORS: Record<CrossSeedSearchRoute, string> = {
+  OPEN: WV.ok,
+  NOT_SAVED: WV.warn,
+  DOWN: WV.error,
+};
 
 /**
  * Cross-seeds: how a torrent's files are matched to those held, whether the
@@ -37,10 +56,12 @@ export function CrossSeedsPanel() {
   const t = useTranslate();
   const [{ data, fetching, error: unread }] = useQuery<{ settings: Answer }>({
     query: CROSS_SEED_SETTINGS_QUERY,
+    // The route is saved on another page.
+    requestPolicy: "cache-and-network",
   });
-  const [, updateSettings] = useMutation<{ updateSettings: Answer | null }>(
-    UPDATE_CROSS_SEED_SETTINGS_MUTATION,
-  );
+  const [, updateSettings] = useMutation<{
+    updateSettings: { torrent: CrossSeedSettings | null } | null;
+  }>(UPDATE_CROSS_SEED_SETTINGS_MUTATION);
   const sources = useCrossSeedSearchSources(t);
   // What the form shows: the daemon's copy, under what was changed here.
   const [changed, setChanged] = useState<Partial<CrossSeedSettings>>({});
@@ -101,9 +122,24 @@ export function CrossSeedsPanel() {
               label: t("next.crossSeed.search"),
               keywords: "cross seed search source feed",
               control: {
-                kind: "toggle",
-                value: values.crossSeedSearch,
-                onChange: (crossSeedSearch) => change({ crossSeedSearch }),
+                kind: "custom",
+                control: (
+                  <span className="flex items-center gap-4 text-[12.5px] text-wv-secondary">
+                    <RecordStatus
+                      color={ROUTE_COLORS[values.crossSeedSearchRoute]}
+                    >
+                      {t(crossSeedSearchRouteKey(values.crossSeedSearchRoute))}
+                    </RecordStatus>
+                    <Toggle
+                      checked={values.crossSeedSearch}
+                      onChange={(crossSeedSearch) =>
+                        change({ crossSeedSearch })
+                      }
+                      label={t("next.crossSeed.search")}
+                      testId={testIds.field("crossSeedSearch")}
+                    />
+                  </span>
+                ),
               },
             },
           ],

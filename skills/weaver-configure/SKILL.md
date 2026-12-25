@@ -249,7 +249,9 @@ release a rate limit is a failed request like any other.
 
 1. The searches have a route of their own, **Cross-seed search** under
    **Settings → Networking → Routes** in the web UI. It is closed until the
-   operator saves it there, and nothing is asked before that.
+   operator saves it there, and nothing is asked before that:
+   `crossSeedSearchRoute` in `CrossSeedSearchSources` is `NOT_SAVED`, and `DOWN`
+   while the saved one carries nothing.
 2. `AddCrossSeedSearchSource`, after a yes naming the host. The operator says
    what request the source takes: `method`, `url`, `headers` and `body` are
    sent as written, and Weaver adds nothing to them but a user agent when no
@@ -267,6 +269,8 @@ release a rate limit is a failed request like any other.
    is added and announced without asking again.
 
 What came of each result is in `crossSeedSnatches` (`weaver-troubleshoot`).
+Why a source last gave no answer, and when, is its `lastFault`, by the same
+`status` as a test.
 
 ## Announce releases from another program
 

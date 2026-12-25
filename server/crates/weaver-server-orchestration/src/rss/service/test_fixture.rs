@@ -11,6 +11,7 @@ use weaver_server_base::security::RuntimeSecurityConfig;
 
 use super::RssService;
 use crate::settings::Config;
+use crate::torrents::snatches::Jitter;
 use crate::{Database, PipelineMetrics, SchedulerHandle, SharedPipelineState};
 
 pub fn build_service(data_dir: &Path, db: Database) -> RssService {
@@ -21,6 +22,15 @@ pub fn build_service_with_security(
     data_dir: &Path,
     db: Database,
     security: RuntimeSecurityConfig,
+) -> RssService {
+    build_service_with(data_dir, db, security, || Jitter::NONE)
+}
+
+pub fn build_service_with(
+    data_dir: &Path,
+    db: Database,
+    security: RuntimeSecurityConfig,
+    jitter: fn() -> Jitter,
 ) -> RssService {
     let config = Arc::new(RwLock::new(Config {
         upload_cap: None,
@@ -49,7 +59,7 @@ pub fn build_service_with_security(
     }));
     let handle = test_scheduler_handle(data_dir, db.clone());
     crate::ingest::init_job_counter(20_000);
-    let service = RssService::new_with_security(handle, config, db.clone(), security);
+    let service = RssService::new_with_security(handle, config, db.clone(), security, jitter);
     route_feeds(&service, &db);
     service
 }

@@ -2405,6 +2405,8 @@ export const CROSS_SEED_SNATCHES_QUERY = gql`
         at
         origin
         attempts
+        nextAttemptAt
+        madeJobId
       }
       nextCursor
     }
@@ -2423,6 +2425,11 @@ export const CROSS_SEED_SEARCH_SOURCES_QUERY = gql`
       hasSecret
       snoozedUntil
       lastSweepAt
+      lastFault {
+        status
+        httpStatus
+        at
+      }
     }
   }
 `;
@@ -2496,6 +2503,7 @@ export const CROSS_SEED_SETTINGS_QUERY = gql`
       torrent {
         crossSeedMatch
         crossSeedSearch
+        crossSeedSearchRoute
       }
     }
   }

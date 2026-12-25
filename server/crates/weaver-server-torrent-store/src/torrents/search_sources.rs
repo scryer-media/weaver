@@ -18,7 +18,7 @@ use weaver_server_db::persistence::{StateError, TorrentColumn};
 
 use super::model::CrossSeedOrigin;
 use super::persistence::stored;
-use super::queries::{TorrentDatabase, corrupt, count, hash};
+use super::queries::{TorrentDatabase, corrupt, count};
 use super::sealed::{open_search_secret, seal_search_secret};
 use super::snatches::{forget_origin, forget_origin_tx};
 use super::title_key::searched_name;
@@ -219,6 +219,133 @@ pub enum EditedSource {
     NoSecret,
 }
 
+/// Why a search source gave no answer, as it is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchFault {
+    /// Its stored secret does not open.
+    SecretSealed,
+    /// Its request holds a secret, and none is stored.
+    SecretMissing,
+    /// It said that too much was asked of it.
+    RateLimited,
+    /// The cross-seed search route was closed or down.
+    NoRoute,
+    /// The routes were being changed.
+    RoutesChanging,
+    /// Its name did not resolve.
+    Resolve,
+    AddressRefused,
+    Tls,
+    TimedOut,
+    /// It could not be reached, or broke off.
+    Connection,
+    /// Its request, or an address it redirects to, is not one to make.
+    Url,
+    /// The secret is wrong, or may not do this.
+    Unauthorized,
+    /// It answered with an HTTP error, of this status when it is known.
+    Status(Option<u16>),
+    TooLarge,
+    /// Its answer lists too many results.
+    TooMany,
+    /// Its answer is not a feed.
+    Malformed,
+    /// Its answer could not be gone through.
+    Unread,
+    /// It answered with an error of its own.
+    Refused,
+    /// A code this build does not know.
+    Unknown,
+}
+
+impl SearchFault {
+    pub const ALL: [Self; 19] = [
+        Self::SecretSealed,
+        Self::SecretMissing,
+        Self::RateLimited,
+        Self::NoRoute,
+        Self::RoutesChanging,
+        Self::Resolve,
+        Self::AddressRefused,
+        Self::Tls,
+        Self::TimedOut,
+        Self::Connection,
+        Self::Url,
+        Self::Unauthorized,
+        Self::Status(None),
+        Self::TooLarge,
+        Self::TooMany,
+        Self::Malformed,
+        Self::Unread,
+        Self::Refused,
+        Self::Unknown,
+    ];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::SecretSealed => "secret_sealed",
+            Self::SecretMissing => "secret_missing",
+            Self::RateLimited => "rate_limited",
+            Self::NoRoute => "no_route",
+            Self::RoutesChanging => "routes_changing",
+            Self::Resolve => "resolve",
+            Self::AddressRefused => "address_refused",
+            Self::Tls => "tls",
+            Self::TimedOut => "timed_out",
+            Self::Connection => "connection",
+            Self::Url => "url",
+            Self::Unauthorized => "unauthorized",
+            Self::Status(_) => "status",
+            Self::TooLarge => "too_large",
+            Self::TooMany => "too_many",
+            Self::Malformed => "malformed",
+            Self::Unread => "unread",
+            Self::Refused => "refused",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// The fault of `code`, and of `status` when it is an HTTP one.
+    pub fn of_code(code: &str, status: Option<u16>) -> Self {
+        match Self::ALL.into_iter().find(|fault| fault.code() == code) {
+            Some(Self::Status(_)) => Self::Status(status),
+            Some(fault) => fault,
+            None => Self::Unknown,
+        }
+    }
+
+    const fn status(self) -> Option<u16> {
+        match self {
+            Self::Status(status) => status,
+            Self::SecretSealed
+            | Self::SecretMissing
+            | Self::RateLimited
+            | Self::NoRoute
+            | Self::RoutesChanging
+            | Self::Resolve
+            | Self::AddressRefused
+            | Self::Tls
+            | Self::TimedOut
+            | Self::Connection
+            | Self::Url
+            | Self::Unauthorized
+            | Self::TooLarge
+            | Self::TooMany
+            | Self::Malformed
+            | Self::Unread
+            | Self::Refused
+            | Self::Unknown => None,
+        }
+    }
+}
+
+/// The last time a search source gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastFault {
+    pub fault: SearchFault,
+    pub at: i64,
+}
+
 /// What was learned of a search source.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SearchSourceState {
@@ -226,6 +353,8 @@ pub struct SearchSourceState {
     pub snoozed_until: Option<i64>,
     /// When the last pass over the torrents began.
     pub swept_at: Option<i64>,
+    /// Kept until the source is asked another way.
+    pub last_fault: Option<LastFault>,
 }
 
 /// A torrent to search for.
@@ -303,13 +432,17 @@ pub fn searchee_sql() -> String {
     )
 }
 
-/// When a source was last searched.
-pub const LAST_SEARCH_SQL: &str =
-    "SELECT MAX(last_at) AS last_at FROM cross_seed_searches WHERE search_source_id = {}";
+/// When each source was last searched: the last row of its range of an index
+/// each, however many torrents were searched for on it.
+pub const LAST_SEARCHES_SQL: &str = "SELECT id AS search_source_id, \
+            (SELECT MAX(s.last_at) FROM cross_seed_searches s \
+              WHERE s.search_source_id = cross_seed_search_sources.id) AS last_at \
+      FROM cross_seed_search_sources";
 
 const SOURCES_SQL: &str = "SELECT id, generation, name, method, url, secret, enabled \
       FROM cross_seed_search_sources";
-const STATE_SQL: &str = "SELECT search_source_id, snoozed_until, swept_at \
+const STATE_SQL: &str = "SELECT search_source_id, snoozed_until, swept_at, fault, \
+            fault_status, fault_at \
       FROM cross_seed_search_source_state";
 // The position a source's body is read at, before its headers.
 const BODY_POSITION: i64 = -1;
@@ -334,6 +467,18 @@ fn state_from_row(row: &SqlRow) -> Result<SearchSourceState, StateError> {
     Ok(SearchSourceState {
         snoozed_until: row.opt_i64("snoozed_until")?,
         swept_at: row.opt_i64("swept_at")?,
+        last_fault: row
+            .opt_text("fault")?
+            .zip(row.opt_i64("fault_at")?)
+            .map(|(code, at)| {
+                let status = row.opt_i64("fault_status")?;
+                let status = status.and_then(|status| u16::try_from(status).ok());
+                Ok::<_, StateError>(LastFault {
+                    fault: SearchFault::of_code(&code, status),
+                    at,
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -429,7 +574,7 @@ pub trait CrossSeedSearchSources {
         new: SearchSourceEdit,
     ) -> Result<AddedSource, StateError>;
     /// One asked another way, or with another secret, is asked anew: it is
-    /// not snoozed.
+    /// not snoozed, and its last fault is forgotten.
     fn edit_cross_seed_search_source(
         &self,
         id: u32,
@@ -449,6 +594,13 @@ pub trait CrossSeedSearchSources {
         &self,
         source: AskedSource,
         until: i64,
+    ) -> Result<(), StateError>;
+    /// It gave no answer at `at`, for `fault`.
+    fn note_cross_seed_search_fault(
+        &self,
+        source: AskedSource,
+        fault: SearchFault,
+        at: i64,
     ) -> Result<(), StateError>;
     /// A pass over the torrents began at `at`. A search made later than that
     /// was made by a clock since set back: it counts as made at `at`.
@@ -486,23 +638,118 @@ pub trait CrossSeedSearchSources {
         job_id: JobId,
         at: i64,
     ) -> Result<(), StateError>;
-    /// When a torrent was last searched for on `source`.
-    fn last_cross_seed_search(&self, source: u32) -> Result<Option<i64>, StateError>;
+    /// When a torrent was last searched for on each source, by its id, for
+    /// one searched at all: one read.
+    fn last_cross_seed_searches(&self) -> Result<BTreeMap<u32, i64>, StateError>;
 
-    /// Those of `hashes` a torrent held here has as its v1 hash: one read
+    /// Those of `hashes` a torrent held here has as its v1 hash, or as the
+    /// first of its v2 hash, as a v2 one is told in as many bytes: one read
+    /// of each per bind-sized chunk.
+    fn held_short_hashes(&self, hashes: &[[u8; 20]]) -> Result<HashSet<[u8; 20]>, StateError>;
+    /// Those of `hashes` a torrent held here has as its v2 hash: one read
     /// per bind-sized chunk.
-    fn held_v1_hashes(&self, hashes: &[[u8; 20]]) -> Result<HashSet<[u8; 20]>, StateError>;
+    fn held_v2_hashes(&self, hashes: &[[u8; 32]]) -> Result<HashSet<[u8; 32]>, StateError>;
 }
 
-// Sets `column` of the state of `source`, making its row; nothing is
-// written of one edited or gone.
+/// Those of `count` v1 or v2 hashes that are held.
+pub fn held_hashes_sql(column: HashColumn, count: usize) -> String {
+    let column = column.as_str();
+    format!(
+        "SELECT {column} AS held FROM torrents WHERE {column} IN ({})",
+        vec!["{}"; count].join(", ")
+    )
+}
+
+/// The v2 hashes held within each of `count` ranges, both ends in it.
+pub fn held_within_sql(count: usize) -> String {
+    vec![
+        "SELECT infohash_v2 AS held FROM torrents WHERE infohash_v2 >= {} AND infohash_v2 <= {}";
+        count
+    ]
+    .join(" UNION ALL ")
+}
+
+// The most ranges one statement asks of: a compound of more is refused.
+const MAX_RANGES: usize = 200;
+
+/// A hash a torrent is known by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashColumn {
+    V1,
+    V2,
+}
+
+impl HashColumn {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::V1 => TorrentColumn::InfohashV1.as_str(),
+            Self::V2 => TorrentColumn::InfohashV2.as_str(),
+        }
+    }
+}
+
+// The hash of `N` bytes a row holds.
+fn held_hash<const N: usize>(row: &SqlRow, column: TorrentColumn) -> Result<[u8; N], StateError> {
+    let held = row.bytes("held")?;
+    <[u8; N]>::try_from(&held[..]).map_err(|_| corrupt(column, held.len()))
+}
+
+fn held<const N: usize, T: TorrentDatabase + ?Sized>(
+    db: &T,
+    column: HashColumn,
+    hashes: &[[u8; N]],
+) -> Result<HashSet<[u8; N]>, StateError> {
+    let mut held = HashSet::new();
+    if hashes.is_empty() {
+        return Ok(held);
+    }
+    let named = match column {
+        HashColumn::V1 => TorrentColumn::InfohashV1,
+        HashColumn::V2 => TorrentColumn::InfohashV2,
+    };
+    let hashes = hashes.to_vec();
+    let datastore = db.borrow().datastore();
+    db.borrow().run_sql_blocking_read(async move {
+        for hashes in hashes.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+            let args: Vec<_> = hashes
+                .iter()
+                .map(|hash| SqlArg::Bytes(hash.to_vec()))
+                .collect();
+            let sql = held_hashes_sql(column, hashes.len());
+            for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
+                held.insert(held_hash(&row, named)?);
+            }
+        }
+        Ok(held)
+    })
+}
+
+// A time kept of a search source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateTime {
+    SnoozedUntil,
+    SweptAt,
+}
+
+impl StateTime {
+    const fn column(self) -> &'static str {
+        match self {
+            Self::SnoozedUntil => "snoozed_until",
+            Self::SweptAt => "swept_at",
+        }
+    }
+}
+
+// Sets `time` of the state of `source`, making its row; nothing is written
+// of one edited or gone.
 fn set_state<T: TorrentDatabase + ?Sized>(
     db: &T,
     source: AskedSource,
-    column: &'static str,
+    time: StateTime,
     value: i64,
 ) -> Result<(), StateError> {
     let datastore = db.borrow().datastore();
+    let column = time.column();
     let [id, generation] = source.args();
     db.borrow().run_sql_blocking(async move {
         SqlRuntime::execute(
@@ -749,7 +996,9 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
                     }
                     if otherwise {
                         tx.execute(
-                            "UPDATE cross_seed_search_source_state SET snoozed_until = NULL \
+                            "UPDATE cross_seed_search_source_state \
+                                SET snoozed_until = NULL, fault = NULL, fault_status = NULL, \
+                                    fault_at = NULL \
                               WHERE search_source_id = {}",
                             &[id_arg()],
                         )
@@ -825,11 +1074,43 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
         source: AskedSource,
         until: i64,
     ) -> Result<(), StateError> {
-        set_state(self, source, "snoozed_until", until)
+        set_state(self, source, StateTime::SnoozedUntil, until)
+    }
+
+    fn note_cross_seed_search_fault(
+        &self,
+        source: AskedSource,
+        fault: SearchFault,
+        at: i64,
+    ) -> Result<(), StateError> {
+        let [id, generation] = source.args();
+        let args = [
+            SqlArg::Text(fault.code().to_owned()),
+            SqlArg::OptI64(fault.status().map(i64::from)),
+            SqlArg::I64(at),
+            id,
+            generation,
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::execute(
+                datastore.write_exec(),
+                "INSERT INTO cross_seed_search_source_state \
+                    (search_source_id, fault, fault_status, fault_at) \
+                 SELECT id, CAST({} AS TEXT), CAST({} AS BIGINT), CAST({} AS BIGINT) \
+                   FROM cross_seed_search_sources WHERE id = {} AND generation = {} \
+                 ON CONFLICT (search_source_id) DO UPDATE \
+                    SET fault = excluded.fault, fault_status = excluded.fault_status, \
+                        fault_at = excluded.fault_at",
+                &args,
+            )
+            .await
+            .map(drop)
+        })
     }
 
     fn begin_cross_seed_sweep(&self, source: AskedSource, at: i64) -> Result<(), StateError> {
-        set_state(self, source, "swept_at", at)?;
+        set_state(self, source, StateTime::SweptAt, at)?;
         let at = SqlArg::I64(at);
         let args = [
             at.clone(),
@@ -963,41 +1244,58 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
         })
     }
 
-    fn last_cross_seed_search(&self, source: u32) -> Result<Option<i64>, StateError> {
+    fn last_cross_seed_searches(&self) -> Result<BTreeMap<u32, i64>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(
-                datastore.read_exec(),
-                LAST_SEARCH_SQL,
-                &[SqlArg::I64(i64::from(source))],
-            )
-            .await?
-            .map_or(Ok(None), |row| row.opt_i64("last_at"))
+            let mut last = BTreeMap::new();
+            for row in SqlRuntime::fetch_all(datastore.read_exec(), LAST_SEARCHES_SQL, &[]).await? {
+                if let Some(at) = row.opt_i64("last_at")? {
+                    last.insert(id_of(&row, TorrentColumn::SearchSourceId)?, at);
+                }
+            }
+            Ok(last)
         })
     }
 
-    fn held_v1_hashes(&self, hashes: &[[u8; 20]]) -> Result<HashSet<[u8; 20]>, StateError> {
-        let mut held = HashSet::new();
-        if hashes.is_empty() {
+    fn held_short_hashes(&self, hashes: &[[u8; 20]]) -> Result<HashSet<[u8; 20]>, StateError> {
+        let mut held = held(self, HashColumn::V1, hashes)?;
+        let others: Vec<_> = hashes
+            .iter()
+            .filter(|hash| !held.contains(*hash))
+            .copied()
+            .collect();
+        if others.is_empty() {
             return Ok(held);
         }
-        let hashes = hashes.to_vec();
         let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking_read(async move {
-            for hashes in hashes.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+        let v2 = self.borrow().run_sql_blocking_read(async move {
+            let mut held = Vec::new();
+            for hashes in others.chunks(MAX_RANGES) {
                 let args: Vec<_> = hashes
                     .iter()
-                    .map(|hash| SqlArg::Bytes(hash.to_vec()))
+                    .flat_map(|hash| {
+                        [0, u8::MAX].map(|rest| {
+                            let mut end = hash.to_vec();
+                            end.resize(32, rest);
+                            SqlArg::Bytes(end)
+                        })
+                    })
                     .collect();
-                let sql = format!(
-                    "SELECT infohash_v1 FROM torrents WHERE infohash_v1 IN ({})",
-                    vec!["{}"; hashes.len()].join(", ")
-                );
+                let sql = held_within_sql(hashes.len());
                 for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
-                    held.extend(hash::<20>(&row, TorrentColumn::InfohashV1)?);
+                    held.push(held_hash::<32>(&row, TorrentColumn::InfohashV2)?);
                 }
             }
             Ok(held)
-        })
+        })?;
+        held.extend(
+            v2.iter()
+                .filter_map(|hash| hash.first_chunk::<20>().copied()),
+        );
+        Ok(held)
+    }
+
+    fn held_v2_hashes(&self, hashes: &[[u8; 32]]) -> Result<HashSet<[u8; 32]>, StateError> {
+        held(self, HashColumn::V2, hashes)
     }
 }

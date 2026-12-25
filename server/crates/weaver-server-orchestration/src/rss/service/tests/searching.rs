@@ -34,8 +34,8 @@ use crate::rss::searching::{
 use crate::torrents::cross_seed::Reached;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::search_sources::{
-    AddedSource, AskedSource, CrossSeedSearchSources, EditedSource, SearchHeader, SearchMethod,
-    SearchSourceEdit, SearchSourceState, Searchee, SecretEdit,
+    AddedSource, AskedSource, CrossSeedSearchSources, EditedSource, LastFault, SearchFault,
+    SearchHeader, SearchMethod, SearchSourceEdit, SearchSourceState, Searchee, SecretEdit,
 };
 use crate::torrents::snatches::{
     CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
@@ -446,7 +446,8 @@ impl Searched {
     }
 
     fn last(&self) -> Option<i64> {
-        self.db.last_cross_seed_search(1).unwrap()
+        let last = self.db.last_cross_seed_searches().unwrap();
+        last.get(&1).copied()
     }
 
     // A turn of the first source's lane.
@@ -505,7 +506,7 @@ impl Searched {
         self.service
             .search(&source, &searchee, &stop.subscribe(), &mut turn)
             .await
-            .map(|left| left.len())
+            .map(|found| found.left.len())
             .map_err(|failed| failed.fault)
     }
 }
@@ -1210,8 +1211,97 @@ async fn the_fetches_of_results_are_bounded() {
     searched.served.set_search(Answer::ok(results(&many)));
     // The first is searched for no more.
     searched.holds(8, NAME);
-    searched.run(2 * SWEEP_EVERY_SECS).await;
+    let searches = searched.served.searches();
+    while searched.served.searches() == searches {
+        let until = searched.turns().await.unwrap();
+        pass(until - searched.service.now()).await;
+    }
+    // Less than a sweep, and time enough to fetch all it may.
+    searched.run(SWEEP_EVERY_SECS / 2).await;
+    assert_eq!(searched.served.searches(), searches + 1);
     assert_eq!(searched.served.fetched(), 3 + MAX_FETCHES);
+    // It had more: the search is not done, and the next takes the one left
+    // before any that failed.
+    let noted = || count(&searched.db, "cross_seed_searches");
+    let before = noted();
+    *searched.served.torrent.lock().unwrap() = Answer::ok("d4:infodee");
+    searched.run(SWEEP_EVERY_SECS).await;
+    let left = searched.snatch(&format!("b{MAX_FETCHES}")).unwrap();
+    assert_eq!(left.state, SnatchState::Fetched);
+    // With the others, that failed, it was one more than a search fetches.
+    assert_eq!(noted(), before);
+    searched.run(SWEEP_EVERY_SECS).await;
+    assert_eq!(noted(), before + 1);
+    let fetched = searched.served.fetched();
+    searched.run(2 * SWEEP_EVERY_SECS).await;
+    assert_eq!(searched.served.fetched(), fetched);
+}
+
+// Results of torrents held are not fetched, whichever hash says so: a v1
+// one, the start of a v2 one or a whole one, of a torrent of v2 alone.
+#[tokio::test]
+async fn results_held_by_either_hash_are_not_fetched() {
+    let searched = Searched::new().await;
+    searched.holds(7, NAME);
+    execute(
+        &searched.db,
+        "UPDATE torrents SET infohash_v1 = NULL, infohash_v2 = {}",
+        vec![SqlArg::Bytes(vec![0xab; 32])],
+    );
+    let of = |name: &str, hash: String| {
+        let said = format!(r#"<x:attr name="infohash" value="{hash}"/></item>"#);
+        searched.item(name, SIZE).replace("</item>", &said)
+    };
+    searched.served.set_search(Answer::ok(results(&format!(
+        "{}{}{}",
+        of("whole", "ab".repeat(32)),
+        of("short", "AB".repeat(20)),
+        of("other", "cd".repeat(32)),
+    ))));
+    searched.run(3 * SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.served.fetched(), 1);
+    assert!(searched.snatch("other").is_some());
+    assert_eq!(count(&searched.db, "cross_seed_snatches"), 1);
+}
+
+// A result whose fetch an earlier run began and did not end is fetched again
+// by a search after its wait.
+#[tokio::test]
+async fn a_result_whose_fetch_was_cut_short_is_fetched_again() {
+    let searched = Searched::new().await;
+    searched.holds(7, NAME);
+    let one = results(&searched.item("a", SIZE));
+    searched.served.set_search(Answer::ok(one));
+    let (key, began) = (searched.key("a"), searched.service.now());
+    assert_eq!(searched.db.begin_snatch(key, began).unwrap(), None);
+    assert_eq!(searched.search().await, Ok(0));
+    assert_eq!(searched.served.fetched(), 0);
+    pass(SWEEP_EVERY_SECS).await;
+    searched.run(3 * SEARCH_SPACING_SECS).await;
+    let came = searched.snatch("a").unwrap();
+    assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 2));
+    assert_eq!(searched.served.fetched(), 1);
+}
+
+// The last fault of a source is kept with its time, and outlives a restart
+// and an answer.
+#[tokio::test]
+async fn the_last_fault_of_a_source_is_told() {
+    let mut searched = Searched::new().await;
+    searched.holds(7, NAME);
+    let refused = Answer::status(StatusCode::BAD_GATEWAY);
+    searched.served.set_search(refused);
+    let began = searched.service.now();
+    assert_eq!(searched.step().await, Step::Asked);
+    let last = searched.state().last_fault.unwrap();
+    assert_eq!(last.fault, SearchFault::Status(Some(502)));
+    assert!((began..=searched.service.now()).contains(&last.at));
+    searched.served.set_search(Answer::ok(results("")));
+    searched.restart().await;
+    pass(SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.service.test_source(1).await, Ok(0));
+    let LastFault { fault, at } = searched.state().last_fault.unwrap();
+    assert_eq!((fault, at), (last.fault, last.at));
 }
 
 // An answer over its bound is refused before it is read, by what is wrong

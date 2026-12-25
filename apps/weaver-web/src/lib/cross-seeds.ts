@@ -83,6 +83,7 @@ export type SnatchDecision =
   | "TOO_LARGE"
   | "NO_SIZE"
   | "EXPIRED"
+  | "UNREADABLE"
   | "UNKNOWN";
 
 const DECISION_LABELS: Record<SnatchDecision, string> = {
@@ -104,6 +105,7 @@ const DECISION_LABELS: Record<SnatchDecision, string> = {
   TOO_LARGE: "next.crossSeed.decision.TOO_LARGE",
   NO_SIZE: "next.crossSeed.decision.NO_SIZE",
   EXPIRED: "next.crossSeed.decision.EXPIRED",
+  UNREADABLE: "next.crossSeed.decision.UNREADABLE",
   UNKNOWN: "next.networking.state.unknown",
 };
 
@@ -145,7 +147,27 @@ export interface CrossSeedSearchSource {
   hasSecret: boolean;
   snoozedUntil: string | null;
   lastSweepAt: string | null;
+  lastFault: CrossSeedSearchSourceFault | null;
 }
+
+/** The last time a source gave no answer. */
+export interface CrossSeedSearchSourceFault {
+  status: CrossSeedSearchSourceStatus;
+  httpStatus: number | null;
+  at: string;
+}
+
+/** Whether the sources can be asked, on the route saved for it. */
+export type CrossSeedSearchRoute = "OPEN" | "NOT_SAVED" | "DOWN";
+
+const ROUTE_LABELS: Record<CrossSeedSearchRoute, string> = {
+  OPEN: "next.torrents.routeOpen",
+  NOT_SAVED: "next.crossSeed.routeNotSaved",
+  DOWN: "next.networking.state.down",
+};
+
+export const crossSeedSearchRouteKey = (route: CrossSeedSearchRoute): string =>
+  ROUTE_LABELS[route];
 
 /** What of a source's request only its editor reads. */
 export interface CrossSeedSearchParts {
@@ -171,7 +193,9 @@ export type CrossSeedSearchSourceStatus =
   | "HTTP_ERROR"
   | "TOO_LARGE"
   | "NOT_A_FEED"
-  | "REFUSED";
+  | "REFUSED"
+  | "UNREAD"
+  | "UNKNOWN";
 
 /** What came of searching a source for one fixed word. */
 export interface CrossSeedSearchSourceTest {
@@ -203,10 +227,27 @@ const SOURCE_STATUS_LABELS: Record<
   TOO_LARGE: "next.crossSeed.status.TOO_LARGE",
   NOT_A_FEED: "next.crossSeed.status.NOT_A_FEED",
   REFUSED: "next.crossSeed.status.REFUSED",
+  UNREAD: "next.crossSeed.status.UNREAD",
+  UNKNOWN: "next.networking.state.unknown",
 };
 
 /** What a request template may hold in braces, for the texts that name one. */
 const PLACEHOLDERS = { query: "{query}", key: "{key}" };
+
+const sourceStatusText = (
+  t: Translate,
+  said: Pick<CrossSeedSearchSourceTest, "status" | "httpStatus">,
+): string =>
+  said.status === "HTTP_ERROR"
+    ? `HTTP ${said.httpStatus ?? ""}`.trim()
+    : t(SOURCE_STATUS_LABELS[said.status], PLACEHOLDERS);
+
+/** Why a source last gave no answer, and when. */
+export const searchSourceFaultText = (
+  t: Translate,
+  formatTime: (at: string) => string,
+  fault: CrossSeedSearchSourceFault,
+): string => `${sourceStatusText(t, fault)} · ${formatTime(fault.at)}`;
 
 /** What a test found, and until when the source asked to be left alone. */
 export function searchSourceTestText(
@@ -214,12 +255,8 @@ export function searchSourceTestText(
   formatTime: (at: string) => string,
   said: CrossSeedSearchSourceTest,
 ): string {
-  const status =
-    said.status === "HTTP_ERROR"
-      ? `HTTP ${said.httpStatus ?? ""}`.trim()
-      : t(SOURCE_STATUS_LABELS[said.status], PLACEHOLDERS);
   return [
-    status,
+    sourceStatusText(t, said),
     said.items === null
       ? null
       : t("next.crossSeed.results", { count: said.items }),
@@ -278,6 +315,10 @@ export interface CrossSeedSnatch {
   at: string;
   origin: CrossSeedOrigin | null;
   attempts: number;
+  /** When it is looked at or asked for again; null once it is over. */
+  nextAttemptAt: string | null;
+  /** The torrent made for it, while it is here. */
+  madeJobId: number | null;
 }
 
 export interface CrossSeedSnatchPage {

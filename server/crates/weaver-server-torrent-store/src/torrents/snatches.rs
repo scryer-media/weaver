@@ -7,6 +7,8 @@
 // whether the tracker answered is not known.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
@@ -28,9 +30,33 @@ pub use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
 /// The rows one prune transaction removes.
 pub const PRUNE_BATCH: i64 = 500;
 
-/// How long after a fetch that failed the next may be made, in seconds. One
-/// more than there are waits is the most an item is fetched.
+/// How long after a fetch that failed the next may be made, in seconds, but
+/// for its [`Jitter`]. One more than there are waits is the most an item is
+/// fetched.
 pub const FETCH_WAITS_SECS: [i64; 2] = [3_600, 6 * 3_600];
+
+/// What a wait has added to it, up to a tenth of its own length, so that
+/// those begun together do not end together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Jitter(u32);
+
+impl Jitter {
+    pub const NONE: Self = Self(0);
+    /// The most there is: no wait is longer than with this.
+    pub const MOST: Self = Self(u32::MAX);
+
+    /// The part of the tenth that `draw`, any number, stands for.
+    pub const fn of(draw: u32) -> Self {
+        Self(draw)
+    }
+
+    /// `wait`, in seconds, with its part added.
+    pub fn on(self, wait: i64) -> i64 {
+        let most = i128::from(wait.max(0) / 10);
+        let part = most * i128::from(self.0) / i128::from(u32::MAX);
+        wait.saturating_add(i64::try_from(part).unwrap_or(0))
+    }
+}
 
 /// How far the fetch of an item's .torrent is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,12 +144,14 @@ pub enum SnatchDecision {
     NoSize,
     /// What it waited for never came while its .torrent was kept.
     Expired,
+    /// Its .torrent is kept, and does not open with this instance's key.
+    Unreadable,
     /// A code this build does not know.
     Unknown,
 }
 
 impl SnatchDecision {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Added,
         Self::AddedPartly,
         Self::AddedWaiting,
@@ -142,6 +170,7 @@ impl SnatchDecision {
         Self::TooLarge,
         Self::NoSize,
         Self::Expired,
+        Self::Unreadable,
         Self::Unknown,
     ];
 
@@ -165,6 +194,7 @@ impl SnatchDecision {
             Self::TooLarge => "too_large",
             Self::NoSize => "no_size",
             Self::Expired => "expired",
+            Self::Unreadable => "unreadable",
             Self::Unknown => "unknown",
         }
     }
@@ -219,14 +249,41 @@ pub struct Snatch {
     pub at: i64,
     /// How often it was asked for.
     pub attempts: u32,
-    /// When it may be asked for again; None when it is not to be.
+    /// When it may be asked for again, or looked at again when it was not
+    /// asked for; None when it is not to be.
     pub next_attempt_at: Option<i64>,
 }
 
 impl Snatch {
-    /// Whether its .torrent is to be asked for again at `now`.
+    /// Whether it is to be gone on with at `now`.
     pub fn due(&self, now: i64) -> bool {
-        self.state == SnatchState::Failed && self.next_attempt_at.is_some_and(|due| due <= now)
+        match self.state {
+            SnatchState::Failed | SnatchState::Skipped => {
+                self.next_attempt_at.is_some_and(|due| due <= now)
+            }
+            SnatchState::Fetching
+            | SnatchState::Fetched
+            | SnatchState::GaveUp
+            | SnatchState::Unknown => false,
+        }
+    }
+
+    /// The same of a fetch begun that nobody makes any more: it is one that
+    /// failed when it began.
+    pub fn left_due(&self, now: i64) -> bool {
+        self.state == SnatchState::Fetching
+            && self
+                .wait(Jitter::MOST)
+                .is_none_or(|wait| self.at.saturating_add(wait) <= now)
+    }
+
+    // How long after the last fetch made the next is; None when that was the
+    // last.
+    fn wait(&self, jitter: Jitter) -> Option<i64> {
+        (self.attempts as usize)
+            .checked_sub(1)
+            .and_then(|made| FETCH_WAITS_SECS.get(made))
+            .map(|wait| jitter.on(*wait))
     }
 }
 
@@ -254,29 +311,69 @@ fn attempts(row: &SqlRow) -> Result<u32, StateError> {
     u32::try_from(attempts).map_err(|_| corrupt(TorrentColumn::Attempts, attempts))
 }
 
-/// The rows written at or before the first bind, the newest first; then the
-/// most to read and how many to pass over.
-pub const SNATCH_LIST_SQL: &str = "SELECT origin, origin_id, state, decision, info_hash_v1, \
-            info_hash_v2, at, attempts, next_attempt_at \
-      FROM cross_seed_snatches \
-     WHERE at <= {} \
-     ORDER BY at DESC, origin, origin_id, guid_hash LIMIT {} OFFSET {}";
+/// The rows past one, the newest first and those of one time by their key:
+/// that row's time twice, its key, and the most to read. The torrent made is
+/// that of one still here.
+pub const SNATCH_LIST_SQL: &str = "SELECT kept.origin, kept.origin_id, kept.guid_hash, \
+            kept.state, kept.decision, kept.info_hash_v1, kept.info_hash_v2, kept.at, \
+            kept.attempts, kept.next_attempt_at, made.job_id AS made_job_id \
+      FROM cross_seed_snatches kept \
+      LEFT JOIN torrents made \
+        ON made.job_id = kept.made_job_id AND made.retiring IS NULL \
+     WHERE kept.at <= {} \
+       AND (kept.at < {} OR (kept.origin, kept.origin_id, kept.guid_hash) > ({}, {}, {})) \
+     ORDER BY kept.at DESC, kept.origin, kept.origin_id, kept.guid_hash LIMIT {}";
 
-/// Where a page of the list ends: `passed` rows of those written at `at`
-/// were in it or before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which row of the list one is, by its columns as they are stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnatchPlace {
     pub at: i64,
-    pub passed: usize,
+    pub origin: String,
+    pub origin_id: i64,
+    pub guid_hash: Vec<u8>,
 }
+
+impl SnatchPlace {
+    fn of(row: &SqlRow) -> Result<Self, StateError> {
+        Ok(Self {
+            at: row.i64("at")?,
+            origin: row.text("origin")?,
+            origin_id: row.i64("origin_id")?,
+            guid_hash: row.bytes("guid_hash")?,
+        })
+    }
+
+    // The time, for the bound the index is read from; then the whole place.
+    fn args(self) -> [SqlArg; 5] {
+        [
+            SqlArg::I64(self.at),
+            SqlArg::I64(self.at),
+            SqlArg::Text(self.origin),
+            SqlArg::I64(self.origin_id),
+            SqlArg::Bytes(self.guid_hash),
+        ]
+    }
+}
+
+// Which rows are fetched and not decided. Its text, not a bind, is what the
+// index of them is found by.
+static IS_UNDECIDED: LazyLock<String> = LazyLock::new(|| {
+    let fetched = SnatchState::Fetched.code();
+    format!("state = '{fetched}' AND decision IS NULL")
+});
 
 /// The rows fetched and not decided, the oldest first: the time to begin at,
 /// the row to begin past, and the most to read.
-pub const UNDECIDED_SNATCHES_SQL: &str = "SELECT at, origin, origin_id, guid_hash \
-      FROM cross_seed_snatches \
-     WHERE at >= {} AND (at, origin, origin_id, guid_hash) > ({}, {}, {}, {}) \
-       AND state = 'fetched' AND decision IS NULL \
-     ORDER BY at, origin, origin_id, guid_hash LIMIT {}";
+pub static UNDECIDED_SNATCHES_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT at, origin, origin_id, guid_hash \
+           FROM cross_seed_snatches \
+          WHERE at >= {{}} AND (at, origin, origin_id, guid_hash) > ({{}}, {{}}, {{}}, {{}}) \
+            AND {} \
+          ORDER BY at, origin, origin_id, guid_hash LIMIT {{}}",
+        *IS_UNDECIDED
+    )
+});
 
 /// An item whose .torrent is kept and that nothing came of yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,19 +396,14 @@ pub struct UndecidedPage {
 pub enum UndecidedFrom {
     /// With the rows written at this time.
     At(i64),
-    /// Past this row, by its columns as they are stored.
-    Past {
-        at: i64,
-        origin: String,
-        origin_id: i64,
-        guid_hash: Vec<u8>,
-    },
+    /// Past this row.
+    Past(SnatchPlace),
 }
 
 impl UndecidedFrom {
     pub fn at(&self) -> i64 {
         match self {
-            Self::At(at) | Self::Past { at, .. } => *at,
+            Self::At(at) | Self::Past(SnatchPlace { at, .. }) => *at,
         }
     }
 }
@@ -323,6 +415,20 @@ pub struct ListedSnatch {
     pub origin: Option<CrossSeedOrigin>,
     pub origin_id: u32,
     pub snatch: Snatch,
+    /// The torrent added for it, while that one is here.
+    pub made: Option<JobId>,
+    /// Where the page that ends with it goes on.
+    pub place: SnatchPlace,
+}
+
+/// What there is of an item's .torrent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeptMetainfo {
+    /// None is kept: it is pruned, or its row is gone.
+    Gone,
+    /// It is kept, and the instance key does not open it.
+    Sealed,
+    Open(Vec<u8>),
 }
 
 /// Whether the .torrent of a search's result is the caller's to fetch.
@@ -349,36 +455,50 @@ async fn snatch_tx(tx: &mut SqlTx<'_>, key: &SnatchKey) -> Result<Option<Snatch>
         .transpose()
 }
 
-// Writes the row of `key` in `state` where there is none, or one of a fetch
-// that failed and may be made again at `at`; whether it did. `asks` counts one
-// more request for it.
+/// Why an item is not fetched, and until when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skip {
+    pub decision: SnatchDecision,
+    /// The time its row is given: that of the first look at it.
+    pub at: i64,
+    /// When it may be looked at again; None when it is not to be.
+    pub next: Option<i64>,
+}
+
+// Begins the fetch of `key` at `now`, or skips it: where it has no row, or
+// one that is due by then. Whether it did.
 async fn put_tx(
     tx: &mut SqlTx<'_>,
     key: &SnatchKey,
-    state: SnatchState,
-    decision: Option<SnatchDecision>,
-    asks: bool,
-    at: i64,
+    skip: Option<Skip>,
+    now: i64,
 ) -> Result<bool, StateError> {
+    let state = match skip {
+        Some(_) => SnatchState::Skipped,
+        None => SnatchState::Fetching,
+    };
     let mut args = key.args().to_vec();
     args.extend([
         SqlArg::Text(state.code().to_owned()),
-        SqlArg::OptText(decision.map(|decision| decision.code().to_owned())),
-        SqlArg::I64(at),
-        SqlArg::I64(i64::from(asks)),
+        SqlArg::OptText(skip.map(|skip| skip.decision.code().to_owned())),
+        SqlArg::I64(skip.map_or(now, |skip| skip.at)),
+        SqlArg::I64(i64::from(skip.is_none())),
+        SqlArg::OptI64(skip.and_then(|skip| skip.next)),
         SqlArg::Text(SnatchState::Failed.code().to_owned()),
-        SqlArg::I64(at),
+        SqlArg::Text(SnatchState::Skipped.code().to_owned()),
+        SqlArg::I64(now),
     ]);
     let written = tx
         .execute(
             "INSERT INTO cross_seed_snatches \
-                    (origin, origin_id, guid_hash, state, decision, at, attempts) \
-             VALUES ({}, {}, {}, {}, {}, {}, {}) \
+                    (origin, origin_id, guid_hash, state, decision, at, attempts, \
+                     next_attempt_at) \
+             VALUES ({}, {}, {}, {}, {}, {}, {}, {}) \
              ON CONFLICT (origin, origin_id, guid_hash) DO UPDATE \
                 SET state = excluded.state, decision = excluded.decision, at = excluded.at, \
                     attempts = cross_seed_snatches.attempts + excluded.attempts, \
-                    next_attempt_at = NULL \
-              WHERE cross_seed_snatches.state = {} \
+                    next_attempt_at = excluded.next_attempt_at \
+              WHERE cross_seed_snatches.state IN ({}, {}) \
                 AND cross_seed_snatches.next_attempt_at <= {}",
             &args,
         )
@@ -487,16 +607,16 @@ pub trait CrossSeedSnatches {
         guid_hash: [u8; 32],
         at: i64,
     ) -> Result<BegunSnatch, StateError>;
-    /// Records an item that is not fetched, and why.
-    fn skip_snatch(
-        &self,
-        key: SnatchKey,
-        decision: SnatchDecision,
-        at: i64,
-    ) -> Result<(), StateError>;
+    /// Records an item that is not fetched at `now`, and why.
+    fn skip_snatch(&self, key: SnatchKey, skip: Skip, now: i64) -> Result<(), StateError>;
     /// The fetch begun failed, at `at`. When the next may be made; None when
     /// it was the last.
-    fn fail_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<i64>, StateError>;
+    fn fail_snatch(
+        &self,
+        key: SnatchKey,
+        at: i64,
+        jitter: Jitter,
+    ) -> Result<Option<i64>, StateError>;
     /// The fetch begun never left, at `at`: it counts as none, and may be
     /// made again at once.
     fn unsent_snatch(&self, key: SnatchKey, at: i64) -> Result<(), StateError>;
@@ -516,7 +636,7 @@ pub trait CrossSeedSnatches {
     fn snatch(&self, key: SnatchKey) -> Result<Option<Snatch>, StateError>;
     /// The torrent added for `key`, and how it was; None when none was.
     fn snatch_made(&self, key: SnatchKey) -> Result<Option<(JobId, SnatchDecision)>, StateError>;
-    /// At most `limit` rows after `after`, the newest first.
+    /// At most `limit` rows past `after`, the newest first.
     fn list_snatches(
         &self,
         after: Option<SnatchPlace>,
@@ -537,9 +657,8 @@ pub trait CrossSeedSnatches {
         from: UndecidedFrom,
         limit: usize,
     ) -> Result<UndecidedPage, StateError>;
-    /// The .torrent kept for `key`; None once it is pruned, and for one the
-    /// instance key does not open.
-    fn snatch_metainfo(&self, key: SnatchKey) -> Result<Option<Vec<u8>>, StateError>;
+    /// The .torrent kept for `key`.
+    fn snatch_metainfo(&self, key: SnatchKey) -> Result<KeptMetainfo, StateError>;
     /// Ends the items not decided since `metainfo_before`, and removes the
     /// .torrents kept before it and the rows written before `rows_before`;
     /// how many of each. Nothing is written when there is none.
@@ -552,7 +671,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::BeginCrossSeedSnatch, |tx| {
                 Box::pin(async move {
-                    if put_tx(tx, &key, SnatchState::Fetching, None, true, at).await? {
+                    if put_tx(tx, &key, None, at).await? {
                         return Ok(None);
                     }
                     snatch_tx(tx, &key).await
@@ -592,7 +711,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                     if asked == 0 {
                         return Ok(BegunSnatch::Changed);
                     }
-                    let begun = put_tx(tx, &key, SnatchState::Fetching, None, true, at).await?;
+                    let begun = put_tx(tx, &key, None, at).await?;
                     Ok(if begun {
                         BegunSnatch::Begun
                     } else {
@@ -604,26 +723,22 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         })
     }
 
-    fn skip_snatch(
-        &self,
-        key: SnatchKey,
-        decision: SnatchDecision,
-        at: i64,
-    ) -> Result<(), StateError> {
+    fn skip_snatch(&self, key: SnatchKey, skip: Skip, now: i64) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::SkipCrossSeedSnatch, |tx| {
-                Box::pin(async move {
-                    put_tx(tx, &key, SnatchState::Skipped, Some(decision), false, at)
-                        .await
-                        .map(drop)
-                })
+                Box::pin(async move { put_tx(tx, &key, Some(skip), now).await.map(drop) })
             })
             .await
         })
     }
 
-    fn fail_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<i64>, StateError> {
+    fn fail_snatch(
+        &self,
+        key: SnatchKey,
+        at: i64,
+        jitter: Jitter,
+    ) -> Result<Option<i64>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::FailCrossSeedSnatch, |tx| {
@@ -632,10 +747,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                     let Some(was) = snatch_tx(tx, &key).await? else {
                         return Ok(None);
                     };
-                    let next = (was.attempts as usize)
-                        .checked_sub(1)
-                        .and_then(|made| FETCH_WAITS_SECS.get(made))
-                        .map(|wait| at.saturating_add(*wait));
+                    let next = was.wait(jitter).map(|wait| at.saturating_add(wait));
                     let state = match next {
                         Some(_) => SnatchState::Failed,
                         None => SnatchState::GaveUp,
@@ -813,12 +925,15 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         after: Option<SnatchPlace>,
         limit: usize,
     ) -> Result<Vec<ListedSnatch>, StateError> {
-        let bound = |n: usize| SqlArg::I64(i64::try_from(n).unwrap_or(i64::MAX));
-        let args = [
-            SqlArg::I64(after.map_or(i64::MAX, |after| after.at)),
-            bound(limit),
-            bound(after.map_or(0, |after| after.passed)),
-        ];
+        // Every row is past one of a time that never comes.
+        let after = after.unwrap_or(SnatchPlace {
+            at: i64::MAX,
+            origin: String::new(),
+            origin_id: 0,
+            guid_hash: Vec::new(),
+        });
+        let mut args = after.args().to_vec();
+        args.push(SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
             SqlRuntime::fetch_all(datastore.read_exec(), SNATCH_LIST_SQL, &args)
@@ -831,6 +946,12 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                         origin_id: u32::try_from(origin_id)
                             .map_err(|_| corrupt(TorrentColumn::OriginId, origin_id))?,
                         snatch: snatch_from_row(row)?,
+                        made: row
+                            .opt_i64("made_job_id")?
+                            .map(|_| count(row, TorrentColumn::MadeJobId))
+                            .transpose()?
+                            .map(JobId),
+                        place: SnatchPlace::of(row)?,
                     })
                 })
                 .collect()
@@ -879,34 +1000,25 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         limit: usize,
     ) -> Result<UndecidedPage, StateError> {
         // No row is before one with no origin, no id and an empty hash.
-        let (at, origin, origin_id, guid_hash) = match from {
-            UndecidedFrom::At(at) => (at, String::new(), 0, Vec::new()),
-            UndecidedFrom::Past {
+        let past = match from {
+            UndecidedFrom::At(at) => SnatchPlace {
                 at,
-                origin,
-                origin_id,
-                guid_hash,
-            } => (at, origin, origin_id, guid_hash),
+                origin: String::new(),
+                origin_id: 0,
+                guid_hash: Vec::new(),
+            },
+            UndecidedFrom::Past(place) => place,
         };
-        let args = [
-            SqlArg::I64(at),
-            SqlArg::I64(at),
-            SqlArg::Text(origin),
-            SqlArg::I64(origin_id),
-            SqlArg::Bytes(guid_hash),
-            SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)),
-        ];
+        let mut args = past.args().to_vec();
+        args.push(SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            let read =
-                SqlRuntime::fetch_all(datastore.read_exec(), UNDECIDED_SNATCHES_SQL, &args).await?;
+            let read = SqlRuntime::fetch_all(datastore.read_exec(), &UNDECIDED_SNATCHES_SQL, &args)
+                .await?;
             let next = match read.last() {
-                Some(last) if read.len() == limit => Some(UndecidedFrom::Past {
-                    at: last.i64("at")?,
-                    origin: last.text("origin")?,
-                    origin_id: last.i64("origin_id")?,
-                    guid_hash: last.bytes("guid_hash")?,
-                }),
+                Some(last) if read.len() == limit => {
+                    Some(UndecidedFrom::Past(SnatchPlace::of(last)?))
+                }
                 _ => None,
             };
             let mut rows = Vec::with_capacity(read.len());
@@ -929,7 +1041,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         })
     }
 
-    fn snatch_metainfo(&self, key: SnatchKey) -> Result<Option<Vec<u8>>, StateError> {
+    fn snatch_metainfo(&self, key: SnatchKey) -> Result<KeptMetainfo, StateError> {
         let datastore = self.borrow().datastore();
         let sealed = self.borrow().run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(
@@ -941,46 +1053,55 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
             .map(|row| row.bytes("metainfo"))
             .transpose()
         })?;
-        Ok(sealed.and_then(|sealed| {
-            open_metainfo(self.borrow().encryption_key(), sealed)
-                .inspect_err(|error| {
+        let Some(sealed) = sealed else {
+            return Ok(KeptMetainfo::Gone);
+        };
+        Ok(
+            match open_metainfo(self.borrow().encryption_key(), sealed) {
+                Ok(metainfo) => KeptMetainfo::Open(metainfo),
+                Err(error) => {
                     tracing::warn!(%error, "a .torrent kept to make a cross-seed does not open");
-                })
-                .ok()
-        }))
+                    KeptMetainfo::Sealed
+                }
+            },
+        )
     }
 
     fn prune_snatches(&self, metainfo_before: i64, rows_before: i64) -> Result<u64, StateError> {
         let mut pruned = 0;
-        for (table, only, change, before) in [
+        let undecided = format!("{} AND ", *IS_UNDECIDED);
+        let expire = "UPDATE cross_seed_snatches SET decision = {}";
+        let expired = SqlArg::Text(SnatchDecision::Expired.code().to_owned());
+        for (table, only, change, bound, before) in [
             (
                 "cross_seed_snatches",
-                "state = 'fetched' AND decision IS NULL AND ",
-                "UPDATE cross_seed_snatches SET decision = 'expired'",
+                undecided.as_str(),
+                expire,
+                Some(expired),
                 metainfo_before,
             ),
             (
                 "cross_seed_snatch_metainfo",
                 "",
                 "DELETE FROM cross_seed_snatch_metainfo",
+                None,
                 metainfo_before,
             ),
             (
                 "cross_seed_snatches",
                 "",
                 "DELETE FROM cross_seed_snatches",
+                None,
                 rows_before,
             ),
         ] {
+            let only = only.to_owned();
             let datastore = self.borrow().datastore();
+            let look = format!("SELECT 1 AS due FROM {table} WHERE {only}at < {{}} LIMIT 1");
             let due = self.borrow().run_sql_blocking_read(async move {
-                SqlRuntime::fetch_optional(
-                    datastore.read_exec(),
-                    &format!("SELECT 1 AS due FROM {table} WHERE {only}at < {{}} LIMIT 1"),
-                    &[SqlArg::I64(before)],
-                )
-                .await
-                .map(|due| due.is_some())
+                SqlRuntime::fetch_optional(datastore.read_exec(), &look, &[SqlArg::I64(before)])
+                    .await
+                    .map(|due| due.is_some())
             })?;
             if !due {
                 continue;
@@ -988,6 +1109,10 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
             let datastore = self.borrow().datastore();
             pruned += self.borrow().run_sql_blocking(async move {
                 let mut pruned = 0;
+                let args: Vec<_> = bound
+                    .into_iter()
+                    .chain([SqlArg::I64(before), SqlArg::I64(PRUNE_BATCH)])
+                    .collect();
                 loop {
                     let batch = SqlRuntime::execute(
                         datastore.write_exec(),
@@ -996,7 +1121,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                                     (SELECT origin, origin_id, guid_hash FROM {table} \
                                       WHERE {only}at < {{}} ORDER BY at LIMIT {{}})"
                         ),
-                        &[SqlArg::I64(before), SqlArg::I64(PRUNE_BATCH)],
+                        &args,
                     )
                     .await?;
                     pruned += batch;

@@ -21,7 +21,7 @@ use weaver_server_torrents::torrents::status::Stated;
 use weaver_server_torrents::torrents::store::LinkedFault;
 
 use super::*;
-use crate::jobs::class::CrossSeedAsker;
+use crate::jobs::class::{CrossSeedAsker, CrossSeedWait};
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use crate::settings::TorrentEncryption;
 use crate::torrents::cross_seed::Reached;
@@ -885,6 +885,75 @@ async fn a_cross_seed_not_stored_is_undone() {
     assert_eq!(refused, Err(CrossSeedRefusal::AlreadyHeld(other)));
     held.assert_nothing_added().await;
     held.rig.service.stop().await;
+}
+
+// Hard links, the first made as the source's files are taken from it.
+struct TakenMeanwhile {
+    service: TorrentService,
+    source: JobId,
+    taken: Mutex<Option<Arc<crate::torrents::store::TorrentStore>>>,
+}
+
+impl Links for TakenMeanwhile {
+    fn clone_file(&self, _: &DiskFile, _: &Location) -> io::Result<Linked> {
+        Ok(Linked::Unsupported)
+    }
+
+    fn hard_link(&self, source: &Location, to: &Location) -> io::Result<Linked> {
+        let mut taken = self.taken.lock().unwrap();
+        if taken.is_none() {
+            let mut live = self.service.inner.live.blocking_lock();
+            *taken = live.get_mut(&self.source).unwrap().store.take();
+        }
+        hard_link_exclusive(source, to)
+    }
+}
+
+// A source that has no files any more by the time they are placed is none:
+// nothing is stored, what was placed goes, and the item waits. With the
+// source as it was before, it is added.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_that_changes_as_its_files_are_placed_is_waited_for() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let [a, b] = content();
+    let links = Arc::new(TakenMeanwhile {
+        service: service.clone(),
+        source: held.source,
+        taken: Mutex::default(),
+    });
+    let ask = || {
+        service.cross_seed_by(
+            renamed(&a, &b, false, None),
+            Mode::default(),
+            Arc::clone(&links) as Arc<dyn Links>,
+        )
+    };
+    let refused = ask().await.unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            CrossSeedRefusal::NotPlaced {
+                refusal: cross_place::Refusal::SourceClosed,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.wait(), Some(CrossSeedWait::SourceUnread));
+    held.assert_nothing_added().await;
+    let store = links.taken.lock().unwrap().clone();
+    assert!(store.is_some());
+    service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&held.source)
+        .unwrap()
+        .store = store;
+    assert_eq!(ask().await.unwrap().source, held.source);
+    service.stop().await;
 }
 
 // Asked for early in a start, while the stored torrents load: the torrent it

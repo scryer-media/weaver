@@ -90,19 +90,39 @@ fn bad_cursor() -> async_graphql::Error {
     )
 }
 
-// The parts of a cursor of the list `kind`, as written by `cursor`.
-fn cursor_parts<const N: usize>(cursor: &str, kind: &str) -> Result<[u64; N]> {
+// The parts of a cursor of the list `kind`.
+fn cursor_parts<const N: usize>(cursor: &str, kind: &str) -> Result<[String; N]> {
     let decoded = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| bad_cursor())?;
     let decoded = String::from_utf8(decoded).map_err(|_| bad_cursor())?;
-    let mut parts = decoded.split(':');
-    if parts.next() != Some(kind) {
+    let mut parts = decoded.split(':').map(str::to_owned);
+    if parts.next().as_deref() != Some(kind) {
         return Err(bad_cursor());
     }
-    parts
-        .map(|part| part.parse().ok())
-        .collect::<Option<Vec<u64>>>()
-        .and_then(|parts| parts.try_into().ok())
-        .ok_or_else(bad_cursor)
+    let parts: Vec<_> = parts.collect();
+    parts.try_into().map_err(|_| bad_cursor())
+}
+
+fn snatch_cursor(place: &SnatchPlace) -> String {
+    let SnatchPlace {
+        at,
+        origin,
+        origin_id,
+        guid_hash,
+    } = place;
+    let guid_hash = hex::encode(guid_hash);
+    URL_SAFE_NO_PAD.encode(format!(
+        "{SNATCH_CURSOR}:{at}:{origin}:{origin_id}:{guid_hash}"
+    ))
+}
+
+fn snatch_place(cursor: &str) -> Result<SnatchPlace> {
+    let [at, origin, origin_id, guid_hash] = cursor_parts(cursor, SNATCH_CURSOR)?;
+    Ok(SnatchPlace {
+        at: at.parse().map_err(|_| bad_cursor())?,
+        origin,
+        origin_id: origin_id.parse().map_err(|_| bad_cursor())?,
+        guid_hash: hex::decode(guid_hash).map_err(|_| bad_cursor())?,
+    })
 }
 
 const MADE_CURSOR: &str = "cross";
@@ -146,9 +166,11 @@ impl CrossSeedPageGql {
         let field = CrossSeedPageField::Items.within(&ctx.look_ahead());
         refuse_detail_only(&field, "crossSeeds")?;
         let after = after
-            .map(|cursor| cursor_parts::<1>(cursor, MADE_CURSOR))
-            .transpose()?
-            .map(|[job_id]| JobId(job_id));
+            .map(|cursor| {
+                let [job_id] = cursor_parts(cursor, MADE_CURSOR)?;
+                job_id.parse().map(JobId).map_err(|_| bad_cursor())
+            })
+            .transpose()?;
         Ok(Self {
             source: JobId(source),
             after,
@@ -281,6 +303,8 @@ pub enum CrossSeedSnatchDecisionGql {
     FetchFailed,
     /// What it links to is no .torrent.
     NotATorrent,
+    /// Its .torrent is kept, and does not open with this instance's key.
+    Unreadable,
     /// Its .torrent is larger than one may be.
     TooLarge,
     /// The item says no size.
@@ -309,6 +333,7 @@ impl From<SnatchDecision> for CrossSeedSnatchDecisionGql {
             SnatchDecision::NotAdmitted => Self::NotAdmitted,
             SnatchDecision::FetchFailed => Self::FetchFailed,
             SnatchDecision::NotATorrent => Self::NotATorrent,
+            SnatchDecision::Unreadable => Self::Unreadable,
             SnatchDecision::TooLarge => Self::TooLarge,
             SnatchDecision::NoSize => Self::NoSize,
             SnatchDecision::Expired => Self::Expired,
@@ -335,6 +360,11 @@ pub struct CrossSeedSnatchGql {
     pub search_source_id: Option<u32>,
     /// How many times its .torrent was asked for.
     pub attempts: u32,
+    /// From when on it may be asked for or looked at again; null when it is
+    /// not to be, or its .torrent came.
+    pub next_attempt_at: Option<DateTime<Utc>>,
+    /// The torrent added for it; null for none, or one removed since.
+    pub made_job_id: Option<u64>,
 }
 
 impl From<&ListedSnatch> for CrossSeedSnatchGql {
@@ -359,6 +389,11 @@ impl From<&ListedSnatch> for CrossSeedSnatchGql {
                 | None => None,
             },
             attempts: listed.snatch.attempts,
+            next_attempt_at: listed
+                .snatch
+                .next_attempt_at
+                .map(|at| ms_to_datetime(at.saturating_mul(1_000))),
+            made_job_id: listed.made.map(|made| made.0),
         }
     }
 }
@@ -379,15 +414,7 @@ pub(super) async fn snatch_page(
     after: Option<&str>,
 ) -> Result<CrossSeedSnatchPageGql> {
     let limit = page_limit(first);
-    let after = after
-        .map(|cursor| {
-            let [at, passed] = cursor_parts::<2>(cursor, SNATCH_CURSOR)?;
-            Ok::<_, async_graphql::Error>(SnatchPlace {
-                at: i64::try_from(at).map_err(|_| bad_cursor())?,
-                passed: usize::try_from(passed).map_err(|_| bad_cursor())?,
-            })
-        })
-        .transpose()?;
+    let after = after.map(snatch_place).transpose()?;
     if limit == 0 {
         return Ok(CrossSeedSnatchPageGql {
             items: Vec::new(),
@@ -400,13 +427,10 @@ pub(super) async fn snatch_page(
         .map_err(state_error)?;
     let more = rows.len() > limit;
     rows.truncate(limit);
-    let next_cursor = rows.last().filter(|_| more).map(|last| {
-        let at = last.snatch.at;
-        let here = rows.iter().filter(|row| row.snatch.at == at).count();
-        let before = after.filter(|after| after.at == at);
-        let passed = here + before.map_or(0, |before| before.passed);
-        URL_SAFE_NO_PAD.encode(format!("{SNATCH_CURSOR}:{at}:{passed}"))
-    });
+    let next_cursor = rows
+        .last()
+        .filter(|_| more)
+        .map(|last| snatch_cursor(&last.place));
     Ok(CrossSeedSnatchPageGql {
         items: rows.iter().map(Into::into).collect(),
         next_cursor,
@@ -1206,14 +1230,23 @@ mod tests {
 
     #[test]
     fn a_cursor_of_another_list_is_refused() {
-        let cursor = URL_SAFE_NO_PAD.encode("snatch:5:1");
-        assert_eq!(cursor_parts::<2>(&cursor, SNATCH_CURSOR).unwrap(), [5, 1]);
+        let place = SnatchPlace {
+            at: 5,
+            origin: "feed".to_owned(),
+            origin_id: 1,
+            guid_hash: vec![7; 32],
+        };
+        let cursor = snatch_cursor(&place);
+        assert_eq!(snatch_place(&cursor).unwrap(), place);
+        assert!(cursor_parts::<4>(&cursor, MADE_CURSOR).is_err());
         for refused in [
-            cursor_parts::<1>(&cursor, MADE_CURSOR).is_err(),
-            cursor_parts::<1>(&cursor, SNATCH_CURSOR).is_err(),
-            cursor_parts::<2>("%%", SNATCH_CURSOR).is_err(),
+            "cross:5",
+            "snatch:5:1",
+            "snatch:x:feed:1:07",
+            "snatch:5:feed:1:0x",
         ] {
-            assert!(refused);
+            assert!(snatch_place(&URL_SAFE_NO_PAD.encode(refused)).is_err());
         }
+        assert!(snatch_place("%%").is_err());
     }
 }

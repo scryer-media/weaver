@@ -8,7 +8,9 @@ import {
   crossSeedAddedText,
   crossSeedOriginKey,
   crossSeedRefusalText,
+  crossSeedSearchRouteKey,
   crossSeedStateKey,
+  searchSourceFaultText,
   searchSourceRefusalText,
   searchSourceTestText,
   snatchDecisionKey,
@@ -16,6 +18,7 @@ import {
   type CrossSeedRefusal,
   type CrossSeedRefusalCode,
   type CrossSeedRefusalReason,
+  type CrossSeedSearchRoute,
   type CrossSeedSearchSourceStatus,
   type SnatchDecision,
 } from "../src/lib/cross-seeds.ts";
@@ -190,6 +193,34 @@ test("a test of a source reads as what it found and until when it is left alone"
     searchSourceTestText(t, at, { ...said, status: "SECRET_MISSING" }),
     "No secret for {key}",
   );
+});
+
+test("a source's last fault reads as what it was and when", () => {
+  const at = (time: string) => `<${time}>`;
+  assert.equal(
+    searchSourceFaultText(t, at, {
+      status: "HTTP_ERROR",
+      httpStatus: 502,
+      at: "9",
+    }),
+    "HTTP 502 · <9>",
+  );
+  assert.equal(
+    searchSourceFaultText(t, at, {
+      status: "UNREAD",
+      httpStatus: null,
+      at: "9",
+    }),
+    "Answer could not be read · <9>",
+  );
+});
+
+test("every state of the search route has a text", () => {
+  const en = nextEn as Record<string, string>;
+  for (const route of served("CrossSeedSearchRoute")) {
+    const key = crossSeedSearchRouteKey(route as CrossSeedSearchRoute);
+    assert.ok(en[key], route);
+  }
 });
 
 test("a source not saved says why by its reason, and else by its code", () => {

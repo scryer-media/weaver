@@ -3071,6 +3071,12 @@ export const nextNl: LocaleDictionary = {
     "Wat erop is gezocht, wordt vergeten.",
   "next.crossSeed.announce": "Aankondiging",
   "next.crossSeed.lastSweep": "Laatste ronde",
+  "next.crossSeed.routeNotSaved": "Geen route opgeslagen",
+  "next.crossSeed.lastFault": "Laatste fout",
+  "next.crossSeed.nextAttempt": "Volgende poging {{time}}",
+  "next.crossSeed.status.UNREAD": "Antwoord kon niet worden gelezen",
+  "next.crossSeed.decision.UNREADABLE":
+    "Torrentbestand kan niet worden geopend",
   "next.crossSeed.snoozedUntil": "Gepauzeerd tot {{time}}",
   "next.crossSeed.status.OK": "Antwoordt",
   "next.crossSeed.status.RATE_LIMITED": "Te veel verzoeken",

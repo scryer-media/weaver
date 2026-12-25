@@ -18,7 +18,9 @@ use reqwest::{StatusCode, Url};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinSet;
 
+use super::holding::settled;
 use super::matching::{BodyFailure, FetchFault, fetchable, turn_of_seen};
+use super::owned::owned;
 use super::service::RssService;
 
 use crate::jobs::JobId;
@@ -28,12 +30,12 @@ use crate::proxies::{
     BodyError, Consumer, FetchFailureKind, FetchOptions, read_body, routed_fetch, routed_request,
 };
 use crate::rss::persistence::guid_hash;
-use crate::rss::search_feed::{AnswerFault, SearchItem, parse_results};
+use crate::rss::search_feed::{AnswerFault, SaidHash, SearchItem, parse_results};
 use crate::rss::search_request::{FillFault, RequestTemplate, SearchRequest, search_words};
 use crate::torrents::file_index::is_about;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::search_sources::{
-    AskedSource, CrossSeedSearchSources, SearchAgain, SearchSource, SearchSourceState,
+    AskedSource, CrossSeedSearchSources, SearchAgain, SearchFault, SearchSource, SearchSourceState,
     SearchedPlace, Searchee, SourceSecret,
 };
 use crate::torrents::snatches::{
@@ -171,6 +173,31 @@ impl SearchSourceFault {
             | Self::Unread
             | Self::Refused => None,
         }
+    }
+
+    // What of it is kept of the source; None for what says nothing of it.
+    const fn kept(self) -> Option<SearchFault> {
+        Some(match self {
+            Self::Gone | Self::Snoozed(_) | Self::Store => return None,
+            Self::SecretSealed => SearchFault::SecretSealed,
+            Self::SecretMissing => SearchFault::SecretMissing,
+            Self::RateLimited => SearchFault::RateLimited,
+            Self::NoRoute => SearchFault::NoRoute,
+            Self::RoutesChanging => SearchFault::RoutesChanging,
+            Self::Resolve => SearchFault::Resolve,
+            Self::AddressRefused => SearchFault::AddressRefused,
+            Self::Tls => SearchFault::Tls,
+            Self::TimedOut => SearchFault::TimedOut,
+            Self::Connection => SearchFault::Connection,
+            Self::Url => SearchFault::Url,
+            Self::Unauthorized => SearchFault::Unauthorized,
+            Self::Status(status) => SearchFault::Status(Some(status)),
+            Self::TooLarge => SearchFault::TooLarge,
+            Self::TooMany => SearchFault::TooMany,
+            Self::Malformed => SearchFault::Malformed,
+            Self::Unread => SearchFault::Unread,
+            Self::Refused => SearchFault::Refused,
+        })
     }
 
     // Whether, as what came of a search, it is of what was searched for: the
@@ -371,7 +398,7 @@ impl Searching {
         self.testing.try_lock().is_err()
     }
 
-    // SearchSource `id` is asked nothing before `until`.
+    // Source `id` is asked nothing before `until`.
     fn close_gate(&self, id: u32, until: i64) {
         let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
         let at = gates.entry(id).or_insert(until);
@@ -465,6 +492,22 @@ struct Under {
     searchee: Searchee,
     from: Of,
     left: VecDeque<Wanted>,
+    all: All,
+}
+
+// What a search found: the results still to fetch from the source itself.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Found {
+    pub(super) left: VecDeque<Wanted>,
+    pub(super) all: All,
+}
+
+// Whether every result worth fetching is among those a search fetches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum All {
+    Taken,
+    // It had more than one search fetches: the next one finds them.
+    Left,
 }
 
 // A result worth fetching.
@@ -631,14 +674,19 @@ impl RssService {
         }
         let kept = self
             .ask(|db| {
-                db.cross_seed_search_sources()?
+                let mut sources = db.cross_seed_search_sources()?;
+                sources.retain(|source| source.enabled);
+                if sources.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let last = db.last_cross_seed_searches()?;
+                Ok(sources
                     .into_iter()
-                    .filter(|source| source.enabled)
                     .map(|source| {
-                        let last = db.last_cross_seed_search(source.id)?;
-                        Ok((source, last))
+                        let last = last.get(&source.id).copied();
+                        (source, last)
                     })
-                    .collect::<Result<Vec<_>, StateError>>()
+                    .collect::<Vec<_>>())
             })
             .await?;
         let now = self.now();
@@ -687,7 +735,7 @@ impl RssService {
         while !*stop.borrow() {
             let (service, asked, stopped) = (self.clone(), source.clone(), stop.clone());
             // A task of its own: one that panics costs its search alone.
-            let step = tokio::spawn(async move { service.lane_step(&asked, &stopped).await }).await;
+            let step = owned(async move { service.lane_step(&asked, &stopped).await }).await;
             let until = match step {
                 Ok(Step::Asked) => continue,
                 Ok(Step::Wait(until)) => until,
@@ -798,16 +846,20 @@ impl RssService {
         };
         let came = self.search(source, &searchee, stop, &mut turn).await;
         let failed = match came {
-            Ok(left) if !left.is_empty() => {
+            Ok(Found { left, all }) if !left.is_empty() => {
                 let under = Under {
                     searchee,
                     from,
                     left,
+                    all,
                 };
                 searching.lane(id, |lane| lane.under = Some(under));
                 false
             }
-            came => self.settle(source, searchee, from, came.map(drop)).await,
+            came => {
+                self.settle(source, searchee, from, came.map(|found| found.all))
+                    .await
+            }
         };
         self.stepped(&turn, failed)
     }
@@ -840,7 +892,7 @@ impl RssService {
             searching.lane(source.id, |lane| lane.under = Some(under));
             return false;
         }
-        let came = came.map_err(Failed::from);
+        let came = came.map(|()| under.all).map_err(Failed::from);
         self.settle(source, under.searchee, under.from, came).await
     }
 
@@ -984,23 +1036,27 @@ impl RssService {
     }
 
     // Notes what came of a search. One a source answered is of record,
-    // whatever it said; one it was not the source's to answer is made again.
-    // Whether it failed.
+    // whatever it said; one it was not the source's to answer is made again,
+    // and so is one with more to fetch than was. Whether it failed.
     async fn settle(
         &self,
         source: &SearchSource,
         searchee: Searchee,
         from: Of,
-        came: Result<(), Failed>,
+        came: Result<All, Failed>,
     ) -> bool {
         let (id, asked) = (source.id, source.asked());
         let now = self.now();
         let job_id = searchee.job_id;
         let noted = match &came {
-            Ok(()) => true,
+            Ok(All::Taken) => true,
+            Ok(All::Left) => false,
             Err(failed) => failed.answered && failed.fault.is_of_the_search(),
         };
-        let mut came = came.map_err(|failed| failed.fault);
+        let mut came = came.map(drop).map_err(|failed| failed.fault);
+        if let Err(fault) = came {
+            self.note_fault(source, fault).await;
+        }
         if noted
             && let Err(error) = self
                 .ask(move |db| db.note_cross_seed_search(asked, job_id, now))
@@ -1042,6 +1098,20 @@ impl RssService {
         failed
     }
 
+    // Keeps why `source` gave no answer, for the operator to see.
+    async fn note_fault(&self, source: &SearchSource, fault: SearchSourceFault) {
+        let Some(fault) = fault.kept() else {
+            return;
+        };
+        let (id, asked, now) = (source.id, source.asked(), self.now());
+        if let Err(error) = self
+            .ask(move |db| db.note_cross_seed_search_fault(asked, fault, now))
+            .await
+        {
+            tracing::warn!(search_source_id = id, %error, "why a search source gave no answer could not be kept");
+        }
+    }
+
     // Searches `source` for `searchee`, and hands what it finds of its size
     // to the worker. What is to be fetched from the source itself is left to
     // the caller: each is one more request to it.
@@ -1051,11 +1121,14 @@ impl RssService {
         searchee: &Searchee,
         stop: &watch::Receiver<bool>,
         turn: &mut Turn<'_>,
-    ) -> Result<VecDeque<Wanted>, Failed> {
+    ) -> Result<Found, Failed> {
         let id = source.id;
         // A name that says nothing is not searched for.
         let Some(words) = search_words(&searchee.name) else {
-            return Ok(VecDeque::new());
+            return Ok(Found {
+                left: VecDeque::new(),
+                all: All::Taken,
+            });
         };
         let request = self.request_of(source, &words).await?;
         let Told { body, elsewhere } = self
@@ -1078,7 +1151,7 @@ impl RssService {
             .await
             .map_err(answered)?;
         let found = results.len();
-        let wanted = self.wanted(id, searchee.total, results).await?;
+        let (wanted, all) = self.wanted(id, searchee.total, results).await?;
         tracing::debug!(
             search_source_id = id,
             job_id = searchee.job_id.0,
@@ -1097,7 +1170,7 @@ impl RssService {
             }
             self.fetch_result(source, wanted, turn).await?;
         }
-        Ok(left)
+        Ok(Found { left, all })
     }
 
     // Fetches a result of `source`, once, and hands it to the worker. An
@@ -1109,21 +1182,28 @@ impl RssService {
         (guid_hash, url): Wanted,
         turn: &mut Turn<'_>,
     ) -> Result<(), SearchSourceFault> {
+        let key = SnatchKey {
+            origin: CrossSeedOrigin::Search,
+            origin_id: source.id,
+            guid_hash,
+        };
+        // Held until what came of it is written.
+        let Some(_held) = self.inner.held.take(key) else {
+            return Ok(());
+        };
         let asked = source.asked();
-        let now = self.now();
+        let (now, jitter) = (self.now(), self.jitter());
         let begun = self
-            .ask(move |db| db.begin_search_snatch(asked, guid_hash, now))
+            .ask(move |db| {
+                settled(db, key, jitter)?;
+                db.begin_search_snatch(asked, guid_hash, now)
+            })
             .await?;
         match begun {
             BegunSnatch::Begun => {}
             BegunSnatch::Not => return Ok(()),
             BegunSnatch::Changed => return Err(SearchSourceFault::Gone),
         }
-        let key = SnatchKey {
-            origin: CrossSeedOrigin::Search,
-            origin_id: source.id,
-            guid_hash,
-        };
         let fetched = self
             .answer(source, Asked::Torrent(&url), turn)
             .await
@@ -1146,14 +1226,16 @@ impl RssService {
     }
 
     // The results worth fetching: each a .torrent of about `total` bytes,
-    // not held here, and not asked for before, or to be asked for again.
+    // not held here, and not asked for before, or to be asked for again. Only
+    // so many of them, and whether that is all.
     async fn wanted(
         &self,
         id: u32,
         total: u64,
         results: Vec<SearchItem>,
-    ) -> Result<Vec<Wanted>, SearchSourceFault> {
+    ) -> Result<(Vec<Wanted>, All), SearchSourceFault> {
         let now = self.now();
+        let fetched = self.inner.held.clone();
         Ok(self
             .ask(move |db| {
                 let mut seen = HashSet::new();
@@ -1163,24 +1245,53 @@ impl RssService {
                         let (url, size) = fetchable(&result.item).ok()?;
                         let url = Url::parse(url).ok()?;
                         let guid = guid_hash(&result.item.item_id);
-                        (is_about(total, size) && seen.insert(guid))
-                            .then_some((guid, result.v1, url))
+                        (is_about(total, size) && seen.insert(guid)).then_some((
+                            guid,
+                            result.hash,
+                            url,
+                        ))
                     })
                     .collect();
-                let hashes: Vec<_> = alike.iter().filter_map(|(_, v1, _)| *v1).collect();
-                let held = db.held_v1_hashes(&hashes)?;
-                alike.retain(|(_, v1, _)| v1.is_none_or(|v1| !held.contains(&v1)));
+                let (mut short, mut v2) = (Vec::new(), Vec::new());
+                for hash in alike.iter().filter_map(|(_, hash, _)| *hash) {
+                    match hash {
+                        SaidHash::Short(hash) => short.push(hash),
+                        SaidHash::V2(hash) => v2.push(hash),
+                    }
+                }
+                let (short, v2) = (db.held_short_hashes(&short)?, db.held_v2_hashes(&v2)?);
+                alike.retain(|(_, hash, _)| match hash {
+                    None => true,
+                    Some(SaidHash::Short(hash)) => !short.contains(hash),
+                    Some(SaidHash::V2(hash)) => !v2.contains(hash),
+                });
                 let guids: Vec<_> = alike.iter().map(|(guid, ..)| *guid).collect();
                 let rows = db.snatches_of(CrossSeedOrigin::Search, id, &guids)?;
-                Ok(alike
+                let key = |guid_hash| SnatchKey {
+                    origin: CrossSeedOrigin::Search,
+                    origin_id: id,
+                    guid_hash,
+                };
+                let mut wanted: Vec<_> = alike
                     .into_iter()
                     .filter(|(guid, ..)| {
-                        rows.get(guid)
-                            .is_none_or(|was| turn_of_seen(was, now).is_none())
+                        rows.get(guid).is_none_or(|was| {
+                            turn_of_seen(was, now).is_none()
+                                || (was.left_due(now) && !fetched.has(&key(*guid)))
+                        })
                     })
-                    .take(MAX_FETCHES)
                     .map(|(guid_hash, _, url)| (guid_hash, url))
-                    .collect())
+                    .collect();
+                // Those never asked for first: what one search leaves is not
+                // left again for others that failed.
+                wanted.sort_by_key(|(guid_hash, _)| rows.contains_key(guid_hash));
+                let all = if wanted.len() > MAX_FETCHES {
+                    All::Left
+                } else {
+                    All::Taken
+                };
+                wanted.truncate(MAX_FETCHES);
+                Ok((wanted, all))
             })
             .await?)
     }
@@ -1207,12 +1318,22 @@ impl RssService {
         if let Some(until) = snoozed.filter(|until| *until > self.now()) {
             return Err(SearchSourceFault::Snoozed(until));
         }
-        let request = self.request_of(&source, TEST_WORDS).await?;
-        let Told { body, elsewhere } = self
-            .answer(&source, Asked::Search(&request), &mut turn)
-            .await?;
+        let found = self.try_out(&source, &mut turn).await;
+        if let Err(fault) = found {
+            self.note_fault(&source, fault).await;
+        }
+        found
+    }
+
+    async fn try_out(
+        &self,
+        source: &SearchSource,
+        turn: &mut Turn<'_>,
+    ) -> Result<usize, SearchSourceFault> {
+        let request = self.request_of(source, TEST_WORDS).await?;
+        let Told { body, elsewhere } = self.answer(source, Asked::Search(&request), turn).await?;
         let results = blocking(move || parse_results(&body)).await?;
-        Ok(self.told(&source, elsewhere, results).await?.len())
+        Ok(self.told(source, elsewhere, results).await?.len())
     }
 
     async fn source_state(&self, id: u32) -> Result<SearchSourceState, SearchSourceFault> {

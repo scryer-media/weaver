@@ -5,8 +5,13 @@
 
 use serde_json::json;
 use weaver_server_core::auth::CallerScope;
+use weaver_server_core::proxies::{
+    Consumer, ProxiesPersistenceQueries, ProxyRuntime, RoutingPolicy,
+};
 use weaver_server_core::settings::service::SettingsServiceQueries;
-use weaver_server_core::torrents::search_sources::{CrossSeedSearchSources, SourceSecret};
+use weaver_server_core::torrents::search_sources::{
+    CrossSeedSearchSources, SearchFault, SourceSecret,
+};
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 
@@ -21,7 +26,7 @@ fn extension(response: &async_graphql::Response, name: &str) -> Option<String> {
 const KEY: &str = "s0urcesecret";
 const URL: &str = "https://files.test/api?t=x&q={query}&k={key}";
 const FIELDS: &str = "id name enabled method url headers { name value } body hasSecret \
-                      snoozedUntil lastSweepAt";
+                      snoozedUntil lastSweepAt lastFault { status httpStatus at }";
 
 fn add(input: &str) -> String {
     format!(
@@ -56,7 +61,7 @@ async fn a_source_is_set_up_and_its_secret_is_not_shown() {
     let mut shown = json!({
         "id": 1, "name": "A source", "enabled": true, "method": "GET", "url": URL,
         "headers": [], "body": null, "hasSecret": true,
-        "snoozedUntil": null, "lastSweepAt": null,
+        "snoozedUntil": null, "lastSweepAt": null, "lastFault": null,
     });
     assert_eq!(response_data(&made)["addCrossSeedSearchSource"], shown);
     let secret = || h.db.cross_seed_search_source(1).unwrap().unwrap().secret;
@@ -284,6 +289,63 @@ async fn a_test_says_what_is_in_the_way() {
     let said = &response_data(&said)["testCrossSeedSearchSource"];
     assert_eq!(said["status"], "SNOOZED");
     assert!(said["snoozedUntil"].is_string());
+}
+
+// The last time a source gave no answer is shown by what it was and when,
+// until it is asked another way.
+#[tokio::test]
+async fn a_source_shows_its_last_fault() {
+    let h = TestHarness::new().await;
+    assert_no_errors(&h.execute(&add_url(URL)).await);
+    let asked = h.db.cross_seed_search_source(1).unwrap().unwrap().asked();
+    let read = async || {
+        let read = h
+            .execute("{ crossSeedSearchSource(id: 1) { lastFault { status httpStatus at } } }")
+            .await;
+        assert_no_errors(&read);
+        response_data(&read)["crossSeedSearchSource"]["lastFault"].clone()
+    };
+    for (fault, status, http) in [
+        (SearchFault::Status(Some(502)), "HTTP_ERROR", json!(502)),
+        (SearchFault::Unread, "UNREAD", json!(null)),
+    ] {
+        h.db.note_cross_seed_search_fault(asked, fault, 1_700_000_000)
+            .unwrap();
+        assert_eq!(
+            read().await,
+            json!({
+                "status": status, "httpStatus": http, "at": "2023-11-14T22:13:20+00:00",
+            })
+        );
+    }
+    let other = update(&format!(r#"url: "https://other.test/{{query}}""#));
+    assert_no_errors(&h.execute(&other).await);
+    assert_eq!(read().await, json!(null));
+}
+
+// The route the sources are searched on is not saved, open, or closed.
+#[tokio::test]
+async fn the_settings_say_whether_the_search_route_is_open() {
+    let h = TestHarness::new().await;
+    let runtime = ProxyRuntime::new(h.db.clone(), tokio::runtime::Handle::current()).unwrap();
+    h.handle.set_proxy_runtime(runtime.clone());
+    let read = async || {
+        runtime.reload().await.unwrap();
+        let read = h
+            .execute("{ settings { torrent { crossSeedSearchRoute } } }")
+            .await;
+        assert_no_errors(&read);
+        response_data(&read)["settings"]["torrent"]["crossSeedSearchRoute"].clone()
+    };
+    assert_eq!(read().await, "NOT_SAVED");
+    let mut closed = RoutingPolicy::default();
+    h.db.save_proxy_routing_policy(Consumer::CrossSeedSearch, &closed)
+        .unwrap();
+    assert_eq!(read().await, "OPEN");
+    closed.allow_direct = false;
+    h.db.save_proxy_routing_policy(Consumer::CrossSeedSearch, &closed)
+        .unwrap();
+    assert_eq!(read().await, "DOWN");
 }
 
 #[tokio::test]

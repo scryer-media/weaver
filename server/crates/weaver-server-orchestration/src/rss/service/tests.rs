@@ -12,7 +12,7 @@ mod proxy_routing;
 mod searching;
 
 use super::test_fixture::{
-    build_service, build_service_with_security, route_feeds, sample_nzb_bytes,
+    build_service, build_service_with, build_service_with_security, route_feeds, sample_nzb_bytes,
 };
 
 use std::io::Write;

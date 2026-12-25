@@ -7,7 +7,9 @@
 use super::*;
 use crate::jobs::class::{ClassIntake, CrossSeedCame, CrossSeedMade};
 use crate::jobs::working_dir::{UNFINISHED_DIR_MARK, is_unfinished_output_dir};
-use crate::torrents::snatches::{CrossSeedSnatches, SnatchDecision, SnatchKey, SnatchState};
+use crate::torrents::snatches::{
+    CrossSeedSnatches, KeptMetainfo, SnatchDecision, SnatchKey, SnatchState,
+};
 
 fn candidate() -> Vec<u8> {
     let [a, b] = content();
@@ -98,7 +100,7 @@ async fn a_cross_seed_decides_its_item_as_it_is_stored() {
     assert_eq!(decided(db, key), Some(SnatchDecision::Added));
     let made = Some((added.job_id, SnatchDecision::Added));
     assert_eq!(db.snatch_made(key).unwrap(), made);
-    assert_eq!(db.snatch_metainfo(key).unwrap(), None);
+    assert_eq!(db.snatch_metainfo(key).unwrap(), KeptMetainfo::Gone);
 
     let class = service.class();
     let intake: &dyn ClassIntake = class.intake().unwrap();

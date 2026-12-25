@@ -19,6 +19,9 @@
 // length on nothing but a name is read whole. Where that shows the choice
 // wrong, another file of the length is tried in its place, `MOST_TRIES`
 // times in all.
+//
+// Each file of the candidate is proven by the hashes the engine will check it
+// by, once it is added: by its v1 hashes only where the engine goes by those.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -45,8 +48,8 @@ pub enum HashKind {
     V2,
 }
 
-// Which of its hashes each of a searchee's files was checked by, by index:
-// the others are what its metainfo says and nothing more.
+// Which of its hashes each of a torrent's files is checked by, by index: the
+// others are what its metainfo says and nothing more.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked(Vec<HashKind>);
 
@@ -182,8 +185,12 @@ pub fn prove(
         SearcheeState::Incomplete => return Err(Refusal::Incomplete),
     }
     let mut choice = Choice::of(candidate, searchee, pairing);
-    let shown = |pair: &Pair| match by_root(candidate, searchee, checked, pair)? {
+    let goes_by = Checked::by_engine(candidate);
+    let shown = |pair: Pair| match by_root(candidate, searchee, checked, pair)? {
         Shown::Same => Ok(Some(Proof::ByRoot)),
+        // What the candidate says by v1 of a file the engine checks by v2 is
+        // of no more worth than what a searchee did not check.
+        Shown::Nothing if !goes_by.by(pair.candidate, HashKind::V1) => Ok(None),
         Shown::Nothing => Ok(match by_piece_hashes(candidate, searchee, checked, pair)? {
             Shown::Same => Some(Proof::ByPieceHashes),
             Shown::Nothing => None,
@@ -192,18 +199,20 @@ pub fn prove(
     let mut proof = None;
     let mut unproven = Vec::new();
     for at in 0..choice.pairs.len() {
+        let pair = choice.pair(at)?;
+        let file = candidate.file(pair.candidate).ok_or(Refusal::Unproven)?;
         // An empty file has nothing to prove, and proves nothing.
-        if candidate.file(choice.pairs[at].candidate).length == 0 {
+        if file.length == 0 {
             continue;
         }
-        let by = match shown(&choice.pairs[at]) {
+        let by = match shown(pair) {
             Err(differs @ Refusal::Mismatch { .. }) => {
-                let own = choice.pairs[at].searchee;
+                let own = pair.searchee;
                 loop {
                     if !choice.tries_another(at, own) {
                         return Err(differs);
                     }
-                    if let Ok(by) = shown(&choice.pairs[at]) {
+                    if let Ok(by) = shown(choice.pair(at)?) {
                         break by;
                     }
                 }
@@ -212,21 +221,20 @@ pub fn prove(
         };
         match by {
             Some(by) => {
-                choice.settled[at] = true;
+                choice.settled.insert(at);
                 if proof != Some(Proof::ByPieceHashes) {
                     proof = Some(by);
                 }
             }
-            None => unproven.push(at),
+            None => unproven.push(choice.pair(at)?),
         }
     }
     if unproven.is_empty() {
         let proof = proof.ok_or(Refusal::Unproven)?;
         return Ok((proof, choice.pairing()));
     }
-    let tied = unproven.iter().any(|&at| choice.pairs[at].tie.is_some());
-    let unproven: Vec<Pair> = unproven.into_iter().map(|at| choice.pairs[at]).collect();
-    let pieces = pieces_to_read(candidate, pairing, &unproven, tied)?;
+    let tied = unproven.iter().any(|pair| pair.tie.is_some());
+    let pieces = pieces_to_read(candidate, &goes_by, pairing, &unproven, tied)?;
     let mut hasher = PieceHasher {
         candidate,
         files,
@@ -234,9 +242,9 @@ pub fn prove(
     };
     let mut same = vec![false; pieces.len()];
     let mut next = 0;
-    while let Some(piece) = pieces.get(next) {
-        if same[next] || hasher.matches(*piece, &choice.partners)? {
-            same[next] = true;
+    while let (Some(piece), Some(known)) = (pieces.get(next), same.get_mut(next)) {
+        if *known || hasher.matches(*piece, &choice.partners)? {
+            *known = true;
             next += 1;
             continue;
         }
@@ -266,8 +274,8 @@ struct Choice<'a> {
     searchee: &'a Torrent,
     pairs: Vec<Pair>,
     missing: Vec<u32>,
-    // Those of `pairs` proven, whose partner no other takes.
-    settled: Vec<bool>,
+    // Those of `pairs` proven, by their place, whose partner no other takes.
+    settled: HashSet<usize>,
     // Each candidate file's partner, by the candidate's index; none for
     // padding and for a missing file, whose pieces are never read.
     partners: Vec<Option<u32>>,
@@ -279,13 +287,15 @@ impl<'a> Choice<'a> {
     fn of(candidate: &Torrent, searchee: &'a Torrent, pairing: &Pairing) -> Self {
         let mut partners = vec![None; candidate.files.len()];
         for pair in &pairing.pairs {
-            partners[pair.candidate as usize] = Some(pair.searchee);
+            if let Some(partner) = partners.get_mut(pair.candidate as usize) {
+                *partner = Some(pair.searchee);
+            }
         }
         Self {
             searchee,
             pairs: pairing.pairs.clone(),
             missing: pairing.missing.clone(),
-            settled: vec![false; pairing.pairs.len()],
+            settled: HashSet::new(),
             partners,
             tried: HashSet::new(),
             left: MOST_TRIES,
@@ -299,26 +309,41 @@ impl<'a> Choice<'a> {
         }
     }
 
+    fn pair(&self, at: usize) -> Result<Pair, Refusal> {
+        self.pairs.get(at).copied().ok_or(Refusal::Unproven)
+    }
+
+    // Whether the pair at `at` may have another partner.
+    fn is_open(&self, at: usize) -> bool {
+        !self.settled.contains(&at) && self.pairs.get(at).is_some_and(|pair| pair.tie.is_some())
+    }
+
     // Gives the pair at `at`, whose own partner is `own`, the next file of
     // its length it has not had, whose own pair, one of a tie and not
     // proven, takes `own`. False when there is none, or no try is left: it
     // has `own` again then.
     fn tries_another(&mut self, at: usize, own: u32) -> bool {
         self.give_back(at, own);
-        let pair = self.pairs[at];
+        let Some(pair) = self.pairs.get(at).copied() else {
+            return false;
+        };
+        let Some(own_file) = self.searchee.file(pair.searchee) else {
+            return false;
+        };
         if pair.tie.is_none() || self.left == 0 {
             return false;
         }
         self.tried.insert((pair.candidate, pair.searchee));
-        let holders: HashMap<u32, usize> = (0..self.pairs.len())
-            .map(|held| (self.pairs[held].searchee, held))
+        let holders: HashMap<u32, usize> = self
+            .pairs
+            .iter()
+            .enumerate()
+            .map(|(held, pair)| (pair.searchee, held))
             .collect();
-        let length = self.searchee.file(pair.searchee).length;
+        let length = own_file.length;
         let other = self.searchee.content().find_map(|(there, file)| {
             let holder = holders.get(&there).copied();
-            let free = holder.is_none_or(|holder| {
-                holder != at && !self.settled[holder] && self.pairs[holder].tie.is_some()
-            });
+            let free = holder.is_none_or(|holder| holder != at && self.is_open(holder));
             (file.length == length && free && !self.tried.contains(&(pair.candidate, there)))
                 .then_some((there, holder))
         });
@@ -335,8 +360,13 @@ impl<'a> Choice<'a> {
     }
 
     fn set(&mut self, at: usize, searchee: u32) {
-        self.pairs[at].searchee = searchee;
-        self.partners[self.pairs[at].candidate as usize] = Some(searchee);
+        let Some(pair) = self.pairs.get_mut(at) else {
+            return;
+        };
+        pair.searchee = searchee;
+        if let Some(partner) = self.partners.get_mut(pair.candidate as usize) {
+            *partner = Some(searchee);
+        }
     }
 
     // Tries other partners for the files of ties with bytes in `piece`,
@@ -350,11 +380,15 @@ impl<'a> Choice<'a> {
     ) -> Result<Option<Vec<u32>>, Refusal> {
         let before = self.partners.clone();
         for at in 0..self.pairs.len() {
-            let file = self.pairs[at].candidate;
-            if self.settled[at] || !candidate.pieces_of(file).contains(&u64::from(piece.index)) {
+            let pair = self.pair(at)?;
+            if self.settled.contains(&at)
+                || !candidate
+                    .pieces_of(pair.candidate)
+                    .contains(&u64::from(piece.index))
+            {
                 continue;
             }
-            let own = self.pairs[at].searchee;
+            let own = pair.searchee;
             while self.tries_another(at, own) {
                 if matches(&self.partners)? {
                     let changed = (0u32..)
@@ -373,10 +407,10 @@ impl<'a> Choice<'a> {
     // Undoes a try: the pair at `at` has `own` again, and the one that took
     // it what it had.
     fn give_back(&mut self, at: usize, own: u32) {
-        let had = self.pairs[at].searchee;
-        if had == own {
-            return;
-        }
+        let had = match self.pairs.get(at) {
+            Some(pair) if pair.searchee != own => pair.searchee,
+            Some(_) | None => return,
+        };
         let holder = self.pairs.iter().position(|pair| pair.searchee == own);
         self.set(at, own);
         if let Some(holder) = holder {
@@ -397,14 +431,14 @@ fn by_root(
     candidate: &Torrent,
     searchee: &Torrent,
     checked: &Checked,
-    pair: &Pair,
+    pair: Pair,
 ) -> Result<Shown, Refusal> {
     if !checked.by(pair.searchee, HashKind::V2) {
         return Ok(Shown::Nothing);
     }
     let roots = (
-        candidate.file(pair.candidate).root,
-        searchee.file(pair.searchee).root,
+        candidate.file(pair.candidate).and_then(|file| file.root),
+        searchee.file(pair.searchee).and_then(|file| file.root),
     );
     match roots {
         (Some(ours), Some(theirs)) if ours == theirs => Ok(Shown::Same),
@@ -422,7 +456,7 @@ fn by_piece_hashes(
     candidate: &Torrent,
     searchee: &Torrent,
     checked: &Checked,
-    pair: &Pair,
+    pair: Pair,
 ) -> Result<Shown, Refusal> {
     if !checked.by(pair.searchee, HashKind::V1) {
         return Ok(Shown::Nothing);
@@ -431,7 +465,10 @@ fn by_piece_hashes(
         return Ok(Shown::Nothing);
     };
     let piece = candidate.piece_length;
-    let (file, there) = (candidate.file(pair.candidate), searchee.file(pair.searchee));
+    let (Some(file), Some(there)) = (candidate.file(pair.candidate), searchee.file(pair.searchee))
+    else {
+        return Err(Refusal::Unproven);
+    };
     if searchee.piece_length != piece
         || !file.offset.is_multiple_of(piece)
         || !there.offset.is_multiple_of(piece)
@@ -441,20 +478,34 @@ fn by_piece_hashes(
     let first = (file.offset / piece) as usize;
     let first_there = (there.offset / piece) as usize;
     let whole = (file.length / piece) as usize;
-    for at in 0..whole {
-        if ours[first + at] != theirs[first_there + at] {
-            return Err(Refusal::Mismatch {
-                piece: (first + at) as u32,
-            });
-        }
+    let (ours, our_end) = run_of(ours, first, whole).ok_or(Refusal::Unproven)?;
+    let (theirs, their_end) = run_of(theirs, first_there, whole).ok_or(Refusal::Unproven)?;
+    if let Some(at) = ours
+        .iter()
+        .zip(theirs)
+        .position(|(our, their)| our != their)
+    {
+        return Err(Refusal::Mismatch {
+            piece: (first + at) as u32,
+        });
     }
-    let ends_alike =
-        file.length.is_multiple_of(piece) || ours[first + whole] == theirs[first_there + whole];
-    Ok(if ends_alike {
-        Shown::Same
-    } else {
-        Shown::Nothing
-    })
+    if file.length.is_multiple_of(piece) {
+        return Ok(Shown::Same);
+    }
+    match (our_end, their_end) {
+        (Some(our), Some(their)) if our == their => Ok(Shown::Same),
+        (Some(_), Some(_)) => Ok(Shown::Nothing),
+        (None, _) | (_, None) => Err(Refusal::Unproven),
+    }
+}
+
+type Hash = [u8; 20];
+
+// The hashes of the `whole` pieces from `first`, and of the one after them
+// when there is one. None when there are not as many.
+fn run_of(hashes: &[Hash], first: usize, whole: usize) -> Option<(&[Hash], Option<&Hash>)> {
+    let (run, rest) = hashes.get(first..)?.split_at_checked(whole)?;
+    Some((run, rest.first()))
 }
 
 // A piece of the candidate to hash, and the hash it must have.
@@ -478,6 +529,7 @@ enum Expected {
 // nothing to be proven by.
 fn pieces_to_read(
     candidate: &Torrent,
+    goes_by: &Checked,
     pairing: &Pairing,
     unproven: &[Pair],
     all: bool,
@@ -493,24 +545,33 @@ fn pieces_to_read(
     // Those at an end of a file.
     let mut ends: Vec<u32> = Vec::new();
     for pair in unproven {
-        let file = candidate.file(pair.candidate);
+        let file = candidate.file(pair.candidate).ok_or(Refusal::Unproven)?;
         let reach = candidate.pieces_of(pair.candidate);
+        let v1 = candidate
+            .v1
+            .as_ref()
+            .filter(|_| goes_by.by(pair.candidate, HashKind::V1));
         let mut at_ends = None;
         for index in reach.clone() {
-            let expected = match &candidate.v1 {
+            let expected = match v1 {
                 Some(_) if is_missing(index) => continue,
-                Some(hashes) => Expected::V1(hashes[index as usize]),
+                Some(hashes) => {
+                    let hash = hashes.get(index as usize).ok_or(Refusal::Unproven)?;
+                    Expected::V1(*hash)
+                }
                 // A v2 piece is of one file, which starts on it. The
                 // metainfo may leave a layer out.
                 None => {
                     let hash = if file.length <= length {
                         file.root
                     } else {
-                        candidate
+                        let layer = candidate
                             .layers
                             .get(pair.candidate as usize)
-                            .and_then(Option::as_ref)
-                            .map(|layer| layer[(index - reach.start) as usize])
+                            .and_then(Option::as_ref);
+                        let Some(layer) = layer else { break };
+                        let hash = layer.get((index - reach.start) as usize);
+                        Some(*hash.ok_or(Refusal::Unproven)?)
                     };
                     let Some(hash) = hash else { break };
                     Expected::V2 {
@@ -541,7 +602,7 @@ fn pieces_to_read(
         rest.into_iter().collect()
     } else {
         (0..SPREAD)
-            .map(|n| rest[n * (rest.len() - 1) / (SPREAD - 1)])
+            .filter_map(|n| rest.get(n * (rest.len() - 1) / (SPREAD - 1)).copied())
             .collect()
     };
     pieces.retain(|piece| ends.contains(&piece.index) || spread.contains(&piece.index));
@@ -570,7 +631,10 @@ impl<F: SearcheeFiles> PieceHasher<'_, F> {
                 // Of one file, up to its end, so every read but the last is
                 // a whole number of blocks.
                 let files = &self.candidate.files;
-                let end = files[files.partition_point(|file| file.end() <= from)].end();
+                let end = files
+                    .get(files.partition_point(|file| file.end() <= from))
+                    .ok_or(Refusal::Unproven)?
+                    .end();
                 let mut blocks = Vec::with_capacity((length / merkle::BLOCK_SIZE) as usize);
                 self.read(from..(from + length).min(end), partners, |bytes| {
                     blocks.extend(
@@ -598,14 +662,14 @@ impl<F: SearcheeFiles> PieceHasher<'_, F> {
         // Whole blocks, for a v2 piece's tree.
         let most = self.buffer.len() - self.buffer.len() % merkle::BLOCK_SIZE as usize;
         while at < end {
-            let here = &files[file];
+            let here = files.get(file).ok_or(Refusal::Unproven)?;
             if here.end() <= at {
                 file += 1;
                 continue;
             }
             let take = (here.end().min(end) - at).min(most as u64) as usize;
-            let out = &mut self.buffer[..take];
-            match partners[file] {
+            let out = self.buffer.get_mut(..take).ok_or(Refusal::Unproven)?;
+            match *partners.get(file).ok_or(Refusal::Unproven)? {
                 Some(partner) => {
                     self.files.read(partner, at - here.offset, out).map_err(
                         |cause| match cause {

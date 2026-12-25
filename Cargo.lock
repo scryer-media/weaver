@@ -7760,6 +7760,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "flate2",
+ "getrandom 0.4.4",
  "notify",
  "reqwest",
  "serde",

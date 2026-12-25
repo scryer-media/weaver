@@ -11,7 +11,7 @@ use weaver_torrent::storage::ReadTurns;
 use weaver_torrent::{SourceReads, TorrentFormat, TorrentMeta, torrent_from_bytes};
 
 use super::file_index::{
-    BACKFILL_KEY, DEFAULT_FILE_PAGE, IndexedFile, MAX_FILE_PAGE, TorrentFileIndexQueries,
+    BACKFILL_KEY, DEFAULT_FILE_PAGE, FilesOf, IndexedFile, MAX_FILE_PAGE, TorrentFileIndexQueries,
 };
 use super::persistence::TorrentsPersistenceInsertTorrentQueries;
 use super::test_fixture::torrent;
@@ -230,17 +230,17 @@ async fn an_added_torrents_files_are_indexed_and_leave_with_it() {
             // Found by its root and length together, and by neither alone.
             let (index, root, _) = listed[0];
             assert!(
-                db.torrent_files_of_root(root, 40_000, None, None)
+                db.torrent_files_of_root(FilesOf::Unfinished, root, 40_000, None, None)
                     .unwrap()
                     .contains(&at(job_id, index as u32))
             );
             assert!(
-                db.torrent_files_of_root(root, 40_001, None, None)
+                db.torrent_files_of_root(FilesOf::Unfinished, root, 40_001, None, None)
                     .unwrap()
                     .is_empty()
             );
             assert!(
-                db.torrent_files_of_root([9; 32], 40_000, None, None)
+                db.torrent_files_of_root(FilesOf::Unfinished, [9; 32], 40_000, None, None)
                     .unwrap()
                     .is_empty()
             );
@@ -324,7 +324,7 @@ async fn a_lookups_pages_follow_one_another() {
         let mut paged = Vec::new();
         loop {
             let page = db
-                .torrent_files_of_length(700, paged.last().copied(), Some(7))
+                .torrent_files_of_length(FilesOf::Unfinished, 700, paged.last().copied(), Some(7))
                 .unwrap();
             assert!(page.len() <= 7);
             if page.is_empty() {
@@ -335,18 +335,63 @@ async fn a_lookups_pages_follow_one_another() {
         assert_eq!(paged, all);
         // With no limit named, and with one past the most.
         assert_eq!(
-            db.torrent_files_of_length(700, None, None).unwrap(),
+            db.torrent_files_of_length(FilesOf::Unfinished, 700, None, None)
+                .unwrap(),
             all[..DEFAULT_FILE_PAGE]
         );
         assert_eq!(
-            db.torrent_files_of_length(700, None, Some(usize::MAX))
+            db.torrent_files_of_length(FilesOf::Unfinished, 700, None, Some(usize::MAX))
                 .unwrap(),
             all[..MAX_FILE_PAGE]
         );
         assert_eq!(
-            db.torrent_files_of_length(701, None, None).unwrap(),
+            db.torrent_files_of_length(FilesOf::Unfinished, 701, None, None)
+                .unwrap(),
             [at(1, 1), at(4, 1), at(9, 1)]
         );
+    })
+    .await;
+}
+
+// The files looked up are those of torrents that hold them whole and stay,
+// so a page of them is not used up by any other. Those still fetching are
+// a lookup of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_files_that_are_here_to_stay_are_looked_up() {
+    on_each_engine("file_index_usable", |db| {
+        let (big, small) = (vec![1; 40_000], vec![2; 5_000]);
+        let both: &[(&str, &[u8])] = &[("a.iso", &big), ("b.iso", &small)];
+        let metainfo = made(both, TorrentFormat::V2);
+        for job_id in 1..=40 {
+            add(db, job_id, &metainfo);
+        }
+        let info = torrent_from_bytes(&metainfo).unwrap().info.data;
+        let info = info.validate().unwrap();
+        let root = info.iter_file_details().next().unwrap().pieces_root;
+        let of = |of| {
+            let by_root = db.torrent_files_of_root(of, root.unwrap().0, 40_000, None, Some(32));
+            let by_length = db.torrent_files_of_length(of, 40_000, None, Some(32));
+            assert_eq!(by_root.unwrap(), by_length.as_ref().unwrap().as_slice());
+            by_length.unwrap()
+        };
+        let found = || of(FilesOf::Ended);
+        let unfinished = || of(FilesOf::Unfinished);
+        execute(db, "UPDATE torrents SET completed_at_ms = NULL", vec![]);
+        assert_eq!(found(), []);
+        assert_eq!(unfinished().len(), 32);
+        execute(
+            db,
+            "UPDATE torrents SET completed_at_ms = 1 WHERE job_id > 38",
+            vec![],
+        );
+        assert_eq!(found(), [at(39, 0), at(40, 0)]);
+        execute(
+            db,
+            "UPDATE torrents SET retiring = 'removing' WHERE job_id = 39 OR job_id > 1 AND job_id < 38",
+            vec![],
+        );
+        assert_eq!(found(), [at(40, 0)]);
+        assert_eq!(unfinished(), [at(1, 0), at(38, 0)]);
     })
     .await;
 }

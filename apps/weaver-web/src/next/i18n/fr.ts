@@ -3099,6 +3099,12 @@ export const nextFr: LocaleDictionary = {
     "Ce qui y a été recherché est oublié.",
   "next.crossSeed.announce": "Annonce",
   "next.crossSeed.lastSweep": "Dernier passage",
+  "next.crossSeed.routeNotSaved": "Aucune route enregistrée",
+  "next.crossSeed.lastFault": "Dernière erreur",
+  "next.crossSeed.nextAttempt": "Prochaine tentative {{time}}",
+  "next.crossSeed.status.UNREAD": "Réponse illisible",
+  "next.crossSeed.decision.UNREADABLE":
+    "Impossible d'ouvrir le fichier torrent",
   "next.crossSeed.snoozedUntil": "En pause jusqu'à {{time}}",
   "next.crossSeed.status.OK": "Répond",
   "next.crossSeed.status.RATE_LIMITED": "Trop de requêtes",

@@ -57,9 +57,16 @@ CREATE INDEX idx_cross_seed_searches_last
 --                  once, and may bar the account for it.
 --   swept_at       when the last pass over the torrents began: a restart
 --                  would begin another.
+--   fault          why it last gave no answer, until it is asked another
+--                  way: the operator would not see it until it fails again.
+--   fault_status   the HTTP status of that, when it was one.
+--   fault_at       when that was.
 CREATE TABLE cross_seed_search_source_state (
     search_source_id INTEGER PRIMARY KEY NOT NULL
                      REFERENCES cross_seed_search_sources (id) ON DELETE CASCADE,
     snoozed_until    INTEGER,
-    swept_at         INTEGER
+    swept_at         INTEGER,
+    fault            TEXT,
+    fault_status     INTEGER,
+    fault_at         INTEGER
 );

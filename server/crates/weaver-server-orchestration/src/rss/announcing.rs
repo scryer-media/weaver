@@ -7,17 +7,18 @@
 // it is fetched. From there it goes the way of a feed's item. Its link and
 // cookie are held in memory until the fetch, and are in no text here.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::Url;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+use super::holding::Holding;
 use super::matching::{BodyFailure, FetchFault, Unmatched, wait_after};
+use super::owned::owned;
 use super::service::RssService;
-use crate::StateError;
 use crate::ingest::TorrentFetchError;
 use crate::jobs::class::{AddRefusal, ClassIntake, Route};
 use crate::jobs::model::Protocol;
@@ -25,9 +26,10 @@ use crate::rss::model::MATCHED_METAINFO_RETENTION_SECS;
 use crate::rss::persistence::announce_hash;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
-    CrossSeedSnatches, FETCH_WAITS_SECS, Snatch, SnatchDecision, SnatchKey, SnatchState,
+    CrossSeedSnatches, FETCH_WAITS_SECS, Jitter, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
 use crate::torrents::title_key::TorrentTitleQueries;
+use crate::{Database, StateError};
 
 // The announces that wait to be fetched.
 pub(super) const MAX_WAITING: usize = 64;
@@ -77,43 +79,10 @@ pub enum AnnounceRefusal {
     State(#[from] StateError),
 }
 
-// The releases this process has the link of. A row that says one is being
-// fetched, of one not among them, is of a fetch an earlier run began.
-type HeldKeys = Arc<Mutex<HashSet<SnatchKey>>>;
-
-// Holds a release for as long as it lives.
-struct Holding {
-    key: SnatchKey,
-    keys: HeldKeys,
-}
-
-impl Holding {
-    // None for one held already.
-    fn take(keys: &HeldKeys, key: SnatchKey) -> Option<Self> {
-        let new = keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key);
-        new.then(|| Self {
-            key,
-            keys: Arc::clone(keys),
-        })
-    }
-}
-
-impl Drop for Holding {
-    fn drop(&mut self) {
-        self.keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
-    }
-}
-
-// One whose row says it is being fetched.
+// One whose row says it is being fetched, or that is parked.
 struct Waiting {
     held: Holding,
-    // The time of its row.
+    // The time of its row, once that says so.
     at: i64,
     link: Url,
     cookie: Option<String>,
@@ -130,9 +99,18 @@ struct Parked {
     next: Waiting,
 }
 
-// Why a release is fetched again.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// What a release announced is called, and how large it is said to be.
+#[derive(Clone)]
+struct Title {
+    name: String,
+    size: Option<u64>,
+}
+
+// Why a release is fetched later.
 enum Again {
+    // Those here that it may be are not whole. It was looked at this often
+    // since it was announced, and is fetched only once one of them is.
+    NotWhole { title: Title, looks: u32 },
     // Its fetch did not leave: a route saved may let it.
     Unsent,
     // It failed: its row says when the next may be.
@@ -150,7 +128,9 @@ fn secs(wait: i64) -> Duration {
 // ever says, whatever became of the clock it goes by.
 fn until(next_at: i64, now: i64) -> i64 {
     let longest = FETCH_WAITS_SECS.into_iter().max().unwrap_or_default();
-    next_at.saturating_sub(now).clamp(0, longest)
+    next_at
+        .saturating_sub(now)
+        .clamp(0, Jitter::MOST.on(longest))
 }
 
 // How long one waits for a store that does not answer.
@@ -159,7 +139,6 @@ pub(super) const STORE_WAIT_SECS: i64 = 60;
 pub(super) struct Announcing {
     queue: mpsc::Sender<Waiting>,
     waiting: tokio::sync::Mutex<mpsc::Receiver<Waiting>>,
-    held: HeldKeys,
     parked: Mutex<Vec<Parked>>,
     // Rung when one is parked, or a route was saved.
     rung: watch::Sender<()>,
@@ -171,7 +150,6 @@ impl Announcing {
         Self {
             queue,
             waiting: tokio::sync::Mutex::new(waiting),
-            held: HeldKeys::default(),
             parked: Mutex::default(),
             rung: watch::Sender::new(()),
         }
@@ -195,16 +173,19 @@ impl Announcing {
 
     // Whether one more of `link`'s host has no place among those held.
     pub(super) fn full(&self, link: &Url) -> bool {
-        let mut held = HashMap::new();
-        for one in self.parked().iter() {
-            if let Some(host) = one.next.link.host_str() {
-                *held.entry(host.to_owned()).or_insert(0) += 1;
-            }
-        }
-        let of_host = link.host_str().and_then(|host| held.get(host)).copied();
-        let places: usize = held.values().map(|of| MAX_PARKED_OF_HOST.min(*of)).sum();
-        places >= MAX_PARKED || of_host.is_some_and(|of| of >= MAX_PARKED_OF_HOST)
+        full(&self.parked(), link)
     }
+}
+
+// Whether one more of `link`'s host has no place among `parked`.
+fn full(parked: &[Parked], link: &Url) -> bool {
+    let mut held = HashMap::new();
+    for host in parked.iter().filter_map(|one| one.next.link.host_str()) {
+        *held.entry(host).or_insert(0) += 1;
+    }
+    let of_host = link.host_str().and_then(|host| held.get(host)).copied();
+    let places: usize = held.values().map(|of| MAX_PARKED_OF_HOST.min(*of)).sum();
+    places >= MAX_PARKED || of_host.is_some_and(|of| of >= MAX_PARKED_OF_HOST)
 }
 
 impl RssService {
@@ -220,20 +201,20 @@ impl RssService {
             guid_hash: announce_hash(&release.tracker, &release.guid),
         };
         let at = self.now();
-        let queue = self.inner.announcing.queue.clone();
-        let keys = Arc::clone(&self.inner.announcing.held);
-        let full = self.inner.announcing.full(&release.link);
-        let announced = Instant::now();
+        let (service, announced) = (self.clone(), Instant::now());
         // One task to its end, whether or not the caller waits for it: a row
         // that says it is being fetched is one that is, in this process.
         self.ask(move |db| {
-            if db
-                .torrents_titled(&release.name, release.size, 1)?
-                .is_empty()
-            {
+            let Announcing { queue, .. } = &service.inner.announcing;
+            let title = Title {
+                name: release.name,
+                size: release.size,
+            };
+            let whole = title.whole(db)?;
+            if !whole && !title.unfinished(db)? {
                 return Ok(Ok(Announced::Nothing));
             }
-            let Some(held) = Holding::take(&keys, key) else {
+            let Some(held) = service.inner.held.take(key) else {
                 return Ok(Ok(Announced::Taken));
             };
             let was = db.snatch(key)?;
@@ -245,7 +226,24 @@ impl RssService {
             if let Some(was) = was.filter(|was| !left && !was.due(at)) {
                 return Ok(Ok(answer_of(&was)));
             }
-            let Some(place) = queue.try_reserve_owned().ok().filter(|_| !full) else {
+            let next = Waiting {
+                held,
+                at,
+                link: release.link,
+                cookie: release.cookie,
+                announced,
+                unsent: 0,
+            };
+            if !whole {
+                let why = Again::NotWhole { title, looks: 0 };
+                return Ok(if service.park_new(next, why) {
+                    Ok(Announced::Taken)
+                } else {
+                    Err(AnnounceRefusal::Full)
+                });
+            }
+            let full = service.inner.announcing.full(&next.link);
+            let Some(place) = queue.try_reserve().ok().filter(|_| !full) else {
                 return Ok(Err(AnnounceRefusal::Full));
             };
             if left {
@@ -256,14 +254,7 @@ impl RssService {
             } else if let Some(was) = db.begin_snatch(key, at)? {
                 return Ok(Ok(answer_of(&was)));
             }
-            place.send(Waiting {
-                held,
-                at,
-                link: release.link,
-                cookie: release.cookie,
-                announced,
-                unsent: 0,
-            });
+            place.send(next);
             Ok(Ok(Announced::Taken))
         })
         .await?
@@ -326,36 +317,79 @@ impl RssService {
             let Ok(place) = announcing.queue.reserve().await else {
                 return;
             };
-            let Some(Parked { mut next, .. }) = announcing.take_due(at) else {
+            let Some(Parked { mut next, why, .. }) = announcing.take_due(at) else {
                 return;
             };
             let key = next.held.key;
             next.at = now;
+            let title = match &why {
+                Again::NotWhole { title, .. } => Some(title.clone()),
+                Again::Unsent | Again::Failed | Again::Store => None,
+            };
             let begun = self.ask(move |db| {
-                match db.begin_snatch(key, now)? {
-                    None => Ok(true),
+                if let Some(title) = title
+                    && !title.whole(db)?
+                {
+                    return Ok(if title.unfinished(db)? {
+                        Unparked::NotWhole
+                    } else {
+                        Unparked::Over
+                    });
+                }
+                let begun = match db.begin_snatch(key, now)? {
+                    None => true,
                     // Begun before by a write whose answer was lost, or
                     // fetched and not kept: nobody else fetches what is held
                     // here.
-                    Some(was) if was.state == SnatchState::Fetching => db.retake_snatch(key, now),
+                    Some(was) if was.state == SnatchState::Fetching => {
+                        db.retake_snatch(key, now)?
+                    }
                     // Its wait is over, and the clock its row goes by was
                     // set back since.
                     Some(was) if was.state == SnatchState::Failed => match was.next_attempt_at {
-                        Some(next_at) => Ok(db.begin_snatch(key, next_at)?.is_none()),
-                        None => Ok(false),
+                        Some(next_at) => db.begin_snatch(key, next_at)?.is_none(),
+                        None => false,
                     },
-                    Some(_) => Ok(false),
-                }
+                    Some(_) => false,
+                };
+                Ok(if begun {
+                    Unparked::Begun
+                } else {
+                    Unparked::Over
+                })
             });
-            match begun.await {
-                Ok(true) => place.send(next),
-                Ok(false) => {}
-                Err(error) => {
+            match (begun.await, why) {
+                (Ok(Unparked::Begun), _) => place.send(next),
+                (Ok(Unparked::NotWhole), Again::NotWhole { title, looks }) => {
+                    let looks = looks.saturating_add(1);
+                    let wait = self.jitter().on(wait_after(looks));
+                    self.park(next, wait, Again::NotWhole { title, looks });
+                }
+                (Ok(Unparked::Over | Unparked::NotWhole), _) => {}
+                (Err(error), why) => {
                     tracing::warn!(from = %origin_of(&next.link), %error, "an announced release could not be taken up again yet");
-                    self.park(next, STORE_WAIT_SECS, Again::Store);
+                    let why = match why {
+                        Again::NotWhole { .. } => why,
+                        Again::Unsent | Again::Failed | Again::Store => Again::Store,
+                    };
+                    self.park(next, STORE_WAIT_SECS, why);
                 }
             }
         }
+    }
+
+    // Holds one announced now until it is looked at again. False when there
+    // is no place for it.
+    fn park_new(&self, next: Waiting, why: Again) -> bool {
+        let due = next.announced + secs(self.jitter().on(wait_after(0)));
+        let mut parked = self.inner.announcing.parked();
+        if full(&parked, &next.link) {
+            return false;
+        }
+        parked.push(Parked { due, why, next });
+        drop(parked);
+        self.inner.announcing.rung.send_replace(());
+        true
     }
 
     // Holds one until it is fetched again, after `wait` seconds; one
@@ -375,7 +409,10 @@ impl RssService {
     pub(super) fn announced_routes_changed(&self) {
         let now = Instant::now();
         let mut parked = self.inner.announcing.parked();
-        for parked in parked.iter_mut().filter(|one| one.why == Again::Unsent) {
+        for parked in parked
+            .iter_mut()
+            .filter(|one| matches!(one.why, Again::Unsent))
+        {
             parked.due = parked.due.min(now);
         }
         drop(parked);
@@ -393,7 +430,7 @@ impl RssService {
         let place = origin_of(&next.link);
         let service = self.clone();
         // A task of its own: one that panics costs its release alone.
-        match tokio::spawn(async move { service.fetch_waiting(next).await }).await {
+        match owned(async move { service.fetch_waiting(next).await }).await {
             Ok(Ok(())) => {}
             Ok(Err(why)) => {
                 tracing::warn!(from = %place, %why, "no .torrent came of an announced release");
@@ -416,7 +453,7 @@ impl RssService {
             Err(why) => {
                 match why {
                     Unmatched::Unsent(_) => {
-                        let wait = wait_after(next.unsent);
+                        let wait = self.jitter().on(wait_after(next.unsent));
                         next.unsent = next.unsent.saturating_add(1);
                         self.park(next, wait, Again::Unsent);
                     }
@@ -478,6 +515,29 @@ impl RssService {
     }
 }
 
+// What a parked release came to once its wait was over.
+enum Unparked {
+    // Its row says it is being fetched: it is to be.
+    Begun,
+    // Those it may be are not whole still.
+    NotWhole,
+    // It is not to be fetched: its row says why, or none here may be it.
+    Over,
+}
+
+impl Title {
+    // Whether a torrent here that is whole may be it.
+    fn whole(&self, db: &Database) -> Result<bool, StateError> {
+        let titled = db.torrents_titled(&self.name, self.size, 1)?;
+        Ok(!titled.is_empty())
+    }
+
+    // The same of one whose download did not end yet.
+    fn unfinished(&self, db: &Database) -> Result<bool, StateError> {
+        db.unfinished_torrent_titled(&self.name, self.size)
+    }
+}
+
 // What is said of a release announced before, and not to be fetched now.
 fn answer_of(was: &Snatch) -> Announced {
     match was.state {
@@ -503,6 +563,7 @@ fn answer_of(was: &Snatch) -> Announced {
                 | SnatchDecision::NotAdmitted
                 | SnatchDecision::FetchFailed
                 | SnatchDecision::NotATorrent
+                | SnatchDecision::Unreadable
                 | SnatchDecision::TooLarge
                 | SnatchDecision::NoSize
                 | SnatchDecision::Expired

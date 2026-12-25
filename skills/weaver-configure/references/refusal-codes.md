@@ -79,7 +79,9 @@ A source not saved is refused with `INVALID_INPUT` and one
 | `CONTENT_TYPE_MISSING` | A body with no `Content-Type` header |
 
 `TestCrossSeedSearchSource` answers its result as data, with exit 0. A
-refusal names the cause alone, never the request or the secret.
+refusal names the cause alone, never the request or the secret. `lastFault` of
+a source names what last failed by the same `status`; `UNREAD` and `UNKNOWN`
+are in it alone.
 
 | `status` | Meaning | Do |
 |---|---|---|
@@ -96,6 +98,8 @@ refusal names the cause alone, never the request or the secret.
 | `HTTP_ERROR` | It answered `httpStatus` | Check the request; else report it. |
 | `NOT_A_FEED`, `TOO_LARGE` | What answered is no feed, or is too long to read | Check the request with the operator. |
 | `REFUSED` | It refused the request | Report it. |
+| `UNREAD` | Its answer came and could not be gone through | Test again; the same again, report it. |
+| `UNKNOWN` | Written by a newer version | Report it. |
 
 ## Toolchains
 

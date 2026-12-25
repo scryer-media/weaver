@@ -501,6 +501,8 @@ pub struct CrossSeed {
     /// None once that one is removed.
     pub source: Option<JobId>,
     pub link: Option<LinkKind>,
+    /// Who asked for it; None when that is not known, which the operator
+    /// always is.
     pub origin: Option<CrossSeedOrigin>,
     /// The feed that asked for it, while that one is here.
     pub origin_id: Option<u32>,
@@ -517,11 +519,12 @@ pub const SET_APART_SUFFIX: &str = ".cross-seed";
 pub const SET_APART_CATEGORY: &str = "cross-seed";
 
 impl CrossSeed {
-    /// One that is shown apart, whatever it was made from.
+    /// One that is shown apart, whatever it was made from and whatever asked
+    /// for it.
     pub const SET_APART: Self = Self {
         source: None,
         link: None,
-        origin: Some(CrossSeedOrigin::Feed),
+        origin: None,
         origin_id: None,
         linked_files: None,
     };

@@ -317,10 +317,10 @@ async fn a_cross_seeds_history_is_marked_and_no_other() {
     service.stop().await;
 }
 
-// A fetch a crash cut short may have been served: it is not made again. One
-// that came and was not decided goes on from the file kept.
+// A fetch a crash cut short is one that failed, and waits as one. One that
+// came and was not decided goes on from the file kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_fetch_cut_short_is_not_made_again() {
+async fn a_fetch_cut_short_waits_as_a_failed_one() {
     let fed = Fed::new().await;
     let db = &fed.held.rig.db;
     fed.lists(&[("/a.torrent", Some(100_000)), ("/b.torrent", Some(100_000))]);
@@ -335,7 +335,10 @@ async fn a_fetch_cut_short_is_not_made_again() {
     let report = fed.poll().await;
     assert_eq!(report.errors.len(), 0, "{report:?}");
     assert_eq!(fed.served.asked(), [""; 0]);
-    assert_eq!(fed.came_to("/a.torrent"), (SnatchState::Fetching, None));
+    assert_eq!(
+        fed.came_to("/a.torrent"),
+        (SnatchState::Failed, Some(SnatchDecision::FetchFailed))
+    );
     assert_eq!(
         fed.came_to("/b.torrent"),
         (SnatchState::Fetched, Some(SnatchDecision::Added))

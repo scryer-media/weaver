@@ -24,6 +24,10 @@
 // kept without it, so no folder that was kept has one. On the folder of a
 // torrent that is stored it says nothing: the job its marker names is known.
 //
+// What is placed is on the disk before the torrent is stored: each file made
+// here, and each folder that has an entry more. A clone's or a hard link's
+// bytes are the source's, there already.
+//
 // Everything here waits on a disk, so it runs off the async runtime.
 
 use std::collections::{HashMap, HashSet};
@@ -64,6 +68,13 @@ const NO_TRACKER_DIR: &str = "no-tracker";
 pub trait Links: Send + Sync {
     fn clone_file(&self, source: &DiskFile, to: &Location) -> io::Result<Linked>;
     fn hard_link(&self, source: &Location, to: &Location) -> io::Result<Linked>;
+
+    // What is at `at` is on the disk when it returns: of a folder, its
+    // entries.
+    fn sync(&self, at: &Location) -> io::Result<()> {
+        Disk::local().sync_blocking(at)?.noted(at);
+        Ok(())
+    }
 }
 
 // As the mount makes them.
@@ -229,6 +240,8 @@ pub struct InPlace {
     pub names: Vec<String>,
     // The source's names, to tell a rename since.
     of: Arc<Vec<Option<PathBuf>>>,
+    // The empty files its source had never made.
+    made: Entries,
 }
 
 impl InPlace {
@@ -236,13 +249,20 @@ impl InPlace {
     pub fn still(&self, source: &Files) -> bool {
         source.dir() == self.dir && Arc::ptr_eq(&source.names(), &self.of)
     }
+
+    // Takes away the files made for a torrent that is not added.
+    pub fn undo(&self) {
+        self.made.undo();
+    }
 }
 
 // Each file of `layout` where `source` has the one it is paired with: a
 // whole match, every file there now at its length, under a name a torrent
-// may keep. A match that is not whole, or a name that cannot be kept, is
-// `Refusal::NoLink`: it takes a link. For a thread that may block.
+// may keep. An empty one its source has not made is made there. A match that
+// is not whole, or a name that cannot be kept, is `Refusal::NoLink`: it takes
+// a link. For a thread that may block.
 pub fn in_place(
+    links: &dyn Links,
     layout: &PieceLayout,
     pairs: &[Pair],
     missing: &[u32],
@@ -254,6 +274,32 @@ pub fn in_place(
     }
     let (dir, of) = (source.dir(), source.names());
     let held = source.placed();
+    let mut made = Entries::new(dir.clone(), Within::Source);
+    let looked = look_in_place(layout, pairs, &of, &held, &mut made);
+    drop(held);
+    match looked.and_then(|named| made.settle(links, Vec::new()).map(|()| named)) {
+        Ok((renamed, names)) => Ok(InPlace {
+            dir,
+            renamed,
+            names,
+            of,
+            made,
+        }),
+        Err(refused) => {
+            made.undo();
+            Err(refused)
+        }
+    }
+}
+
+// The names of `in_place`, with the empty files that are not there made.
+fn look_in_place(
+    layout: &PieceLayout,
+    pairs: &[Pair],
+    of: &[Option<PathBuf>],
+    held: &super::files::Placed<'_>,
+    made: &mut Entries,
+) -> Result<(Renamed, Vec<String>), Refusal> {
     let mut renamed = Renamed::new();
     let mut names = Vec::with_capacity(pairs.len());
     for pair in pairs {
@@ -262,7 +308,12 @@ pub fn in_place(
         let there = held
             .place(pair.searchee as usize)
             .map_err(|_| Refusal::SourceMissing { file })?;
-        source_file(&there, file, listed.length)?;
+        match source_file(&there, file, listed.length) {
+            Err(Refusal::SourceMissing { .. }) if listed.length == 0 => {
+                made.empty_in_source(file, there)?;
+            }
+            looked => drop(looked?),
+        }
         let now = of
             .get(pair.searchee as usize)
             .and_then(Option::as_deref)
@@ -278,13 +329,7 @@ pub fn in_place(
         }
         names.push(name);
     }
-    drop(held);
-    Ok(InPlace {
-        dir,
-        renamed,
-        names,
-        of,
-    })
+    Ok((renamed, names))
 }
 
 // The folder a torrent of `trackers` is placed in under `cross-seed`: the
@@ -345,24 +390,47 @@ impl Placement {
     }
 }
 
-// The entries a placement made, in the order it made them.
-#[derive(Debug)]
-struct Made {
-    job_id: JobId,
-    dir: Location,
-    files: Vec<Location>,
-    folders: Vec<Location>,
+// Whose folder entries are made in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Within {
+    // One made for them: a link in it is in the way.
+    Own,
+    // The source's, where a link to a folder may stand in a file's path.
+    Source,
 }
 
-impl Made {
-    // The mark goes with the folder, and stays with anything that does: the
-    // next placement takes the rest away.
-    fn undo(self) {
+// The entries made under a folder, in the order they were made.
+#[derive(Debug)]
+struct Entries {
+    dir: Location,
+    within: Within,
+    files: Vec<Location>,
+    folders: Vec<Location>,
+    // Of `files`, those made here and not of another's bytes.
+    empty: Vec<Location>,
+}
+
+impl Entries {
+    fn new(dir: Location, within: Within) -> Self {
+        Self {
+            dir,
+            within,
+            files: Vec::new(),
+            folders: Vec::new(),
+            empty: Vec::new(),
+        }
+    }
+
+    // Takes each away again; whether none stays.
+    fn undo(&self) -> bool {
         let mut all = true;
         let disk = Disk::local();
         let mut stays = |path: &Location, error: DiskError| {
-            all = false;
-            tracing::warn!(path = %path, %error, "part of a cross-seed that was not added stays");
+            // Its folder went with its torrent.
+            if error.cause() != Cause::NotFound {
+                all = false;
+                tracing::warn!(path = %path, %error, "part of a cross-seed that was not added stays");
+            }
         };
         for file in &self.files {
             if let Err(error) = disk.remove_file_blocking(file) {
@@ -374,12 +442,7 @@ impl Made {
                 stays(folder, error);
             }
         }
-        if !all {
-            return;
-        }
-        if let Err(error) = remove_emptied_output_dir(&self.dir, self.job_id) {
-            tracing::warn!(path = %self.dir, %error, "the folder of a cross-seed that was not added stays");
-        }
+        all
     }
 
     // `file`, made empty at `to`, where nothing is.
@@ -387,8 +450,25 @@ impl Made {
         self.folders_of(&to)
             .and_then(|()| Ok(Disk::local().open_blocking(&to, OpenMode::CreateNew)?))
             .map_err(|error| not_made(file, &error))?;
+        self.empty.push(to.clone());
         self.files.push(to);
         Ok(())
+    }
+
+    // The same in the source's folder, at the source's own path of the file.
+    fn empty_in_source(&mut self, file: u32, place: Place) -> Result<(), Refusal> {
+        let Place { path, within } = place;
+        let inside = beneath::resolves_inside(&within, &path)
+            .map_err(|error| source_failed(file, &error))?;
+        if !inside {
+            return Err(Refusal::SourceOutside { file });
+        }
+        self.empty_file(file, path)
+            .map_err(|refused| match refused {
+                // Something came there since it was looked at.
+                Refusal::PathTaken { file } => Refusal::SourceChanged { file },
+                refused => refused,
+            })
     }
 
     // The folders of `file`, a path under `dir`, those not there made.
@@ -397,7 +477,11 @@ impl Made {
         let disk = Disk::local();
         let mut missing = Vec::new();
         while folder.pop() && folder != self.dir {
-            match disk.stat_entry_blocking(&folder) {
+            let found = match self.within {
+                Within::Own => disk.stat_entry_blocking(&folder),
+                Within::Source => disk.stat_blocking(&folder),
+            };
+            match found {
                 Ok(found) if found.is_folder() => break,
                 Ok(_) => return Err(io::ErrorKind::NotADirectory.into()),
                 Err(error) if error.cause() == Cause::NotFound => missing.push(folder.clone()),
@@ -410,6 +494,46 @@ impl Made {
         }
         Ok(())
     }
+
+    // Puts what was made on the disk: each empty file, and once each of
+    // `gained` and the folders an entry was made in.
+    fn settle(&self, links: &dyn Links, gained: Vec<Location>) -> Result<(), Refusal> {
+        let failed = |error: io::Error| Refusal::Folder(error.kind());
+        for file in &self.empty {
+            links.sync(file).map_err(failed)?;
+        }
+        let made = self.files.iter().chain(&self.folders);
+        let mut synced = HashSet::new();
+        for folder in made.filter_map(Location::parent).chain(gained) {
+            if synced.contains(&folder) {
+                continue;
+            }
+            links.sync(&folder).map_err(failed)?;
+            synced.insert(folder);
+        }
+        Ok(())
+    }
+}
+
+// What a placement made in the folder of its own.
+#[derive(Debug)]
+struct Made {
+    job_id: JobId,
+    entries: Entries,
+}
+
+impl Made {
+    // The mark goes with the folder, and stays with anything that does: the
+    // next placement takes the rest away.
+    fn undo(self) {
+        if !self.entries.undo() {
+            return;
+        }
+        let dir = &self.entries.dir;
+        if let Err(error) = remove_emptied_output_dir(dir, self.job_id) {
+            tracing::warn!(path = %dir, %error, "the folder of a cross-seed that was not added stays");
+        }
+    }
 }
 
 impl ToPlace {
@@ -418,20 +542,22 @@ impl ToPlace {
         if self.source.is_shut() {
             return Err(Refusal::SourceClosed);
         }
+        let above = self.above();
         let (dir, placed) = self.folder(owners)?;
         let mut made = Made {
             job_id: self.job_id,
-            dir,
-            files: Vec::new(),
-            folders: Vec::new(),
+            entries: Entries::new(dir, Within::Own),
         };
-        if let Err(error) = mark_unfinished_output_dir(&made.dir) {
+        if let Err(error) = mark_unfinished_output_dir(&made.entries.dir) {
             made.undo();
             return Err(Refusal::Folder(error.kind()));
         }
-        match self.link_all(links, &mut made) {
+        let linked = self
+            .link_all(links, &mut made.entries)
+            .and_then(|link| self.settle(links, &made.entries, above).map(|()| link));
+        match linked {
             Ok(link) => Ok(Placement {
-                dir: made.dir.clone(),
+                dir: made.entries.dir.clone(),
                 link,
                 made,
                 _placed: placed,
@@ -441,6 +567,36 @@ impl ToPlace {
                 Err(refused)
             }
         }
+    }
+
+    // The folders above the torrent's own that making it gives an entry: the
+    // two cross-seeds share, the one those are in, and past it each whose
+    // folder on the way is not there yet.
+    fn above(&self) -> Vec<Location> {
+        let shared = self.parent.join(CROSS_SEED_DIR);
+        let mut above = vec![shared.join(&self.tracker_dir), shared, self.parent.clone()];
+        let mut folder = self.parent.clone();
+        while matches!(Disk::local().exists_blocking(&folder), Ok(false)) && folder.pop() {
+            above.push(folder.clone());
+        }
+        above
+    }
+
+    // Puts the placement on the disk, with what tells its folder from any
+    // other should the torrent never be stored.
+    fn settle(
+        &self,
+        links: &dyn Links,
+        made: &Entries,
+        above: Vec<Location>,
+    ) -> Result<(), Refusal> {
+        for mark in [OUTPUT_DIR_MARKER, UNFINISHED_DIR_MARK] {
+            links
+                .sync(&made.dir.join(mark))
+                .map_err(|error| Refusal::Folder(error.kind()))?;
+        }
+        let gained = std::iter::once(made.dir.clone()).chain(above).collect();
+        made.settle(links, gained)
     }
 
     // The folder the files go in, made for the job. One placement is in a
@@ -577,7 +733,7 @@ impl ToPlace {
         Ok((files, folders))
     }
 
-    fn link_all(&self, links: &dyn Links, made: &mut Made) -> Result<LinkKind, Refusal> {
+    fn link_all(&self, links: &dyn Links, made: &mut Entries) -> Result<LinkKind, Refusal> {
         // The paths the torrent's own store reads: a name that would leave
         // the folder is refused here as it is there.
         let there = Files::new(&self.layout, &self.renamed, made.dir.clone())
@@ -660,6 +816,7 @@ impl ToPlace {
                 *absent = true;
             }
         }
+        let absent = |index: usize| absent.get(index).copied().unwrap_or_default();
         // The last file of each kind with bytes, and the last piece it is
         // in.
         let (mut linked, mut missing) = (None, None);
@@ -669,7 +826,7 @@ impl ToPlace {
                 continue;
             }
             let here = (index as u32, pieces.end - 1);
-            let (own, other) = if absent[index] {
+            let (own, other) = if absent(index) {
                 (&mut missing, &linked)
             } else {
                 (&mut linked, &missing)
@@ -677,7 +834,7 @@ impl ToPlace {
             if let Some((other, last)) = *other
                 && last >= pieces.start
             {
-                let (linked, missing) = if absent[index] {
+                let (linked, missing) = if absent(index) {
                     (other, here.0)
                 } else {
                     (here.0, other)
@@ -977,7 +1134,13 @@ mod tests {
                 ("now.bin", 1500, false),
             ]);
             asked.pairs.truncate(2);
-            in_place(&asked.layout, &asked.pairs, &asked.missing, &asked.source)
+            in_place(
+                &OnMount,
+                &asked.layout,
+                &asked.pairs,
+                &asked.missing,
+                &asked.source,
+            )
         }
 
         // The folder job 7 made, as a process that died before storing its
@@ -1029,7 +1192,7 @@ mod tests {
             tie: None,
         };
         let asked = layout(&[("d.bin", 90, false)]);
-        let over = in_place(&asked, &[pair], &[], &source).unwrap();
+        let over = in_place(&OnMount, &asked, &[pair], &[], &source).unwrap();
         assert_eq!(over.names, ["in/it/c.bin"]);
         // Another set of files is not the one looked at.
         assert!(!over.still(&rig.source));
@@ -1042,10 +1205,11 @@ mod tests {
         // Nor is one with a file no pair names.
         let asked = rig.to_place(7, &[], &[]);
         let pairs = &asked.pairs[..2];
-        let refused = in_place(&asked.layout, pairs, &[], &asked.source).unwrap_err();
+        let refused = in_place(&OnMount, &asked.layout, pairs, &[], &asked.source).unwrap_err();
         assert_eq!(refused, Refusal::NoLink);
         // An empty file its source never made is not there to read.
-        let refused = in_place(&asked.layout, &asked.pairs, &[], &asked.source).unwrap_err();
+        let refused =
+            in_place(&OnMount, &asked.layout, &asked.pairs, &[], &asked.source).unwrap_err();
         assert_eq!(refused, Refusal::SourceMissing { file: 3 });
     }
 
@@ -1085,11 +1249,11 @@ mod tests {
             tie: None,
         };
         let asked = layout(&[("c.bin", 90, false)]);
-        let refused = in_place(&asked, &[pair()], &[], &source).unwrap_err();
+        let refused = in_place(&OnMount, &asked, &[pair()], &[], &source).unwrap_err();
         assert_eq!(refused, Refusal::NoLink);
         // The candidate's own name, it is not one to keep.
         assert!(
-            in_place(&held, &[pair()], &[], &source)
+            in_place(&OnMount, &held, &[pair()], &[], &source)
                 .unwrap()
                 .renamed
                 .is_empty()
@@ -1150,6 +1314,141 @@ mod tests {
             fails_at: None,
         };
         assert_eq!(rig.place(&none).unwrap_err(), Refusal::NoLink);
+        rig.assert_untouched();
+    }
+
+    // An empty file its source never made is made there, in a folder not
+    // there either, and taken away with the folder when the torrent is not
+    // added.
+    #[test]
+    fn an_empty_file_its_source_never_made_is_made_in_place() {
+        let rig = Rig::new();
+        let content = [
+            ("now.bin", 1500, false),
+            ("b.bin", 700, false),
+            ("sub/none", 0, false),
+        ];
+        let held = layout(&content);
+        let source = Files::new(&held, &Renamed::new(), rig.held.clone()).unwrap();
+        let pairs = [0, 1, 2].map(|file| Pair {
+            candidate: file,
+            searchee: file,
+            tie: None,
+        });
+        let before = listed(rig.held.as_ref());
+        let settled = Settled::default();
+        let over = in_place(&settled, &held, &pairs, &[], &source).unwrap();
+        assert_eq!(over.names, ["now.bin", "b.bin", "sub/none"]);
+        assert_eq!(std::fs::read(rig.held.join("sub/none")).unwrap(), b"");
+        assert_eq!(
+            settled.at(),
+            [
+                rig.held.join("sub/none"),
+                rig.held.join("sub"),
+                rig.held.clone()
+            ]
+        );
+        over.undo();
+        assert_eq!(listed(rig.held.as_ref()), before);
+
+        // One refused for a later file leaves none it made.
+        std::fs::remove_file(rig.held.join("b.bin")).unwrap();
+        let last_first = [pairs[2], pairs[0], pairs[1]];
+        let refused = in_place(&OnMount, &held, &last_first, &[], &source).unwrap_err();
+        assert_eq!(refused, Refusal::SourceMissing { file: 1 });
+        assert!(!rig.held.join("sub").exists());
+    }
+
+    // What leads out of the source's folder is made nothing at.
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_file_is_never_made_outside_its_sources_folder() {
+        let rig = Rig::new();
+        let outside = rig.temp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, rig.held.join("sub")).unwrap();
+        let held = layout(&[("sub/none", 0, false)]);
+        let source = Files::new(&held, &Renamed::new(), rig.held.clone()).unwrap();
+        let pair = Pair {
+            candidate: 0,
+            searchee: 0,
+            tie: None,
+        };
+        let refused = in_place(&OnMount, &held, &[pair], &[], &source).unwrap_err();
+        assert_eq!(refused, Refusal::SourceOutside { file: 0 });
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    // Hard links, and what was put on the disk, in order.
+    #[derive(Default)]
+    struct Settled {
+        at: Mutex<Vec<Location>>,
+        fails: bool,
+    }
+
+    impl Settled {
+        fn at(&self) -> Vec<Location> {
+            self.at.lock().unwrap().clone()
+        }
+    }
+
+    impl Links for Settled {
+        fn clone_file(&self, source: &DiskFile, to: &Location) -> io::Result<Linked> {
+            LINKS_ONLY.clone_file(source, to)
+        }
+
+        fn hard_link(&self, source: &Location, to: &Location) -> io::Result<Linked> {
+            LINKS_ONLY.hard_link(source, to)
+        }
+
+        fn sync(&self, at: &Location) -> io::Result<()> {
+            if self.fails {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.at.lock().unwrap().push(at.clone());
+            OnMount.sync(at)
+        }
+    }
+
+    // Before its torrent can be stored, every folder with an entry more is on
+    // the disk, once, and every file made here; no file that is the source's
+    // is written out.
+    #[test]
+    fn a_placement_is_on_the_disk_once_it_is_made() {
+        let rig = Rig::new();
+        let settled = Settled::default();
+        let placed = rig.place(&settled).unwrap();
+        let dir = &placed.dir;
+        let mut at = settled.at();
+        let count = at.len();
+        at.sort_by_key(ToString::to_string);
+        at.dedup();
+        assert_eq!(at.len(), count, "each once");
+        let mut expected = vec![
+            rig.parent.parent().unwrap().parent().unwrap(),
+            rig.parent.parent().unwrap(),
+            rig.parent.clone(),
+            rig.parent.join("cross-seed"),
+            rig.parent.join("cross-seed/tracker.example"),
+            dir.clone(),
+            dir.join(OUTPUT_DIR_MARKER),
+            dir.join(UNFINISHED_DIR_MARK),
+            dir.join("x"),
+            dir.join("x/y"),
+            dir.join("x/none"),
+        ];
+        expected.sort_by_key(ToString::to_string);
+        assert_eq!(at, expected);
+        placed.undo();
+
+        let failing = Settled {
+            fails: true,
+            ..Settled::default()
+        };
+        assert_eq!(
+            rig.place(&failing).unwrap_err(),
+            Refusal::Folder(io::ErrorKind::StorageFull)
+        );
         rig.assert_untouched();
     }
 

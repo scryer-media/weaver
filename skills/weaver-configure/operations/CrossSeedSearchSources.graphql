@@ -1,6 +1,9 @@
 # Read. The sources searched for cross-seeds, and whether searching is on.
 # snoozedUntil: when it may be asked again after it named a limit; null when
-# it may be asked now. lastSweepAt: when the last daily pass began on it. The
+# it may be asked now. lastSweepAt: when the last daily pass began on it.
+# lastFault: the last time it gave no answer since its request or secret was
+# changed; a later answer leaves it. crossSeedSearchRoute: OPEN, NOT_SAVED
+# (nothing is asked before the operator saves the route) or DOWN. The
 # secret is never returned; hasSecret says whether one is stored. Its headers
 # and body: CrossSeedSearchSource. Scope: ADMIN.
 query CrossSeedSearchSources {
@@ -13,10 +16,16 @@ query CrossSeedSearchSources {
     hasSecret
     snoozedUntil
     lastSweepAt
+    lastFault {
+      status
+      httpStatus
+      at
+    }
   }
   settings {
     torrent {
       crossSeedSearch
+      crossSeedSearchRoute
     }
   }
 }

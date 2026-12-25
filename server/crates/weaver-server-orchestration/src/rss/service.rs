@@ -25,6 +25,7 @@ use crate::rss::model::{
 #[cfg(test)]
 use crate::rss::model::{compile_rules, evaluate_item, parse_feed_items};
 use crate::settings::SharedConfig;
+use crate::torrents::snatches::Jitter;
 use crate::{Database, RssFeedRow, RssRuleRow, RssSeenDecision, RssSeenItemRow};
 use weaver_server_base::security::RuntimeSecurityConfig;
 
@@ -244,6 +245,12 @@ impl From<ItemFault> for NotAdded {
     }
 }
 
+// With no random bytes to be had, a wait is the longest it may be.
+fn drawn_jitter() -> Jitter {
+    let mut draw = [0; 4];
+    getrandom::fill(&mut draw).map_or(Jitter::MOST, |()| Jitter::of(u32::from_ne_bytes(draw)))
+}
+
 #[derive(Clone)]
 pub struct RssService {
     pub inner: Arc<RssServiceInner>,
@@ -259,6 +266,10 @@ pub struct RssServiceInner {
     pub(super) matched: super::matching::Matched,
     pub(super) searching: super::searching::Searching,
     pub(super) announcing: super::announcing::Announcing,
+    // The items fetched to be matched, or to be, by this process.
+    pub(super) held: super::holding::HeldKeys,
+    // Drawn anew for each wait.
+    jitter: fn() -> Jitter,
     #[cfg(test)]
     clock_origin: tokio::time::Instant,
     #[cfg(test)]
@@ -316,12 +327,17 @@ impl RssService {
             )
     }
 
+    pub(super) fn jitter(&self) -> Jitter {
+        (self.inner.jitter)()
+    }
+
     pub fn new(handle: SchedulerHandle, config: SharedConfig, db: Database) -> Self {
         Self::new_with_security(
             handle,
             config,
             db,
             RuntimeSecurityConfig::from_env_or_default_for_tests(),
+            drawn_jitter,
         )
     }
 
@@ -330,6 +346,7 @@ impl RssService {
         config: SharedConfig,
         db: Database,
         security: RuntimeSecurityConfig,
+        jitter: fn() -> Jitter,
     ) -> Self {
         Self {
             inner: Arc::new(RssServiceInner {
@@ -342,6 +359,8 @@ impl RssService {
                 matched: super::matching::Matched::new(),
                 searching: super::searching::Searching::new(),
                 announcing: super::announcing::Announcing::new(),
+                held: super::holding::HeldKeys::default(),
+                jitter,
                 #[cfg(test)]
                 clock_origin: tokio::time::Instant::now(),
                 #[cfg(test)]

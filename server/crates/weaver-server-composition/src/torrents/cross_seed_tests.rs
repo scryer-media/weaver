@@ -12,7 +12,8 @@ use weaver_server_torrent_store::torrents::model::{
 use weaver_server_torrent_store::torrents::relocate::Carried;
 use weaver_torrent::TorrentFormat;
 
-use super::cross_seed::{CrossSeedQueries, StoredTorrents};
+use super::cross_seed::{CrossSeedQueries, Lookup, StoredTorrents};
+use super::file_index::FilesOf;
 use super::file_index_tests::{add, execute, made};
 use super::persistence::{
     BeginsWith, FilesMove, OwedMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
@@ -20,8 +21,8 @@ use super::persistence::{
 };
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
 use super::snatches::{
-    CrossSeedSnatches, FETCH_WAITS_SECS, MAX_TORRENT_FILE_BYTES, PRUNE_BATCH, SnatchDecision,
-    SnatchKey, SnatchMade, SnatchState, UndecidedFrom,
+    CrossSeedSnatches, FETCH_WAITS_SECS, Jitter, KeptMetainfo, MAX_TORRENT_FILE_BYTES, PRUNE_BATCH,
+    Skip, SnatchDecision, SnatchKey, SnatchMade, SnatchPlace, SnatchState, UndecidedFrom,
 };
 use super::test_fixture::torrent;
 use super::{TorrentInsert, TorrentRecord};
@@ -53,7 +54,13 @@ fn a_candidate_finds_the_stored_torrents_that_hold_its_files() {
     ))
     .unwrap();
 
-    let found = find(&StoredTorrents(&db), &candidate, Mode::Flexible, None).unwrap();
+    let of = |of| find(&Lookup { db: &db, of }, &candidate, Mode::Flexible, None).unwrap();
+    // None is whole yet.
+    assert!(of(FilesOf::Ended).examined.is_empty());
+    assert_eq!(of(FilesOf::Unfinished).examined.len(), 3);
+    execute(&db, "UPDATE torrents SET completed_at_ms = 1", vec![]);
+    assert!(of(FilesOf::Unfinished).examined.is_empty());
+    let found = of(FilesOf::Ended);
     // The one of its root first, then those of its length.
     let ids: Vec<_> = found
         .examined
@@ -245,6 +252,15 @@ fn snatches_db() -> Database {
     db
 }
 
+// The item says no size, and is not looked at again.
+fn no_size(at: i64) -> Skip {
+    Skip {
+        decision: SnatchDecision::NoSize,
+        at,
+        next: None,
+    }
+}
+
 // A fetch is one caller's to make, once; only one that failed is another's,
 // once its wait is over, and the last is no one's.
 #[test]
@@ -259,7 +275,10 @@ fn a_snatch_is_begun_once_until_it_fails() {
     );
     let mut now = 20;
     for wait in FETCH_WAITS_SECS {
-        assert_eq!(db.fail_snatch(key, now).unwrap(), Some(now + wait));
+        assert_eq!(
+            db.fail_snatch(key, now, Jitter::NONE).unwrap(),
+            Some(now + wait)
+        );
         let was = db.begin_snatch(key, now + wait - 1).unwrap().unwrap();
         assert_eq!(was.state, SnatchState::Failed);
         assert!(!was.due(now + wait - 1) && was.due(now + wait));
@@ -271,11 +290,12 @@ fn a_snatch_is_begun_once_until_it_fails() {
     let last = snatch_key(1, 3);
     for at in [0, FETCH_WAITS_SECS[0], FETCH_WAITS_SECS.iter().sum()] {
         assert_eq!(db.begin_snatch(last, at).unwrap(), None);
-        db.fail_snatch(last, at).unwrap();
+        db.fail_snatch(last, at, Jitter::NONE).unwrap();
     }
     let was = db.begin_snatch(last, i64::MAX).unwrap().unwrap();
     assert_eq!((was.state, was.attempts), (SnatchState::GaveUp, 3));
-    assert_eq!(db.fail_snatch(snatch_key(1, 4), 5).unwrap(), None);
+    let none = db.fail_snatch(snatch_key(1, 4), 5, Jitter::NONE);
+    assert_eq!(none.unwrap(), None);
     assert_eq!(db.snatch(snatch_key(1, 4)).unwrap(), None);
     db.keep_snatch(key, b"d4:infodee", 31).unwrap();
     // Kept sealed, and read back as it was.
@@ -293,8 +313,11 @@ fn a_snatch_is_begun_once_until_it_fails() {
         })
         .unwrap();
     assert!(!kept.windows(4).any(|at| at == b"info"));
-    assert_eq!(db.snatch_metainfo(key).unwrap().unwrap(), b"d4:infodee");
-    db.skip_snatch(key, SnatchDecision::NoSize, 40).unwrap();
+    assert_eq!(
+        db.snatch_metainfo(key).unwrap(),
+        KeptMetainfo::Open(b"d4:infodee".to_vec())
+    );
+    db.skip_snatch(key, no_size(40), 40).unwrap();
     let was = db.begin_snatch(key, 40).unwrap().unwrap();
     assert_eq!((was.state, was.decision), (SnatchState::Fetched, None));
 
@@ -302,7 +325,7 @@ fn a_snatch_is_begun_once_until_it_fails() {
     let key = snatch_key(1, 2);
     assert_eq!(db.begin_snatch(key, 10).unwrap(), None);
     assert!(db.keep_snatch(key, &over, 10).is_err());
-    assert_eq!(db.snatch_metainfo(key).unwrap(), None);
+    assert_eq!(db.snatch_metainfo(key).unwrap(), KeptMetainfo::Gone);
 }
 
 // Pruning goes on past one batch, and leaves what is not yet due.
@@ -349,7 +372,7 @@ fn a_fetch_that_never_left_is_not_counted() {
     assert_eq!(db.snatch(key).unwrap().unwrap().attempts, 0);
     for wait in FETCH_WAITS_SECS {
         assert_eq!(db.begin_snatch(key, i64::MAX).unwrap(), None);
-        assert_eq!(db.fail_snatch(key, 0).unwrap(), Some(wait));
+        assert_eq!(db.fail_snatch(key, 0, Jitter::NONE).unwrap(), Some(wait));
     }
 }
 
@@ -392,8 +415,14 @@ fn a_decided_item_keeps_no_torrent_file() {
     }
     db.decide_snatch(snatch_key(1, 1), SnatchDecision::NoMatch, None)
         .unwrap();
-    assert_eq!(db.snatch_metainfo(snatch_key(1, 1)).unwrap(), None);
-    assert!(db.snatch_metainfo(snatch_key(1, 2)).unwrap().is_some());
+    assert_eq!(
+        db.snatch_metainfo(snatch_key(1, 1)).unwrap(),
+        KeptMetainfo::Gone
+    );
+    assert_eq!(
+        db.snatch_metainfo(snatch_key(1, 2)).unwrap(),
+        KeptMetainfo::Open(b"de".to_vec())
+    );
 }
 
 // A folder is its job's while the job is queued, stored or in history, or
@@ -450,8 +479,7 @@ fn what_is_not_decided_is_read_by_page() {
         db.keep_snatch(key, b"de", at).unwrap();
     }
     db.begin_snatch(snatch_key(1, 6), 20).unwrap();
-    db.skip_snatch(snatch_key(1, 7), SnatchDecision::NoSize, 20)
-        .unwrap();
+    db.skip_snatch(snatch_key(1, 7), no_size(20), 20).unwrap();
     db.decide_snatch(snatch_key(1, 4), SnatchDecision::NoMatch, None)
         .unwrap();
     // One a search gave is among them, and one of an origin no build here
@@ -547,8 +575,9 @@ fn a_removed_feed_takes_its_snatches() {
     db.delete_rss_feed(1).unwrap();
     assert_eq!(count_of(&db, "cross_seed_snatches"), 1);
     assert_eq!(db.snatch(snatch_key(1, 7)).unwrap(), None);
-    assert_eq!(db.snatch_metainfo(snatch_key(1, 7)).unwrap(), None);
-    assert!(db.snatch_metainfo(snatch_key(2, 7)).unwrap().is_some());
+    let metainfo = |feed| db.snatch_metainfo(snatch_key(feed, 7)).unwrap();
+    assert_eq!(metainfo(1), KeptMetainfo::Gone);
+    assert!(matches!(metainfo(2), KeptMetainfo::Open(_)));
     let origin = |job_id| {
         let placed = kept(&db, job_id).unwrap();
         (placed.origin, placed.origin_id)
@@ -630,11 +659,10 @@ fn what_was_made_from_what_is_read_by_page_and_counted() {
 // among rows of one second too, and where newer rows come between the pages.
 #[test]
 fn the_list_of_snatches_pages_without_a_row_lost_or_twice() {
-    use super::snatches::SnatchPlace;
     let db = Database::open_in_memory().unwrap();
     let skip = |feed: u32, at: i64| {
         let key = snatch_key(feed, 0);
-        db.skip_snatch(key, SnatchDecision::NoSize, at).unwrap();
+        db.skip_snatch(key, no_size(at), at).unwrap();
     };
     for feed in 0..20 {
         // Seven rows to a second.
@@ -654,17 +682,122 @@ fn the_list_of_snatches_pages_without_a_row_lost_or_twice() {
     loop {
         let page = db.list_snatches(after, 3).unwrap();
         let Some(last) = page.last() else { break };
-        let at = last.snatch.at;
-        let here = page.iter().filter(|row| row.snatch.at == at).count();
-        let before = after.filter(|after| after.at == at);
-        after = Some(SnatchPlace {
-            at,
-            passed: here + before.map_or(0, |before| before.passed),
-        });
+        after = Some(last.place.clone());
         paged.extend(page.iter().map(|row| (row.snatch.at, row.origin_id)));
         skip(100 + paged.len() as u32, 1_000);
     }
     assert_eq!(paged, every);
+}
+
+// The pages are what the whole list, put in order at once, is cut into: of
+// each origin, with rows of one second in it and one of an origin no build
+// here knows.
+#[test]
+fn the_pages_of_snatches_are_the_ordered_list() {
+    let db = Database::open_in_memory().unwrap();
+    for item in 0..60 {
+        let origin = match item % 3 {
+            0 => CrossSeedOrigin::Feed,
+            1 => CrossSeedOrigin::Search,
+            _ => CrossSeedOrigin::Announce,
+        };
+        let key = SnatchKey {
+            origin,
+            origin_id: 9 - item % 4,
+            guid_hash: [(item * 37 % 251) as u8; 32],
+        };
+        let at = 100 + i64::from(item * 13 % 5);
+        db.skip_snatch(key, no_size(at), at).unwrap();
+    }
+    execute(
+        &db,
+        "UPDATE cross_seed_snatches SET origin = 'later' WHERE origin_id = 7 AND at = 102",
+        vec![],
+    );
+    let datastore = db.datastore();
+    let ordered: Vec<SnatchPlace> = db
+        .run_sql_blocking_read(async move {
+            let mut places = Vec::new();
+            for offset in (0..60).step_by(7) {
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    "SELECT at, origin, origin_id, guid_hash FROM cross_seed_snatches \
+                      ORDER BY at DESC, origin, origin_id, guid_hash LIMIT 7 OFFSET {}",
+                    &[SqlArg::I64(offset)],
+                )
+                .await?;
+                for row in rows {
+                    places.push(SnatchPlace {
+                        at: row.i64("at")?,
+                        origin: row.text("origin")?,
+                        origin_id: row.i64("origin_id")?,
+                        guid_hash: row.bytes("guid_hash")?,
+                    });
+                }
+            }
+            Ok(places)
+        })
+        .unwrap();
+    assert_eq!(ordered.len(), 60);
+    let mut paged: Vec<SnatchPlace> = Vec::new();
+    loop {
+        let page = db.list_snatches(paged.last().cloned(), 7).unwrap();
+        if page.is_empty() {
+            break;
+        }
+        paged.extend(page.into_iter().map(|row| row.place));
+    }
+    assert_eq!(paged, ordered);
+}
+
+// A wait is made up to a tenth longer, and no more, and so is that of a
+// fetch that failed.
+#[test]
+fn a_wait_is_made_up_to_a_tenth_longer() {
+    for wait in [0, 9, 60, 3_600] {
+        assert_eq!(Jitter::NONE.on(wait), wait);
+        assert_eq!(Jitter::MOST.on(wait), wait + wait / 10);
+        let some = Jitter::of(u32::MAX / 2).on(wait);
+        assert!((wait..=wait + wait / 10).contains(&some));
+    }
+    let db = snatches_db();
+    let key = snatch_key(1, 1);
+    assert_eq!(db.begin_snatch(key, 0).unwrap(), None);
+    let next = db.fail_snatch(key, 0, Jitter::MOST).unwrap().unwrap();
+    assert_eq!(next, FETCH_WAITS_SECS[0] / 10 * 11);
+}
+
+// A fetch begun and left is due as one that failed when it began.
+#[test]
+fn a_fetch_begun_and_left_is_due_after_its_wait() {
+    let db = snatches_db();
+    let key = snatch_key(1, 1);
+    let mut now = 5;
+    for wait in FETCH_WAITS_SECS {
+        assert_eq!(db.begin_snatch(key, now).unwrap(), None);
+        let left = db.snatch(key).unwrap().unwrap();
+        let over = now + Jitter::MOST.on(wait);
+        assert!(!left.due(i64::MAX));
+        assert!(!left.left_due(over - 1) && left.left_due(over));
+        now = db.fail_snatch(key, now, Jitter::NONE).unwrap().unwrap();
+    }
+    // After the last there is nothing to wait for.
+    assert_eq!(db.begin_snatch(key, now).unwrap(), None);
+    assert!(db.snatch(key).unwrap().unwrap().left_due(now));
+}
+
+// A .torrent sealed with another key is kept, and told from one that is
+// not kept.
+#[test]
+fn a_torrent_file_another_key_sealed_is_told_from_none() {
+    let mut db = snatches_db();
+    let key = snatch_key(1, 1);
+    assert_eq!(db.begin_snatch(key, 1).unwrap(), None);
+    db.keep_snatch(key, b"de", 1).unwrap();
+    db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
+    assert_eq!(db.snatch_metainfo(key).unwrap(), KeptMetainfo::Sealed);
+    let none = db.snatch_metainfo(snatch_key(1, 2)).unwrap();
+    assert_eq!(none, KeptMetainfo::Gone);
 }
 
 // A torrent added for an item decides it in the write that stores it: with
@@ -707,12 +840,15 @@ fn a_torrent_and_its_item_are_stored_as_one() {
         (row.info_hash_v1, row.info_hash_v2),
         (Some([5; 20]), Some([6; 32]))
     );
-    assert_eq!(db.snatch_metainfo(first).unwrap(), None);
+    assert_eq!(db.snatch_metainfo(first).unwrap(), KeptMetainfo::Gone);
     let made = Some((JobId(5), SnatchDecision::AddedPartly));
     assert_eq!(db.snatch_made(first).unwrap(), made);
 
     assert_eq!(add(6, second), TorrentInsert::Duplicate(JobId(5)));
     assert_eq!(db.snatch(second).unwrap().unwrap().decision, None);
     assert_eq!(db.snatch_made(second).unwrap(), None);
-    assert!(db.snatch_metainfo(second).unwrap().is_some());
+    assert!(matches!(
+        db.snatch_metainfo(second).unwrap(),
+        KeptMetainfo::Open(_)
+    ));
 }
