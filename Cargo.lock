@@ -8005,6 +8005,7 @@ dependencies = [
  "tracing",
  "unrar-rs",
  "weaver-graph",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-model",
  "weaver-nntp",

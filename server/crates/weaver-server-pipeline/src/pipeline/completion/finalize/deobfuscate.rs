@@ -376,7 +376,7 @@ pub fn srrdb_search_url(base_url: &str, crc32: u32) -> String {
 // after the wrong release.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub fn parse_srrdb_release(body: &str) -> Option<String> {
-    parse_srrdb_release_reader(body.as_bytes())
+    read_srrdb_release(body.as_bytes())
 }
 
 #[derive(serde::Deserialize)]
@@ -435,8 +435,8 @@ impl<'de> serde::Deserialize<'de> for SrrdbSearchResults {
     }
 }
 
-fn parse_srrdb_release_reader(reader: impl std::io::Read) -> Option<String> {
-    let parsed: SrrdbSearchResponse = serde_json::from_reader(reader).ok()?;
+fn read_srrdb_release(body: &[u8]) -> Option<String> {
+    let parsed: SrrdbSearchResponse = weaver_json::from_slice(body).ok()?;
     if parsed.results.ambiguous {
         return None;
     }
@@ -446,44 +446,6 @@ fn parse_srrdb_release_reader(reader: impl std::io::Read) -> Option<String> {
         return None;
     }
     Some(release.to_string())
-}
-
-struct SrrdbBodyReader {
-    receiver: tokio::sync::mpsc::Receiver<bytes::Bytes>,
-    chunk: bytes::Bytes,
-    offset: usize,
-}
-
-impl SrrdbBodyReader {
-    fn new(receiver: tokio::sync::mpsc::Receiver<bytes::Bytes>) -> Self {
-        Self {
-            receiver,
-            chunk: bytes::Bytes::new(),
-            offset: 0,
-        }
-    }
-}
-
-impl std::io::Read for SrrdbBodyReader {
-    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-        if output.is_empty() {
-            return Ok(0);
-        }
-        loop {
-            if self.offset < self.chunk.len() {
-                let available = &self.chunk[self.offset..];
-                let copied = available.len().min(output.len());
-                output[..copied].copy_from_slice(&available[..copied]);
-                self.offset += copied;
-                return Ok(copied);
-            }
-            let Some(chunk) = self.receiver.blocking_recv() else {
-                return Ok(0);
-            };
-            self.chunk = chunk;
-            self.offset = 0;
-        }
-    }
 }
 
 pub async fn fetch_srrdb_release(
@@ -529,45 +491,30 @@ async fn fetch_srrdb_release_on(
     }
     let route = response.extensions().get::<RoutedBody>().cloned();
 
-    // Feed the response through a small channel into serde's reader-based
-    // parser. The body is never buffered in full, and decoded bytes are counted
-    // as they arrive so compression cannot bypass the response ceiling.
-    let (body_tx, body_rx) = tokio::sync::mpsc::channel(2);
-    let parse_task = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-        parse_srrdb_release_reader(SrrdbBodyReader::new(body_rx))
-    });
-    let mut received_bytes = 0usize;
+    // Decoded bytes are counted as they arrive, so compression cannot bypass
+    // the response ceiling.
+    let mut body = Vec::new();
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
-                let Some(next_received_bytes) = received_bytes.checked_add(chunk.len()) else {
-                    drop(body_tx);
-                    let _ = parse_task.await;
-                    return None;
-                };
-                if next_received_bytes > MAX_SRRDB_RESPONSE_BYTES {
-                    drop(body_tx);
-                    let _ = parse_task.await;
+                if chunk.len() > MAX_SRRDB_RESPONSE_BYTES - body.len() {
                     return None;
                 }
-                received_bytes = next_received_bytes;
-                if body_tx.send(chunk).await.is_err() {
-                    break;
-                }
+                body.extend_from_slice(&chunk);
             }
             Ok(None) => break,
             Err(_) => {
                 if let Some(route) = &route {
                     route.failed();
                 }
-                drop(body_tx);
-                let _ = parse_task.await;
                 return None;
             }
         }
     }
-    drop(body_tx);
-    parse_task.await.ok().flatten()
+    weaver_server_base::runtime::panic_trap::spawn_blocking(move || read_srrdb_release(&body))
+        .await
+        .ok()
+        .flatten()
 }
 
 // Collects the delivery's regular files as root-relative, `/`-separated paths.

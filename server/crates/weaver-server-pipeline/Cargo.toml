@@ -93,6 +93,7 @@ rayon = { workspace = true, default-features = false }
 libc = { workspace = true }
 chrono = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 tracing = { workspace = true }
 weaver-log-throttle = { workspace = true }
 sha2 = { workspace = true }

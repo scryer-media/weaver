@@ -347,7 +347,7 @@ pub mod rar_rev {
             graph.files.keys().cloned().collect::<Vec<_>>(),
             vec![member.clone()]
         );
-        let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
         )))
