@@ -431,7 +431,13 @@ mod tests {
     fn an_answer_is_written_byte_for_byte() {
         use weaver_webrtc::sdp::Description;
 
-        let octets = |first: u8| Id20::new(std::array::from_fn(|i| first.wrapping_add(i as u8)));
+        let octets = |first: u8| {
+            let mut octets = [0; 20];
+            for (octet, after) in octets.iter_mut().zip(0u8..) {
+                *octet = first.wrapping_add(after);
+            }
+            Id20::new(octets)
+        };
         let offer = Description::local([7; 24], [8; 32], None, &[]);
         let description = Description::local([1; 24], [2; 32], Some(&offer), &[]);
         let sdp = description.encode().replace("\r\n", r"\r\n");

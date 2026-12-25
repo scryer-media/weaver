@@ -683,7 +683,7 @@ async fn check_offer_room(fill_during_upgrade: bool) {
     let incoming = weaver_json::json!({
         "action": "announce", "info_hash": sent["info_hash"], "peer_id": "abcdefghijklmnopqrst",
         "offer_id": "tsrqponmlkjihgfedcba",
-        "offer": {"type": "offer", "sdp": offer.encode().to_string()},
+        "offer": {"type": "offer", "sdp": offer.encode().as_str()},
     });
     stream
         .send(Message::Text(incoming.to_string().into()))
