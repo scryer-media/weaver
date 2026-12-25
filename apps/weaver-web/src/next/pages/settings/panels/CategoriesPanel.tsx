@@ -17,6 +17,7 @@ import { refusalMessage } from "@/lib/refusal";
 import {
   shareDestInput,
   shareDestText,
+  shareFolderLabel,
   type ShareDestination,
   type SmbShare,
 } from "@/lib/smb-shares";
@@ -38,7 +39,7 @@ import {
   type EditorSection,
 } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { focusLine } from "../../../components/tv-page";
 import { testIds } from "../../../testids";
 import { useNextData } from "../../../data/next-data";
@@ -307,8 +308,6 @@ export function CategoriesPanel() {
       kind: "table",
       id: "categories",
       title: t("next.settings.panel.categories"),
-      noteIsHelp: true,
-      note: t("next.categories.note"),
       columns: "minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr)",
       headers: [
         t("next.categories.name"),
@@ -363,7 +362,6 @@ export function CategoriesPanel() {
   const nameField: FieldSpec = {
     id: "name",
     label: t("next.categories.name"),
-    help: t("next.categories.nameHelp"),
     control: {
       kind: "text",
       mono: false,
@@ -371,15 +369,10 @@ export function CategoriesPanel() {
       onChange: (next) => setForm((current) => ({ ...current, name: next })),
     },
   };
-  const defaultDestination = `${completeDir || t("next.categories.completedFolder")}/${form.name || t("next.categories.namePlaceholder")}`;
   const localFields: FieldSpec[] = [
     {
       id: "destDir",
       label: t("next.categories.destination"),
-      help: t("next.categories.destinationHelp", {
-        path: defaultDestination,
-      }),
-      helpPath: defaultDestination,
       control: {
         kind: "path",
         value: form.destDir,
@@ -391,7 +384,6 @@ export function CategoriesPanel() {
     {
       id: "aliases",
       label: t("next.categories.aliases"),
-      help: t("next.categories.aliasesHelp"),
       control: {
         kind: "text",
         value: form.aliases,
@@ -569,7 +561,11 @@ export function CategoriesPanel() {
           : [
               {
                 id: "shareFolder",
-                label: t("next.folders.folder"),
+                label: shareFolderLabel(
+                  t("next.folders.folder"),
+                  form.shareId,
+                  shares,
+                ),
                 control: {
                   kind: "text" as const,
                   value: form.shareFolder,

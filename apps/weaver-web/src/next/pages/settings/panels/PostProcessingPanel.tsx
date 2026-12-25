@@ -74,7 +74,6 @@ import {
   InterpreterField,
   useScriptRuntimes,
 } from "../../../features/ScriptRuntimes";
-import { useTouchLayout } from "../../../components/use-touch-layout";
 import { countLabel } from "../../../i18n/labels";
 import {
   PanelControls,
@@ -274,7 +273,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "executionEnabled",
           label: t("next.postProcessing.runScripts"),
-          help: t("next.postProcessing.runScriptsHelp"),
           control: {
             kind: "toggle",
             value: values.executionEnabled,
@@ -284,7 +282,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "globalScriptsRun",
           label: t("next.postProcessing.globalScriptsRun"),
-          help: t("next.postProcessing.globalScriptsRunHelp"),
           control: {
             kind: "select",
             value: values.globalScriptsRun,
@@ -303,7 +300,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "concurrency",
           label: t("next.postProcessing.concurrency"),
-          help: t("next.postProcessing.concurrencyHelp"),
           control: {
             kind: "number",
             value: values.concurrency,
@@ -380,8 +376,6 @@ export function ScriptConfigurationPanel() {
       kind: "section",
       id: "interpreters",
       title: t("next.postProcessing.interpreters"),
-      noteIsHelp: true,
-      note: t("next.postProcessing.interpretersNote"),
       fields: [
         {
           id: "pythonInterpreter",
@@ -457,13 +451,10 @@ export function ScriptConfigurationPanel() {
       kind: "section",
       id: "directory",
       title: t("next.postProcessing.directory"),
-      noteIsHelp: true,
-      note: t("next.postProcessing.directoryNote"),
       fields: [
         {
           id: "scriptDirectory",
           label: t("next.postProcessing.directoryLabel"),
-          help: t("next.postProcessing.directoryHelp"),
           keywords: scriptDirectory,
           control: {
             kind: "custom",
@@ -560,7 +551,6 @@ function RowAction({
  */
 export function ScriptListPanel() {
   const t = useTranslate();
-  const touch = useTouchLayout();
   const [{ data, fetching, error: instancesError }, reloadInstances] =
     useQuery<InstancesData>({
       query: SCRIPT_INSTANCES_QUERY,
@@ -952,26 +942,12 @@ export function ScriptListPanel() {
     };
   };
 
-  // The feed group's note explains, so the touch layout leaves it out.
-  const groupNote = (group: InstanceGroup): string | undefined =>
-    group.trigger === "FEED" && !touch
-      ? t("next.postProcessing.feedGroupNote")
-      : undefined;
-
   const blocks: SettingsBlock[] = [
     {
       kind: "table",
       id: "instances",
       title: t("next.postProcessing.instances"),
       touchCards: true,
-      noteIsHelp: true,
-      // Which of the two holds is a setting, so the note says the one in force.
-      note: t(
-        data?.postProcessingSettings.globalScriptsRun ===
-          "ONLY_WITHOUT_CATEGORY_SCRIPTS"
-          ? "next.postProcessing.instancesNoteOnlyWithout"
-          : "next.postProcessing.instancesNote",
-      ),
       columns:
         "minmax(150px, 1.3fr) minmax(100px, 1fr) minmax(84px, 0.9fr) 136px 76px 72px 172px",
       columnsSm:
@@ -1000,7 +976,6 @@ export function ScriptListPanel() {
       groups: groups.map((group) => ({
         id: group.id,
         title: triggerTitle(t, group.trigger, group.queueEvent),
-        note: groupNote(group),
         rows: group.instances.map((instance, index) =>
           instanceRow(group, instance, index),
         ),

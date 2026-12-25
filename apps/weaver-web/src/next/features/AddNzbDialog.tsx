@@ -14,7 +14,7 @@ import {
 } from "@/next/features/upload/use-upload-nzb";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
-import { Dialog } from "@/next/components/Dialog";
+import { Dialog, DismissButton } from "@/next/components/Dialog";
 import { PathField } from "@/next/features/DirectoryBrowserDialog";
 import { Eyebrow } from "@/next/components/chrome";
 import { FormRow } from "@/next/components/rows";
@@ -25,7 +25,6 @@ import { useTouchLayout } from "@/next/components/use-touch-layout";
 import {
   PrimaryButton,
   Segmented,
-  SecondaryButton,
   Select,
   TextField,
   Toggle,
@@ -230,9 +229,9 @@ export function AddNzbDialog({
         <>
           {/* A phone closes the sheet by its handle, Back or the backdrop. */}
           {phone ? null : (
-            <SecondaryButton onClick={onClose}>
+            <DismissButton onClick={onClose}>
               {t("action.cancel")}
-            </SecondaryButton>
+            </DismissButton>
           )}
           <PrimaryButton
             disabled={readyCount === 0 || upload.staging || upload.fetching}

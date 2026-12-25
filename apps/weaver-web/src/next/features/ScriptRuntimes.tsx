@@ -24,7 +24,7 @@ import {
   TextField,
   Toggle,
 } from "../components/controls";
-import { Dialog } from "../components/Dialog";
+import { Dialog, DismissButton } from "../components/Dialog";
 import { formatPercent, formatSize } from "../data/format";
 import type { InterpreterId } from "../data/post-processing-settings";
 import {
@@ -369,9 +369,9 @@ function LinePicker({
       testId={testIds.dialog(testKey("script-runtime-line"))}
       footer={
         <>
-          <SecondaryButton onClick={onDismiss} testId={testIds.confirmDismiss}>
+          <DismissButton onClick={onDismiss} testId={testIds.confirmDismiss}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             icon="downloads"
             disabled={pick === undefined || sending}

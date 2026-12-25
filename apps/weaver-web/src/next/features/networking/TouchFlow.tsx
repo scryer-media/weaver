@@ -584,12 +584,7 @@ export const TouchFlow = memo(function TouchFlow({
     endpoint,
   };
   if (consumers.length === 0 && egresses.length === 0) {
-    return (
-      <EmptyState
-        title={t("next.networking.flow.emptyTitle")}
-        body={t("next.networking.flow.emptyBody")}
-      />
-    );
+    return <EmptyState title={t("next.networking.flow.emptyTitle")} />;
   }
   return (
     // Its width is the space it is given, never its cards': a card drawn

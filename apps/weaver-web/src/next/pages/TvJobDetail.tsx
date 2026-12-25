@@ -8,9 +8,10 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { seedingGoalProgress, type TorrentData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "../components/icons";
+import { STRIP } from "../components/tv-frame";
+import { pathBelow } from "@/lib/path-below";
 import { PathText } from "../components/PathText";
 import {
-  STRIP,
   TvAction,
   TvBar,
   TvCaption,
@@ -145,6 +146,7 @@ export function TvJobDetail({
   view,
   torrent,
   files,
+  outputDir,
   fileTotal,
   openable,
   archived,
@@ -158,6 +160,8 @@ export function TvJobDetail({
   view: TvJobView;
   torrent: TorrentData | null;
   files: readonly OutputFile[];
+  /** The job's folder, which its files are named from. */
+  outputDir: string | null;
   fileTotal: number;
   /** Whether the files are whole and on this machine, where another app can open them. */
   openable: boolean;
@@ -291,6 +295,7 @@ export function TvJobDetail({
         ) : (
           <OutputFiles
             files={files}
+            outputDir={outputDir}
             fileTotal={fileTotal}
             openable={openable}
             archived={archived}
@@ -377,6 +382,7 @@ function Actions({
 /** What the job delivered. A line opens its file in the app the device has for it. */
 function OutputFiles({
   files,
+  outputDir,
   fileTotal,
   openable,
   archived,
@@ -384,6 +390,7 @@ function OutputFiles({
   onReport,
 }: {
   files: readonly OutputFile[];
+  outputDir: string | null;
   fileTotal: number;
   openable: boolean;
   archived: boolean;
@@ -403,13 +410,15 @@ function OutputFiles({
         <TvLine
           key={file.path}
           testId={tvIds.file(index)}
-          className="group h-14.5"
+          className="group h-auto min-h-14.5 py-3"
           aria-label={
             opens ? t("next.job.openFileTitle", { name: file.name }) : undefined
           }
           onSelect={opens ? () => open(file) : undefined}
         >
-          <span className="min-w-0 flex-1 truncate">{file.name}</span>
+          <span className="min-w-0 flex-1">
+            <PathText path={pathBelow(outputDir, file)} />
+          </span>
           <span
             className={cn(
               "w-22.5 flex-none text-right text-wv-muted",

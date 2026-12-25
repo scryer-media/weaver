@@ -170,7 +170,6 @@ export function SecretEditor({
               {
                 id: "name",
                 label: t("next.secrets.name"),
-                help: t("next.secrets.nameHelp"),
                 control: {
                   kind: "text",
                   mono: false,
@@ -181,11 +180,6 @@ export function SecretEditor({
               {
                 id: "value",
                 label: t("next.secrets.value"),
-                help: t(
-                  editing
-                    ? "next.secrets.valueKeepHelp"
-                    : "next.secrets.valueHelp",
-                ),
                 control: {
                   kind: "text",
                   type: "password",

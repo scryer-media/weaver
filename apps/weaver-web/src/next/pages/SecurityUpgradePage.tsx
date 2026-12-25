@@ -54,10 +54,7 @@ export default function SecurityUpgradePage({
 
   return (
     <SetupFrame welcome={false}>
-      <SetupHeading
-        title="Weaver added security options"
-        body="This version lets you choose how browsers get in. Pick one, or keep what you have. Changeable later in Settings → Security."
-      />
+      <SetupHeading title="Weaver added security options" />
 
       <fieldset role="radiogroup" className="flex flex-col gap-2">
         <legend className="mb-2.5">
@@ -68,7 +65,6 @@ export default function SecurityUpgradePage({
             key={candidate.id}
             name="upgrade-access-mode"
             title={candidate.title}
-            body={candidate.body}
             checked={form.mode === candidate.id}
             disabledReason={form.disabledReason(candidate.id)}
             onSelect={() => form.setMode(candidate.id)}
@@ -89,8 +85,7 @@ export default function SecurityUpgradePage({
             <Choice
               key={choice}
               name="upgrade-bind"
-              title={BIND_CHOICES[choice].title}
-              body={BIND_CHOICES[choice].body}
+              title={BIND_CHOICES[choice]}
               checked={form.bindWide === (choice === "network")}
               onSelect={() => form.setBindWide(choice === "network")}
             />

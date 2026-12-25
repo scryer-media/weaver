@@ -29,7 +29,6 @@ export function eventScriptOptions(
 const FIELDS: {
   key: keyof EventScriptOptions;
   label: string;
-  help: string;
   min: number;
   max: number;
   unit?: string;
@@ -39,7 +38,6 @@ const FIELDS: {
   {
     key: "eventScriptTimeoutSeconds",
     label: "next.postProcessing.eventTimeout",
-    help: "next.postProcessing.eventTimeoutHelp",
     min: 1,
     max: 86400,
     unit: "next.general.seconds",
@@ -47,7 +45,6 @@ const FIELDS: {
   {
     key: "fileDownloadedEventInterval",
     label: "next.postProcessing.fileEventInterval",
-    help: "next.postProcessing.fileEventIntervalHelp",
     min: -1,
     max: 86400,
     unit: "next.general.seconds",
@@ -55,7 +52,6 @@ const FIELDS: {
   {
     key: "scriptOutputRunsPerJob",
     label: "next.postProcessing.outputRuns",
-    help: "next.postProcessing.outputRunsHelp",
     min: 1,
     max: 128,
     deletesWhenLowered: true,
@@ -63,7 +59,6 @@ const FIELDS: {
   {
     key: "scriptOutputFailedRunsPerJob",
     label: "next.postProcessing.outputFailedRuns",
-    help: "next.postProcessing.outputFailedRunsHelp",
     min: 0,
     max: 128,
     deletesWhenLowered: true,
@@ -85,10 +80,8 @@ export function eventScriptSection(
     kind: "section",
     id: "event-scripts",
     title: t("next.postProcessing.events"),
-    noteIsHelp: true,
-    note: t("next.postProcessing.eventsNote"),
     fields: FIELDS.map(
-      ({ key, label, help, min, max, unit, deletesWhenLowered }): FieldSpec => {
+      ({ key, label, min, max, unit, deletesWhenLowered }): FieldSpec => {
         const suffix = unit === undefined ? undefined : t(unit);
         const update = (next: number) => {
           if (next !== value[key]) onChange({ [key]: next });
@@ -97,7 +90,6 @@ export function eventScriptSection(
           return {
             id: key,
             label: t(label),
-            help: t(help),
             control: {
               kind: "number",
               value: value[key],
@@ -112,7 +104,6 @@ export function eventScriptSection(
         return {
           id: key,
           label: t(label),
-          help: t(help),
           control: {
             kind: "custom",
             // What saving would delete shows on the row as well as in its sheet.

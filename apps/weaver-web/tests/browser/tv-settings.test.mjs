@@ -115,7 +115,7 @@ async function type(page, text) {
 /** Down an editor's fields to its buttons, and Save. */
 async function save(page) {
   await press(page, "ArrowDown", "editor-", true);
-  await press(page, "ArrowRight", "editor-save");
+  await focusOn(page, "editor-save");
   await page.keyboard.press("Enter");
 }
 
@@ -192,21 +192,22 @@ test("the list holds every panel and group, and keeps the row with focus in view
 
 test("every panel's ground reaches the edges, and its content starts 2.5% inside them", async () => {
   const { page, close } = await open();
-  // Each with a control of its own, there once the panel is drawn.
-  for (const [slug, own] of [
-    ["", "tv-new-code"],
+  // Each with a control of its own, there once the panel is drawn. A panel
+  // whose list is empty has only its button, in the middle.
+  for (const [slug, own, short = false] of [
+    ["", "tv-new-code", true],
     ["/general", "field-normalizedName"],
     ["/servers", "add-servers"],
     ["/shares", "share-server-1"],
     ["/rss", "add-rules"],
-    ["/categories", "add-categories"],
+    ["/categories", "add-categories", true],
     ["/torrents/i2p", "action-i2p-refresh"],
     ["/networking/overview", "section-flow"],
     ["/networking/egress", "add-egress"],
     ["/networking/proxies", "add-proxies"],
     ["/networking/routes", "row-routes-server:8"],
     ["/networking/speed", "speed-run"],
-    ["/schedules", "add-schedules"],
+    ["/schedules", "add-schedules", true],
     ["/scripts/runs", "tv-settings-pages-tab-scripts/runs"],
     ["/watch-folder", "field-path-browse"],
     ["/backup", "field-autoTime"],
@@ -215,7 +216,7 @@ test("every panel's ground reaches the edges, and its content starts 2.5% inside
     const path = `/settings${slug}`;
     await page.evaluate((path) => window.androidFixture.navigate(path), path);
     await page.getByTestId(own).first().waitFor();
-    assert.deepEqual(await insetFaults(page, { short: slug === "" }), [], path);
+    assert.deepEqual(await insetFaults(page, { short }), [], path);
   }
   await close();
 });
@@ -285,13 +286,14 @@ test("turning torrents on shows the routes they opened, each in full, and offers
   await answer("TrackerRules", { trackerRules: [] });
   await settings(page);
   await panel(page, "torrents/general");
-  await press(page, "ArrowRight", "field-enableTorrents");
+  await press(page, "ArrowRight", "field-enabled");
+  await press(page, "ArrowDown", "field-enableTorrents");
   assert.equal(
     await page.getByTestId("tv-settings-pages-tab-torrents/import").count(),
     0,
   );
   await page.keyboard.press("Enter");
-  await focusOn(page, "confirm-dismiss");
+  await focusOn(page, "confirm-accept");
   const address = "[2001:db8:85a3:8d3:1319:8a2e:370:7348]:19467";
   await answer("TorrentSettings", { settings: settingsWith(true) });
   await answer("UpdateTorrentSettings", {
@@ -302,7 +304,6 @@ test("turning torrents on shows the routes they opened, each in full, and offers
       { ...route, open: true, reason: null, listenAddress: address },
     ],
   });
-  await press(page, "ArrowRight", "confirm-accept");
   await page.keyboard.press("Enter");
   const shown = page.getByTestId("row-torrentRoutes-96db");
   await shown.getByText(`${address} TCP+uTP`).waitFor();
@@ -353,20 +354,6 @@ test("a host added to a tracker rule leaves focus on the field for the next one"
   await form.getByText("linux.example").first().waitFor();
   assert.ok(await host.evaluate((field) => document.activeElement === field));
   assert.equal(await host.inputValue(), "");
-  await close();
-});
-
-test("a section's note is shown in full, on as many lines as it needs", async () => {
-  const { page, close } = await open();
-  await settings(page);
-  await page.evaluate(() => window.androidFixture.navigate("/settings/backup"));
-  const note = page.getByText("Keeps three backups", { exact: false });
-  await note.first().waitFor();
-  assert.ok(
-    await note
-      .first()
-      .evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
-  );
   await close();
 });
 
@@ -487,6 +474,39 @@ test("Networking takes the whole screen, its diagram's boxes open their editors,
   await page.getByTestId("settings-nav").waitFor();
   assert.equal(await path(page), "/settings");
   await focusOn(page, "tv-settings-networking/overview");
+  await close();
+});
+
+test("a page of Networking that leads on to another panel leaves the remote on that panel's row", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "networking/overview");
+  await page.getByTestId("tv-settings-pages-tab-networking/proxies").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("action-i2p-router").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("settings-nav").waitFor();
+  assert.equal(await path(page), "/settings/torrents/i2p");
+  await focusOn(page, "tv-settings-torrents/general");
+  await close();
+});
+
+test("a WireGuard configuration is typed in a box as wide as its line", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "networking/overview");
+  await page.getByTestId("tv-settings-pages-tab-networking/proxies").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("add-providerAccounts").focus();
+  await page.keyboard.press("Enter");
+  const typed = page.getByTestId("field-vpnConfig");
+  const box = await typed.boundingBox();
+  assert.deepEqual([box.x, box.x + box.width], [32, 1280 - 32]);
+  assert.equal(
+    await typed.evaluate((area) => getComputedStyle(area).resize),
+    "none",
+    "no grip for a mouse",
+  );
   await close();
 });
 
@@ -780,10 +800,10 @@ test("an RSS feed and a rule are added, edited, polled and removed with the remo
     await page.keyboard.press("Enter");
     await focusOn(page, editor);
     await press(page, "ArrowDown", "editor-", true);
-    await press(page, "ArrowLeft", "editor-delete");
+    await press(page, "ArrowRight", "editor-delete");
     await page.keyboard.press("Enter");
     await focusOn(page, question);
-    await press(page, "ArrowRight", "confirm-accept");
+    await press(page, "ArrowLeft", "confirm-accept");
     await page.keyboard.press("Enter");
     await page.getByTestId(question).waitFor({ state: "detached" });
     await page.getByTestId(editor).waitFor({ state: "detached" });
@@ -794,6 +814,95 @@ test("an RSS feed and a rule are added, edited, polled and removed with the remo
   await press(page, "ArrowUp", "rss-poll-all");
   await remove("row-feeds-11", "dialog-feed", "dialog-feed-remove");
   assert.deepEqual(await change(page, "DeleteRssFeed"), { id: 11 });
+  await close();
+});
+
+/** Where the open screen has its title, and its buttons from left to right. */
+const screenParts = (page) =>
+  page.evaluate(() => {
+    const over = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+    const left = (element) => element.getBoundingClientRect().left;
+    const bar = [...over.querySelectorAll("[data-remote-bar] button")].sort(
+      (a, b) => left(a) - left(b),
+    );
+    return {
+      title: over.querySelector("h1").textContent,
+      buttons: bar.map((button) => button.dataset.testid),
+      ends: [
+        left(bar[0]),
+        innerWidth - bar.at(-1).getBoundingClientRect().right,
+      ],
+      foot: innerHeight - bar[0].getBoundingClientRect().bottom,
+    };
+  });
+
+test("an editor, its question and its choices are whole screens laid out as the TV's own", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rss");
+  await press(page, "ArrowRight", "add-feeds");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-name");
+  await type(page, "Images");
+  await press(page, "ArrowDown", "field-url");
+  await type(page, "https://feed.fixture.invalid/rss");
+  await save(page);
+  await page.getByTestId("dialog-feed").waitFor({ state: "detached" });
+  await press(page, "ArrowUp", "row-feeds-11");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "dialog-feed");
+  assert.deepEqual(await insetFaults(page), []);
+  assert.deepEqual(
+    await screenParts(page).then(({ buttons, ends, foot }) => ({
+      buttons,
+      ends,
+      foot,
+    })),
+    {
+      buttons: ["editor-save", "editor-delete", "editor-cancel"],
+      ends: [32, 32],
+      foot: 18,
+    },
+  );
+
+  // The question: the way out has focus, and is where every screen has it.
+  await press(page, "ArrowDown", "editor-save");
+  await press(page, "ArrowRight", "editor-delete");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "dialog-feed-remove");
+  await focusOn(page, "confirm-dismiss");
+  assert.deepEqual(await insetFaults(page), []);
+  const question = await screenParts(page);
+  assert.deepEqual(question.buttons, ["confirm-accept", "confirm-dismiss"]);
+  assert.deepEqual(question.ends, [32, 32]);
+  await page.goBack();
+  await page.getByTestId("dialog-feed-remove").waitFor({ state: "detached" });
+  await focusOn(page, "editor-delete");
+
+  // A choice: a screen of its options, on the one it holds.
+  await press(page, "ArrowUp", "field-defaultCategory");
+  await page.keyboard.press("Enter");
+  const menu = page.getByTestId("field-defaultCategory-menu");
+  await menu.waitFor();
+  assert.deepEqual(
+    await menu.evaluate((menu) => {
+      const { left, top, right, bottom } = menu.getBoundingClientRect();
+      const held = document.activeElement;
+      return [
+        [left, top, right, bottom],
+        held.getAttribute("aria-checked"),
+        held.getBoundingClientRect().height >= 44,
+      ];
+    }),
+    [[0, 0, 1280, 720], "true", true],
+  );
+  await page.goBack();
+  await menu.waitFor({ state: "detached" });
+  await focusOn(page, "field-defaultCategory");
+
+  await page.goBack();
+  await page.getByTestId("dialog-feed").waitFor({ state: "detached" });
+  await focusOn(page, "row-feeds-11");
   await close();
 });
 
@@ -835,7 +944,7 @@ async function backAsks(page) {
   await asked(page);
 }
 const discard = async (page) => {
-  await press(page, "ArrowRight", "confirm-accept");
+  await press(page, "ArrowLeft", "confirm-accept");
   await page.keyboard.press("Enter");
   await question(page).waitFor({ state: "detached" });
 };
@@ -908,7 +1017,7 @@ test("the I2P router's settings, with a Save of their own, are not left edited w
   await question(page).waitFor({ state: "detached" });
   assert.equal(await ipv6.getAttribute("aria-checked"), "true");
   await backAsks(page);
-  await press(page, "ArrowRight", "confirm-accept");
+  await press(page, "ArrowLeft", "confirm-accept");
   await page.keyboard.press("Enter");
   await question(page).waitFor({ state: "detached" });
   await page.waitForFunction(
@@ -1024,7 +1133,7 @@ test("Back from an edited form asks first, on Keep editing, and leaves an unedit
   await focusOn(page, "field-name");
   // The question's other button drops the edit and the form with it.
   await backAsks(page);
-  await press(page, "ArrowRight", "confirm-accept");
+  await press(page, "ArrowLeft", "confirm-accept");
   await page.keyboard.press("Enter");
   await form.waitFor({ state: "detached" });
   await focusOn(page, "add-feeds");
@@ -1273,6 +1382,28 @@ const cutHeadings = (page) =>
       .map(([heading, box]) => `${heading.textContent} at ${box.top - edge}`);
   });
 
+/** The rows that a heading held at the top of the scrolling area covers in part. */
+const coveredRows = (page) =>
+  page.evaluate(() => {
+    const area = document.querySelector("[data-remote-first].overflow-y-auto");
+    if (area === null) return [];
+    const edge = area.getBoundingClientRect().top;
+    const held = [...area.querySelectorAll("[data-heading]")].find(
+      (heading) =>
+        getComputedStyle(heading).position === "sticky" &&
+        Math.abs(heading.getBoundingClientRect().top - edge) <= 1.5,
+    );
+    if (held === undefined) return [];
+    const line = held.getBoundingClientRect().bottom;
+    return [...area.querySelectorAll(".border-b:not([data-heading])")]
+      .map((row) => [row, row.getBoundingClientRect()])
+      .filter(
+        ([, box]) =>
+          box.height <= 120 && box.top < line - 1.5 && box.bottom > line + 1.5,
+      )
+      .map(([row]) => row.textContent);
+  });
+
 test("no heading of a scrolled panel is cut in two, at any stop down it and back up", async () => {
   const { page, close } = await open();
   await page.evaluate(() => {
@@ -1302,6 +1433,7 @@ test("no heading of a scrolled panel is cut in two, at any stop down it and back
         const before = await page.evaluateHandle(() => document.activeElement);
         await page.keyboard.press(key);
         assert.deepEqual(await cutHeadings(page), [], `${slug}, ${key}`);
+        assert.deepEqual(await coveredRows(page), [], `${slug}, ${key}`);
         held += await page.evaluate(
           () =>
             [...document.querySelectorAll("[data-heading]")].filter(
@@ -1319,6 +1451,87 @@ test("no heading of a scrolled panel is cut in two, at any stop down it and back
     assert.ok(held > 0, `${slug} has headings held at its top`);
     await page.locator(`[data-testid="tv-settings-${slug}"]`).focus();
   }
+  await close();
+});
+
+test("what stands after a panel's last control comes whole into view, under a whole row", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "backup");
+  await page.getByTestId("field-autoTime").waitFor();
+  await page.keyboard.press("ArrowRight");
+  const scrolled = () =>
+    page.evaluate(() => {
+      const area = document.querySelector(
+        "[data-remote-first].overflow-y-auto",
+      );
+      return [document.activeElement.outerHTML, area?.scrollTop ?? 0].join();
+    });
+  for (let before = ""; before !== (await scrolled());) {
+    before = await scrolled();
+    await page.keyboard.press("ArrowDown");
+  }
+  const [text, foot] = await page.evaluate(() => {
+    const area = document.querySelector("[data-remote-first].overflow-y-auto");
+    const last = [...area.querySelectorAll("[data-heading]")].at(-1);
+    return [
+      last.parentElement.lastElementChild.getBoundingClientRect().bottom,
+      area.getBoundingClientRect().bottom,
+    ];
+  });
+  assert.ok(text <= foot + 1, `it ends at ${text} of ${foot}`);
+  assert.deepEqual(await coveredRows(page), []);
+  assert.deepEqual(await cutHeadings(page), []);
+  await close();
+});
+
+test("a row's actions are a whole screen inside the inset, on the first of them", async () => {
+  const { page, close } = await open();
+  await webhooks(page);
+  await page
+    .getByTestId("row-webhooks-1")
+    .getByRole("button", { name: "More actions" })
+    .focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "webhook-deliveries");
+  assert.deepEqual(await insetFaults(page), []);
+  assert.deepEqual(
+    await page.getByTestId("webhook-remove").evaluate((action) => {
+      const { left, right } = action.getBoundingClientRect();
+      return {
+        ends: [Math.round(left), Math.round(innerWidth - right)],
+        edge: getComputedStyle(action).borderTopColor,
+      };
+    }),
+    // Removing is told by its color, with no box around it alone.
+    { ends: [32, 32], edge: "rgba(0, 0, 0, 0)" },
+  );
+  await close();
+});
+
+test("no heading of an editor's form is cut in two, at any stop down it and back up", async () => {
+  const { page, close } = await open();
+  await webhooks(page);
+  await page.getByTestId("add-webhooks").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-webhookName");
+  const inForm = () =>
+    page.evaluate(
+      () => document.activeElement.closest(".overflow-y-auto") !== null,
+    );
+  let stops = 0;
+  for (const key of ["ArrowDown", "ArrowUp"]) {
+    for (;;) {
+      const before = await page.evaluateHandle(() => document.activeElement);
+      await page.keyboard.press(key);
+      assert.deepEqual(await cutHeadings(page), [], key);
+      stops += 1;
+      if (!(await inForm())) break;
+      if (await page.evaluate((el) => el === document.activeElement, before))
+        break;
+    }
+  }
+  assert.ok(stops > 20, `${stops} stops`);
   await close();
 });
 
@@ -1418,6 +1631,35 @@ test("right from the list of settings comes to the first rule, and to Add rule w
   await page.getByTestId("empty-rules").waitFor();
   await page.keyboard.press("ArrowRight");
   await focusOn(page, "add-rules");
+  await close();
+});
+
+test("right from the list of settings comes to the first control of every panel, wherever its row is", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  for (const [slug, first] of [
+    ["general", "appearance-palette-"],
+    ["torrents/general", "field-"],
+    ["schedules", "add-schedules"],
+    ["backup", "field-"],
+  ]) {
+    await panel(page, slug);
+    await page.locator(`main [data-testid^="${first}"]`).first().waitFor();
+    await page.keyboard.press("ArrowRight");
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const at = document.activeElement;
+        const body = at.closest("[data-remote-first]");
+        return [
+          body !== null,
+          [...body.querySelectorAll("button, input, select")].indexOf(at),
+        ];
+      }),
+      [true, 0],
+      slug,
+    );
+    await page.locator(`[data-testid="tv-settings-${slug}"]`).focus();
+  }
   await close();
 });
 
@@ -1803,20 +2045,5 @@ test("the ring on a colour goes around it, where the chosen one has an edge of i
     });
   assert.equal(ring[0], "solid");
   assert.ok(ring[1] > 0, `the ring is ${ring[1]}px outside`);
-  await close();
-});
-
-test("one WireGuard tunnel is told in the singular", async () => {
-  const { page, close } = await open();
-  await page.evaluate(() =>
-    window.androidFixture.navigate("/settings/networking/proxies"),
-  );
-  await page.getByText(/up to 4 tunnels/).waitFor();
-  await page.evaluate(() => window.androidFixture.wireguardTunnels(1));
-  await page.evaluate(() => window.androidFixture.navigate("/history"));
-  await page.evaluate(() =>
-    window.androidFixture.navigate("/settings/networking/proxies"),
-  );
-  await page.getByText(/up to 1 tunnel[^s]/).waitFor();
   await close();
 });

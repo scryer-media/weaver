@@ -93,7 +93,7 @@ export const NEW_SMB_SHARE: SmbShareForm = {
   username: "",
   domain: "",
   password: "",
-  requireEncryption: false,
+  requireEncryption: true,
   verifyUploads: true,
 };
 
@@ -122,6 +122,7 @@ export const smbShareInput = (
   domain: form.domain.trim(),
   ...(password === "" ? {} : { password }),
 });
+export type SmbShareInput = ReturnType<typeof smbShareInput>;
 
 /** What a test of a share, or a listing of a server's shares, came to. */
 export type SmbShareOutcome =
@@ -452,6 +453,16 @@ export const shareDestInput = (
   folder: string,
 ): ShareDestination | null =>
   shareId === "" ? null : { shareId: Number(shareId), folder: folder.trim() };
+
+/** What a field for the folder on a chosen share is called: the share's name, then `folder`, the word for one. */
+export const shareFolderLabel = (
+  folder: string,
+  shareId: string,
+  shares: readonly Pick<SmbShare, "id" | "name">[],
+): string =>
+  [shares.find((share) => String(share.id) === shareId)?.name, folder]
+    .filter((part) => part !== undefined)
+    .join(" · ");
 
 /** The destination by its share's name, or its number while the shares are not read. */
 export const shareDestText = (

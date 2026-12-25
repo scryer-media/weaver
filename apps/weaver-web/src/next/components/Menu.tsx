@@ -5,6 +5,9 @@ import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { useBackDismiss } from "@/lib/android-back";
 import { useRemoteFocusScope } from "@/lib/android-focus";
 import { cn } from "@/lib/utils";
+import { Icon } from "./icons";
+import { TvScroll } from "./tv";
+import { onTv, STRIP, TV_ITEM, TvBack, TvFrame } from "./tv-frame";
 
 /**
  * The one floating surface in the design system.
@@ -14,6 +17,9 @@ import { cn } from "@/lib/utils";
  * `className` — the menus sit at fixed offsets from their triggers rather than
  * being anchored dynamically, matching the handoff's `top: 44px; left: 24px`
  * and `top: 26px; right: 0`.
+ *
+ * In the TV app a menu is a whole screen under its label; only a list of
+ * suggestions, which its field keeps the focus of, stays where it is placed.
  */
 export function Menu({
   open,
@@ -31,7 +37,7 @@ export function Menu({
   /** Placement worked out at runtime, for a menu that cannot sit at a fixed offset. */
   style?: CSSProperties;
   children: ReactNode;
-  label?: string;
+  label: string;
   /** The id of a list of suggestions, made of `MenuOption`s: focus stays in the field they are for. */
   listId?: string;
   testId?: string;
@@ -79,6 +85,20 @@ export function Menu({
     return null;
   }
 
+  if (listId === undefined && onTv()) {
+    return (
+      <TvFrame
+        ref={ref}
+        role="menu"
+        title={label}
+        testId={testId}
+        bar={<TvBack onClick={onDismiss} />}
+      >
+        <TvScroll className={cn("gap-1", STRIP)}>{children}</TvScroll>
+      </TvFrame>
+    );
+  }
+
   return (
     <div
       ref={ref}
@@ -121,6 +141,7 @@ export function MenuItem({
   /** A command rather than a choice: a plain `menuitem` that is never checked. */
   action?: boolean;
 }) {
+  const tv = onTv();
   return (
     <button
       type="button"
@@ -128,13 +149,24 @@ export function MenuItem({
       data-testid={testId}
       aria-checked={action ? undefined : selected}
       onClick={onSelect}
-      className={cn(
-        ENTRY,
-        selected ? "bg-wv-selected text-wv-strong" : "text-wv-secondary",
-        className,
-      )}
+      className={
+        tv
+          ? cn(TV_ITEM, selected && "bg-wv-button-hover font-semibold")
+          : cn(
+              ENTRY,
+              selected ? "bg-wv-selected text-wv-strong" : "text-wv-secondary",
+              className,
+            )
+      }
     >
       {children}
+      {tv && selected ? (
+        <Icon
+          name="ticked"
+          size={22}
+          className="ml-auto flex-none text-wv-accent"
+        />
+      ) : null}
     </button>
   );
 }
@@ -194,6 +226,7 @@ export function MenuCheckItem({
   className?: string;
   testId?: string;
 }) {
+  const tv = onTv();
   return (
     <button
       type="button"
@@ -202,7 +235,9 @@ export function MenuCheckItem({
       aria-checked={checked}
       onClick={onToggle}
       className={cn(
-        "flex cursor-pointer items-center gap-[10px] px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover wv-touch:min-h-12 wv-touch:gap-3 wv-touch:px-4 wv-touch:text-[14px]",
+        tv
+          ? TV_ITEM
+          : "flex cursor-pointer items-center gap-[10px] px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover wv-touch:min-h-12 wv-touch:gap-3 wv-touch:px-4 wv-touch:text-[14px]",
         checked ? "text-wv-strong" : "text-wv-secondary",
         className,
       )}
@@ -210,7 +245,8 @@ export function MenuCheckItem({
       <span
         aria-hidden="true"
         className={cn(
-          "size-3.5 flex-none border wv-touch:size-5 wv-touch:rounded-[5px] wv-touch:border-[1.5px]",
+          tv ? "size-5.5" : "size-3.5",
+          "flex-none border wv-touch:size-5 wv-touch:rounded-[5px] wv-touch:border-[1.5px]",
           checked ? "!border-wv-accent bg-wv-accent" : "!border-wv-faint",
         )}
       />

@@ -8,12 +8,8 @@ import { DISMISS_CONFIRMATION_MUTATION } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import { postingIds, testIds } from "@/next/testids";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { Dialog } from "../../components/Dialog";
-import {
-  DangerButton,
-  PrimaryButton,
-  SecondaryButton,
-} from "../../components/controls";
+import { Dialog, DismissButton } from "../../components/Dialog";
+import { PrimaryButton } from "../../components/controls";
 import {
   CONFIRM_ONCE,
   confirmOnceDismissed,
@@ -115,13 +111,13 @@ export function usePostingOptIn(): {
         testId={postingIds.optInDialog}
         footer={
           <>
-            <DangerButton
+            <DismissButton
               onClick={close}
-              className="basis-full !border-wv-danger-border bg-wv-danger-bg hover:!border-wv-danger-border-hover hover:bg-wv-danger-bg-hover wv-touch:bg-wv-danger-bg"
+              className="basis-full !border-wv-danger-border bg-wv-danger-bg text-wv-error-text hover:!border-wv-danger-border-hover hover:bg-wv-danger-bg-hover wv-touch:bg-wv-danger-bg"
               testId={testIds.confirmDismiss}
             >
               {t("action.cancel")}
-            </DangerButton>
+            </DismissButton>
             {/* The acknowledgement is a sentence: it wraps on its own line. */}
             <PrimaryButton
               onClick={() =>
@@ -153,9 +149,9 @@ export function usePostingOptIn(): {
         onDismiss={close}
         testId={postingIds.optInAdminDialog}
         footer={
-          <SecondaryButton onClick={close}>
+          <DismissButton onClick={close}>
             {t("next.posting.optIn.close")}
-          </SecondaryButton>
+          </DismissButton>
         }
       >
         <div className="px-4 py-5 text-[13px] leading-[1.55] text-pretty text-wv-secondary sm:px-6">

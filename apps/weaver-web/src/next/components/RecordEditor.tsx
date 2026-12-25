@@ -4,8 +4,8 @@
 import type { ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { intoView } from "@/lib/into-view";
-import { Dialog } from "./Dialog";
-import { DangerButton, PrimaryButton, SecondaryButton } from "./controls";
+import { Dialog, DismissButton } from "./Dialog";
+import { DangerButton, PrimaryButton } from "./controls";
 import { SectionHeader } from "./chrome";
 import {
   FieldRows,
@@ -29,8 +29,6 @@ export interface EditorSection {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   fields: FieldSpec[];
   /** Rows under `fields` that slide open as one while `open`, such as the rest of a form behind a first choice. */
   folded?: { open: boolean; fields: FieldSpec[] };
@@ -55,13 +53,7 @@ export function EditorSections({
           <SectionHeader
             label={section.title}
             tag={section.tag}
-            note={
-              section.noteIsHelp ? (
-                <span className="wv-touch:hidden">{section.note}</span>
-              ) : (
-                section.note
-              )
-            }
+            note={section.note}
             sticky={false}
           />
           {section.fields.length === 0 && !section.folded ? null : (
@@ -149,9 +141,9 @@ export function RecordEditor({
             </DangerButton>
           )}
           {extraActions}
-          <SecondaryButton onClick={onDismiss} testId={testIds.editorCancel}>
+          <DismissButton onClick={onDismiss} testId={testIds.editorCancel}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             onClick={onSave}
             disabled={busy || saveDisabled}

@@ -84,10 +84,10 @@ function CrossSeedActivity() {
       )}
       {page === undefined ? (
         error === undefined ? (
-          <EmptyState loading title={t("next.common.loading")} body="" />
+          <EmptyState loading title={t("next.common.loading")} />
         ) : null
       ) : page.items.length === 0 && starts.length === 1 ? (
-        <EmptyState title={t("next.crossSeed.empty")} body="" />
+        <EmptyState title={t("next.crossSeed.empty")} />
       ) : (
         <div className="flex flex-col" aria-busy={fetching}>
           <GridHeader
