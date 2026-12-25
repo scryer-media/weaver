@@ -4,8 +4,8 @@
 // Only a missing fold needs a worker. The sparse obligation stays with the
 // namespace until an answer for the same backing and bytes is accepted.
 
-use std::fs::File;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::{Disk, Location as Place, OpenMode};
 
 use super::*;
 use crate::pipeline::graph::hardware::Shutdown;
@@ -18,7 +18,7 @@ use weaver_server_disk::operations::disk::volume::Volume;
 pub struct Verification {
     pub node: NodeId,
     pub member: MemberId,
-    pub path: PathBuf,
+    pub at: Place,
     pub revision: (u64, u64),
     pub length: u64,
     pub stated: u32,
@@ -85,10 +85,8 @@ impl Verification {
 
     pub fn run_with(self, shutdown: &Shutdown, mut read: impl FnMut(usize)) -> Verified {
         let stopped = || self.stop.raised() || shutdown.started();
-        let io = |source| LeafError::Io {
-            device: crate::pipeline::graph::limits::Device::Working,
-            path: self.path.clone(),
-            source,
+        let io = |source: std::io::Error| {
+            LeafError::on(&self.at, crate::pipeline::graph::limits::Device::Working)(source)
         };
         let actual = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if stopped() {
@@ -107,7 +105,9 @@ impl Verification {
                     return Ok(None);
                 }
             }
-            let file = File::open(&self.path).map_err(io)?;
+            let file = Disk::local()
+                .open_blocking(&self.at, OpenMode::Read)
+                .map_err(|error| io(error.into()))?;
             let mut bytes = vec![0; READ_BACK as usize];
             let mut at = 0;
             let mut crc = 0;
@@ -376,7 +376,7 @@ impl NamespaceWriter {
         Some(Verification {
             node,
             member,
-            path: leaf.path().to_owned(),
+            at: leaf.location().clone(),
             revision: leaf.revision(),
             length,
             stated,
@@ -422,7 +422,7 @@ impl NamespaceWriter {
             return Ok(());
         };
         if current.revision != check.revision
-            || current.path != check.path
+            || current.at != check.at
             || current.length != check.length
             || current.stated != check.stated
             || current.coverage != check.coverage

@@ -54,6 +54,7 @@ use crate::buffer::{OverBudget, PostingBuffer};
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
 use crate::delivered::DeliveredParts;
+use crate::files::SourceFiles;
 use crate::geometry::{CutStyle, DEFAULT_ARTICLE_BYTES, GeometryError};
 use crate::holds::LaneHolds;
 use crate::identity::{FileRef, IdentityPlan};
@@ -72,7 +73,7 @@ mod stack;
 
 pub(crate) use ledger::Claim;
 pub(crate) use ledger::FinishedFile;
-pub(crate) use pipeline::{Feed, Gate, read_at};
+pub(crate) use pipeline::{Feed, Gate};
 
 use encoder::Encoder;
 use ledger::{Ended, Ledger};
@@ -207,7 +208,7 @@ impl PostResume<'_> {
     };
 }
 
-// One file to post: where it is read from, the name it is posted under, and
+// One file to post: where it is read from, below the folder it is in, the name it is posted under, and
 // its size, which must still be its size on disk. A file a pipeline worker
 // makes during the run is named here, and its path and size are the ones
 // the worker opens it with.
@@ -640,7 +641,14 @@ fn longest_name(job: &PostJob) -> usize {
         .max(64)
 }
 
-// Post `job`'s files on lanes from `lanes`, and write their NZB. The NZB is
+// What is posted: a job, and the folder its files are below.
+#[derive(Clone, Copy)]
+pub struct PostInput<'a> {
+    pub job: &'a PostJob,
+    pub source: &'a dyn SourceFiles,
+}
+
+// Post `input`'s files on lanes from `lanes`, and write their NZB. The NZB is
 // returned only when `check_posted_nzb` finds no fault in it. A cancel ends
 // every wait at once; an article being sent is finished and recorded, and
 // nothing new starts. An article whose write waits for its egress's upload
@@ -650,7 +658,7 @@ fn longest_name(job: &PostJob) -> usize {
 // have been sent. No more posting workers are started than the buffer holds
 // articles.
 pub fn post_files<L: PostingLanes, C: Clock>(
-    job: &PostJob,
+    input: PostInput<'_>,
     lanes: &L,
     clock: &C,
     buffer: &PostingBuffer,
@@ -658,7 +666,7 @@ pub fn post_files<L: PostingLanes, C: Clock>(
     cancel: &PostCancel,
 ) -> Result<PostedJob, PostJobError> {
     post_files_resumable(
-        job,
+        input,
         lanes,
         clock,
         buffer,
@@ -669,22 +677,23 @@ pub fn post_files<L: PostingLanes, C: Clock>(
 }
 
 // `post_files`, starting from `resume.prior` and saving to `resume.sink`.
-// One pipeline worker reads every file, in order, from disk.
-pub fn post_files_resumable<L: PostingLanes, C: Clock>(
-    job: &PostJob,
-    lanes: &L,
-    clock: &C,
-    buffer: &PostingBuffer,
-    progress: &PostProgress,
-    cancel: &PostCancel,
-    resume: PostResume<'_>,
+// One pipeline worker reads every file, in order.
+pub fn post_files_resumable<'a, L: PostingLanes, C: Clock>(
+    input: PostInput<'a>,
+    lanes: &'a L,
+    clock: &'a C,
+    buffer: &'a PostingBuffer,
+    progress: &'a PostProgress,
+    cancel: &'a PostCancel,
+    resume: PostResume<'a>,
 ) -> Result<PostedJob, PostJobError> {
+    let PostInput { job, source } = input;
     let owners = vec![0; job.files.len()];
     let files = &job.files;
-    let worker = move |feed: &Feed<'_, '_, C>| -> Result<(), PostJobError> {
+    let worker = move |feed: &Feed<'_, 'a, C>| -> Result<(), PostJobError> {
         feed.written(u64::MAX);
         for (index, file) in files.iter().enumerate() {
-            if !feed.open(index as u32, &file.path, file.size)? {
+            if !feed.open(index as u32, source, &file.path, file.size)? {
                 return Ok(());
             }
         }
@@ -729,6 +738,13 @@ pub(crate) enum Halt<E> {
 // returns once they are delivered, or the job stopped.
 pub(crate) type PipelineWorker<'s, 'b, C, E> =
     Box<dyn FnOnce(&Feed<'_, 'b, C>) -> Result<(), E> + Send + 's>;
+
+// `work` as a pipeline worker of a run lent its files for `'b`.
+pub(crate) fn pipeline_worker<'s, 'b, C, E>(
+    work: impl FnOnce(&Feed<'_, 'b, C>) -> Result<(), E> + Send + 's,
+) -> PipelineWorker<'s, 'b, C, E> {
+    Box::new(work)
+}
 
 impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
     // Post the job's files: file `i` belongs to the pipeline worker

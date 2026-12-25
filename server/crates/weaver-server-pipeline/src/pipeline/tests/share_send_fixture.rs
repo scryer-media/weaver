@@ -160,7 +160,7 @@ pub async fn deliver(
     name: &str,
     category: &str,
     payload: &[u8],
-) -> PathBuf {
+) -> Location {
     deliver_with(pipeline, job_id, name, category, payload, |_| {}).await
 }
 
@@ -173,13 +173,17 @@ pub async fn deliver_with(
     category: &str,
     payload: &[u8],
     touch: impl FnOnce(&Path),
-) -> PathBuf {
+) -> Location {
     let working_dir = insert_delivered_job(pipeline, job_id, name, "payload.bin", payload).await;
     file_under(pipeline, job_id, category).await;
     std::fs::write(working_dir.join("sidecar.nfo"), b"sidecar").unwrap();
-    crate::jobs::working_dir::stamp_working_dir(&pipeline.intermediate_dir, &working_dir, job_id)
-        .await
-        .unwrap();
+    crate::jobs::working_dir::stamp_working_dir(
+        &pipeline.intermediate_dir,
+        &Location::local(working_dir.as_path()),
+        job_id,
+    )
+    .await
+    .unwrap();
     let (_, done) = super::delivery_fixture::until_the_move(pipeline, job_id, working_dir).await;
     assert!(done.succeeded());
     let dest = pipeline.reserved_complete_destinations[&job_id].clone();
@@ -269,7 +273,7 @@ pub async fn restart_mid_send(
     let startup = crate::operations::recovery::recover_server_state(
         &restored.db,
         &temp.path().join("data"),
-        intermediate_dir,
+        &Location::local(intermediate_dir),
     )
     .await
     .unwrap();

@@ -414,7 +414,9 @@ async fn go_down(
         }
         Stop::Blocked(name) => {
             pipeline.db.flush_write_queue().await.unwrap();
-            *blocker = Some(Unremovable::at(working_dir.join(name)));
+            *blocker = Some(Unremovable::at(
+                working_dir.join(name).into_local().unwrap(),
+            ));
         }
         Stop::Moved(name) => {
             // Each move runs as the continuation of a commit, so each is

@@ -347,3 +347,95 @@ fn a_web_seed_the_metainfo_would_not_hold_is_told() {
         Ok(Some(_))
     ));
 }
+
+// The metainfo of a torrent of `files`, a byte each.
+#[cfg(not(windows))]
+fn listing(files: &[&str]) -> Vec<u8> {
+    let mut out = b"d4:infod5:filesl".to_vec();
+    for name in files {
+        out.extend(b"d6:lengthi1e4:pathl");
+        for part in name.split('/') {
+            out.extend(format!("{}:{part}", part.len()).into_bytes());
+        }
+        out.extend(b"ee");
+    }
+    out.extend(b"e4:name3:set12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee");
+    out
+}
+
+// A folder that takes Windows' names has each file it would not keep under
+// another, two that become one name under two, and no other file is named; a
+// folder that takes any name has them as the metainfo writes them.
+#[cfg(not(windows))]
+#[test]
+fn a_torrents_files_are_named_for_the_folder_they_go_in() {
+    use crate::torrents::metainfo::{names_under, parse, takes_name};
+    use crate::torrents::model::Renamed;
+    use weaver_server_disk::operations::disk::NameRules;
+
+    let metainfo = listing(&["a:b?.mkv", "plain/x.bin", "extras./x.bin", "a*b?.mkv"]);
+    let layout = parse(&metainfo).unwrap().layout;
+    let under = |rules| names_under(&metainfo, &layout, rules).unwrap();
+    assert_eq!(under(NameRules::Portable), Renamed::new());
+    let named = [
+        (0, "a_b_.mkv".to_owned()),
+        (2, "extras/x.bin".to_owned()),
+        (3, "a_b_.1.mkv".to_owned()),
+    ];
+    assert_eq!(under(NameRules::Windows), Renamed::from(named));
+
+    for name in ["a:b", "sub/end.", "con.txt"] {
+        assert!(!takes_name(NameRules::Windows, name), "{name}");
+        assert!(takes_name(NameRules::Portable, name), "{name}");
+    }
+    assert!(takes_name(NameRules::Windows, "sub/a b.txt"));
+}
+
+// A move to a folder that takes Windows' names gives a file its metainfo
+// named the name it would have had there, one the operator named that name
+// cleaned, and leaves one it keeps.
+#[cfg(not(windows))]
+#[test]
+fn a_move_names_the_files_its_new_folder_would_not_keep() {
+    use crate::torrents::metainfo::{names_moved, parse};
+    use std::path::PathBuf;
+    use weaver_server_disk::operations::disk::NameRules;
+
+    let metainfo = listing(&["a:b", "b?", "c?", "a*b", "e"]);
+    let layout = parse(&metainfo).unwrap().layout;
+    let now = ["a:b", "mine/2:1", "kept", "a*b", "e"].map(|name| Some(PathBuf::from(name)));
+    let moved = |rules| names_moved(&metainfo, &layout, &now, rules).unwrap();
+    assert_eq!(moved(NameRules::Portable), []);
+    assert_eq!(
+        moved(NameRules::Windows),
+        [
+            (0, "a_b".to_owned()),
+            (1, "mine/2_1".to_owned()),
+            (3, "a_b.1".to_owned()),
+        ]
+    );
+}
+
+// Files there under the names the metainfo writes, on a mount that keeps
+// them its own way, are the torrent's: it is given no others.
+#[cfg(not(windows))]
+#[test]
+fn files_there_already_keep_the_names_they_have() {
+    use crate::torrents::metainfo::{names_in, parse};
+    use crate::torrents::model::Renamed;
+    use weaver_server_disk::store::Location;
+
+    let metainfo = listing(&["a:b", "c"]);
+    let layout = parse(&metainfo).unwrap().layout;
+    let dir = tempfile::tempdir().unwrap();
+    let base = Location::local(dir.path());
+    let then = Location::from_text("/smb/nas.test/media/tv");
+    let names = || names_in(&metainfo, &layout, &base, Some(&then)).unwrap();
+    let named = Renamed::from([(0, "a_b".to_owned())]);
+    assert_eq!(names(), named);
+    std::fs::write(dir.path().join("a:b"), b"x").unwrap();
+    assert_eq!(names(), Renamed::new());
+    // Both there: those a folder takes.
+    std::fs::write(dir.path().join("a_b"), b"x").unwrap();
+    assert_eq!(names(), named);
+}

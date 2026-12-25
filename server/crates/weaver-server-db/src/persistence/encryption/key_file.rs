@@ -4,6 +4,8 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
+
 use super::keystore::KeyStore;
 
 // File-based key store. Stores the encryption master key as a plain text file
@@ -20,9 +22,15 @@ impl KeyFile {
     }
 }
 
+impl KeyFile {
+    fn at(&self) -> Location {
+        Location::local(self.path.as_path())
+    }
+}
+
 impl KeyStore for KeyFile {
     fn get_key(&self) -> Result<Option<String>, String> {
-        match std::fs::read_to_string(&self.path) {
+        match Disk::local().read_to_string_blocking(&self.at()) {
             Ok(contents) => {
                 let trimmed = contents.trim().to_string();
                 if trimmed.is_empty() {
@@ -31,7 +39,7 @@ impl KeyStore for KeyFile {
                     Ok(Some(trimmed))
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.cause() == Cause::NotFound => Ok(None),
             Err(e) => Err(format!(
                 "failed to read key file at {}: {e}",
                 self.path.display()
@@ -41,25 +49,19 @@ impl KeyStore for KeyFile {
 
     fn create_key_if_absent(&self, key: &str) -> Result<Option<String>, String> {
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "failed to create key directory at {}: {e}",
-                    parent.display()
-                )
-            })?;
+            Disk::local()
+                .create_dir_all_blocking(&Location::local(parent))
+                .map_err(|e| {
+                    format!(
+                        "failed to create key directory at {}: {e}",
+                        parent.display()
+                    )
+                })?;
         }
 
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-
-        let mut file = match options.open(&self.path) {
+        let file = match Disk::local().open_blocking(&self.at(), OpenMode::CreateNewPrivate) {
             Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(e) if e.cause() == Cause::Exists => {
                 return self
                     .get_key()?
                     .map(Some)
@@ -74,10 +76,11 @@ impl KeyStore for KeyFile {
         };
 
         let write_result = file
-            .write_all(key.as_bytes())
-            .and_then(|()| file.sync_all());
+            .write_all_at(0, key.as_bytes())
+            .and_then(|()| file.sync())
+            .map(|synced| synced.noted(&self.at()));
         if let Err(e) = write_result {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = Disk::local().remove_file_blocking(&self.at());
             return Err(format!(
                 "failed to persist key file at {}: {e}",
                 self.path.display()
@@ -89,12 +92,14 @@ impl KeyStore for KeyFile {
 
     fn replace_key(&self, key: &str) -> Result<bool, String> {
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                format!(
-                    "failed to create key directory at {}: {error}",
-                    parent.display()
-                )
-            })?;
+            Disk::local()
+                .create_dir_all_blocking(&Location::local(parent))
+                .map_err(|error| {
+                    format!(
+                        "failed to create key directory at {}: {error}",
+                        parent.display()
+                    )
+                })?;
         }
         let parent = self
             .path
@@ -120,8 +125,9 @@ impl KeyStore for KeyFile {
             .persist(&self.path)
             .map_err(|error| format!("failed to replace encryption key: {}", error.error))?;
         #[cfg(unix)]
-        std::fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
+        Disk::local()
+            .sync_blocking(&Location::local(parent))
+            .map(|synced| synced.noted(&Location::local(parent)))
             .map_err(|error| format!("failed to sync encryption key directory: {error}"))?;
         Ok(true)
     }
@@ -131,9 +137,9 @@ impl KeyStore for KeyFile {
     }
 
     fn delete_key(&self) -> Result<(), String> {
-        match std::fs::remove_file(&self.path) {
+        match Disk::local().remove_file_blocking(&self.at()) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) if e.cause() == Cause::NotFound => Ok(()),
             Err(e) => Err(format!(
                 "failed to delete key file at {}: {e}",
                 self.path.display()

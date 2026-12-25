@@ -9,6 +9,7 @@ use tokio::time::advance;
 use weaver_rules::job::{JobFact, JobField};
 use weaver_rules::{Observation, Scalar};
 use weaver_server_composition::Database;
+use weaver_server_disk::store::Location;
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::control::{RestartRead, RestoreJobRequest, StoredRuntimeValues};
 use weaver_server_jobs::jobs::model::{JobSpec, JobStatus, Protocol};
@@ -217,7 +218,7 @@ fn restored(id: u64, outline_pending: bool, on_disk: bool) -> RestoreJobRequest 
         job_id: JobId(id),
         nzb_hash: [0; 32],
         nzb_path: "restored.nzb".into(),
-        output_dir: "restored".into(),
+        output_dir: Location::local("restored"),
         detected_archives: Default::default(),
         file_identities: Default::default(),
         complete_files: Default::default(),
@@ -259,7 +260,7 @@ fn restored(id: u64, outline_pending: bool, on_disk: bool) -> RestoreJobRequest 
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
-        working_dir: "restored".into(),
+        working_dir: Location::local("restored"),
         restart: Some(RestartRead {
             runtime: StoredRuntimeValues::of(&row),
             summaries: Default::default(),

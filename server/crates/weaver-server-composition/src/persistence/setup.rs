@@ -6,6 +6,7 @@ use crate::settings::service::SettingsServiceQueries;
 use std::path::{Path, PathBuf};
 
 use tracing::info;
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::Database;
 use crate::persistence::database_target::DatabaseTarget;
@@ -26,7 +27,7 @@ pub fn open_database(config_path: &Path) -> Result<Database, Box<dyn std::error:
     if let DatabaseTarget::SqlitePath(path) = &target
         && let Some(parent) = path.parent()
     {
-        std::fs::create_dir_all(parent)?;
+        Disk::local().create_dir_all_blocking(&Location::local(parent))?;
     }
     Ok(Database::open_target(target)?)
 }
@@ -94,11 +95,13 @@ fn bootstrap_encryption_for_toml_import(
     toml_path: &Path,
     db: &mut Database,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if !toml_path.exists() || !db.is_empty()? {
+    let disk = Disk::local();
+    let toml_at = Location::local(toml_path);
+    if !disk.exists_blocking(&toml_at).unwrap_or(false) || !db.is_empty()? {
         return Ok(());
     }
 
-    let contents = std::fs::read_to_string(toml_path)?;
+    let contents = disk.read_to_string_blocking(&toml_at)?;
     let config: Config = toml::from_str(&contents)
         .map_err(|e| format!("failed to parse TOML before encryption bootstrap: {e}"))?;
     let data_dir = if config.data_dir.is_empty() {

@@ -31,6 +31,7 @@ use crate::settings::queries::SettingsQueries;
 use crate::settings::service::SettingsServiceQueries;
 use weaver_server_auth::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_base::security::CallerScope;
+use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,7 +96,7 @@ fn postgres_sample_job(job_id: weaver_server_base::jobs::ids::JobId) -> ActiveJo
             br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#,
         )
         .unwrap(),
-        output_dir: PathBuf::from(format!("/tmp/postgres-{}", job_id.0)),
+        output_dir: Location::local(PathBuf::from(format!("/tmp/postgres-{}", job_id.0))),
         created_at: 1_700_000_000 + job_id.0,
         category: Some("postgres".to_string()),
         metadata: vec![("engine".to_string(), "postgres".to_string())],
@@ -3027,7 +3028,7 @@ async fn postgres_runtime_smoke_when_configured() {
             br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#,
         )
         .unwrap(),
-        output_dir: PathBuf::from("/tmp/postgres-smoke"),
+        output_dir: Location::local(PathBuf::from("/tmp/postgres-smoke")),
         created_at: 1_700_000_000,
         category: Some("smoke".to_string()),
         metadata: vec![("engine".to_string(), "postgres".to_string())],

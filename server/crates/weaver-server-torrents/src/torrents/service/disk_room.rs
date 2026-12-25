@@ -7,7 +7,7 @@ use super::{TorrentService, files_dir, locked};
 use crate::jobs::JobId;
 use crate::torrents::intake::Intake;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity, StorageRoot};
@@ -15,6 +15,7 @@ use weaver_server_disk::operations::room_wait::{
     Disk, LedgerWait, Promised, RoomWait, Waiter, Wants, ever_downloaded,
 };
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule};
+use weaver_server_disk::store::Location;
 
 // How often one torrent may say it holds for or wakes on disk room: a disk
 // that hovers at the line holds and wakes it over and over.
@@ -688,7 +689,7 @@ impl TorrentService {
     // The disk of `dir`, the folder the torrent's pieces go to, is looked
     // up now, unless a look is out, which takes the latest folder, or the
     // last one failed, which the next reading looks again for.
-    pub(super) fn look_for_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: PathBuf) {
+    pub(super) fn look_for_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: Location) {
         self.look_for_place_in(job_id, intake, dir, None);
     }
 
@@ -697,7 +698,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         intake: &Arc<Intake>,
-        dir: PathBuf,
+        dir: Location,
         batch: Option<&Arc<PlaceBatch>>,
     ) {
         if locked(&self.inner.relook).jobs.contains(&job_id) {
@@ -718,7 +719,7 @@ impl TorrentService {
     // leaves the torrent unplaced, never placed off the roots', and it is
     // looked up again at the next reading. The caller began the look on
     // the torrent's room, and counted it as out when a reading began it.
-    pub fn spawn_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: PathBuf, again: bool) {
+    pub fn spawn_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: Location, again: bool) {
         self.spawn_place_in(job_id, intake, dir, again, None);
     }
 
@@ -728,7 +729,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         intake: &Arc<Intake>,
-        dir: PathBuf,
+        dir: Location,
         again: bool,
         batch: Option<&Arc<PlaceBatch>>,
     ) {

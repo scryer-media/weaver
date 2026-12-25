@@ -12,6 +12,7 @@ use crate::jobs::queries::JobsQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use std::collections::HashSet;
+use weaver_server_disk::store::Location;
 
 use super::*;
 use crate::jobs::{FileSpec, JobSpec, SegmentSpec};
@@ -40,7 +41,7 @@ fn a_batch_reads_each_install_what_the_per_job_reads_did() {
             nzb_hash: [0xAA; 32],
             nzb_path: PathBuf::from(format!("/nonexistent/batch-{}.nzb", id.0)),
             nzb_zstd: Vec::new(),
-            output_dir: PathBuf::from(format!("/nonexistent/batch-out-{}", id.0)),
+            output_dir: Location::local(PathBuf::from(format!("/nonexistent/batch-out-{}", id.0))),
             created_at: 1_700_000_000 + id.0,
             category: None,
             metadata: vec![],
@@ -82,8 +83,14 @@ fn a_batch_reads_each_install_what_the_per_job_reads_did() {
         .unwrap();
     }
     for id in active.iter().filter(|id| id.0.is_multiple_of(4)) {
-        db.set_active_job_staging_dir(*id, Some(std::path::Path::new(&format!("/stage/{}", id.0))))
-            .unwrap();
+        db.set_active_job_staging_dir(
+            *id,
+            Some(&Location::local(std::path::Path::new(&format!(
+                "/stage/{}",
+                id.0
+            )))),
+        )
+        .unwrap();
     }
     db.save_active_server_attribution(
         active

@@ -17,6 +17,7 @@ use weaver_server_core::categories::{
     CategoryConfig, Made, ShareDestination, category_writes, make_category, remove_categories,
 };
 use weaver_server_core::settings::SharedConfig;
+use weaver_server_core::settings::folders::take_job_folder;
 use weaver_server_core::watch_folder::WatchFolderService;
 
 #[derive(Default)]
@@ -28,6 +29,16 @@ fn validate_category_name(name: &str, dest_dir: Option<&str>) -> Result<()> {
             .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
     }
     Ok(())
+}
+
+// The folder a category's jobs are delivered to, in place of the one `saved`.
+async fn check_dest_dir(dest_dir: Option<&str>, saved: Option<&str>) -> Result<()> {
+    match dest_dir {
+        Some(dir) => take_job_folder(dir, saved)
+            .await
+            .map_err(|refused| graphql_error("INVALID_INPUT", refused.to_string())),
+        None => Ok(()),
+    }
 }
 
 // The category `input` asks for, before it has an id. Refused only for its
@@ -67,9 +78,11 @@ async fn after_categories_added(ctx: &Context<'_>) -> Result<()> {
 }
 
 /// What adding one of several categories came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CategoryAddition {
     Added,
+    /// Saved without this folder, which jobs cannot be delivered to.
+    AddedWithoutFolder(String),
     /// A category has the name already, and is left as it is.
     AlreadySaved,
     /// The name cannot be a category's.
@@ -89,8 +102,12 @@ pub(crate) async fn add_named_categories(
     let stored = async {
         let mut outcomes = Vec::with_capacity(categories.len());
         for (name, dest_dir) in categories {
-            // Only the name can be refused: the input gives nothing else to
-            // check.
+            let (dest_dir, refused_dir) = match check_dest_dir(dest_dir.as_deref(), None).await {
+                Ok(()) => (dest_dir, None),
+                Err(_) => (None, dest_dir),
+            };
+            // Only the name can still be refused: the input gives nothing
+            // else to check.
             let Ok(category) = new_category(&CategoryInput {
                 name,
                 dest_dir,
@@ -107,7 +124,10 @@ pub(crate) async fn add_named_categories(
                     Made::New(category) => {
                         info!(id = category.id, name = %category.name, "category added");
                         added = true;
-                        CategoryAddition::Added
+                        refused_dir.map_or(
+                            CategoryAddition::Added,
+                            CategoryAddition::AddedWithoutFolder,
+                        )
                     }
                     Made::There(_) => CategoryAddition::AlreadySaved,
                 },
@@ -155,6 +175,7 @@ impl CategoriesMutation {
         let held = category_writes().await;
 
         let mut category = new_category(&input)?;
+        check_dest_dir(category.dest_dir.as_deref(), None).await?;
         category.share_dest = share_destination(ctx, &input).await?.unwrap_or(None);
         let name = category.name.clone();
         let added = match make_category(&held, config, db, category)
@@ -198,6 +219,14 @@ impl CategoriesMutation {
         }
         let dest_dir = input.dest_dir.clone().filter(|value| !value.is_empty());
         validate_category_name(&name, dest_dir.as_deref())?;
+        let saved_dir = config
+            .read()
+            .await
+            .categories
+            .iter()
+            .find(|category| category.id == id)
+            .and_then(|category| category.dest_dir.clone());
+        check_dest_dir(dest_dir.as_deref(), saved_dir.as_deref()).await?;
         let share_dest = share_destination(ctx, &input).await?;
 
         let updated = with_timed_config_read(

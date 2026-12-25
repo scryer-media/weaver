@@ -71,7 +71,7 @@ impl Import {
                     .collect(),
                 priorities: Vec::new(),
             },
-            files_dir: Some(self.dir.clone()),
+            files_dir: Some(Location::local(&self.dir)),
             final_dir: ImportFinal::InPlace,
             name: None,
             category_id: None,
@@ -400,7 +400,7 @@ async fn an_unfinished_torrent_moves_to_its_final_folder_with_its_last_piece() {
     let mut add = import.add(marked());
     add.trackers = Vec::new();
     add.completed_at_ms = None;
-    add.final_dir = ImportFinal::MovesTo(last.clone());
+    add.final_dir = ImportFinal::MovesTo(Location::local(&last));
 
     let job_id = service.import(add).await.unwrap();
     // Its files are checked.
@@ -452,7 +452,7 @@ async fn a_finished_torrent_found_whole_moves_to_its_final_folder() {
     let last_text = last.to_string_lossy().into_owned();
     let mut add = import.add(marked());
     add.trackers = Vec::new();
-    add.final_dir = ImportFinal::MovesTo(last.clone());
+    add.final_dir = ImportFinal::MovesTo(Location::local(&last));
 
     // Its move waits until its tracker is one it can announce to.
     let (reached, moving) = tokio::sync::oneshot::channel();
@@ -525,7 +525,7 @@ async fn a_finished_torrent_that_cannot_move_stays_where_it_is() {
         let before = listing(&import.dir);
         let mut add = import.own();
         add.trackers = Vec::new();
-        add.final_dir = ImportFinal::MovesTo(last.clone());
+        add.final_dir = ImportFinal::MovesTo(Location::local(&last));
         let job_id = import.checked(add).await;
         if !short {
             // Why is shown as it seeds.
@@ -588,7 +588,7 @@ async fn a_folder_that_is_not_there_is_refused_and_not_made() {
         (None, ImportFolder::NotMapped, ImportRefusal::NotMapped),
     ] {
         let mut add = import.own();
-        add.files_dir = dir;
+        add.files_dir = dir.map(Location::local);
         let look = service.import_look(add.clone()).await.unwrap();
         assert_eq!((look.folder, look.refusal), (folder, Some(refusal)));
         assert_eq!(service.import(add).await, Err(refusal));

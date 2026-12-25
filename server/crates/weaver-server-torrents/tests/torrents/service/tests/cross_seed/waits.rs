@@ -148,7 +148,7 @@ async fn a_refusal_reached_is_kept_while_another_is_waited_for() {
     let path = dir.join("c.bin");
     let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
     std::fs::write(&path, &a).unwrap();
-    let file = File::options().write(true).open(&path).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
     file.set_modified(modified).unwrap();
     drop(file);
     let second = asked(&service, candidate.clone(), first.reached.clone()).await;

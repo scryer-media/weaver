@@ -6,9 +6,10 @@
 use super::*;
 use crate::proxies::{AttemptError, FetchFailureKind, FetchOptions, FetchPath, fetch_on};
 use bytes::Bytes;
-use std::{collections::HashMap, io::Read, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 use weaver_i2p_router::{Bootstrap, BootstrapError as Error, ConnectFault, ReadFault, SourceId};
 use weaver_server_db::persistence::i2p::{Source, SourceKind, SqlRouterStore};
+use weaver_server_disk::store::{Disk, Location as DiskLocation, OpenMode};
 use weaver_tunnel::{
     TunnelError, TunnelProvider,
     pipe::{DialError, Names, NamesSlot, Resolution},
@@ -147,20 +148,25 @@ fn connect_error(fault: ConnectFault) -> Error {
 fn read_file(path: PathBuf, limit: usize) -> Result<Bytes, Error> {
     // Only trusted operator configuration reaches this branch. Refuse
     // non-files before opening a device or waiting for the writer of a FIFO.
-    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+    let (disk, at) = (Disk::local(), DiskLocation::local(path));
+    if !disk
+        .stat_blocking(&at)
+        .is_ok_and(|found| found.is_plain_file())
+    {
         return Err(read_error(ReadFault::NotAFile));
     }
-    let file = std::fs::File::open(path).map_err(|_| read_error(ReadFault::File))?;
-    let meta = file.metadata().map_err(|_| read_error(ReadFault::File))?;
-    if !meta.is_file() {
+    let file = disk
+        .open_blocking(&at, OpenMode::Read)
+        .map_err(|_| read_error(ReadFault::File))?;
+    let found = file.stat().map_err(|_| read_error(ReadFault::File))?;
+    if !found.is_plain_file() {
         return Err(read_error(ReadFault::NotAFile));
     }
-    if meta.len() > limit as u64 {
+    if found.len > limit as u64 {
         return Err(Error::TooLarge);
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
+    let bytes = file
+        .read_up_to(limit as u64 + 1)
         .map_err(|_| read_error(ReadFault::File))?;
     if bytes.len() > limit {
         return Err(Error::TooLarge);

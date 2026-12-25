@@ -10,6 +10,7 @@
 use weaver_server_core::Protocol;
 use weaver_server_core::auth::oidc_reason::SignInReason;
 use weaver_server_core::auth::{OneTimeCodeRefusal, PasskeyRefusal};
+use weaver_server_disk::operations::disk::Unanswered;
 
 macro_rules! refusal_codes {
     ($($(#[$meta:meta])* $name:ident => $code:literal,)+) => {
@@ -22,6 +23,8 @@ macro_rules! refusal_codes {
             SignIn(SignInReason),
             // The protocol is turned off.
             Disabled(Protocol),
+            // The storage gave a read no answer.
+            Unanswered(Unanswered),
         }
 
         impl RefusalCode {
@@ -34,6 +37,7 @@ macro_rules! refusal_codes {
                     Self::Passkey(refusal) => refusal.code(),
                     Self::OneTimeCode(refusal) => refusal.code(),
                     Self::SignIn(reason) => reason.code(),
+                    Self::Unanswered(unanswered) => unanswered.code(),
                     Self::Disabled(protocol) => protocol.names().disabled_code.as_str(),
                 }
             }

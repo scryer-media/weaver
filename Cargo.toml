@@ -219,7 +219,7 @@ windows-sys = { version = "0.101", default-features = false }
 # leaves it off; it builds no GPU code. `wgpu` and `crypto-rust` stay off.
 # 0.15.2 adds `Par2Creator::with_source_names`: posting records each file
 # under its set name while reading it from its own path.
-par2-rs = { version = "0.15.4", default-features = false, features = ["crypto-aws-lc", "blake3"] }
+par2-rs = { version = "0.15.5", default-features = false, features = ["crypto-aws-lc", "blake3"] }
 # Native PAR3 verification and repair; shares CPU arithmetic with PAR2.
 # 0.4.1 is a floor, not just a preference: before it, a session alone on the
 # budget that could not fit its own admitted packets was reported as peer
@@ -239,7 +239,7 @@ par2-rs = { version = "0.15.4", default-features = false, features = ["crypto-aw
 # `ReadStrategy` for verification reads, and adds
 # `StreamingVerifier::set_pool_hashing`, which hashes a fed piece of
 # `POOL_HASH_BYTES` or more beside its blocks on the caller's Rayon pool.
-par3-rs = { version = "0.9.3", default-features = false }
+par3-rs = { version = "0.9.4", default-features = false }
 # 0.7 is a contract, not just a floor: `RarVolumeFacts::volume_number` is
 # `Option<u32>` there, and volume-facts registration keys on "the header
 # stated a number" versus "the format states none" — a distinction 0.5.x

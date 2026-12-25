@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+use weaver_server_disk::store::Location;
 
 use super::{Change, JobRow, Queue};
 use crate::jobs::AddJobOptions;
@@ -13,15 +14,15 @@ use weaver_server_base::events::model::PipelineEvent;
 #[derive(Clone)]
 pub struct AdmissionResources {
     pub db: crate::Database,
-    pub intermediate_dir: PathBuf,
-    pub complete_dir: PathBuf,
+    pub intermediate_dir: Location,
+    pub complete_dir: Location,
     pub config: crate::settings::SharedConfig,
 }
 
 impl AdmissionResources {
     // Every directory a job's staging directory can lie under, as the
     // categories stand now.
-    pub(crate) async fn staging_roots(&self) -> Vec<PathBuf> {
+    pub(crate) async fn staging_roots(&self) -> Vec<Location> {
         destination_roots(&self.complete_dir, &self.config.read().await.categories)
     }
 }
@@ -33,7 +34,7 @@ pub struct PreparedAdd {
     // What the lists held, in the spec's file order.
     pub summaries: crate::jobs::model::FileSummaries,
     pub options: AddJobOptions,
-    pub working_dir: PathBuf,
+    pub working_dir: Location,
     pub nzb_hash: [u8; 32],
     pub nzb_password_candidates: Option<Vec<crate::jobs::ArchivePasswordCandidate>>,
     pub restart: Option<RestartAdmission>,
@@ -41,7 +42,7 @@ pub struct PreparedAdd {
 
 pub struct RestartAdmission {
     pub reprocess: bool,
-    pub working_dir: PathBuf,
+    pub working_dir: Location,
     pub downloaded_bytes: u64,
 }
 
@@ -267,7 +268,7 @@ pub fn initial_info(
     spec: &JobSpec,
     summaries: Option<&crate::jobs::model::FileSummaries>,
     hash: [u8; 32],
-    working_dir: &std::path::Path,
+    working_dir: &Location,
     initially_paused: bool,
 ) -> JobInfo {
     let figures = LeanFigures::of(spec, summaries);
@@ -314,7 +315,7 @@ pub fn initial_info(
         password: spec.password.clone(),
         category: spec.category.clone(),
         metadata: spec.metadata.clone(),
-        output_dir: Some(working_dir.display().to_string()),
+        output_dir: Some(working_dir.to_string()),
         server_attribution: Vec::new(),
         error: None,
         download_wait_reason: None,
@@ -330,12 +331,12 @@ pub fn initial_info(
 // resolved stages under the complete directory; its move then says why it
 // cannot deliver.
 pub fn destination_root(
-    complete_dir: &Path,
+    complete_dir: &Location,
     categories: &[weaver_server_settings::categories::CategoryConfig],
     category: Option<&str>,
-) -> PathBuf {
+) -> Location {
     weaver_server_settings::categories::completion_parent(complete_dir, categories, category)
-        .unwrap_or_else(|_| complete_dir.to_path_buf())
+        .unwrap_or_else(|_| complete_dir.clone())
 }
 
 pub use crate::jobs::working_dir::{staging_dir_for, staging_dir_on};
@@ -345,10 +346,10 @@ pub use crate::jobs::working_dir::{staging_dir_for, staging_dir_on};
 // choice with.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub fn delivery_staging_dir(
-    intermediate_dir: &Path,
-    destination_root: &Path,
+    intermediate_dir: &Location,
+    destination_root: &Location,
     job_id: JobId,
-) -> Option<PathBuf> {
+) -> Option<Location> {
     staging_dir_on(
         weaver_server_disk::runtime::fs::same_device(intermediate_dir, destination_root),
         destination_root,
@@ -359,18 +360,18 @@ pub fn delivery_staging_dir(
 // Make the job's staging directory and mark it the job's, as its working
 // directory is. Nothing under the destination is reached through a symbolic
 // link.
-pub fn make_staging_dir(staging_dir: &Path, job_id: JobId) -> std::io::Result<()> {
+pub fn make_staging_dir(staging_dir: &Location, job_id: JobId) -> std::io::Result<()> {
     crate::jobs::working_dir::make_job_staging_dir(staging_dir, job_id)
 }
 
 // Every directory a job's staging directory can lie under: the complete
 // directory and each category's folder.
 pub fn destination_roots(
-    complete_dir: &Path,
+    complete_dir: &Location,
     categories: &[weaver_server_settings::categories::CategoryConfig],
-) -> Vec<PathBuf> {
+) -> Vec<Location> {
     let mut seen = std::collections::HashSet::new();
-    std::iter::once(complete_dir.to_path_buf())
+    std::iter::once(complete_dir.clone())
         .chain(categories.iter().map(|category| {
             destination_root(
                 complete_dir,

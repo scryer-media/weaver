@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_disk::store::{Cause, Disk, Location};
+
 use super::keystore::KeyStore;
 
 const DOCKER_SECRET_PATH: &str = "/run/secrets/weaver_encryption_key";
@@ -9,7 +11,7 @@ pub struct DockerSecret;
 
 impl KeyStore for DockerSecret {
     fn get_key(&self) -> Result<Option<String>, String> {
-        match std::fs::read_to_string(DOCKER_SECRET_PATH) {
+        match Disk::local().read_to_string_blocking(&Location::local(DOCKER_SECRET_PATH)) {
             Ok(contents) => {
                 let trimmed = contents.trim().to_string();
                 if trimmed.is_empty() {
@@ -18,7 +20,7 @@ impl KeyStore for DockerSecret {
                     Ok(Some(trimmed))
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.cause() == Cause::NotFound => Ok(None),
             Err(e) => Err(format!(
                 "failed to read Docker secret at {DOCKER_SECRET_PATH}: {e}"
             )),

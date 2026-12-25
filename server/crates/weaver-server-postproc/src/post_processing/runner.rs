@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
-use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -22,14 +21,19 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+#[cfg(unix)]
+use weaver_server_disk::store::OpenMode;
+use weaver_server_disk::store::{Cause, Disk, Location};
 
+use super::canonical;
 use super::confinement::{
     self, Confinement, ConfinementInputs, ConfinementMode, ConfinementPolicy, UnconfinedCause,
 };
 use super::directives::{ScriptOutputEvent, parse_line, valid_parameter_name};
+use super::effects::told;
 use super::model::{
-    OptionValue, PipelineOutcome, PostProcessingSettings, ResolvedOption, ScriptEventLabel,
-    ScriptManifest,
+    DirectoryKind, OptionValue, PipelineOutcome, PostProcessingSettings, ResolvedOption,
+    ScriptEventLabel, ScriptManifest, vars,
 };
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -202,6 +206,10 @@ pub struct CompatibilityFacts {
     // The job's tags, read as the script starts.
     #[serde(default)]
     pub tags: Vec<String>,
+    // Whether a folder the script is handed is on a share. An event queued
+    // without it is about folders on this machine.
+    #[serde(default)]
+    pub directory_kind: DirectoryKind,
 }
 
 impl std::fmt::Debug for CompatibilityFacts {
@@ -224,6 +232,7 @@ impl std::fmt::Debug for CompatibilityFacts {
             app_dir,
             previous_script_status,
             tags,
+            directory_kind,
         } = self;
         f.debug_struct("CompatibilityFacts")
             .field("parameters", parameters)
@@ -242,6 +251,7 @@ impl std::fmt::Debug for CompatibilityFacts {
             .field("app_dir", app_dir)
             .field("previous_script_status", previous_script_status)
             .field("tags", tags)
+            .field("directory_kind", directory_kind)
             .finish()
     }
 }
@@ -352,6 +362,12 @@ pub enum RunnerError {
     Io(#[from] io::Error),
 }
 
+impl From<weaver_server_disk::store::DiskError> for RunnerError {
+    fn from(error: weaver_server_disk::store::DiskError) -> Self {
+        Self::Io(error.into())
+    }
+}
+
 impl RunnerError {
     // What a run that ended with this error is recorded with.
     pub fn confinement(&self) -> Confinement {
@@ -433,9 +449,11 @@ fn confinement_inputs(
     Ok(ConfinementInputs {
         script_root,
         program: confinement::locate_program(program, search.as_deref()),
+        // A folder on a share has no path on this machine to grant.
         job_dirs: job_dirs
             .into_iter()
             .chain(facts.final_directory_override.clone())
+            .filter_map(|directory| told(&directory).into_local().ok())
             .map(|directory| std::path::absolute(&directory).unwrap_or(directory))
             .collect(),
         download_roots: facts
@@ -668,9 +686,9 @@ pub async fn execute_spec_tapped(
     events: Option<mpsc::Sender<ScriptOutputEvent>>,
     tap: Option<OutputTap>,
 ) -> Result<ScriptExecutionResult, RunnerError> {
-    let root = fs::canonicalize(&spec.root)?;
-    let entrypoint = fs::canonicalize(root.join(spec.manifest.entrypoint()))?;
-    if !entrypoint.starts_with(&root) || !entrypoint.is_file() {
+    let root = canonical(&spec.root)?;
+    let entrypoint = canonical(&root.join(spec.manifest.entrypoint()))?;
+    if !entrypoint.starts_with(&root) || !is_file(&entrypoint) {
         return Err(RunnerError::InvalidEntrypoint);
     }
     let (program, mut args) = resolve_program(&entrypoint, &spec.interpreters)?;
@@ -721,7 +739,7 @@ pub async fn execute_spec_tapped(
     let (cwd, confinement) = {
         let (facts, program) = (spec.facts.clone(), program.clone());
         tokio::task::spawn_blocking(move || {
-            let cwd = fs::canonicalize(&spec.cwd)?;
+            let cwd = run_folder(&spec.cwd, &root, &facts)?;
             let inputs = confinement_inputs(
                 &spec.confinement,
                 &facts,
@@ -867,10 +885,35 @@ impl Drop for BoundInjector {
     }
 }
 
+fn is_file(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_plain_file())
+}
+
+// The folder a script is started in: `folder`, the one it is told of. No
+// process starts in a folder on a share, so a script told of one starts in
+// weaver's data folder, else in its own `root`.
+fn run_folder(
+    folder: &Path,
+    root: &Path,
+    facts: &CompatibilityFacts,
+) -> Result<PathBuf, RunnerError> {
+    let here = match facts.directory_kind {
+        DirectoryKind::Local => folder.to_path_buf(),
+        DirectoryKind::Share => [Some(folder), facts.data_dir.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|folder| told(folder).into_local().ok())
+            .unwrap_or_else(|| root.to_path_buf()),
+    };
+    Ok(canonical(&here)?)
+}
+
 fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecution, RunnerError> {
-    let root = fs::canonicalize(&request.root)?;
-    let entrypoint = fs::canonicalize(root.join(request.manifest.entrypoint()))?;
-    if !entrypoint.starts_with(&root) || !entrypoint.is_file() {
+    let root = canonical(&request.root)?;
+    let entrypoint = canonical(&root.join(request.manifest.entrypoint()))?;
+    if !entrypoint.starts_with(&root) || !is_file(&entrypoint) {
         return Err(RunnerError::InvalidEntrypoint);
     }
 
@@ -887,7 +930,11 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
     let adapter_args = adapter_environment_and_args(request, &mut env)?;
     let raw_args = append_script_arguments(&entrypoint, &mut args, adapter_args)?;
 
-    let final_directory = fs::canonicalize(&request.context.final_directory)?;
+    let cwd = run_folder(
+        &request.context.final_directory,
+        &root,
+        &request.context.compatibility,
+    )?;
     let confinement = confinement_inputs(
         &request.confinement,
         &request.context.compatibility,
@@ -913,7 +960,7 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
                 .map(OsStringWire::from_os)
                 .collect::<Result<_, _>>()?,
             env,
-            cwd: final_directory,
+            cwd,
             has_directory: true,
             raw_args,
             go_build_root,
@@ -1076,7 +1123,10 @@ fn resolve_program(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if fs::metadata(entrypoint)?.permissions().mode() & 0o111 == 0
+                let stat = Disk::local().stat_blocking(&Location::local(entrypoint))?;
+                if stat
+                    .permissions
+                    .is_some_and(|permissions| permissions.mode() & 0o111 == 0)
                     && let Some((interpreter, interpreter_args)) = parse_shebang(entrypoint)?
                 {
                     let mut args = interpreter_args;
@@ -1091,9 +1141,10 @@ fn resolve_program(
 
 #[cfg(unix)]
 fn parse_shebang(entrypoint: &Path) -> Result<Option<(PathBuf, Vec<OsString>)>, RunnerError> {
-    let mut file = fs::File::open(entrypoint)?;
     let mut bytes = [0_u8; 4096];
-    let count = file.read(&mut bytes)?;
+    let count = Disk::local()
+        .open_blocking(&Location::local(entrypoint), OpenMode::Read)
+        .and_then(|file| file.read_at(0, &mut bytes))?;
     let first = String::from_utf8_lossy(&bytes[..count]);
     let Some(line) = first
         .lines()
@@ -1310,6 +1361,7 @@ fn insert_weaver_env(
         }
     }
     insert_env(env, "WEAVER_VERSION", env!("CARGO_PKG_VERSION"))?;
+    insert_env(env, vars::DIRECTORY_KIND, facts.directory_kind.as_str())?;
     for (name, directory) in [
         ("WEAVER_DATA_DIR", facts.data_dir.as_deref()),
         ("WEAVER_COMPLETE_DIR", facts.complete_dir.as_deref()),
@@ -2253,7 +2305,7 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
     }
     let build_dir = match &request.go_build_root {
         Some(root) => {
-            fs::create_dir_all(root)?;
+            Disk::local().create_dir_all_blocking(&Location::local(root))?;
             Some(tempfile::tempdir_in(root)?)
         }
         None => None,
@@ -2263,7 +2315,7 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
     }
     if confinement::SUPPORTED {
         for directory in &inputs.go_dirs {
-            fs::create_dir_all(directory)?;
+            Disk::local().create_dir_all_blocking(&Location::local(directory))?;
         }
     }
     let mut cwd = request.cwd;
@@ -2296,7 +2348,7 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
         }
         Confinement::Unconfined(_) | Confinement::NotRecorded => {
             if let Some(temp_dir) = &temp_dir {
-                let _ = fs::remove_dir(temp_dir);
+                let _ = Disk::local().remove_dir_blocking(&Location::local(temp_dir));
             }
         }
     }
@@ -2381,16 +2433,34 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
     Ok(0)
 }
 
-// A directory of the run's own, for no other user.
+// A directory of the run's own, for no other user. The one it is in is as
+// private before anything is made there, so nobody else can reach the new one
+// before its own permissions are set.
 fn create_private_dir(directory: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
+    if let Some(parent) = directory.parent() {
+        if let Some(above) = parent.parent() {
+            Disk::local().create_dir_all_blocking(&Location::local(above))?;
+        }
+        make_private(&Location::local(parent))?;
+    }
+    make_private(&Location::local(directory))
+}
+
+// The directory at `at` made for this user alone. One that is there is left
+// as it is.
+fn make_private(at: &Location) -> io::Result<()> {
+    match Disk::local().create_dir_blocking(at) {
+        Ok(()) => {}
+        Err(error) if error.cause() == Cause::Exists => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+        Disk::local().set_permissions_blocking(at, Permissions::from_mode(0o700))?;
     }
-    builder.create(directory)
+    Ok(())
 }
 
 // Point every name a program, or a script written for NZBGet, looks for its
@@ -2755,7 +2825,7 @@ mod confinement_tests {
     fn the_supervisor_starts_with_an_empty_environment() {
         let directory = tempfile::tempdir().unwrap();
         // The shell reads its argument as a script beside it.
-        fs::write(directory.path().join(SUPERVISOR_ARG), "export -p\n").unwrap();
+        std::fs::write(directory.path().join(SUPERVISOR_ARG), "export -p\n").unwrap();
         assert!(std::env::var_os("PATH").is_some());
         let output = supervisor_command(Path::new("/bin/sh"))
             .current_dir(directory.path())

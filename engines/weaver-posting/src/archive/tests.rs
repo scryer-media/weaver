@@ -53,6 +53,7 @@ fn lzma2_threads_follow_the_member_and_the_cores() {
 fn without_compress_every_member_is_stored_unread() {
     let files = [walked("a.txt", 10), walked("b.bin", 0)];
     let stored = member_decisions(
+        &crate::files::local_files::LocalFiles::anywhere(),
         &files,
         SevenZSettings {
             compress: false,
@@ -62,6 +63,7 @@ fn without_compress_every_member_is_stored_unread() {
     .unwrap();
     assert_eq!(stored, [true, true]);
     let error = member_decisions(
+        &crate::files::local_files::LocalFiles::anywhere(),
         &files,
         SevenZSettings {
             compress: true,

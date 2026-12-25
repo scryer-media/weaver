@@ -11,14 +11,15 @@ use crate::post_processing::database::PostprocDatabase;
 
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::output::PostProcessingOutputQueries;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsQueries;
 
 use serde::{Deserialize, Serialize};
+use weaver_server_disk::store::{Disk, Location};
 
+use super::canonical;
 use super::confinement::{
     ConfinementMode, ConfinementPolicy, ConfinementState, MAX_CONFINEMENT_PATHS,
 };
@@ -42,6 +43,12 @@ pub enum ScriptDirectoryError {
     Io(#[from] std::io::Error),
 }
 
+impl From<weaver_server_disk::store::DiskError> for ScriptDirectoryError {
+    fn from(error: weaver_server_disk::store::DiskError) -> Self {
+        Self::Io(error.into())
+    }
+}
+
 // Create, canonicalize, and prove that a scripts root can be listed.
 //
 // A read-only bind mount is valid when it already exists: only creating a
@@ -50,13 +57,15 @@ pub fn normalize_script_directory(path: &Path) -> Result<PathBuf, ScriptDirector
     if !path.is_absolute() {
         return Err(ScriptDirectoryError::RelativePath);
     }
-    fs::create_dir_all(path)?;
-    let canonical = fs::canonicalize(path)?;
-    if !canonical.is_dir() {
-        return Err(ScriptDirectoryError::NotDirectory(canonical));
+    let disk = Disk::local();
+    disk.create_dir_all_blocking(&Location::local(path))?;
+    let directory = canonical(path)?;
+    let at = Location::local(&directory);
+    if !disk.stat_blocking(&at).is_ok_and(|stat| stat.is_folder()) {
+        return Err(ScriptDirectoryError::NotDirectory(directory));
     }
-    fs::read_dir(&canonical)?;
-    Ok(canonical)
+    disk.list_blocking(&at).map(drop)?;
+    Ok(directory)
 }
 
 pub trait PostProcessingSettingsQueries {

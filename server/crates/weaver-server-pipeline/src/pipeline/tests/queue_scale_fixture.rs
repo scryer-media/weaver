@@ -487,7 +487,7 @@ impl ScaleDisk {
         let actor = std::thread::current().id();
         let probe = {
             let (room, on_actor) = (Arc::clone(&room), Arc::clone(&on_actor));
-            Arc::new(move |_: &std::path::Path| {
+            Arc::new(move |_: &Location| {
                 if std::thread::current().id() == actor {
                     on_actor.fetch_add(1, Ordering::Relaxed);
                 }
@@ -498,7 +498,7 @@ impl ScaleDisk {
             })
         };
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];

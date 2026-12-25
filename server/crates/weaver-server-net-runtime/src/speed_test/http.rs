@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use weaver_server_disk::store::{Disk, Location};
 use weaver_tunnel::bridge::Bridge;
 use weaver_tunnel::pipe::{DialError, Dialer};
 
@@ -273,7 +274,9 @@ pub fn extra_roots(path: Option<&std::ffi::OsStr>) -> Result<Vec<reqwest::Certif
     };
     let shown = std::path::Path::new(path).display();
     let refused = |reason: String| format!("{EXTRA_ROOTS_ENV} file {shown}: {reason}");
-    let pem = std::fs::read(path).map_err(|error| refused(format!("cannot be read: {error}")))?;
+    let pem = Disk::local()
+        .read_blocking(&Location::local(path))
+        .map_err(|error| refused(format!("cannot be read: {error}")))?;
     let ders = CertificateDer::pem_slice_iter(&pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| refused(format!("is not readable PEM: {error}")))?;

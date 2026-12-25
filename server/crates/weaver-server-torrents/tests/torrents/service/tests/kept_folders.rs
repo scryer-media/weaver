@@ -138,8 +138,8 @@ async fn make(rig: &Rig, movies: &Path, other: Other) {
 
 // The files of `job_id` leave where they are.
 async fn leave(rig: &Rig, job_id: JobId, way: Leaves) {
-    let work = rig.dir.path().join("work");
-    let roots = [rig.service.settings().complete_dir];
+    let work = Location::local(rig.dir.path().join("work"));
+    let roots = [rig.service.settings().complete_root()];
     let ids = std::collections::BTreeSet::from([job_id]);
     match way {
         Leaves::Removed => rig.service.remove(job_id, true).await.unwrap(),

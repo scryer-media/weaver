@@ -71,19 +71,25 @@ async fn file_tail_reads_only_the_last_whole_lines() {
     let log = b"first line\nSome.Secret.Name.mkv\nlast\n";
     tokio::fs::write(&path, log).await.expect("write log");
 
-    let whole = read_file_tail(&path, 64).await.expect("whole file");
+    let whole = read_file_tail(&Location::local(path.as_path()), 64)
+        .await
+        .expect("whole file");
     assert_eq!(whole, log);
 
     // The last 15 bytes start inside the name; the tail starts after it, so
     // no fragment of it is left for the table to miss.
-    let tail = read_file_tail(&path, 15).await.expect("tail");
+    let tail = read_file_tail(&Location::local(path.as_path()), 15)
+        .await
+        .expect("tail");
     assert_eq!(tail, b"last\n");
 
     let single = dir.path().join("single.log");
     tokio::fs::write(&single, b"Some.Secret.Name.mkv")
         .await
         .expect("write log");
-    let tail = read_file_tail(&single, 8).await.expect("tail");
+    let tail = read_file_tail(&Location::local(single.as_path()), 8)
+        .await
+        .expect("tail");
     assert!(tail.is_empty(), "{tail:?}");
 }
 
@@ -259,7 +265,7 @@ fn seeded_job(
         nzb_hash: [u8::try_from(id % 256).expect("byte"); 32],
         nzb_path: PathBuf::from(path),
         nzb_zstd,
-        output_dir: PathBuf::from(output_dir),
+        output_dir: Location::local(PathBuf::from(output_dir)),
         created_at: 1,
         category: category.map(str::to_string),
         metadata,

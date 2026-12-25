@@ -10,6 +10,7 @@ use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternal
 use crate::{ActiveJob, JobId};
 use std::path::PathBuf;
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 fn maintenance_snapshot(db: &Database) -> DbMaintenanceSnapshot {
     let datastore = db.datastore();
@@ -99,7 +100,7 @@ fn sample_active_job(id: u64) -> ActiveJob {
         nzb_hash: [0xBC; 32],
         nzb_path: PathBuf::from(format!("/tmp/job-{id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: PathBuf::from(format!("/tmp/job-{id}")),
+        output_dir: Location::local(PathBuf::from(format!("/tmp/job-{id}"))),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),

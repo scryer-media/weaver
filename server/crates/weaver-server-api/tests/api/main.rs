@@ -19,6 +19,7 @@ mod metrics_and_status;
 mod network_access;
 mod networking;
 mod oidc_provider;
+mod on_a_share;
 mod post_processing;
 mod posting;
 mod proxies;
@@ -44,3 +45,13 @@ mod typed_errors;
 mod usage_history;
 mod vpn_providers;
 mod webhooks;
+
+#[cfg(unix)]
+mod tests {
+    // Re-executed as the real supervisor by the wrapper
+    // `tag_reporting_queue_script_for_test` writes.
+    #[test]
+    fn post_processing_supervisor_child() {
+        weaver_server_core::post_processing::events::post_processing_supervisor_child_for_test();
+    }
+}

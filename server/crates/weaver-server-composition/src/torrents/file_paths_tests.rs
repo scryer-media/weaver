@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::{Path, PathBuf};
+use weaver_server_disk::store::Location;
 
 use bytes::Bytes;
 use weaver_server_base::jobs::ids::JobId;
@@ -45,7 +45,7 @@ fn rows(db: &Database) -> Vec<(i64, i64, Vec<u8>)> {
 }
 
 fn hash(path: &str) -> Vec<u8> {
-    path_hash(Path::new(path)).to_vec()
+    path_hash(&Location::local(path)).to_vec()
 }
 
 // The metainfo of torrent `job_id`, a magnet until now, arrives.
@@ -63,6 +63,7 @@ fn arrives(db: &Database, job_id: u64, dir: &str, metainfo: &Bytes) {
         &[],
         None,
         &[],
+        &Default::default(),
     );
     assert_eq!(took.unwrap(), PathsWritten::Written);
 }
@@ -199,8 +200,8 @@ async fn a_path_is_another_torrents_while_one_lists_it() {
             magnet(db, job_id);
             arrives(db, job_id, dir, metainfo);
         }
-        let paths = ["/data/set/a.bin", "/data/set/b.bin"].map(PathBuf::from);
-        let ask = || shared_paths(db, JobId(1), Path::new("/data/set"), &paths);
+        let paths = ["/data/set/a.bin", "/data/set/b.bin"].map(Location::local);
+        let ask = || shared_paths(db, JobId(1), &Location::local("/data/set"), &paths);
         let shared = ask().unwrap();
         assert_eq!([0, 1].map(|at| shared.holds(at)), [false, true]);
         let by: Vec<_> = shared.files().flat_map(|(_, by)| by.to_vec()).collect();
@@ -249,8 +250,8 @@ async fn a_torrent_that_does_not_read_lists_only_its_folder() {
         );
         forget_rows(db);
         let ask = |job_id, dir: &str| {
-            let paths = [Path::new(dir).join("a.bin")];
-            shared_paths(db, JobId(job_id), Path::new(dir), &paths)
+            let paths = [Location::local(dir).join("a.bin")];
+            shared_paths(db, JobId(job_id), &Location::local(dir), &paths)
         };
         assert!(matches!(ask(3, "/data/other"), Err(Doubt::NotIndexed(_))));
 
@@ -291,6 +292,7 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
                 &[],
                 None,
                 &[],
+                &Default::default(),
             )
             .unwrap()
         };
@@ -301,8 +303,8 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
         db.set_torrent_made(JobId(1), &["out/film.mkv".to_owned()], false)
             .unwrap();
         let ask = || {
-            let paths = [PathBuf::from("/data/set/a.bin")];
-            shared_paths(db, JobId(1), Path::new("/data/set"), &paths).unwrap()
+            let paths = [Location::local("/data/set/a.bin")];
+            shared_paths(db, JobId(1), &Location::local("/data/set"), &paths).unwrap()
         };
 
         // The rows first.
@@ -357,6 +359,45 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
     .await;
 }
 
+// Two torrents that list one name a folder does not take have one file there
+// under the name it does, and the names are stored with the metainfo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn torrents_of_one_refused_name_share_the_file_it_became() {
+    use super::model::Renamed;
+
+    on_each_engine("file_paths_cleaned", |db| {
+        let metainfo = v1(&[("a:b?.mkv", 700, false)]);
+        let renamed = Renamed::from([(0, "a_b_.mkv".to_owned())]);
+        for job_id in 1..=2 {
+            magnet(db, job_id);
+            let took = db.set_torrent_metainfo(
+                JobId(job_id),
+                Some([job_id as u8; 20]),
+                None,
+                "arrived",
+                &metainfo,
+                false,
+                Some("/data/set"),
+                None,
+                &[],
+                &[],
+                None,
+                &[],
+                &renamed,
+            );
+            assert_eq!(took.unwrap(), PathsWritten::Written);
+            assert_eq!(db.torrent_file_names(JobId(job_id)).unwrap(), renamed);
+        }
+        let ask = |name: &str| {
+            let paths = [Location::local("/data/set").join(name)];
+            shared_paths(db, JobId(1), &Location::local("/data/set"), &paths).unwrap()
+        };
+        assert!(ask("a_b_.mkv").confirmed(0));
+        assert!(!ask("a:b?.mkv").holds(0));
+    })
+    .await;
+}
+
 // Of the files a placement cut short left, those a torrent lists, and
 // nothing is told while one's rows are yet to be written. One on its way out
 // lists nothing.
@@ -367,8 +408,8 @@ async fn a_folder_left_behind_is_asked_after_by_its_files() {
         magnet(db, 1);
         arrives(db, 1, "/data/set", &metainfo);
         let listed = |files: &[&str]| {
-            let files: Vec<_> = files.iter().map(PathBuf::from).collect();
-            StoredTorrents(db).listed(JobId(9), Path::new("/data/set"), &files)
+            let files: Vec<_> = files.iter().map(Location::local).collect();
+            StoredTorrents(db).listed(JobId(9), &Location::local("/data/set"), &files)
         };
         assert!(!listed(&["/data/set/c.bin"]).unwrap());
         assert!(listed(&["/data/set/c.bin", "/data/set/b.bin"]).unwrap());

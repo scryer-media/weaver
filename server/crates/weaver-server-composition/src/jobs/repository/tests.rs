@@ -11,6 +11,7 @@ use crate::jobs::repository::JobsRepositoryQueries;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use crate::StateError;
 use crate::jobs::assembly::{DetectedArchiveIdentity, DetectedArchiveKind};
@@ -74,7 +75,7 @@ fn sample_job(id: u64) -> ActiveJob {
         nzb_hash: [0xAA; 32],
         nzb_path: PathBuf::from(format!("/tmp/test_{id}.nzb")),
         nzb_zstd: sample_nzb_zstd(),
-        output_dir: PathBuf::from(format!("/tmp/output_{id}")),
+        output_dir: Location::local(PathBuf::from(format!("/tmp/output_{id}"))),
         created_at: 1700000000 + id,
         category: None,
         metadata: vec![],
@@ -341,7 +342,7 @@ fn postprocessing_relocation_replaces_the_earlier_queue_destination() {
     std::fs::create_dir(&first).unwrap();
     let db = Database::open_in_memory().unwrap();
     let mut active = sample_job(1);
-    active.output_dir = first.clone();
+    active.output_dir = Location::local(first.clone());
     db.create_active_job(&active).unwrap();
     let mut context = JobExecutionContext {
         job_id: 1,
@@ -367,7 +368,8 @@ fn postprocessing_relocation_replaces_the_earlier_queue_destination() {
     )
     .unwrap();
     std::fs::write(first.join("payload.bin"), b"payload").unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&first, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&first), JobId(1))
+        .unwrap();
     std::fs::rename(&first, &relocated).unwrap();
     apply_job_directive(
         &db,
@@ -395,7 +397,7 @@ fn postprocessing_relocation_replaces_the_earlier_queue_destination() {
         relocated
     );
     assert!(crate::jobs::working_dir::is_weaver_owned_output_dir(
-        &relocated
+        &Location::local(&relocated)
     ));
     assert_eq!(
         std::fs::read(relocated.join("payload.bin")).unwrap(),

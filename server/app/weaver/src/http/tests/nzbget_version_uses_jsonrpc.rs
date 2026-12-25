@@ -20,6 +20,7 @@ use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 use weaver_server_core::servers::repository::ServersRepositoryQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
+use weaver_server_disk::store::{Disk, Location};
 
 const RPC_EXTENSION_ORIGINS: [&str; 3] = [
     "chrome-extension://mpejfoghnejnbfkpbiafklkmlhebkapb",
@@ -3209,7 +3210,7 @@ async fn nzbget_listfiles_reports_nzb_files_with_progress() {
         nzb_hash: [7u8; 32],
         nzb_path: "/tmp/weaver/nzb/55.nzb".into(),
         nzb_zstd: two_file_nzb().into_bytes(),
-        output_dir: "/tmp/weaver/intermediate/55".into(),
+        output_dir: weaver_server_disk::store::Location::local("/tmp/weaver/intermediate/55"),
         created_at: 1_700_000_000,
         category: Some("tv".into()),
         metadata: vec![],
@@ -4761,7 +4762,7 @@ async fn job_nzb_download_handler_returns_uncompressed_history_nzb() {
         nzb_hash: weaver_server_core::ingest::hash_persisted_nzb_bytes(&nzb_zstd),
         nzb_path: std::path::PathBuf::from("Silver.Horizon.S05.720p.BluRay.DD5.1.x264-WVR.nzb"),
         nzb_zstd,
-        output_dir: std::path::PathBuf::from("/tmp/weaver-http-test"),
+        output_dir: Location::local(std::path::PathBuf::from("/tmp/weaver-http-test")),
         created_at: 1_700_000_000,
         category: Some("tv".to_string()),
         metadata: vec![],
@@ -4919,6 +4920,89 @@ async fn job_output_file_download_handler_streams_history_file() {
     assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(body, Bytes::from_static(b"video-bytes"));
+}
+
+// A finished job's file is asked for by name or by the path a listing gave,
+// and nothing outside the job's folder is given.
+async fn a_job_file_downloads(root: Location) {
+    let job = root.join("Job");
+    let whole = job.join("episode-01.mkv");
+    let outside = root.join("other.mkv");
+    let puts = [whole.clone(), outside.clone()];
+    Disk::local()
+        .run(move |disk| {
+            disk.create_dir_all_blocking(&puts[0].parent().unwrap())?;
+            puts.iter()
+                .try_for_each(|at| disk.write_blocking(at, b"video-bytes"))
+        })
+        .await
+        .unwrap();
+    let db = Database::open_in_memory().unwrap();
+    db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        protocol: weaver_server_core::Protocol::Nzb,
+        job_id: 10_002,
+        job_hash: None,
+        name: "Silver Horizon".to_string(),
+        status: "complete".to_string(),
+        error_message: None,
+        total_bytes: 11,
+        downloaded_bytes: 11,
+        optional_recovery_bytes: 0,
+        optional_recovery_downloaded_bytes: 0,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_share: None,
+        failure: None,
+        output_dir: Some(job.to_string()),
+        nzb_path: None,
+        created_at: 1_700_000_000,
+        completed_at: 1_700_000_100,
+        metadata: Default::default(),
+        server_attribution: None,
+        archived_at: None,
+    })
+    .unwrap();
+    let handle = test_scheduler_handle();
+    let app = job_nzb_test_router(db, handle.handle.clone());
+    let ask = |path: String| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/jobs/10002/output-file")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::AUTHORIZATION, "Bearer session-token")
+                .body(Body::from(format!("path={path}")))
+                .unwrap(),
+        )
+    };
+    for path in ["episode-01.mkv".to_owned(), whole.to_string()] {
+        let response = ask(path.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "11");
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body, Bytes::from_static(b"video-bytes"), "{path}");
+    }
+    for path in [
+        "../other.mkv".to_owned(),
+        outside.to_string(),
+        "missing.mkv".to_owned(),
+    ] {
+        let response = ask(path.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_job_file_here_downloads() {
+    let dir = tempfile::tempdir().unwrap();
+    a_job_file_downloads(Location::local(dir.path())).await;
+}
+
+#[tokio::test]
+async fn a_job_file_on_a_share_downloads() {
+    let share = weaver_server_disk::store::test_shares::TestShare::installed(1 << 20);
+    a_job_file_downloads(share.root().clone()).await;
 }
 
 #[tokio::test]
@@ -5373,8 +5457,11 @@ impl ArchiveServer {
         let dir = self.complete.join("tv").join(&row.name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("episode.mkv"), b"episode").unwrap();
-        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(job_id))
-            .unwrap();
+        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
+            &Location::local(&dir),
+            JobId(job_id),
+        )
+        .unwrap();
         row.output_dir = Some(dir.to_string_lossy().into_owned());
         self.db.insert_job_history(&row).unwrap();
         dir
@@ -5385,20 +5472,20 @@ impl ArchiveServer {
         let mut row = nzbget_history_row(job_id, "failed", 1_700_000_000 + job_id as i64, None);
         row.output_dir = None;
         let dir = weaver_server_core::jobs::working_dir::compute_working_dir(
-            &self.intermediate,
+            &Location::local(&self.intermediate),
             JobId(job_id),
             &row.name,
         );
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("episode.part01.rar"), b"part").unwrap();
         weaver_server_core::jobs::working_dir::mark_weaver_owned_working_dir(
-            &self.intermediate,
+            &Location::local(&self.intermediate),
             &dir,
             JobId(job_id),
         )
         .unwrap();
         self.db.insert_job_history(&row).unwrap();
-        dir
+        dir.into_local().unwrap()
     }
 
     async fn history_delete(&self, ids: &[u64]) -> serde_json::Value {

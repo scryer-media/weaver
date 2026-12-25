@@ -7,9 +7,10 @@
 // listing runs, which is also when execution resolves it. Editing or renaming a
 // script is editing or renaming a script.
 
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
+
+use weaver_server_disk::store::{Disk, Location, Stat};
 
 use super::manifest::{
     MAX_LEGACY_METADATA_BYTES, ManifestError, NZBGET_MANIFEST_FILE, apply_bare_script_declarations,
@@ -54,21 +55,31 @@ pub enum ListingError {
     Io(#[from] io::Error),
 }
 
+impl From<weaver_server_disk::store::DiskError> for ListingError {
+    fn from(error: weaver_server_disk::store::DiskError) -> Self {
+        Self::Io(error.into())
+    }
+}
+
 // List every script under `root`, creating it when absent.
 pub fn list_scripts(root: &Path) -> Result<ScriptListing, ListingError> {
-    if !root.exists() {
-        fs::create_dir_all(root)?;
+    let disk = Disk::local();
+    let folder = Location::local(root);
+    if !disk.exists_blocking(&folder).unwrap_or(false) {
+        disk.create_dir_all_blocking(&folder)?;
         return Ok(ScriptListing::default());
     }
-    let mut entries = fs::read_dir(root)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
+    let mut entries = disk
+        .list_blocking(&folder)
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)?;
+    entries.sort_by(|one, other| one.name().cmp(&other.name()));
 
     let mut listing = ScriptListing::default();
     for entry in entries {
-        let path = entry.path();
-        let raw_name = entry.file_name().to_string_lossy().into_owned();
-        let metadata = fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() {
+        let path = root.join(entry.name());
+        let raw_name = entry.name().to_string_lossy().into_owned();
+        let stat = entry.stat_blocking()?;
+        if stat.is_link() {
             continue;
         }
         let name = match ScriptName::new(raw_name.clone()) {
@@ -84,7 +95,7 @@ pub fn list_scripts(root: &Path) -> Result<ScriptListing, ListingError> {
                 continue;
             }
         };
-        if metadata.is_dir() {
+        if stat.is_folder() {
             match read_manifest_package(&path, &name) {
                 Ok(Some(script)) => listing.scripts.push(script),
                 Ok(None) => {}
@@ -93,7 +104,7 @@ pub fn list_scripts(root: &Path) -> Result<ScriptListing, ListingError> {
                     message: error.to_string(),
                 }),
             }
-        } else if metadata.is_file() && is_bare_script_candidate(&path, &metadata) {
+        } else if stat.is_plain_file() && is_bare_script_candidate(&path, &stat) {
             match read_bare_script(root, &path, &name) {
                 Ok(script) => listing.scripts.push(script),
                 Err(error) => listing.problems.push(ScriptProblem {
@@ -117,16 +128,17 @@ pub fn list_scripts(root: &Path) -> Result<ScriptListing, ListingError> {
 // Resolve one script by name at execution time.
 pub fn resolve_script(root: &Path, name: &ScriptName) -> Result<DiscoveredScript, ListingError> {
     let path = root.join(name.as_str());
-    let metadata =
-        fs::symlink_metadata(&path).map_err(|_| ListingError::NotFound(name.to_string()))?;
-    if metadata.file_type().is_symlink() {
+    let stat = Disk::local()
+        .stat_entry_blocking(&Location::local(&path))
+        .map_err(|_| ListingError::NotFound(name.to_string()))?;
+    if stat.is_link() {
         return Err(ListingError::NotFound(name.to_string()));
     }
-    if metadata.is_dir() {
+    if stat.is_folder() {
         return read_manifest_package(&path, name)?
             .ok_or_else(|| ListingError::NotFound(name.to_string()));
     }
-    if metadata.is_file() {
+    if stat.is_plain_file() {
         return read_bare_script(root, &path, name);
     }
     Err(ListingError::NotFound(name.to_string()))
@@ -137,7 +149,10 @@ fn read_manifest_package(
     name: &ScriptName,
 ) -> Result<Option<DiscoveredScript>, ListingError> {
     let manifest_path = path.join(NZBGET_MANIFEST_FILE);
-    if !manifest_path.is_file() {
+    let present = Disk::local()
+        .stat_blocking(&Location::local(&manifest_path))
+        .is_ok_and(|stat| stat.is_plain_file());
+    if !present {
         return Ok(None);
     }
     let input = read_utf8_limited(&manifest_path, MAX_MANIFEST_BYTES)?;
@@ -187,7 +202,7 @@ fn read_bare_script(
 // A regular file counts as a script when it carries a known script extension or
 // the executable bit, which is what both oracles list. A Go source file is
 // weaver's own addition to the extensions.
-fn is_bare_script_candidate(path: &Path, metadata: &fs::Metadata) -> bool {
+fn is_bare_script_candidate(path: &Path, stat: &Stat) -> bool {
     let known_extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -200,22 +215,25 @@ fn is_bare_script_candidate(path: &Path, metadata: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        known_extension || metadata.permissions().mode() & 0o111 != 0
+        known_extension
+            || stat
+                .permissions
+                .as_ref()
+                .is_some_and(|permissions| permissions.mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {
-        let _ = metadata;
+        let _ = stat;
         known_extension
     }
 }
 
 fn read_utf8_limited(path: &Path, limit: u64) -> Result<String, ListingError> {
-    let metadata = fs::metadata(path)?;
-    if metadata.len() > limit {
+    let stat = Disk::local().stat_blocking(&Location::local(path))?;
+    if stat.len > limit {
         return Err(ManifestError::TooLarge.into());
     }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    let bytes = read_first(path, limit + 1)?;
     // It may have grown since its size was asked for.
     if bytes.len() as u64 > limit {
         return Err(ManifestError::TooLarge.into());
@@ -223,9 +241,12 @@ fn read_utf8_limited(path: &Path, limit: u64) -> Result<String, ListingError> {
     String::from_utf8(bytes).map_err(|_| ManifestError::NotUtf8.into())
 }
 
+fn read_first(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    Ok(Disk::local().read_first_blocking(&Location::local(path), most)?)
+}
+
 fn read_utf8_prefix(path: &Path, limit: u64) -> Result<String, ListingError> {
-    let mut bytes = Vec::with_capacity(limit as usize);
-    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    let mut bytes = read_first(path, limit + 1)?;
     if bytes.len() > limit as usize {
         bytes.truncate(limit as usize);
         // Do not interpret a declaration cut off by the metadata byte bound.

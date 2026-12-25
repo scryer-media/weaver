@@ -19,42 +19,42 @@
 // reading keeps it waiting.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 pub use super::disk::StartBooking;
 use super::disk::{CapacityReader, DiskId, DiskLedger, StartPart, StorageCapacity, StorageRoot};
 use crate::jobs::ids::JobId;
+use crate::store::Location;
 
 // The disk a wait is on: a root's, or the disk of a path that lies on none
 // of theirs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Disk {
     Root(StorageRoot),
-    Path(PathBuf),
+    Path(Location),
 }
 
 impl Disk {
     // The disk a write under `path` lands on: the working or complete
     // root's when the capacity layer knows `path` lies on it, else the
     // path's own. Nothing is looked at.
-    pub fn of_path(capacity: &StorageCapacity, path: &Path) -> Self {
+    pub fn of_path(capacity: &StorageCapacity, path: &Location) -> Self {
         Self::on(capacity.known_root_of(path), path)
     }
 
     // The disk a write under `path` lands on, looked up now, by the same
     // choice: `None` while the root `path` lies on, or none, is not known,
     // which is never taken for a disk off the roots'.
-    pub async fn look_up(capacity: &StorageCapacity, path: &Path) -> Option<Self> {
+    pub async fn look_up(capacity: &StorageCapacity, path: &Location) -> Option<Self> {
         Some(Self::on(capacity.root_of_path(path).await?, path))
     }
 
     // `path`'s disk when it lies on `root`: the working or complete root's,
     // else its own.
-    fn on(root: Option<StorageRoot>, path: &Path) -> Self {
+    fn on(root: Option<StorageRoot>, path: &Location) -> Self {
         root.filter(|root| matches!(root, StorageRoot::Complete | StorageRoot::Intermediate))
-            .map_or_else(|| Self::Path(path.to_path_buf()), Self::Root)
+            .map_or_else(|| Self::Path(path.clone()), Self::Root)
     }
 
     // The reading and ledger writes on this disk are booked by: a root's.
@@ -158,7 +158,7 @@ pub struct RoomWait {
     // directory it was pointed at as the write failed: when the root is
     // pointed elsewhere, the wait goes on reading that directory's disk.
     pub(crate) moved: u64,
-    pub(crate) dir: PathBuf,
+    pub(crate) dir: Location,
 }
 
 impl RoomWait {
@@ -194,7 +194,7 @@ impl RoomWait {
     pub fn begin(
         capacity: &StorageCapacity,
         disk: Disk,
-        dir: PathBuf,
+        dir: Location,
         wants: Wants,
         reserve: u64,
     ) -> Self {
@@ -960,9 +960,9 @@ mod tests {
     fn ended_promises_stay_bounded_when_the_other_kind_never_takes_them() {
         let dir = tempfile::tempdir().unwrap();
         let capacity = StorageCapacity::with_probe(
-            [0, 1, 2].map(|_| dir.path().to_path_buf()),
+            [0, 1, 2].map(|_| Location::local(dir.path())),
             Duration::from_secs(365 * 24 * 60 * 60),
-            Arc::new(|_: &Path| {
+            Arc::new(|_: &Location| {
                 Ok(DiskSpace {
                     total_bytes: 1 << 40,
                     available_bytes: 1 << 30,
@@ -971,10 +971,10 @@ mod tests {
         );
         let promises = capacity.promises();
         let path = dir.path().join("off");
-        capacity.hold_path(&path);
+        capacity.hold_path(&Location::local(&path));
         let root = Disk::Root(StorageRoot::Complete);
         for job in 0..1_000 {
-            for disk in [root.clone(), Disk::Path(path.clone())] {
+            for disk in [root.clone(), Disk::Path(Location::local(path.clone()))] {
                 let promised = Promised {
                     disk,
                     bytes: 1,
@@ -989,7 +989,7 @@ mod tests {
             }
         }
         // No wait reads the path any more: its entry goes at the next end.
-        capacity.release_path(&path);
+        capacity.release_path(&Location::local(&path));
         let promised = Promised {
             disk: root.clone(),
             bytes: 1,
@@ -1018,7 +1018,7 @@ mod tests {
                 dir.path(),
                 Place {
                     disk: DiskId::Mac(disk),
-                    device,
+                    device: Some(device),
                     mount: None,
                 },
             );
@@ -1027,9 +1027,9 @@ mod tests {
         on(&complete, 44, MacDisk::Volume("diskb".into()));
         on(&data, 49, MacDisk::Volume("diskb".into()));
         let capacity = StorageCapacity::with_probe(
-            [&data, &working, &complete].map(|dir| dir.path().to_path_buf()),
+            [&data, &working, &complete].map(|dir| Location::local(dir.path())),
             Duration::from_secs(365 * 24 * 60 * 60),
-            Arc::new(|_: &Path| {
+            Arc::new(|_: &Location| {
                 Ok(DiskSpace {
                     total_bytes: 1 << 40,
                     available_bytes: 1 << 30,
@@ -1084,12 +1084,12 @@ mod tests {
         let capacity = StorageCapacity::with_probe(
             // Data, working, complete.
             [
-                other.path().to_path_buf(),
-                other.path().to_path_buf(),
-                complete.path().to_path_buf(),
+                Location::local(other.path().to_path_buf()),
+                Location::local(other.path().to_path_buf()),
+                Location::local(complete.path().to_path_buf()),
             ],
             Duration::from_secs(365 * 24 * 60 * 60),
-            Arc::new(|_: &Path| {
+            Arc::new(|_: &Location| {
                 Ok(DiskSpace {
                     total_bytes: 1 << 40,
                     available_bytes: 1 << 30,
@@ -1101,20 +1101,20 @@ mod tests {
         }
         let promises = capacity.promises();
         let path = complete.path().join("off");
-        capacity.hold_path(&path);
+        capacity.hold_path(&Location::local(&path));
         let root = Disk::Root(StorageRoot::Complete);
         // A torrent's promise on the path ends; then the path's last wait.
         promises.insert(
             Waiter::Torrent,
             JobId(1),
             Promised {
-                disk: Disk::Path(path.clone()),
+                disk: Disk::Path(Location::local(path.clone())),
                 bytes: 1,
                 device: Some(DiskId::Device(74_001)),
             },
         );
         promises.end(&capacity, Waiter::Torrent, JobId(1)).unwrap();
-        capacity.release_path(&path);
+        capacity.release_path(&Location::local(&path));
         // Another end compacts the list.
         promises.insert(
             Waiter::Torrent,
@@ -1138,7 +1138,7 @@ mod tests {
             .filter(|ended| ended.on(&root, device.as_ref()))
             .collect();
         assert_eq!(heard.len(), 1);
-        assert_eq!(heard[0].disk, Disk::Path(path));
+        assert_eq!(heard[0].disk, Disk::Path(Location::local(path)));
     }
 
     const GIB: u64 = 1 << 30;
@@ -1148,7 +1148,7 @@ mod tests {
     // and that, once it has read, holds the read counted `stop` among its
     // reads until `stop` changes. Every other directory shows plenty.
     struct GatedProbe {
-        dir: PathBuf,
+        dir: Location,
         room: std::sync::atomic::AtomicU64,
         // How many reads of `dir` have begun, and the one held.
         gate: std::sync::Mutex<(u64, Option<u64>)>,
@@ -1156,17 +1156,17 @@ mod tests {
     }
 
     impl GatedProbe {
-        fn new(dir: &Path, room: u64) -> Arc<Self> {
+        fn new(dir: &Location, room: u64) -> Arc<Self> {
             Arc::new(Self {
-                dir: dir.to_path_buf(),
+                dir: Location::local(dir.to_path_buf()),
                 room: room.into(),
                 gate: std::sync::Mutex::new((0, None)),
                 moved: std::sync::Condvar::new(),
             })
         }
 
-        fn read(&self, path: &Path) -> DiskSpace {
-            if path != self.dir {
+        fn read(&self, path: &Location) -> DiskSpace {
+            if *path != self.dir {
                 return DiskSpace {
                     total_bytes: 1 << 40,
                     available_bytes: 1 << 40,
@@ -1203,13 +1203,17 @@ mod tests {
             );
         }
 
-        fn capacity(self: &Arc<Self>, other: &Path) -> StorageCapacity {
+        fn capacity(self: &Arc<Self>, other: &Location) -> StorageCapacity {
             let probe = Arc::clone(self);
             // Data, working, complete.
             let capacity = StorageCapacity::with_probe(
-                [other.to_path_buf(), other.to_path_buf(), self.dir.clone()],
+                [
+                    Location::local(other.to_path_buf()),
+                    Location::local(other.to_path_buf()),
+                    self.dir.clone(),
+                ],
                 Duration::from_secs(365 * 24 * 60 * 60),
-                Arc::new(move |path: &Path| Ok(probe.read(path))),
+                Arc::new(move |path: &Location| Ok(probe.read(path))),
             );
             for root in StorageRoot::ALL {
                 capacity.wait_for_probes(root, 1);
@@ -1218,11 +1222,11 @@ mod tests {
         }
     }
 
-    fn wait_on_complete(capacity: &StorageCapacity, dir: &Path) -> RoomWait {
+    fn wait_on_complete(capacity: &StorageCapacity, dir: &Location) -> RoomWait {
         RoomWait::begin(
             capacity,
             Disk::Root(StorageRoot::Complete),
-            dir.to_path_buf(),
+            Location::local(dir.to_path_buf()),
             Wants {
                 needs: None,
                 left: Some(MIB),
@@ -1238,8 +1242,8 @@ mod tests {
     fn a_probe_begun_before_the_failure_that_reads_after_room_is_made_lets_the_job_go() {
         let complete = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        let probe = GatedProbe::new(complete.path(), GIB);
-        let capacity = probe.capacity(other.path());
+        let probe = GatedProbe::new(&Location::local(complete.path()), GIB);
+        let capacity = probe.capacity(&Location::local(other.path()));
         let root = StorageRoot::Complete;
         // The next probe begins, and is held before it reads free space.
         let (device, mut looked_up) = crate::runtime::fs::test_devices::hold(complete.path());
@@ -1250,7 +1254,7 @@ mod tests {
         // The write fails while it is held; the probe the wait asks for
         // stays unpublished, so only the held one's reading is judged.
         probe.stop(Some(3));
-        let mut wait = wait_on_complete(&capacity, complete.path());
+        let mut wait = wait_on_complete(&capacity, &Location::local(complete.path()));
         assert!(wait.running);
         assert_eq!(wait.mark, Some(GIB));
         // Room is made, and then the held probe reads.
@@ -1273,8 +1277,8 @@ mod tests {
     fn a_probe_that_read_before_the_failure_only_sets_the_mark() {
         let complete = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        let probe = GatedProbe::new(complete.path(), GIB);
-        let capacity = probe.capacity(other.path());
+        let probe = GatedProbe::new(&Location::local(complete.path()), GIB);
+        let capacity = probe.capacity(&Location::local(other.path()));
         let root = StorageRoot::Complete;
         // Room is made, and the next probe reads it before the write fails,
         // then is held before it publishes.
@@ -1286,7 +1290,7 @@ mod tests {
         probe.wait_for_read(2);
         assert_eq!(capacity.probes_begun(root), 2);
         assert_eq!(capacity.reads_begun(root), 2);
-        let mut wait = wait_on_complete(&capacity, complete.path());
+        let mut wait = wait_on_complete(&capacity, &Location::local(complete.path()));
         assert!(wait.running);
         assert_eq!(wait.mark, Some(GIB));
         // It publishes; the probe the wait asked for is held unpublished.
@@ -1335,8 +1339,8 @@ mod tests {
             Disk::Root(StorageRoot::Data),
             Disk::Root(StorageRoot::Intermediate),
             Disk::Root(StorageRoot::Complete),
-            Disk::Path(PathBuf::from("/mnt/a")),
-            Disk::Path(PathBuf::from("/mnt/b")),
+            Disk::Path(Location::local("/mnt/a")),
+            Disk::Path(Location::local("/mnt/b")),
         ];
         const DEVICES: [Option<DiskId>; 3] =
             [None, Some(DiskId::Device(1)), Some(DiskId::Device(2))];

@@ -69,6 +69,9 @@ impl GraphJob {
     ) -> Result<Restored, RestoreFailure> {
         let mut tree = Tree::rebuild(&snapshot.tree, &storage.hardware)?;
         tree.nest_at_most(storage.nesting);
+        if let Some(disk) = &storage.disk {
+            tree.name_rules(disk.name_rules());
+        }
         let root = ArticleRoot::restore(files, &snapshot.root)?;
         same_post(&tree, files)?;
         let windows = storage.windows(scope);

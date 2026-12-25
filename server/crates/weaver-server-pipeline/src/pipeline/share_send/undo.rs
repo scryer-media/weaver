@@ -4,13 +4,13 @@
 // Takes a removed job's files back off its share.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::watch;
 use tracing::{info, warn};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_base::runtime::panic_trap::spawn_blocking;
+use weaver_server_disk::store::Location;
 
 use super::source::{SourceFile, walk};
 use super::task::{folders_of, is_upload_leftover, list_all, saved_share};
@@ -19,7 +19,7 @@ use crate::shares::{About, EntryKind, NamePolicy, SendOutcome, Share, ShareError
 
 pub(crate) struct SendUndo {
     pub(super) job_id: JobId,
-    pub(super) source: PathBuf,
+    pub(super) source: Location,
     pub(super) ledger: Arc<SendLedger>,
     // The attempt that was running, told to stop.
     pub(super) attempt: Option<watch::Sender<SendStop>>,

@@ -10,6 +10,7 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
+use weaver_server_disk::store::Location;
 
 use super::*;
 use crate::jobs::handle::DISK_SPACE_WAIT_REASON;
@@ -39,7 +40,7 @@ struct OnDisk {
 async fn on_disk(room: &Arc<AtomicU64>) -> OnDisk {
     let read = Arc::clone(room);
     on_disks(
-        move |_: &Path| {
+        move |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + read.load(Ordering::Acquire),
@@ -56,7 +57,7 @@ async fn on_disk(room: &Arc<AtomicU64>) -> OnDisk {
 // `roots`, else all in the seeder's directory, saved under `save` when
 // given. `before` sees the disks before the torrent is added.
 async fn on_disks(
-    probe: impl Fn(&Path) -> Result<DiskSpace, DiskProbeError> + Send + Sync + 'static,
+    probe: impl Fn(&Location) -> Result<DiskSpace, DiskProbeError> + Send + Sync + 'static,
     roots: Option<[std::path::PathBuf; 3]>,
     save: Option<std::path::PathBuf>,
     before: impl FnOnce(&StorageCapacity),
@@ -66,7 +67,7 @@ async fn on_disks(
 
 // `on_disks`, the jobs keeping `reserve` free.
 async fn on_disks_keeping(
-    probe: impl Fn(&Path) -> Result<DiskSpace, DiskProbeError> + Send + Sync + 'static,
+    probe: impl Fn(&Location) -> Result<DiskSpace, DiskProbeError> + Send + Sync + 'static,
     roots: Option<[std::path::PathBuf; 3]>,
     save: Option<std::path::PathBuf>,
     before: impl FnOnce(&StorageCapacity),
@@ -84,7 +85,10 @@ async fn on_disks_keeping(
     };
     let (bytes, url) = (plain.to_vec(), tracker(peer).await);
 
-    let roots = roots.unwrap_or_else(|| [0, 1, 2].map(|_| seeds.path().to_path_buf()));
+    let roots = roots.map_or_else(
+        || [0, 1, 2].map(|_| Location::local(seeds.path())),
+        |roots| roots.map(Location::local),
+    );
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, Arc::new(probe)));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -339,7 +343,7 @@ async fn a_short_disk_keeps_a_torrent_with_bytes_to_fetch_from_starting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_no_reserve_a_start_past_the_free_bytes_is_refused() {
     let disk = on_disks_keeping(
-        |_: &Path| {
+        |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: 1_000,
@@ -377,7 +381,7 @@ async fn with_no_reserve_a_start_past_the_free_bytes_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_disk_too_small_for_a_torrent_says_so() {
     let disk = on_disks(
-        |_: &Path| {
+        |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: RESERVE + 1_000,
                 available_bytes: RESERVE + 1_000,
@@ -515,13 +519,13 @@ async fn judged_past(judged: &mut tokio::sync::watch::Receiver<u64>, at: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recheck_that_finds_a_complete_torrent_gone_downloads_it_again() {
     let disks = tempfile::tempdir().unwrap();
-    let probe = |_: &Path| {
+    let probe = |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE + PLENTY,
         })
     };
-    let roots = [0, 1, 2].map(|_| disks.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(disks.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, Arc::new(probe)));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -712,7 +716,7 @@ async fn a_moved_torrent_is_judged_on_its_new_disk() {
     let room = Arc::new(AtomicU64::new(1));
     let read = Arc::clone(&room);
     let full = working.path().to_path_buf();
-    let probe = Arc::new(move |path: &Path| {
+    let probe = Arc::new(move |path: &Location| {
         let over = if path.starts_with(&full) {
             read.load(Ordering::Acquire)
         } else {
@@ -724,9 +728,9 @@ async fn a_moved_torrent_is_judged_on_its_new_disk() {
         })
     });
     let roots = [
-        complete.path().to_path_buf(),
-        working.path().to_path_buf(),
-        complete.path().to_path_buf(),
+        Location::local(complete.path()),
+        Location::local(working.path()),
+        Location::local(complete.path()),
     ];
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, probe));
     for root in StorageRoot::ALL {
@@ -809,13 +813,13 @@ async fn a_moved_torrent_is_judged_on_its_new_disk() {
 async fn a_short_disk_starts_a_complete_torrent_seeding() {
     let (metainfo, data) = placed_torrent();
     let dir = tempfile::tempdir().unwrap();
-    let probe = Arc::new(move |_: &Path| {
+    let probe = Arc::new(move |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE,
         })
     });
-    let roots = [0, 1, 2].map(|_| dir.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(dir.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, probe));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -866,7 +870,10 @@ fn ledger_wait(service: &TorrentService, job_id: JobId) -> Option<u64> {
 }
 
 // Until the torrent's disk is known: where its pieces land.
-async fn placed(service: &TorrentService, job_id: JobId) -> crate::torrents::intake::Place {
+pub(super) async fn placed(
+    service: &TorrentService,
+    job_id: JobId,
+) -> crate::torrents::intake::Place {
     let mut moved = service.inner.disk_waits_moved.subscribe();
     loop {
         let place = service.inner.live.lock().await[&job_id]
@@ -896,7 +903,7 @@ async fn a_torrent_saved_on_another_disk_waits_on_that_disk() {
     let read = Arc::clone(&room);
     let full = working.path().to_path_buf();
     let disk = on_disks(
-        move |path: &Path| {
+        move |path: &Location| {
             let over = if path.starts_with(&full) {
                 read.load(Ordering::Acquire)
             } else {
@@ -1021,7 +1028,7 @@ async fn a_refusal_heard_after_the_wake_installs_no_wait() {
 async fn on_disk_promised(room: &Arc<AtomicU64>, promised: u64) -> OnDisk {
     let read = Arc::clone(room);
     on_disks(
-        move |_: &Path| {
+        move |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + read.load(Ordering::Acquire),
@@ -1108,7 +1115,7 @@ async fn a_usenet_promise_holds_a_torrent_and_its_pieces_draw_on_its_own() {
     let disk = on_disks(
         {
             let read = Arc::clone(&room);
-            move |_: &Path| {
+            move |_: &Location| {
                 Ok(DiskSpace {
                     total_bytes: 1 << 40,
                     available_bytes: RESERVE + read.load(Ordering::Acquire),
@@ -1149,7 +1156,7 @@ async fn a_usenet_promise_holds_a_torrent_and_its_pieces_draw_on_its_own() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_usenet_job_waiting_for_room_holds_a_torrent_start() {
     let disk = on_disks(
-        |_: &Path| {
+        |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + 70_000,
@@ -1229,9 +1236,9 @@ async fn a_magnet_is_judged_when_its_metadata_comes() {
     let read = Arc::clone(&room);
     let dir = tempfile::tempdir().unwrap();
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [0, 1, 2].map(|_| dir.path().to_path_buf()),
+        [0, 1, 2].map(|_| Location::local(dir.path())),
         NEVER,
-        Arc::new(move |_: &Path| {
+        Arc::new(move |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + read.load(Ordering::Acquire),
@@ -1401,13 +1408,13 @@ async fn a_restart_promises_a_torrent_that_downloaded_unjudged() {
     disk.rig.service.stop().await;
 
     let read = Arc::clone(&room);
-    let probe = Arc::new(move |_: &Path| {
+    let probe = Arc::new(move |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE + read.load(Ordering::Acquire),
         })
     });
-    let roots = [0, 1, 2].map(|_| disk._seeds.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(disk._seeds.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, probe));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -1437,7 +1444,7 @@ struct Restart {
     disk: OnDisk,
     again: TorrentService,
     capacity: Arc<StorageCapacity>,
-    dir: PathBuf,
+    dir: Location,
 }
 
 async fn downloaded_then_stopped() -> Restart {
@@ -1456,13 +1463,13 @@ async fn downloaded_then_stopped() -> Restart {
     };
     disk.rig.service.stop().await;
 
-    let probe = Arc::new(move |_: &Path| {
+    let probe = Arc::new(move |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE + room.load(Ordering::Acquire),
         })
     });
-    let roots = [0, 1, 2].map(|_| disk._seeds.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(disk._seeds.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, probe));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -1916,7 +1923,7 @@ async fn a_torrent_whose_disk_cannot_be_told_waits_unplaced_and_a_later_look_pla
     weaver_server_disk::runtime::fs::test_devices::assign(working.path(), 73_002);
     let refused = weaver_server_disk::runtime::fs::test_devices::refuse(&save);
     let disk = on_disks(
-        |_: &Path| {
+        |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + PLENTY,
@@ -1993,13 +2000,13 @@ async fn a_folder_named_during_a_look_is_placed_by_that_look() {
         let live = service.inner.live.lock().await;
         live[&job_id].intake.clone().unwrap()
     };
-    assert!(intake.room().aim(&before));
+    assert!(intake.room().aim(&Location::local(&before)));
     assert!(intake.room().begin_placing());
-    service.spawn_place(job_id, &intake, before.clone(), false);
+    service.spawn_place(job_id, &intake, Location::local(before.clone()), false);
     assert_eq!(reads.recv().await.unwrap(), before);
 
     // The folder moves while the look of the one before is held.
-    assert!(intake.room().aim(&after));
+    assert!(intake.room().aim(&Location::local(&after)));
     assert!(!intake.room().begin_placing(), "one look at a time");
     drop(hold);
     let mut moved = service.inner.disk_waits_moved.subscribe();
@@ -2121,14 +2128,18 @@ const LOOKS: usize = 20;
 fn looked_disks(dir: &Path) -> Arc<StorageCapacity> {
     let roots = dir.join("roots");
     std::fs::create_dir_all(&roots).unwrap();
-    let probe = |_: &Path| {
+    let probe = |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE + PLENTY,
         })
     };
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [roots.clone(), roots.clone(), roots],
+        [
+            Location::local(roots.clone()),
+            Location::local(roots.clone()),
+            Location::local(roots),
+        ],
         NEVER,
         Arc::new(probe),
     ));
@@ -2139,7 +2150,7 @@ fn looked_disks(dir: &Path) -> Arc<StorageCapacity> {
 }
 
 // `LOOKS` torrents added with their route down, each with its folder.
-async fn add_looked(service: &TorrentService) -> Vec<(JobId, PathBuf)> {
+async fn add_looked(service: &TorrentService) -> Vec<(JobId, Location)> {
     let mut added = Vec::new();
     for n in 0..LOOKS {
         let source = AddSource::Metainfo(plain(&format!("look{n}"), n as u8));
@@ -2167,7 +2178,7 @@ async fn passes_settled(service: &TorrentService) {
 // at a time, each settled before the next. The views built meanwhile.
 async fn views_of_looks(
     service: &TorrentService,
-    added: &[(JobId, PathBuf)],
+    added: &[(JobId, Location)],
     mut holds: Vec<(
         weaver_server_disk::runtime::fs::test_devices::HeldDevice,
         tokio::sync::mpsc::UnboundedReceiver<PathBuf>,
