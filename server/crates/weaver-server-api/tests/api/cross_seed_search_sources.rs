@@ -397,3 +397,28 @@ async fn a_full_check_is_off_until_it_is_switched_on() {
     assert!(h.db.load_config().unwrap().torrent.cross_seed_full_check);
     assert!(h.config.read().await.torrent.cross_seed_full_check);
 }
+
+#[tokio::test]
+async fn cross_seeds_of_usenet_jobs_are_off_until_switched_on() {
+    let h = TestHarness::new().await;
+    let read = "{ settings { torrent { crossSeedUsenetJobs } } }";
+    let shown = h.execute(read).await;
+    assert_no_errors(&shown);
+    assert_eq!(
+        response_data(&shown)["settings"]["torrent"]["crossSeedUsenetJobs"],
+        false
+    );
+    let saved = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { crossSeedUsenetJobs: true } }) \
+             { torrent { crossSeedUsenetJobs } } }",
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["crossSeedUsenetJobs"],
+        true
+    );
+    assert!(h.db.load_config().unwrap().torrent.cross_seed_usenet_jobs);
+    assert!(h.config.read().await.torrent.cross_seed_usenet_jobs);
+}

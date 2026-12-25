@@ -1,0 +1,12 @@
+# Write. Switches making cross-seeds from finished Usenet jobs on or off.
+# On, a job that finishes has its files kept in mind for a cross-seed, and the
+# sources are searched for it where searching is on. A job that finished while
+# it was off is not used. Needs the operator's yes. Scope: ADMIN.
+# Variables: {"enabled": true}
+mutation SetCrossSeedUsenetJobs($enabled: Boolean!) {
+  updateSettings(input: { torrent: { crossSeedUsenetJobs: $enabled } }) {
+    torrent {
+      crossSeedUsenetJobs
+    }
+  }
+}

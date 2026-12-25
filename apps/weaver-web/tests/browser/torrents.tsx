@@ -465,7 +465,9 @@ const torrent = (
   routeKey: null,
   routeConsumer: "torrent:default",
   crossSeedOf: null,
+  crossSeedUsenetJobId: null,
   crossSeedOrigin: null,
+  crossSeedSourceKind: null,
   crossSeedLink: null,
   seedingOverride: override,
   seedingPolicy: {

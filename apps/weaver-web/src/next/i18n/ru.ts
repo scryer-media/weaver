@@ -3091,6 +3091,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.attempts": "Попытки",
   "next.crossSeed.route": "Поиск кросс-сидов",
   "next.crossSeed.fullCheck": "Проверять каждую часть",
+  "next.crossSeed.usenetJobs": "Кросс-сидинг из завершённых заданий Usenet",
   "next.crossSeed.search": "Искать кросс-сиды",
   "next.crossSeed.searchSources": "Источники поиска",
   "next.crossSeed.searchSource": "Источник поиска",

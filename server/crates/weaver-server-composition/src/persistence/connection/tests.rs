@@ -1620,7 +1620,7 @@ async fn postgres_lanes_commit_an_archive_after_its_jobs_earlier_writes() {
     tx.send(QueuedWrite {
         queued_at: Instant::now(),
         command: DbWriteCommand::ArchiveJob {
-            incomplete_files: None,
+            left: Default::default(),
             job_id,
             history: Box::new(postgres_sample_history(job_id)),
             typed_terminal_cause: None,
@@ -1963,7 +1963,7 @@ async fn postgres_lanes_run_attribution_alongside_job_writes_but_before_the_arch
     tx.send(QueuedWrite {
         queued_at: Instant::now(),
         command: DbWriteCommand::ArchiveJob {
-            incomplete_files: None,
+            left: Default::default(),
             job_id,
             history: Box::new(postgres_sample_history(job_id)),
             typed_terminal_cause: None,

@@ -284,6 +284,7 @@ fn config_roundtrip() {
             cross_seed_match: crate::settings::model::CrossSeedMatch::Strict,
             cross_seed_search: true,
             cross_seed_full_check: true,
+            cross_seed_usenet_jobs: true,
             content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,
             base_port: 51_413,

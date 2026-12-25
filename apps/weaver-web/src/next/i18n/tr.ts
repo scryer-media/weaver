@@ -2985,6 +2985,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.attempts": "Denemeler",
   "next.crossSeed.route": "Cross-seed araması",
   "next.crossSeed.fullCheck": "Her parçayı denetle",
+  "next.crossSeed.usenetJobs": "Tamamlanan Usenet işlerinden cross-seed",
   "next.crossSeed.search": "Cross-seed ara",
   "next.crossSeed.searchSources": "Arama kaynakları",
   "next.crossSeed.searchSource": "Arama kaynağı",

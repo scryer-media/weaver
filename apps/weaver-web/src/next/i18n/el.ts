@@ -3112,6 +3112,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.attempts": "Προσπάθειες",
   "next.crossSeed.route": "Αναζήτηση cross-seed",
   "next.crossSeed.fullCheck": "Έλεγχος κάθε κομματιού",
+  "next.crossSeed.usenetJobs": "Cross-seed από ολοκληρωμένες εργασίες Usenet",
   "next.crossSeed.search": "Αναζήτηση για cross-seed",
   "next.crossSeed.searchSources": "Πηγές αναζήτησης",
   "next.crossSeed.searchSource": "Πηγή αναζήτησης",

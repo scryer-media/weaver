@@ -3193,3 +3193,20 @@ kind = "sql"
 file = "migrations/0201_i2p_source_kinds/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 202
+description = "The files of finished Usenet jobs a cross-seed may be made of"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0202_cross_seed_usenet_jobs/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0202_cross_seed_usenet_jobs/postgres.sql"
+engine = "postgres"
+scope = "all"

@@ -474,6 +474,32 @@ async fn a_size_that_matches_nothing_held_makes_no_request() {
     assert_eq!(fed.asked(), 0);
 }
 
+// A finished Usenet job of about the item's size is enough to ask for it,
+// while that is on. Off, none is looked for: with nothing to read, nothing
+// fails.
+#[tokio::test]
+async fn a_finished_job_of_the_size_is_asked_for_only_while_that_is_on() {
+    for (total, on, asked) in [
+        (SIZE * 101 / 100, true, 1),
+        (SIZE * 103 / 100, true, 0),
+        (SIZE, false, 0),
+    ] {
+        let fed = Fed::new().await;
+        *fed.answer.lock().unwrap() = (StatusCode::OK, b"d4:infodee");
+        execute(&fed.db, "DELETE FROM torrents", vec![]);
+        finished_job(&fed.db, 7, "tool-1.2", total);
+        with_finished_jobs(&fed.service, on).await;
+        if !on {
+            no_finished_jobs(&fed.db);
+        }
+        fed.poll().await;
+        assert_eq!(fed.asked(), asked, "{total}, on: {on}");
+        let snatch = fed.snatch().unwrap();
+        let skipped = (SnatchState::Skipped, Some(SnatchDecision::NoSizeAlike));
+        assert_eq!((snatch.state, snatch.decision) == skipped, asked == 0);
+    }
+}
+
 // An item shown before the torrent of its size is whole is looked at again
 // once its wait is over, and asked for when there is one.
 #[tokio::test]

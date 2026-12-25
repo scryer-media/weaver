@@ -196,9 +196,10 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
                     if let Some(name) = update.name {
                         tx.execute(
                             "UPDATE job_history SET name = {} WHERE job_id = {}",
-                            &[SqlArg::Text(name), SqlArg::I64(job_id)],
+                            &[SqlArg::Text(name.clone()), SqlArg::I64(job_id)],
                         )
                         .await?;
+                        super::cross_seed_sources::rename_tx(tx, job_id, &name).await?;
                     }
                     let category = match update.category {
                         FieldUpdate::Unchanged => None,

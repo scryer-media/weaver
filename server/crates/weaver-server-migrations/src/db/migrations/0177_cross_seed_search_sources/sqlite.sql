@@ -1,4 +1,4 @@
--- The sources searched for cross-seeds of the torrents held here, how each is
+-- The sources searched for cross-seeds of what is held here, how each is
 -- asked, and what was searched on each. At most 100, each kept until the
 -- operator deletes it.
 --
@@ -35,18 +35,21 @@ CREATE TABLE cross_seed_search_source_headers (
     PRIMARY KEY (search_source_id, position)
 );
 
--- When a torrent was searched for on a source. A row goes with its torrent
--- or its source. What a restart loses without each column:
---   first_at  how long the torrent has been searched for: it would be without
---             end.
+-- When a torrent, or a finished Usenet job, was searched for on a source.
+-- `subject` says which of them `job_id` is: torrent or usenet. A torrent of
+-- that id may have a row in the history too, so the two are told apart. A row
+-- goes with its torrent, with the job's row in cross_seed_usenet_jobs, or with
+-- its source. What a restart loses without each column:
+--   first_at  how long it has been searched for: it would be without end.
 --   last_at   when it was last: it would be searched for again at once.
 CREATE TABLE cross_seed_searches (
-    job_id           INTEGER NOT NULL REFERENCES torrents (job_id) ON DELETE CASCADE,
+    job_id           INTEGER NOT NULL,
+    subject          TEXT NOT NULL,
     search_source_id INTEGER NOT NULL
                      REFERENCES cross_seed_search_sources (id) ON DELETE CASCADE,
     first_at         INTEGER NOT NULL,
     last_at          INTEGER NOT NULL,
-    PRIMARY KEY (job_id, search_source_id)
+    PRIMARY KEY (job_id, subject, search_source_id)
 );
 CREATE INDEX idx_cross_seed_searches_last
     ON cross_seed_searches (search_source_id, last_at, job_id);

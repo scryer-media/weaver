@@ -1006,6 +1006,7 @@ name = "tv"
             cross_seed_match: CrossSeedMatch::Strict,
             cross_seed_search: false,
             cross_seed_full_check: true,
+            cross_seed_usenet_jobs: true,
         };
 
         let reparsed: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();

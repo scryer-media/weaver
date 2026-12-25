@@ -36,15 +36,17 @@ use crate::pipeline::{
     DecodeResult, DecodedChunk, Pipeline, SegmentEncoding, SegmentSource, SegmentTerminalState,
     YencLayoutAssertions,
 };
+use crate::torrents::usenet_sources::UsenetSourceQueries;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
 
-// A file delivered under the name it wanted.
-fn delivered(name: &str, depth: u32, whole: bool) -> Delivered {
+// A file of `length` bytes delivered under the name it wanted.
+fn delivered(name: &str, depth: u32, whole: bool, length: usize) -> Delivered {
     Delivered {
         name: name.to_string(),
         from: name.to_string(),
         depth,
         whole,
+        length: Some(length as u64),
         crc32: None,
     }
 }
@@ -1593,6 +1595,17 @@ async fn an_archive_handed_to_its_engine_writes_what_the_engine_read() {
 // unpack.
 #[tokio::test]
 async fn a_delivery_with_a_damaged_member_settles_to_partial() {
+    settles_to_partial(false).await;
+}
+
+// With cross-seeds of finished jobs on, the same delivery keeps its whole
+// files for one, each with its length, in the write that records it.
+#[tokio::test]
+async fn a_delivery_keeps_its_whole_files_for_a_cross_seed() {
+    settles_to_partial(true).await;
+}
+
+async fn settles_to_partial(cross_seeds: bool) {
     let temp_dir = tempfile::tempdir().unwrap();
     let job_id = JobId(92_009);
     let bodies = [payload(2 * ARTICLE + 9, 11), payload(ARTICLE - 3, 12)];
@@ -1610,6 +1623,11 @@ async fn a_delivery_with_a_damaged_member_settles_to_partial() {
     decode_all(&mut pipeline, job_id, &posts, 0).await;
     decode_all(&mut pipeline, job_id, &posts, 1).await;
     drain_runs(&mut pipeline, job_id).await;
+    {
+        let torrent = &mut pipeline.config.write().await.torrent;
+        torrent.enabled = true;
+        torrent.cross_seed_usenet_jobs = cross_seeds;
+    }
 
     assert_eq!(
         pipeline.graph_delivery(job_id),
@@ -1623,9 +1641,9 @@ async fn a_delivery_with_a_damaged_member_settles_to_partial() {
             unmade: Vec::new(),
             removed: Vec::new(),
             files: vec![
-                delivered("echo-0.mkv", 1, true),
-                delivered("echo-1.mkv", 1, true),
-                delivered("lantern.dat", 0, false),
+                delivered("echo-0.mkv", 1, true, bodies[0].len()),
+                delivered("echo-1.mkv", 1, true, bodies[1].len()),
+                delivered("lantern.dat", 0, false, 2 * ARTICLE),
             ],
             password_given: false,
             articles_lost: false,
@@ -1681,6 +1699,16 @@ async fn a_delivery_with_a_damaged_member_settles_to_partial() {
     );
     let row = pipeline.db.get_job_history(job_id.0).unwrap().unwrap();
     assert_eq!(row.failure_code(), Some(JobFailureCode::FilesDamaged));
+    let kept = pipeline.db.usenet_source(job_id).unwrap();
+    let kept = kept.map(|source| {
+        let files = source.files.into_iter();
+        files
+            .map(|file| (file.path, file.length))
+            .collect::<Vec<_>>()
+    });
+    let whole = [("echo-0.mkv", &bodies[0]), ("echo-1.mkv", &bodies[1])]
+        .map(|(name, body)| (name.to_string(), body.len() as u64));
+    assert_eq!(kept, cross_seeds.then(|| whole.to_vec()));
     retire_pipeline_database(pipeline).await;
 }
 

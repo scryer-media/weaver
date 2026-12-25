@@ -31,6 +31,79 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use weaver_server_base::security::RuntimeSecurityConfig;
 
+// A Usenet job that finished with one file of `total` bytes, kept for a
+// cross-seed under `name`.
+fn finished_job(db: &Database, id: u64, name: &str, total: u64) {
+    use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+    use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    db.insert_job_history(&crate::JobHistoryRow {
+        output_share: None,
+        failure: None,
+        job_id: id,
+        job_hash: None,
+        name: name.to_owned(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
+        error_message: None,
+        total_bytes: total,
+        downloaded_bytes: total,
+        optional_recovery_bytes: 0,
+        optional_recovery_downloaded_bytes: 0,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_dir: Some("/data/job".to_owned()),
+        nzb_path: None,
+        created_at: 1,
+        completed_at: 2,
+        metadata: Default::default(),
+        server_attribution: None,
+        archived_at: None,
+        protocol: crate::jobs::Protocol::Nzb,
+    })
+    .unwrap();
+    let datastore = db.datastore();
+    let (id, total) = (SqlArg::I64(id as i64), SqlArg::I64(total as i64));
+    let [whole, bare] = crate::torrents::title_key::title_args(name, None);
+    db.run_sql_blocking(async move {
+        let job = [id.clone(), whole, bare, total.clone()];
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "INSERT INTO cross_seed_usenet_jobs \
+                    (job_id, title_key, title_key_bare, total_length) \
+             VALUES ({}, {}, {}, {})",
+            &job,
+        )
+        .await?;
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "INSERT INTO cross_seed_usenet_files (job_id, file_index, rel_path, length) \
+             VALUES ({}, 0, 'one.bin', {})",
+            &[id, total],
+        )
+        .await
+    })
+    .unwrap();
+}
+
+// Takes what is kept of finished jobs away whole, so any read of it fails.
+fn no_finished_jobs(db: &Database) {
+    use weaver_server_composition::persistence::sql_runtime::SqlRuntime;
+    for table in ["cross_seed_usenet_files", "cross_seed_usenet_jobs"] {
+        let (datastore, sql) = (db.datastore(), format!("DROP TABLE {table}"));
+        db.run_sql_blocking(
+            async move { SqlRuntime::execute(datastore.write_exec(), &sql, &[]).await },
+        )
+        .unwrap();
+    }
+}
+
+async fn with_finished_jobs(service: &RssService, on: bool) {
+    let torrent = &mut service.inner.config.write().await.torrent;
+    torrent.enabled = true;
+    torrent.cross_seed_usenet_jobs = on;
+}
+
 #[derive(Clone)]
 struct TestHttpState {
     feed_body: String,

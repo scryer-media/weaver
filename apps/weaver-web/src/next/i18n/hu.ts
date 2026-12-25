@@ -3034,6 +3034,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.attempts": "Próbálkozások",
   "next.crossSeed.route": "Cross-seed keresés",
   "next.crossSeed.fullCheck": "Minden darab ellenőrzése",
+  "next.crossSeed.usenetJobs": "Cross-seed a befejezett Usenet-feladatokból",
   "next.crossSeed.search": "Cross-seedek keresése",
   "next.crossSeed.searchSources": "Keresési források",
   "next.crossSeed.searchSource": "Keresési forrás",

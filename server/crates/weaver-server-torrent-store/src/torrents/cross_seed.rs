@@ -28,8 +28,9 @@ use weaver_torrent::storage::FilesShut;
 use super::cross_place::{self, Owners};
 use super::file_index::{FilesOf, IndexedFile, TorrentFileIndexQueries};
 use super::files::Files;
+use super::model::CrossSeedSourceKind;
 use super::persistence::stored;
-use super::queries::{TorrentDatabase, binds, count, metainfo_among};
+use super::queries::{TorrentDatabase, binds, count, metainfo_among, opt_u64};
 use super::service::LiveHeld;
 use super::shared::{Doubt, shared_paths};
 use super::writes::TorrentDisk;
@@ -51,9 +52,12 @@ pub const COUNT_MADE_FROM_SQL: &str = "SELECT COUNT(*) AS made FROM torrent_cros
 
 /// Which torrents were made from which. One being removed is neither.
 pub trait CrossSeedQueries {
-    /// The torrent each of `job_ids` was made from, for those whose source
-    /// is still here.
-    fn cross_seed_sources(&self, job_ids: &[JobId]) -> Result<HashMap<JobId, JobId>, StateError>;
+    /// What each of `job_ids` was made from, for those whose source is still
+    /// here: a torrent, or a Usenet job in the history.
+    fn cross_seed_sources(
+        &self,
+        job_ids: &[JobId],
+    ) -> Result<HashMap<JobId, (CrossSeedSourceKind, JobId)>, StateError>;
     /// At most `limit` of the torrents made from `source`, by job id, those
     /// after `after`.
     fn cross_seeds_of(
@@ -66,7 +70,10 @@ pub trait CrossSeedQueries {
 }
 
 impl<T: TorrentDatabase> CrossSeedQueries for T {
-    fn cross_seed_sources(&self, job_ids: &[JobId]) -> Result<HashMap<JobId, JobId>, StateError> {
+    fn cross_seed_sources(
+        &self,
+        job_ids: &[JobId],
+    ) -> Result<HashMap<JobId, (CrossSeedSourceKind, JobId)>, StateError> {
         let ids = job_ids
             .iter()
             .map(|job_id| stored(job_id.0).map(SqlArg::I64))
@@ -78,20 +85,25 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
                     &format!(
-                        "SELECT placed.job_id, placed.source_job_id \
+                        "SELECT placed.job_id, torrents.job_id AS source_job_id, \
+                                placed.usenet_job_id \
                            FROM torrent_cross_seeds placed \
-                           JOIN torrents ON torrents.job_id = placed.source_job_id \
-                          WHERE placed.job_id IN ({}) AND torrents.retiring IS NULL",
+                           LEFT JOIN torrents ON torrents.job_id = placed.source_job_id \
+                            AND torrents.retiring IS NULL \
+                          WHERE placed.job_id IN ({})",
                         binds(ids.len())
                     ),
                     ids,
                 )
                 .await?;
                 for row in &rows {
-                    sources.insert(
-                        JobId(count(row, TorrentColumn::JobId)?),
-                        JobId(count(row, TorrentColumn::SourceJobId)?),
-                    );
+                    let torrent = opt_u64(row, TorrentColumn::SourceJobId)?
+                        .map(|id| (CrossSeedSourceKind::Torrent, JobId(id)));
+                    let usenet = opt_u64(row, TorrentColumn::UsenetJobId)?
+                        .map(|id| (CrossSeedSourceKind::Usenet, JobId(id)));
+                    if let Some(source) = torrent.or(usenet) {
+                        sources.insert(JobId(count(row, TorrentColumn::JobId)?), source);
+                    }
                 }
             }
             Ok(sources)

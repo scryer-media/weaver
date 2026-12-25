@@ -25,6 +25,7 @@ query CrossSeedSearchSources {
   settings {
     torrent {
       crossSeedFullCheck
+      crossSeedUsenetJobs
       crossSeedSearch
       crossSeedSearchRoute
     }

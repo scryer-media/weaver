@@ -31,6 +31,7 @@ interface CrossSeedSettings {
   crossSeedMatch: CrossSeedMatch;
   /** Whether every piece of one is checked before it seeds. */
   crossSeedFullCheck: boolean;
+  crossSeedUsenetJobs: boolean;
   /** Whether the search sources are searched for cross-seeds. */
   crossSeedSearch: boolean;
 }
@@ -128,6 +129,17 @@ export function CrossSeedsPanel() {
                 value: values.crossSeedFullCheck,
                 onChange: (crossSeedFullCheck) =>
                   change({ crossSeedFullCheck }),
+              },
+            },
+            {
+              id: "crossSeedUsenetJobs",
+              label: t("next.crossSeed.usenetJobs"),
+              keywords: "cross seed usenet nzb finished jobs history",
+              control: {
+                kind: "toggle",
+                value: values.crossSeedUsenetJobs,
+                onChange: (crossSeedUsenetJobs) =>
+                  change({ crossSeedUsenetJobs }),
               },
             },
             {

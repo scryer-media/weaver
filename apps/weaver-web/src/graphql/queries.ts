@@ -2342,7 +2342,9 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
       sequential
       firstLastPieceFirst
       crossSeedOf
+      crossSeedUsenetJobId
       crossSeedOrigin
+      crossSeedSourceKind
       crossSeedLink
       trackers {
         tier
@@ -2407,6 +2409,8 @@ export const CROSS_SEED_SNATCHES_QUERY = gql`
         attempts
         nextAttemptAt
         madeJobId
+        sourceKind
+        sourceJobId
       }
       nextCursor
     }
@@ -2503,6 +2507,7 @@ export const CROSS_SEED_SETTINGS_QUERY = gql`
       torrent {
         crossSeedMatch
         crossSeedFullCheck
+        crossSeedUsenetJobs
         crossSeedSearch
         crossSeedSearchRoute
       }
@@ -2516,6 +2521,7 @@ export const UPDATE_CROSS_SEED_SETTINGS_MUTATION = gql`
       torrent {
         crossSeedMatch
         crossSeedFullCheck
+        crossSeedUsenetJobs
         crossSeedSearch
       }
     }

@@ -2239,6 +2239,9 @@ pub struct Pipeline {
     pub(super) applied_holds: crate::jobs::HoldSet,
     pub(super) applied_random_read_iops: Option<f64>,
     pub(super) applied_sequential_write_mbps: Option<f64>,
+    // Whether a finished job's files are listed for cross-seeds, as the
+    // settings last read said.
+    pub(super) lists_cross_seed_sources: bool,
     pub(super) applied_storage_classification: Option<(
         weaver_server_base::runtime::system_profile::StorageClass,
         weaver_server_base::runtime::system_profile::FilesystemType,

@@ -2953,6 +2953,7 @@ export const nextEn: LocaleDictionary = {
   "next.crossSeed.attempts": "Attempts",
   "next.crossSeed.route": "Cross-seed search",
   "next.crossSeed.fullCheck": "Check every piece",
+  "next.crossSeed.usenetJobs": "Cross-seed from finished Usenet jobs",
   "next.crossSeed.search": "Search for cross-seeds",
   "next.crossSeed.searchSources": "Search sources",
   "next.crossSeed.searchSource": "Search source",

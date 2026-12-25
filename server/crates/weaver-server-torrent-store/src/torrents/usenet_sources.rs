@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The finished Usenet jobs a cross-seed may be made of
+// (`weaver_server_history::history::cross_seed_sources`), looked up by the
+// length of a file, by about how many bytes their files are and by name, as
+// torrents are (`file_index`, `title_key`).
+
+use weaver_server_base::jobs::ids::JobId;
+use weaver_server_cross_seed::lookup::Searchees;
+use weaver_server_cross_seed::torrent::Torrent;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_db::persistence::{StateError, TorrentColumn};
+pub use weaver_server_history::history::cross_seed_sources::SourceFile;
+use weaver_torrent::core::Id32;
+
+use super::file_index::totals_about;
+use super::persistence::stored;
+use super::queries::{TorrentDatabase, corrupt, count};
+use super::title_key::{keyed_args, keyed_sql};
+
+/// The files of a length, in order past one: the length, the job and the
+/// index of the file to begin past, and the most to read.
+pub const USENET_OF_LENGTH_SQL: &str = "SELECT job_id, file_index FROM cross_seed_usenet_files \
+      WHERE length = {} AND (job_id, file_index) > ({}, {}) \
+      ORDER BY job_id, file_index LIMIT {}";
+
+/// Whether a job's files come to a total within a range.
+pub const USENET_OF_TOTAL_SQL: &str = "SELECT job_id FROM cross_seed_usenet_jobs \
+      WHERE total_length BETWEEN {} AND {} LIMIT 1";
+
+/// The files of a job, in the order their indexes stand for.
+pub const USENET_FILES_SQL: &str = "SELECT file_index, rel_path, length \
+       FROM cross_seed_usenet_files WHERE job_id = {} ORDER BY file_index";
+
+const PLACE_SQL: &str = "SELECT h.output_dir AS output_dir, h.category AS category \
+       FROM cross_seed_usenet_jobs j JOIN job_history h ON h.job_id = j.job_id \
+      WHERE j.job_id = {}";
+
+/// The jobs that have either of two keys, as either of theirs; `sized` ones,
+/// those whose total is within a range.
+pub fn usenet_by_title_sql(sized: bool) -> String {
+    keyed_sql("cross_seed_usenet_jobs", "", sized)
+}
+
+/// Where a finished Usenet job's files are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsenetSource {
+    /// The job's folder, as the history has it.
+    pub dir: String,
+    /// The name of its category.
+    pub category: Option<String>,
+    /// Each with its path under the folder, by the index a pairing names it
+    /// by.
+    pub files: Vec<SourceFile>,
+}
+
+pub trait UsenetSourceQueries {
+    /// None for a job that has nothing for a cross-seed, or whose folder is
+    /// not known.
+    fn usenet_source(&self, job_id: JobId) -> Result<Option<UsenetSource>, StateError>;
+    /// Whether a job's files come to about `size` bytes.
+    fn holds_usenet_job_of_about(&self, size: u64) -> Result<bool, StateError>;
+    /// Whether a job is called `name` or what that is without its ending, and
+    /// is of about `size` bytes when it is known.
+    fn usenet_job_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError>;
+}
+
+fn files_of<T: TorrentDatabase + ?Sized>(
+    db: &T,
+    job_id: JobId,
+) -> Result<Vec<SourceFile>, StateError> {
+    let id = SqlArg::I64(stored(job_id.0)?);
+    let datastore = db.borrow().datastore();
+    db.borrow().run_sql_blocking_read(async move {
+        let rows = SqlRuntime::fetch_all(datastore.read_exec(), USENET_FILES_SQL, &[id]).await?;
+        rows.iter()
+            .map(|row| {
+                Ok(SourceFile {
+                    path: row.text("rel_path")?,
+                    length: count(row, TorrentColumn::UsenetFileLength)?,
+                })
+            })
+            .collect()
+    })
+}
+
+async fn any(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    sql: &str,
+    args: &[SqlArg],
+) -> Result<bool, StateError> {
+    SqlRuntime::fetch_optional(datastore.read_exec(), sql, args)
+        .await
+        .map(|found| found.is_some())
+}
+
+impl<T: TorrentDatabase> UsenetSourceQueries for T {
+    fn usenet_source(&self, job_id: JobId) -> Result<Option<UsenetSource>, StateError> {
+        let id = SqlArg::I64(stored(job_id.0)?);
+        let datastore = self.borrow().datastore();
+        let place = self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(datastore.read_exec(), PLACE_SQL, &[id])
+                .await?
+                .map(|row| Ok((row.opt_text("output_dir")?, row.opt_text("category")?)))
+                .transpose()
+        })?;
+        let Some((Some(dir), category)) = place else {
+            return Ok(None);
+        };
+        Ok(Some(UsenetSource {
+            dir,
+            category,
+            files: files_of(self, job_id)?,
+        }))
+    }
+
+    fn holds_usenet_job_of_about(&self, size: u64) -> Result<bool, StateError> {
+        let args = <[i64; 2]>::from(totals_about(size)).map(SqlArg::I64);
+        let datastore = self.borrow().datastore();
+        self.borrow()
+            .run_sql_blocking_read(async move { any(&datastore, USENET_OF_TOTAL_SQL, &args).await })
+    }
+
+    fn usenet_job_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError> {
+        let Some(args) = keyed_args(name, size, 1) else {
+            return Ok(false);
+        };
+        let sql = usenet_by_title_sql(size.is_some());
+        let datastore = self.borrow().datastore();
+        self.borrow()
+            .run_sql_blocking_read(async move { any(&datastore, &sql, &args).await })
+    }
+}
+
+/// The finished Usenet jobs a candidate may be matched to.
+pub struct UsenetLookup<'a, T>(pub &'a T);
+
+impl<T: TorrentDatabase> Searchees for UsenetLookup<'_, T> {
+    type Id = JobId;
+    type Error = StateError;
+
+    fn of_length(
+        &self,
+        length: u64,
+        after: Option<(JobId, u32)>,
+        limit: usize,
+    ) -> Result<Vec<(JobId, u32)>, StateError> {
+        // No row is longer than the database can say.
+        let Ok(length) = i64::try_from(length) else {
+            return Ok(Vec::new());
+        };
+        let (job_id, file) = match after {
+            Some((job_id, file)) => (stored(job_id.0)?, i64::from(file)),
+            None => (-1, -1),
+        };
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let args = [length, job_id, file, limit].map(SqlArg::I64);
+        let datastore = self.0.borrow().datastore();
+        self.0.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), USENET_OF_LENGTH_SQL, &args)
+                .await?
+                .iter()
+                .map(|row| {
+                    let file = row.i64("file_index")?;
+                    let file =
+                        u32::try_from(file).map_err(|_| corrupt(TorrentColumn::FileIndex, file))?;
+                    Ok((JobId(count(row, TorrentColumn::JobId)?), file))
+                })
+                .collect()
+        })
+    }
+
+    // A job is in no swarm: none of its files has a root.
+    fn of_root(
+        &self,
+        _root: Id32,
+        _length: u64,
+        _after: Option<(JobId, u32)>,
+        _limit: usize,
+    ) -> Result<Vec<(JobId, u32)>, StateError> {
+        Ok(Vec::new())
+    }
+
+    fn torrent(&self, job_id: JobId) -> Result<Option<Torrent>, StateError> {
+        let files = files_of(self.0, job_id)?;
+        let named = files.into_iter().map(|file| (file.path, file.length));
+        Ok(Some(Torrent::of_files(named)))
+    }
+}

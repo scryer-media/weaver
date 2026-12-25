@@ -514,6 +514,7 @@ impl Pipeline {
             applied_holds: initial_holds,
             applied_random_read_iops: None,
             applied_sequential_write_mbps: None,
+            lists_cross_seed_sources: false,
             applied_storage_classification: None,
             backlog_base_bytes,
             rate_limit_reservations: HashMap::new(),

@@ -6,7 +6,9 @@ query TorrentCrossSeeds($id: Int!, $first: Int = 25, $after: String) {
   torrent(id: $id) {
     id
     crossSeedOf
+    crossSeedUsenetJobId
     crossSeedOrigin
+    crossSeedSourceKind
     crossSeedLink
     crossSeeds(first: $first, after: $after) {
       totalCount

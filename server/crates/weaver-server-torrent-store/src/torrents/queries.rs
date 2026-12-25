@@ -2,9 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::torrents::model::{
-    ContentLayout, CrossSeed, CrossSeedOrigin, FilePriority, Infohash, KeptIntent, LinkKind,
-    LinkedFiles, PendingWebSeed, TorrentCounters, TorrentRecord, TorrentSource, TrackerEntry,
-    UnpackCause, UnpackEnd, UnpackResult,
+    ContentLayout, CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, FilePriority, Infohash,
+    KeptIntent, LinkKind, LinkedFiles, PendingWebSeed, TorrentCounters, TorrentRecord,
+    TorrentSource, TrackerEntry, UnpackCause, UnpackEnd, UnpackResult,
 };
 use crate::torrents::model::{parse_file_priorities, parse_named_by};
 use crate::torrents::row_fault::TorrentRowFault;
@@ -274,7 +274,8 @@ pub async fn cross_seeds_among(
     let rows = SqlRuntime::fetch_all(
         datastore.read_exec(),
         &format!(
-            "SELECT job_id, source_job_id, link_kind, origin, origin_id, linked_files \
+            "SELECT job_id, source_kind, source_job_id, usenet_job_id, link_kind, origin, \
+                    origin_id, linked_files \
                FROM torrent_cross_seeds \
               WHERE job_id IN ({among})"
         ),
@@ -285,7 +286,9 @@ pub async fn cross_seeds_among(
         .map(|row| {
             let job_id = JobId(count(row, TorrentColumn::JobId)?);
             let placed = CrossSeed {
+                source_kind: CrossSeedSourceKind::of_code(&row.text("source_kind")?),
                 source: opt_u64(row, TorrentColumn::SourceJobId)?.map(JobId),
+                usenet_source: opt_u64(row, TorrentColumn::UsenetJobId)?.map(JobId),
                 link: LinkKind::of_code(&row.text("link_kind")?),
                 origin: CrossSeedOrigin::of_code(&row.text("origin")?),
                 origin_id: opt_u32(row, TorrentColumn::OriginId)?,

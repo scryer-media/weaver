@@ -7,7 +7,7 @@ use weaver_server_cross_seed::matcher::{Decision, Mode, Refusal};
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_torrent_store::torrents::cross_place::Owners;
 use weaver_server_torrent_store::torrents::model::{
-    CrossSeed, CrossSeedOrigin, LinkKind, WritePolicy,
+    CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, LinkKind, WritePolicy,
 };
 use weaver_server_torrent_store::torrents::relocate::Carried;
 use weaver_torrent::TorrentFormat;
@@ -86,7 +86,9 @@ fn a_candidate_finds_the_stored_torrents_that_hold_its_files() {
 fn placed_from(job_id: u64, source: Option<u64>, link: LinkKind) -> TorrentRecord {
     TorrentRecord {
         cross_seed: Some(CrossSeed {
+            source_kind: Some(CrossSeedSourceKind::Torrent),
             source: source.map(JobId),
+            usenet_source: None,
             link: Some(link),
             origin: Some(CrossSeedOrigin::Operator),
             origin_id: None,
@@ -192,11 +194,13 @@ fn a_link_or_origin_this_build_does_not_know_is_unknown() {
     );
     execute(
         &db,
-        "UPDATE torrent_cross_seeds SET link_kind = 'woven', origin = 'comet'",
+        "UPDATE torrent_cross_seeds SET source_kind = 'cloud', link_kind = 'woven', origin = 'comet'",
         vec![],
     );
     let unknown = CrossSeed {
+        source_kind: None,
         source: None,
+        usenet_source: None,
         link: None,
         origin: None,
         origin_id: None,
@@ -646,7 +650,7 @@ fn what_was_made_from_what_is_read_by_page_and_counted() {
     let asked: Vec<JobId> = (1..=40_000).map(JobId).collect();
     let sources = db.cross_seed_sources(&asked).unwrap();
     assert_eq!(sources.len(), 7);
-    assert_eq!(sources[&JobId(5)], JobId(2));
+    assert_eq!(sources[&JobId(5)], (CrossSeedSourceKind::Torrent, JobId(2)));
     execute(
         &db,
         "UPDATE torrents SET retiring = 1 WHERE job_id = 2",

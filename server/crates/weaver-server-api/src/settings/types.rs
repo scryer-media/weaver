@@ -2081,13 +2081,17 @@ pub struct TorrentSettings {
     /// How the files of a torrent made from one held here are matched to
     /// that one's, when what asks for it does not say.
     pub cross_seed_match: TorrentCrossSeedMatchGql,
-    /// Whether the search sources are searched for cross-seeds of the torrents held
-    /// here.
+    /// Whether the search sources are searched for cross-seeds of what is
+    /// held here.
     pub cross_seed_search: bool,
     /// Whether every piece of a torrent made from one held here is checked
     /// before it seeds. Off, one that lacks nothing seeds at once, on the
     /// proof it was added by.
     pub cross_seed_full_check: bool,
+    /// Whether a torrent may be made from the files of a finished Usenet job
+    /// too. A job's files are listed as it finishes, and only while this is
+    /// on; every piece of such a torrent is checked before it seeds.
+    pub cross_seed_usenet_jobs: bool,
 }
 
 #[async_graphql::ComplexObject]
@@ -2155,6 +2159,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             cross_seed_match: value.cross_seed_match.into(),
             cross_seed_search: value.cross_seed_search,
             cross_seed_full_check: value.cross_seed_full_check,
+            cross_seed_usenet_jobs: value.cross_seed_usenet_jobs,
         }
     }
 }
@@ -2215,6 +2220,7 @@ pub struct TorrentSettingsInput {
     pub cross_seed_match: Option<TorrentCrossSeedMatchGql>,
     pub cross_seed_search: Option<bool>,
     pub cross_seed_full_check: Option<bool>,
+    pub cross_seed_usenet_jobs: Option<bool>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2394,6 +2400,9 @@ impl TorrentSettingsInput {
         }
         if let Some(full) = self.cross_seed_full_check {
             torrent.cross_seed_full_check = full;
+        }
+        if let Some(usenet) = self.cross_seed_usenet_jobs {
+            torrent.cross_seed_usenet_jobs = usenet;
         }
     }
 }

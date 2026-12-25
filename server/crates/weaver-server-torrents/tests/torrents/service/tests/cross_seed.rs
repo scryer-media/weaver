@@ -12,10 +12,10 @@ use weaver_server_disk::runtime::fs::{Linked, clone_exclusive, hard_link_exclusi
 use weaver_server_disk::store::DiskFile;
 use weaver_server_torrent_store::torrents::cross_place::{self, Links};
 use weaver_server_torrent_store::torrents::model::{
-    CrossSeed, CrossSeedOrigin, LinkKind, WritePolicy,
+    CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, LinkKind, WritePolicy,
 };
 use weaver_server_torrents::torrents::service::cross_seed::{
-    CrossSeedOutcome, CrossSeedRefusal, CrossSeeded,
+    CrossSeedOutcome, CrossSeedProof, CrossSeedRefusal, CrossSeeded,
 };
 use weaver_server_torrents::torrents::status::Stated;
 use weaver_server_torrents::torrents::store::LinkedFault;
@@ -421,7 +421,9 @@ async fn a_cross_seed_starts_as_a_seed_of_its_own_and_never_completes() {
         .await
         .unwrap();
     assert_eq!(added.source, held.source);
-    assert!(matches!(added.proof, Proof::ByReading { pieces } if pieces > 0));
+    assert!(
+        matches!(added.proof, CrossSeedProof::Before(Proof::ByReading { pieces }) if pieces > 0)
+    );
     let view = seeding_view(service, &mut changes, added.job_id).await;
     assert_eq!(
         (view.have_bytes, view.downloaded_bytes, view.uploaded_bytes),
@@ -437,7 +439,9 @@ async fn a_cross_seed_starts_as_a_seed_of_its_own_and_never_completes() {
     assert_eq!(
         record.cross_seed,
         Some(CrossSeed {
+            source_kind: Some(CrossSeedSourceKind::Torrent),
             source: Some(held.source),
+            usenet_source: None,
             link: Some(added.link),
             origin: Some(CrossSeedOrigin::Operator),
             origin_id: None,
@@ -1220,4 +1224,5 @@ mod reader;
 mod shared_files;
 mod sources;
 mod stored;
+mod usenet;
 mod waits;

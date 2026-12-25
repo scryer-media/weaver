@@ -33,6 +33,7 @@ use crate::torrents::snatches::{
     CrossSeedSnatches, Jitter, KeptMetainfo, MAX_TORRENT_FILE_BYTES, Skip, Snatch, SnatchDecision,
     SnatchKey, SnatchState, UndecidedFrom,
 };
+use crate::torrents::usenet_sources::UsenetSourceQueries;
 use crate::{Database, RssFeedRow, StateError};
 
 const HOUR_SECS: i64 = 60 * 60;
@@ -548,8 +549,9 @@ impl RssService {
             }
         };
         let jitter = self.jitter();
+        let usenet = self.seeds_usenet_jobs().await;
         match self
-            .ask(move |db| turn_of(db, key, size, now, jitter))
+            .ask(move |db| turn_of(db, key, (size, usenet), now, jitter))
             .await?
         {
             Turn::Fetch => {
@@ -655,6 +657,12 @@ impl RssService {
     /// what waits for that is gone on with.
     pub fn files_indexed(&self) {
         self.shared_came(Shared::Index);
+    }
+
+    // Whether a finished Usenet job may be what a cross-seed is made of.
+    pub(super) async fn seeds_usenet_jobs(&self) -> bool {
+        let config = self.inner.config.read().await;
+        config.torrent.cross_seeds_usenet_jobs()
     }
 
     pub(super) fn torrents_take_new(&self) -> bool {
@@ -950,11 +958,12 @@ pub(super) enum Turn {
 // What is to be done of an item the caller holds. Nothing is written of one
 // that is not to be fetched now, but when a fetch of it was cut short, and
 // each time none here is of its size: it is looked at again, as one may be
-// once it is whole.
+// once it is whole. Of a size here is a torrent, and with `usenet` a finished
+// Usenet job.
 fn turn_of(
     db: &Database,
     key: SnatchKey,
-    size: u64,
+    (size, usenet): (u64, bool),
     now: i64,
     jitter: Jitter,
 ) -> Result<Turn, StateError> {
@@ -962,7 +971,7 @@ fn turn_of(
     if let Some(turn) = was.as_ref().and_then(|was| turn_of_seen(was, now)) {
         return Ok(turn);
     }
-    if !db.holds_torrent_of_about(size)? {
+    if !db.holds_torrent_of_about(size)? && !(usenet && db.holds_usenet_job_of_about(size)?) {
         let first_at = was
             .filter(|was| was.state == SnatchState::Skipped)
             .map_or(now, |was| was.at);

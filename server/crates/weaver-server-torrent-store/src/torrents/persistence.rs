@@ -1147,6 +1147,10 @@ async fn update_by_job_tx(
     Ok(statements)
 }
 
+// What is kept of a torrent by its job alone, which does not go with its row:
+// what was on disk before its files, and when it was searched for.
+const BESIDE_ROW: [&str; 2] = ["torrent_held_paths", "cross_seed_searches"];
+
 pub fn stored(value: u64) -> Result<i64, StateError> {
     i64::try_from(value).map_err(|_| TorrentRowFault::PastRange(value).into())
 }
@@ -1158,11 +1162,13 @@ pub async fn delete_torrent_tx(tx: &mut SqlTx<'_>, id: i64) -> Result<bool, Stat
     let changed = tx
         .execute("DELETE FROM torrents WHERE job_id = {}", &[SqlArg::I64(id)])
         .await?;
-    tx.execute(
-        "DELETE FROM torrent_held_paths WHERE job_id = {}",
-        &[SqlArg::I64(id)],
-    )
-    .await?;
+    for table in BESIDE_ROW {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE job_id = {{}}"),
+            &[SqlArg::I64(id)],
+        )
+        .await?;
+    }
     weaver_server_jobs::jobs::attribute_store::delete(tx, &[id]).await?;
     for table in weaver_server_base::jobs::graph_checkpoint::TABLES {
         tx.execute(
@@ -1179,7 +1185,9 @@ pub async fn delete_torrent_tx(tx: &mut SqlTx<'_>, id: i64) -> Result<bool, Stat
 pub async fn delete_torrents_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<u64, StateError> {
     use weaver_server_history::history::persistence::delete_by_job_tx;
     let changed = delete_by_job_tx(tx, "torrents", ids).await?;
-    delete_by_job_tx(tx, "torrent_held_paths", ids).await?;
+    for table in BESIDE_ROW {
+        delete_by_job_tx(tx, table, ids).await?;
+    }
     weaver_server_jobs::jobs::attribute_store::delete(tx, ids).await?;
     for table in weaver_server_base::jobs::graph_checkpoint::TABLES {
         delete_by_job_tx(tx, table, ids).await?;
@@ -2425,12 +2433,18 @@ async fn carried_tx(tx: &mut SqlTx<'_>, id: i64, carried: Carried) -> Result<(),
 
 // The source, link, origin and linked files of a torrent placed from
 // another's files, as its row takes them. Only what this build knows is written.
-fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 5], StateError> {
-    let (Some(link), Some(origin)) = (placed.link, placed.origin) else {
+fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 7], StateError> {
+    let (Some(kind), Some(link), Some(origin)) = (placed.source_kind, placed.link, placed.origin)
+    else {
         return Err(TorrentRowFault::CrossSeedUnplaced.into());
     };
+    let id = |of: Option<JobId>| -> Result<SqlArg, StateError> {
+        Ok(SqlArg::OptI64(of.map(|of| stored(of.0)).transpose()?))
+    };
     Ok([
-        SqlArg::OptI64(placed.source.map(|source| stored(source.0)).transpose()?),
+        SqlArg::Text(kind.code().to_string()),
+        id(placed.source)?,
+        id(placed.usenet_source)?,
         SqlArg::Text(link.code().to_string()),
         SqlArg::Text(origin.code().to_string()),
         SqlArg::OptI64(placed.origin_id.map(i64::from)),
@@ -2589,18 +2603,23 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     super::file_index::insert_tx(tx, &[(id, &files)]).await?;
                     super::file_paths::insert_tx(tx, &[(id, &paths)]).await?;
                     save_file_names(tx, id, &named, &[]).await?;
-                    if let Some([source, link, origin, origin_id, linked_files]) = cross_seed {
+                    if let Some([kind, source, usenet, link, origin, origin_id, linked_files]) =
+                        cross_seed
+                    {
                         // A source removed since its files were linked is no
                         // row to point at.
                         tx.execute(
                             "INSERT INTO torrent_cross_seeds \
-                                    (job_id, source_job_id, link_kind, origin, origin_id, \
-                                     linked_files) \
-                             VALUES ({}, (SELECT job_id FROM torrents WHERE job_id = {}), \
+                                    (job_id, source_kind, source_job_id, usenet_job_id, \
+                                     link_kind, origin, origin_id, linked_files) \
+                             VALUES ({}, {}, (SELECT job_id FROM torrents WHERE job_id = {}), \
+                                     (SELECT job_id FROM job_history WHERE job_id = {}), \
                                      {}, {}, {}, {})",
                             &[
                                 SqlArg::I64(id),
+                                kind,
                                 source,
+                                usenet,
                                 link,
                                 origin,
                                 origin_id,

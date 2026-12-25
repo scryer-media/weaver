@@ -44,6 +44,7 @@ impl TorrentSource {
     }
 }
 
+pub use weaver_server_history::history::cross_seed_sources::CrossSeedSourceKind;
 pub use weaver_server_settings::settings::model::ContentLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -493,13 +494,18 @@ impl LinkedFiles {
     }
 }
 
-/// A torrent whose files are links to another's. A code this build does not
-/// know reads as None.
+/// A torrent whose files are links to those of another, or of a finished
+/// Usenet job. A code this build does not know reads as None.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CrossSeed {
+    /// What its files were linked from, whether or not that is still here.
+    pub source_kind: Option<CrossSeedSourceKind>,
     /// The torrent its files were linked from, as of when this was read;
     /// None once that one is removed.
     pub source: Option<JobId>,
+    /// The Usenet job its files were linked from; None once that one leaves
+    /// the history.
+    pub usenet_source: Option<JobId>,
     pub link: Option<LinkKind>,
     /// Who asked for it; None when that is not known, which the operator
     /// always is.
@@ -522,7 +528,9 @@ impl CrossSeed {
     /// One that is shown apart, whatever it was made from and whatever asked
     /// for it.
     pub const SET_APART: Self = Self {
+        source_kind: None,
         source: None,
+        usenet_source: None,
         link: None,
         origin: None,
         origin_id: None,

@@ -648,10 +648,7 @@ fn plan(saved: &Saved) -> Result<Plan, StateError> {
             dylint_lib = "direct_json",
             allow(direct_json, reason = "a released migration stays as it shipped")
         )]
-        let settings = saved
-            .settings
-            .as_deref()
-            .map(serde_json::from_str::<Value>);
+        let settings = saved.settings.as_deref().map(serde_json::from_str::<Value>);
         match settings {
             Some(Ok(Value::Object(mut settings))) => {
                 settings.insert("globalScriptsRun".into(), Value::String(only.into()));

@@ -152,7 +152,7 @@ async fn paused_checkpoints_release_execution(direct_lanes: bool) {
     db.create_active_job(&postgres_sample_job(other)).unwrap();
     let (committed, archived) = oneshot::channel();
     enqueue(DbWriteCommand::ArchiveJob {
-        incomplete_files: None,
+        left: Default::default(),
         job_id: other,
         history: Box::new(postgres_sample_history(other)),
         typed_terminal_cause: None,

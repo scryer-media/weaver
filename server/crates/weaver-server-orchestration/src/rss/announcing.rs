@@ -29,6 +29,7 @@ use crate::torrents::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Jitter, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
 use crate::torrents::title_key::TorrentTitleQueries;
+use crate::torrents::usenet_sources::UsenetSourceQueries;
 use crate::{Database, StateError};
 
 // The announces that wait to be fetched.
@@ -201,6 +202,7 @@ impl RssService {
             guid_hash: announce_hash(&release.tracker, &release.guid),
         };
         let at = self.now();
+        let usenet = self.seeds_usenet_jobs().await;
         let (service, announced) = (self.clone(), Instant::now());
         // One task to its end, whether or not the caller waits for it: a row
         // that says it is being fetched is one that is, in this process.
@@ -210,7 +212,7 @@ impl RssService {
                 name: release.name,
                 size: release.size,
             };
-            let whole = title.whole(db)?;
+            let whole = title.whole(db, usenet)?;
             if !whole && !title.unfinished(db)? {
                 return Ok(Ok(Announced::Nothing));
             }
@@ -326,9 +328,10 @@ impl RssService {
                 Again::NotWhole { title, .. } => Some(title.clone()),
                 Again::Unsent | Again::Failed | Again::Store => None,
             };
+            let usenet = self.seeds_usenet_jobs().await;
             let begun = self.ask(move |db| {
                 if let Some(title) = title
-                    && !title.whole(db)?
+                    && !title.whole(db, usenet)?
                 {
                     return Ok(if title.unfinished(db)? {
                         Unparked::NotWhole
@@ -526,10 +529,11 @@ enum Unparked {
 }
 
 impl Title {
-    // Whether a torrent here that is whole may be it.
-    fn whole(&self, db: &Database) -> Result<bool, StateError> {
+    // Whether a torrent here that is whole may be it, or with `usenet` a
+    // finished Usenet job.
+    fn whole(&self, db: &Database, usenet: bool) -> Result<bool, StateError> {
         let titled = db.torrents_titled(&self.name, self.size, 1)?;
-        Ok(!titled.is_empty())
+        Ok(!titled.is_empty() || (usenet && db.usenet_job_titled(&self.name, self.size)?))
     }
 
     // The same of one whose download did not end yet.

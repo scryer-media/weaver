@@ -6,6 +6,7 @@ pub mod attributes;
 pub mod bundles;
 pub mod cache;
 pub mod completed_files;
+pub mod cross_seed_sources;
 pub mod database;
 pub mod event_kind;
 pub mod job_history_queries;

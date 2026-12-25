@@ -45,6 +45,7 @@ is shown to the operator first and waits for a yes.
 | `TestCrossSeedSearchSource` | `testCrossSeedSearchSource` | ADMIN |
 | `SetCrossSeedSearch` | `updateSettings` | ADMIN |
 | `SetCrossSeedFullCheck` | `updateSettings` | ADMIN |
+| `SetCrossSeedUsenetJobs` | `updateSettings` | ADMIN |
 | `ListRules` | `rules` | ADMIN |
 | `ReadRule` | `rule` | ADMIN |
 | `RuleSchema` | `ruleSchema`, `ruleTemplates` | ADMIN |
@@ -200,7 +201,11 @@ lacks. It takes the .torrent file, not a magnet.
    to be the torrent's own before it is added: by equal hashes where both
    torrents carry them, else by pieces read from each file. With
    `crossSeedFullCheck` on (`SetCrossSeedFullCheck`, off unless changed) every
-   piece is checked before it seeds, too.
+   piece is checked before it seeds, too. With `crossSeedUsenetJobs` on
+   (`SetCrossSeedUsenetJobs`, off unless changed) the files of a finished
+   Usenet job are used where no torrent here has them; every piece is then
+   checked before it seeds, whatever `crossSeedFullCheck` says. Only a job
+   that finished while it was on is used, and not one sent to a share.
 2. Build the variables from the file and send them:
 
    ```sh
@@ -209,9 +214,11 @@ lacks. It takes the .torrent file, not a magnet.
    jq '.data.submitCrossSeed' result.json
    ```
 
-3. `added` gives its id, the torrent it was made from (`sourceId`), the
-   `proof` and the `link`. `start` is what it does first: `SEEDS`;
-   `CHECKS`, checked whole, then seeding, with `crossSeedFullCheck` on;
+3. `added` gives its id, the torrent or the Usenet job it was made from
+   (`sourceKind`, `sourceId`), the `proof` (`BY_FULL_CHECK` for a Usenet
+   job's) and the `link`. `start` is what it does first: `SEEDS`;
+   `CHECKS`, checked whole, then seeding, with `crossSeedFullCheck` on or
+   from a Usenet job;
    `DOWNLOADS`, checked whole, then downloading `bytesLeft` by itself; or
    `WAITS`, checked, then paused, for `bytesLeft` is over 50 MiB: tell the
    operator, who resumes it to download them. `trackersAdded` instead: the same torrent is held
@@ -228,7 +235,8 @@ A cross-seed gets clones of the files held, or hard links where the disk
 makes no clones, in a folder of its own. Where the disk can make neither, one
 that lacks nothing gets no folder: it seeds the files held where they are,
 under the names they have, and its `link` says `IN_PLACE`. One that lacks a
-file is then refused (`LINKS_NOT_SUPPORTED`).
+file is then refused (`LINKS_NOT_SUPPORTED`), and so is any made from a
+Usenet job, whose files are never seeded where they are.
 
 Weaver writes to no file of one in place. Either of the two torrents removed
 with its files leaves those the other lists; the last one takes them. One
@@ -241,7 +249,9 @@ Off until switched on. On, every complete torrent that is no cross-seed itself
 is searched for, by its name, on each enabled search source: at once when
 its download ends, and in a pass once a day. What is found is added as a
 cross-seed only if it is of about the size of the torrent searched for and
-its files match and are proven, as for a `MATCH` rule below.
+its files match and are proven, as for a `MATCH` rule below. With
+`crossSeedUsenetJobs` on, a Usenet job that finished while it was on is
+searched for by its name too, in the daily pass, by the same limits.
 
 A .torrent at the host and port of the source's own URL is asked for with the
 source's headers, the secret filled in, but for a header that holds `{query}`.
@@ -304,7 +314,8 @@ does (`.iso`), `name` may leave that ending out. `name` may also have an
 ending of its own, three or four letters with at most one digit, that the
 torrent held has not. It is asked for on the route a torrent added by that
 URL takes, and is added as a cross-seed only if its files match and are
-proven. The answer waits for none of that:
+proven. With `crossSeedUsenetJobs` on, the name of a finished Usenet job
+counts as that of a torrent held does. The answer waits for none of that:
 
 | Status | Meaning |
 |---|---|

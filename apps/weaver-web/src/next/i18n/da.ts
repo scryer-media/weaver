@@ -2981,6 +2981,7 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.attempts": "Forsøg",
   "next.crossSeed.route": "Cross-seed-søgning",
   "next.crossSeed.fullCheck": "Kontrollér hver del",
+  "next.crossSeed.usenetJobs": "Cross-seed fra færdige Usenet-job",
   "next.crossSeed.search": "Søg efter cross-seeds",
   "next.crossSeed.searchSources": "Søgekilder",
   "next.crossSeed.searchSource": "Søgekilde",

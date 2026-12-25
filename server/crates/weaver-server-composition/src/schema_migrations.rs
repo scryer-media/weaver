@@ -1976,7 +1976,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 201);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 202);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3978,6 +3978,9 @@ mod tests {
         use crate::torrents::file_index::{BACKFILL_PAGE_SQL, FilesOf, OF_TOTAL_SQL};
         use crate::torrents::search_sources::{HashColumn, held_hashes_sql, held_within_sql};
         use crate::torrents::title_key::{Held, by_title_sql};
+        use crate::torrents::usenet_sources::{
+            USENET_FILES_SQL, USENET_OF_LENGTH_SQL, USENET_OF_TOTAL_SQL, usenet_by_title_sql,
+        };
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("files.db")).await;
         let catalog = embedded_catalog().unwrap();
@@ -3987,6 +3990,7 @@ mod tests {
             .unwrap();
         let titled = |held, sized| by_title_sql(held, sized).replace("= {}", "= x'00'");
         let blobs = |sql: String| sql.replace("{}", "x'00'");
+        let usenet_titled = |sized| usenet_by_title_sql(sized).replace("= {}", "= x'00'");
         let rooted = |of: FilesOf| of.by_root_sql().replacen("{}", "x'00'", 1);
         for (query, index) in [
             (
@@ -4003,6 +4007,31 @@ mod tests {
                 Some("idx_torrent_file_roots_root"),
             ),
             (OF_TOTAL_SQL, Some("idx_torrents_total_length")),
+            (
+                USENET_OF_LENGTH_SQL,
+                Some("idx_cross_seed_usenet_files_length"),
+            ),
+            (
+                USENET_OF_TOTAL_SQL,
+                Some("idx_cross_seed_usenet_jobs_total"),
+            ),
+            (USENET_FILES_SQL, Some("job_id=?")),
+            (
+                &usenet_titled(false),
+                Some("idx_cross_seed_usenet_jobs_title ("),
+            ),
+            (
+                &usenet_titled(false),
+                Some("idx_cross_seed_usenet_jobs_title_bare ("),
+            ),
+            (
+                &usenet_titled(true),
+                Some("idx_cross_seed_usenet_jobs_title ("),
+            ),
+            (
+                &usenet_titled(true),
+                Some("idx_cross_seed_usenet_jobs_title_bare ("),
+            ),
             (BACKFILL_PAGE_SQL, None),
             (
                 &titled(Held::Complete, false),
@@ -4158,6 +4187,10 @@ mod tests {
                 "idx_torrent_cross_seeds_source",
             ),
             (
+                "SELECT job_id FROM torrent_cross_seeds WHERE usenet_job_id = 7",
+                "idx_torrent_cross_seeds_usenet",
+            ),
+            (
                 "UPDATE torrent_cross_seeds SET origin_id = NULL \
                   WHERE origin = 'feed' AND origin_id = 7",
                 "idx_torrent_cross_seeds_origin",
@@ -4194,6 +4227,7 @@ mod tests {
     // of either is sorted. When it was last searched is one step.
     #[tokio::test]
     async fn the_torrents_to_search_for_are_read_in_an_index() {
+        use crate::torrents::model::CrossSeedSourceKind;
         use crate::torrents::search_sources::{
             LAST_SEARCHES_SQL, never_searched_sql, search_again_sql, searchee_sql,
         };
@@ -4205,13 +4239,36 @@ mod tests {
             .await
             .unwrap();
         for (query, first) in [
-            (never_searched_sql(), "SEARCH t USING INTEGER PRIMARY KEY"),
-            (search_again_sql(), "idx_cross_seed_searches_last"),
-            (searchee_sql(), "SEARCH t USING INTEGER PRIMARY KEY"),
+            (
+                never_searched_sql(false),
+                &["SEARCH t USING INTEGER PRIMARY KEY"][..],
+            ),
+            (
+                never_searched_sql(true),
+                &[
+                    "SEARCH t USING INTEGER PRIMARY KEY",
+                    "SEARCH j USING INTEGER PRIMARY KEY",
+                ],
+            ),
+            (search_again_sql(false), &["idx_cross_seed_searches_last"]),
+            (search_again_sql(true), &["idx_cross_seed_searches_last"]),
+            (
+                searchee_sql(CrossSeedSourceKind::Torrent),
+                &["SEARCH t USING INTEGER PRIMARY KEY"],
+            ),
+            (
+                searchee_sql(CrossSeedSourceKind::Usenet),
+                &["SEARCH j USING INTEGER PRIMARY KEY"],
+            ),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;
-            assert!(plan[0].contains(first), "{query}: {plan:?}");
+            for step in first {
+                assert!(
+                    plan.iter().any(|found| found.contains(step)),
+                    "{query}: {plan:?}"
+                );
+            }
             assert!(
                 plan.iter()
                     .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
@@ -5747,11 +5804,13 @@ mod tests {
                AND tbl_name IN ('script_instances', 'script_instance_inputs',
                                 'script_instance_categories', 'feed_scripts', 'script_outputs')
              ORDER BY name";
-        // Without the webhooks migration 192 adds.
+        // Without the webhooks migration 192 adds and the finished Usenet jobs
+        // of migration 202.
         const REFERENCES: &str = "SELECT m.name || '|' || f.\"from\" || '|' || f.\"table\" || '|'
                     || f.\"to\" || '|' || f.on_delete
              FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
-             WHERE m.type = 'table' AND m.name NOT LIKE 'webhook%' ORDER BY 1";
+             WHERE m.type = 'table' AND m.name NOT LIKE 'webhook%'
+               AND m.name NOT LIKE 'cross_seed_usenet%' ORDER BY 1";
         const ALL: [&str; 7] = [
             INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
         ];

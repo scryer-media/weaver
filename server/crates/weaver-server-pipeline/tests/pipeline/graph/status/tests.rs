@@ -669,6 +669,7 @@ fn a_short_delivery_is_partial_only_by_a_whole_file_of_a_known_type() {
                 from: name.to_string(),
                 depth: 1,
                 whole,
+                length: None,
                 crc32: None,
             })
             .collect(),
@@ -745,6 +746,7 @@ fn files_the_policy_removes_leave_the_delivery_partial_or_failed() {
                 from: name.to_string(),
                 depth: 1,
                 whole: *whole,
+                length: None,
                 crc32: None,
             };
             if *whole {
@@ -892,6 +894,7 @@ fn a_posted_file_that_never_arrived_is_what_its_name_says() {
                 from: name.to_string(),
                 depth: *depth,
                 whole: true,
+                length: None,
                 crc32: None,
             })
             .collect(),

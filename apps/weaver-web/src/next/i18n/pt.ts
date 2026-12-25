@@ -3054,6 +3054,8 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.attempts": "Tentativas",
   "next.crossSeed.route": "Pesquisa de cross-seeds",
   "next.crossSeed.fullCheck": "Verificar cada peça",
+  "next.crossSeed.usenetJobs":
+    "Cross-seed a partir de tarefas Usenet concluídas",
   "next.crossSeed.search": "Pesquisar cross-seeds",
   "next.crossSeed.searchSources": "Fontes de pesquisa",
   "next.crossSeed.searchSource": "Fonte de pesquisa",

@@ -203,6 +203,26 @@ impl Refusal {
         )
     }
 
+    // Whether a file of the source's is not the one it was matched by: gone,
+    // of another length, or no longer in its folder.
+    pub fn is_of_the_source(self) -> bool {
+        match self {
+            Self::SourceMissing { .. }
+            | Self::SourceOutside { .. }
+            | Self::SourceChanged { .. } => true,
+            Self::DestinationExists
+            | Self::BeingPlaced
+            | Self::OwnerUnread
+            | Self::SourceClosed
+            | Self::NoLink
+            | Self::SharedPiece { .. }
+            | Self::Path { .. }
+            | Self::PathTaken { .. }
+            | Self::Folder(_)
+            | Self::File { .. } => false,
+        }
+    }
+
     // Whether another attempt would end the same: it is about what the
     // torrents and the disk are. Any other is how they stand now.
     pub fn is_final(self) -> bool {
@@ -898,6 +918,25 @@ fn source_failed(file: u32, error: &io::Error) -> Refusal {
         io::ErrorKind::NotFound => Refusal::SourceMissing { file },
         cause => Refusal::File { file, cause },
     }
+}
+
+// Whether each file of `layout` that `pairs` gives one of `source` is there
+// now: a file of its length, inside the source's folder. For a thread that
+// may block.
+pub fn there(layout: &PieceLayout, pairs: &[Pair], source: &Files) -> Result<(), Refusal> {
+    let held = source.placed();
+    for pair in pairs {
+        let file = pair.candidate;
+        let listed = layout.file(file as usize).ok_or(Refusal::Path { file })?;
+        // One with no byte is made, not linked.
+        if listed.length > 0 {
+            let place = held
+                .place(pair.searchee as usize)
+                .map_err(|_| Refusal::SourceMissing { file })?;
+            source_file(&place, file, listed.length)?;
+        }
+    }
+    Ok(())
 }
 
 // The file at `source`, open to be read: a file of `length` inside its
