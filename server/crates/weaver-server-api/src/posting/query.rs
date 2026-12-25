@@ -8,8 +8,8 @@ use weaver_server_core::tags::TagsQueries;
 
 use super::types::{
     PostingJobInputGql, PostingPlanGql, PostingProfileGql, PostingSettingsGql,
-    TorrentCreatePlanGql, TorrentJobInputGql, UploadJobGql, UploadJobPageGql, UploadJobStatusGql,
-    UploadKindGql, UploadTorrentGql,
+    TorrentCreatePlanGql, TorrentJobInputGql, UploadJobField, UploadJobGql, UploadJobPageField,
+    UploadJobPageGql, UploadJobStatusGql, UploadKindGql, UploadTorrentGql,
 };
 use super::{
     built, creator, existing_creator, on, posting_error, request_of, required, torrent_error,
@@ -28,6 +28,19 @@ pub struct PostingQuery;
 
 #[Object]
 impl PostingQuery {
+    /// A fresh archive password: 32 letters and digits from the system's
+    /// randomness. Nothing is kept.
+    #[graphql(guard = "ControlGuard")]
+    async fn new_archive_password(&self) -> Result<String> {
+        weaver_server_core::posting::new_archive_password().map_err(posting_error)
+    }
+
+    /// Whether the creator can offer I2P without exposing proxy settings.
+    #[graphql(name = "i2pTorrentAvailable", guard = "ControlGuard")]
+    async fn i2p_torrent_available(&self, ctx: &Context<'_>) -> Result<bool> {
+        super::i2p_available(ctx, None).await
+    }
+
     /// Upload jobs, newest first, or those of one status, one kind, or
     /// both: the `first`
     /// (50 when not given, at most 200) with an id below `after`, and the
@@ -70,7 +83,8 @@ impl PostingQuery {
             item.page_servers = servers.clone();
             item.in_page = true;
         }
-        if ctx.look_ahead().field("items").field("progress").exists() {
+        let asked = UploadJobPageField::Items.within(&ctx.look_ahead());
+        if UploadJobField::Progress.asked(&asked) {
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
             for (item, live) in items.iter_mut().zip(service.live_of(&ids)) {
                 item.live = Some(live);
@@ -86,7 +100,7 @@ impl PostingQuery {
             .filter(|item| item.kind == UploadKindGql::Torrent)
             .map(|item| item.id)
             .collect();
-        let torrent = ctx.look_ahead().field("items").field("torrent");
+        let torrent = UploadJobField::Torrent.within(&asked);
         if torrent.exists() && !torrent_ids.is_empty() {
             // The page's rows by key, and their text only when a field that
             // shows it is selected: one batched read each.
@@ -115,7 +129,7 @@ impl PostingQuery {
                 }
             }
         }
-        if ctx.look_ahead().field("items").field("tags").exists() && !items.is_empty() {
+        if UploadJobField::Tags.asked(&asked) && !items.is_empty() {
             let db = ctx.data::<Database>()?.clone();
             let ids: Vec<JobId> = items.iter().map(|item| JobId(item.id)).collect();
             let mut tags = spawn_blocking_with(move || db.tags_of_jobs(&ids), state_error).await?;

@@ -6,6 +6,9 @@ use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
+use weaver_server_disk::store::Location;
+use weaver_server_settings::categories::CategoryConfig;
+use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 
 fn script_result(exit_code: i32) -> ScriptResult {
     ScriptResult {
@@ -23,15 +26,19 @@ fn script_result(exit_code: i32) -> ScriptResult {
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 3,
+        confinement: Default::default(),
     }
 }
 
 fn history_row(job_id: u64) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("Invented.Release.{job_id}"),
-        status: "complete".to_string(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -57,14 +64,14 @@ fn active_job(job_id: u64) -> crate::ActiveJob {
         nzb_hash: [0xBC; 32],
         nzb_path: PathBuf::from(format!("/invented/job-{job_id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: PathBuf::from(format!("/invented/job-{job_id}")),
+        output_dir: Location::local(PathBuf::from(format!("/invented/job-{job_id}"))),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -370,4 +377,102 @@ fn a_save_replaces_a_stored_value_that_does_not_parse() {
         PostProcessingSettings::default().unacceptable_extensions
     );
     assert_eq!(db.post_processing_settings().unwrap(), saved);
+}
+
+#[test]
+fn script_folders_are_kept_in_order_until_they_are_replaced() {
+    let db = Database::open_in_memory().unwrap();
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let save = |folders: Option<Vec<PathBuf>>| {
+        db.save_script_settings(PostProcessingSettings::default(), true, folders)
+            .unwrap();
+        // Read by a run, so from what is kept in memory.
+        let kept = db.confinement_paths().unwrap().to_vec();
+        assert_eq!(
+            db.confinement_policy(&PostProcessingSettings::default())
+                .unwrap()
+                .paths
+                .to_vec(),
+            kept
+        );
+        kept
+    };
+    assert_eq!(save(None), paths(&[]));
+    assert_eq!(
+        save(Some(paths(&["/z/media", "/a/logs"]))),
+        paths(&["/z/media", "/a/logs"])
+    );
+    assert_eq!(save(None), paths(&["/z/media", "/a/logs"]));
+    // Any other save of the settings leaves them alone.
+    db.save_unacceptable_extensions(vec!["exe".into()]).unwrap();
+    assert_eq!(
+        db.confinement_paths().unwrap().to_vec(),
+        paths(&["/z/media", "/a/logs"])
+    );
+    assert_eq!(save(Some(paths(&["/a/logs"]))), paths(&["/a/logs"]));
+    assert_eq!(save(Some(Vec::new())), paths(&[]));
+}
+
+#[test]
+fn the_two_sandbox_switches_decide_what_a_run_asks_for() {
+    use weaver_server_postproc::post_processing::confinement::ConfinementMode;
+
+    let db = Database::open_in_memory().unwrap();
+    for (confine_scripts, require_confinement, mode) in [
+        (true, false, ConfinementMode::WhereSupported),
+        (true, true, ConfinementMode::Required),
+        (false, false, ConfinementMode::Off),
+    ] {
+        let settings = PostProcessingSettings {
+            confine_scripts,
+            require_confinement,
+            ..Default::default()
+        };
+        db.save_post_processing_settings(&settings).unwrap();
+        let stored = db.post_processing_settings().unwrap();
+        assert_eq!(db.confinement_policy(&stored).unwrap().mode, mode);
+    }
+}
+
+// Where a script's own download may be, besides the server's folders.
+#[test]
+fn a_run_is_told_the_folders_categories_deliver_to() {
+    let db = Database::open_in_memory().unwrap();
+    for (id, name, dest_dir) in [
+        (1, "tv", Some("/media/tv")),
+        (2, "books", None),
+        (3, "music", Some("")),
+        (4, "apps", Some("/media/apps")),
+    ] {
+        db.insert_category(&CategoryConfig {
+            id,
+            dest_dir: dest_dir.map(Into::into),
+            ..CategoryConfig::named(name.into())
+        })
+        .unwrap();
+    }
+    assert_eq!(
+        db.confinement_policy(&PostProcessingSettings::default())
+            .unwrap()
+            .category_dirs,
+        [PathBuf::from("/media/apps"), PathBuf::from("/media/tv")]
+    );
+}
+
+// A run stored before runs recorded it says nothing either way.
+#[test]
+fn a_run_stored_without_its_confinement_reads_as_not_recorded() {
+    let mut stored = serde_json::to_value(script_result(0)).unwrap();
+    assert!(
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("confinement")
+            .is_some()
+    );
+    let read: ScriptResult = serde_json::from_value(stored).unwrap();
+    assert_eq!(
+        read.confinement,
+        crate::post_processing::confinement::Confinement::NotRecorded
+    );
 }

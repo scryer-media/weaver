@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::history::event_kind::{EventKind, StoredEventKind};
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryQueries;
 use crate::history::timeline::HistoryTimelineQueries;
@@ -18,6 +19,7 @@ use crate::tags::TagsQueries;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc as StdArc;
+use weaver_server_db::persistence::WriteLabel;
 
 use crate::JobHistoryRow;
 use crate::categories::CategoryConfig;
@@ -49,7 +51,7 @@ fn execute_sql(db: &Database, statements: Vec<&'static str>) {
     db.run_sql_blocking_local(move || async move {
         SqlRuntime::run_serialized_sqlite_connection(
             &store,
-            "backup test setup",
+            WriteLabel::Test,
             |mut connection| async move {
                 let mut conn = SqlConn::Sqlite(&mut connection);
                 for statement in statements {
@@ -158,6 +160,9 @@ fn sample_config() -> Config {
         servers: vec![],
         categories: vec![
             CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
                 torrent_route: false,
@@ -168,6 +173,9 @@ fn sample_config() -> Config {
                 aliases: String::new(),
             },
             CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
                 torrent_route: false,
@@ -201,11 +209,14 @@ fn sample_config() -> Config {
 fn populate_source_db(db: &Database) {
     db.save_config(&sample_config()).unwrap();
     db.insert_job_history(&JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 41,
         job_hash: None,
         name: "Backup Fixture".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,
@@ -793,7 +804,7 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
     let db = Database::open(&root.path().join("source.db")).unwrap();
     populate_source_db(&db);
     for sequence in 0..500_i64 {
-        db.insert_job_event(41, sequence, "DownloadStarted", "seed event", None)
+        db.insert_job_event(41, sequence, EventKind::DownloadStarted, "seed event", None)
             .unwrap();
     }
 
@@ -806,11 +817,14 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
             let job_id = 50_000 + inserted;
             writer_db
                 .insert_job_history(&JobHistoryRow {
+                    output_share: None,
+                    failure: None,
                     protocol: crate::jobs::Protocol::Nzb,
                     job_id,
                     job_hash: None,
                     name: format!("Concurrent Fixture {job_id}"),
-                    status: "complete".into(),
+                    status: crate::jobs::model::HistoryStatus::Complete,
+                    failure_cause: None,
                     error_message: None,
                     total_bytes: 1,
                     downloaded_bytes: 1,
@@ -829,7 +843,13 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
                 })
                 .unwrap();
             writer_db
-                .insert_job_event(job_id, 1, "DownloadStarted", "concurrent event", None)
+                .insert_job_event(
+                    job_id,
+                    1,
+                    EventKind::DownloadStarted,
+                    "concurrent event",
+                    None,
+                )
                 .unwrap();
             inserted += 1;
         }
@@ -928,18 +948,18 @@ async fn backup_waits_for_queued_database_writes_before_opening_its_snapshot() {
     let (started_tx, started_rx) = std::sync::mpsc::sync_channel(0);
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
     source_db
-        .try_queue_write("backup_flush_gate", move |_db| {
+        .try_queue_write(WriteLabel::Test, move |_db| {
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
             Ok(())
         })
         .unwrap();
     source_db
-        .try_queue_write("backup_flush_event", move |db| {
+        .try_queue_write(WriteLabel::Test, move |db| {
             db.insert_job_event(
                 41,
                 99,
-                "backup_flush",
+                StoredEventKind::of_stored("backup_flush"),
                 "queued write reached the backup snapshot",
                 None,
             )
@@ -1572,6 +1592,7 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
             plan: vec![1],
             tags: vec!["posted".into()],
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     posting.start(job, 2, "/old/data/intermediate").unwrap();
@@ -2564,10 +2585,13 @@ async fn failed_automatic_backup_never_prunes_retained_ready_artifacts() {
 
 fn finished_job(job_id: u64) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("job-{job_id}"),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,

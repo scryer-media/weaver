@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use weaver_server_composition::operations::StorageRoot;
-use weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON;
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::wait_reason::WaitCode;
 use weaver_server_pipeline::jobs::working_dir::stamp_working_dir;
 use weaver_server_pipeline::pipeline::Pipeline;
 use weaver_server_pipeline::pipeline::tests::disk_start_fixture::{GIB, add_sized, shown, started};
@@ -64,9 +65,13 @@ async fn split_job(complete: u64) -> Split {
     let (_temp_dir, pipeline, complete_dir) =
         admit_split_move(&scenario, room, Arc::clone(&complete_room)).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
     Split {
         _temp_dir,
         pipeline,
@@ -104,7 +109,7 @@ fn move_held(pipeline: &Pipeline) {
     assert!(!move_inflight(pipeline));
     assert_eq!(
         dispatch_reason(pipeline).as_deref(),
-        Some(DISK_SPACE_WAIT_REASON)
+        Some(WaitCode::DiskSpace.as_str())
     );
 }
 
@@ -269,7 +274,7 @@ async fn a_start_is_refused_the_room_a_booked_move_holds() {
     assert!(!started(&split.pipeline).contains(&OTHER), "refused");
     assert_eq!(
         shown(&split.pipeline, OTHER).0.as_deref(),
-        Some(DISK_SPACE_WAIT_REASON)
+        Some(WaitCode::DiskSpace.as_str())
     );
 
     go.send(()).unwrap();
@@ -377,4 +382,67 @@ async fn a_move_resumed_after_a_hold_books_only_what_is_left() {
     assert_eq!(second.try_recv(), Ok(BYTES - 5 * ARTICLE as u64));
     assert_eq!(complete_promised(&split.pipeline), 0);
     all_delivered(&split.complete_dir, &split.working_dir);
+}
+
+// The working folder can be read when the move scans it, and no longer when
+// the move lists what to deliver: the job fails, and its files stay whole in
+// the working folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_working_folder_that_cannot_be_read_fails_the_move_and_keeps_its_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut split = split_job(PLENTY).await;
+    let shut = split.working_dir.clone();
+    when_booked(&split.pipeline, move |_| {
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    });
+    drive(&mut split.pipeline, &split.scenario, JOB, |_| false).await;
+    std::fs::set_permissions(&split.working_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(
+        matches!(
+            job_status(&split.pipeline, JOB),
+            Some(JobStatus::Failed { .. })
+        ),
+        "{:?}",
+        job_status(&split.pipeline, JOB)
+    );
+    assert!(delivered(&split.complete_dir).is_empty());
+    let kept = delivered(&split.working_dir);
+    for (name, body) in files() {
+        assert_eq!(file_named(&kept, &name), body.as_slice(), "{name}");
+    }
+}
+
+// Two entries find no room, and what one of them still holds cannot be
+// read: the move names no figure for what it needs, rather than the other's
+// alone, so the job waits for the disk to show the reserve more.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_move_that_cannot_measure_what_is_left_names_no_need() {
+    use std::os::unix::fs::PermissionsExt;
+    for shut in [false, true] {
+        let mut split = split_job(4 * PLENTY).await;
+        let extras = split.working_dir.join("Extras");
+        std::fs::create_dir(&extras).unwrap();
+        std::fs::write(extras.join("cover.jpg"), b"cover").unwrap();
+        no_room_once([extras.clone(), split.working_dir.join("quay00.bin")]);
+        let (mode, folder) = (if shut { 0o000 } else { 0o755 }, extras.clone());
+        when_booked(&split.pipeline, move |_| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        });
+        drive(&mut split.pipeline, &split.scenario, JOB, |pipeline| {
+            disk_held(pipeline, JOB)
+        })
+        .await;
+        std::fs::set_permissions(&extras, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        move_held(&split.pipeline);
+        let needs = (!shut).then_some((ARTICLE + b"cover".len()) as u64);
+        assert_eq!(
+            full_disk_needs(&split.pipeline),
+            needs,
+            "unreadable: {shut}"
+        );
+    }
 }

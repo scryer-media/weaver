@@ -25,6 +25,10 @@ use weaver_server_core::post_processing::executor::PostProcessingMetricsSnapshot
 use weaver_server_core::post_processing::run_metrics::{
     RunStatus, ScriptMetrics, ScriptRunMetricsSnapshot,
 };
+use weaver_server_core::proxies::network_metrics::i2p::{
+    Snapshot as I2pSnapshot,
+    events::{Events as I2pEvents, Role as I2pRole},
+};
 use weaver_server_core::proxies::network_metrics::tunnel::{
     DnsMetricsSnapshot, TunnelMetricsSnapshot,
 };
@@ -89,6 +93,9 @@ pub(crate) struct PrometheusRenderInput<'a> {
     pub(crate) script_runs: Option<&'a ScriptRunMetricsSnapshot>,
     pub(crate) schedules: Option<&'a ScheduleMetricsSnapshot>,
     pub(crate) network: Option<&'a NetworkMetricsSnapshot>,
+    pub(crate) i2p: Option<&'a I2pSnapshot>,
+    /// Each running router generation's event record, by role.
+    pub(crate) i2p_events: &'a [(I2pRole, std::sync::Arc<I2pEvents>)],
     pub(crate) tunnel: Option<&'a TunnelMetricsSnapshot>,
     pub(crate) dns: Option<&'a DnsMetricsSnapshot>,
     pub(crate) speed_tests: Option<&'a weaver_server_core::speed_test::SpeedTestMetricsSnapshot>,
@@ -140,6 +147,8 @@ impl<'a> PrometheusRenderInput<'a> {
             script_runs: None,
             schedules: None,
             network: None,
+            i2p: None,
+            i2p_events: &[],
             tunnel: None,
             dns: None,
             speed_tests: None,
@@ -209,6 +218,8 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
         script_runs,
         schedules,
         network,
+        i2p,
+        i2p_events,
         tunnel,
         dns,
         speed_tests,
@@ -328,6 +339,10 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     }
     if let Some(metrics) = network {
         render_network(&mut out, metrics, server_health);
+    }
+    if let Some(snapshot) = i2p {
+        super::i2p::render(&mut out, snapshot);
+        super::i2p_events::render_events(&mut out, i2p_events);
     }
     if let Some(metrics) = tunnel {
         render_tunnel(&mut out, metrics);
@@ -1867,7 +1882,8 @@ pub(crate) fn job_status_label(status: &JobStatus) -> &'static str {
         JobStatus::Repairing => "repairing",
         JobStatus::QueuedExtract => "queued_extract",
         JobStatus::Extracting => "extracting",
-        JobStatus::Moving => "moving",
+        // One label for the files' way to where they end, here or on a share.
+        JobStatus::Moving | JobStatus::Sending => "moving",
         JobStatus::QueuedPostProcessing => "queued_post_processing",
         JobStatus::PostProcessing => "post_processing",
         JobStatus::Complete => "complete",

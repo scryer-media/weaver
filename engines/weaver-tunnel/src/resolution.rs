@@ -22,7 +22,7 @@ use tokio::{sync::watch, time::Instant};
 use crate::{
     TunnelError,
     metrics::{self, CacheOutcome, Resolver},
-    pipe::ResolutionFailed,
+    pipe::{HostLookupFailed, ResolutionFailed, ResolveTimedOut},
 };
 
 #[cfg(test)]
@@ -105,6 +105,12 @@ impl Replicate for io::Error {
             return io::Error::new(self.kind(), ResolutionFailed);
         }
         if let Some(source) = source.and_then(|source| source.downcast_ref::<TunnelError>()) {
+            return io::Error::new(self.kind(), source.clone());
+        }
+        if let Some(source) = source.and_then(|source| source.downcast_ref::<ResolveTimedOut>()) {
+            return io::Error::new(self.kind(), source.clone());
+        }
+        if let Some(source) = source.and_then(|source| source.downcast_ref::<HostLookupFailed>()) {
             return io::Error::new(self.kind(), source.clone());
         }
         io::Error::new(self.kind(), self.to_string())
@@ -508,6 +514,50 @@ impl<E> Drop for Flight<'_, E> {
 // The host's own DNS. Every dial that resolves with it shares this cache.
 static HOST: LazyLock<ResolutionCache<io::Error>> = LazyLock::new(ResolutionCache::default);
 
+#[cfg(test)]
+tokio::task_local! {
+    // A host cache a test holds as its own for the task it runs: what it
+    // reads back is what its own lookups left, whatever other tests ask or
+    // forget meanwhile.
+    static OWN_HOST: Arc<ResolutionCache<io::Error>>;
+}
+
+// The host cache a lookup from here uses: the shared one, or in a test the
+// one its task holds as its own.
+enum HostCache {
+    Shared,
+    #[cfg(test)]
+    Own(Arc<ResolutionCache<io::Error>>),
+}
+
+impl std::ops::Deref for HostCache {
+    type Target = ResolutionCache<io::Error>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared => &HOST,
+            #[cfg(test)]
+            Self::Own(own) => own,
+        }
+    }
+}
+
+fn host_cache() -> HostCache {
+    #[cfg(test)]
+    if let Ok(own) = OWN_HOST.try_with(Arc::clone) {
+        return HostCache::Own(own);
+    }
+    HostCache::Shared
+}
+
+// Runs `test` with a host cache of its own, empty at its start.
+#[cfg(test)]
+pub(crate) async fn with_own_host_cache<F: Future>(test: F) -> F::Output {
+    OWN_HOST
+        .scope(Arc::new(ResolutionCache::default()), test)
+        .await
+}
+
 // The addresses the host's own DNS gives for `host`, in the order it gives
 // them, without repeats.
 #[expect(
@@ -520,12 +570,15 @@ pub(crate) async fn host_lookup(host: &str) -> io::Result<Vec<IpAddr>> {
     asking_host(host);
     noted_by_host(
         host,
-        HOST.resolve(Resolver::Host, host, || async {
-            let found = tokio::net::lookup_host((host, 0)).await;
-            metrics::record_resolution(Resolver::Host, found.is_ok());
-            Ok(untimed(found?.map(|peer| peer.ip())))
-        })
-        .await,
+        host_cache()
+            .resolve(Resolver::Host, host, || async {
+                let found = tokio::net::lookup_host((host, 0)).await;
+                metrics::record_resolution(Resolver::Host, found.is_ok());
+                Ok(untimed(
+                    found.map_err(HostLookupFailed::of)?.map(|peer| peer.ip()),
+                ))
+            })
+            .await,
     )
 }
 
@@ -540,10 +593,12 @@ pub(crate) fn host_lookup_blocking(host: &str) -> io::Result<Vec<IpAddr>> {
     asking_host(host);
     noted_by_host(
         host,
-        HOST.resolve_blocking(Resolver::Host, host, || {
+        host_cache().resolve_blocking(Resolver::Host, host, || {
             let found = std::net::ToSocketAddrs::to_socket_addrs(&(host, 0));
             metrics::record_resolution(Resolver::Host, found.is_ok());
-            Ok(untimed(found?.map(|peer| peer.ip())))
+            Ok(untimed(
+                found.map_err(HostLookupFailed::of)?.map(|peer| peer.ip()),
+            ))
         }),
     )
 }
@@ -553,6 +608,40 @@ pub(crate) fn host_lookup_blocking(host: &str) -> io::Result<Vec<IpAddr>> {
 fn asking_host(host: &str) {
     if host.parse::<IpAddr>().is_err() {
         record::asking(host, record::Asker::host);
+        #[cfg(any(test, feature = "test-support"))]
+        host_asked::note(host);
+    }
+}
+
+// Every name the host's own DNS was asked for, answered or held, and how
+// often, whichever thread or task asked. A test that hands its sessions
+// names of its own reads them here, whatever other tests ask at the same
+// time.
+#[cfg(any(test, feature = "test-support"))]
+pub mod host_asked {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
+
+    static ASKED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
+    pub(super) fn note(host: &str) {
+        let mut asked = ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *asked.entry(host.to_owned()).or_default() += 1;
+    }
+
+    // How often the host's own DNS was asked for a name `named` takes.
+    pub fn count(named: impl Fn(&str) -> bool) -> u64 {
+        ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(host, _)| named(host))
+            .map(|(_, asked)| asked)
+            .sum()
     }
 }
 
@@ -565,7 +654,7 @@ fn noted_by_host(host: &str, found: io::Result<Vec<IpAddr>>) -> io::Result<Vec<I
 
 // Drops what the host's own DNS gave for `host`.
 pub fn forget_host(host: &str) {
-    HOST.forget(host);
+    host_cache().forget(host);
 }
 
 fn untimed(found: impl Iterator<Item = IpAddr>) -> Lookup {

@@ -5,7 +5,6 @@
 // owner already holds; nothing here looks at a disk. What is shown of each
 // volume is its one row in `StorageCapacity::volume_snapshots`.
 
-use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
@@ -13,12 +12,13 @@ use std::time::Instant;
 use super::StorageCapacity;
 use super::volume::Volume;
 use super::volumes::UNREAD_RETRY;
+use crate::store::Location;
 
 // The volumes of the paths last read for the slowest write rate, and what
 // they were found under.
 pub(super) struct RateVolumes {
     generation: u64,
-    roots: Vec<PathBuf>,
+    roots: Vec<Location>,
     volumes: Vec<Arc<Volume>>,
     // When one of the paths is answered a volume of no known device: it was
     // not read yet (its read could not be queued or started, or is out), or
@@ -36,7 +36,7 @@ impl StorageCapacity {
     // known device (`RateVolumes::retry_at`): a turn that changed nothing
     // reads one rate per volume and looks up no path. A rate is read as it stands, so a sample
     // published since is in the answer.
-    pub fn slowest_write_mbps(&self, roots: &[&Path], folders: &[PathBuf]) -> f64 {
+    pub fn slowest_write_mbps(&self, roots: &[&Location], folders: &[Location]) -> f64 {
         let generation = self.volumes.generation();
         let mut held = self
             .volumes
@@ -51,23 +51,23 @@ impl StorageCapacity {
                     .roots
                     .iter()
                     .zip(roots)
-                    .all(|(held, root)| held.as_os_str() == root.as_os_str())
+                    .all(|(held, root)| held == *root)
                 && rates.retry_at.is_none_or(|at| Instant::now() < at)
         });
         if !fresh {
             let volumes: Vec<Arc<Volume>> = roots
                 .iter()
                 .copied()
-                .chain(folders.iter().map(PathBuf::as_path))
+                .chain(folders)
                 .map(|path| self.volume(path))
                 .collect();
             let retry_at = volumes
                 .iter()
-                .any(|volume| volume.device.is_none())
+                .any(|volume| volume.disk.is_none())
                 .then(|| Instant::now() + UNREAD_RETRY);
             *held = Some(RateVolumes {
                 generation,
-                roots: roots.iter().map(|root| root.to_path_buf()).collect(),
+                roots: roots.iter().map(|root| (*root).clone()).collect(),
                 volumes,
                 retry_at,
             });

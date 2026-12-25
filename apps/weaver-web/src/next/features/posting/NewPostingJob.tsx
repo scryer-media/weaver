@@ -6,6 +6,7 @@ import { useNavigate } from "react-router";
 import { useClient, useMutation, useQuery } from "urql";
 import {
   CREATE_POSTING_JOB_MUTATION,
+  NEW_ARCHIVE_PASSWORD_QUERY,
   POSTING_LAYERS_QUERY,
   POSTING_PLAN_QUERY,
   POSTING_SERVER_CHOICES_QUERY,
@@ -16,7 +17,7 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import type { FailedRequest } from "@/lib/refusal";
 import { postingIds } from "@/next/testids";
 import { DetailBlock, EmptyState, KeyValueRow } from "../../components/chrome";
-import { Dialog } from "../../components/Dialog";
+import { Dialog, DismissButton } from "../../components/Dialog";
 import {
   PrimaryButton,
   SecondaryButton,
@@ -26,10 +27,13 @@ import { RowIconButton } from "../../components/rows";
 import { formatCount, formatSize } from "../../data/format";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
+import { PasswordInput } from "./ArchivePassword";
 import {
   EMPTY_LAYER,
   draftReady,
+  inheritedValue,
   jobInput,
+  passwordReady,
   layerInput,
   layerOf,
   planEmptyText,
@@ -92,6 +96,7 @@ const EMPTY_DRAFT: PostingJobDraft = {
   profile: null,
   overrides: EMPTY_LAYER,
   servers: null,
+  password: null,
 };
 
 /** `over` laid on `under`: each field `over` sets, and the rest from `under`. */
@@ -164,13 +169,45 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     setBusy(false);
   };
 
+  // A password only for a job that packs a 7z archive; Weaver's own
+  // default posts files as they are.
+  const sevenZ =
+    (draft.overrides.packaging ??
+      inheritedValue("packaging", profile, defaults) ??
+      "DIRECT") === "SEVEN_Z";
+  const input = () => jobInput(draft, sevenZ);
+
+  // A password made by the server, in place of the one typed.
+  const generate = async () => {
+    setError(null);
+    const result = await client
+      .query<{ newArchivePassword: string }>(
+        NEW_ARCHIVE_PASSWORD_QUERY,
+        {},
+        { requestPolicy: "network-only" },
+      )
+      .toPromise();
+    if (result.error) return failed(result.error);
+    const text = result.data?.newArchivePassword;
+    if (text === undefined) return;
+    setDraft((held) => ({
+      ...held,
+      password: {
+        generate: true,
+        text,
+        inNzb: held.password?.inNzb ?? true,
+      },
+    }));
+    setPlan(null);
+  };
+
   const preview = async () => {
     setBusy(true);
     setError(null);
     const result = await client
       .query<{ postingPlan: PostingPlan | null }>(
         POSTING_PLAN_QUERY,
-        { input: jobInput(draft) },
+        { input: input() },
         { requestPolicy: "network-only" },
       )
       .toPromise();
@@ -182,7 +219,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
   const start = async () => {
     setBusy(true);
     setError(null);
-    const result = await createJob({ input: jobInput(draft) });
+    const result = await createJob({ input: input() });
     if (result.error) return failed(result.error);
     setBusy(false);
     const id = (result.data as { createPostingJob?: { id: number } })
@@ -226,11 +263,82 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     );
   }
   if (!layers) {
-    return <EmptyState loading title={t("next.common.loading")} body="" />;
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
 
   const adjusted = Object.keys(layerInput(draft.overrides)).length > 0;
-  const canPlan = !busy && fieldsValid && draftReady(draft);
+  const canPlan =
+    !busy &&
+    fieldsValid &&
+    draftReady(draft) &&
+    (!sevenZ || passwordReady(draft));
+  const password = draft.password ?? null;
+  // Encrypting packs a 7z archive: turning it on chooses that packaging.
+  const encrypted = sevenZ && password !== null;
+  const passwordFields: FieldSpec[] = [
+    {
+      id: "posting-encrypt",
+      label: t("next.posting.encrypt"),
+      control: {
+        kind: "toggle",
+        value: encrypted,
+        onChange: (on) =>
+          change({
+            password: on
+              ? (password ?? { generate: false, text: "", inNzb: true })
+              : null,
+            ...(on && !sevenZ
+              ? { overrides: { ...draft.overrides, packaging: "SEVEN_Z" } }
+              : {}),
+          }),
+      },
+    },
+    ...(encrypted && password
+      ? ([
+          {
+            id: "posting-generate-password",
+            label: t("next.posting.generatePassword"),
+            control: {
+              kind: "toggle",
+              value: password.generate,
+              onChange: (on: boolean) =>
+                on
+                  ? void generate()
+                  : change({
+                      password: { ...password, generate: false, text: "" },
+                    }),
+            },
+          },
+          {
+            id: "posting-password",
+            label: t("next.posting.archivePassword"),
+            control: {
+              kind: "custom",
+              control: (
+                <PasswordInput
+                  value={password.text}
+                  onChange={(text) =>
+                    change({
+                      password: { ...password, generate: false, text },
+                    })
+                  }
+                />
+              ),
+            },
+          },
+          {
+            id: "posting-password-in-nzb",
+            label: t("next.posting.passwordInNzb"),
+            control: {
+              kind: "toggle",
+              value: password.inNzb,
+              onChange: (inNzb: boolean) =>
+                change({ password: { ...password, inNzb } }),
+            },
+          },
+        ] satisfies FieldSpec[])
+      : []),
+  ];
   const jobFields: FieldSpec[] = [
     {
       id: "posting-name",
@@ -354,6 +462,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           defaults={defaults}
           resolved={plan ? layerOf(plan.settings.values) : null}
           onValidChange={setFieldsValid}
+          archiveFields={passwordFields}
         />
       </DetailBlock>
       {plan ? (
@@ -512,9 +621,9 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
         onDismiss={() => setProfileName(null)}
         footer={
           <>
-            <SecondaryButton onClick={() => setProfileName(null)}>
+            <DismissButton onClick={() => setProfileName(null)}>
               {t("action.cancel")}
-            </SecondaryButton>
+            </DismissButton>
             <PrimaryButton
               icon="save"
               disabled={busy || (profileName ?? "").trim() === ""}

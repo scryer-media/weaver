@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::chunk_tracker::files_in_piece;
+use crate::file_info::FileInfo;
 
 #[tokio::test]
 async fn the_sender_of_a_bad_block_is_banned_once_the_piece_passes_and_the_others_are_not() {
@@ -457,7 +459,7 @@ async fn the_end_of_a_run_waits_for_its_connections_to_count_the_block_they_were
     assert!(h.shared.ending_run.lock().is_none());
     let _paused = h.live.pause().unwrap();
     let ending = h.shared.ending_run.lock().clone().expect("the run's tasks");
-    ending.wait().await;
+    ending.tasks.wait().await;
     assert_eq!(h.shared.moved.lock().redundant_bytes, RECEIVED as u64);
     drop(theirs);
 }
@@ -507,7 +509,7 @@ async fn a_torrent_paused_mid_piece_announces_the_payload_it_received() {
 
     let _paused = h.live.pause().unwrap();
     let ending = h.shared.ending_run.lock().clone().expect("the run's tasks");
-    ending.wait().await;
+    ending.tasks.wait().await;
     let totals = *h.shared.moved.lock();
     assert_eq!(totals.downloaded_bytes, 0);
     assert_eq!(totals.fetched_bytes, 3 * u64::from(CHUNK_SIZE));
@@ -949,6 +951,9 @@ async fn a_piece_whose_write_fails_is_told_to_no_peer_and_served_to_none() {
     let (fetcher, _fetcher_rx) = h.peer_with("127.0.0.1:6881", &[0]).await;
     let (leecher, mut leecher_rx) = h.peer_with("127.0.0.3:6881", &[]).await;
     h.speak_fast(&leecher);
+    // Its connection is open, so it is told of a piece we complete.
+    let mut opening = vec![0; crate::peer_protocol::max_frame_len(Some(64))];
+    (&leecher).serialize_first_bitfield(&mut opening).unwrap();
     let leecher = &leecher;
     leecher
         .on_received_message(Message::Interested)

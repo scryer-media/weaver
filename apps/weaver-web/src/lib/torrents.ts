@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { CrossSeedLink, CrossSeedOrigin } from "./cross-seeds.ts";
 import type { Translate } from "@/lib/context/translate-context";
 import type { ResolvedBy } from "./test-via.ts";
 
@@ -19,6 +20,31 @@ export const unpackChoice = (unpack: boolean | null): string =>
 
 export const unpackOf = (choice: string): boolean | null =>
   choice === "on" ? true : choice === "off" ? false : null;
+
+/** How a torrent's files are laid out in the folder they go to. */
+export type TorrentContentLayout = "ORIGINAL" | "SUBFOLDER" | "NO_SUBFOLDER";
+
+const CONTENT_LAYOUTS: { value: TorrentContentLayout; label: string }[] = [
+  { value: "ORIGINAL", label: "next.torrents.layoutOriginal" },
+  { value: "SUBFOLDER", label: "next.torrents.layoutSubfolder" },
+  { value: "NO_SUBFOLDER", label: "next.torrents.layoutNoSubfolder" },
+];
+
+/** The select's value for a layout; null is the level's unset choice. */
+export const layoutChoice = (layout: TorrentContentLayout | null): string =>
+  layout ?? "";
+
+export const layoutOf = (choice: string): TorrentContentLayout | null =>
+  CONTENT_LAYOUTS.find((layout) => layout.value === choice)?.value ?? null;
+
+/** The layout choices, the unset one first under `unsetLabel`. */
+export const contentLayoutOptions = (t: Translate, unsetLabel: string) => [
+  { value: "", label: t(unsetLabel) },
+  ...CONTENT_LAYOUTS.map((layout) => ({
+    value: layout.value,
+    label: t(layout.label),
+  })),
+];
 
 /** A torrent's state as the daemon names it. */
 export type TorrentState =
@@ -86,7 +112,78 @@ export type TrackerStatus =
   | "NOT_WORKING"
   | "TRACKER_ERROR"
   | "UNREACHABLE"
-  | "DISABLED";
+  | "DISABLED"
+  | "UNSUPPORTED";
+
+/** Why the last announce to a tracker on I2P failed, as the router answered it. */
+export type TrackerI2pCause =
+  | "TRACKER_UNREACHED"
+  | "TRACKER_INCOMPATIBLE"
+  | "NO_TUNNELS"
+  | "NAME_UNKNOWN"
+  | "NAME_INVALID"
+  | "SESSION_STARTING"
+  | "NO_SESSION"
+  | "ROUTER_STOPPED"
+  | "ROUTER_FAILED"
+  | "ROUTER_NEEDS_SOURCES"
+  | "ROUTER_INVALID_SOURCES"
+  | "ROUTER_BOOTSTRAP_FAILED"
+  | "ROUTER_UNREADABLE_IDENTITY"
+  | "ROUTER_NO_TRANSPORT"
+  | "ROUTER_STORAGE"
+  | "ROUTER_FULL"
+  | "NAMES_FULL"
+  | "PORT_IN_USE"
+  | "SESSION_SETTINGS"
+  | "RANDOM_UNAVAILABLE"
+  | "UDP_UNSUPPORTED"
+  | "HTTPS_UNSUPPORTED"
+  | "DATAGRAM_TOO_LARGE"
+  | "SAM_UNREACHABLE"
+  | "SAM_ERROR";
+
+/** The dictionary key that words each I2P cause. */
+export const trackerI2pCauseKey: Record<TrackerI2pCause, string> = {
+  TRACKER_UNREACHED: "next.torrent.trackerI2pCause.trackerUnreached",
+  TRACKER_INCOMPATIBLE: "next.torrent.trackerI2pCause.trackerIncompatible",
+  NO_TUNNELS: "next.torrent.trackerI2pCause.noTunnels",
+  NAME_UNKNOWN: "next.torrent.trackerI2pCause.nameUnknown",
+  NAME_INVALID: "next.torrent.trackerI2pCause.nameInvalid",
+  SESSION_STARTING: "next.torrent.trackerI2pCause.sessionStarting",
+  NO_SESSION: "next.torrent.trackerI2pCause.noSession",
+  ROUTER_STOPPED: "next.torrent.trackerI2pCause.routerStopped",
+  ROUTER_FAILED: "next.torrent.trackerI2pCause.routerFailed",
+  ROUTER_NEEDS_SOURCES: "next.torrent.trackerI2pCause.routerNeedsSources",
+  ROUTER_INVALID_SOURCES: "next.torrent.trackerI2pCause.routerInvalidSources",
+  ROUTER_BOOTSTRAP_FAILED: "next.torrent.trackerI2pCause.routerBootstrapFailed",
+  ROUTER_UNREADABLE_IDENTITY:
+    "next.torrent.trackerI2pCause.routerUnreadableIdentity",
+  ROUTER_NO_TRANSPORT: "next.torrent.trackerI2pCause.routerNoTransport",
+  ROUTER_STORAGE: "next.torrent.trackerI2pCause.routerStorage",
+  ROUTER_FULL: "next.torrent.trackerI2pCause.routerFull",
+  NAMES_FULL: "next.torrent.trackerI2pCause.namesFull",
+  PORT_IN_USE: "next.torrent.trackerI2pCause.portInUse",
+  SESSION_SETTINGS: "next.torrent.trackerI2pCause.sessionSettings",
+  RANDOM_UNAVAILABLE: "next.torrent.trackerI2pCause.randomUnavailable",
+  UDP_UNSUPPORTED: "next.torrent.trackerI2pCause.udpUnsupported",
+  HTTPS_UNSUPPORTED: "next.torrent.trackerI2pCause.httpsUnsupported",
+  DATAGRAM_TOO_LARGE: "next.torrent.trackerI2pCause.datagramTooLarge",
+  SAM_UNREACHABLE: "next.torrent.trackerI2pCause.samUnreachable",
+  SAM_ERROR: "next.torrent.trackerI2pCause.samError",
+};
+
+/**
+ * What a tracker's row says of its last announce: its I2P cause, worded,
+ * else its message. A cause the interface does not word keeps the message.
+ */
+export function trackerMessage(
+  t: Translate,
+  tracker: Pick<TorrentTrackerData, "i2pCause" | "message">,
+): string | null {
+  const key = tracker.i2pCause && trackerI2pCauseKey[tracker.i2pCause];
+  return key ? t(key) : tracker.message;
+}
 
 /** How eagerly a torrent file is fetched; an ignored file is not fetched. */
 export type TorrentFilePriority = "IGNORED" | "NORMAL" | "HIGH" | "MAXIMUM";
@@ -150,6 +247,8 @@ export interface TorrentTrackerData {
   /** An announce to it is in flight. */
   updating: boolean;
   message: string | null;
+  /** Why its last announce failed, when the torrent's I2P router answered it. */
+  i2pCause: TrackerI2pCause | null;
   seeders: number | null;
   leechers: number | null;
   /** The peers its last answer named. */
@@ -249,8 +348,19 @@ export function applyTorrentChanges<T extends { id: number }>(
   return next;
 }
 
+/** What the server says of why a torrent is in its state. */
+export interface TorrentReason {
+  /** Why it is in its state, when the server states the reason itself. */
+  stateReason: TorrentStatedReason | null;
+  /** Why it is in its state in the server's free words: an error, a refusal, a route's cause. */
+  stateDetail: string | null;
+  /** Why its route holds it, while its state comes from that hold. */
+  routeReason: TorrentRouteReason | null;
+}
+
 /** A torrent as its detail reads it. */
-export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
+export interface TorrentData
+  extends Omit<TorrentSummaryData, "superSeeding">, TorrentReason {
   /** The name it is shown by: the one it was given, else its metainfo's. */
   name: string;
   /** The name its metainfo gives it. */
@@ -258,12 +368,6 @@ export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
   /** Null when it has no v1 info hash. */
   infohashV1: string | null;
   infohashV2: string | null;
-  /** Why it is in its state, when the server states the reason itself. */
-  stateReason: TorrentStatedReason | null;
-  /** Why it is in its state in the server's free words: an error, a refusal, a route's cause. */
-  stateDetail: string | null;
-  /** Why its route holds it, while its state comes from that hold. */
-  routeReason: TorrentRouteReason | null;
   category: string | null;
   private: boolean;
   progress: number;
@@ -327,6 +431,10 @@ export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
   sequential: boolean;
   /** Whether each file's first and last pieces are fetched first. */
   firstLastPieceFirst: boolean;
+  /** The torrent its files were made from; null for one that is no cross-seed. */
+  crossSeedOf: number | null;
+  crossSeedOrigin: CrossSeedOrigin | null;
+  crossSeedLink: CrossSeedLink | null;
   trackers: TorrentTrackerData[];
 }
 
@@ -363,9 +471,17 @@ export function torrentStateLabelKey(
   }
 }
 
-/** A torrent seeding, or stopped by its goal, shows its ratio and upload in the queue. */
-export function showsSeeding(state: TorrentState): boolean {
-  return state === "SEEDING" || state === "STOPPED";
+/**
+ * A torrent seeding, or stopped once it was complete, shows its ratio and upload
+ * in the queue. One stopped before that, as when torrents are turned off, does not.
+ */
+export function showsSeeding(
+  torrent: Pick<TorrentSummaryData, "state" | "completedAt">,
+): boolean {
+  return (
+    torrent.state === "SEEDING" ||
+    (torrent.state === "STOPPED" && torrent.completedAt !== null)
+  );
 }
 
 /** As much of a failed GraphQL request as a torrent action reads. */
@@ -497,6 +613,10 @@ export const TORRENT_STATED_REASONS = [
   "FETCH_TRACKERS",
   "FETCH_DISCOVERY",
   "FETCH_WAITING",
+  "COPY_FAILED",
+  "LINKED_FILES",
+  "LISTED_FILES",
+  "LISTERS_UNKNOWN",
 ] as const;
 
 export type TorrentStatedReason = (typeof TORRENT_STATED_REASONS)[number];

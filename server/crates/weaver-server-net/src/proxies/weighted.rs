@@ -12,16 +12,50 @@ use tokio::{
     sync::{Notify, watch},
     time::Instant,
 };
+use weaver_tunnel::i2p::session::{Received, Sender};
+use weaver_tunnel::i2p::{DestHash, I2pDatagrams, Peer};
 use weaver_tunnel::pipe::{DialError, Dialed, Dialer, Resolution, Target, cooldown_from};
 
-use super::{EgressHealth, Route};
+use super::{EgressHealth, LegDown, NetworkRefusal, Route};
+
+/// Why a weighted route could not take its legs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AllocationError {
+    /// The route's allocation is one a save refuses.
+    Refused(NetworkRefusal),
+    /// The route was given a different number of dialers than it has legs.
+    LegCount,
+    /// The route was given legs other than the ones it runs.
+    LegsChanged,
+    /// The health given does not cover every leg.
+    HealthCount,
+}
+
+impl std::fmt::Display for AllocationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(refusal) => write!(f, "{refusal}"),
+            Self::LegCount => f.write_str("a dialer is required for every leg"),
+            Self::LegsChanged => f.write_str("reweight requires unchanged leg paths"),
+            Self::HealthCount => f.write_str("health must describe every route leg"),
+        }
+    }
+}
+
+impl std::error::Error for AllocationError {}
+
+impl From<NetworkRefusal> for AllocationError {
+    fn from(refusal: NetworkRefusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegHealthState {
     Up,
-    Down(String),
+    Down(LegDown),
     Probing,
-    Blocked(String),
+    Blocked(LegDown),
 }
 impl LegHealthState {
     // The health a leg has from its egress alone, before any dial evidence.
@@ -29,7 +63,7 @@ impl LegHealthState {
         match health {
             EgressHealth::Up => Self::Up,
             EgressHealth::Down(reason) => Self::Down(reason),
-            EgressHealth::Unknown => Self::Down("Egress health is unknown".into()),
+            EgressHealth::Unknown => Self::Down(LegDown::EgressUnknown),
         }
     }
 }
@@ -107,10 +141,10 @@ struct LegState {
     opening: u16,
     failures: u32,
     cooldowns: u32,
-    until: Option<Instant>,
-    blocked: Option<String>,
+    // When the leg may be dialed again, and what its latest dial failed of.
+    cooling: Option<(Instant, LegDown)>,
+    blocked: Option<LegDown>,
     egress: EgressHealth,
-    reason: String,
 }
 impl Default for LegState {
     fn default() -> Self {
@@ -124,10 +158,9 @@ impl Default for LegState {
             opening: 0,
             failures: 0,
             cooldowns: 0,
-            until: None,
+            cooling: None,
             blocked: None,
             egress: EgressHealth::Up,
-            reason: String::new(),
         }
     }
 }
@@ -147,8 +180,8 @@ impl LegState {
         if let down @ LegHealthState::Down(_) = LegHealthState::of_egress(self.egress.clone()) {
             return down;
         }
-        match self.until {
-            Some(until) if until > now => LegHealthState::Down(self.reason.clone()),
+        match &self.cooling {
+            Some((until, reason)) if *until > now => LegHealthState::Down(reason.clone()),
             Some(_) => LegHealthState::Probing,
             None => LegHealthState::Up,
         }
@@ -157,15 +190,21 @@ impl LegState {
     fn is_probing(&self, now: Instant) -> bool {
         self.blocked.is_none()
             && matches!(self.egress, EgressHealth::Up)
-            && self.until.is_some_and(|until| until <= now)
+            && self
+                .cooling
+                .as_ref()
+                .is_some_and(|(until, _)| *until <= now)
     }
     fn failed(&mut self, error: &DialError) {
         if !error.is_path_evidence() {
             return;
         }
-        self.reason = error.to_string();
+        let reason = LegDown::dial(error);
+        if let Some((_, last)) = &mut self.cooling {
+            *last = reason.clone();
+        }
         if matches!(error, DialError::Fatal(_)) {
-            self.blocked = Some(self.reason.clone());
+            self.blocked = Some(reason);
             return;
         }
         // One outage is one cooldown. Every dial in flight when the leg
@@ -173,25 +212,24 @@ impl LegState {
         // while the leg is already cooling neither counts nor lengthens the
         // cooldown; only a probe that fails after it lapses does.
         let now = Instant::now();
-        if self.until.is_some_and(|until| until > now) {
+        if matches!(&self.cooling, Some((until, _)) if *until > now) {
             return;
         }
         self.failures = self.failures.saturating_add(1);
-        if self.failures >= 2 || self.until.is_some() {
+        if self.failures >= 2 || self.cooling.is_some() {
             self.cooldowns = self.cooldowns.saturating_add(1);
-            self.until = Some(
-                now + cooldown_from(
+            let until = now
+                + cooldown_from(
                     weaver_nntp::plan_timing::timing().leg_cooldown_initial,
                     self.cooldowns,
-                ),
-            );
+                );
+            self.cooling = Some((until, reason));
         }
     }
     fn succeeded(&mut self) {
         self.failures = 0;
         self.cooldowns = 0;
-        self.until = None;
-        self.reason.clear();
+        self.cooling = None;
     }
 }
 
@@ -240,6 +278,33 @@ impl AllocationState {
     }
 }
 
+// A datagram port whose received bytes count in its leg's throughput.
+struct CarriedDatagrams {
+    port: Box<dyn I2pDatagrams>,
+    reads: Arc<AtomicU64>,
+    shared: Arc<Shared>,
+}
+#[async_trait::async_trait]
+impl I2pDatagrams for CarriedDatagrams {
+    fn port(&self) -> u16 {
+        self.port.port()
+    }
+    fn send(
+        &self,
+        peer: Peer<'_>,
+        to_port: u16,
+        sender: Sender,
+        payload: &[u8],
+    ) -> Result<DestHash, DialError> {
+        self.port.send(peer, to_port, sender, payload)
+    }
+    async fn recv(&self) -> Result<Received, DialError> {
+        let got = self.port.recv().await?;
+        self.shared.read(&self.reads, got.payload.len() as u64);
+        Ok(got)
+    }
+}
+
 pub struct PreparedUpdate {
     route: Route,
     legs: Vec<Arc<dyn Dialer>>,
@@ -270,13 +335,9 @@ impl Shared {
         dialed: &mut Dialed,
     ) {
         let wake = self.clone();
-        dialed.outcome.on_read(move |bytes| {
-            // Only the first read after the timer drained the counter can
-            // find it parked, so steady traffic pays one extra load at most.
-            if reads.fetch_add(bytes as u64, Ordering::SeqCst) == 0 {
-                wake.wake_timer();
-            }
-        });
+        dialed
+            .outcome
+            .on_read(move |bytes| wake.read(&reads, bytes as u64));
         let shared = self.clone();
         dialed.outcome.on_close(move || {
             let mut state = shared.state.lock().expect("leg allocation");
@@ -289,6 +350,14 @@ impl Shared {
             }
             shared.publish(&state);
         });
+    }
+    // Count `bytes` read into a leg's `reads`. Only the first read after
+    // the timer drained the counter can find it parked, so steady traffic
+    // pays one extra load at most.
+    fn read(&self, reads: &AtomicU64, bytes: u64) {
+        if reads.fetch_add(bytes, Ordering::SeqCst) == 0 {
+            self.wake_timer();
+        }
     }
     // Wake a parked rate timer so it re-plans its next wake: a publish may
     // have set or cleared a leg's cooldown.
@@ -325,7 +394,7 @@ impl Shared {
                 }
             }
             moving |= leg.reads.load(Ordering::SeqCst) > 0 || leg.throughput.bytes_per_second() > 0;
-            if let Some(until) = leg.until {
+            if let Some((until, _)) = leg.cooling {
                 if until > last_pass && until <= now {
                     evaluate = true;
                 }
@@ -409,10 +478,10 @@ impl Weighted {
         legs: Vec<Arc<dyn Dialer>>,
         cap: u16,
         handle: &tokio::runtime::Handle,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, AllocationError> {
         route.validate_allocation()?;
         if route.legs.len() != legs.len() {
-            return Err("a dialer is required for every leg".into());
+            return Err(AllocationError::LegCount);
         }
         let state = AllocationState {
             generation: 0,
@@ -493,6 +562,33 @@ impl Weighted {
         drop(state);
         self.shared.follow(position, generation, reads, dialed);
     }
+    /// `port`, bound through `stage`, its received datagrams counted in the
+    /// throughput of the leg that stage is now, as a carried connection's
+    /// reads are: in memory, with no publish of its own. A stage the route
+    /// no longer holds counts on no leg.
+    pub fn carry_datagrams(
+        &self,
+        stage: &dyn Dialer,
+        port: Box<dyn I2pDatagrams>,
+    ) -> Box<dyn I2pDatagrams> {
+        let state = self.shared.state.lock().expect("leg allocation");
+        let position = self
+            .legs
+            .read()
+            .expect("route stages")
+            .iter()
+            .position(|leg| std::ptr::addr_eq(Arc::as_ptr(leg), stage));
+        let Some(leg) = position.and_then(|position| state.legs.get(position)) else {
+            return port;
+        };
+        let reads = leg.reads.clone();
+        drop(state);
+        Box::new(CarriedDatagrams {
+            port,
+            reads,
+            shared: self.shared.clone(),
+        })
+    }
     pub fn allocations(&self) -> Vec<LegAllocation> {
         self.shared.state.lock().expect("leg allocation").snapshot()
     }
@@ -510,7 +606,7 @@ impl Weighted {
         }
         self.shared.publish(&state);
     }
-    pub fn reweight(&self, route: Route, cap: u16) -> Result<(), String> {
+    pub fn reweight(&self, route: Route, cap: u16) -> Result<(), AllocationError> {
         route.validate_allocation()?;
         let mut state = self.shared.state.lock().expect("leg allocation");
         if route.legs.len() != state.route.legs.len()
@@ -520,7 +616,7 @@ impl Weighted {
                 .zip(&state.route.legs)
                 .any(|(a, b)| a.egress_id != b.egress_id || a.path != b.path)
         {
-            return Err("reweight requires unchanged leg paths".into());
+            return Err(AllocationError::LegsChanged);
         }
         state.route = route;
         state.cap = cap;
@@ -556,9 +652,7 @@ impl Weighted {
         let generation = {
             let mut state = self.shared.state.lock().expect("leg allocation");
             if !self.holds(position, stage) {
-                return Err(DialError::Skipped(
-                    "leg changed during feed connection".into(),
-                ));
+                return Err(DialError::Skipped(weaver_tunnel::Skip::LegChanged));
             }
             state.legs[position].opening += 1;
             state.legs[position].generation
@@ -604,7 +698,12 @@ impl Weighted {
             self.shared.publish(&state);
         }
     }
-    pub fn update(&self, route: Route, legs: Vec<Arc<dyn Dialer>>, cap: u16) -> Result<(), String> {
+    pub fn update(
+        &self,
+        route: Route,
+        legs: Vec<Arc<dyn Dialer>>,
+        cap: u16,
+    ) -> Result<(), AllocationError> {
         self.apply_update(Self::prepare_update(route, legs, cap)?);
         Ok(())
     }
@@ -612,10 +711,10 @@ impl Weighted {
         route: Route,
         legs: Vec<Arc<dyn Dialer>>,
         cap: u16,
-    ) -> Result<PreparedUpdate, String> {
+    ) -> Result<PreparedUpdate, AllocationError> {
         route.validate_allocation()?;
         if route.legs.len() != legs.len() {
-            return Err("a dialer is required for every leg".into());
+            return Err(AllocationError::LegCount);
         }
         Ok(PreparedUpdate { route, legs, cap })
     }
@@ -739,9 +838,7 @@ impl Opening {
             .filter(|l| l.generation == self.generation)
         else {
             self.completed = true;
-            return Err(DialError::Skipped(
-                "leg changed during connection setup".into(),
-            ));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::LegChangedInSetup));
         };
         leg.opening -= 1;
         dialed.path.leg = Some(self.position);
@@ -802,6 +899,10 @@ impl Drop for Opening {
 
 #[async_trait::async_trait]
 impl Dialer for Weighted {
+    // Each dial picks a leg, so no one I2P leg is reached; a torrent dials on one leg's own stage.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     fn over_limit_cleared(&self) {
         for leg in self.legs.read().expect("route legs").iter() {
             leg.over_limit_cleared();
@@ -870,7 +971,7 @@ impl Dialer for Weighted {
             .await
             .unwrap_or_else(|_| {
                 Err(DialError::Timeout {
-                    stage: "route leg".into(),
+                    stage: weaver_tunnel::pipe::TimedOut::RouteLeg,
                 })
             });
         match dialed {
@@ -892,7 +993,7 @@ impl Dialer for Weighted {
             .expect("route stages")
             .get(position)
             .cloned()
-            .ok_or_else(|| DialError::Skipped("route changed".into()))?;
+            .ok_or_else(|| DialError::Skipped(weaver_tunnel::Skip::RouteChanged))?;
         stage.resolve(host).await
     }
     fn budget(&self) -> Duration {

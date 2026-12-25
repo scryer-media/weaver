@@ -20,6 +20,7 @@ fn restart_test_router(controller: RestartController, api_key_cache: ApiKeyCache
         api_key_cache: api_key_cache.clone(),
         session_token: session_token.clone(),
         security: Arc::new(security.clone()),
+        oauth: Default::default(),
     };
     let peer_addr: SocketAddr = "127.0.0.1:49152".parse().unwrap();
 
@@ -60,7 +61,10 @@ async fn post_restart(app: Router, header: (&str, &str)) -> (StatusCode, serde_j
 #[tokio::test]
 async fn an_admin_key_and_a_trusted_browser_may_restart() {
     let controller = RestartController::with_capability_source(RestartCapability::supported);
-    let app = restart_test_router(controller.clone(), api_key_cache("admin-key", "admin"));
+    let app = restart_test_router(
+        controller.clone(),
+        api_key_cache("admin-key", CallerScope::Admin),
+    );
 
     let (status, payload) = post_restart(app.clone(), ("x-api-key", "admin-key")).await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -86,13 +90,13 @@ async fn read_and_control_keys_and_anonymous_callers_may_not() {
     let controller = RestartController::with_capability_source(RestartCapability::supported);
 
     for (raw_key, scope, expected) in [
-        ("read-key", "read", StatusCode::FORBIDDEN),
-        ("control-key", "control", StatusCode::FORBIDDEN),
+        ("read-key", CallerScope::Read, StatusCode::FORBIDDEN),
+        ("control-key", CallerScope::Control, StatusCode::FORBIDDEN),
     ] {
         let app = restart_test_router(controller.clone(), api_key_cache(raw_key, scope));
         let (status, payload) = post_restart(app, ("x-api-key", raw_key)).await;
-        assert_eq!(status, expected, "{scope}");
-        assert_eq!(payload["code"], "FORBIDDEN", "{scope}");
+        assert_eq!(status, expected, "{scope:?}");
+        assert_eq!(payload["code"], "FORBIDDEN", "{scope:?}");
     }
 
     let app = restart_test_router(controller.clone(), ApiKeyCache::default());
@@ -116,7 +120,10 @@ async fn a_deployment_that_must_not_exit_is_refused_before_anything_happens() {
              restarts. Restart the container instead.",
         )
     });
-    let app = restart_test_router(controller.clone(), api_key_cache("admin-key", "admin"));
+    let app = restart_test_router(
+        controller.clone(),
+        api_key_cache("admin-key", CallerScope::Admin),
+    );
 
     let (status, payload) = post_restart(app, ("x-api-key", "admin-key")).await;
 

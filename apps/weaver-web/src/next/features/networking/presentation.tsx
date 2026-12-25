@@ -10,6 +10,7 @@ import { Square } from "../../components/chrome";
 import { CheckBox } from "../../components/controls";
 import { Icon, type IconName } from "../../components/icons";
 import { WV } from "../../data/palette";
+import { unknownLabel } from "../../i18n/labels";
 
 /**
  * How the networking screens say what state something is in.
@@ -57,7 +58,7 @@ export function stateColor(state: string): string {
   return TONE_COLOR[stateTone(state)];
 }
 
-/** The word for a state; one the daemon adds later still reads as itself. */
+/** The word for a state; one this page has none for is told as unknown. */
 export function stateLabel(t: Translate, state: string): string {
   switch (state.toUpperCase()) {
     case "UP":
@@ -94,10 +95,8 @@ export function stateLabel(t: Translate, state: string): string {
       return t("next.networking.state.disabled");
     case "UNREACHED":
       return t("next.networking.state.unreached");
-    default: {
-      const words = state.toLowerCase().replace(/_/g, " ");
-      return words.charAt(0).toUpperCase() + words.slice(1);
-    }
+    default:
+      return unknownLabel(t, state);
   }
 }
 
@@ -201,26 +200,6 @@ export function StatusMark({
         </span>
       )}
     </span>
-  );
-}
-
-/** A sentence of guidance under a section header. */
-export function Hint({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <p
-      className={cn(
-        "border-b border-wv-hairline px-4 py-3 text-[12.5px] leading-[1.5] text-pretty text-wv-muted wv-touch:hidden sm:px-6",
-        className,
-      )}
-    >
-      {children}
-    </p>
   );
 }
 

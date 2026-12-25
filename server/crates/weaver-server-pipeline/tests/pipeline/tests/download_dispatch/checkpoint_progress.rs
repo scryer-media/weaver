@@ -161,7 +161,9 @@ async fn checkpoint_teardown_refunds_before_clearing_and_leaves_no_activity() {
             done.unwrap();
         } else {
             pipeline.job_mut(HOT).status = JobStatus::Failed {
-                error: "removed".into(),
+                error: weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified(
+                    "removed",
+                ),
             };
             pipeline.purge_terminal_runtime(HOT);
         }

@@ -2,19 +2,107 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::job_failure::JobFailure;
 use crate::pipeline::graph::root::phase::RootPhase;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::events::{EventContext, wait_for_event, wait_for_job_events};
+use crate::post_processing::facts::{DeletionReason, JobFacts};
+use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
-use crate::post_processing::model::{PipelineOutcome, QueueEvent, ScriptEventLabel};
+use crate::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent, ScriptEventLabel};
 use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
+use weaver_server_disk::store::Location;
 
 // Each arrival script event raised, counted for the tests.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) static ADDED_SCRIPT_RAISES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+// `at` as a script is told it: its path on this machine, or the text a
+// share's location is written as.
+pub(crate) fn told_path(at: &Location) -> PathBuf {
+    at.local_path()
+        .map_or_else(|| PathBuf::from(at.to_string()), Path::to_path_buf)
+}
+
+// What a script is told of a queue job, whoever holds the job.
+struct ScriptJob<'a> {
+    job_id: JobId,
+    name: &'a str,
+    category: Option<&'a str>,
+    metadata: &'a [(String, String)],
+    password: Option<&'a str>,
+    total_bytes: u64,
+    downloaded_bytes: u64,
+    working_dir: &'a Location,
+}
+
+impl ScriptJob<'_> {
+    // The server's own folders are left out, for the caller to put in.
+    fn context(self) -> JobExecutionContext {
+        JobExecutionContext {
+            job_id: self.job_id.0,
+            name: self.name.to_owned(),
+            nzb_filename: format!("{}.nzb", self.name),
+            category: self.category.map(str::to_owned),
+            group: None,
+            source_url: crate::post_processing::scan::source_url(self.metadata),
+            working_directory: told_path(self.working_dir),
+            final_directory: told_path(self.working_dir),
+            pipeline_outcome: PipelineOutcome::Succeeded,
+            par_status: 0,
+            unpack_status: 0,
+            compatibility: CompatibilityFacts {
+                parameters: self.metadata.to_vec(),
+                password: self.password.map(str::to_owned),
+                total_bytes: self.total_bytes,
+                downloaded_bytes: self.downloaded_bytes,
+                directory_kind: DirectoryKind::of(self.working_dir),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+impl SharedPipelineState {
+    /// What a script is told of the queue's own job `job_id`, as its row
+    /// states it now; the server's folders are left out. None when the queue
+    /// has no such job. It never waits on the pipeline.
+    pub fn script_job(&self, job_id: JobId) -> Option<JobExecutionContext> {
+        self.read_queue(|queue| {
+            let view = queue.row(job_id)?.view(&queue.globals);
+            let job = view.job();
+            let working_dir = Location::from_text(job.output_dir.as_deref()?);
+            Some(
+                ScriptJob {
+                    job_id,
+                    name: &job.name,
+                    category: job.category.as_deref(),
+                    metadata: &job.metadata,
+                    password: job.password.as_deref(),
+                    total_bytes: job.total_bytes,
+                    downloaded_bytes: job.downloaded_bytes,
+                    working_dir: &working_dir,
+                }
+                .context(),
+            )
+        })
+    }
+}
+
+fn job_facts(job_id: JobId, spec: &crate::JobSpec, downloaded: u64) -> JobFacts {
+    JobFacts {
+        job_id: job_id.0,
+        name: spec.name.clone(),
+        category: spec.category.clone(),
+        protocol: crate::jobs::Protocol::Nzb,
+        size: spec.total_bytes,
+        downloaded,
+        tags: Vec::new(),
+    }
+}
 
 impl Pipeline {
     pub(crate) fn queue_script_context(
@@ -36,45 +124,43 @@ impl Pipeline {
         &self,
         job_id: JobId,
         spec: &crate::JobSpec,
-        working_dir: &std::path::Path,
+        working_dir: &Location,
         downloaded_bytes: u64,
         event: QueueEvent,
     ) -> EventContext {
-        EventContext::from_job(
-            &JobExecutionContext {
-                job_id: job_id.0,
-                name: spec.name.clone(),
-                nzb_filename: format!("{}.nzb", spec.name),
-                category: spec.category.clone(),
-                group: None,
-                source_url: crate::post_processing::scan::source_url(&spec.metadata),
-                working_directory: working_dir.to_path_buf(),
-                final_directory: working_dir.to_path_buf(),
-                pipeline_outcome: PipelineOutcome::Succeeded,
-                par_status: 0,
-                unpack_status: 0,
-                compatibility: CompatibilityFacts {
-                    parameters: spec.metadata.to_vec(),
-                    password: spec.password.clone(),
-                    total_bytes: spec.total_bytes,
-                    downloaded_bytes,
-                    intermediate_dir: Some(self.intermediate_dir.clone()),
-                    complete_dir: Some(self.complete_dir.clone()),
-                    data_dir: Some(self.script_data_dir.clone()),
-                    ..Default::default()
-                },
-            },
-            event,
-        )
+        let mut job = ScriptJob {
+            job_id,
+            name: &spec.name,
+            category: spec.category.as_deref(),
+            metadata: &spec.metadata,
+            password: spec.password.as_deref(),
+            total_bytes: spec.total_bytes,
+            downloaded_bytes,
+            working_dir,
+        }
+        .context();
+        job.compatibility.intermediate_dir = Some(told_path(&self.intermediate_dir));
+        job.compatibility.complete_dir = Some(told_path(&self.complete_dir));
+        job.compatibility.data_dir = Some(self.script_data_dir.clone());
+        EventContext::from_job(&job, event)
     }
 
+    // `event` as the job raises it now, with what it says of the job.
+    pub(crate) fn raised_event(&self, job_id: JobId, event: QueueEvent) -> Option<RaisedEvent> {
+        let context = self.queue_script_context(job_id, event)?;
+        let state = self.jobs.get(&job_id)?;
+        let job = job_facts(job_id, &state.spec, state.downloaded_bytes);
+        Some(RaisedEvent::of_job(context, job, None))
+    }
+
+    // `deleted` is why, for a deletion.
     pub(crate) fn raise_queue_script_event(
         &self,
         job_id: JobId,
         event: QueueEvent,
-        delete_status: Option<&str>,
+        deleted: Option<DeletionReason>,
     ) {
-        if !self.jobs.contains_key(&job_id) || !self.db.queue_scripts_possible() {
+        if !self.jobs.contains_key(&job_id) || !self.db.queue_events_possible() {
             return;
         }
         if event == QueueEvent::FileDownloaded
@@ -90,15 +176,13 @@ impl Pipeline {
         {
             return;
         }
-        let Some(mut context) = self.queue_script_context(job_id, event) else {
+        let Some(mut raised) = self.raised_event(job_id, event) else {
             return;
         };
-        if let Some(status) = delete_status {
-            context
-                .env
-                .insert("NZBNA_DELETESTATUS".into(), status.into());
+        if let Some(reason) = deleted {
+            raised = raised.deleted(reason);
         }
-        drop(self.db.admit_queue_script_event(context, false));
+        drop(self.db.admit_queue_script_event(raised, false));
     }
 
     // Raise the event for a job's arrival, and keep the job from downloading
@@ -109,13 +193,13 @@ impl Pipeline {
     // a provisional hold. A script that could not run decides nothing.
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
     pub(crate) fn raise_added_script_event(&mut self, job_id: JobId) {
-        if !self.jobs.contains_key(&job_id) || !self.db.queue_scripts_possible() {
+        if !self.jobs.contains_key(&job_id) || !self.db.queue_events_possible() {
             return;
         }
-        let Some(context) = self.queue_script_context(job_id, QueueEvent::NzbAdded) else {
+        let Some(raised) = self.raised_event(job_id, QueueEvent::NzbAdded) else {
             return;
         };
-        self.raise_added_script_context(job_id, context);
+        self.raise_added(job_id, raised);
     }
 
     // The arrival event for an add, raised as the add is taken in, whether
@@ -125,24 +209,25 @@ impl Pipeline {
         job_id: JobId,
         add: &crate::pipeline::queue::PreparedAdd,
     ) {
-        if !self.db.queue_scripts_possible() {
+        if !self.db.queue_events_possible() {
             return;
         }
         let context =
             self.script_context_of(job_id, &add.spec, &add.working_dir, 0, QueueEvent::NzbAdded);
-        self.raise_added_script_context(job_id, context);
+        let job = job_facts(job_id, &add.spec, 0);
+        self.raise_added(job_id, RaisedEvent::of_job(context, job, None));
     }
 
     // NZB_ADDED and JOB_ADDED each hold the job while a script of theirs
     // that blocks runs.
-    fn raise_added_script_context(&mut self, job_id: JobId, context: EventContext) {
+    fn raise_added(&mut self, job_id: JobId, raised: RaisedEvent) {
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         ADDED_SCRIPT_RAISES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let events = [
-            context.event.clone(),
+            raised.context.event.clone(),
             ScriptEventLabel::Queue(QueueEvent::JobAdded),
         ];
-        let category = context.category.clone();
+        let category = raised.context.category.clone();
         let cached_blocks = events
             .iter()
             .map(|event| {
@@ -151,8 +236,8 @@ impl Pipeline {
                     .map(|instances| instances.iter().any(|instance| instance.blocking))
             })
             .try_fold(false, |blocks, event| Some(blocks || event?));
-        let (own, generic) = self.db.admit_queue_script_events(context, false);
-        if cached_blocks == Some(false) {
+        let (own, generic) = self.db.admit_queue_script_events(raised, false);
+        if cached_blocks == Some(false) || !self.db.queue_scripts_possible() {
             return;
         }
         self.added_script_holds.insert(job_id);
@@ -243,13 +328,18 @@ impl Pipeline {
         if self.queue_scripts_completed.contains(&job_id) {
             return false;
         }
-        if self.jobs.contains_key(&job_id) && !self.db.queue_barrier_possible(job_id.0) {
+        // The pass yields until the event is stored, and past that only for
+        // scripts.
+        if self.jobs.contains_key(&job_id)
+            && !self.db.queue_events_possible()
+            && !self.db.queue_barrier_possible(job_id.0)
+        {
             return false;
         }
-        let Some(context) = self.queue_script_context(job_id, QueueEvent::NzbDownloaded) else {
+        let Some(raised) = self.raised_event(job_id, QueueEvent::NzbDownloaded) else {
             return false;
         };
-        let (own, generic) = self.db.admit_queue_script_events(context, true);
+        let (own, generic) = self.db.admit_queue_script_events(raised, true);
         self.queue_script_waiters.insert(job_id);
         let db = self.db.clone();
         let sender = self.terminal_post_processing_done_tx.clone();
@@ -311,7 +401,7 @@ impl Pipeline {
             self.transition_postprocessing_status(
                 job_id,
                 JobStatus::AwaitingQueueScripts,
-                Some("waiting for queue scripts"),
+                crate::pipeline::RuntimeRow::Written,
             );
             self.persist_active_runtime(job_id);
             self.report_job(job_id);
@@ -349,7 +439,11 @@ impl Pipeline {
             .get(&job_id)
             .is_some_and(|job| job.status == JobStatus::AwaitingQueueScripts)
         {
-            self.transition_postprocessing_status(job_id, JobStatus::Downloading, None);
+            self.transition_postprocessing_status(
+                job_id,
+                JobStatus::Downloading,
+                crate::pipeline::RuntimeRow::Kept,
+            );
         }
         self.check_job_completion(job_id).await;
     }
@@ -368,7 +462,7 @@ impl Pipeline {
                         );
                     }
                     if let Some(directory) = &effects.directory {
-                        state.working_dir = directory.clone();
+                        state.working_dir = Location::local(directory);
                     }
                 }
                 if effects.marked_bad
@@ -380,14 +474,16 @@ impl Pipeline {
                 {
                     // No NZB_DELETED event: a job a script marked bad runs no
                     // further queue scripts except NZB_MARKED.
-                    self.fail_job(job_id, "FAILURE/BAD: marked bad by script".into());
+                    self.fail_job(job_id, JobFailure::ScriptMarkedBad);
                     return true;
                 }
             }
             Err(error) => {
                 self.fail_job(
                     job_id,
-                    format!("queue script directives could not be restored: {error}"),
+                    JobFailure::store_unavailable(format_args!(
+                        "queue script directives could not be restored: {error}"
+                    )),
                 );
                 return true;
             }

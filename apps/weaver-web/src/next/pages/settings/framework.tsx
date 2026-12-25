@@ -17,11 +17,13 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Eyebrow, EmptyState, SectionHeader } from "@/next/components/chrome";
 import { PathField } from "@/next/features/DirectoryBrowserDialog";
 import {
   NumberField,
+  numberUnit,
   PrimaryButton,
   MultiSelect,
   SecondaryButton,
@@ -33,6 +35,7 @@ import {
   TextField,
   Toggle,
 } from "@/next/components/controls";
+import { TextWithPath } from "@/next/components/PathText";
 import { FormRow } from "@/next/components/rows";
 import {
   Card,
@@ -44,6 +47,7 @@ import {
 import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
+import type { DraftFate } from "@/lib/form-edits";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
 import { filterBlocks, type SearchRegistry } from "./search";
@@ -133,6 +137,8 @@ export type FieldControl =
       max?: number;
       step?: number;
       suffix?: string;
+      /** What stands for the unit while the box holds 0, for a 0 that means no limit. */
+      zeroSuffix?: string;
       /** Decimal places the value keeps; whole numbers when omitted. */
       precision?: number;
     }
@@ -144,6 +150,7 @@ export type FieldControl =
       placeholder?: string;
       /** Keep password managers out, for key material. */
       secret?: boolean;
+      disabled?: boolean;
       /** The text, when the field is left. */
       onCommit?: (value: string) => void;
     }
@@ -170,6 +177,10 @@ export interface FieldSpec {
   id: string;
   label: string;
   help?: string;
+  /** The path `help` names, which wraps between its names. */
+  helpPath?: string;
+  /** What the setting does that its label does not say: data leaving, or a loss. */
+  warning?: string;
   /** Extra text the search box should match — a path, a host, a unit. */
   keywords?: string;
   control: FieldControl;
@@ -284,6 +295,7 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
           max={control.max}
           step={control.step}
           suffix={control.suffix}
+          zeroSuffix={control.zeroSuffix}
           precision={control.precision}
           testId={testId}
         />
@@ -302,6 +314,7 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
           rows={control.rows}
           placeholder={control.placeholder}
           secret={control.secret}
+          disabled={control.disabled}
           testId={testId}
         />
       );
@@ -352,6 +365,37 @@ export function FieldRows({ fields }: { fields: readonly FieldSpec[] }) {
   );
 }
 
+function helpOf({ help, helpPath }: FieldSpec): ReactNode {
+  return help === undefined || helpPath === undefined ? (
+    help
+  ) : (
+    <TextWithPath text={help} path={helpPath} />
+  );
+}
+
+/** A field's warning as it is drawn beside its control, and under its help. */
+function warningOf({ id, warning }: FieldSpec): ReactNode {
+  return warning === undefined ? undefined : (
+    <span
+      data-testid={testIds.fieldWarning(id)}
+      className="block text-[12px] leading-[1.5] text-wv-warn"
+    >
+      {warning}
+    </span>
+  );
+}
+
+function helpAndWarningOf(field: FieldSpec): ReactNode {
+  return field.warning === undefined ? (
+    helpOf(field)
+  ) : (
+    <>
+      {helpOf(field)}
+      {warningOf(field)}
+    </>
+  );
+}
+
 /** One field's row; a field a panel kept from its last render is not drawn again. */
 const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   const phone = useTouchLayout();
@@ -364,7 +408,7 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   ) : (
     <FormRow
       label={field.label}
-      help={field.help}
+      help={helpAndWarningOf(field)}
       helpTestId={testIds.fieldHelp(field.id)}
       stacked={field.stacked}
     >
@@ -414,7 +458,7 @@ function sheetSummary(control: FieldControl): string | undefined {
     case "number":
       return control.suffix === undefined
         ? String(control.value)
-        : `${control.value} ${control.suffix}`;
+        : `${control.value} ${numberUnit(control.value, control.suffix, control.zeroSuffix)}`;
     case "textarea":
       return control.secret && control.value !== ""
         ? "••••••••"
@@ -443,7 +487,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
   const help =
     field.help === undefined ? null : (
       <div data-testid={testIds.fieldHelp(field.id)} className="sr-only">
-        {field.help}
+        {helpOf(field)}
       </div>
     );
   const under =
@@ -459,7 +503,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
         <SheetRow
           label={field.label}
           value={summary}
-          help={field.help}
+          help={helpAndWarningOf(field)}
           below={field.under}
           testId={testIds.fieldRow(field.id)}
           className={PHONE_ROW_EDGE}
@@ -495,6 +539,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
             </div>
           ) : null}
           {under}
+          {warningOf(field)}
           {help}
         </div>
         {field.control.kind === "toggle" ? (
@@ -514,6 +559,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
       {field.wide ? null : (
         <span className="text-[15px] leading-5 text-wv-fg">{field.label}</span>
       )}
+      {warningOf(field)}
       {help}
       <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:text-left [&>:not(button)]:items-stretch [&>*>button]:flex-[1_0_auto] [&>*>button]:justify-center">
         <FieldControlView spec={field} />
@@ -561,8 +607,6 @@ export interface SettingsSectionModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   fields: FieldSpec[];
 }
 
@@ -591,7 +635,6 @@ export interface SettingsTableRowModel {
 export interface SettingsTableGroupModel {
   id: string;
   title: string;
-  note?: ReactNode;
   rows: SettingsTableRowModel[];
 }
 
@@ -602,8 +645,6 @@ export interface SettingsTableModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   /** Raw `grid-template-columns`, so panels keep the handoff's exact tracks. */
   columns: string;
   /**
@@ -658,8 +699,6 @@ export interface SettingsCustomModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   searchText: string;
   body: ReactNode;
   /** At touch width the body draws its own cards, so it is not put in one. */
@@ -708,13 +747,7 @@ export const SettingsBlocks = memo(function SettingsBlocks({
   }
 
   if (loading) {
-    return (
-      <EmptyState
-        loading
-        title={t("next.common.loading")}
-        body={t("next.settings.loadingBody")}
-      />
-    );
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
 
   if (visible.length === 0) {
@@ -724,11 +757,6 @@ export const SettingsBlocks = memo(function SettingsBlocks({
           !searching
             ? t("next.settings.nothingHere")
             : t("next.settings.noMatch", { search: search.trim() })
-        }
-        body={
-          !searching
-            ? t("next.settings.nothingHereBody")
-            : t("next.settings.noMatchBody")
         }
       />
     );
@@ -761,7 +789,8 @@ export function useSearchReport(count: number, pending: boolean): void {
   }, [count, key, pending, registry, searching, slug]);
 }
 
-function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
+/** Blocks drawn as they are, with no search over them; the first-run setup draws them outside the settings area. */
+export function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
   return (
     <>
       {blocks.map((block) => (
@@ -789,7 +818,7 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
       >
         {grouped ? null : (
           <GroupHeading
-            aside={block.noteIsHelp ? undefined : block.note}
+            aside={block.note}
             testId={testIds.sectionNote(block.id)}
           >
             <span className="flex items-center gap-2">
@@ -852,11 +881,21 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
  * with a single column at the base width, the labels hide from 640px, and a
  * cell's span applies only from 640px, so it cannot open implicit columns in
  * the stack.
+ *
+ * The TV app's panel is as narrow, beside its list, so a row that says how the
+ * touch layout draws it is drawn that way there, without column headers.
  */
 function SettingsTable({ block }: { block: SettingsTableModel }) {
   const t = useTranslate();
   const touch = useTouchLayout();
+  const tv = androidApp() === "tv";
+  const cards = touch || tv;
   const groups = (block.groups ?? []).filter((group) => group.rows.length > 0);
+  const headed =
+    !tv ||
+    [block, ...groups].some(({ rows }) =>
+      rows.some((entry) => entry.touch === undefined),
+    );
   const tracks = columnStyle({
     base: "minmax(0, 1fr)",
     sm: block.columnsSm ?? block.columns,
@@ -884,9 +923,8 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               : {}),
             onClick: () => onRowClick?.(entry.id),
             onKeyDown: (event: React.KeyboardEvent) => {
-              if (event.target !== event.currentTarget && disclosure) {
-                return;
-              }
+              // A key pressed on a control in the row is that control's.
+              if (event.target !== event.currentTarget) return;
               if (event.key === "Enter" || (disclosure && event.key === " ")) {
                 event.preventDefault();
                 onRowClick?.(entry.id);
@@ -896,16 +934,18 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
         : {}),
     };
     const line =
-      touch && entry.touch !== undefined ? (
+      cards && entry.touch !== undefined ? (
         <RecordCard
           key={disclosure ? undefined : entry.id}
           model={entry.touch}
           opens={interactive && !disclosure}
           rowProps={rowProps}
           className={
-            block.touchCards
+            touch && block.touchCards
               ? "mx-3 mb-2 rounded-wv-card border border-wv-card-edge bg-wv-card"
-              : undefined
+              : tv
+                ? "sm:px-6"
+                : undefined
           }
         />
       ) : (
@@ -981,21 +1021,23 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
   return (
     <>
       <div className="min-w-0 overflow-x-auto">
-        <div className="sm:min-w-[640px]">
-          <div
-            className={`${COLS_CLASS} hidden items-center gap-5 border-b border-wv-hairline px-4 sm:grid sm:px-6 py-2`}
-            style={tracks}
-          >
-            {block.headers.map((header, index) => (
-              <Eyebrow
-                key={index}
-                tone="rail"
-                className={`truncate${block.centered?.includes(index) ? " text-center" : ""}`}
-              >
-                {header}
-              </Eyebrow>
-            ))}
-          </div>
+        <div className={headed ? "sm:min-w-[640px]" : undefined}>
+          {headed ? (
+            <div
+              className={`${COLS_CLASS} hidden items-center gap-5 border-b border-wv-hairline px-4 sm:grid sm:px-6 py-2`}
+              style={tracks}
+            >
+              {block.headers.map((header, index) => (
+                <Eyebrow
+                  key={index}
+                  tone="rail"
+                  className={`truncate${block.centered?.includes(index) ? " text-center" : ""}`}
+                >
+                  {header}
+                </Eyebrow>
+              ))}
+            </div>
+          ) : null}
           {block.rows.length === 0 &&
           groups.length === 0 &&
           block.failure !== undefined ? (
@@ -1034,17 +1076,10 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
                   data-testid={testIds.rowGroup(block.id, group.id)}
                 >
                   {touch && block.touchCards ? (
-                    <GroupHeading aside={group.note}>
-                      {group.title}
-                    </GroupHeading>
+                    <GroupHeading>{group.title}</GroupHeading>
                   ) : (
-                    <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
+                    <div className="border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
                       <Eyebrow>{group.title}</Eyebrow>
-                      {group.note === undefined ? null : (
-                        <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
-                          {group.note}
-                        </span>
-                      )}
                     </div>
                   )}
                   {group.rows.map(row)}
@@ -1090,8 +1125,23 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
 
 /* -------------------------------------------------------------------- shell */
 
+export type DraftFateAt = (
+  from: URLSearchParams,
+  to: URLSearchParams,
+) => DraftFate;
+
 export interface PanelFlags {
+  /** The panel is edited as a draft: Save and Revert have something to act on. */
+  saves: boolean;
   dirty: boolean;
+  /**
+   * Whether leaving loses something typed, where that is not the same as
+   * having something to save: a new record as it was offered has not been
+   * edited.
+   */
+  edited?: boolean;
+  /** What a move to another query of its panel does to a draft; it is kept unless this says not. */
+  fate?: DraftFateAt;
   busy: boolean;
   /** Replaces the status bar's "All changes saved" — a result, or a failure. */
   status: ReactNode;
@@ -1297,6 +1347,8 @@ export function PanelControls({ children }: { children: ReactNode }) {
  */
 export function usePanelState({
   dirty,
+  edited = dirty,
+  fate,
   busy = false,
   status = null,
   failed = false,
@@ -1304,6 +1356,9 @@ export function usePanelState({
   revert,
 }: {
   dirty: boolean;
+  edited?: boolean;
+  /** One function for good: a fresh one each render would publish each time. */
+  fate?: DraftFateAt;
   busy?: boolean;
   status?: ReactNode;
   failed?: boolean;
@@ -1322,9 +1377,9 @@ export function usePanelState({
 
   useEffect(() => {
     if (active) {
-      setFlags({ dirty, busy, status, failed });
+      setFlags({ saves: true, dirty, edited, fate, busy, status, failed });
     }
-  }, [active, busy, dirty, failed, setFlags, status]);
+  }, [active, busy, dirty, edited, failed, fate, setFlags, status]);
 
   useEffect(() => {
     if (!active) {
@@ -1333,6 +1388,7 @@ export function usePanelState({
     return () => {
       actionsRef.current = null;
       setFlags({
+        saves: false,
         dirty: false,
         busy: false,
         status: null,
@@ -1347,30 +1403,52 @@ export function usePanelState({
  *
  * The list-shaped panels write the moment a dialog is confirmed, so Save and
  * Revert have nothing to act on — but a sync report or a failed delete still
- * belongs in the status bar.
+ * belongs in the status bar. One with a Save of its own beside its fields names
+ * those as `edits`: leaving them loses what was typed.
  */
-export function usePanelStatus(status: ReactNode, failed = false): void {
-  const { setFlags } = useShell();
+export function usePanelStatus(
+  status: ReactNode,
+  failed = false,
+  edits?: { edited: boolean; revert: () => void },
+): void {
+  const { actionsRef, setFlags } = useShell();
   const active = useSettingsPanelActive();
+  const edited = edits?.edited ?? false;
+
+  useEffect(() => {
+    if (active && edits) {
+      actionsRef.current = { save: () => {}, revert: edits.revert };
+    }
+  });
 
   useEffect(() => {
     if (active) {
-      setFlags({ dirty: false, busy: false, status, failed });
+      setFlags({
+        saves: false,
+        dirty: false,
+        edited,
+        busy: false,
+        status,
+        failed,
+      });
     }
-  }, [active, failed, setFlags, status]);
+  }, [active, edited, failed, setFlags, status]);
 
   useEffect(() => {
     if (!active) {
       return;
     }
-    return () =>
+    return () => {
+      actionsRef.current = null;
       setFlags({
+        saves: false,
         dirty: false,
         busy: false,
         status: null,
         failed: false,
       });
-  }, [active, setFlags]);
+    };
+  }, [actionsRef, active, setFlags]);
 }
 
 /**

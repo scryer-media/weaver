@@ -3116,9 +3116,8 @@ pub struct DhtConfig {
 // - the routing tables rebuilt around the new id when it is first known and
 //   whenever the external IP changes.
 fn random_node_id() -> Id20 {
-    use rand::Rng as _;
     let mut id = [0u8; 20];
-    rand::rng().fill_bytes(&mut id);
+    crate::random::fill(&mut id);
     Id20::new(id)
 }
 

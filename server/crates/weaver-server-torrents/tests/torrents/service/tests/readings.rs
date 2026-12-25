@@ -6,11 +6,11 @@
 // idle one costs no view and no statement.
 
 use crate::history::queries::HistoryQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::tags::TagsQueries;
-use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
@@ -255,6 +255,7 @@ pub(super) fn stored_magnets(db: &Database, count: u64) -> Vec<JobId> {
     (1..=count)
         .map(|job_id| {
             let record = TorrentRecord {
+                cross_seed: None,
                 job_id: JobId(job_id),
                 infohash_v1: Some(Sha1::digest(job_id.to_le_bytes()).into()),
                 infohash_v2: None,
@@ -376,7 +377,7 @@ fn heap_of(view: &TorrentView) -> usize {
     text(&view.name)
         + text(&view.infohash)
         + text(&view.magnet)
-        + some(&view.detail)
+        + (view.detail.as_ref()).map_or(0, |detail| std::mem::size_of_val(&**detail))
         + some(&view.category)
         + some(&view.created_by)
         + some(&view.comment)
@@ -434,6 +435,89 @@ async fn a_row_holds_the_list_fields_only() {
         "row: {own} bytes, index {index} bytes, heap {} bytes; {each} bytes a row, {} KiB at {TORRENTS}",
         heap / rows.len(),
         each * rows.len() / 1024,
+    );
+}
+
+// A row gives its trackers' hosts, never an address, and the states they are
+// in; it moves when either does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_gives_the_hosts_and_states_of_its_trackers() {
+    use crate::torrents::{NamedBy, TrackerStatus};
+
+    let mut view = one_view().await;
+    let tracker = |tier, url: &str, status| TorrentTracker {
+        tier,
+        url: url.to_owned(),
+        named_by: NamedBy::Torrent,
+        status,
+        updating: false,
+        last_announce_ms: None,
+        next_announce_ms: None,
+        min_announce_ms: None,
+        message: None,
+        i2p_cause: None,
+        seeders: None,
+        leechers: None,
+        downloaded: None,
+        peers: None,
+        fails: 0,
+        resolved_by: None,
+    };
+    view.trackers = vec![
+        tracker(
+            0,
+            "https://Tracker.One.test/SECRETKEY/announce",
+            TrackerStatus::Working,
+        ),
+        tracker(
+            1,
+            "udp://two.test:80/announce?passkey=SECRETKEY",
+            TrackerStatus::NotContacted,
+        ),
+        tracker(
+            2,
+            "http://tracker.one.test/other",
+            TrackerStatus::NotContacted,
+        ),
+        tracker(3, "no address", TrackerStatus::Unsupported),
+    ];
+    let snapshot = Snapshot::default();
+    let put = |view: &TorrentView| {
+        snapshot.put_one(view.job_id, Some(view), snapshot.stamp());
+        snapshot.row(view.job_id).unwrap()
+    };
+    let first = put(&view);
+    let hosts: Vec<&str> = first.trackers.hosts.iter().map(|host| &**host).collect();
+    assert_eq!(hosts, ["tracker.one.test", "two.test"]);
+    let statuses: Vec<TrackerStatus> = first.trackers.statuses.iter().collect();
+    assert_eq!(
+        statuses,
+        [
+            TrackerStatus::NotContacted,
+            TrackerStatus::Working,
+            TrackerStatus::Unsupported,
+        ]
+    );
+    assert!(!first.trackers.statuses.contains(TrackerStatus::Disabled));
+
+    view.trackers[2].status = TrackerStatus::Unreachable;
+    let second = put(&view);
+    assert!(second.moved > first.moved && second.listed > first.listed);
+    assert!(
+        second
+            .trackers
+            .statuses
+            .contains(TrackerStatus::Unreachable)
+    );
+    // The addresses stand, so their hosts are not made again.
+    assert!(Arc::ptr_eq(&second.trackers.hosts, &first.trackers.hosts));
+
+    view.trackers[1].url = "udp://three.test:80/announce".to_owned();
+    let third = put(&view);
+    assert!(third.moved > second.moved && third.listed > second.listed);
+    assert_eq!(
+        *third.trackers.hosts,
+        ["tracker.one.test".into(), "three.test".into()]
     );
 }
 
@@ -505,6 +589,83 @@ async fn an_older_reading_never_takes_a_row_back() {
     let (_, rows) = snapshot.every();
     assert_eq!(rows[0].view.state, TorrentState::Paused);
     assert!(rows[0].view.tags.is_empty());
+}
+
+// `publisher` begins while a reading of the torrent is under way, and reads
+// it after that one: its row stands, whichever is put first.
+async fn put_over_an_earlier_reading(
+    service: &TorrentService,
+    job_id: JobId,
+    name: &str,
+    publisher: impl Future<Output = ()>,
+) {
+    let earlier = service.torrent(job_id).await.unwrap();
+    assert_ne!(earlier.name, name);
+    let mut publisher = std::pin::pin!(publisher);
+    {
+        let mut live = service.inner.live.lock().await;
+        // It goes as far as the lock held here.
+        let waits = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(publisher.as_mut().poll(cx).is_pending())
+        })
+        .await;
+        assert!(waits);
+        // The reading made under this hold is the earlier one.
+        let stamp = service.snapshot().stamp();
+        service.snapshot().put_one(job_id, Some(&earlier), stamp);
+        live.get_mut(&job_id).unwrap().record.name = name.to_owned();
+    }
+    publisher.await;
+    assert_eq!(service.snapshot().row(job_id).unwrap().view.name, name);
+}
+
+// Two publishers whose readings of a torrent cross leave the row of the
+// later reading: each kind of publisher over a reading made before its own,
+// and a publish that read first and lands last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_later_of_two_crossing_readings_is_the_row() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("first", 1)))
+        })
+        .await
+        .unwrap();
+    let service = &rig.service;
+    settled(service, 1).await;
+    put_over_an_earlier_reading(service, job_id, "every", service.publish()).await;
+    put_over_an_earlier_reading(service, job_id, "one", service.publish_job(job_id)).await;
+    let hashes = [handle_of(service, job_id).await.info_hash()].into();
+    put_over_an_earlier_reading(service, job_id, "some", service.publish_hashes(&hashes)).await;
+
+    let (reached, has_read) = tokio::sync::oneshot::channel();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    *locked(&service.inner.holds.seams.publish_read_meets) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = gate.recv();
+    }));
+    let older = tokio::spawn({
+        let service = service.clone();
+        async move { service.publish().await }
+    });
+    has_read.await.unwrap();
+    service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&job_id)
+        .unwrap()
+        .record
+        .name = "last".to_owned();
+    service.publish_job(job_id).await;
+    open.send(()).unwrap();
+    older.await.unwrap();
+    assert_eq!(service.snapshot().row(job_id).unwrap().view.name, "last");
+    service.stop().await;
 }
 
 // A page of the queue under a state filter, and a follow of the page's
@@ -617,7 +778,7 @@ async fn a_torrent_that_seeds_moves_its_page_and_its_row() {
                 .map(|job| job.status.clone())
         };
         let cancelled = JobStatus::Failed {
-            error: "cancelled".into(),
+            error: crate::jobs::job_failure::JobFailure::Cancelled,
         };
         if status(other) == Some(cancelled) && status(added) == Some(JobStatus::Paused) {
             break;
@@ -1034,7 +1195,7 @@ async fn an_egress_upload_quota_throttles_its_seeds_and_never_pauses_them() {
     assert_eq!(session_limits(&seeding), (None, Some(0)));
     assert_eq!(session_limits(&elsewhere), (None, None));
     assert_eq!(seeded.view().await.state, TorrentState::Seeding);
-    assert_eq!(seeded.reannounced().await[0].0, "");
+    assert_eq!(seeded.reannounced().await[0].0, Told::Regular);
     assert_eq!(seeded.view().await.state, TorrentState::Seeding);
 
     // Lifted: the session moves as it did.
@@ -1588,6 +1749,7 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
             )
         };
         let record = TorrentRecord {
+            cross_seed: None,
             job_id: JobId(job_id),
             infohash_v1,
             infohash_v2: None,
@@ -1973,10 +2135,10 @@ async fn a_dropped_move_of_many_torrents_still_shows_them_moved() {
     rig.service.stop().await;
 }
 
-// A removal of many torrents with their files reads what each made, and
-// what was there before it, for all of them in a few statements, not two
-// reads a torrent. What it deletes, keeps and stores is what the same
-// removals made one torrent at a time delete, keep and store.
+// A removal of many torrents with their files reads what each made for all
+// of them in a few statements, not one read a torrent. What it deletes,
+// keeps and stores is what the same removals made one torrent at a time
+// delete, keep and store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     const ADDED: u64 = 120;
@@ -1986,24 +2148,6 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
         let mut added = Vec::new();
         for n in 1..=ADDED {
             let (job_id, dir) = with_every_piece_of(rig, &format!("t{n}"), (n % 251) as u8).await;
-            // A third had every file there before them, a third never
-            // said, and a third had none there.
-            match n % 3 {
-                0 => {
-                    let every = crate::torrents::model::Adopted {
-                        all_files: true,
-                        ..Default::default()
-                    };
-                    rig.db.set_torrent_adopted(job_id, &every).unwrap();
-                }
-                1 => {
-                    rig.db.forget_torrent_adopted(job_id).unwrap();
-                }
-                _ => {
-                    let none = crate::torrents::model::Adopted::default();
-                    rig.db.set_torrent_adopted(job_id, &none).unwrap();
-                }
-            }
             added.push((job_id, dir));
         }
         added
@@ -2026,7 +2170,7 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     let took = many.db.datastore_takes() - takes;
     assert!(outcome.values().all(Result::is_ok), "{outcome:?}");
     // The mark of every removal, the reads of what they made, and the
-    // history row each writes, where one at a time read twice a torrent
+    // history row each writes, where one at a time read once a torrent
     // beside them.
     assert!(
         took <= 16 + ADDED as usize,
@@ -2052,11 +2196,8 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     };
     let kept = on_disk(&many);
     assert_eq!(kept, on_disk(&alone));
-    // Those whose files were all there before them keep them, and so do
-    // those that never said; the others lose them.
-    for (n, (_, dir)) in (1..).zip(&added) {
-        let left = files_under(dir).is_empty();
-        assert_eq!(left, n % 3 == 2, "t{n}");
+    for (job_id, dir) in &added {
+        assert!(files_under(dir).is_empty(), "torrent {}", job_id.0);
     }
     let raw: Vec<u64> = ids.iter().map(|job_id| job_id.0).collect();
     assert_eq!(
@@ -2199,16 +2340,16 @@ async fn removed_as_one_at_a_time(added: u64) {
     assert_eq!(left, removal_left(&alone, &alone_state, &ids).await);
     // Every one of them is in history, half complete and half cancelled,
     // and none is a torrent any more.
-    let statuses: Vec<String> = ids
+    let statuses: Vec<HistoryStatus> = ids
         .iter()
         .map(|job_id| many.db.get_job_history(job_id.0).unwrap().unwrap().status)
         .collect();
-    let expected: Vec<&str> = (1..=added)
+    let expected: Vec<HistoryStatus> = (1..=added)
         .map(|n| {
             if n.is_multiple_of(2) {
-                "complete"
+                HistoryStatus::Complete
             } else {
-                "cancelled"
+                HistoryStatus::Cancelled
             }
         })
         .collect();
@@ -2264,7 +2405,7 @@ async fn a_batch_history_row_the_disk_has_no_room_for_waits_and_is_written() {
     for job_id in &ids[1..] {
         assert_eq!(
             rig.db.get_job_history(job_id.0).unwrap().unwrap().status,
-            "cancelled"
+            HistoryStatus::Cancelled
         );
         assert!(rig.db.get_torrent(*job_id).unwrap().is_none());
     }
@@ -2276,8 +2417,11 @@ async fn a_batch_history_row_the_disk_has_no_room_for_waits_and_is_written() {
         .find(|job| job.job_id == first)
         .expect("the retiring torrent stays in the queue");
     assert_eq!(
-        row.download_wait_reason.as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        row.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 
     rig.db.retry_kept_archives(0);
@@ -2290,7 +2434,7 @@ async fn a_batch_history_row_the_disk_has_no_room_for_waits_and_is_written() {
     );
     retired.wait_for(|retired| *retired >= 3).await.unwrap();
     let history = rig.db.get_job_history(first.0).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(history.status, HistoryStatus::Cancelled);
     assert!(rig.db.get_torrent(first).unwrap().is_none());
     assert!(rig.db.kept_archive_jobs().is_empty());
     let listed = state.list_jobs();
@@ -2409,7 +2553,7 @@ async fn a_batch_history_transaction_refused_for_room_goes_on_row_by_row() {
     for job_id in &ids {
         assert_eq!(
             many.db.get_job_history(job_id.0).unwrap().unwrap().status,
-            "cancelled"
+            HistoryStatus::Cancelled
         );
     }
     assert!(many.db.list_torrents().unwrap().is_empty());

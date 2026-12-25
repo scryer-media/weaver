@@ -39,6 +39,7 @@ use crate::Identity;
 use crate::tests::test_util::LogLines as Lines;
 use crate::tracker::tracker_comms_http::{MAX_INTERVAL, TrackerRequestEvent};
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
+use crate::tracker::{AnnounceTiers, TierRule};
 
 pub(super) fn http(name: &str) -> SupportedTracker {
     let url = Url::parse(&format!("http://{name}/announce")).unwrap();
@@ -82,6 +83,7 @@ pub(super) fn timed_protocols(
         allow_idna,
         contributions: Default::default(),
         timeouts,
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
     })
 }
 
@@ -111,11 +113,14 @@ pub(super) fn inert() -> TrackerProtocols {
 
 // Tiers of trackers the operator named: the test trackers listen on
 // loopback.
-pub(super) fn op(tiers: Vec<Vec<Url>>) -> Vec<Vec<Tracker>> {
-    tiers
-        .into_iter()
-        .map(|tier| tier.into_iter().map(Tracker::operator).collect())
-        .collect()
+pub(super) fn op(tiers: Vec<Vec<Url>>) -> AnnounceTiers {
+    AnnounceTiers {
+        tiers: tiers
+            .into_iter()
+            .map(|tier| tier.into_iter().map(Tracker::operator).collect())
+            .collect(),
+        rule: TierRule::OnePerTier,
+    }
 }
 
 /// A private tracker's URL: a user, a passkey in the path, one in the
@@ -144,9 +149,9 @@ fn tracker_privacy_debug_omits_url_secrets_and_status_text() {
     let protocols =
         TrackerProtocols::from_rows(vec![("wss", Arc::new(Inert(TrackerKind::WebSocket)))]);
     let supported = SupportedTracker::new(tracker.clone(), &protocols).unwrap();
-    let status = super::TrackerStatus::new([&supported], protocols, Default::default());
+    let status = super::TrackerStatus::new([&supported], &[], protocols, Default::default());
     let mut row = status.announces().remove(0);
-    row.not_used = Some(super::TrackerUnused::Disabled);
+    row.unannounced = Some(super::Unannounced::Rtc(super::TrackerUnused::Disabled));
     for shown in [
         format!("{tracker:?}"),
         format!("{row:#?}"),
@@ -286,7 +291,7 @@ async fn a_failed_announce_logs_and_keeps_no_passkey() {
         .unwrap()
         .result
         .unwrap_err();
-    assert!(!leaks(&error.message, &url), "{error}");
+    assert!(!leaks(&error.message(), &url), "{error}");
     let text = lines.text();
     assert!(text.contains("error calling tracker"), "{text}");
     assert!(!leaks(&text, &url), "{text}");
@@ -520,7 +525,10 @@ fn a_refused_answer_is_retried_no_sooner_than_its_interval() {
     // tracker_connection::fail_impl.
     let s = Duration::from_secs;
     let e = read_answer(b"d14:failure reason4:nopee").unwrap_err();
-    assert!(format!("{e:#}").contains("nope"), "{e:#}");
+    assert_eq!(
+        format!("{e:#}"),
+        "tracker returned failure. Failure reason: nope"
+    );
     assert_eq!(Refused::retry_interval(&e), s(1800));
     let e = read_answer(b"d14:failure reason4:nope8:intervali3600ee").unwrap_err();
     assert_eq!(Refused::retry_interval(&e), s(3600));
@@ -529,6 +537,10 @@ fn a_refused_answer_is_retried_no_sooner_than_its_interval() {
     assert_eq!(Refused::retry_interval(&e), MIN_ANNOUNCE_INTERVAL);
     // An answer that does not parse takes the default interval.
     let e = read_answer(b"not bencode").unwrap_err();
+    assert_eq!(
+        format!("{e:#}"),
+        "error deserializing the tracker's answer: invalid value"
+    );
     assert_eq!(Refused::retry_interval(&e), s(1800));
     // A tracker that never answered gives no interval.
     let e = anyhow::anyhow!("connection refused");
@@ -691,6 +703,84 @@ fn the_trackers_in_use_hear_completed_at_once_and_only_once() {
         due(&mut list, t1 + s(1800), ToldPorts::default(), &seed),
         [(http("b"), None), (http("c"), None)]
     );
+}
+
+// Departs from libtorrent 2.1.2, whose torrent::tracker_response writes the
+// answer's interval over what tracker_list::completed made due.
+#[test]
+fn a_tracker_waiting_as_the_torrent_completes_is_due_once_it_answers() {
+    let t0 = Instant::now();
+    let mut list = list(&[&["a"]], t0);
+    let seed = live(90, 0, true);
+    let port = ToldPorts::default();
+    let delay = ReannounceDelay {
+        floor: Duration::from_secs(900),
+        ..ANSWERED
+    };
+    assert_eq!(
+        due(&mut list, t0, port, &live(0, 90, false)),
+        [(http("a"), STARTED)]
+    );
+    list.completed(t0);
+    assert_eq!(due(&mut list, t0, port, &seed), []);
+
+    // At once after the answer, inside the interval and the min interval.
+    list.on_success(&http("a"), answered(STARTED), t0, &delay);
+    assert_eq!(due(&mut list, t0, port, &seed), [(http("a"), COMPLETED)]);
+
+    // Once: an answer to it that takes no `completed` in brings no other
+    // before the interval is up.
+    list.on_success(&http("a"), answered(None), t0, &delay);
+    assert_eq!(due(&mut list, t0, port, &seed), []);
+    assert_eq!(list.next_due(), Some(t0 + delay.regular));
+}
+
+// The answer to an announce that itself carried `completed` leaves nothing
+// owed, and neither does another tracker's.
+#[test]
+fn a_waiting_tracker_owed_no_completed_keeps_its_interval() {
+    let t0 = Instant::now();
+    let seed = live(90, 0, true);
+    let port = ToldPorts::default();
+
+    let mut carried = list(&[&["a"]], t0);
+    due(&mut carried, t0, port, &live(0, 90, false));
+    carried.on_success(&http("a"), answered(STARTED), t0, &ANSWERED);
+    let t1 = t0 + ANSWERED.regular;
+    assert_eq!(due(&mut carried, t1, port, &seed), [(http("a"), COMPLETED)]);
+    carried.completed(t1);
+    carried.on_success(&http("a"), answered(COMPLETED), t1, &ANSWERED);
+    assert_eq!(due(&mut carried, t1, port, &seed), []);
+    assert_eq!(carried.next_due(), Some(t1 + ANSWERED.regular));
+
+    let mut other = list(&[&["a"], &["b"]], t0);
+    due(&mut other, t0, port, &live(0, 90, false));
+    other.on_success(&http("a"), answered(STARTED), t0, &ANSWERED);
+    other.completed(t0);
+    assert_eq!(due(&mut other, t0, port, &seed), [(http("a"), COMPLETED)]);
+    other.on_success(&http("a"), answered(COMPLETED), t0, &ANSWERED);
+    other.on_success(&http("b"), answered(STARTED), t0, &ANSWERED);
+    assert_eq!(due(&mut other, t0, port, &seed), []);
+    assert_eq!(other.next_due(), Some(t0 + ANSWERED.regular));
+}
+
+// A failed announce backs off whatever became due while it was out, and the
+// `completed` goes with the first the tracker takes in after it.
+#[test]
+fn a_waiting_tracker_that_fails_as_the_torrent_completes_backs_off() {
+    let t0 = Instant::now();
+    let mut list = list(&[&["a"]], t0);
+    let seed = live(90, 0, true);
+    let port = ToldPorts::default();
+    due(&mut list, t0, port, &live(0, 90, false));
+    list.completed(t0);
+    list.on_failure(&http("a"), t0, Duration::ZERO);
+    let t1 = t0 + retry_delay(1, Duration::ZERO);
+    assert_eq!(due(&mut list, t0, port, &seed), []);
+    assert_eq!(list.next_due(), Some(t1));
+    assert_eq!(due(&mut list, t1, port, &seed), [(http("a"), STARTED)]);
+    list.on_success(&http("a"), answered(STARTED), t1, &ANSWERED);
+    assert_eq!(due(&mut list, t1, port, &seed), [(http("a"), COMPLETED)]);
 }
 
 #[test]
@@ -938,8 +1028,8 @@ fn a_tracker_interval_is_never_below_the_minimum_announce_interval() {
 
 #[tokio::test(start_paused = true)]
 async fn a_tracker_answer_that_outlasts_the_completion_timeout_fails() {
-    // A request that never ends: a tracker trickling bytes, each within
-    // the receive timeout, or a UDP exchange retried without end.
+    // A request that never ends: a tracker trickling bytes, or a UDP
+    // exchange retried without end.
     let start = tokio::time::Instant::now();
     let e = super::within_completion_timeout(
         super::COMPLETION_TIMEOUT,
@@ -951,8 +1041,8 @@ async fn a_tracker_answer_that_outlasts_the_completion_timeout_fails() {
     assert!(start.elapsed() >= super::COMPLETION_TIMEOUT);
 }
 
-// A tracker on I2P is given four times as long (libtorrent 2.0.15
-// src/http_connection.cpp:298-300); any other the timeout as it is. The
+// A tracker on I2P is given four times as long (libtorrent 2.1
+// src/http_connection.cpp:280-282); any other the timeout as it is. The
 // rule holds for a configured timeout as for the default.
 #[test]
 fn a_tracker_on_i2p_is_given_four_times_the_completion_timeout() {
@@ -987,7 +1077,7 @@ async fn a_silent_http_tracker_fails_the_announce() {
         .unwrap()
         .result
         .unwrap_err();
-    assert!(error.message.contains("sent nothing"), "{error}");
+    assert!(error.message().contains("did not answer"), "{error}");
     assert_eq!(error.kind, AnnounceErrorKind::Failed);
     drop(peers);
     stopped.wait_idle().await;
@@ -1027,7 +1117,7 @@ async fn a_silent_tracker_is_given_up_at(
         .unwrap()
         .result
         .unwrap_err();
-    assert!(error.message.contains(failed_with), "{error}");
+    assert!(error.message().contains(failed_with), "{error}");
     assert_eq!(error.kind, AnnounceErrorKind::Failed);
 
     // What the tracker sees: the request's connection closed, unanswered.
@@ -1045,20 +1135,35 @@ async fn a_silent_tracker_is_given_up_at(
     token.cancel();
 }
 
-// The session's receive timeout bounds how long a tracker may send
-// nothing: set short, it fails the announce at its own length, where the
-// default would still wait.
+// An HTTP tracker off I2P keeps libtorrent's bound: the completion
+// timeout from the request, 30 s by default (src/settings_pack.cpp:229,
+// src/http_tracker_connection.cpp:225-227).
 #[tokio::test(start_paused = true)]
-async fn a_configured_receive_timeout_gives_up_a_silent_tracker() {
+async fn a_silent_http_tracker_is_given_up_at_the_completion_timeout() {
+    assert_eq!(super::COMPLETION_TIMEOUT, Duration::from_secs(30));
+    a_silent_tracker_is_given_up_at(
+        TrackerTimeouts::default(),
+        super::COMPLETION_TIMEOUT,
+        "did not answer",
+    )
+    .await;
+}
+
+// The receive timeout is a UDP tracker's alone (libtorrent
+// src/udp_tracker_connection.cpp:121-124,168-171): an HTTP tracker silent
+// for longer than a short one is still waited for, to the completion
+// timeout.
+#[tokio::test(start_paused = true)]
+async fn an_http_tracker_is_not_held_to_the_receive_timeout() {
     const RECEIVE: Duration = Duration::from_secs(2);
-    assert!(RECEIVE < TrackerTimeouts::default().receive);
+    const COMPLETION: Duration = Duration::from_secs(20);
     a_silent_tracker_is_given_up_at(
         TrackerTimeouts {
             receive: RECEIVE,
-            completion: Duration::from_secs(86_400),
+            completion: COMPLETION,
         },
-        RECEIVE,
-        "sent nothing",
+        COMPLETION,
+        "did not answer",
     )
     .await;
 }
@@ -1723,10 +1828,7 @@ async fn test_http_tracker_hears_started_completed_and_stopped() {
     })
     .peers;
 
-    // The torrent completes only once `started` is answered: an answer
-    // that comes in after it completed puts the next announce, and with
-    // it `completed`, an interval away (libtorrent
-    // torrent::tracker_response).
+    // The torrent completes once `started` is answered.
     let q = answer_with_a_peer(
         &listener,
         &mut peers,
@@ -2692,7 +2794,7 @@ async fn test_announce_table_records_in_flight_success_and_error() {
         .result
         .clone()
         .unwrap_err();
-    assert!(error.message.contains("nope"), "{error}");
+    assert!(error.message().contains("nope"), "{error}");
     assert_eq!(error.kind, AnnounceErrorKind::Refused);
 
     // The table outlives the task: the `stopped` answer is the last
@@ -2827,7 +2929,7 @@ async fn a_refused_stopped_announce_counts_a_failure_and_leaves_none_due() {
     assert_eq!(row.next_announce, None);
     let error = row.last.unwrap().result.unwrap_err();
     assert_eq!(error.kind, AnnounceErrorKind::Refused);
-    assert!(error.message.contains("nope"), "{error}");
+    assert!(error.message().contains("nope"), "{error}");
     token.cancel();
 }
 
@@ -2861,8 +2963,8 @@ async fn a_trackers_refusal_or_warning_naming_its_url_keeps_no_passkey() {
         .unwrap()
         .result
         .unwrap_err();
-    assert!(!error.message.contains("0123456789abcdef"), "{error}");
-    assert!(error.message.contains(shown), "{error}");
+    assert!(!error.message().contains("0123456789abcdef"), "{error}");
+    assert!(error.message().contains(shown), "{error}");
     drop(peers);
     stopped.wait_idle().await;
     token.cancel();

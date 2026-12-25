@@ -13,12 +13,15 @@ repository.workspace = true
 # private and unique-local addresses. Refuses to build without debug
 # assertions, so it can never reach a release binary.
 e2e-local-trackers = []
+# For other crates' tests: a piece they put in the storage by hand is
+# counted as one the torrent fetched.
+test-support = []
 
 [dependencies]
 anyhow = { workspace = true }
 arc-swap = { workspace = true }
 arrayvec = { workspace = true }
-async-compression = { workspace = true, features = ["tokio", "gzip"] }
+async-compression = { workspace = true, features = ["tokio", "gzip", "zlib", "brotli", "zstd"] }
 async-stream = { workspace = true }
 async-trait = { workspace = true }
 atoi = { workspace = true }
@@ -35,6 +38,7 @@ data-encoding = { workspace = true }
 either = { workspace = true }
 encoding_rs = { workspace = true }
 futures = { workspace = true }
+getrandom = { workspace = true }
 governor = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
@@ -61,6 +65,8 @@ tokio-rustls = { workspace = true }
 tokio-stream = { workspace = true, features = ["sync"] }
 tokio-tungstenite = { version = "0.29", default-features = false }
 tokio-util = { workspace = true, features = ["io", "rt"] }
+tower-layer = "0.3"
+tower-service = "0.3"
 tracing = { workspace = true, features = ["attributes"] }
 unicode-normalization = { workspace = true }
 url = { workspace = true, features = ["serde"] }
@@ -71,6 +77,7 @@ weaver-utp = { workspace = true }
 weaver-webrtc = { workspace = true }
 weaver-log-throttle = { workspace = true }
 weaver-tunnel = { path = "../weaver-tunnel" }
+weaver-i2p-proto = { path = "../weaver-i2p-proto" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32", "Win32_System", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Networking_WinSock"] }

@@ -116,6 +116,8 @@ impl MessageKind {
             Message::Extended(extended) => match extended {
                 ExtendedMessage::Handshake(_) => Self::ExtendedHandshake,
                 ExtendedMessage::UtPex(_) | ExtendedMessage::I2pPex(_) => Self::Pex,
+                // The I2P DHT's PORT message.
+                ExtendedMessage::I2pDht(_) => Self::Port,
                 ExtendedMessage::UtMetadata(_) => Self::Metadata,
                 ExtendedMessage::UtHolepunch(_) => Self::Holepunch,
                 ExtendedMessage::UploadOnly(_) => Self::UploadOnly,
@@ -197,7 +199,8 @@ counted! {
         Timeout => "timeout",
         /// The connect did not complete.
         ConnectFailed => "connect_failed",
-        /// Our own settings turned the connect away.
+        /// Our own side turned the connect away: its settings, its uTP
+        /// socket, or its I2P router or route.
         NotAllowed => "not_allowed",
         /// A read or write of the open transport failed.
         Io => "io",
@@ -346,6 +349,8 @@ counted! {
         /// The torrent's own list: added with it, or saved by a restart.
         ResumeData => "resume_data",
         Incoming => "incoming",
+        /// The operator, by hand.
+        Operator => "operator",
     }
 }
 
@@ -358,6 +363,7 @@ impl PeerSource {
             PeerSourceFlag::Lsd => Self::Lsd,
             PeerSourceFlag::ResumeData => Self::ResumeData,
             PeerSourceFlag::Incoming => Self::Incoming,
+            PeerSourceFlag::Operator => Self::Operator,
         }
     }
 }
@@ -994,8 +1000,11 @@ mod tests {
             (Some(Error::TorrentIsNotLive), "closed"),
             (Some(Error::PeerDisconnected), "peer_closed"),
             (Some(Error::PeerDisconnectedReadingHandshake), "peer_closed"),
-            (Some(Error::Timeout("reading")), "timeout"),
-            (Some(Error::ConnectTimeout("connecting")), "timeout"),
+            (Some(Error::Timeout(crate::IoStep::Reading)), "timeout"),
+            (
+                Some(Error::ConnectTimeout(crate::ConnectStep::Connecting)),
+                "timeout",
+            ),
             (Some(Error::TcpConnect(io())), "connect_failed"),
             (Some(Error::TcpDisabled), "not_allowed"),
             (Some(Error::Read(io())), "io"),

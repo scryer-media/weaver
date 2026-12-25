@@ -350,10 +350,13 @@ fn piece(total_pieces: u32, index: u32) -> ValidPieceIndex {
         .unwrap()
 }
 
+// libtorrent `peer_connection::announce_piece` with `send_redundant_have` on,
+// its default; `bt_peer_connection::write_have` leaves a piece completed
+// before the bitfield is written to that bitfield.
 #[test]
-fn a_completed_piece_is_announced_to_every_live_peer_that_lacks_it() {
+fn a_completed_piece_is_announced_to_every_peer_whose_connection_has_opened() {
     let peers = make_peer_states();
-    let (_silent, mut silent_rx) = add_live_peer(&peers, "127.0.0.1:1234");
+    let (silent, mut silent_rx) = add_live_peer(&peers, "127.0.0.1:1234");
     let (seeder, mut seeder_rx) = add_live_peer(&peers, "127.0.0.2:1235");
     let (leecher, mut leecher_rx) = add_live_peer(&peers, "127.0.0.3:1236");
     peers
@@ -362,13 +365,21 @@ fn a_completed_piece_is_announced_to_every_live_peer_that_lacks_it() {
     peers
         .update_bitfield(leecher.into(), empty_bitfield())
         .unwrap();
+    let (opening, mut opening_rx) = add_live_peer(&peers, "127.0.0.4:1237");
+    for addr in [silent, seeder, leecher] {
+        assert!(!peers.first_bitfield(addr.into(), || false));
+    }
 
     peers.announce_have(piece(u32::try_from(TOTAL_PIECES).unwrap(), 3));
 
-    // The peer that sent no bitfield has nothing, so it is told.
     assert_eq!(haves_queued(&mut silent_rx), vec![3]);
     assert_eq!(haves_queued(&mut leecher_rx), vec![3]);
-    assert_eq!(haves_queued(&mut seeder_rx), Vec::<u32>::new());
+    assert_eq!(haves_queued(&mut seeder_rx), vec![3]);
+    assert_eq!(haves_queued(&mut opening_rx), Vec::<u32>::new());
+
+    assert!(!peers.first_bitfield(opening.into(), || false));
+    peers.announce_have(piece(u32::try_from(TOTAL_PIECES).unwrap(), 2));
+    assert_eq!(haves_queued(&mut opening_rx), vec![2]);
 }
 
 #[test]
@@ -377,7 +388,8 @@ fn a_peer_that_falls_behind_still_learns_every_completed_piece() {
     // before the peer's writer reads a single one.
     const PIECES: u32 = 1000;
     let peers = make_peer_states();
-    let (_slow, mut slow_rx) = add_live_peer(&peers, "127.0.0.1:1234");
+    let (slow, mut slow_rx) = add_live_peer(&peers, "127.0.0.1:1234");
+    peers.first_bitfield(slow.into(), || false);
 
     for index in 0..PIECES {
         peers.announce_have(piece(PIECES, index));

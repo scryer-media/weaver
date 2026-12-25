@@ -5,6 +5,7 @@ use crate::post_processing::database::PostprocDatabase;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::BTreeSet;
 use std::io::Read;
+use weaver_server_db::persistence::WriteLabel;
 
 use super::model::{EventScriptSettings, ScriptEventLabel, ScriptKind, ScriptResult, ScriptStatus};
 use super::run_metrics::RetentionAction;
@@ -150,12 +151,14 @@ async fn trim_all_tx(tx: &mut SqlTx<'_>, limits: &EventScriptSettings) -> Result
     )
     .await?;
     let orphans = tx.execute(
-        "DELETE FROM script_outputs WHERE
+        "DELETE FROM script_outputs WHERE handler = 'script' AND (
             (job_id IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM active_jobs WHERE active_jobs.job_id = script_outputs.job_id)
-             AND NOT EXISTS (SELECT 1 FROM job_history WHERE job_history.job_id = script_outputs.job_id))
+             AND NOT EXISTS (SELECT 1 FROM job_history WHERE job_history.job_id = script_outputs.job_id)
+             AND NOT EXISTS (SELECT 1 FROM torrents WHERE torrents.job_id = script_outputs.job_id)
+             AND NOT EXISTS (SELECT 1 FROM upload_jobs WHERE upload_jobs.id = script_outputs.job_id))
             OR (job_id IS NULL AND event LIKE 'feed:%'
-                AND NOT EXISTS (SELECT 1 FROM rss_feeds WHERE script_outputs.event = 'feed:' || CAST(rss_feeds.id AS TEXT)))",
+                AND NOT EXISTS (SELECT 1 FROM rss_feeds WHERE script_outputs.event = 'feed:' || CAST(rss_feeds.id AS TEXT))))",
         &[],
     ).await?;
     let trimmed = tx
@@ -167,7 +170,7 @@ async fn trim_all_tx(tx: &mut SqlTx<'_>, limits: &EventScriptSettings) -> Result
                     PARTITION BY job_id, CASE WHEN job_id IS NULL THEN event ELSE NULL END
                     ORDER BY seq DESC
                 ) AS position
-            FROM script_outputs
+            FROM script_outputs WHERE handler = 'script'
         ), overflow AS (
             SELECT id, status,
                 SUM(CASE WHEN status IN ('failed', 'timed_out', 'cancelled', 'interrupted') THEN 1 ELSE 0 END)
@@ -249,7 +252,7 @@ impl<D: PostprocDatabase> PostProcessingOutputLocalQueries for D {
         let retention = super::run_metrics::RetentionTally::default();
         let committed = retention.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "retain_script_output", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RetainScriptOutput, |tx| {
                 let mut result = result.clone();
                 let output = output.clone();
                 let limits = limits.clone();
@@ -268,8 +271,10 @@ impl<D: PostprocDatabase> PostProcessingOutputLocalQueries for D {
                         && tx.fetch_optional("SELECT id FROM rss_feeds WHERE id = {}", &[SqlArg::I64(id as i64)]).await?.is_none() {
                         return Ok(result);
                     }
+                    // A job's runs are kept while it is in the queue, a live
+                    // torrent, in history or an upload.
                     if let Some(job_id) = job_id
-                        && tx.fetch_optional("SELECT job_id FROM active_jobs WHERE job_id = {} UNION ALL SELECT job_id FROM job_history WHERE job_id = {} LIMIT 1", &[SqlArg::I64(job_id), SqlArg::I64(job_id)]).await?.is_none() {
+                        && tx.fetch_optional("SELECT job_id FROM active_jobs WHERE job_id = {} UNION ALL SELECT job_id FROM job_history WHERE job_id = {} UNION ALL SELECT job_id FROM torrents WHERE job_id = {} UNION ALL SELECT id FROM upload_jobs WHERE id = {} LIMIT 1", &[SqlArg::I64(job_id), SqlArg::I64(job_id), SqlArg::I64(job_id), SqlArg::I64(job_id)]).await?.is_none() {
                         return Ok(result);
                     }
                     let stored_bytes = output.len() as i64;
@@ -283,8 +288,8 @@ impl<D: PostprocDatabase> PostProcessingOutputLocalQueries for D {
                     // A download's runs are kept together; runs that belong to
                     // no download are kept per kind of event.
                     let rows = match job_id {
-                        Some(job_id) => tx.fetch_all("SELECT id, status FROM script_outputs WHERE job_id = {} ORDER BY seq DESC", &[SqlArg::I64(job_id)]).await?,
-                        None => tx.fetch_all("SELECT id, status FROM script_outputs WHERE job_id IS NULL AND event = {} ORDER BY seq DESC", &[SqlArg::Text(result.event.to_string())]).await?,
+                        Some(job_id) => tx.fetch_all("SELECT id, status FROM script_outputs WHERE handler = 'script' AND job_id = {} ORDER BY seq DESC", &[SqlArg::I64(job_id)]).await?,
+                        None => tx.fetch_all("SELECT id, status FROM script_outputs WHERE handler = 'script' AND job_id IS NULL AND event = {} ORDER BY seq DESC", &[SqlArg::Text(result.event.to_string())]).await?,
                     };
                     let runs = rows
                         .iter()
@@ -402,7 +407,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         let limits = self.post_processing_settings()?.event_scripts;
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "trim_script_outputs", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::TrimScriptOutputs, |tx| {
                 let limits = limits.clone();
                 Box::pin(async move { trim_all_tx(tx, &limits).await })
             })
@@ -417,7 +422,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         self.run_sql_blocking_read(async move {
             let row = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT output FROM script_outputs WHERE id = {} AND stored_bytes > 0",
+                "SELECT output FROM script_outputs WHERE handler = 'script' AND id = {} AND stored_bytes > 0",
                 &[SqlArg::Text(id)],
             )
             .await?;
@@ -432,7 +437,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         self.run_sql_blocking_read(async move {
             Ok(SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT id FROM script_outputs WHERE id = {} AND stored_bytes > 0",
+                "SELECT id FROM script_outputs WHERE handler = 'script' AND id = {} AND stored_bytes > 0",
                 &[SqlArg::Text(id)],
             )
             .await?
@@ -446,7 +451,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT id FROM script_outputs WHERE job_id = {} AND stored_bytes > 0",
+                "SELECT id FROM script_outputs WHERE handler = 'script' AND job_id = {} AND stored_bytes > 0",
                 &[SqlArg::I64(job_id)],
             )
             .await?
@@ -462,7 +467,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         let datastore = self.datastore();
         let job_id = i64::try_from(job_id).map_err(error)?;
         let results: Vec<ScriptResult> = self.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(datastore.read_exec(), "SELECT result_json FROM script_outputs WHERE job_id = {} ORDER BY seq DESC LIMIT 128", &[SqlArg::I64(job_id)]).await?.into_iter().map(|row| serde_json::from_str(&row.text("result_json")?).map_err(error)).collect()
+            SqlRuntime::fetch_all(datastore.read_exec(), "SELECT result_json FROM script_outputs WHERE handler = 'script' AND job_id = {} ORDER BY seq DESC LIMIT 128", &[SqlArg::I64(job_id)]).await?.into_iter().map(|row| serde_json::from_str(&row.text("result_json")?).map_err(error)).collect()
         })?;
         Ok(results
             .into_iter()
@@ -487,10 +492,8 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         let mut sql = String::from(
             "SELECT o.id, o.seq, o.job_id, o.stored_bytes, o.result_json, h.name AS job_name FROM script_outputs o LEFT JOIN job_history h ON h.job_id = o.job_id",
         );
-        if !conditions.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&conditions.join(" AND "));
-        }
+        sql.push_str(" WHERE ");
+        sql.push_str(&conditions.join(" AND "));
         sql.push_str(" ORDER BY o.seq DESC LIMIT {}");
         args.push(SqlArg::I64(i64::from(limit)));
         self.run_sql_blocking_read(async move {
@@ -520,10 +523,8 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         let datastore = self.datastore();
         let (conditions, args) = script_run_conditions(filter)?;
         let mut sql = String::from("SELECT COUNT(*) AS total FROM script_outputs o");
-        if !conditions.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&conditions.join(" AND "));
-        }
+        sql.push_str(" WHERE ");
+        sql.push_str(&conditions.join(" AND "));
         let total = self.run_sql_blocking_read(async move {
             match SqlRuntime::fetch_optional(datastore.read_exec(), &sql, &args).await? {
                 Some(row) => row.i64("total"),
@@ -545,10 +546,8 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
             ..filter.clone()
         })?;
         let mut sql = String::from("SELECT o.status, COUNT(*) AS total FROM script_outputs o");
-        if !conditions.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&conditions.join(" AND "));
-        }
+        sql.push_str(" WHERE ");
+        sql.push_str(&conditions.join(" AND "));
         sql.push_str(" GROUP BY o.status");
         self.run_sql_blocking_read(async move {
             let mut counts = Vec::new();
@@ -567,7 +566,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
 fn script_run_conditions(
     filter: &ScriptRunFilter,
 ) -> Result<(Vec<&'static str>, Vec<SqlArg>), StateError> {
-    let mut conditions = Vec::new();
+    let mut conditions = vec!["o.handler = 'script'"];
     let mut args = Vec::new();
     if let Some(job_id) = filter.job_id {
         conditions.push("o.job_id = {}");
@@ -584,6 +583,7 @@ fn script_run_conditions(
             ScriptKind::Scan => "o.event = 'scan'",
             ScriptKind::Scheduler => "o.event LIKE 'scheduler:%'",
             ScriptKind::Feed => "o.event LIKE 'feed:%'",
+            ScriptKind::Rule => "o.event = 'rule'",
         });
     }
     if let Some(status) = filter.status {

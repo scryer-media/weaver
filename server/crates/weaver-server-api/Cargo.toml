@@ -8,6 +8,14 @@ repository.workspace = true
 
 [dependencies]
 weaver-server-core = { path = "../weaver-server-core", default-features = false }
+weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
+weaver-server-import = { path = "../weaver-server-import" }
+weaver-server-rules = { path = "../weaver-server-rules" }
+weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
+weaver-server-rules-store = { path = "../weaver-server-rules-store" }
+weaver-rules = { workspace = true }
+weaver-i2p-router = { path = "../../../engines/weaver-i2p-router" }
 weaver-nntp = { path = "../../../engines/weaver-nntp" }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../../../engines/weaver-yenc", default-features = false }
@@ -31,6 +39,9 @@ async-stream = { version = "0.3", default-features = false }
 axum = { workspace = true }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+aws-lc-rs = { workspace = true }
+weaver-server-oidc = { path = "../weaver-server-oidc" }
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["test-util"] }
 serde_json = { workspace = true }
@@ -40,9 +51,15 @@ tempfile = { workspace = true }
 lzma-turbo = { workspace = true, features = ["enc"] }
 # The NZB archives the staging tests upload.
 zip = { workspace = true }
+# A share held in memory, for a posting job whose folder is on one.
+weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support"] }
 # A tracker rule's certificate and key, made in-test.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 # The loopback NNTP and HTTP sources the speed test tests run against.
 weaver-server-core = { path = "../weaver-server-core", default-features = false, features = ["test-support"] }
 # A posting job's frozen plan, decoded from its stored state.
 weaver-posting = { path = "../../../engines/weaver-posting" }
+# An I2P failure as its leg raises it and its tracker records it, read back
+# through the tracker's API row.
+weaver-torrent = { workspace = true }
+weaver-tunnel = { path = "../../../engines/weaver-tunnel" }

@@ -1165,10 +1165,10 @@ fn a_websocket_tracker_settles_a_fetch_as_any_tracker_does() {
         url: "http://tracker.example/announce".into(),
         last: Some(LastAnnounce {
             at: std::time::SystemTime::UNIX_EPOCH,
-            result: Err(AnnounceError {
-                kind: AnnounceErrorKind::Failed,
-                message: "refused".to_owned(),
-            }),
+            result: Err(AnnounceError::new(
+                AnnounceErrorKind::Failed,
+                anyhow::Error::msg("refused"),
+            )),
         }),
         ..Default::default()
     };
@@ -1185,7 +1185,9 @@ fn a_websocket_tracker_settles_a_fetch_as_any_tracker_does() {
 
         let unused = TrackerAnnounce {
             url: url.clone(),
-            not_used: Some(crate::tracker::TrackerUnused::Disabled),
+            unannounced: Some(crate::Unannounced::Rtc(
+                crate::tracker::TrackerUnused::Disabled,
+            )),
             ..Default::default()
         };
         assert_eq!(
@@ -1238,14 +1240,29 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
     let failed = || TrackerAnnounce {
         last: Some(LastAnnounce {
             at: std::time::SystemTime::UNIX_EPOCH,
-            result: Err(AnnounceError {
-                kind: AnnounceErrorKind::Failed,
-                message: "refused".to_owned(),
-            }),
+            result: Err(AnnounceError::new(
+                AnnounceErrorKind::Failed,
+                anyhow::Error::msg("refused"),
+            )),
         }),
         ..Default::default()
     };
     let unasked = TrackerAnnounce::default;
+    let awaiting = || TrackerAnnounce {
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Err(AnnounceError::new(
+                AnnounceErrorKind::AwaitsDestination,
+                anyhow::Error::msg("waiting"),
+            )),
+        }),
+        ..Default::default()
+    };
+    // Listed, and never announced to.
+    let unsupported = || TrackerAnnounce {
+        unannounced: Some(crate::Unannounced::UnsupportedProtocol),
+        ..Default::default()
+    };
 
     let none = std::collections::HashSet::new;
     let unable = |ports: &[u16]| {
@@ -1262,6 +1279,15 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
         (vec![failed(), unasked()], none(), true, Trackers),
         (vec![failed(), failed()], none(), true, Discovery),
         (vec![failed(), failed()], none(), false, Waiting),
+        // One waiting for our I2P destination is not asked yet.
+        (vec![awaiting()], none(), true, Trackers),
+        (vec![failed(), awaiting()], none(), true, Trackers),
+        (vec![awaiting()], none(), false, Trackers),
+        (vec![answered(&[]), awaiting()], none(), true, Discovery),
+        // A tracker never announced to is not waited on.
+        (vec![unsupported()], none(), true, Discovery),
+        (vec![failed(), unsupported()], none(), true, Discovery),
+        (vec![unasked(), unsupported()], none(), true, Trackers),
         (vec![answered(&[])], none(), true, Discovery),
         (vec![answered(&[]), unasked()], none(), false, Waiting),
         (vec![answered(&[1])], none(), true, Trackers),

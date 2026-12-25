@@ -809,14 +809,12 @@ impl Probe {
                                 tokio::time::timeout(stage.budget(), last.reach()),
                             ))
                             .await;
-                        let said = match &reached {
-                            Ok(Err(Stopped::Dial(error) | Stopped::Endpoint(error))) => {
-                                Some(error.to_string())
-                            }
+                        let failed = match &reached {
+                            Ok(Err(Stopped::Dial(error) | Stopped::Endpoint(error))) => Some(error),
                             _ => None,
                         };
                         let (host, port) = last.named();
-                        resolution = recording.finish(host, port, said.as_deref());
+                        resolution = recording.finish(host, port, failed);
                         match reached {
                             Ok(Ok((pass, source, member))) => {
                                 picked = member;

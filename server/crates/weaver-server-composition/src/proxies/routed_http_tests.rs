@@ -14,6 +14,7 @@ use axum::routing::get;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
+use weaver_tunnel::pipe::RungState;
 use weaver_tunnel::{TunnelError, TunnelStream};
 
 type Requests = Arc<Mutex<Vec<(String, String)>>>;
@@ -88,7 +89,7 @@ impl TunnelProvider for Mapped {
         self.dials.lock().unwrap().push((host.to_owned(), pinned));
         let stream = tokio::net::TcpStream::connect(self.origin)
             .await
-            .map_err(|e| TunnelError::Engine(e.to_string()))?;
+            .map_err(|e| weaver_tunnel::HopFault::Above(e.into()).engine())?;
         Ok(Box::new(stream))
     }
     fn describe(&self) -> String {
@@ -237,7 +238,7 @@ async fn a_redirect_to_a_private_address_is_refused_before_it_is_dialed() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, AttemptError::Destination(failure) if failure.message == "TEST destination address is not allowed" && failure.kind == FetchFailureKind::AddressRefused),
+        matches!(&error, AttemptError::Destination(failure) if failure.to_string() == "TEST destination address is not allowed" && failure.kind == FetchFailureKind::AddressRefused),
         "{error:?}"
     );
     assert_eq!(path.dials(), [("first.test".to_owned(), Vec::new())]);
@@ -315,7 +316,10 @@ async fn the_outbound_route_fails_closed_when_its_proxies_fail() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.message, "TEST request failed on all permitted routes");
+    assert_eq!(
+        error.to_string(),
+        "TEST request failed on all permitted routes"
+    );
     assert_eq!(
         proxy.targets.lock().unwrap().clone(),
         [("localhost".to_owned(), addr.port())]
@@ -327,7 +331,7 @@ async fn the_outbound_route_fails_closed_when_its_proxies_fail() {
 
 // What the Default outbound route's one leg shows: its rungs' states and
 // the leg's health.
-fn outbound_health(runtime: &ProxyRuntime) -> (Vec<&'static str>, LegHealthState) {
+fn outbound_health(runtime: &ProxyRuntime) -> (Vec<RungState>, LegHealthState) {
     let route = runtime
         .network
         .route(Consumer::Outbound, 1, Duration::from_secs(30))
@@ -411,7 +415,7 @@ async fn a_destination_that_drops_a_request_does_not_cool_the_route() {
         assert_eq!(error, "TEST request failed after its route connected");
         assert_eq!(
             outbound_health(&runtime),
-            (vec!["STANDBY"], LegHealthState::Up)
+            (vec![RungState::Standby], LegHealthState::Up)
         );
     }
     let response = outbound_fetch(&runtime, "http://origin.test/start", &options(true))
@@ -444,7 +448,7 @@ async fn an_unreachable_proxy_cools_its_rung() {
         .await
         .unwrap_err();
     assert_eq!(error, "TEST request failed on all permitted routes");
-    assert_eq!(outbound_health(&runtime).0, ["COOLDOWN"]);
+    assert_eq!(outbound_health(&runtime).0, [RungState::Cooldown]);
     assert_eq!(only.hosts(), ["origin.test"]);
     runtime.stop_all().await;
 }
@@ -530,12 +534,14 @@ impl TunnelProvider for StandIn {
             tokio::net::TcpStream::connect(addr)
                 .await
                 .map(|stream| Box::new(stream) as Box<dyn TunnelStream>)
-                .map_err(|e| TunnelError::Engine(e.to_string()))
+                .map_err(|e| weaver_tunnel::HopFault::Above(e.into()).engine())
         };
         match self.hosts.get(host).copied().unwrap_or(self.default) {
             Proxying::To(addr) => connect(addr).await,
             Proxying::Resets => Ok(Box::new(Resetting::default())),
-            Proxying::Down => Err(TunnelError::Engine("proxy unreachable".into())),
+            Proxying::Down => {
+                Err(weaver_tunnel::HopFault::Above("proxy unreachable".into()).engine())
+            }
             Proxying::Untrusted => {
                 let (near, far) = tokio::io::duplex(64 * 1024);
                 let (acceptor, _, _) = crate::speed_test::fixture::loopback_tls();
@@ -815,7 +821,10 @@ async fn a_request_reset_on_one_rung_is_carried_by_the_next() {
     assert_eq!(second.dials(), [("origin.test".to_owned(), 80)]);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     assert_eq!(requests(&log), [pair("/start", "origin.test")]);
     runtime.stop_all().await;
@@ -843,7 +852,7 @@ async fn a_reset_with_nothing_sent_back_fails_that_request_only() {
         assert_eq!(error, "TEST request failed after its route connected");
         assert_eq!(
             outbound_health(&runtime),
-            (vec!["STANDBY"], LegHealthState::Up)
+            (vec![RungState::Standby], LegHealthState::Up)
         );
     }
     let response = outbound_fetch(&runtime, "http://origin.test/start", &options(true))
@@ -885,7 +894,10 @@ async fn a_redirect_reset_on_one_rung_is_carried_by_the_next() {
     assert_eq!(second.hosts(), ["first.test", "second.test"]);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     assert_eq!(
         requests(&log),
@@ -921,7 +933,12 @@ fn assert_pool_uncharged(runtime: &ProxyRuntime) {
     assert_eq!(plan.races_failed, 0);
     for candidate in &plan.candidates {
         assert_eq!(candidate.failures, 0, "member {}", candidate.candidate);
-        assert_ne!(candidate.state, "SUSPECT", "member {}", candidate.candidate);
+        assert_ne!(
+            candidate.state,
+            weaver_nntp::candidate_plan::CandidateState::Suspect,
+            "member {}",
+            candidate.candidate
+        );
     }
 }
 
@@ -959,7 +976,10 @@ async fn a_destination_dropping_a_request_is_asked_once_per_rung() {
     assert_pool_uncharged(&runtime);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     runtime.stop_all().await;
     task.abort();
@@ -996,7 +1016,10 @@ async fn a_request_dropped_through_a_pool_is_carried_by_the_next_rung() {
     assert_pool_uncharged(&runtime);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     runtime.stop_all().await;
     dropping_task.abort();
@@ -1032,6 +1055,9 @@ async fn a_leg_changed_mid_dial(fetch: impl AsyncFnOnce(&ProxyRuntime) -> Result
     let moved_to = StandIn::new(Proxying::To(addr), &[]);
     let db = with_proxies(&[1, 2, 3]);
     db.insert_category(&weaver_server_settings::categories::CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         id: 1,
         name: "tv".into(),
@@ -1091,7 +1117,10 @@ async fn a_fetch_dials_no_more_of_a_leg_changed_under_it() {
         let url: reqwest::Url = "http://origin.test/start".parse().unwrap();
         let response =
             routed_fetch(runtime, TV, &url, &options(true), |request, _, _| request).await?;
-        Ok(String::from_utf8(read_body(response, 1024).await?).unwrap())
+        let body = read_body(response, 1024)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(String::from_utf8(body).unwrap())
     })
     .await;
 }
@@ -1133,7 +1162,7 @@ fn running_out_of_time_is_the_paths_until_its_dial_went_through() {
     let verdict = judge(timed_out(), None, true, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Carried(error) if error.message == "TEST request timed out after its route connected" && error.kind == FetchFailureKind::TimedOut),
+        matches!(&verdict.report, Report::Carried(error) if error.to_string() == "TEST request timed out after its route connected" && error.kind == FetchFailureKind::TimedOut),
         "{:?}",
         verdict.report
     );
@@ -1154,7 +1183,7 @@ fn a_request_sent_without_a_dial_through_is_the_paths() {
     let sent = || {
         Err(AttemptError::Sent {
             destination: "http://dropping.test:80".into(),
-            cause: "connection reset".into(),
+            cause: RequestFault::unsaid(),
         })
     };
     let verdict = judge(sent(), None, false, "TEST");
@@ -1167,7 +1196,7 @@ fn a_request_sent_without_a_dial_through_is_the_paths() {
     let verdict = judge(sent(), None, true, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Carried(error) if error.message == "TEST request failed after its route connected" && error.kind == FetchFailureKind::Connection),
+        matches!(&verdict.report, Report::Carried(error) if error.to_string() == "TEST request failed after its route connected" && error.kind == FetchFailureKind::Connection),
         "{:?}",
         verdict.report
     );
@@ -1221,7 +1250,10 @@ async fn a_destination_that_never_answers_on_one_rung_is_carried_by_the_next() {
     assert_eq!(second.hosts(), ["origin.test"]);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     assert_eq!(requests(&log), [pair("/start", "origin.test")]);
     runtime.stop_all().await;
@@ -1250,7 +1282,7 @@ async fn a_destination_that_never_answers_fails_that_request_only() {
     );
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY"], LegHealthState::Up)
+        (vec![RungState::Standby], LegHealthState::Up)
     );
     let response = outbound_fetch(&runtime, "http://origin.test/start", &options)
         .await
@@ -1296,7 +1328,7 @@ async fn a_destination_that_never_answers_is_asked_once_per_rung() {
     assert_pool_uncharged(&runtime);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY"], LegHealthState::Up)
+        (vec![RungState::Standby], LegHealthState::Up)
     );
     runtime.stop_all().await;
     drop(clock);
@@ -1323,19 +1355,54 @@ async fn a_dial_that_never_completes_cools_its_rung() {
         result.unwrap_err(),
         "TEST request failed on all permitted routes"
     );
-    assert_eq!(outbound_health(&runtime).0, ["COOLDOWN"]);
+    assert_eq!(outbound_health(&runtime).0, [RungState::Cooldown]);
     runtime.stop_all().await;
     task.abort();
     drop(clock);
 }
 
-// Every WARN event on this thread, as its fields.
+// Every WARN event on this thread, as its fields, from a subscriber set
+// once for the process: a callsite's interest is then the same whichever
+// thread meets it first, and each test hears only its own thread.
 #[derive(Clone, Default)]
 struct Warnings(Arc<Mutex<Vec<String>>>);
 
-impl tracing::Subscriber for Warnings {
+thread_local! {
+    static HEARING: std::cell::RefCell<Option<Warnings>> = const { std::cell::RefCell::new(None) };
+}
+
+impl Warnings {
+    // Hears this thread's WARN events until the guard drops.
+    fn hear() -> (Self, Hearing) {
+        static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        // Another subscriber in its place would hear nothing here, and a
+        // test that no warning names a secret would pass unheard: stop.
+        SET.get_or_init(|| {
+            tracing::subscriber::set_global_default(Capture)
+                .expect("Capture is this test binary's only global subscriber")
+        });
+        let warnings = Self::default();
+        HEARING.with(|hearing| *hearing.borrow_mut() = Some(warnings.clone()));
+        (warnings, Hearing)
+    }
+}
+
+struct Hearing;
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        HEARING.with(|hearing| *hearing.borrow_mut() = None);
+    }
+}
+
+struct Capture;
+
+impl tracing::Subscriber for Capture {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         *metadata.level() == tracing::Level::WARN
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::WARN)
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -1350,9 +1417,13 @@ impl tracing::Subscriber for Warnings {
                 let _ = write!(self.0, " {field}={value:?}");
             }
         }
-        let mut line = Line(String::new());
-        event.record(&mut line);
-        self.0.lock().unwrap().push(line.0);
+        HEARING.with(|hearing| {
+            if let Some(warnings) = hearing.borrow().as_ref() {
+                let mut line = Line(String::new());
+                event.record(&mut line);
+                warnings.0.lock().unwrap().push(line.0);
+            }
+        });
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
@@ -1362,8 +1433,7 @@ impl tracing::Subscriber for Warnings {
 // scheme, host and port only: no credentials, path or query.
 #[tokio::test]
 async fn a_reset_request_names_no_secret() {
-    let warnings = Warnings::default();
-    let _capture = tracing::subscriber::set_default(warnings.clone());
+    let (warnings, _hearing) = Warnings::hear();
     let only = StandIn::new(Proxying::Resets, &[]);
     let db = with_proxies(&[1]);
     let runtime = standing_in(&db, vec![ladder(100, vec![proxy(1)])], &[(1, &only)]);
@@ -1409,7 +1479,10 @@ async fn tls_verification_failed_through_a_proxy() {
     assert!(second.dials().is_empty());
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     runtime.stop_all().await;
 }
@@ -1436,7 +1509,10 @@ async fn a_tls_failure_that_is_not_the_certificates_goes_to_the_next_rung() {
     assert_eq!(second.dials(), [("origin.test".to_owned(), 443)]);
     assert_eq!(
         outbound_health(&runtime),
-        (vec!["STANDBY", "STANDBY"], LegHealthState::Up)
+        (
+            vec![RungState::Standby, RungState::Standby],
+            LegHealthState::Up
+        )
     );
     runtime.stop_all().await;
 }
@@ -1454,7 +1530,7 @@ async fn a_rung_whose_routed_lookup_fails_cools() {
         .await
         .unwrap_err();
     assert_eq!(error, "TEST request failed on all permitted routes");
-    assert_eq!(outbound_health(&runtime).0, ["COOLDOWN"]);
+    assert_eq!(outbound_health(&runtime).0, [RungState::Cooldown]);
     assert!(only.hosts().iter().all(|host| host == "192.0.2.53"));
     runtime.stop_all().await;
 }
@@ -1592,7 +1668,10 @@ async fn a_routed_client_fails_closed_when_its_proxies_fail() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.message, "TEST request failed on all permitted routes");
+    assert_eq!(
+        error.to_string(),
+        "TEST request failed on all permitted routes"
+    );
     assert_eq!(
         proxy.targets.lock().unwrap().clone(),
         [("localhost".to_owned(), addr.port())]
@@ -1656,7 +1735,7 @@ fn server_standing_in(
 fn running_legs(
     runtime: &ProxyRuntime,
     consumer: Consumer,
-) -> Vec<(Vec<&'static str>, LegHealthState, u16)> {
+) -> Vec<(Vec<RungState>, LegHealthState, u16)> {
     let route = runtime
         .network
         .live_routes()
@@ -1684,7 +1763,9 @@ async fn lookup(
     position: usize,
 ) -> Result<PublicAddress, String> {
     let url = "http://lookup.test/cdn-cgi/trace".parse().unwrap();
-    leg_public_address(runtime, consumer, position, &url, &options(true)).await
+    leg_public_address(runtime, consumer, position, &url, &options(true))
+        .await
+        .map_err(|fault| fault.to_string())
 }
 
 // A server's running leg carries the lookup, and the address on the
@@ -1849,7 +1930,7 @@ fn a_failed_lookup_and_a_refused_redirect_keep_their_kinds() {
         verdict.report
     );
     let verdict = judge(
-        Err(AttemptError::Answered("too many redirects".into())),
+        Err(AttemptError::Answered(RedirectFault::TooMany)),
         None,
         true,
         "TEST",
@@ -1858,7 +1939,7 @@ fn a_failed_lookup_and_a_refused_redirect_keep_their_kinds() {
         panic!("a refused redirect ends the fetch");
     };
     assert_eq!(failure.kind, FetchFailureKind::Redirect);
-    assert_eq!(failure.message, "too many redirects");
+    assert_eq!(failure.to_string(), "too many redirects");
 }
 
 fn provider_request(
@@ -1898,7 +1979,7 @@ async fn a_provider_host_resolving_to_a_local_address_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_ADDRESS_REFUSED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_ADDRESS_REFUSED");
         assert_eq!(refusal.params()["host"], "localhost");
     }
     runtime.stop_all().await;
@@ -1935,7 +2016,7 @@ async fn a_provider_that_drops_the_connection_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_FAILED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_CONNECTION_FAILED");
     }
     runtime.stop_all().await;
     task.abort();
@@ -1972,8 +2053,359 @@ async fn a_provider_that_refuses_the_connection_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_REFUSED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_CONNECTION_REFUSED");
     }
     runtime.stop_all().await;
     drop(held);
+}
+
+fn sign_in_request(url: String, limit: usize) -> weaver_server_oidc::OidcRequest {
+    weaver_server_oidc::OidcRequest {
+        url: url.parse().unwrap(),
+        body: weaver_server_oidc::RequestBody::Form(weaver_server_oidc::Secret::new("a=b")),
+        authorization: Some(weaver_server_oidc::Secret::new("Basic abc")),
+        limit,
+    }
+}
+
+// A sign-in request goes over its own route, keeps a redirect as an answer,
+// and stops reading at the caller's limit.
+#[tokio::test]
+async fn a_sign_in_request_is_sent_once_and_read_within_its_limit() {
+    use weaver_server_net_runtime::sign_in::RoutedOidcHttp;
+    use weaver_server_oidc::{OidcHttp, TransportError};
+    type Seen = Arc<Mutex<Vec<(String, HashMap<String, String>, String)>>>;
+    let seen = Seen::default();
+    let log = seen.clone();
+    let app = Router::new().fallback(axum::routing::any(
+        move |uri: axum::http::Uri, headers: HeaderMap, body: String| {
+            let log = log.clone();
+            async move {
+                let headers = headers
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+                    .collect();
+                log.lock()
+                    .unwrap()
+                    .push((uri.path().to_owned(), headers, body));
+                match uri.path() {
+                    "/moved" => {
+                        (StatusCode::FOUND, [(header::LOCATION, "/answer")]).into_response()
+                    }
+                    _ => {
+                        ([(header::CONTENT_TYPE, "application/json")], "0123456789").into_response()
+                    }
+                }
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let runtime = direct_runtime();
+    let http = RoutedOidcHttp::new(runtime.clone(), None).unwrap();
+
+    let answer = http
+        .send(sign_in_request(format!("http://{addr}/answer"), 10))
+        .await
+        .unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+    assert_eq!(answer.body, b"0123456789");
+    let moved = http
+        .send(sign_in_request(format!("http://{addr}/moved"), 10))
+        .await
+        .unwrap();
+    assert_eq!(moved.status, 302);
+    assert_eq!(
+        http.send(sign_in_request(format!("http://{addr}/answer"), 9))
+            .await
+            .unwrap_err(),
+        TransportError::TooLarge
+    );
+    {
+        let seen = seen.lock().unwrap();
+        let paths: Vec<_> = seen.iter().map(|(path, ..)| path.as_str()).collect();
+        assert_eq!(paths, ["/answer", "/moved", "/answer"]);
+        let (_, headers, body) = &seen[0];
+        assert_eq!(body, "a=b");
+        assert_eq!(headers["accept"], "application/json");
+        assert_eq!(headers["authorization"], "Basic abc");
+        assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
+    }
+
+    runtime.set_allow_private_network(false);
+    assert_eq!(
+        http.send(sign_in_request(format!("http://{addr}/answer"), 10))
+            .await
+            .unwrap_err(),
+        TransportError::AddressRefused
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A sign-in route whose proxy is down reaches the provider by no other way.
+#[tokio::test]
+async fn a_sign_in_route_that_is_down_fails_closed() {
+    use weaver_server_net_runtime::sign_in::RoutedOidcHttp;
+    use weaver_server_oidc::{OidcHttp, TransportError};
+    let (addr, log, task) = origin().await;
+    let proxy = weaver_tunnel::test_support::proxy::ProxyServerDouble::start(
+        weaver_tunnel::transport::TransportKind::Socks5,
+        None,
+        HashMap::new(),
+    )
+    .await;
+    let runtime = super::only_through(Consumer::SignIn, ProxyKind::Socks5, proxy.addr.port());
+    let http = RoutedOidcHttp::new(runtime.clone(), None).unwrap();
+    assert_eq!(
+        http.send(sign_in_request(
+            format!("http://localhost:{}/token", addr.port()),
+            10
+        ))
+        .await
+        .unwrap_err(),
+        TransportError::Unreachable
+    );
+    assert_eq!(
+        proxy.targets.lock().unwrap().clone(),
+        [("localhost".to_owned(), addr.port())]
+    );
+    assert!(requests(&log).is_empty());
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A provider behind a private authority is trusted only once its
+// certificate is given, and only a readable certificate is taken.
+#[tokio::test]
+async fn a_sign_in_request_trusts_the_authority_it_is_given() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls;
+    use weaver_server_net_runtime::sign_in::{RoutedOidcHttp, UnreadableCertificates};
+    use weaver_server_oidc::{OidcHttp, TransportError};
+    let certificate = weaver_tunnel::test_support::tls::loopback_certificate();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![certificate.cert_der.clone().into()],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(certificate.key_pkcs8_der.clone().into()),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            // A client that refuses the certificate ends the handshake.
+            let Ok(mut stream) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"a=b") {
+                if stream.read_buf(&mut request).await.unwrap() == 0 {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+        }
+    });
+    let runtime = direct_runtime();
+    let url = format!("https://{addr}/token");
+    let stranger = RoutedOidcHttp::new(runtime.clone(), None).unwrap();
+    assert_eq!(
+        stranger
+            .send(sign_in_request(url.clone(), 10))
+            .await
+            .unwrap_err(),
+        TransportError::Tls
+    );
+    let trusting = RoutedOidcHttp::new(runtime.clone(), Some(&certificate.cert_pem)).unwrap();
+    assert_eq!(
+        trusting.send(sign_in_request(url, 10)).await.unwrap().body,
+        b"ok"
+    );
+    for unreadable in ["", "not a certificate"] {
+        assert!(matches!(
+            RoutedOidcHttp::new(runtime.clone(), Some(unreadable)),
+            Err(UnreadableCertificates)
+        ));
+    }
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A fetch that failed says whether its destination may have been asked: not
+// while no connection was made, and so once one was, or once an answer led
+// to a hop that could not be reached.
+#[tokio::test]
+async fn a_failed_fetch_says_whether_it_left() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // The port of a connection this test holds open: nothing listens on it.
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let refusing = held.local_addr().unwrap();
+    let (dropping, _, dropping_task) = dropping().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let leading = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let answer = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{refusing}/\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    for (address, asked) in [(refusing, false), (dropping, true), (leading, true)] {
+        let url = format!("http://{address}/").parse().unwrap();
+        let failure = routed_fetch(
+            &runtime,
+            Consumer::Outbound,
+            &url,
+            &options(true),
+            |request, _, _| request,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.asked, asked, "{failure:?}");
+        assert_eq!(failure.never_left(), !asked, "{failure:?}");
+    }
+    runtime.stop_all().await;
+    task.abort();
+    dropping_task.abort();
+}
+
+fn told(url: &str) -> RoutedRequest {
+    RoutedRequest {
+        label: "TEST",
+        method: http::Method::POST,
+        url: url.parse().unwrap(),
+        headers: HeaderMap::from_iter([(
+            header::HeaderName::from_static("x-kept"),
+            header::HeaderValue::from_static("as sent"),
+        )]),
+        body: "a body".into(),
+        timeout: Duration::from_secs(30),
+        user_agent: "weaver-test",
+    }
+}
+
+// A request arrives as it was made, and an answer that points elsewhere is
+// the answer.
+#[tokio::test]
+async fn a_routed_send_arrives_whole_and_follows_nothing() {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let log = got.clone();
+    let app = Router::new().fallback(
+        move |uri: axum::http::Uri, headers: HeaderMap, body: String| async move {
+            log.lock()
+                .unwrap()
+                .push((uri.path().to_owned(), headers, body));
+            (
+                StatusCode::TEMPORARY_REDIRECT,
+                [(header::LOCATION, "/elsewhere")],
+            )
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let db = Database::open_in_memory().unwrap();
+    let runtime = ProxyRuntime::new(db, tokio::runtime::Handle::current()).unwrap();
+    let request = told(&format!("http://{addr}/start"));
+    let reply = routed_send(&runtime, Consumer::Outbound, &request)
+        .await
+        .unwrap();
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(reply.headers[header::LOCATION], "/elsewhere");
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 1);
+    let (path, headers, body) = &got[0];
+    assert_eq!((path.as_str(), body.as_str()), ("/start", "a body"));
+    assert_eq!(headers["x-kept"], "as sent");
+    assert_eq!(headers[header::USER_AGENT], "weaver-test");
+    task.abort();
+}
+
+// A route that is down carries nothing, and says so.
+#[tokio::test]
+async fn a_routed_send_never_leaves_beside_its_route() {
+    let (addr, log, task) = origin().await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let runtime = outbound_only_through(ProxyKind::Socks5, port);
+    let request = told(&format!("http://{addr}/start"));
+    let failure = routed_send(&runtime, Consumer::Outbound, &request)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure.kind, FetchFailureKind::NoRoute);
+    assert_eq!(failure.at, FailedAt::Route);
+    assert!(failure.never_left());
+    assert!(requests(&log).is_empty());
+    runtime.stop_all().await;
+    task.abort();
+}
+
+async fn told_failure(runtime: &ProxyRuntime, request: &RoutedRequest) -> FetchFailure {
+    routed_send(runtime, Consumer::Outbound, request)
+        .await
+        .err()
+        .unwrap()
+}
+
+// A receiver that refuses the connection failed on a route that was open.
+#[tokio::test]
+async fn a_receiver_that_refuses_a_routed_send_is_the_one_at_fault() {
+    // The port of a connection this test holds open: nothing listens on it.
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let runtime = direct_runtime();
+    let request = told(&format!("http://{}/", held.local_addr().unwrap()));
+    let failure = told_failure(&runtime, &request).await;
+    assert_eq!(failure.kind, FetchFailureKind::Refused);
+    assert_eq!(failure.at, FailedAt::Destination);
+    assert!(failure.never_left());
+    runtime.stop_all().await;
+}
+
+// So has one that takes the request and says nothing.
+#[tokio::test]
+async fn a_receiver_that_never_answers_a_routed_send_is_the_one_at_fault() {
+    // Its connections wait in the backlog, never accepted.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let runtime = direct_runtime();
+    let request = RoutedRequest {
+        timeout: Duration::from_millis(1),
+        ..told(&format!("http://{}/", listener.local_addr().unwrap()))
+    };
+    let failure = told_failure(&runtime, &request).await;
+    assert_eq!(failure.kind, FetchFailureKind::TimedOut);
+    assert_eq!(failure.at, FailedAt::Destination);
+    assert!(!failure.never_left());
+    runtime.stop_all().await;
 }

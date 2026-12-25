@@ -18,26 +18,31 @@ test-support = [
     "weaver-server-speedtest/test-support",
     "weaver-server-torrent-store/test-support",
     "weaver-tunnel/test-support",
+    "smb-share/test-support",
     "weaver-nntp/test-support",
 ]
 
 [dependencies]
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-history = { path = "../weaver-server-history" }
 weaver-server-ingest = { path = "../weaver-server-ingest" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
 weaver-server-net = { path = "../weaver-server-net" }
+weaver-server-oidc = { path = "../weaver-server-oidc" }
 weaver-server-postproc = { path = "../weaver-server-postproc" }
 weaver-server-rss = { path = "../weaver-server-rss" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-speedtest = { path = "../weaver-server-speedtest" }
 weaver-server-torrent-store = { path = "../weaver-server-torrent-store" }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel" }
+weaver-i2p-router = { path = "../../../engines/weaver-i2p-router" }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../../../engines/weaver-yenc", default-features = false }
 weaver-torrent = { workspace = true }
+smb-share = { workspace = true }
 async-trait = "0.1"
 bytes = { workspace = true }
 chrono = { workspace = true }
@@ -59,4 +64,7 @@ crypto-bigint = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# `test-util` for the paused clock.
+tokio = { workspace = true, features = ["test-util"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }
+smb-share = { workspace = true, features = ["test-support"] }

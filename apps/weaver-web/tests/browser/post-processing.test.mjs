@@ -116,9 +116,6 @@ test("event script limits are a section of the configuration and save with the r
       name: "Event scripts and output retention",
       exact: true,
     });
-    await events
-      .getByText("a download's queue events run one at a time", { exact: true })
-      .waitFor();
     const limit = (name) =>
       events.getByRole("spinbutton", { name, exact: true });
     for (const [name, value] of [
@@ -173,6 +170,88 @@ test("event script limits are a section of the configuration and save with the r
   }
 });
 
+test("a toolchain is downloaded on the line chosen, and one installed is upgraded, kept current or removed", async () => {
+  const asked = async (page) =>
+    (await daemon(page)).requests.map(({ name, variables }) => [
+      name,
+      variables,
+    ]);
+  let page = await open();
+  try {
+    const dialog = page.getByTestId("dialog-script-runtime-line");
+    // A row is a typed path or the downloaded toolchain, never both at once.
+    await page.getByTestId("script-runtime-download-GO").waitFor({
+      state: "detached",
+    });
+    await page.getByTestId("field-goInterpreterSource-option-managed").click();
+    await page
+      .getByTestId("field-goInterpreter")
+      .waitFor({ state: "detached" });
+    await page.getByTestId("script-runtime-download-GO").click();
+    await dialog.getByTestId("field-scriptRuntimeLine-selected-1.27").waitFor();
+    await dialog.getByTestId("confirm-accept").click();
+    await dialog.waitFor({ state: "detached" });
+    await page
+      .locator('[data-testid="script-runtime-GO"][data-state="INSTALLING"]')
+      .getByText("Downloading 25%")
+      .waitFor();
+    await page
+      .getByTestId("field-pythonInterpreterSource-option-managed")
+      .click();
+    await page.getByTestId("script-runtime-download-PYTHON").click();
+    // The newest line is chosen already.
+    await dialog.getByTestId("field-scriptRuntimeLine-selected-3.15").waitFor();
+    await shot(page, "python-lines");
+    await dialog.getByTestId("field-scriptRuntimeLine").click();
+    await page.getByTestId("field-scriptRuntimeLine-option-3.13").click();
+    await dialog.getByTestId("confirm-accept").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(await asked(page), [
+      ["CheckScriptRuntimes", { runtime: "GO" }],
+      [
+        "InstallScriptRuntime",
+        { runtime: "GO", line: { major: 1, minor: 27 } },
+      ],
+      ["CheckScriptRuntimes", { runtime: "PYTHON" }],
+      [
+        "InstallScriptRuntime",
+        { runtime: "PYTHON", line: { major: 3, minor: 13 } },
+      ],
+    ]);
+  } finally {
+    await page.close();
+  }
+  page = await open("?runtimes");
+  try {
+    const go = page.getByTestId("script-runtime-GO");
+    await go.getByTestId("script-runtime-upgrade-GO-1.26.12").waitFor();
+    await go.getByTestId("script-runtime-upgrade-GO-1.27.5").waitFor();
+    await shot(page, "toolchains");
+    // With auto-update on, the safe version is no longer the operator's to take.
+    await go.getByTestId("script-runtime-auto-update-GO").click();
+    await go
+      .getByTestId("script-runtime-upgrade-GO-1.26.12")
+      .waitFor({ state: "detached" });
+    await go.getByTestId("script-runtime-upgrade-GO-1.27.5").click();
+    await go
+      .getByTestId("script-runtime-version-GO")
+      .getByText("1.27.5")
+      .waitFor();
+    await go.getByTestId("script-runtime-remove-GO").click();
+    await page.getByTestId("confirm-accept").click();
+    await page.getByTestId("script-runtime-download-GO").waitFor();
+    assert.deepEqual(await asked(page), [
+      ["SetScriptRuntimeAutoUpdate", { runtime: "GO", enabled: true }],
+      ["UpgradeScriptRuntime", { runtime: "GO", version: "1.27.5" }],
+      ["RemoveScriptRuntime", { runtime: "GO" }],
+    ]);
+    // The path typed is kept apart from the toolchain.
+    assert.equal((await stored(page)).goInterpreter, null);
+  } finally {
+    await page.close();
+  }
+});
+
 test("when instances for every category run is a setting saved with the rest of the configuration", async () => {
   const page = await open();
   try {
@@ -183,12 +262,6 @@ test("when instances for every category run is a setting saved with the rest of 
       exact: true,
     });
     const choice = action(execution, "Global scripts run");
-    await execution
-      .getByText(
-        "A global script is a job with no category of its own, and runs ahead of a category's own. This decides whether it also runs for a download whose category has scripts.",
-        { exact: true },
-      )
-      .waitFor();
     await choice.getByText(always, { exact: true }).waitFor();
     await choice.click();
     assert.deepEqual(await page.getByRole("menuitemradio").allTextContents(), [
@@ -214,6 +287,92 @@ test("when instances for every category run is a setting saved with the rest of 
   }
 });
 
+test("on a Linux server, scripts can be held to the sandbox and given more folders", async () => {
+  const elsewhere = await open();
+  try {
+    await elsewhere
+      .getByRole("region", { name: "Execution", exact: true })
+      .waitFor();
+    assert.equal(
+      await elsewhere
+        .getByRole("region", { name: "Sandbox", exact: true })
+        .count(),
+      0,
+    );
+  } finally {
+    await elsewhere.close();
+  }
+  const page = await open("?linux");
+  try {
+    const sandbox = page.getByRole("region", { name: "Sandbox", exact: true });
+    const folders = sandbox.getByRole("textbox", {
+      name: "Extra folders",
+      exact: true,
+    });
+    await folders.waitFor();
+    assert.equal(await folders.inputValue(), "/srv/library");
+    const confine = sandbox.getByRole("switch", {
+      name: "Sandbox scripts",
+      exact: true,
+    });
+    const required = sandbox.getByRole("switch", {
+      name: "Require sandbox",
+      exact: true,
+    });
+    const save = async () => {
+      await page
+        .getByRole("button", { name: "Save changes", exact: true })
+        .click();
+      await status(page, "Saved").waitFor();
+      return stored(page);
+    };
+    assert.equal(await confine.getAttribute("aria-checked"), "true");
+    await required.click();
+    await folders.fill("/srv/library\n\n  /srv/logs \n");
+    const saved = await save();
+    assert.equal(saved.confineScripts, true);
+    assert.equal(saved.requireConfinement, true);
+    assert.deepEqual(saved.confinementPaths, ["/srv/library", "/srv/logs"]);
+    await shot(page, "sandbox");
+
+    // Off, there is nothing to require and nowhere to add a folder to.
+    await confine.click();
+    assert.equal(await required.isDisabled(), true);
+    assert.equal(await required.getAttribute("aria-checked"), "false");
+    assert.equal(await folders.isDisabled(), true);
+    await shot(page, "sandbox-off");
+    const off = await save();
+    assert.equal(off.confineScripts, false);
+    assert.equal(off.requireConfinement, false);
+    assert.deepEqual(off.confinementPaths, ["/srv/library", "/srv/logs"]);
+    await confine.click();
+    assert.equal(await required.isDisabled(), false);
+    assert.equal(await folders.isDisabled(), false);
+  } finally {
+    await page.close();
+  }
+});
+
+test("only a run the host failed to sandbox is marked for it", async () => {
+  for (const [query, script] of [
+    ["?job", "Notify"],
+    ["?runs", "intake.py"],
+  ]) {
+    const page = await open(query);
+    try {
+      const marks = page.getByTestId("script-run-unconfined");
+      await marks.first().waitFor();
+      assert.deepEqual(await marks.allTextContents(), ["Unconfined"]);
+      const named = page
+        .locator("div", { has: marks })
+        .filter({ hasText: script });
+      assert.ok((await named.count()) > 0);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
 test("a retention limit lowered below what is saved warns that saving deletes runs", async () => {
   const page = await open();
   try {
@@ -226,18 +385,6 @@ test("a retention limit lowered below what is saved warns that saving deletes ru
     const warning =
       "Lowering this deletes the older runs of every download as soon as you save.";
     const warnings = events.getByText(warning, { exact: true });
-    await events
-      .getByText(
-        "How many of the newest runs are kept for each download, and for each scan, schedule or feed.",
-        { exact: true },
-      )
-      .waitFor();
-    await events
-      .getByText(
-        "Failed runs kept past that count for each download, so failures stay inspectable.",
-        { exact: true },
-      )
-      .waitFor();
     assert.equal(await warnings.count(), 0);
     const set = async (name, value) => {
       await limit(name).fill(value);
@@ -368,11 +515,6 @@ test("the scripts screen is one table of instances, under a heading for each thi
         header,
       );
     }
-    await table(page)
-      .getByText("jobs for every category run ahead of a category's own", {
-        exact: true,
-      })
-      .waitFor();
     assert.deepEqual(await headings(page), [
       "Post-processing",
       "Queue · NZB_ADDED",
@@ -463,9 +605,6 @@ test("the scripts screen is one table of instances, under a heading for each thi
         );
       }
     }
-    await group(page, "Feed")
-      .getByText("runs on the feeds it is attached to", { exact: true })
-      .waitFor();
     // An instance whose script has gone says so, and one its header has moved away from says that.
     for (const [name, line] of [
       ["Retired", "the script is no longer in the scripts directory"],
@@ -545,12 +684,7 @@ test("a file that could not be read as a script is named where a script is chose
       await unreadable(editor).getByText(text, { exact: true }).waitFor();
     // There are scripts to choose from, so nothing says there are none.
     assert.equal(
-      await editor
-        .getByText(
-          "No scripts found. Put one in the scripts directory, then refresh.",
-          { exact: true },
-        )
-        .count(),
+      await editor.getByText("No scripts found.", { exact: true }).count(),
       0,
     );
     await shot(page, "create-dialog-unreadable");
@@ -558,28 +692,6 @@ test("a file that could not be read as a script is named where a script is chose
     await editor.waitFor({ state: "detached" });
     // A saved job's editor is about its own script.
     assert.equal(await unreadable(await edit(page, "Notify")).count(), 0);
-  } finally {
-    await page.close();
-  }
-});
-
-test("the table says which way the instances for every category run", async () => {
-  const page = await open("?scripts&cascade");
-  try {
-    await table(page)
-      .getByText(
-        "jobs for every category run only when the category has none of its own",
-        { exact: true },
-      )
-      .waitFor();
-    assert.equal(
-      await table(page)
-        .getByText("jobs for every category run ahead of a category's own", {
-          exact: true,
-        })
-        .count(),
-      0,
-    );
   } finally {
     await page.close();
   }
@@ -599,12 +711,7 @@ test("a scripts directory that cannot be listed still shows every instance, and 
     // A job can still be started; its editor has no script to offer, so nothing can be saved.
     await action(table(page), "Add job").click();
     const editor = creator(page);
-    await editor
-      .getByText(
-        "No scripts found. Put one in the scripts directory, then refresh.",
-        { exact: true },
-      )
-      .waitFor();
+    await editor.getByText("No scripts found.", { exact: true }).waitFor();
     assert.equal(await action(editor, "Save").isDisabled(), true);
   } finally {
     await page.close();
@@ -625,12 +732,7 @@ test("with no jobs the table says so and offers the first, as the top bar always
     // It opens the new job's editor, which says there is no script for one to run yet.
     await action(table(page), "Add job").click();
     const editor = creator(page);
-    await editor
-      .getByText(
-        "No scripts found. Put one in the scripts directory, then refresh.",
-        { exact: true },
-      )
-      .waitFor();
+    await editor.getByText("No scripts found.", { exact: true }).waitFor();
     assert.equal(await action(editor, "Save").isDisabled(), true);
   } finally {
     await page.close();
@@ -713,12 +815,6 @@ test("a new instance starts from what the chosen script's header declares", asyn
     assert.equal(await secretBox(editor, "Key").isChecked(), true);
     // What the header calls plain is a value, with no box to make it a secret.
     assert.equal(await secretBox(editor, "Target").count(), 0);
-    await editor
-      .getByText(
-        "Linked from Settings · Scripts · Secrets. The script is given its value when it runs; it is never shown here.",
-        { exact: true },
-      )
-      .waitFor();
     await action(editor, "Key").click();
     assert.deepEqual(await page.getByRole("menuitemradio").allTextContents(), [
       "Choose a secret",
@@ -737,6 +833,7 @@ test("a new instance starts from what the chosen script's header declares", asyn
       "Scan",
       "Schedule",
       "Feed",
+      "Rule",
     ]);
     await page
       .getByRole("menuitemradio", { name: "Post-processing", exact: true })
@@ -823,6 +920,39 @@ test("a new instance starts from what the chosen script's header declares", asyn
   }
 });
 
+test("a job a rule runs has no event, categories or run times", async () => {
+  const page = await open("?scripts");
+  try {
+    await row(page, "Notify").waitFor();
+    await action(table(page), "Add job").click();
+    const editor = creator(page);
+    await pick(page, editor, "Script", "Cleanup · cleanup.sh");
+    await action(editor, "Script")
+      .getByText("Cleanup · cleanup.sh", { exact: true })
+      .waitFor();
+    await action(editor, "Categories").waitFor();
+    await pick(page, editor, "Trigger", "Rule");
+    await action(editor, "Categories").waitFor({ state: "detached" });
+    assert.equal(await action(editor, "Queue event").count(), 0);
+    assert.equal(await field(editor, "Run times").count(), 0);
+    await field(editor, "Job name").fill("Tidy up");
+    await action(editor, "Save").click();
+    await status(page, "Tidy up created").waitFor();
+    await rows(group(page, "Rule")).first().and(row(page, "Tidy up")).waitFor();
+    const { input } = (await daemon(page)).requests.at(-1).variables;
+    assert.equal(input.trigger, "RULE");
+    assert.equal(input.queueEvent, null);
+    assert.deepEqual(input.categories, []);
+    assert.deepEqual(input.schedule, {
+      days: [],
+      times: [],
+      runAtStartup: false,
+    });
+  } finally {
+    await page.close();
+  }
+});
+
 test("a queue instance names its event, and each input the header declares draws its own control", async () => {
   const page = await open("?scripts");
   try {
@@ -862,6 +992,7 @@ test("a queue instance names its event, and each input the header declares draws
       "JOB_DOWNLOADED",
       "JOB_DELETED",
       "ROUTE_UP",
+      "JOB_FINISHED",
     ]);
     await page
       .getByRole("menuitemradio", { name: "NZB_NAMED", exact: true })
@@ -957,6 +1088,7 @@ test("a queue instance names its event, and each input the header declares draws
       "JOB_DOWNLOADED",
       "JOB_DELETED",
       "ROUTE_UP",
+      "JOB_FINISHED",
     ]);
     await page
       .getByRole("menuitemradio", { name: "NZB_DOWNLOADED", exact: true })
@@ -1067,12 +1199,6 @@ test("a new job on the schedule is given when it runs, starting from the times i
     ]);
     assert.equal(await days.locator('[aria-pressed="true"]').count(), 0);
     assert.equal(await startup.isChecked(), false);
-    await editor
-      .getByText(
-        "Local time. HH:MM, or *:MM for every hour; separate several with commas.",
-        { exact: true },
-      )
-      .waitFor();
     await shot(page, "create-dialog-schedule");
 
     // What is not a time, and no time at all, are said before anything is created.
@@ -1278,10 +1404,7 @@ test("a secret input shows the secret it links and never its value, and can link
       .getByText("Notify token", { exact: true })
       .waitFor();
     await editor
-      .getByText(
-        "The service's access token. Linked from Settings · Scripts · Secrets. The script is given its value when it runs; it is never shown here.",
-        { exact: true },
-      )
+      .getByText("The service's access token.", { exact: true })
       .waitFor();
     await shot(page, "instance-editor-secret-linked");
     await field(editor, "Label").fill("renamed");
@@ -2297,13 +2420,7 @@ test("testing an instance runs it once against made-up inputs and applies nothin
     const dialog = testDialog(page, "Notify");
     const section = (name) => dialog.getByRole("region", { name, exact: true });
     await dialog.getByText("Running", { exact: true }).waitFor();
-    for (const text of [
-      "notify.py",
-      "The job as saved, run once against made-up inputs. Nothing the script asks for is applied.",
-      "Post-processing",
-      "5m",
-      "NZBGet",
-    ])
+    for (const text of ["notify.py", "Post-processing", "5m", "NZBGet"])
       assert.equal(
         await dialog.getByText(text, { exact: true }).count(),
         1,
@@ -2325,11 +2442,6 @@ test("testing an instance runs it once against made-up inputs and applies nothin
           text,
         );
     }
-    await section("Simulated inputs")
-      .getByText("made up for this run · the job's own inputs are left out", {
-        exact: true,
-      })
-      .waitFor();
     for (const text of [
       "/fixture/scratch/test-1",
       "weaver-test-download.nzb",
@@ -2363,11 +2475,7 @@ test("testing an instance runs it once against made-up inputs and applies nothin
         text,
       );
     await section("Run log").getByText("notified 1 recipient").waitFor();
-    for (const text of [
-      "[NZB] FINALDIR=/fixture/final",
-      "[NZB] MARK=GOOD",
-      "none of it was applied",
-    ]) {
+    for (const text of ["[NZB] FINALDIR=/fixture/final", "[NZB] MARK=GOOD"]) {
       assert.equal(
         await section("What the script asked for")
           .getByText(text, { exact: true })
@@ -2639,7 +2747,6 @@ test("the runs screen is one table of every run, newest first, with no way to cr
         1,
       );
     }
-    await runsTable(page).getByText("newest first", { exact: true }).waitFor();
     // A run is called by its script job, with the script file beside it.
     for (const [index, job, script, trigger, status, exitCode, duration] of [
       [
@@ -3097,6 +3204,7 @@ test("the trigger filter asks the daemon for one kind from its first page", asyn
       "Scan",
       "Schedule",
       "Feed",
+      "Rule",
     ];
     assert.equal(
       await page.getByRole("menuitemradio").count(),

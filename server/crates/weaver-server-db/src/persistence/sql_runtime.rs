@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use super::write_label::{ReadLabel, WriteLabel};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -173,12 +174,28 @@ pub fn max_rows_for_tx(tx: &SqlTx<'_>, binds_per_row: usize) -> usize {
     max_rows_for_engine(engine, binds_per_row)
 }
 
+/// Only callers with an independent way to check the committed state may
+/// use the tentative result after a lost PostgreSQL acknowledgement.
+pub enum Commit<T> {
+    Confirmed(T),
+    Unknown(T, StateError),
+}
+
+impl<T> Commit<T> {
+    pub fn confirmed(self) -> SqlResult<T> {
+        match self {
+            Self::Confirmed(value) => Ok(value),
+            Self::Unknown(_, error) => Err(error),
+        }
+    }
+}
+
 pub struct SqlRuntime;
 
 impl SqlRuntime {
     pub async fn run_serialized_sqlite<T, Op, Fut>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         mut op: Op,
     ) -> SqlResult<T>
     where
@@ -188,16 +205,16 @@ impl SqlRuntime {
     {
         let StoreDatastore::Sqlite { pool, writer_gate } = datastore else {
             return Err(StateError::Database(format!(
-                "operation `{op_name}` requires sqlite datastore"
+                "operation `{label}` requires sqlite datastore"
             )));
         };
 
         let started = Instant::now();
         let _guard = writer_gate.lock().await;
-        let result = run_with_sqlite_busy_retries(op_name, || op(pool.clone())).await;
+        let result = run_with_sqlite_busy_retries(label.as_str(), || op(pool.clone())).await;
         weaver_server_base::runtime::perf_probe::record_sql_op(
             "sqlite",
-            op_name,
+            label.as_str(),
             started.elapsed(),
         );
         result
@@ -209,7 +226,7 @@ impl SqlRuntime {
     )]
     pub async fn run_serialized_sqlite_connection<T, Op, Fut>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         op: Op,
     ) -> SqlResult<T>
     where
@@ -218,7 +235,7 @@ impl SqlRuntime {
     {
         let StoreDatastore::Sqlite { pool, writer_gate } = datastore else {
             return Err(StateError::Database(format!(
-                "operation `{op_name}` requires sqlite datastore"
+                "operation `{label}` requires sqlite datastore"
             )));
         };
 
@@ -228,7 +245,7 @@ impl SqlRuntime {
         let result = op(conn).await;
         weaver_server_base::runtime::perf_probe::record_sql_op(
             "sqlite",
-            op_name,
+            label.as_str(),
             started.elapsed(),
         );
         result
@@ -512,15 +529,58 @@ impl SqlRuntime {
         }
     }
 
+    pub async fn run_in_transaction<T, F>(
+        datastore: &StoreDatastore,
+        label: WriteLabel,
+        op: F,
+    ) -> SqlResult<T>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
+        Self::run_observed_transaction(datastore, label, op)
+            .await?
+            .confirmed()
+    }
+
+    pub async fn run_observed_transaction<T, F>(
+        datastore: &StoreDatastore,
+        label: WriteLabel,
+        op: F,
+    ) -> SqlResult<Commit<T>>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
+        Self::transaction(datastore, label, false, op).await
+    }
+
+    /// Identity and other restart-critical state must be durable before use.
+    /// Preserve the ordinary gate, conflict retries and commit error policy.
+    pub(crate) async fn run_durable_transaction<T, F>(
+        datastore: &StoreDatastore,
+        label: WriteLabel,
+        op: F,
+    ) -> SqlResult<T>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
+        Self::transaction(datastore, label, true, op)
+            .await?
+            .confirmed()
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "writer gate: this is the gate; the transaction begins and commits under it, Postgres has no writer gate"
     )]
-    pub async fn run_in_transaction<T, F>(
+    async fn transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
+        durable: bool,
         op: F,
-    ) -> SqlResult<T>
+    ) -> SqlResult<Commit<T>>
     where
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
@@ -530,10 +590,46 @@ impl SqlRuntime {
             StoreDatastore::Sqlite { pool, writer_gate } => {
                 let started = Instant::now();
                 let _guard = writer_gate.lock().await;
-                let result = run_with_sqlite_busy_retries(op_name, || {
+                let result = run_with_sqlite_busy_retries(label.as_str(), || {
                     let pool = pool.clone();
                     let op = &op;
                     async move {
+                        if durable {
+                            use sqlx::Connection;
+                            // SQLite only permits changing synchronous outside
+                            // a transaction. Hold the same gated connection
+                            // through commit. Cancellation can only strengthen
+                            // its policy and SQLx rolls back a dropped tx.
+                            let mut conn = pool.acquire().await.map_err(sqlite_write_err)?;
+                            let mut db = SqlConn::Sqlite(&mut conn);
+                            let sync = db
+                                .fetch_all("PRAGMA synchronous", &[])
+                                .await?
+                                .first()
+                                .ok_or_else(|| StateError::Database("missing synchronous".into()))?
+                                .i64("synchronous")?;
+                            if sync < 2 {
+                                db.execute("PRAGMA synchronous = FULL", &[]).await?;
+                            }
+                            let result = async {
+                                let mut tx =
+                                    SqlTx::Sqlite(conn.begin().await.map_err(sqlite_write_err)?);
+                                let result = op(&mut tx).await?;
+                                tx.commit().await?;
+                                Ok(result)
+                            }
+                            .await;
+                            if sync < 2 {
+                                let restore = if sync == 0 {
+                                    "PRAGMA synchronous = OFF"
+                                } else {
+                                    "PRAGMA synchronous = NORMAL"
+                                };
+                                // A failed restore cannot undo a durable commit.
+                                let _ = SqlConn::Sqlite(&mut conn).execute(restore, &[]).await;
+                            }
+                            return result;
+                        }
                         let mut tx = SqlTx::Sqlite(pool.begin().await.map_err(sqlite_write_err)?);
                         let result = {
                             let future = op(&mut tx);
@@ -546,10 +642,10 @@ impl SqlRuntime {
                 .await;
                 weaver_server_base::runtime::perf_probe::record_sql_op(
                     engine,
-                    op_name,
+                    label.as_str(),
                     started.elapsed(),
                 );
-                result
+                result.map(Commit::Confirmed)
             }
             StoreDatastore::Postgres { pool } => {
                 // Phase-aware retry. A begin/op failure applied nothing durable,
@@ -560,29 +656,34 @@ impl SqlRuntime {
                 // the server may have committed before the ack was lost — so
                 // re-running would duplicate plain INSERT batches. `op` is `Fn`,
                 // so re-invocation before commit is sound.
-                run_postgres_transaction_with_retries(op_name, || async {
+                run_postgres_transaction_with_retries(label.as_str(), || async {
                     let started = Instant::now();
                     let mut tx =
                         SqlTx::Postgres(pool.begin().await.map_err(|e| {
                             PostgresTxError::new(TxPhase::BeforeCommit, pg_db_err(e))
                         })?);
+                    if durable {
+                        tx.execute("SET LOCAL synchronous_commit = on", &[])
+                            .await
+                            .map_err(|e| PostgresTxError::new(TxPhase::BeforeCommit, e))?;
+                    }
                     let result = {
                         let future = op(&mut tx);
                         future
                             .await
                             .map_err(|e| PostgresTxError::new(TxPhase::BeforeCommit, e))?
                     };
-                    tx.commit()
-                        .await
-                        .map_err(|e| PostgresTxError::new(TxPhase::Commit, e))?;
+                    if let Err(error) = tx.commit().await {
+                        return postgres_commit_failure(label.as_str(), result, error);
+                    }
                     // Record the successful attempt's real duration only (retry
                     // sleeps and failed attempts are excluded).
                     weaver_server_base::runtime::perf_probe::record_sql_op(
                         engine,
-                        op_name,
+                        label.as_str(),
                         started.elapsed(),
                     );
-                    Ok(result)
+                    Ok(Commit::Confirmed(result))
                 })
                 .await
             }
@@ -601,7 +702,7 @@ impl SqlRuntime {
     )]
     pub async fn run_read_transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: ReadLabel,
         op: F,
     ) -> SqlResult<T>
     where
@@ -612,7 +713,7 @@ impl SqlRuntime {
         let started = Instant::now();
         let result = match datastore {
             StoreDatastore::Sqlite { pool, .. } => {
-                run_with_sqlite_busy_retries(op_name, || {
+                run_with_sqlite_busy_retries(label.as_str(), || {
                     let pool = pool.clone();
                     let op = &op;
                     async move {
@@ -625,7 +726,7 @@ impl SqlRuntime {
                 .await
             }
             StoreDatastore::Postgres { pool } => {
-                run_postgres_transaction_with_retries(op_name, || async {
+                run_postgres_transaction_with_retries(label.as_str(), || async {
                     let before = |e| PostgresTxError::new(TxPhase::BeforeCommit, e);
                     let mut tx =
                         SqlTx::Postgres(pool.begin().await.map_err(|e| before(pg_db_err(e)))?);
@@ -639,7 +740,11 @@ impl SqlRuntime {
                 .await
             }
         };
-        weaver_server_base::runtime::perf_probe::record_sql_op(engine, op_name, started.elapsed());
+        weaver_server_base::runtime::perf_probe::record_sql_op(
+            engine,
+            label.as_str(),
+            started.elapsed(),
+        );
         result
     }
 }
@@ -1338,6 +1443,24 @@ fn postgres_tx_retry_eligible(phase: TxPhase, error: &StateError) -> bool {
     }
 }
 
+// Preserve the tentative result only for a connection lost at COMMIT.
+// Definite failures take the existing phase-aware retry path unchanged.
+fn postgres_commit_failure<T>(
+    op_name: &str,
+    result: T,
+    error: StateError,
+) -> Result<Commit<T>, PostgresTxError> {
+    if !postgres_tx_retry_eligible(TxPhase::Commit, &error) && is_postgres_connection_error(&error)
+    {
+        Ok(Commit::Unknown(
+            result,
+            commit_outcome_unknown(op_name, error),
+        ))
+    } else {
+        Err(PostgresTxError::new(TxPhase::Commit, error))
+    }
+}
+
 // Run a Postgres transaction (`begin` + `op` + `commit`) with phase-aware
 // transient retries bounded by [`POSTGRES_TRANSIENT_RETRY_DELAYS`]. The closure
 // tags each failure with the phase it came from via [`PostgresTxError`]; the
@@ -1884,6 +2007,19 @@ mod tests {
             attempts.load(std::sync::atomic::Ordering::SeqCst),
             1 + POSTGRES_TRANSIENT_RETRY_DELAYS.len()
         );
+    }
+
+    #[test]
+    fn only_an_ambiguous_postgres_commit_retains_the_tentative_result() {
+        let lost = StateError::Database("connection_error; broken pipe".into());
+        let Ok(outcome @ Commit::Unknown(7, _)) = postgres_commit_failure("edit", 7, lost) else {
+            panic!("expected an unconfirmed result");
+        };
+        assert!(outcome.confirmed().is_err());
+        for message in ["sqlstate=40001", "sqlstate=23505"] {
+            let error = StateError::Database(message.into());
+            assert!(postgres_commit_failure("edit", 7, error).is_err());
+        }
     }
 
     #[tokio::test]

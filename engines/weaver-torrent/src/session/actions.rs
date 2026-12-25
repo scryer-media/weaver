@@ -47,7 +47,7 @@ impl Session {
 
         let storage = removed
             .with_state_mut(|s| match s.take() {
-                ManagedTorrentState::Initializing(p) => p.files.take().ok(),
+                ManagedTorrentState::Initializing(p) => p.files.take().ok().map(Into::into),
                 ManagedTorrentState::Paused(p) => Some(p.files),
                 ManagedTorrentState::Live(l) => l
                     .pause()
@@ -66,6 +66,7 @@ impl Session {
                     .shared
                     .storage_factory
                     .create(removed.shared(), &metadata)
+                    .map(Into::into)
             });
 
         if let Some(p) = self.persistence.as_ref() {
@@ -83,7 +84,7 @@ impl Session {
             (Err(e), true) => return Err(e).context("torrent deleted, but could not delete files"),
             (Ok(storage), true) => {
                 debug!("will delete files");
-                remove_files_and_dirs(&metadata.file_infos, &storage);
+                remove_files_and_dirs(&metadata.file_infos, &*storage);
                 if removed.shared().options.output_folder != self.output_folder
                     && let Err(e) = storage.remove_directory_if_empty(Path::new(""))
                 {

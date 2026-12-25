@@ -24,7 +24,7 @@ pub(crate) enum DbReply {
     NextUp {
         job_id: JobId,
         read: u64,
-        lists: Result<crate::pipeline::next_up::HeldLists, String>,
+        lists: Result<crate::pipeline::next_up::HeldLists, crate::pipeline::next_up::ListsUnread>,
     },
     // What the writer says of a history archive it keeps for want of room.
     Archive(crate::persistence::ArchiveNews),
@@ -44,6 +44,10 @@ impl Pipeline {
                 // batch is in place.
                 for job_id in std::mem::take(&mut self.moves_to_resume) {
                     self.resume_restored_move(job_id).await;
+                }
+                for job_id in std::mem::take(&mut self.sends_to_resume) {
+                    self.resume_share_send(job_id);
+                    self.report_job(job_id);
                 }
             }
             DbReply::NextUp {

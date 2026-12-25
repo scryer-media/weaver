@@ -5,15 +5,23 @@ pub use weaver_server_net::torrents::net;
 pub use weaver_server_settings::torrents::identity;
 pub use weaver_server_torrent_store::torrents::admission;
 pub use weaver_server_torrent_store::torrents::availability;
+pub use weaver_server_torrent_store::torrents::cross_seed;
+pub use weaver_server_torrent_store::torrents::file_index;
+pub use weaver_server_torrent_store::torrents::file_paths;
+pub use weaver_server_torrent_store::torrents::indexers;
 pub use weaver_server_torrent_store::torrents::metrics;
 pub use weaver_server_torrent_store::torrents::model;
 pub mod persistence;
 pub mod queries;
+pub use weaver_server_torrent_store::torrents::protected;
 pub use weaver_server_torrent_store::torrents::rate;
 pub mod sealed;
 pub use weaver_server_net_runtime::torrents::sessions;
 pub use weaver_server_torrent_store::torrents::service;
+pub use weaver_server_torrent_store::torrents::shared;
+pub use weaver_server_torrent_store::torrents::snatches;
 pub use weaver_server_torrent_store::torrents::status;
+pub use weaver_server_torrent_store::torrents::title_key;
 
 pub use availability::{
     SeatUnavailableTorrents, TORRENT_ADD_UNAVAILABLE, TORRENTS_ENV, TORRENTS_UNAVAILABLE,
@@ -22,10 +30,10 @@ pub use availability::{
 pub use model::{
     ContentLayout, FilePriority, Infohash, KeptIntent, TorrentCounters, TorrentFile, TorrentInsert,
     TorrentIntent, TorrentRecord, TorrentSource, TorrentState, TorrentTracker, TrackerEntry,
-    TrackerStatus, UnpackCause, UnpackEnd, UnpackResult, UnpackedFile,
+    TrackerI2pCause, TrackerStatus, UnpackCause, UnpackEnd, UnpackResult, UnpackedFile,
 };
 pub use weaver_torrent::analysis;
-pub use weaver_torrent::network::I2pHash;
+pub use weaver_torrent::network::DestHash;
 pub use weaver_torrent::tracker::redacted_tracker_url;
 pub use weaver_torrent::{
     ConnectionKind, Encryption, FetchPhase, NamedBy, PeerAddress, PeerFlags, PeerInfo,
@@ -36,7 +44,17 @@ pub use weaver_torrent::{
 pub const CLASS: crate::jobs::HeldClass =
     crate::jobs::HeldClass::must(crate::jobs::Protocol::Torrent);
 
-#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+#[cfg(test)]
+mod cross_seed_tests;
+#[cfg(test)]
+mod file_index_tests;
+#[cfg(test)]
+mod file_paths_tests;
+#[cfg(test)]
+mod indexers_tests;
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_fixture;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod title_key_tests;

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 use weaver_nntp::NntpClient;
 use weaver_nntp::pool::ServerId;
@@ -20,20 +21,24 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 use weaver_server_disk::operations::start_rule::StartRule;
-use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    NewUploadJob, PackagingSetting, PostingSettings, PostingStore, RecoverySetting, Settle,
-    TorrentJobFormat, TorrentOptions, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
+    NewUploadJob, PackagingSetting, PostingCode, PostingSettings, PostingStore, RecoverySetting,
+    Settle, TorrentJobFormat, TorrentOptions, UploadCounters, UploadJobRow, UploadKind,
+    UploadStatus,
 };
 use weaver_server_settings::tags::TagsQueries;
 
-use crate::activity::{UPLOADS_UNAVAILABLE, UploadActivity};
+use crate::activity::UploadActivity;
 use crate::clock::{Parking, PostingClock, TimeSource};
 use crate::nzb_path;
 use crate::retention::prune_settled;
+use crate::runner::StateUnreadable;
 use crate::service::{
-    CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingService, RunMemory,
+    CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingRefusalCode, PostingService,
+    RunMemory,
 };
+
+mod on_a_share;
 
 // The date every job here is planned at.
 const DATE: Duration = Duration::from_secs(1_700_000_000);
@@ -43,6 +48,8 @@ const DATE: Duration = Duration::from_secs(1_700_000_000);
 struct Received {
     // Every Message-ID posted, in order, repeats included.
     posted: Vec<String>,
+    // Each article posted, as it was sent, by its Message-ID.
+    bodies: BTreeMap<String, Vec<u8>>,
     held: HashSet<String>,
     // The ordinal of the post whose reply waits until the gate opens.
     hold_at: Option<usize>,
@@ -135,6 +142,10 @@ impl Server {
         self.received.0.lock().unwrap().posted.clone()
     }
 
+    fn bodies(&self) -> BTreeMap<String, Vec<u8>> {
+        self.received.0.lock().unwrap().bodies.clone()
+    }
+
     fn stats(&self) -> usize {
         self.received.0.lock().unwrap().stats
     }
@@ -220,12 +231,13 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar), tag: usize) {
             if !say("340 send article\r\n") {
                 return;
             }
-            let Some(id) = article(&mut reader) else {
+            let Some((id, body)) = article(&mut reader) else {
                 return;
             };
             let (lock, cond) = shared;
             let mut received = lock.lock().unwrap();
             received.posted.push(id.clone());
+            received.bodies.insert(id.clone(), body);
             received.posted_on.push(tag);
             if received
                 .reject_from
@@ -270,9 +282,10 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar), tag: usize) {
     }
 }
 
-// Read one article up to its end line: its Message-ID.
-fn article(reader: &mut BufReader<TcpStream>) -> Option<String> {
+// Read one article up to its end line: its Message-ID, and all of it.
+fn article(reader: &mut BufReader<TcpStream>) -> Option<(String, Vec<u8>)> {
     let mut id = None;
+    let mut all = Vec::new();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -280,8 +293,9 @@ fn article(reader: &mut BufReader<TcpStream>) -> Option<String> {
             return None;
         }
         if line == b".\r\n" {
-            return id;
+            return Some((id?, all));
         }
+        all.extend_from_slice(&line);
         if id.is_none()
             && let Some(rest) = line.strip_prefix(b"Message-ID: ")
         {
@@ -663,7 +677,7 @@ async fn a_sevenz_job_without_a_checkpoint_names_its_recovery_files() {
     service.shutdown().await;
     let plan = plan_job(
         "show",
-        root.path(),
+        &crate::sources::JobFolder::new(root.path()),
         &[PathBuf::from("show")],
         preview
             .settings
@@ -787,10 +801,16 @@ async fn a_par3_set_past_the_recovery_memory_is_refused_at_plan() {
         ..request(root.path(), &files)
     };
     let error = service.plan(request.clone()).await.unwrap_err();
-    assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert_eq!(
+        error.code(),
+        Some(PostingRefusalCode::Job(PostingCode::PlanInvalid))
+    );
     assert!(error.to_string().contains("PAR3 creation needs"), "{error}");
     let error = service.create(request).await.unwrap_err();
-    assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert_eq!(
+        error.code(),
+        Some(PostingRefusalCode::Job(PostingCode::PlanInvalid))
+    );
     assert!(error.to_string().contains("PAR3 creation needs"), "{error}");
     let jobs = service.clone();
     assert!(
@@ -826,10 +846,16 @@ async fn compress_past_the_memory_is_refused_at_plan() {
         ..request(root.path(), &files)
     };
     let error = service.plan(sevenz(true)).await.unwrap_err();
-    assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert_eq!(
+        error.code(),
+        Some(PostingRefusalCode::Job(PostingCode::PlanInvalid))
+    );
     assert!(error.to_string().contains("LZMA2 would hold"), "{error}");
     let error = service.create(sevenz(true)).await.unwrap_err();
-    assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert_eq!(
+        error.code(),
+        Some(PostingRefusalCode::Job(PostingCode::PlanInvalid))
+    );
     service.plan(sevenz(false)).await.unwrap();
     let jobs = service.clone();
     assert!(
@@ -1162,7 +1188,10 @@ async fn switch_off_holds_and_switch_on_resumes() {
         .create(request(root.path(), &files))
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), Some(codes::POSTING_DISABLED));
+    assert_eq!(
+        refused.code(),
+        Some(PostingRefusalCode::Job(PostingCode::Disabled))
+    );
 
     service.set_enabled(true).await.unwrap();
     let row = wait_status(&service, job.id, UploadStatus::Posted).await;
@@ -1206,7 +1235,7 @@ async fn a_server_without_uploads_runs_and_makes_no_job() {
         service.resume(left.id).await.unwrap_err(),
     ];
     for refusal in refusals {
-        assert_eq!(refusal.code(), Some(UPLOADS_UNAVAILABLE));
+        assert_eq!(refusal.code(), Some(PostingRefusalCode::UploadsUnavailable));
     }
     service.remove(left.id).await.unwrap();
     assert!(!service.activity().presence().jobs);
@@ -1248,7 +1277,10 @@ async fn no_server_holds_and_remove_takes_state_and_tags() {
     let job = service.create(job).await.unwrap();
 
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
-    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(
+        held.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::NoServer.as_str())
+    );
     assert_eq!(
         job_tags(&instance.db, job.id).await,
         vec!["mine".to_owned()]
@@ -1286,9 +1318,9 @@ async fn removing_one_of_two_jobs_moves_the_revision() {
 fn tight_env(instance: &Instance, room: u64) -> PostingEnv {
     const RESERVE: u64 = 1 << 20;
     let capacity = StorageCapacity::with_probe(
-        [0, 1, 2].map(|_| instance.work.path().to_path_buf()),
+        [0, 1, 2].map(|_| Location::local(instance.work.path().to_path_buf())),
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |_: &Path| {
+        Arc::new(move |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + room,
@@ -1342,9 +1374,9 @@ async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
 fn a_run_draws_its_staging_promise_down_as_the_staging_lands() {
     let dir = temp();
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [0, 1, 2].map(|_| dir.path().to_path_buf()),
+        [0, 1, 2].map(|_| Location::local(dir.path().to_path_buf())),
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(|_: &Path| {
+        Arc::new(|_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: 1 << 30,
@@ -1442,12 +1474,12 @@ async fn a_resumed_job_books_on_the_disk_of_its_recorded_staging() {
     let probed = full.clone();
     let capacity = StorageCapacity::with_probe(
         [
-            instance.data(),
-            full.clone(),
-            instance.work.path().to_path_buf(),
+            Location::local(instance.data()),
+            Location::local(full.clone()),
+            Location::local(instance.work.path().to_path_buf()),
         ],
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |path: &Path| {
+        Arc::new(move |path: &Location| {
             let room = if path.starts_with(&probed) {
                 0
             } else {
@@ -1511,9 +1543,13 @@ async fn a_resumed_job_short_of_room_on_its_disk_does_not_hold_back_a_new_one() 
     let recorded = instance.intermediate();
     let probed = recorded.clone();
     let capacity = StorageCapacity::with_probe(
-        [instance.data(), roomy.clone(), recorded],
+        [
+            Location::local(instance.data()),
+            Location::local(roomy.clone()),
+            Location::local(recorded),
+        ],
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |path: &Path| {
+        Arc::new(move |path: &Location| {
             let room = if path.starts_with(&probed) {
                 0
             } else {
@@ -1579,9 +1615,13 @@ async fn room_on_any_disk_a_job_waits_on_wakes_the_queue() {
     let room = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let given = Arc::clone(&room);
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [instance.data(), intermediate.clone(), recorded],
+        [
+            Location::local(instance.data()),
+            Location::local(intermediate.clone()),
+            Location::local(recorded),
+        ],
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |path: &Path| {
+        Arc::new(move |path: &Location| {
             let room = if path.starts_with(&full) {
                 0
             } else if path.starts_with(&filling) {
@@ -1696,9 +1736,13 @@ async fn a_walk_passes_over_started_jobs_a_full_disk_already_refused() {
     let room = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let given = Arc::clone(&room);
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [instance.data(), roomy.clone(), recorded],
+        [
+            Location::local(instance.data()),
+            Location::local(roomy.clone()),
+            Location::local(recorded),
+        ],
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |path: &Path| {
+        Arc::new(move |path: &Location| {
             let room = if path.starts_with(&full) {
                 given.load(std::sync::atomic::Ordering::Acquire)
             } else {
@@ -1872,6 +1916,7 @@ fn retention_prunes_settled_rows_past_the_setting() {
                 plan: vec![1, 2, 3],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             })
             .unwrap()
     };
@@ -1995,6 +2040,7 @@ fn settled_torrent_job(store: &PostingStore<Database>) -> u64 {
                 plan: vec![1],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             },
             TorrentOptions {
                 source_path: "/in/payload".to_owned(),
@@ -2303,6 +2349,7 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
                 plan: vec![1],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             })
             .unwrap()
     };
@@ -2514,6 +2561,7 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
             plan: vec![1],
             tags: Vec::new(),
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     store
@@ -2581,6 +2629,7 @@ fn a_save_rewrites_the_checkpoint_and_never_the_plan() {
             plan: vec![1, 2, 3],
             tags: Vec::new(),
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     let fresh = store.load_state(id).unwrap().expect("the job's state");
@@ -2627,8 +2676,8 @@ async fn a_failed_resume_deletes_the_staging() {
     service.resume(job.id).await.unwrap();
     let row = wait_status(&service, job.id, UploadStatus::Failed).await;
     assert_eq!(
-        row.error_code.as_deref(),
-        Some(codes::POSTING_INPUT_CHANGED)
+        row.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::InputChanged.as_str())
     );
     assert!(!crate::files::staging_dir(&instance.intermediate(), job.id).exists());
     service.shutdown().await;
@@ -2811,7 +2860,11 @@ async fn tags_past_their_bounds_are_refused_at_create() {
     let long = vec!["x".repeat(MAX_TAG_BYTES + 1)];
     for tags in [many.clone(), long.clone()] {
         let error = service.create(tagged(tags)).await.unwrap_err();
-        assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID), "{error}");
+        assert_eq!(
+            error.code(),
+            Some(PostingRefusalCode::Job(PostingCode::PlanInvalid)),
+            "{error}"
+        );
     }
     let store = service.store().clone();
     blocking(move || {
@@ -2829,6 +2882,7 @@ async fn tags_past_their_bounds_are_refused_at_create() {
                 plan: vec![1],
                 tags,
                 servers: Vec::new(),
+                password: None,
             });
             assert!(matches!(refused, Err(StoreError::Tags(_))));
         }
@@ -2928,7 +2982,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     };
     let end = RunEnd {
         outcome: Err(Failure::Job(JobError::Post(PostJobError::StateSaveFailed(
-            "the state could not be written".to_owned(),
+            weaver_posting::SaveFault::Write,
         )))),
         failed_nzb: None,
         failed_articles: 0,
@@ -2938,8 +2992,8 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     let paused = row(&service, job.id).await.unwrap();
     assert_eq!(paused.status, UploadStatus::Paused);
     assert_eq!(
-        paused.error_code.as_deref(),
-        Some(codes::POSTING_SAVE_FAILED)
+        paused.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::SaveFailed.as_str())
     );
     assert!(staging.join("show.par2").exists());
     assert!(service.inner.control().running.is_none());
@@ -2965,7 +3019,7 @@ async fn an_ended_run_stores_its_real_totals_and_accepted_articles() {
         (
             || {
                 Failure::Job(JobError::Post(PostJobError::StateSaveFailed(
-                    "the state could not be written".to_owned(),
+                    weaver_posting::SaveFault::Write,
                 )))
             },
             UploadStatus::Paused,
@@ -3030,6 +3084,30 @@ async fn an_ended_run_stores_its_real_totals_and_accepted_articles() {
     service.shutdown().await;
 }
 
+// What a job says of a saved state it cannot resume from.
+#[test]
+fn an_unreadable_saved_state_reads_as_its_cause_says() {
+    use weaver_posting::ResumeError;
+    for (why, text) in [
+        (StateUnreadable::Missing, "the job has no saved state"),
+        (StateUnreadable::PlanFormat(9), "the saved plan is format 9"),
+        (
+            StateUnreadable::Plan(ResumeError::Magic("plan")),
+            "the saved plan: the value is not a posting job's plan",
+        ),
+        (
+            StateUnreadable::CheckpointFormat(7),
+            "the saved checkpoint is format 7",
+        ),
+        (
+            StateUnreadable::Checkpoint(ResumeError::Magic("checkpoint")),
+            "the saved checkpoint: the value is not a posting job's checkpoint",
+        ),
+    ] {
+        assert_eq!(why.to_string(), text);
+    }
+}
+
 // A saved plan or checkpoint that does not decode fails its job with
 // POSTING_STATE_UNREADABLE when the job is picked, and the next job is
 // picked after it.
@@ -3063,6 +3141,7 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
                 plan: vec![0xff; 16],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             })
             .unwrap()
     })
@@ -3099,11 +3178,65 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
         let row = wait_for(&service, id, |row| row.status.settled()).await;
         assert_eq!(row.status, UploadStatus::Failed);
         assert_eq!(
-            row.error_code.as_deref(),
-            Some(codes::POSTING_STATE_UNREADABLE)
+            row.error_code.as_ref().map(|code| code.as_str()),
+            Some(PostingCode::StateUnreadable.as_str())
         );
     }
     assert!(server.posted().is_empty());
+    service.shutdown().await;
+}
+
+// A job cancelled after it was picked keeps its cancel when its saved
+// state then fails to decode; one still queued fails as unreadable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_after_the_pick_is_not_overwritten_as_unreadable() {
+    use weaver_posting::PLAN_FORMAT_VERSION;
+
+    let instance = Instance::new(memory_db(), None);
+    let db = instance.db.clone();
+    let [cancelled, queued] = blocking(move || {
+        let store = PostingStore::new(db);
+        store.save_defaults(&defaults()).unwrap();
+        [0, 1].map(|_| {
+            store
+                .create(NewUploadJob {
+                    kind: UploadKind::Usenet,
+                    name: "job".to_owned(),
+                    created_at: 0,
+                    profile_name: None,
+                    base_dir: "/in".to_owned(),
+                    total_bytes: 1,
+                    total_articles: 1,
+                    staging_bytes: 0,
+                    plan_format: PLAN_FORMAT_VERSION,
+                    plan: vec![0xff; 16],
+                    tags: Vec::new(),
+                    servers: Vec::new(),
+                    password: None,
+                })
+                .unwrap()
+        })
+    })
+    .await;
+    // No runner: the settles below are the only ones.
+    let service = PostingService::start(instance.db.clone(), instance.env(), false).await;
+    service.cancel(cancelled).await.unwrap();
+    let inner = Arc::clone(&service.inner);
+    blocking(move || {
+        for id in [cancelled, queued] {
+            crate::runner::settle_unreadable(&inner, id, &StateUnreadable::Missing).unwrap();
+        }
+    })
+    .await;
+    let row = wait_for(&service, cancelled, |row| row.status.settled()).await;
+    assert_eq!(row.status, UploadStatus::Cancelled);
+    assert_eq!(row.error_code, None);
+    let row = wait_for(&service, queued, |row| row.status.settled()).await;
+    assert_eq!(row.status, UploadStatus::Failed);
+    assert_eq!(
+        row.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::StateUnreadable.as_str())
+    );
     service.shutdown().await;
 }
 
@@ -3170,8 +3303,8 @@ async fn an_unreadable_checkpoint_fails_its_job_with_its_staging_deleted() {
     let row = wait_for(&service, id, |row| row.status.settled()).await;
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(
-        row.error_code.as_deref(),
-        Some(codes::POSTING_STATE_UNREADABLE)
+        row.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::StateUnreadable.as_str())
     );
     for name in &names {
         assert!(!staging.join(name).exists(), "{name} was left in staging");
@@ -3209,6 +3342,7 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
                         plan: vec![1],
                         tags: Vec::new(),
                         servers: Vec::new(),
+                        password: None,
                     },
                     TorrentOptions {
                         source_path: "/in/payload".to_owned(),
@@ -3241,7 +3375,10 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
     let service = instance.start(true).await;
     let job = service.create(request(root.path(), &files)).await.unwrap();
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
-    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(
+        held.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::NoServer.as_str())
+    );
 
     let queued = row(&service, queued).await.unwrap();
     assert_eq!(
@@ -3254,15 +3391,15 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
 }
 
 // A job saved with a plan of format 3, before plans saved read paths, is
-// still run: each file is read from its name, to the NZB the same job
-// made now gives.
+// still run: each file is read from its name, to the NZB the same job gives
+// when it is saved now with its PAR2 files cut at the fixed article size, as
+// every job then was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_saved_with_a_format_3_plan_posts() {
-    use weaver_posting::{JobSeed, encode_plan, plan_job};
+    use weaver_posting::{CutStyle, JobSeed, PLAN_FORMAT_VERSION, encode_plan, plan_job};
 
     let root = temp();
     let files = inputs(root.path());
-    let reference = reference_nzb(root.path(), &files).await;
 
     let server = Server::start();
     let instance = Instance::new(memory_db(), Some(server.client()));
@@ -3284,21 +3421,34 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
         .iter()
         .map(|file| PathBuf::from(file.file_name().unwrap()))
         .collect();
-    let plan = plan_job(
+    let mut plan = plan_job(
         "show",
-        &show,
+        &crate::sources::JobFolder::new(&show),
         &names,
         preview
             .settings
             .job_settings(JobSeed([7; 32]), DATE.as_secs()),
     )
     .unwrap();
+    // Formats before 8 save no PAR2 cut: its byte is found as the one that
+    // changes with it.
+    let without_cut = |plan: &weaver_posting::JobPlan| {
+        let mut other = plan.clone();
+        other.settings.par2_cut = CutStyle::Par2PacketAligned;
+        let mut bytes = encode_plan(plan).unwrap();
+        let changed = encode_plan(&other).unwrap();
+        let at = bytes.iter().zip(&changed).position(|(a, b)| a != b);
+        bytes.remove(at.unwrap());
+        bytes
+    };
+    plan.settings.par2_cut = CutStyle::Fixed;
+    let current = encode_plan(&plan).unwrap();
     // Formats before 6 save no recovery percentage: its four bytes are
     // found as the first that change with it.
-    let mut saved = encode_plan(&plan).unwrap();
+    let mut saved = without_cut(&plan);
     let mut other = plan.clone();
     other.settings.recovery_percent = plan.settings.recovery_percent % 100 + 1;
-    let changed = encode_plan(&other).unwrap();
+    let changed = without_cut(&other);
     let percent_at = saved
         .iter()
         .zip(&changed)
@@ -3327,32 +3477,42 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
         at += 20;
     }
     bytes.extend_from_slice(&saved[at..saved.len() - 4]);
-    let db = instance.db.clone();
-    let (size, root_dir) = (preview.size, base.to_owned());
-    let id = blocking(move || {
-        PostingStore::new(db)
-            .create(NewUploadJob {
-                kind: UploadKind::Usenet,
-                name: "show".to_owned(),
-                created_at: 0,
-                profile_name: None,
-                base_dir: root_dir,
-                total_bytes: size.bytes(),
-                total_articles: size.articles(),
-                staging_bytes: size.staging_bytes(),
-                plan_format: 3,
-                plan: bytes,
-                tags: Vec::new(),
-                servers: Vec::new(),
-            })
-            .unwrap()
-    })
-    .await;
-    let service = instance.start(true).await;
-    let row = wait_status(&service, id, UploadStatus::Posted).await;
-    assert_eq!(read_nzb(&row), reference);
-    no_repeats(&server.posted());
-    service.shutdown().await;
+    let mut posted = Vec::new();
+    let size = preview.size;
+    for (plan_format, plan) in [(PLAN_FORMAT_VERSION, current), (3, bytes)] {
+        let server = Server::start();
+        let instance = Instance::new(memory_db(), Some(server.client()));
+        // The first start saves the defaults; the job waits for the next.
+        instance.start(true).await.shutdown().await;
+        let db = instance.db.clone();
+        let root_dir = base.to_owned();
+        let id = blocking(move || {
+            PostingStore::new(db)
+                .create(NewUploadJob {
+                    kind: UploadKind::Usenet,
+                    name: "show".to_owned(),
+                    created_at: 0,
+                    profile_name: None,
+                    base_dir: root_dir,
+                    total_bytes: size.bytes(),
+                    total_articles: size.articles(),
+                    staging_bytes: size.staging_bytes(),
+                    plan_format,
+                    plan,
+                    tags: Vec::new(),
+                    servers: Vec::new(),
+                    password: None,
+                })
+                .unwrap()
+        })
+        .await;
+        let service = instance.start(true).await;
+        let row = wait_status(&service, id, UploadStatus::Posted).await;
+        posted.push(read_nzb(&row));
+        no_repeats(&server.posted());
+        service.shutdown().await;
+    }
+    assert_eq!(posted[1], posted[0]);
 }
 
 // The news client in force, which a test swaps as a server edit rebuilds
@@ -3610,7 +3770,10 @@ async fn posting_turned_off_on_the_only_server_holds_until_allowed() {
     server.open();
     let held = wait_held_for_servers(&service, job.id).await;
     assert_eq!(held.status, UploadStatus::Held);
-    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(
+        held.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::NoServer.as_str())
+    );
     assert!(held.settled_at.is_none());
     let sent = server.posted().len();
     assert!(sent >= 3 && sent < segments(&reference));
@@ -3832,13 +3995,13 @@ async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
     assert_eq!(server.post_commands(), 3);
     assert!(server.posted().is_empty());
     assert_eq!(
-        held.error_code.as_deref(),
-        Some(codes::POSTING_NOT_PERMITTED)
+        held.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::NotPermitted.as_str())
     );
     let failure = held.failure.expect("a held job keeps its last refusal");
-    assert_eq!(failure.reason, "NOT_PERMITTED");
+    assert_eq!(failure.reason.code(), "NOT_PERMITTED");
     let last = failure.last_try.expect("the refusal's try");
-    assert_eq!(last.stage, "AT_POST");
+    assert_eq!(last.stage.code(), "AT_POST");
     assert_eq!(last.reply_code, Some(440));
     assert!(last.message_id.is_some(), "a refused POST is of an article");
     service.shutdown().await;
@@ -3880,8 +4043,9 @@ async fn a_refusing_server_is_set_aside_and_the_job_posts_on_the_other() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_part_keeps_its_reason_and_last_try() {
     use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::PostFailureReason;
     use weaver_posting::{FailedTry, JobError, PartFailure, PostJobError, PostStage};
-    use weaver_server_posting_store::{JobFailure, LastTry};
+    use weaver_server_posting_store::{JobFailure, JobFailureReason, LastTry};
 
     let root = temp();
     let files = inputs(root.path());
@@ -3940,17 +4104,17 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
     assert_eq!(failed.status, UploadStatus::Failed);
     assert_eq!(failed.counters.posted_articles, 23);
     assert_eq!(
-        failed.error_code.as_deref(),
-        Some(codes::POSTING_POST_FAILED)
+        failed.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::PostFailed.as_str())
     );
     assert_eq!(
         failed.failure,
         Some(JobFailure {
-            reason: "REJECTED".to_owned(),
+            reason: JobFailureReason::Post(PostFailureReason::Rejected),
             last_try: Some(LastTry {
                 server: Some("news.example.invalid".to_owned()),
                 message_id: Some("part2@example.invalid".to_owned()),
-                stage: "AWAITING_REPLY".to_owned(),
+                stage: PostStage::AwaitingReply,
                 reply_code: Some(441),
                 reply_text: Some("posting failed".to_owned()),
                 sends: Some(2),
@@ -3966,8 +4130,9 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
     use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::PostFailureReason;
     use weaver_posting::{FailedTry, JobError, PostJobError, PostStage, ServerRefusal};
-    use weaver_server_posting_store::{JobFailure, LastTry};
+    use weaver_server_posting_store::{JobFailure, JobFailureReason, LastTry};
 
     let root = temp();
     let files = inputs(root.path());
@@ -4018,17 +4183,17 @@ async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
     let held = row(&service, job.id).await.unwrap();
     assert_eq!(held.status, UploadStatus::Held);
     assert_eq!(
-        held.error_code.as_deref(),
-        Some(codes::POSTING_SERVER_REFUSED)
+        held.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::ServerRefused.as_str())
     );
     assert_eq!(
         held.failure,
         Some(JobFailure {
-            reason: "SERVER_REFUSED".to_owned(),
+            reason: JobFailureReason::Post(PostFailureReason::ServerRefused),
             last_try: Some(LastTry {
                 server: Some("news.example.invalid".to_owned()),
                 message_id: None,
-                stage: "LOGIN".to_owned(),
+                stage: PostStage::Login,
                 reply_code: Some(481),
                 reply_text: Some("Authentication failed".to_owned()),
                 sends: None,
@@ -4488,7 +4653,10 @@ async fn a_job_whose_chosen_server_may_not_post_holds_until_it_may() {
         .await
         .unwrap();
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
-    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(
+        held.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::NoServer.as_str())
+    );
     assert_eq!(held.servers, vec![SERVER_B]);
 
     // B may post now: the rebuilt client puts the job back in the queue.
@@ -4572,13 +4740,19 @@ async fn an_unknown_or_repeated_server_is_refused_at_plan_and_create() {
             .plan(choosing(root.path(), &files, Some(servers.clone())))
             .await
             .unwrap_err();
-        assert_eq!(planned.code(), Some(codes::POSTING_SERVERS_INVALID));
+        assert_eq!(
+            planned.code(),
+            Some(PostingRefusalCode::Job(PostingCode::ServersInvalid))
+        );
         assert_eq!(planned.servers_refused(), Some(refusal));
         let created = service
             .create(choosing(root.path(), &files, Some(servers)))
             .await
             .unwrap_err();
-        assert_eq!(created.code(), Some(codes::POSTING_SERVERS_INVALID));
+        assert_eq!(
+            created.code(),
+            Some(PostingRefusalCode::Job(PostingCode::ServersInvalid))
+        );
         assert_eq!(created.servers_refused(), Some(refusal));
     }
     assert!(service.list(None, None, None, 10).await.unwrap().is_empty());
@@ -4749,7 +4923,10 @@ async fn a_profile_naming_a_deleted_server_is_refused_when_used() {
         )
         .await
         .unwrap_err();
-    assert_eq!(repeated.code(), Some(codes::POSTING_SERVERS_INVALID));
+    assert_eq!(
+        repeated.code(),
+        Some(PostingRefusalCode::Job(PostingCode::ServersInvalid))
+    );
     assert_eq!(
         repeated.servers_refused(),
         Some(ServerChoiceError::Repeated(SERVER_B))
@@ -4769,7 +4946,10 @@ async fn a_profile_naming_a_deleted_server_is_refused_when_used() {
         ..choosing(root.path(), &files, servers)
     };
     let planned = service.plan(from_profile(None)).await.unwrap_err();
-    assert_eq!(planned.code(), Some(codes::POSTING_SERVERS_INVALID));
+    assert_eq!(
+        planned.code(),
+        Some(PostingRefusalCode::Job(PostingCode::ServersInvalid))
+    );
     assert_eq!(
         planned.servers_refused(),
         Some(ServerChoiceError::Unknown(SERVER_B))
@@ -4816,6 +4996,7 @@ async fn a_job_whose_chosen_server_is_gone_holds() {
                 plan: Vec::new(),
                 tags: Vec::new(),
                 servers: vec![SERVER_B],
+                password: None,
             })
             .unwrap();
         store.job(id).unwrap().unwrap()
@@ -4841,7 +5022,10 @@ async fn a_job_whose_chosen_server_is_gone_holds() {
     blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
     let service = PostingService::start(instance.db.clone(), env, true).await;
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
-    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(
+        held.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::NoServer.as_str())
+    );
     assert_eq!(held.servers, vec![SERVER_B]);
     assert!(a.posted().is_empty());
     service.shutdown().await;
@@ -4903,7 +5087,10 @@ async fn a_chosen_server_barred_mid_job_holds_the_job_until_allowed() {
     b.open();
     let held = wait_held_for_servers(&service, job.id).await;
     assert_eq!(held.status, UploadStatus::Held);
-    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(
+        held.error_code.as_ref().map(|code| code.as_str()),
+        Some(PostingCode::NoServer.as_str())
+    );
     assert_eq!(held.servers, vec![SERVER_B]);
     assert!(a.posted().is_empty());
     let sent = b.posted().len();
@@ -4934,7 +5121,10 @@ async fn par3_alone_is_refused() {
     blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
     let service = instance.start(true).await;
     let refused = |error: crate::service::PostingError| {
-        assert_eq!(error.code(), Some(codes::POSTING_SETTINGS_INVALID));
+        assert_eq!(
+            error.code(),
+            Some(PostingRefusalCode::Job(PostingCode::SettingsInvalid))
+        );
         assert!(error.to_string().contains("only beside PAR2"), "{error}");
     };
     let own = CreateRequest {
@@ -4956,5 +5146,214 @@ async fn par3_alone_is_refused() {
             .await
             .is_empty()
     );
+    service.shutdown().await;
+}
+
+// Every archive password as the database holds it, by job id.
+fn stored_passwords(db: &Database) -> Vec<String> {
+    use weaver_server_db::persistence::sql_runtime::SqlRuntime;
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::fetch_all(
+            datastore.read_exec(),
+            "SELECT password FROM upload_job_passwords ORDER BY job_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| row.text("password"))
+        .collect()
+    })
+    .unwrap()
+}
+
+fn with_password(
+    root: &Path,
+    inputs: &[PathBuf],
+    packaging: PackagingSetting,
+    text: &str,
+    place: weaver_server_posting_store::PasswordPlace,
+) -> CreateRequest {
+    CreateRequest {
+        overrides: PostingSettings {
+            packaging: Some(packaging),
+            compress: Some(false),
+            ..PostingSettings::default()
+        },
+        password: Some(weaver_server_posting_store::JobPassword {
+            text: text.to_owned(),
+            place,
+        }),
+        ..request(root, inputs)
+    }
+}
+
+// A made password is 32 letters and digits, a new one each time; a byte
+// past the last whole multiple of the alphabet is dropped, never folded in.
+#[test]
+fn a_made_password_is_32_letters_and_digits() {
+    let made: HashSet<String> = (0..64)
+        .map(|_| crate::new_archive_password().unwrap())
+        .collect();
+    assert_eq!(made.len(), 64);
+    for password in &made {
+        assert_eq!(password.len(), crate::GENERATED_PASSWORD_CHARS);
+        assert!(password.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    }
+    let mut draws = 0u8;
+    let from = crate::service::password_from(|bytes| {
+        draws += 1;
+        match draws {
+            1 => bytes.fill(255),
+            // 248 is the first byte past 4 x 62, between 0, 1, 2, ...
+            _ => bytes
+                .iter_mut()
+                .zip(0u8..)
+                .for_each(|(byte, i)| *byte = if i % 2 == 0 { 248 } else { i / 2 }),
+        }
+        Ok::<(), String>(())
+    })
+    .unwrap();
+    assert_eq!(from, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef");
+    assert!(crate::service::password_from(|_| Err("no randomness".to_owned())).is_err());
+}
+
+// A password that is empty, too long, holds a control character, or is
+// given to a job that posts its files as they are is refused at the plan
+// and the create with POSTING_PASSWORD_INVALID and its reason; no job is
+// made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unusable_archive_password_is_refused() {
+    use crate::PasswordRefusal;
+    use weaver_server_posting_store::PasswordPlace;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let long = "x".repeat(crate::MAX_PASSWORD_CHARS + 1);
+    for (packaging, text, refusal) in [
+        (PackagingSetting::SevenZ, "", PasswordRefusal::Empty),
+        (
+            PackagingSetting::SevenZ,
+            long.as_str(),
+            PasswordRefusal::TooLong,
+        ),
+        (
+            PackagingSetting::SevenZ,
+            "a\tb",
+            PasswordRefusal::ControlCharacter,
+        ),
+        (
+            PackagingSetting::Direct,
+            "secret",
+            PasswordRefusal::NeedsSevenZ,
+        ),
+    ] {
+        let request = || with_password(root.path(), &files, packaging, text, PasswordPlace::InNzb);
+        for error in [
+            service.plan(request()).await.unwrap_err(),
+            service.create(request()).await.unwrap_err(),
+        ] {
+            assert_eq!(
+                error.code(),
+                Some(PostingRefusalCode::Job(PostingCode::PasswordInvalid))
+            );
+            assert_eq!(error.password_refused(), Some(refusal));
+        }
+    }
+    let longest = "é".repeat(crate::MAX_PASSWORD_CHARS);
+    let request = with_password(
+        root.path(),
+        &files,
+        PackagingSetting::SevenZ,
+        &longest,
+        PasswordPlace::Apart,
+    );
+    service.plan(request).await.unwrap();
+    assert!(service.list(None, None, None, 10).await.unwrap().is_empty());
+    service.shutdown().await;
+}
+
+// A 7z job given a password posts its archive encrypted. The password is
+// sealed at rest, read back by its key, in the NZB only when asked, and
+// gone with the job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_is_sealed_put_in_the_nzb_when_asked_and_removed_with_its_job() {
+    use weaver_server_posting_store::PasswordPlace;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let secret = "s3cret & <quoted> \"pass\"";
+    let mut posted = Vec::new();
+    for place in [PasswordPlace::InNzb, PasswordPlace::Apart] {
+        let request = with_password(root.path(), &files, PackagingSetting::SevenZ, secret, place);
+        let job = service.create(request).await.unwrap();
+        assert_eq!(job.password, Some(place));
+        let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+        let nzb = weaver_nzb::parse_nzb(&read_nzb(&row)).unwrap();
+        let expected = (place == PasswordPlace::InNzb).then(|| secret.to_owned());
+        assert_eq!(nzb.meta.password, expected);
+        let store = service.clone();
+        let read = blocking(move || store.store().archive_password(job.id).unwrap()).await;
+        assert_eq!(
+            read.map(|password| (password.text, password.place)),
+            Some((secret.to_owned(), place))
+        );
+        posted.push(job.id);
+    }
+    let stored = stored_passwords(&instance.db);
+    assert_eq!(stored.len(), 2);
+    for sealed in &stored {
+        assert!(sealed.starts_with("enc:v1:"), "{sealed}");
+        assert!(!sealed.contains("s3cret"));
+    }
+
+    // A job given no password has none.
+    let plain = service.create(request(root.path(), &files)).await.unwrap();
+    assert_eq!(plain.password, None);
+    wait_status(&service, plain.id, UploadStatus::Posted).await;
+
+    service.remove(posted[0]).await.unwrap();
+    assert_eq!(stored_passwords(&instance.db).len(), 1);
+    let store = service.clone();
+    let gone = posted[0];
+    assert!(
+        blocking(move || store.store().archive_password(gone).unwrap())
+            .await
+            .is_none()
+    );
+    service.shutdown().await;
+}
+
+// No password is stored under a key that is gone at the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_needs_the_key_that_is_kept() {
+    use weaver_server_db::persistence::encryption::EncryptionKey;
+    use weaver_server_posting_store::PasswordPlace;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let mut db = memory_db();
+    db.set_encryption_key(EncryptionKey::generate().ephemeral());
+    let instance = Instance::new(db, None);
+    let service = instance.start(true).await;
+    let request = with_password(
+        root.path(),
+        &files,
+        PackagingSetting::SevenZ,
+        "secret",
+        PasswordPlace::InNzb,
+    );
+    let error = service.create(request).await.unwrap_err();
+    assert_eq!(
+        error.code(),
+        Some(PostingRefusalCode::Job(PostingCode::PasswordNeedsKey))
+    );
+    assert!(service.list(None, None, None, 10).await.unwrap().is_empty());
+    assert!(stored_passwords(&instance.db).is_empty());
     service.shutdown().await;
 }

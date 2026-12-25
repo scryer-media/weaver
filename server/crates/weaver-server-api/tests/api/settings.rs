@@ -6,6 +6,7 @@
 use serde_json::json;
 use weaver_server_api::settings::appearance::AppearanceStore;
 use weaver_server_api::settings::confirmations::DismissedConfirmations;
+use weaver_server_core::persistence::WriteLabel;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
@@ -1229,7 +1230,7 @@ async fn failed_combined_settings_save_leaves_disk_and_runtime_unchanged() {
     let before_disk = h.db.load_config().unwrap().torrent;
     let before_live = h.config.read().await.torrent.clone();
     let datastore = h.db.datastore();
-    SqlRuntime::run_in_transaction(&datastore, "test.reject_retention", |tx| {
+    SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
         Box::pin(async move {
             tx.execute(
                 "CREATE TRIGGER reject_retention BEFORE INSERT ON settings
@@ -1490,7 +1491,7 @@ async fn the_peer_source_switches_read_on_then_save_and_read_back() {
 #[tokio::test]
 async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse_out_of_range() {
     let h = TestHarness::new().await;
-    const FIELDS: &str = "connectionsLimit unchokeSlotsLimit connectionSpeed allowMultipleConnectionsPerIp peerTcp peerUtp preferDownloading preferSeeding webrtc stunServer dhtBootstrapNodes blocklistEnabled blocklist stopTrackerTimeoutSecs";
+    const FIELDS: &str = "connectionsLimit unchokeSlotsLimit connectionSpeed tcpSendBufferBytes allowMultipleConnectionsPerIp peerTcp peerUtp preferDownloading preferSeeding webrtc stunServer dhtBootstrapNodes blocklistEnabled blocklist stopTrackerTimeoutSecs";
     let defaults = h
         .execute(&format!("{{ settings {{ torrent {{ {FIELDS} }} }} }}"))
         .await;
@@ -1499,6 +1500,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert_eq!(torrent["connectionsLimit"], 200);
     assert_eq!(torrent["unchokeSlotsLimit"], 8);
     assert_eq!(torrent["connectionSpeed"], 30);
+    assert_eq!(torrent["tcpSendBufferBytes"], 0);
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], false);
     assert_eq!(torrent["peerTcp"], true);
     assert_eq!(torrent["peerUtp"], true);
@@ -1521,6 +1523,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
         .execute(&format!(
             r#"mutation {{ updateSettings(input: {{ torrent: {{
                 connectionsLimit: null, unchokeSlotsLimit: 16, connectionSpeed: 60,
+                tcpSendBufferBytes: 1048576,
                 allowMultipleConnectionsPerIp: true, preferDownloading: UTP,
                 webrtc: false, stunServer: "",
                 dhtBootstrapNodes: " router.example:6881 ,, 192.0.2.9:25401", blocklistEnabled: true,
@@ -1533,6 +1536,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert!(torrent["connectionsLimit"].is_null(), "no limit");
     assert_eq!(torrent["unchokeSlotsLimit"], 16);
     assert_eq!(torrent["connectionSpeed"], 60);
+    assert_eq!(torrent["tcpSendBufferBytes"], 1_048_576);
     assert_eq!(torrent["webrtc"], false);
     assert_eq!(torrent["stunServer"], "");
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], true);
@@ -1564,6 +1568,8 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
         "connectionsLimit: 0",
         "unchokeSlotsLimit: 0",
         "connectionSpeed: 0",
+        "tcpSendBufferBytes: 2147483648",
+        "tcpSendBufferBytes: -1",
         r#"dhtBootstrapNodes: "router.example""#,
         r#"stunServer: "user@host:3478""#,
         // TCP and uTP cannot both be off.
@@ -1735,6 +1741,251 @@ async fn the_ssl_listener_keeps_its_port() {
     assert_eq!(h.db.load_config().unwrap().torrent.ssl_port, None);
 }
 
+// The global content layout is unset until set, and null unsets it again;
+// a category keeps its own, null inheriting.
+#[tokio::test]
+async fn the_content_layout_is_saved_globally_and_per_category() {
+    let h = TestHarness::new().await;
+    let read = h
+        .execute("{ settings { torrent { contentLayout } } }")
+        .await;
+    assert_no_errors(&read);
+    assert_eq!(
+        response_data(&read)["settings"]["torrent"]["contentLayout"],
+        serde_json::Value::Null
+    );
+    let saved = h
+        .execute(
+            r#"mutation { updateSettings(input: { torrent: { contentLayout: NO_SUBFOLDER } }) { torrent { contentLayout } } }"#,
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["contentLayout"],
+        "NO_SUBFOLDER"
+    );
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.content_layout,
+        Some(weaver_server_core::settings::model::ContentLayout::NoSubfolder)
+    );
+    let cleared = h
+        .execute(
+            r#"mutation { updateSettings(input: { torrent: { contentLayout: null } }) { torrent { contentLayout } } }"#,
+        )
+        .await;
+    assert_no_errors(&cleared);
+    assert_eq!(h.db.load_config().unwrap().torrent.content_layout, None);
+
+    let added = h
+        .execute(
+            r#"mutation { addCategory(input: { name: "films", contentLayout: ORIGINAL }) { id contentLayout } }"#,
+        )
+        .await;
+    assert_no_errors(&added);
+    let category = &response_data(&added)["addCategory"];
+    assert_eq!(category["contentLayout"], "ORIGINAL");
+    let id = category["id"].as_u64().unwrap();
+    let kept = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films" }}) {{ contentLayout }} }}"#
+        ))
+        .await;
+    assert_no_errors(&kept);
+    assert_eq!(
+        response_data(&kept)["updateCategory"]["contentLayout"],
+        "ORIGINAL"
+    );
+    let inherits = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films", contentLayout: null }}) {{ contentLayout }} }}"#
+        ))
+        .await;
+    assert_no_errors(&inherits);
+    let stored = h.db.load_config().unwrap().categories;
+    assert_eq!(
+        stored
+            .iter()
+            .find(|category| u64::from(category.id) == id)
+            .map(|category| category.content_layout),
+        Some(None)
+    );
+}
+
+// Slow torrents are counted until turned off, at 2 KiB/s and 60 seconds;
+// each field is saved on its own and a field left out is kept.
+#[tokio::test]
+async fn the_slow_torrent_settings_are_saved_and_read() {
+    let h = TestHarness::new().await;
+    const FIELDS: &str = "torrent { dontCountSlowTorrents slowDownloadRateKib slowInactiveSecs }";
+    let read = h.execute(&format!("{{ settings {{ {FIELDS} }} }}")).await;
+    assert_no_errors(&read);
+    assert_eq!(
+        response_data(&read)["settings"]["torrent"],
+        serde_json::json!({ "dontCountSlowTorrents": false, "slowDownloadRateKib": 2, "slowInactiveSecs": 60 })
+    );
+    let saved = h
+        .execute(&format!(
+            "mutation {{ updateSettings(input: {{ torrent: {{ dontCountSlowTorrents: true, slowDownloadRateKib: 8 }} }}) {{ {FIELDS} }} }}"
+        ))
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"],
+        serde_json::json!({ "dontCountSlowTorrents": true, "slowDownloadRateKib": 8, "slowInactiveSecs": 60 })
+    );
+    let torrent = h.db.load_config().unwrap().torrent;
+    assert_eq!(
+        (
+            torrent.dont_count_slow_torrents,
+            torrent.slow_download_rate_kib,
+            torrent.slow_inactive_secs
+        ),
+        (true, 8, 60)
+    );
+}
+
+// The folder torrents download in is saved globally as an absolute path,
+// a relative one refused and empty or null none. A category's is saved as
+// qBittorrent's category download path: an absolute path, a relative one
+// under the global folder, empty for a folder named for the category, null
+// for the global one; one that would leave the global folder is refused.
+#[tokio::test]
+async fn the_incomplete_folder_is_saved_globally_and_per_category() {
+    let h = TestHarness::new().await;
+    let folder = std::env::temp_dir().join("weaver-incomplete");
+    let literal = serde_json::to_string(&folder.to_string_lossy()).unwrap();
+    let refused = h
+        .execute(r#"mutation { updateSettings(input: { torrent: { incompleteDir: "incomplete" } }) { torrent { incompleteDir } } }"#)
+        .await;
+    assert_eq!(error_code(&refused).as_deref(), Some("INVALID_INPUT"));
+    assert_eq!(h.db.load_config().unwrap().torrent.incomplete_dir, None);
+    let saved = h
+        .execute(&format!(
+            r#"mutation {{ updateSettings(input: {{ torrent: {{ incompleteDir: {literal} }} }}) {{ torrent {{ incompleteDir }} }} }}"#
+        ))
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["incompleteDir"],
+        serde_json::json!(folder.to_string_lossy())
+    );
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.incomplete_dir,
+        Some(folder.clone())
+    );
+    let cleared = h
+        .execute(r#"mutation { updateSettings(input: { torrent: { incompleteDir: "" } }) { torrent { incompleteDir } } }"#)
+        .await;
+    assert_no_errors(&cleared);
+    assert_eq!(h.db.load_config().unwrap().torrent.incomplete_dir, None);
+
+    let refused = h
+        .execute(r#"mutation { addCategory(input: { name: "films", incompleteDir: "../outside" }) { id } }"#)
+        .await;
+    assert_eq!(error_code(&refused).as_deref(), Some("INVALID_INPUT"));
+    let relative = h
+        .execute(r#"mutation { addCategory(input: { name: "shows", incompleteDir: "shows/hd" }) { incompleteDir } }"#)
+        .await;
+    assert_no_errors(&relative);
+    assert_eq!(
+        response_data(&relative)["addCategory"]["incompleteDir"],
+        serde_json::json!("shows/hd")
+    );
+    let named = h
+        .execute(r#"mutation { addCategory(input: { name: "music", incompleteDir: "" }) { incompleteDir incompleteOff } }"#)
+        .await;
+    assert_no_errors(&named);
+    assert_eq!(
+        response_data(&named)["addCategory"],
+        serde_json::json!({ "incompleteDir": "", "incompleteOff": false })
+    );
+    let stored = h.db.load_config().unwrap().categories;
+    let stored_of = |name: &str| {
+        stored
+            .iter()
+            .find(|category| category.name == name)
+            .map(|category| category.incomplete.clone())
+    };
+    assert_eq!(
+        stored_of("shows"),
+        Some(weaver_server_core::categories::IncompleteFolder::Folder(
+            "shows/hd".into()
+        ))
+    );
+    assert_eq!(
+        stored_of("music"),
+        Some(weaver_server_core::categories::IncompleteFolder::Named)
+    );
+    let added = h
+        .execute(&format!(
+            r#"mutation {{ addCategory(input: {{ name: "films", incompleteDir: {literal} }}) {{ id incompleteDir }} }}"#
+        ))
+        .await;
+    assert_no_errors(&added);
+    let category = &response_data(&added)["addCategory"];
+    assert_eq!(
+        category["incompleteDir"],
+        serde_json::json!(folder.to_string_lossy())
+    );
+    let id = category["id"].as_u64().unwrap();
+    let kept = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films" }}) {{ incompleteDir }} }}"#
+        ))
+        .await;
+    assert_no_errors(&kept);
+    assert_eq!(
+        response_data(&kept)["updateCategory"]["incompleteDir"],
+        serde_json::json!(folder.to_string_lossy())
+    );
+    let inherits = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films", incompleteDir: null }}) {{ incompleteDir }} }}"#
+        ))
+        .await;
+    assert_no_errors(&inherits);
+    let stored = h.db.load_config().unwrap().categories;
+    assert_eq!(
+        stored
+            .iter()
+            .find(|category| u64::from(category.id) == id)
+            .map(|category| category.incomplete.clone()),
+        Some(weaver_server_core::categories::IncompleteFolder::Inherit)
+    );
+    let off = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films", incompleteDir: {literal}, incompleteOff: true }}) {{ incompleteDir incompleteOff }} }}"#
+        ))
+        .await;
+    assert_no_errors(&off);
+    assert_eq!(
+        response_data(&off)["updateCategory"],
+        serde_json::json!({ "incompleteDir": null, "incompleteOff": true }),
+        "off wins over a folder"
+    );
+    let kept = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films" }}) {{ incompleteDir incompleteOff }} }}"#
+        ))
+        .await;
+    assert_no_errors(&kept);
+    assert_eq!(
+        response_data(&kept)["updateCategory"]["incompleteOff"],
+        serde_json::json!(true),
+        "left out keeps it off"
+    );
+    let on = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films", incompleteOff: false }}) {{ incompleteDir incompleteOff }} }}"#
+        ))
+        .await;
+    assert_no_errors(&on);
+    assert_eq!(
+        response_data(&on)["updateCategory"],
+        serde_json::json!({ "incompleteDir": null, "incompleteOff": false })
+    );
+}
+
 // A request on a server started with `WEAVER_TORRENTS` turned off.
 fn without_torrents(query: &str) -> async_graphql::Request {
     local_request(query).data(weaver_server_core::torrents::TorrentAvailability::UNAVAILABLE)
@@ -1848,4 +2099,49 @@ async fn a_server_without_torrents_says_so_whatever_is_saved() {
         .execute(without_torrents("{ torrents { items { id } } }"))
         .await;
     assert_eq!(error_code(&listed).as_deref(), Some("TORRENTS_DISABLED"));
+}
+
+#[tokio::test]
+async fn the_cross_seed_match_defaults_flexible_then_persists() {
+    use weaver_server_core::settings::model::CrossSeedMatch;
+    let h = TestHarness::new().await;
+    let defaults = h
+        .execute("{ settings { torrent { crossSeedMatch } } }")
+        .await;
+    assert_no_errors(&defaults);
+    assert_eq!(
+        response_data(&defaults)["settings"]["torrent"]["crossSeedMatch"],
+        "FLEXIBLE"
+    );
+    let saved = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { crossSeedMatch: STRICT } }) \
+             { torrent { crossSeedMatch } } }",
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["crossSeedMatch"],
+        "STRICT"
+    );
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.cross_seed_match,
+        CrossSeedMatch::Strict
+    );
+    assert_eq!(
+        h.config.read().await.torrent.cross_seed_match,
+        CrossSeedMatch::Strict
+    );
+    // Left out, it stays as it is.
+    let other = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { filterTrackers: true } }) \
+             { torrent { crossSeedMatch } } }",
+        )
+        .await;
+    assert_no_errors(&other);
+    assert_eq!(
+        response_data(&other)["updateSettings"]["torrent"]["crossSeedMatch"],
+        "STRICT"
+    );
 }

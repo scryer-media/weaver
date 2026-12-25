@@ -4,6 +4,7 @@
 mod pipeline {
     mod tests {
         mod delivered_restore;
+        mod failed_move;
         #[cfg(unix)]
         mod post_processing_completion;
         mod script_events;

@@ -43,6 +43,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("weaver_internal_metadata", Ignore, Replace),
     table!("settings", Export, Replace),
     table!("servers", Export, Replace),
+    table!("smb_shares", Export, Replace),
     table!("proxy_profiles", Export, RequireEmpty),
     table!("proxy_routes", Export, RequireEmpty),
     table!("egress_interfaces", Export, Replace),
@@ -59,6 +60,18 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // The DNS presets the routes name, restored with them.
     table!("dns_server_lists", Export, RequireEmpty),
     table!("dns_profiles", Export, RequireEmpty),
+    table!("i2p_router_settings", Export, Replace),
+    table!("i2p_bootstrap_source", Export, Replace),
+    table!("i2p_bootstrap_file", Export, Replace),
+    table!("i2p_bootstrap_signer", Export, Replace),
+    table!("i2p_name", Export, Replace),
+    // A logical restore may run alongside its source. Never clone the
+    // source router's keys, published endpoint or private peer history.
+    table!("i2p_router", ResetOnRestore, RequireEmpty),
+    table!("i2p_router_info", Rebuild, Replace),
+    table!("i2p_router_history", ResetOnRestore, Replace),
+    // DHT nodes a route learned, sealed with the source's instance key.
+    table!("i2p_dht_node", ResetOnRestore, Replace),
     table!("server_download_usage", Export, RequireZeroUsage),
     table!("server_tls_diagnostics", Export, Replace),
     // Data used per day is history a person keeps across a move.
@@ -72,15 +85,42 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("tracker_rule_hosts", Export, Replace),
     table!("api_keys", Export, RequireEmpty),
     table!("auth_credentials", Export, Replace),
+    // The sign-in provider is configuration; its secret travels sealed.
+    table!("oidc_provider", Export, Replace),
+    // How the operator signs in is configuration: the one-time code secret
+    // travels sealed, the recovery codes as hashes.
+    table!("one_time_code", Export, Replace),
+    table!("one_time_recovery_codes", Export, Replace),
+    table!("passkeys", Export, Replace),
     // Restoring configuration must never resurrect browser authority.
     table!("browser_session_verifications", ResetOnRestore, Replace),
     table!("browser_sessions", ResetOnRestore, Replace),
+    // Nor a linked app's: its tokens rotate, so an older copy would bring
+    // back a used one or an ended link. The apps link again.
+    table!("oauth_clients", ResetOnRestore, Replace),
+    table!("oauth_client_redirect_uris", ResetOnRestore, Replace),
+    table!("oauth_grants", ResetOnRestore, Replace),
+    table!("oauth_codes", ResetOnRestore, Replace),
+    table!("oauth_tokens", ResetOnRestore, Replace),
+    // Nor a paired device's, which would bring back a removed one.
+    table!("paired_devices", ResetOnRestore, Replace),
     table!("bandwidth_usage_minute_buckets", Export, RequireEmpty),
     table!("rss_feeds", Export, RequireEmpty),
+    table!("webhooks", Export, RequireEmpty),
+    table!("webhook_headers", Export, RequireEmpty),
+    table!("webhook_events", Export, RequireEmpty),
     table!("rss_rules", Export, RequireEmpty),
     table!("rss_feed_attributes", Export, RequireEmpty),
     table!("rss_rule_attributes", Export, RequireEmpty),
     table!("rss_seen_items", Export, RequireEmpty),
+    table!("cross_seed_snatches", Export, RequireEmpty),
+    // An indexer is configuration, and how long it asked not to be asked
+    // holds wherever it is asked from. What was searched on it goes with the
+    // torrents it was searched for.
+    table!("cross_seed_indexers", Export, RequireEmpty),
+    table!("cross_seed_indexer_categories", Export, RequireEmpty),
+    table!("cross_seed_indexer_state", Export, RequireEmpty),
+    table!("cross_seed_searches", ResetOnRestore, RequireEmpty),
     table!("job_history", Export, RequireEmpty),
     table!("job_history_attributes", Export, RequireEmpty),
     table!("job_events", Export, RequireEmpty),
@@ -91,6 +131,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // The record of the files a history entry's archive took travels with
     // the entry.
     table!("job_history_archived_files", Export, RequireEmpty),
+    // What a sent job put on its share travels with the entry.
+    table!("job_sent_files", Export, RequireEmpty),
     // The files a torrent's history entry lists for its archive travel with
     // the entry.
     table!("job_history_files", Export, RequireEmpty),
@@ -116,6 +158,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("secrets", Export, Replace),
     table!("script_instance_inputs", Export, Replace),
     table!("script_instance_categories", Export, Replace),
+    // Folders the operator opens to scripts.
+    table!("script_confinement_paths", Export, Replace),
     table!("feed_scripts", Export, RequireEmpty),
     table!("duplicate_job_snapshots", Export, RequireEmpty),
     table!("job_fingerprints", Export, RequireEmpty),
@@ -154,6 +198,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("graph_envelopes", ResetOnRestore, RequireEmpty),
     table!("graph_crypt", ResetOnRestore, RequireEmpty),
     table!("graph_holds", ResetOnRestore, RequireEmpty),
+    // A send in progress goes with its job's active rows.
+    table!("job_share_sends", ResetOnRestore, RequireEmpty),
     // A torrent's rows describe its files in storage, which a database
     // restore does not bring back.
     table!("torrents", ResetOnRestore, RequireEmpty),
@@ -163,6 +209,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_file_stamps", ResetOnRestore, RequireEmpty),
     table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_lengths", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_roots", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_paths", ResetOnRestore, RequireEmpty),
+    table!("torrent_cross_seeds", ResetOnRestore, RequireEmpty),
+    table!("cross_seed_snatch_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
     table!("torrent_operator_web_seeds", ResetOnRestore, RequireEmpty),
     table!("torrent_bans", ResetOnRestore, RequireEmpty),
@@ -175,7 +226,15 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("upload_job_state", ResetOnRestore, RequireEmpty),
     table!("upload_torrents", ResetOnRestore, RequireEmpty),
     table!("upload_torrent_texts", ResetOnRestore, RequireEmpty),
+    table!("upload_job_passwords", ResetOnRestore, RequireEmpty),
     table!("posting_profiles", Export, Replace),
+    // Rules are configuration, each with its text. What matched one and what
+    // was done name jobs a restore does not bring back, so an enabled rule
+    // comes back as a dry run.
+    table!("rules", Export, Replace),
+    table!("rule_sources", Export, Replace),
+    table!("rule_candidates", ResetOnRestore, Replace),
+    table!("rule_actions", ResetOnRestore, Replace),
     // The hosts torrents have announced to outlive the torrents, and a
     // restore brings them back with the tracker rules picked from them.
     table!("tracker_hosts", Export, Replace),
@@ -216,6 +275,7 @@ pub(crate) fn export_query(table: &str, columns: &[String]) -> String {
         | "job_tags"
         | "job_nzbs"
         | "job_history_archived_files"
+        | "job_sent_files"
         | "job_history_files"
         | "job_history_incomplete_files"
         | "job_history_completed_files" => "job_id IN (SELECT job_id FROM job_history)",

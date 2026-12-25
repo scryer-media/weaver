@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cause::{EngineFault, RestoreHeld, Sealed};
 use super::checkpoints::{Ledger, OwedRow, Resume};
+use super::completion::HeldLanding;
 use super::disk_room::DiskHeld;
+use super::fault::Shared;
 use super::intake::{About, Resolving};
 use super::moves::Moving;
 use super::restore::Attached;
@@ -10,17 +13,19 @@ use super::tick::Leveling;
 use super::views::TorrentPieces;
 use super::{PEERS_EVERY_MS, Reading, TIMES_EVERY_MS, files_of, on_disk, times_offset_ms};
 use crate::jobs::handle::HoldOrigin;
+use crate::settings::TorrentConfig;
 use crate::settings::model::TrackerRule;
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Intake;
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::metrics::LedgerTotals;
 use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::RouteKey;
 use crate::torrents::status::{Engine, Held, Observed};
 use crate::torrents::store::{Kept, TorrentStore};
 use crate::torrents::{
-    FilePriority, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord, TorrentState,
-    TrackerEntry, status,
+    FilePriority, KeptIntent, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord,
+    TorrentState, TrackerEntry, status,
 };
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -148,6 +153,9 @@ pub struct Live {
     pub fetching: Option<weaver_torrent::MetadataFetch>,
     // A magnet's metadata fetch, until it ends.
     pub resolving: Option<Resolving>,
+    // During the metadata hook the fetch can no longer be aborted. Edits
+    // that would change its network wait for its own task to finish.
+    pub(super) adding_done: Option<tokio::sync::watch::Receiver<()>>,
     // The web seeds a magnet holds until its metainfo is in, in the order
     // they were named, as `torrent_pending_web_seeds` holds them: each
     // change is written there first, then here, under the lock that holds
@@ -166,9 +174,9 @@ pub struct Live {
     pub held: Option<Held>,
     pub(super) about: About,
     pub counters: TorrentCounters,
-    // The payload its ledger held as downloaded when this run of weaver took
-    // it: more since means it downloaded in this run.
-    pub(super) downloaded_at_start: u64,
+    // What its ledger held when this run of weaver took it: more downloaded
+    // since means it downloaded in this run.
+    pub(super) start: LedgerTotals,
     // What the session reported at the last kept reading, for the ledger's
     // deltas; the next session it runs in counts on from here.
     pub seen: TorrentTotals,
@@ -178,13 +186,14 @@ pub struct Live {
     pub(super) engine: Engine,
     // Why the session last refused to pause or resume the torrent, until it
     // takes the next change.
-    pub(super) run_error: Option<String>,
+    pub(super) run_error: Option<Shared<anyhow::Error>>,
     // Why its restore is held, while it is: a checkpoint the database did
     // not give, tried again at each restore until it does.
-    pub restore_held: Option<String>,
-    // Why its stored metainfo or tracker URLs did not decrypt at start: it
-    // is held, neither restored nor fetched, while that stands.
-    pub(super) sealed: Option<String>,
+    pub restore_held: Option<RestoreHeld>,
+    // Why its stored metainfo or tracker list cannot be trusted until a
+    // reload (failed decryption or an unconfirmed I2P tracker change).
+    // Neither a fetch nor a session may use it while that stands.
+    pub(super) sealed: Option<Sealed>,
     // Not one of the files its pieces are in was there when its store was
     // made: it is in no session, its pieces kept, until a start, a recheck
     // or a move looks again. Found again at each load, never kept.
@@ -214,6 +223,11 @@ pub struct Live {
     // The operator's level for each file, as stored.
     pub levels: Vec<FilePriority>,
     pub(super) speeds: (u64, u64),
+    // Since when its download rate has stayed under the slow threshold
+    // while it could be slow, and whether that has lasted the whole timer:
+    // in memory only, never stored (libtorrent `torrent::m_inactive`).
+    slow_since: Option<i64>,
+    slow: bool,
     // Its established peers, the seeders among them, and the peers still
     // in their handshake.
     pub(super) peers: (u32, u32, u32),
@@ -223,6 +237,9 @@ pub struct Live {
     // (`start_waits_on_move`): the move's end makes one pass over the
     // queue for it, and none otherwise.
     pub(super) start_held: bool,
+    // Its landing (`land_complete`) found that move under way: the move's
+    // end begins it.
+    pub(super) landing_held: Option<HeldLanding>,
     // Read from the database at start, and its start not judged yet in
     // this run: one that downloaded before is promised what it has left,
     // unjudged, whether its join or a pass judges it first. False for one
@@ -233,13 +250,16 @@ pub struct Live {
     pub(super) removing: bool,
     // A failure that came while `removing` was set, for the removal to
     // act on if it does not go ahead (`fail`).
-    pub failed_removing: Option<String>,
+    pub failed_removing: Option<super::FailCause>,
     // A change of its files' levels that copies bytes out of its side
     // store, while it is under way.
     pub leveling: Option<Leveling>,
     // Why its files' bytes did not copy out of its side store, until it is
-    // started again: it is in error, stopped.
-    pub(super) copy_error: Option<String>,
+    // started again: the words beside its stop, which its kept intent holds.
+    pub(super) copy_error: Option<super::fault::Shared<std::io::Error>>,
+    // Why the move to its save folder, owed since it completed, failed: it
+    // seeds from where it is, and the next start moves it.
+    pub move_failed: Option<super::ActionError>,
     // How many pieces had passed their check in seed mode when they were
     // last kept.
     pub seed_verified: usize,
@@ -259,7 +279,7 @@ pub struct Live {
     pub(super) kept_pieces: u32,
     // What the boot read of its rows for its first store and its first
     // attach, each taken by the one it is for; a later one reads its row.
-    pub(super) kept_at_boot: Option<Option<Kept>>,
+    pub kept_at_boot: Option<Option<Kept>>,
     pub(super) stamps_at_boot: Option<Vec<(u32, i64)>>,
     pub(super) verified_at_boot: Option<Option<Vec<u8>>>,
     // Held while a session takes it and while it is removed, so the two
@@ -348,6 +368,17 @@ pub(super) struct UnlockedStep {
     _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
+// How the restore of a torrent's job from its checkpoint stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreState {
+    // Its job is here, or there is none to restore.
+    Done,
+    // It is to come back, in its turn.
+    Coming,
+    // It waits for torrents to be on: until then none begins.
+    Off,
+}
+
 impl Live {
     // The name its file goes by when it is one file with no folder of its
     // own, by its layout.
@@ -408,13 +439,14 @@ impl Live {
             attached: None,
             fetching: None,
             resolving: None,
+            adding_done: None,
             pending_web_seeds: Vec::new(),
             operator_web_seeds: Arc::from([]),
             attaching: None,
             route: RouteSlot::default(),
             held: None,
             about: About::default(),
-            downloaded_at_start: counters.downloaded_bytes,
+            start: LedgerTotals::of(&counters),
             counters,
             seen: TorrentTotals::default(),
             timed: Timed::at(now),
@@ -432,14 +464,18 @@ impl Live {
             paused_by: None,
             levels: Vec::new(),
             speeds: (0, 0),
+            slow_since: None,
+            slow: false,
             peers: (0, 0, 0),
             moving: None,
             start_held: false,
+            landing_held: None,
             restored_unjudged: false,
             removing: false,
             failed_removing: None,
             leveling: None,
             copy_error: None,
+            move_failed: None,
             seed_verified: 0,
             seed_left_refused: false,
             seed_verified_refused: false,
@@ -460,8 +496,9 @@ impl Live {
     }
 
     // Short of complete, with its store holding every file it wants whole:
-    // the next settle completes it. One that wants none has every file it
-    // wants, and completes too (libtorrent `piece_picker::is_finished` with
+    // the next settle completes it once its session counts them too
+    // (`session_counted`). One that wants none has every file it wants, and
+    // completes too (libtorrent `piece_picker::is_finished` with
     // every piece filtered, `update_peer_interest` -> `finished()`,
     // torrent.cpp:5880-5915 at v2.0.15; qBittorrent `handleTorrentFinished`
     // on the `torrent_finished_alert`).
@@ -470,6 +507,26 @@ impl Live {
         !self.complete()
             && self.store.as_ref().is_some_and(|store| {
                 store.has_files(|file| levels.get(file).copied().unwrap_or_default().wanted())
+            })
+    }
+
+    // Whether its session counts every file it wants whole, as its store
+    // does: the store has a piece before the session counts it, and a torrent
+    // complete in between would seed with its last piece still counted out.
+    // The session tells the storage of each file it makes whole, which brings
+    // the settle back. One in no session, or whose session gives no figures,
+    // as while it checks the files, goes by its store alone, as its row does.
+    pub(super) fn session_counted(&self) -> bool {
+        let (Some(attached), Some(layout)) = (&self.attached, &self.layout) else {
+            return true;
+        };
+        attached
+            .handle
+            .file_progress_of(0..layout.file_count())
+            .is_none_or(|counted| {
+                crate::torrents::store::has_files(layout, &counted, |file| {
+                    self.levels.get(file).copied().unwrap_or_default().wanted()
+                })
             })
     }
 
@@ -522,6 +579,49 @@ impl Live {
     // a piece failed and it left seed mode.
     pub(super) fn seeding(&self) -> bool {
         status::seeding(self.complete(), &self.engine) || self.record.seed_mode
+    }
+
+    // Whether it is marked slow.
+    pub fn slow(&self) -> bool {
+        self.slow
+    }
+
+    pub(super) fn clear_slow(&mut self) {
+        self.slow_since = None;
+        self.slow = false;
+    }
+
+    // Whether it may become slow: it holds a turn and runs in its session
+    // with its metadata, past any check, not paused, queued, held, seeding
+    // or forced.
+    fn may_be_slow(&self) -> bool {
+        self.resumed()
+            && !self.queued
+            && self.paused_by.is_none()
+            && !self.seeding()
+            && !self.record.forced
+            && self.fetching.is_none()
+            && self.attached.is_some()
+            && self.engine.running()
+    }
+
+    // Its slow mark after a reading at `now` under `torrent`, as libtorrent
+    // `torrent::second_tick` and `on_inactivity_tick` keep it: slow once its
+    // download rate has stayed under the threshold for the whole timer,
+    // and not at the first reading at or over it, which starts the timer
+    // again. Returns whether the mark changed.
+    pub(super) fn mark_slow(&mut self, torrent: &TorrentConfig, now: i64) -> bool {
+        let was = self.slow;
+        if !torrent.dont_count_slow_torrents
+            || !self.may_be_slow()
+            || self.speeds.0 >= torrent.slow_download_rate()
+        {
+            self.clear_slow();
+        } else {
+            let since = *self.slow_since.get_or_insert(now);
+            self.slow = now.saturating_sub(since) >= torrent.slow_inactive_ms();
+        }
+        self.slow != was
     }
 
     // Whether it has download work in hand: running, not queued, short of a
@@ -702,7 +802,7 @@ impl Live {
         if let Err(error) = &result {
             tracing::warn!(job_id = self.record.job_id.0, error = %error, "a torrent's run did not change");
         }
-        self.run_error = result.err().map(|error| format!("{error:#}"));
+        self.run_error = result.err().map(Shared::from);
     }
 
     // A write found no room: the session fetches nothing for the torrent
@@ -752,7 +852,7 @@ impl Live {
     // seeds.
     pub fn reading(&self, now: i64) -> Reading {
         let mut reading = self.sampled(now);
-        let (state, _) = status::project(&self.observed(reading.engine.clone()));
+        let state = status::project(&self.observed(reading.engine.clone())).state;
         reading.timed = self.timed.advanced(
             now,
             matches!(reading.engine, Engine::Live { .. }),
@@ -829,6 +929,71 @@ impl Live {
             .collect()
     }
 
+    // `whole_wanted` of a torrent complete or not: one short of a file does
+    // not hold what it has no figure for.
+    pub(super) fn whole_now(&self, files: std::ops::Range<usize>) -> Vec<usize> {
+        let mut whole = self.whole_wanted(files.clone());
+        if !self.complete()
+            && let Some(layout) = self.layout.as_deref()
+        {
+            let files = files.start.min(layout.file_count())..files.end.min(layout.file_count());
+            let have = self.file_have_page(files.clone());
+            whole.retain(|&index| {
+                let length = layout.file(index).map_or(0, |file| file.length);
+                have.get(index - files.start).copied().unwrap_or(0) >= length
+            });
+        }
+        whole
+    }
+
+    // The ledger with what the session, whose totals are `seen` now, moved
+    // since the last kept reading, and those bytes on the wire, received
+    // and sent: the blocks and every other message around them.
+    fn counted(&self, seen: &TorrentTotals, now: i64) -> (TorrentCounters, (u64, u64)) {
+        let (up, down) = (
+            seen.uploaded_bytes.saturating_sub(self.seen.uploaded_bytes),
+            seen.fetched_bytes.saturating_sub(self.seen.fetched_bytes),
+        );
+        let moved = (
+            down + seen
+                .fetched_protocol_bytes
+                .saturating_sub(self.seen.fetched_protocol_bytes),
+            up + seen
+                .uploaded_protocol_bytes
+                .saturating_sub(self.seen.uploaded_protocol_bytes),
+        );
+        let mut counters = self.counters;
+        counters.uploaded_bytes += up;
+        counters.downloaded_bytes += down;
+        count_waste(&mut counters, &self.seen, seen);
+        if up + down > 0 {
+            counters.last_activity_ms = Some(now);
+        }
+        (counters, moved)
+    }
+
+    // The torrent left the session it had in `left`: what that session
+    // moved after the last kept reading joins the ledger.
+    pub(super) fn count_last(&mut self, left: &Attached, now: i64) {
+        let seen = left.handle.totals();
+        let (counters, (received, sent)) = self.counted(&seen, now);
+        if let Some(leg) = &left.leg {
+            leg.network
+                .record_torrent_bytes(leg.egress_id, received, sent);
+        }
+        self.counters = counters;
+        self.seen = seen;
+    }
+
+    // Keep what is asked of the torrent. One asked to stop starts anew when
+    // it runs again, also while its route is down and no session holds it.
+    pub(super) fn keep_intent(&mut self, kept: KeptIntent) {
+        if kept != KeptIntent::Intent(TorrentIntent::Resumed) {
+            self.identity.starts_anew();
+        }
+        self.record.kept = kept;
+    }
+
     // The session's figures for the torrent now, over what was kept of it,
     // with its durations as last kept.
     fn sampled(&self, now: i64) -> Reading {
@@ -864,26 +1029,7 @@ impl Live {
         // The session counts on from what the torrent had moved when it
         // took it, through every pause.
         let seen = attached.handle.totals();
-        let (up, down) = (
-            seen.uploaded_bytes.saturating_sub(self.seen.uploaded_bytes),
-            seen.fetched_bytes.saturating_sub(self.seen.fetched_bytes),
-        );
-        // On the wire: the blocks and every other message around them.
-        let moved = (
-            down + seen
-                .fetched_protocol_bytes
-                .saturating_sub(self.seen.fetched_protocol_bytes),
-            up + seen
-                .uploaded_protocol_bytes
-                .saturating_sub(self.seen.uploaded_protocol_bytes),
-        );
-        let mut counters = self.counters;
-        counters.uploaded_bytes += up;
-        counters.downloaded_bytes += down;
-        count_waste(&mut counters, &self.seen, &seen);
-        if up + down > 0 {
-            counters.last_activity_ms = Some(now);
-        }
+        let (mut counters, moved) = self.counted(&seen, now);
         // The session's sighting of a complete copy, ours or a connected
         // peer's (libtorrent `torrent::status`'s `last_seen_complete`, the
         // `m_swarm_last_seen_complete` of `second_tick`); the latest kept
@@ -924,6 +1070,34 @@ impl Live {
         self.store.is_none() && self.layout.is_some()
     }
 
+    // How its restore stands: none runs while torrents are off.
+    fn restore_state(&self) -> RestoreState {
+        if !self.awaits_restore() {
+            RestoreState::Done
+        } else if self.held.as_ref().is_some_and(Held::off) {
+            RestoreState::Off
+        } else {
+            RestoreState::Coming
+        }
+    }
+
+    // Where it moves now that it is complete, while it owes that move.
+    pub(super) fn landing_to(&self) -> Option<&String> {
+        self.record.move_to.as_ref().filter(|_| self.complete())
+    }
+
+    // It downloads where it is not to stay: a location asked for is where
+    // it moves once complete.
+    pub(super) fn lands_later(&self) -> bool {
+        self.record.move_to.is_some() && !self.complete()
+    }
+
+    // It owes no move to its save folder from here.
+    pub(super) fn landed(&mut self) {
+        self.record.move_to = None;
+        self.move_failed = None;
+    }
+
     // Everything the state is read from, with the session reporting
     // `engine`.
     pub fn observed(&self, engine: Engine) -> Observed {
@@ -939,33 +1113,51 @@ impl Live {
             Some(DiskHeld::Starting) => true,
             None => false,
         };
-        let engine = self
-            .run_error
-            .clone()
-            .or_else(|| self.copy_error.clone())
-            .or_else(|| self.restore_held.clone())
-            .map_or(engine, Engine::Error);
+        // Stopped in its session for files it may not write: the store
+        // knows which, where the session has words alone.
+        let fault = matches!(engine, Engine::Error(_))
+            .then(|| self.store.as_ref()?.linked_fault())
+            .flatten();
+        let engine = match fault {
+            Some(fault) => Engine::Linked(fault),
+            None => self
+                .run_error
+                .clone()
+                .map(EngineFault::Run)
+                .or_else(|| self.restore_held.clone().map(EngineFault::RestoreHeld))
+                .map_or(engine, Engine::Error),
+        };
         Observed {
             // In no session while its job is yet to come back, it shows that
             // it starts from what was saved, as qBittorrent shows a torrent
             // whose resume data it is still loading (CheckingResumeData).
-            engine: match engine {
-                Engine::Absent if self.awaits_restore() => Engine::Starting,
-                engine => engine,
+            // With torrents off nothing brings the job back: it is in no
+            // session, and its hold says why.
+            engine: match self.restore_state() {
+                RestoreState::Coming => match engine {
+                    Engine::Absent => Engine::Starting,
+                    engine => engine,
+                },
+                RestoreState::Done | RestoreState::Off => engine,
             },
             // One whose stored metainfo does not decrypt has its metadata;
             // it is held, not fetching, and says why.
             has_metadata: self.layout.is_some() || self.sealed.is_some(),
             fetch: self.fetching.as_ref().map(|fetch| *fetch.phase.borrow()),
             complete: self.complete(),
-            intent: self.record.intent(),
+            kept: self.record.kept,
             queued: self.queued,
             paused_by: self.paused_by,
             held: self.held.clone(),
             moving: self.moving.is_some(),
             restore_held: self.restore_held.clone(),
+            move_failed: self.move_failed.clone(),
             files_missing: self.files_missing,
             disk_space,
+            listers_unknown: self
+                .store
+                .as_ref()
+                .is_some_and(|store| store.listers_unknown()),
             // Its start was refused by a disk that never holds it.
             disk_too_small: disk_space
                 && self

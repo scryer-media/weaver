@@ -9,6 +9,8 @@ use weaver_server_core::rss::RssQueries;
 use crate::auth::{AdminGuard, graphql_error, invalid_input, not_found};
 use crate::jobs::types::MetadataInput;
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::post_processing::mutation::require_scripts_offered;
+use crate::refusal_code::RefusalCode;
 use crate::rss::RssService;
 use crate::rss::types::{
     RssFeed, RssFeedInput, RssRule, RssRuleActionGql, RssRuleInput, RssSyncReport,
@@ -42,6 +44,13 @@ impl RssMutation {
         validate_feed_input(&input)?;
         check_feed_name(&input.name, None)?;
         check_template_input(&[], input.default_metadata.as_deref())?;
+        if input
+            .scripts
+            .as_deref()
+            .is_some_and(|scripts| !scripts.is_empty())
+        {
+            require_scripts_offered(ctx.data::<Database>()?)?;
+        }
         let proxy_runtime = ctx
             .data::<weaver_server_core::SchedulerHandle>()?
             .proxy_runtime();
@@ -118,6 +127,13 @@ impl RssMutation {
                     &existing.default_metadata,
                     input.default_metadata.as_deref(),
                 )?;
+                if input
+                    .scripts
+                    .as_ref()
+                    .is_some_and(|scripts| *scripts != existing.scripts)
+                {
+                    require_scripts_offered(&db)?;
+                }
                 let row = rss_feed_row_from_update(existing, input);
                 weaver_server_core::post_processing::feed::validate_feed_script_selection(
                     &db,
@@ -366,6 +382,7 @@ fn rss_rule_row_from_input(id: u32, feed_id: u32, input: RssRuleInput) -> RssRul
         action: match input.action {
             RssRuleActionGql::Accept => weaver_server_core::RssRuleAction::Accept,
             RssRuleActionGql::Reject => weaver_server_core::RssRuleAction::Reject,
+            RssRuleActionGql::Match => weaver_server_core::RssRuleAction::Match,
         },
         title_regex: normalize_optional_string(input.title_regex),
         item_categories: input.item_categories.unwrap_or_default(),
@@ -426,9 +443,9 @@ fn rss_service_error(error: crate::rss::RssServiceError) -> async_graphql::Error
     match error {
         RssServiceError::FeedNotFound(_) => not_found(error.to_string()),
         RssServiceError::Parse(_) | RssServiceError::Http(_) => {
-            graphql_error("FEED_UNREADABLE", error.to_string())
+            graphql_error(RefusalCode::FeedUnreadable, error.to_string())
         }
-        RssServiceError::RoutesChanging => graphql_error("CONFLICT", error.to_string()),
+        RssServiceError::RoutesChanging => graphql_error(RefusalCode::Conflict, error.to_string()),
     }
 }
 
@@ -445,11 +462,11 @@ mod tests {
         let cases = [
             (RssServiceError::FeedNotFound(4), "NOT_FOUND"),
             (
-                RssServiceError::Parse("no channel".into()),
+                RssServiceError::Parse(crate::rss::FeedUnread::Script("no channel".into())),
                 "FEED_UNREADABLE",
             ),
             (
-                RssServiceError::Http("status 503".into()),
+                RssServiceError::Http(crate::rss::FeedUnfetched::NoRoute),
                 "FEED_UNREADABLE",
             ),
             (RssServiceError::RoutesChanging, "CONFLICT"),

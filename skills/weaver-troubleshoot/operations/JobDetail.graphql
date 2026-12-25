@@ -16,6 +16,10 @@ query JobDetail($jobId: Int!) {
       waitReason
       downloadWaitReason
       error
+      failure {
+        code
+        file
+      }
       progressPercent
       remainingBytes
       failedBytes
@@ -33,6 +37,10 @@ query JobDetail($jobId: Int!) {
       state
       outcome
       error
+      failure {
+        code
+        file
+      }
       failedBytes
       health
       hasPassword

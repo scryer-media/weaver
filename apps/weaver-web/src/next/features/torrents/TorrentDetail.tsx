@@ -2,10 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import { useClient, useMutation, useQuery, useSubscription } from "urql";
 import {
+  ADD_TORRENT_PEERS_MUTATION,
   ADD_TORRENT_TRACKERS_MUTATION,
   BAN_TORRENT_PEER_MUTATION,
+  CROSS_SEED_SOURCE_QUERY,
   DHT_ANNOUNCE_TORRENT_MUTATION,
   REANNOUNCE_TORRENT_MUTATION,
   REMOVE_TORRENT_TRACKERS_MUTATION,
@@ -17,17 +20,24 @@ import {
   SET_TORRENT_RATE_LIMITS_MUTATION,
   SET_TORRENT_SEEDING_MUTATION,
   SET_TORRENT_SEQUENTIAL_MUTATION,
+  TORRENT_CROSS_SEEDS_QUERY,
   TORRENT_FILE_UPDATES_SUBSCRIPTION,
   TORRENT_PEERS_QUERY,
   TORRENT_UNPACKED_FILES_QUERY,
   TORRENT_UPDATES_SUBSCRIPTION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import {
+  crossSeedStateKey,
+  type CrossSeedPage,
+  type CrossSeedRow,
+} from "@/lib/cross-seeds";
 import { usePageVisible } from "@/lib/page-visible";
 import {
   fileFolders,
   torrentErrorText,
   resolvedByKey,
+  trackerMessage,
   trackerSourceKey,
   type SettingLevel,
   type TorrentActionError,
@@ -40,7 +50,8 @@ import {
   type TorrentUnpackedFileData,
   type TorrentUnpackResult,
 } from "@/lib/torrents";
-import { DetailBlock, Field } from "@/next/components/chrome";
+import { announceHosts } from "@/lib/tracker-hosts";
+import { DetailBlock, Eyebrow, Field } from "@/next/components/chrome";
 import { BulkCluster, BulkMenu } from "@/next/components/BulkBar";
 import {
   CheckBox,
@@ -48,6 +59,7 @@ import {
   Select,
   Toggle,
 } from "@/next/components/controls";
+import { CursorPager } from "@/next/components/CursorPager";
 import { RecordEditor } from "@/next/components/RecordEditor";
 import { GridRow, RowIconButton } from "@/next/components/rows";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
@@ -86,6 +98,7 @@ import {
   type RateLimits,
 } from "@/next/features/torrents/rate-limits";
 import { rereadOnChange } from "@/next/features/torrents/reread";
+import { useTorrentRouteName } from "@/next/features/torrents/route-name";
 import { countLabel } from "@/next/i18n/labels";
 import { testIds, torrentIds } from "@/next/testids";
 import {
@@ -239,7 +252,14 @@ function levelText(
 }
 
 /** A general section's rows in qBittorrent's three columns; a wide row spans them. */
-function GeneralGrid({ fields }: { fields: TorrentField[] }) {
+function GeneralGrid({
+  fields,
+  children,
+}: {
+  fields: TorrentField[];
+  /** Cells after the fields. */
+  children?: ReactNode;
+}) {
   return (
     <div className="grid grid-cols-2 gap-x-4 gap-y-[13px] sm:grid-cols-3">
       {fields.map((field) => (
@@ -251,8 +271,170 @@ function GeneralGrid({ fields }: { fields: TorrentField[] }) {
           <Field label={field.label} value={field.value} title={field.value} />
         </div>
       ))}
+      {children}
     </div>
   );
+}
+
+/** The torrent a cross-seed was made from, by its name, or its number until that is read. */
+function CrossSeedSource({ id }: { id: number }) {
+  const t = useTranslate();
+  const [{ data }] = useQuery<{
+    torrent: { id: number; name: string } | null;
+  }>({ query: CROSS_SEED_SOURCE_QUERY, variables: { id } });
+  const name = data?.torrent?.id === id ? data.torrent.name : `#${id}`;
+  return (
+    <div
+      data-testid={torrentIds.field("crossSeedOf")}
+      className="col-span-full min-w-0"
+    >
+      <Field
+        label={t("next.crossSeed.source")}
+        title={name}
+        value={
+          <Link to={`/jobs/${id}`} className="text-wv-accent hover:underline">
+            {name}
+          </Link>
+        }
+      />
+    </div>
+  );
+}
+
+const CROSS_SEED_COLUMNS = {
+  base: "minmax(0,1fr) max-content",
+  sm: "minmax(0,1.6fr) minmax(0,1fr) 150px",
+};
+const CROSS_SEED_PAGE_SIZE = 25;
+const NO_CROSS_SEEDS: CrossSeedRow[] = [];
+
+/**
+ * The torrents made from this one's files, a page at a time and none drawn
+ * when there are none. Read as it opens, as a page turns and as the tab is
+ * shown again.
+ */
+function CrossSeedsBlock({ id }: { id: number }) {
+  const t = useTranslate();
+  const visible = usePageVisible();
+  // Where each page reached so far starts; the last is the one shown.
+  const [starts, setStarts] = useState<(string | null)[]>([null]);
+  const [{ data, fetching }] = useQuery<{
+    torrent: { id: number; crossSeeds: CrossSeedPage } | null;
+  }>({
+    query: TORRENT_CROSS_SEEDS_QUERY,
+    variables: {
+      id,
+      first: CROSS_SEED_PAGE_SIZE,
+      after: starts[starts.length - 1],
+    },
+    requestPolicy: "network-only",
+    pause: !visible,
+  });
+  const page = data?.torrent?.crossSeeds;
+  const rows = page?.items ?? NO_CROSS_SEEDS;
+  if (page === undefined || (page.totalCount === 0 && starts.length === 1)) {
+    return null;
+  }
+  const before = (starts.length - 1) * CROSS_SEED_PAGE_SIZE;
+  const { nextCursor } = page;
+  return (
+    <DetailBlock
+      id="cross-seeds"
+      title={t("next.nav.crossSeeds")}
+      note={countLabel(t, "next.crossSeed.count", page.totalCount)}
+    >
+      <GridRow columns={CROSS_SEED_COLUMNS} gap={14} className="h-[28px]">
+        <Eyebrow tone="rail" className="truncate">
+          {t("next.files.name")}
+        </Eyebrow>
+        <Eyebrow tone="rail" className="truncate max-sm:hidden">
+          {t("next.torrentDash.tracker")}
+        </Eyebrow>
+        <Eyebrow tone="rail" className="truncate">
+          {t("next.networking.pools.state")}
+        </Eyebrow>
+      </GridRow>
+      <div className="flex min-w-0 flex-col">
+        {rows.map((row) => {
+          const hosts = announceHosts(
+            row.trackers.map((tracker) => tracker.url),
+          ).join(", ");
+          return (
+            <GridRow
+              key={row.id}
+              columns={CROSS_SEED_COLUMNS}
+              gap={14}
+              className="h-[38px] border-t border-wv-hairline"
+            >
+              <Link
+                to={`/jobs/${row.id}`}
+                title={row.name}
+                className="min-w-0 truncate text-[12.5px] text-wv-accent hover:underline"
+              >
+                {row.name}
+              </Link>
+              <span
+                title={hosts}
+                className="hidden min-w-0 truncate font-wv-mono text-[12px] text-wv-tertiary sm:block"
+              >
+                {hosts === "" ? EM_DASH : hosts}
+              </span>
+              <span className="truncate text-[12px] text-wv-muted">
+                {t(crossSeedStateKey(row.state))}
+              </span>
+            </GridRow>
+          );
+        })}
+      </div>
+      {starts.length > 1 || nextCursor !== null ? (
+        <div className="flex items-center justify-end gap-3 border-t border-wv-hairline pt-3">
+          <CursorPager
+            range={
+              rows.length === 0
+                ? undefined
+                : t("next.pagination.range", {
+                    from: formatCount(before + 1),
+                    to: formatCount(before + rows.length),
+                    total: formatCount(page.totalCount),
+                  })
+            }
+            onPrevious={
+              fetching || starts.length === 1
+                ? null
+                : () => setStarts(starts.slice(0, -1))
+            }
+            onNext={
+              fetching || nextCursor === null
+                ? null
+                : () => setStarts([...starts, nextCursor])
+            }
+          />
+        </div>
+      ) : null}
+    </DetailBlock>
+  );
+}
+
+/** A torrent's peer connections, read as they are first shown and again each time the torrent pushes an update. */
+export function useTorrentPeers(torrent: TorrentData) {
+  const [{ data }, reread] = useQuery<{
+    torrent: { id: number; peerConnections: TorrentPeerData[] } | null;
+  }>({
+    query: TORRENT_PEERS_QUERY,
+    variables: { id: torrent.id },
+    requestPolicy: "network-only",
+  });
+  // The query reads the peers at mount; each later push of the torrent
+  // reads them again, once.
+  const readFor = useRef(torrent);
+  useEffect(() => {
+    if (readFor.current === torrent) {
+      return;
+    }
+    readFor.current = torrent;
+    reread({ requestPolicy: "network-only" });
+  }, [torrent, reread]);
+  return { peers: data?.torrent?.peerConnections ?? NO_PEERS, reread };
 }
 
 /**
@@ -269,25 +451,13 @@ function PeersBlock({
   onReport: (message: string) => void;
 }) {
   const t = useTranslate();
-  const [{ data }, reread] = useQuery<{
-    torrent: { id: number; peerConnections: TorrentPeerData[] } | null;
-  }>({
-    query: TORRENT_PEERS_QUERY,
-    variables: { id: torrent.id },
-    requestPolicy: "network-only",
-  });
+  const { peers, reread } = useTorrentPeers(torrent);
   const [banState, banPeer] = useMutation(BAN_TORRENT_PEER_MUTATION);
-  // The query reads the peers at mount; each later push of the torrent
-  // reads them again, once.
-  const readFor = useRef(torrent);
-  useEffect(() => {
-    if (readFor.current === torrent) {
-      return;
-    }
-    readFor.current = torrent;
-    reread({ requestPolicy: "network-only" });
-  }, [torrent, reread]);
-  const peers = data?.torrent?.peerConnections ?? NO_PEERS;
+  const [addState, addPeers] = useMutation(ADD_TORRENT_PEERS_MUTATION);
+  const touch = useTouchLayout();
+  // The addresses being typed while the add is open, else null.
+  const [adding, setAdding] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
   // Null until a heading is clicked: the order then follows the torrent, so
   // a download that finishes turns to its uploads by itself.
   const [chosen, setChosen] = useState<PeerSort | null>(null);
@@ -322,12 +492,74 @@ function PeersBlock({
     });
   };
 
+  const add = () => {
+    if (adding === null) return;
+    const named = adding
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    void addPeers({ id: torrent.id, peers: named }).then((result) => {
+      if (result.error) {
+        setAddError(torrentErrorText(result.error));
+        return;
+      }
+      setAdding(null);
+      reread({ requestPolicy: "network-only" });
+    });
+  };
+
+  // A private torrent takes peers from its trackers alone.
+  const actions = torrent.private ? null : (
+    <SmallAction
+      tone="accent"
+      onClick={() => {
+        setAddError(null);
+        setAdding("");
+      }}
+    >
+      {t("next.torrent.addPeers")}
+    </SmallAction>
+  );
+
   return (
     <DetailBlock
       id="peers"
       title={t("next.torrent.peers")}
       note={countLabel(t, "next.torrent.peerCount", peers.length)}
+      right={touch ? undefined : actions}
     >
+      {touch ? actions : null}
+      <RecordEditor
+        open={adding !== null}
+        title={t("next.torrent.addPeers")}
+        note={torrent.name}
+        error={addError}
+        busy={addState.fetching}
+        onSave={add}
+        onDismiss={() => setAdding(null)}
+        sections={
+          adding === null
+            ? []
+            : [
+                {
+                  id: "peers",
+                  title: t("next.torrent.peers"),
+                  fields: [
+                    {
+                      id: "peer-addresses",
+                      label: t("next.torrent.peerAddresses"),
+                      control: {
+                        kind: "textarea",
+                        rows: 6,
+                        value: adding,
+                        onChange: (value: string) => setAdding(value),
+                      },
+                    },
+                  ],
+                },
+              ]
+        }
+      />
       {peers.length === 0 ? (
         <span className="text-[12.5px] text-wv-muted">{EM_DASH}</span>
       ) : (
@@ -832,10 +1064,10 @@ function TrackersBlock({
                     {t("next.torrent.trackerLeeches")} {count(tracker.leechers)}{" "}
                     · {t("next.torrent.peers")} {count(tracker.announcedPeers)}
                   </span>,
-                  ...(tracker.message
+                  ...(trackerMessage(t, tracker)
                     ? [
                         <span key="message" className="text-wv-tertiary">
-                          {tracker.message}
+                          {trackerMessage(t, tracker)}
                         </span>,
                       ]
                     : []),
@@ -918,9 +1150,9 @@ function TrackersBlock({
               </span>
               <span
                 className="hidden min-w-0 truncate text-[12px] text-wv-tertiary sm:block"
-                title={tracker.message ?? undefined}
+                title={trackerMessage(t, tracker) ?? undefined}
               >
-                {tracker.message ?? ""}
+                {trackerMessage(t, tracker) ?? ""}
               </span>
               <span className="flex justify-end gap-2">
                 {rowActions(tracker)}
@@ -1006,7 +1238,7 @@ const isPriority = (value: string): value is TorrentFilePriority =>
  * is visible: sent at once and again each time its files move. Shown again,
  * the tab reads the page afresh.
  */
-function useTorrentFilePage(
+export function useTorrentFilePage(
   id: number,
   after: string | null,
 ): { page: TorrentFilePageData; current: boolean } | null {
@@ -1420,7 +1652,6 @@ function FilesBlock({
                     {
                       id: "path",
                       label: t("next.torrent.path"),
-                      help: t("next.torrent.pathHelp"),
                       under:
                         renamingFile.file.path ===
                         renamingFile.file.originalPath
@@ -1504,7 +1735,6 @@ function FilesBlock({
                     {
                       id: "to",
                       label: t("next.torrent.path"),
-                      help: t("next.torrent.pathHelp"),
                       control: {
                         kind: "text" as const,
                         value: renamingFolder.to,
@@ -1647,6 +1877,7 @@ export function TorrentDetail({
     SET_TORRENT_SEEDING_MUTATION,
   );
   const [editing, setEditing] = useState<SeedingPolicy | null>(null);
+  const routeName = useTorrentRouteName(torrent.routeKey);
 
   const saveSeeding = (seeding: SeedingPolicy | null) => {
     void setTorrentSeeding({
@@ -1674,8 +1905,14 @@ export function TorrentDetail({
       <LimitsBlock key={torrent.id} torrent={torrent} onReport={onReport} />
 
       <DetailBlock id="information" title={t("next.torrent.information")}>
-        <GeneralGrid fields={informationFields(t, torrent)} />
+        <GeneralGrid fields={informationFields(t, torrent, routeName)}>
+          {torrent.crossSeedOf === null ? null : (
+            <CrossSeedSource id={torrent.crossSeedOf} />
+          )}
+        </GeneralGrid>
       </DetailBlock>
+
+      <CrossSeedsBlock key={`cross-seeds-${torrent.id}`} id={torrent.id} />
 
       <DetailBlock
         id="seeding"

@@ -58,6 +58,7 @@ const de: LocaleDictionary = {
   "status.postProcessing": "Nachbearbeitung",
   "status.awaitingQueueScripts": "Warte auf Warteschlangenskripte",
   "status.moving": "Wird verschoben",
+  "status.sending": "Wird an Freigabe gesendet",
   "status.complete": "Abgeschlossen",
   "status.failed": "Fehlgeschlagen",
   "status.paused": "Pausiert",
@@ -67,6 +68,7 @@ const de: LocaleDictionary = {
   "phase.repairing": "Wird repariert",
   "phase.extracting": "Wird entpackt",
   "phase.moving": "Wird verschoben",
+  "phase.sending": "Wird an Freigabe gesendet",
 
   // Actions
   "action.pause": "Pause",
@@ -90,7 +92,8 @@ const de: LocaleDictionary = {
   "upload.priorityHigh": "Hoch",
   "upload.removeFile": "Datei entfernen",
   "upload.rejected": "Der Upload wurde vom Server abgelehnt.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "Der bereitgestellte Upload ist abgelaufen. Füge die Datei erneut hinzu.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "Egress-Kontingent",

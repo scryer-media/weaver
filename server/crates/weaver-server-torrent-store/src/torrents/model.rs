@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use weaver_server_base::jobs::ids::JobId;
@@ -41,46 +44,7 @@ impl TorrentSource {
     }
 }
 
-/// How a torrent's files are laid out under the directory they go to
-/// (qBittorrent `TorrentContentLayout`): as the metainfo lists them, under a
-/// folder of their own however it lists them, or with the metainfo's folder
-/// stripped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContentLayout {
-    Original,
-    Subfolder,
-    NoSubfolder,
-}
-
-impl ContentLayout {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Original => "Original",
-            Self::Subfolder => "Subfolder",
-            Self::NoSubfolder => "NoSubfolder",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "Original" => Some(Self::Original),
-            "Subfolder" => Some(Self::Subfolder),
-            "NoSubfolder" => Some(Self::NoSubfolder),
-            _ => None,
-        }
-    }
-
-    // Whether the files of a torrent that is `single_file` go under a folder
-    // of their own (qBittorrent `SessionImpl::addTorrent_impl` adds or strips
-    // the metainfo's root folder).
-    pub const fn foldered(self, single_file: bool) -> bool {
-        match self {
-            Self::Original => !single_file,
-            Self::Subfolder => true,
-            Self::NoSubfolder => false,
-        }
-    }
-}
+pub use weaver_server_settings::settings::model::ContentLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,14 +143,21 @@ impl TorrentIntent {
 
 /// What a torrent's kept state says: what the operator asked of it, or that
 /// a wind-down to the downloads alone stopped it. The second is stopped like
-/// any other, and resumes by itself when torrents are turned on again. It is
-/// kept in the same column as the intent, so it needs no column of its own,
-/// and any intent written later, as the operator's pause or resume, writes
-/// it away.
+/// any other, and resumes by itself when torrents are turned on again. Or it
+/// was made of the part of its files another torrent has, and what it does
+/// next waits on the first check of them. Or the copy of a file's bytes out
+/// of its side store failed, which stops it for a fault. Each is kept in the same column as
+/// the intent, so it needs no column of its own, and any intent written
+/// later, as the operator's pause or resume, writes it away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeptIntent {
     Intent(TorrentIntent),
     WoundDown,
+    /// Paused until every piece was checked: it resumes by itself when
+    /// little enough is left to fetch, and is left paused otherwise.
+    AwaitingCheck,
+    /// Stopped, as a file's bytes could not be copied out of its side store.
+    CopyFailed,
 }
 
 impl KeptIntent {
@@ -194,21 +165,27 @@ impl KeptIntent {
         match self {
             Self::Intent(intent) => intent.as_str(),
             Self::WoundDown => "wound_down",
+            Self::AwaitingCheck => "awaiting_check",
+            Self::CopyFailed => "copy_failed",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "wound_down" => Some(Self::WoundDown),
+            "awaiting_check" => Some(Self::AwaitingCheck),
+            "copy_failed" => Some(Self::CopyFailed),
             _ => TorrentIntent::parse(value).map(Self::Intent),
         }
     }
 
-    /// The intent it is: stopped, for one a wind-down stopped.
+    /// The intent it is: stopped, for one a wind-down or a failed copy
+    /// stopped, and paused, for one that waits on its check.
     pub const fn intent(self) -> TorrentIntent {
         match self {
             Self::Intent(intent) => intent,
-            Self::WoundDown => TorrentIntent::Stopped,
+            Self::WoundDown | Self::CopyFailed => TorrentIntent::Stopped,
+            Self::AwaitingCheck => TorrentIntent::Paused,
         }
     }
 }
@@ -216,7 +193,7 @@ impl KeptIntent {
 /// How a torrent's job ends, as its history row stores the status: complete,
 /// failed when its store could not write, or cancelled by a removal before
 /// it completed. Its unpacking never sets it. History reads each back as the
-/// jobs model's stored status (`job_status_from_persisted_str`).
+/// jobs model's stored status (`StoredStatus::read`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryEnd {
     Complete,
@@ -390,25 +367,263 @@ impl UnpackEnd {
     }
 }
 
-/// What was already on disk where a torrent's files go, before Weaver wrote
-/// any of them: a deletion of the torrent's files never removes these. Files
-/// are named as the metainfo names them; folders are relative to the
-/// directory the files sit in, `""` for that directory itself. Kept on the
-/// torrent's row, and gone with it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Adopted {
-    /// Every file was there, as in seed mode: `files` stays empty.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub all_files: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dirs: Vec<String>,
+/// How a torrent's files were made from another torrent's. Its code is what
+/// the table keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkKind {
+    /// Files of their own that share blocks until one is written.
+    Cloned,
+    /// The source's very files under other names.
+    HardLinked,
+    /// Hard links, or files listed in place, once; copied since by a move:
+    /// files of their own.
+    Copied,
+    /// The source's very files, listed where they are.
+    InPlace,
 }
 
-impl Adopted {
-    pub fn is_empty(&self) -> bool {
-        !self.all_files && self.files.is_empty() && self.dirs.is_empty()
+impl LinkKind {
+    pub const ALL: [Self; 4] = [Self::Cloned, Self::HardLinked, Self::Copied, Self::InPlace];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Cloned => "cloned",
+            Self::HardLinked => "hard_linked",
+            Self::Copied => "copied",
+            Self::InPlace => "in_place",
+        }
+    }
+
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == code)
+    }
+}
+
+/// What asked for a torrent placed from another's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CrossSeedOrigin {
+    Operator,
+    /// An RSS feed, by its rule that matches items to torrents held here.
+    Feed,
+    /// An indexer searched for torrents held here.
+    Indexer,
+    /// A program that announced a release over the API.
+    Announce,
+}
+
+impl CrossSeedOrigin {
+    pub const ALL: [Self; 4] = [Self::Operator, Self::Feed, Self::Indexer, Self::Announce];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Feed => "feed",
+            Self::Indexer => "indexer",
+            Self::Announce => "announce",
+        }
+    }
+
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|origin| origin.code() == code)
+    }
+}
+
+/// Which files of a torrent are another torrent's too, by their index: one
+/// bit each.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct LinkedFiles {
+    count: u32,
+    bits: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for LinkedFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let linked: u32 = self.bits.iter().map(|byte| byte.count_ones()).sum();
+        write!(f, "LinkedFiles({linked} of {})", self.count)
+    }
+}
+
+impl LinkedFiles {
+    // The format of `encode`: this byte, the number of files as four bytes,
+    // the lowest first, then the bits, the lowest of each byte first.
+    const FORMAT: u8 = 1;
+    const HEAD: usize = 5;
+
+    /// Those of `count` files that `linked` names.
+    pub fn of(count: u32, linked: impl IntoIterator<Item = u32>) -> Self {
+        let mut bits = vec![0u8; count.div_ceil(8) as usize];
+        for file in linked.into_iter().filter(|file| *file < count) {
+            bits[file as usize / 8] |= 1 << (file % 8);
+        }
+        Self {
+            count,
+            bits: bits.into(),
+        }
+    }
+
+    /// Whether the file is another torrent's too. A file it does not know of
+    /// may be.
+    pub fn links(&self, file: usize) -> bool {
+        file >= self.count as usize || self.bits[file / 8] & (1 << (file % 8)) != 0
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut encoded = Vec::with_capacity(Self::HEAD + self.bits.len());
+        encoded.push(Self::FORMAT);
+        encoded.extend_from_slice(&self.count.to_le_bytes());
+        encoded.extend_from_slice(&self.bits);
+        encoded
+    }
+
+    /// None for what `encode` never wrote.
+    pub fn decode(encoded: &[u8]) -> Option<Self> {
+        let (head, bits) = encoded.split_at_checked(Self::HEAD)?;
+        let [Self::FORMAT, count @ ..] = head else {
+            return None;
+        };
+        let count = u32::from_le_bytes(count.try_into().ok()?);
+        let spare = match count % 8 {
+            0 => 0,
+            used => bits.last()? >> used,
+        };
+        (bits.len() == count.div_ceil(8) as usize && spare == 0).then(|| Self {
+            count,
+            bits: bits.into(),
+        })
+    }
+}
+
+/// A torrent whose files are links to another's. A code this build does not
+/// know reads as None.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CrossSeed {
+    /// The torrent its files were linked from, as of when this was read;
+    /// None once that one is removed.
+    pub source: Option<JobId>,
+    pub link: Option<LinkKind>,
+    pub origin: Option<CrossSeedOrigin>,
+    /// The feed that asked for it, while that one is here.
+    pub origin_id: Option<u32>,
+    /// Which of its files are the source's, for one hard-linked that lacked
+    /// some; None when every file is.
+    pub linked_files: Option<LinkedFiles>,
+}
+
+/// What a category's name is followed by for a torrent Weaver made in it on
+/// its own from another's files.
+pub const SET_APART_SUFFIX: &str = ".cross-seed";
+
+/// The category such a torrent is said to be in when it is in none.
+pub const SET_APART_CATEGORY: &str = "cross-seed";
+
+impl CrossSeed {
+    /// One that is shown apart, whatever it was made from.
+    pub const SET_APART: Self = Self {
+        source: None,
+        link: None,
+        origin: Some(CrossSeedOrigin::Feed),
+        origin_id: None,
+        linked_files: None,
+    };
+
+    /// Whether it is shown apart from its category: every one the operator
+    /// did not ask for, so an app that watches the category does not take
+    /// its files for a download of its own.
+    pub fn set_apart(&self) -> bool {
+        self.origin != Some(CrossSeedOrigin::Operator)
+    }
+}
+
+/// The category a torrent is said to be in to a client that lists it, for
+/// one stored in `category` and placed as `cross_seed` says. One stored in a
+/// category that is apart by its own name, as other tools make them, is in
+/// that.
+pub fn reported_category<'a>(
+    category: Option<Cow<'a, str>>,
+    cross_seed: Option<&CrossSeed>,
+) -> Option<Cow<'a, str>> {
+    if !cross_seed.is_some_and(CrossSeed::set_apart) {
+        return category;
+    }
+    let apart = |category: &str| {
+        let suffix = category.len().checked_sub(SET_APART_SUFFIX.len());
+        category.eq_ignore_ascii_case(SET_APART_CATEGORY)
+            || suffix
+                .and_then(|at| category.get(at..))
+                .is_some_and(|end| end.eq_ignore_ascii_case(SET_APART_SUFFIX))
+    };
+    Some(match category.filter(|category| !category.is_empty()) {
+        Some(category) if apart(&category) => category,
+        Some(category) => Cow::Owned(format!("{category}{SET_APART_SUFFIX}")),
+        None => Cow::Borrowed(SET_APART_CATEGORY),
+    })
+}
+
+/// Which of its files a torrent may write to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum WritePolicy {
+    #[default]
+    Writable,
+    /// Its files are another torrent's too: nothing is written to them.
+    Linked,
+    /// Those of its files are, and are never written. The others are its
+    /// own.
+    PartlyLinked(LinkedFiles),
+}
+
+impl WritePolicy {
+    /// The policy of a torrent placed as `cross_seed` says. One whose link
+    /// this build does not know may share its files, so it writes nothing.
+    pub fn of(cross_seed: Option<&CrossSeed>) -> Self {
+        let Some(placed) = cross_seed else {
+            return Self::Writable;
+        };
+        match (placed.link, &placed.linked_files) {
+            (Some(LinkKind::Cloned | LinkKind::Copied), _) => Self::Writable,
+            // Files in place are the source's whole, whatever is kept.
+            (Some(LinkKind::InPlace), _) => Self::Linked,
+            (Some(LinkKind::HardLinked) | None, None) => Self::Linked,
+            (Some(LinkKind::HardLinked) | None, Some(files)) => Self::PartlyLinked(files.clone()),
+        }
+    }
+
+    /// Whether any file is another torrent's too.
+    pub fn links_any(&self) -> bool {
+        match self {
+            Self::Writable => false,
+            Self::Linked | Self::PartlyLinked(_) => true,
+        }
+    }
+
+    /// Whether the file is.
+    pub fn links(&self, file: usize) -> bool {
+        match self {
+            Self::Writable => false,
+            Self::Linked => true,
+            Self::PartlyLinked(files) => files.links(file),
+        }
+    }
+}
+
+/// Why a torrent whose files are another torrent's too stops: they are never
+/// written, so nothing the files lack can be fetched into them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LinkedFault {
+    #[error("the files are linked from another torrent, and nothing is written to them")]
+    Write,
+    #[error("a linked file no longer matches the torrent: piece {piece} failed its check")]
+    Changed { piece: u32 },
+    /// A file it has to write is one the torrent `other` lists at the same
+    /// path.
+    #[error("torrent {} has one of the files to be written, and nothing is written to it", .other.0)]
+    ListedByAnother { other: JobId },
+}
+
+impl LinkedFault {
+    /// The fault `error` carries, itself or as what an i/o error was made
+    /// from.
+    pub fn of(error: &anyhow::Error) -> Option<Self> {
+        super::writes::carried(error).copied()
     }
 }
 
@@ -474,7 +689,8 @@ pub struct TorrentRecord {
     pub i2p: bool,
     // The directory it was asked to put its files under, None for its
     // category's, and how they are laid out there, None for a folder of
-    // its own.
+    // its own. While it owes a move (`move_to`), the folder it downloads
+    // in.
     pub save_path: Option<String>,
     pub content_layout: Option<ContentLayout>,
     // The directory its files sit in when they were placed outside a folder
@@ -495,6 +711,9 @@ pub struct TorrentRecord {
     // says; false while a magnet has none. Written with the metainfo, never
     // apart from it, so a list keeps a privacy in the table.
     pub private: bool,
+    // How its files were placed when they are links to another torrent's;
+    // None for one that has files of its own.
+    pub cross_seed: Option<CrossSeed>,
 }
 
 impl TorrentRecord {
@@ -615,9 +834,77 @@ pub enum TrackerStatus {
     /// The tracker gave a failure reason (libtorrent `errors::tracker_failure`).
     TrackerError,
     /// No address of the tracker can be reached over the session's
-    /// families (libtorrent `errors::announce_skipped`).
+    /// families (libtorrent `errors::announce_skipped`), or the tracker is on
+    /// I2P and the torrent's route has no I2P.
     Unreachable,
     Disabled,
+    /// The session speaks no protocol for its URL, such as HTTPS to a
+    /// tracker on I2P: listed, never announced to (libtorrent
+    /// `errors::unsupported_url_protocol`). Or the route's I2P router does
+    /// not do what the tracker needs, as UDP over an external router.
+    Unsupported,
+}
+
+/// Why the last announce to a tracker on I2P failed, as the route's router
+/// answered it: one cause per thing the operator does about it, so causes
+/// that call for the same action share one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackerI2pCause {
+    /// The tracker's destination was not found, or did not answer: it is
+    /// offline, or not yet published.
+    TrackerUnreached,
+    /// The tracker's lease set is of a type, or has keys, this router does
+    /// not use, or failed verification.
+    TrackerIncompatible,
+    /// The route's session has no tunnels to look the tracker up through.
+    NoTunnels,
+    /// The router knows no destination by the tracker's name.
+    NameUnknown,
+    /// The tracker's host is not a name the router reads.
+    NameInvalid,
+    /// The route's session is still opening.
+    SessionStarting,
+    /// No session is up on the route: none was opened, or the router or
+    /// the route ended it.
+    NoSession,
+    /// The router is not running, stopped, or is stopping.
+    RouterStopped,
+    /// The router failed to start, or to take new settings.
+    RouterFailed,
+    /// The router cannot start: it has no bootstrap sources.
+    RouterNeedsSources,
+    /// The router cannot start: its bootstrap sources are invalid.
+    RouterInvalidSources,
+    /// The router cannot start: bootstrapping failed.
+    RouterBootstrapFailed,
+    /// The router cannot start: its identity cannot be read.
+    RouterUnreadableIdentity,
+    /// The router cannot start: it has no transport to use.
+    RouterNoTransport,
+    /// The router cannot start: its storage is unavailable.
+    RouterStorage,
+    /// The router has no room for another stream, lookup, garlic session
+    /// or peer record.
+    RouterFull,
+    /// The router's name table is full.
+    NamesFull,
+    /// The datagram port the tracker's requests use is bound already.
+    PortInUse,
+    /// The router does not take the session's settings.
+    SessionSettings,
+    /// The random source failed.
+    RandomUnavailable,
+    /// The route's router does not do UDP to a tracker on I2P.
+    UdpUnsupported,
+    /// HTTPS to a tracker on I2P is not supported.
+    HttpsUnsupported,
+    /// A request was past the largest datagram the session sends.
+    DatagramTooLarge,
+    /// The external router's SAM bridge could not be reached, or its
+    /// connection failed.
+    SamUnreachable,
+    /// The external router's SAM bridge refused, or broke its protocol.
+    SamError,
 }
 
 /// A tracker the torrent names, its place in the announce list, and who
@@ -627,6 +914,46 @@ pub struct TrackerEntry {
     pub tier: u32,
     pub url: String,
     pub named_by: NamedBy,
+}
+
+/// The tiers a session announces to, each tracker with who named it.
+pub fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<weaver_torrent::tracker::Tracker>> {
+    use weaver_torrent::tracker::Tracker;
+
+    let mut tiers: Vec<(u32, Vec<Tracker>)> = Vec::new();
+    for entry in trackers {
+        let Ok(tracker) = Tracker::parse(&entry.url, entry.named_by) else {
+            continue;
+        };
+        match tiers.last_mut() {
+            Some((tier, named)) if *tier == entry.tier => named.push(tracker),
+            _ => tiers.push((entry.tier, vec![tracker])),
+        }
+    }
+    tiers.into_iter().map(|(_, named)| named).collect()
+}
+
+/// Use the session's own classification when saving the sticky I2P mark.
+pub fn on_i2p(trackers: &[TrackerEntry]) -> bool {
+    weaver_torrent::AddTorrentOptions::on_i2p(&tracker_tiers(trackers))
+}
+
+/// One replacement list and the network it leaves the torrent on.
+#[derive(Clone)]
+pub struct TrackerEdit {
+    pub job_id: JobId,
+    pub trackers: Vec<TrackerEntry>,
+    pub i2p: bool,
+}
+
+impl TrackerEdit {
+    pub fn new(job_id: JobId, trackers: Vec<TrackerEntry>, was_i2p: bool) -> Self {
+        Self {
+            job_id,
+            i2p: was_i2p || on_i2p(&trackers),
+            trackers,
+        }
+    }
 }
 
 impl std::fmt::Debug for TrackerEntry {
@@ -686,6 +1013,9 @@ pub struct TorrentTracker {
     pub min_announce_ms: Option<i64>,
     /// The tracker's warning, or why the last announce failed.
     pub message: Option<String>,
+    /// The cause of the last announce's failure, when the route's I2P
+    /// router answered it. Read off the run, never stored.
+    pub i2p_cause: Option<TrackerI2pCause>,
     pub seeders: Option<u32>,
     pub leechers: Option<u32>,
     /// Downloads the tracker has seen finish.
@@ -700,7 +1030,10 @@ pub struct TorrentTracker {
 
 impl std::fmt::Debug for TorrentTracker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&redacted_tracker_url(&self.url))
+        f.debug_struct("TorrentTracker")
+            .field("url", &format_args!("{}", redacted_tracker_url(&self.url)))
+            .field("i2p_cause", &self.i2p_cause)
+            .finish_non_exhaustive()
     }
 }
 
@@ -711,4 +1044,7 @@ pub enum TorrentInsert {
     Inserted,
     // A torrent with the same infohash is already this job.
     Duplicate(JobId),
+    // A file of it is one this job, going with its files, is about to
+    // delete: nothing was written.
+    FilesLeaving(JobId),
 }

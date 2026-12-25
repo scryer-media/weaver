@@ -234,31 +234,21 @@ impl Socks5Front {
                 );
                 return result;
             }
-            result = tokio::time::timeout(self.timeout, self.provider.dial_observed(&host, port, outcome)) => result,
+            result = self.dial_target(&host, port, outcome) => result,
         };
         tracing::debug!(
             proxy_config_id = self.proxy_config_id.as_str(),
             host = host.as_str(),
             port,
-            reached = matches!(dialled, Ok(Ok(_))),
+            reached = dialled.is_ok(),
             elapsed_ms = began.elapsed().as_millis(),
             "tunnel SOCKS5 dial finished"
         );
         let mut upstream = match dialled {
-            Ok(Ok(upstream)) => upstream,
-            Ok(Err(error)) => {
+            Ok(upstream) => upstream,
+            Err(error) => {
                 self.report_failure(&error);
                 let _ = reply(&mut stream, reply_code_for(&error)).await;
-                return Err(Socks5Failure::Dial(error));
-            }
-            Err(_) => {
-                let error = TunnelError::Dial {
-                    host: host.clone(),
-                    port,
-                    detail: "the tunnel did not answer in time".to_string(),
-                };
-                self.report_failure(&error);
-                let _ = reply(&mut stream, REPLY_HOST_UNREACHABLE).await;
                 return Err(Socks5Failure::Dial(error));
             }
         };
@@ -267,6 +257,29 @@ impl Socks5Front {
         reply(&mut stream, REPLY_SUCCEEDED).await?;
         upstream.write_all(&pending).await?;
         self.pump(stream, upstream).await
+    }
+
+    // The tunnel's answer for `host`, or a dial error once it gave none
+    // within the front's wait.
+    async fn dial_target(
+        &self,
+        host: &str,
+        port: u16,
+        outcome: Arc<crate::bridge::ConnectionOutcome>,
+    ) -> Result<Box<dyn TunnelStream>, TunnelError> {
+        match tokio::time::timeout(
+            self.timeout,
+            self.provider.dial_observed(host, port, outcome),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(TunnelError::Dial {
+                host: crate::i2p::shown(host),
+                port,
+                cause: crate::error::DialCause::TunnelSilent,
+            }),
+        }
     }
 
     async fn read_until_closed(
@@ -413,10 +426,30 @@ impl Socks5Front {
 // classification in `transport_proxy` fire.
 fn reply_code_for(error: &TunnelError) -> u8 {
     match error {
-        TunnelError::Dial { detail, .. } if detail.contains("ConnectFailed") => {
-            REPLY_CONNECTION_REFUSED
+        TunnelError::Dial { cause, .. } => {
+            use crate::error::{ChannelRefusal, DialCause};
+            match cause {
+                DialCause::ChannelRefused(ChannelRefusal::ConnectFailed) | DialCause::Refused => {
+                    REPLY_CONNECTION_REFUSED
+                }
+                DialCause::ChannelRefused(
+                    ChannelRefusal::AdministrativelyProhibited
+                    | ChannelRefusal::UnknownChannelType
+                    | ChannelRefusal::ResourceShortage
+                    | ChannelRefusal::Other(_),
+                )
+                | DialCause::Session(_)
+                | DialCause::DestinationSilent
+                | DialCause::ChannelSilent
+                | DialCause::TunnelSilent
+                | DialCause::Unaddressable
+                | DialCause::Unreachable
+                | DialCause::NoSocket
+                | DialCause::ConnectSilent
+                | DialCause::NoUsableAddress
+                | DialCause::Name(_) => REPLY_HOST_UNREACHABLE,
+            }
         }
-        TunnelError::Dial { .. } => REPLY_HOST_UNREACHABLE,
         _ => REPLY_GENERAL_FAILURE,
     }
 }
@@ -722,7 +755,9 @@ mod tests {
         let provider = FakeProvider::failing(TunnelError::Dial {
             host: "indexer.internal".to_string(),
             port: 443,
-            detail: "ConnectFailed".to_string(),
+            cause: crate::error::DialCause::ChannelRefused(
+                crate::error::ChannelRefusal::ConnectFailed,
+            ),
         });
         let observer = RecordingObserver::new();
         let (addr, _shutdown) = start_front(

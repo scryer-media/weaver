@@ -8,10 +8,10 @@
 
 use futures::FutureExt;
 
-use super::i2p_pex::on_i2p;
+use super::i2p_pex::{hash, on_i2p};
 use super::*;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
-use crate::network::{I2pEndpoint, I2pHash};
+use crate::network::DestHash;
 use crate::peer_protocol::Handshake;
 
 impl Harness {
@@ -19,14 +19,14 @@ impl Harness {
     /// over, with its slot; and the peer's end of it.
     fn i2p_incoming(
         &self,
-        from: I2pHash,
+        from: DestHash,
     ) -> (
         CheckedIncomingConnection,
         crate::connection_slots::ConnectionSlot,
         tokio::io::DuplexStream,
     ) {
         let (mut checked, slot, theirs) =
-            self.incoming_as("192.0.2.1:6881", Id20::new([from.0[8]; 20]));
+            self.incoming_as("192.0.2.1:6881", Id20::new([from.as_bytes()[8]; 20]));
         checked.kind = ConnectionKind::I2p;
         checked.peer = self.i2p_handle(from).unwrap();
         (checked, slot, theirs)
@@ -56,7 +56,7 @@ impl Harness {
     /// Our dial to `to`, run as the torrent runs it, its place held.
     fn spawn_dial(
         &self,
-        to: I2pHash,
+        to: DestHash,
     ) -> (
         PeerHandle,
         peer::ConnectionNo,
@@ -80,8 +80,8 @@ fn asked_to_close(rx: &mut PeerRx) -> bool {
 }
 
 /// The hash of the destination the fake network gives endpoint `seed`.
-fn destination(seed: u8) -> I2pHash {
-    FakeEndpoint::local_at(seed, 1).hash
+fn destination(seed: u8) -> DestHash {
+    FakeEndpoint::local_at(seed, 1).hash()
 }
 
 // A second link in the direction of the one the peer holds is refused, and
@@ -130,7 +130,7 @@ async fn a_peer_on_i2p_is_listed_by_its_destination() {
     assert_eq!(info.connection, ConnectionKind::I2p);
     assert!(!info.outgoing);
     assert_eq!(
-        PeerAddress::I2p(I2pHash([0; 32])).to_string(),
+        PeerAddress::I2p(DestHash::new([0; 32])).to_string(),
         format!("{}.b32.i2p", "a".repeat(52))
     );
     assert_eq!(info.addr.i2p_host(), Some(info.addr.to_string()));
@@ -327,6 +327,7 @@ async fn with_no_destination_of_ours_an_incoming_link_replaces_our_dial() {
     let (handle, dial, task) = h.spawn_dial(theirs.hash().unwrap());
     ours.connects_held(1).await;
     ours.close();
+    h.live.shared.connector.i2p().unwrap().no_local().await;
 
     let (checked, slot, _theirs) = h.i2p_incoming(theirs.hash().unwrap());
     let added = h.live.add_incoming_peer(checked, slot, None).unwrap();
@@ -391,8 +392,8 @@ fn a_second_i2p_link_settles_by_direction_then_by_the_two_hashes() {
     use peers::{I2pEnds, SecondLink, second_i2p_link};
     let ends = |ours, theirs| {
         Some(I2pEnds {
-            ours: I2pHash([ours; 32]),
-            theirs: I2pHash([theirs; 32]),
+            ours: DestHash::new([ours; 32]),
+            theirs: DestHash::new([theirs; 32]),
         })
     };
     let (smaller, larger) = (ends(1, 2), ends(2, 1));
@@ -439,4 +440,56 @@ fn a_second_i2p_link_settles_by_direction_then_by_the_two_hashes() {
             SecondLink::Refused
         );
     }
+}
+
+// What an I2P peer reads in the extension handshake of a link we made, in
+// a session that listens on TCP: no port or address of the host, and no
+// `ipv4` or `ipv6`. libtorrent v2.1.2 `bt_peer_connection::write_extensions`
+// names no `yourip` on an I2P socket but can send `p`; Weaver sends neither.
+#[tokio::test]
+async fn an_i2p_peer_reads_no_host_port_or_address_in_our_extension_handshake() {
+    let net = FakeI2p::default();
+    let out = TempDir::with_prefix("i2p_handshake_ports").unwrap();
+    let mut opts = SessionOptions {
+        socket_factory: Arc::new(super::i2p_pex::OnI2p(net.endpoint(1))),
+        ..isolated_session_opts(true)
+    };
+    opts.listen.as_mut().unwrap().announce_port = Some(6881);
+    let session = Session::new_with_opts(out.path().into(), opts)
+        .await
+        .unwrap();
+    let h = Harness::added_to(
+        session,
+        out,
+        "i2p_handshake_ports",
+        4,
+        &[0x00],
+        AddTorrentOptions {
+            storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+            trackers: Some(vec!["http://tracker.i2p/announce".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .await;
+    let sent = |peer: &PeerHandler| {
+        let mut hs = ExtendedHandshake::new();
+        peer.update_my_extended_handshake(&mut hs).unwrap();
+        let mut out = vec![0; 1024];
+        let len = ExtendedMessage::Handshake(hs)
+            .serialize(&mut out, &Default::default)
+            .unwrap();
+        out.truncate(len);
+        out
+    };
+    let names = |bytes: &[u8], key: &[u8]| bytes.windows(key.len()).any(|w| w == key);
+
+    let (i2p, _rx) = h.i2p_dialled(hash(2));
+    assert!(!i2p.incoming);
+    let to_i2p = sent(&i2p);
+    for key in [&b"1:p"[..], b"6:yourip", b"4:ipv4", b"4:ipv6"] {
+        assert!(!names(&to_i2p, key), "{}", String::from_utf8_lossy(&to_i2p));
+    }
+
+    let session = h.shared.session.upgrade().unwrap();
+    assert!(session.external_port_of(false, false).is_some());
 }

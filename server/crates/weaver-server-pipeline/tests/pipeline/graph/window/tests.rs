@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::NodeId;
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant};
@@ -43,7 +44,7 @@ fn over(scratch: Scratch) -> Arc<Windows> {
 
 fn windows(dir: &Path) -> Arc<Windows> {
     over(Scratch::new(
-        dir.to_path_buf(),
+        &Location::local(dir.to_path_buf()),
         CapacityReader::unknown(),
         ScratchLedger::default(),
         accountant(0),
@@ -90,7 +91,7 @@ fn a_run_borrows_its_windows_through_the_lender() {
 fn a_lender_keeps_the_widest_window_asked_once_it_had_no_room() {
     let dir = tempfile::tempdir().unwrap();
     let windows = over(Scratch::new(
-        dir.path().to_path_buf(),
+        &Location::local(dir.path().to_path_buf()),
         free(10 * MIB),
         ScratchLedger::default(),
         accountant(7 * MIB),
@@ -137,7 +138,7 @@ fn a_lender_keeps_the_widest_window_asked_once_it_had_no_room() {
 fn a_lender_from_an_earlier_start_records_nothing_for_the_new_one() {
     let dir = tempfile::tempdir().unwrap();
     let windows = over(Scratch::new(
-        dir.path().to_path_buf(),
+        &Location::local(dir.path().to_path_buf()),
         free(2 * MIB),
         ScratchLedger::default(),
         accountant(MIB),
@@ -169,7 +170,7 @@ fn a_lender_says_the_room_its_folders_have() {
     let data = tempfile::tempdir().unwrap();
     let windows = over(
         Scratch::new(
-            job.path().to_path_buf(),
+            &Location::local(job.path().to_path_buf()),
             free(10 * MIB),
             ScratchLedger::default(),
             accountant(7 * MIB),
@@ -191,7 +192,7 @@ fn a_lender_says_the_room_its_folders_have() {
 
     let unknown = over(
         Scratch::new(
-            job.path().to_path_buf(),
+            &Location::local(job.path().to_path_buf()),
             free(10 * MIB),
             ScratchLedger::default(),
             accountant(7 * MIB),
@@ -206,7 +207,7 @@ fn a_lender_says_the_room_its_folders_have() {
     );
     assert_eq!(unknown.scratch().room(), None);
     let unkept = over(Scratch::new(
-        job.path().to_path_buf(),
+        &Location::local(job.path().to_path_buf()),
         free(10 * MIB),
         ScratchLedger::default(),
         accountant(0),
@@ -227,7 +228,7 @@ fn two_folders_on_one_disk_say_its_room_once() {
     let disk = free(10 * MIB);
     let windows = over(
         Scratch::new(
-            job,
+            &Location::local(job),
             disk.clone(),
             ScratchLedger::default(),
             accountant(7 * MIB),

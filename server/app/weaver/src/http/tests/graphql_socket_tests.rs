@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
+use weaver_server_core::auth::OauthQueries;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::security::RuntimeSecurityConfig;
@@ -82,6 +83,7 @@ impl SocketServer {
                 api_key_cache: api_key_cache.clone(),
                 session_token: SessionToken(Arc::new(SESSION_TOKEN.to_string())),
                 security: Arc::clone(&security),
+                oauth: Default::default(),
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -245,11 +247,11 @@ async fn deleting_an_api_key_closes_only_the_sockets_that_key_opened() {
     let deleted_key = "deleted-integration-key";
     server
         .db
-        .insert_api_key("kept", &hash_api_key(kept_key), "control")
+        .insert_api_key("kept", &hash_api_key(kept_key), CallerScope::Control)
         .unwrap();
     let deleted_id = server
         .db
-        .insert_api_key("deleted", &hash_api_key(deleted_key), "control")
+        .insert_api_key("deleted", &hash_api_key(deleted_key), CallerScope::Control)
         .unwrap();
 
     let mut kept_by_init = server
@@ -275,6 +277,27 @@ async fn deleting_an_api_key_closes_only_the_sockets_that_key_opened() {
     assert_closed_forbidden(&mut deleted_by_init).await;
     assert_closed_forbidden(&mut deleted_by_header).await;
     assert_answers(&mut kept_by_init, "after-delete").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_linked_app_closes_the_sockets_its_access_token_opened() {
+    let server = SocketServer::start(
+        Database::open_in_memory().unwrap(),
+        LoginAuthCache::default(),
+    )
+    .await;
+    let (grant_id, access_token) = super::oauth_linking::linked_app(&server.db).await;
+    let mut by_init = server
+        .admitted(
+            &[],
+            serde_json::json!({ "authorization": format!("Bearer {access_token}") }),
+        )
+        .await;
+
+    // What `revokeOauthApp` does.
+    assert!(server.db.delete_oauth_grant(grant_id).unwrap());
+
+    assert_closed_forbidden(&mut by_init).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -311,7 +334,7 @@ async fn sockets_are_refused_to_pages_from_other_origins() {
     let key = "origin-check-key";
     server
         .db
-        .insert_api_key("origin", &hash_api_key(key), "read")
+        .insert_api_key("origin", &hash_api_key(key), CallerScope::Read)
         .unwrap();
     let init = serde_json::json!({ "api_key": key });
 
@@ -369,6 +392,7 @@ async fn authenticated_browser_socket_keeps_origin_binding_and_closes_after_logo
             created_at: now,
             expires_at: now + 60,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         })
         .unwrap();
     let headers = [
@@ -435,7 +459,7 @@ async fn read_key_socket(server: &SocketServer, key: &str) -> Client {
 fn insert_read_key(server: &SocketServer, key: &str) {
     server
         .db
-        .insert_api_key(key, &hash_api_key(key), "read")
+        .insert_api_key(key, &hash_api_key(key), CallerScope::Read)
         .unwrap();
 }
 

@@ -11,7 +11,22 @@ export const nextNl: LocaleDictionary = {
   "next.nav.systemInfo": "Systeeminfo",
   "next.nav.monitoring": "Monitoring",
   "next.nav.logs": "Logboeken",
+  "next.nav.crossSeeds": "Cross-seeds",
   "next.nav.analyzer": "Analyse",
+  "next.nav.linkDevice": "Apparaat koppelen",
+  "next.settings.browserSetup": "Instellen in een browser",
+  "next.job.details": "Details",
+  "next.job.took": "Duur",
+  "next.job.damaged": "Beschadigd",
+  "next.job.location": "Locatie",
+  "next.job.missingArticles": "Ontbrekende artikelen",
+  "next.job.damagedBlocks": "Beschadigde blokken",
+  "next.job.recoveryBlocks": "Herstelblokken",
+  "next.torrent.trackersAndPeers": "Trackers en peers",
+  "next.devices.renew": "Nieuwe code",
+  "next.devices.linked": "Gekoppelde apparaten",
+  "next.protocol.nzbTag": "NZB",
+  "next.protocol.torrentTag": "TOR",
   "next.nav.thisDevice": "Dit apparaat",
   "next.shell.closeNavigation": "Navigatie sluiten",
   "next.shell.openNavigation": "Navigatie openen",
@@ -19,6 +34,7 @@ export const nextNl: LocaleDictionary = {
   "next.shell.signOutFailed": "Afmelden mislukt",
   "next.shell.reconnectingPolling": "Opnieuw verbinden — peilen",
   "next.shell.reconnecting": "Opnieuw verbinden",
+  "next.shell.tooManyTabs": "Te veel tabbladen open",
   "next.shell.connected": "Verbonden",
   "next.shell.updateAvailable": "Update beschikbaar",
   "next.shell.updateVersion": "v{{version}} is uit",
@@ -122,8 +138,6 @@ export const nextNl: LocaleDictionary = {
   "next.storage.noneConfigured": "geen opslag ingesteld",
   "next.storage.caveat.dockerDesktop":
     "Gedeelde map van Docker Desktop: mogelijk de hoofdschijf van de Mac",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Het delen van bestanden via VirtioFS in Docker Desktop meldt voor elke gedeelde map de hoofdschijf van de Mac, op welke schijf de map ook staat. Deze cijfers zijn dus mogelijk niet die van deze map. Zet het delen van bestanden in Docker Desktop op gRPC FUSE, of draai Weaver buiten Docker Desktop, om de echte schijf te zien.",
   "next.waterfall.extractedFiles": "Uitgepakte bestanden ({{count}})",
   "next.chart.loading": "{{title}} laden",
   "next.common.timeLeft": "Resterende tijd",
@@ -140,6 +154,8 @@ export const nextNl: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} van het repareren",
   "next.status.percentOf.EXTRACTING": "{{percent}} van het uitpakken",
   "next.status.percentOf.MOVING": "{{percent}} van het verplaatsen",
+  "next.status.percentOf.SENDING":
+    "{{percent}} van het verzenden naar de share",
   "next.status.wait.propagation_delay": "verspreidingswachttijd",
   "next.downloads.search": "Downloads zoeken",
   "next.downloads.resumeAll": "Weaver hervatten",
@@ -165,14 +181,8 @@ export const nextNl: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Alle {{count}} selecteren",
   "next.downloads.selectionChanged": "De selectie is gewijzigd",
   "next.downloads.shown": "{{shown}} van {{total}} downloads getoond",
-  "next.downloads.loadingBody": "De wachtrij wordt opgehaald.",
   "next.downloads.emptyTitle": "Geen actieve downloads",
-  "next.downloads.emptyBody":
-    "Voeg een NZB of torrent toe, of sleep er een ergens op deze lijst.",
-  "next.downloads.emptyBodyNzb":
-    "Voeg een NZB toe, of sleep er een ergens op deze lijst.",
   "next.downloads.noMatchTitle": "Niets past bij deze weergave",
-  "next.downloads.noMatchBody": "Wis de zoekopdracht of kies een ander filter.",
   "next.downloads.selectGroup": "Elke download in {{group}} selecteren",
   "next.downloads.dropHint":
     "Loslaten om deze NZB- of torrentbestanden toe te voegen",
@@ -215,8 +225,7 @@ export const nextNl: LocaleDictionary = {
   "next.inspector.rate": "Snelheid",
   "next.inspector.seedingTime": "Seedtijd",
   "next.inspector.destination": "Bestemming",
-  "next.inspector.noFiles":
-    "Nog niets geschreven — bestanden verschijnen zodra de download zijn bestemming bereikt.",
+  "next.inspector.noFiles": "Nog niets geschreven.",
   "next.inspector.topOfQueue": "Bovenaan de wachtrij",
   "next.inspector.stopScripts": "Scripts stoppen",
   "next.inspector.removeDownload": "Download verwijderen",
@@ -444,8 +453,6 @@ export const nextNl: LocaleDictionary = {
   "next.completed.done": "Klaar",
   "next.completed.freeOn": "{{size}} vrij op {{volume}}",
   "next.completed.freeAcross": "{{size}} vrij verdeeld over {{count}} volumes",
-  "next.completed.loadingBody": "De geschiedenispagina wordt opgehaald.",
-  "next.completed.noMatchBody": "Wis het filter of kies een ander resultaat.",
   "next.completed.items.one": "{{count}} item",
   "next.completed.items.other": "{{count}} items",
   "next.completed.dayTotal": "{{size}} voltooid",
@@ -455,10 +462,7 @@ export const nextNl: LocaleDictionary = {
     "“Verwijderen, bestanden bewaren” verwijdert de items en laat hun bestanden op schijf staan. “Verwijderen” verwijdert ook de gedownloade bestanden. Beide lopen op de achtergrond; de items blijven hier, vergrendeld, tot ze weg zijn.",
   "next.job.title": "Taak",
   "next.job.missingTitle": "Taak bestaat niet",
-  "next.job.missingBody":
-    "De taak is uit de geschiedenis verwijderd, of de link verwijst naar een id die Weaver niet kent.",
   "next.job.backToHistory": "Terug naar Geschiedenis",
-  "next.job.loadingBody": "De momentopname van deze taak wordt opgehaald.",
   "next.job.outcomeFailed": "Mislukt — onvolledig, niets verplaatst",
   "next.job.outcomePartial":
     "Gedeeltelijk — deels geleverd, volledige bestanden verplaatst",
@@ -517,6 +521,7 @@ export const nextNl: LocaleDictionary = {
   "next.job.while.REPAIRING": "tijdens repareren",
   "next.job.while.EXTRACTING": "tijdens uitpakken",
   "next.job.while.MOVING": "tijdens verplaatsen",
+  "next.job.while.SENDING": "tijdens verzenden naar de share",
   "next.job.thisPhase": "deze fase",
   "next.job.overDownloading": "over {{span}} downloaden",
   "next.job.recovery": "Herstel",
@@ -524,13 +529,10 @@ export const nextNl: LocaleDictionary = {
   "next.job.noSetPosted": "geen herstelset gepost",
   "next.job.ofFetched": "van {{size}} opgehaald",
   "next.job.setSkipped": "par2-set overgeslagen",
-  "next.job.noStages":
-    "Er is nog geen fase gestart — de pijplijn verschijnt zodra de taak wordt opgepakt.",
+  "next.job.noStages": "Er is nog geen fase gestart.",
   "next.job.nothingWritten": "nog niets geschreven",
   "next.job.fileCount.one": "{{count}} bestand",
   "next.job.fileCount.other": "{{count}} bestanden",
-  "next.job.filesAppear":
-    "Bestanden verschijnen hier zodra de taak zijn bestemming bereikt.",
   "next.job.copyPathTitle": "Het volledige pad kopiëren",
   "next.job.downloadNzb": "NZB downloaden",
   "next.job.nzbSaved": "NZB voor {{name}} opgeslagen",
@@ -545,10 +547,6 @@ export const nextNl: LocaleDictionary = {
     "De browser heeft het klembord geblokkeerd. Gebruik in plaats daarvan JSON downloaden.",
   "next.support.saved": "Ondersteuningsrapport opgeslagen.",
   "next.support.failed": "Het ondersteuningsrapport kon niet worden gemaakt.",
-  "next.analyzer.note":
-    "Een NZB of torrent lezen zonder deze aan de wachtrij toe te voegen",
-  "next.analyzer.noteNzb":
-    "Een NZB lezen zonder deze aan de wachtrij toe te voegen",
   "next.analyzer.source": "NZB, torrent of magneetkoppeling",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -563,10 +561,6 @@ export const nextNl: LocaleDictionary = {
     "De magneetkoppeling kon niet worden geanalyseerd.",
   "next.analyzer.tooLarge": "Het bestand is groter dan {{size}}.",
   "next.analyzer.emptyTitle": "Nog niets geanalyseerd",
-  "next.analyzer.emptyBody":
-    "Het rapport toont de opbouw, trackers en waarschuwingssignalen zonder namen, paden, groepen, bericht-ID's of passkeys, dus je kunt het veilig openbaar plakken.",
-  "next.analyzer.emptyBodyNzb":
-    "Het rapport toont de opbouw en waarschuwingssignalen zonder namen, paden, groepen of bericht-ID's, dus je kunt het veilig openbaar plakken.",
   "next.analyzer.report": "Rapport",
   "next.job.download": "Downloaden",
   "next.job.downloadFileTitle": "{{name}} downloaden",
@@ -602,8 +596,7 @@ export const nextNl: LocaleDictionary = {
   "next.job.originalTitle": "Oorspronkelijke NZB-titel",
   "next.job.originalTorrentName": "Oorspronkelijke torrentnaam",
   "next.job.providersUsed": "Gebruikte providers",
-  "next.job.providersEmpty":
-    "Niet vastgelegd voor deze taak — er is nog niets binnen, of de taak was klaar voordat Weaver tellingen per provider bijhield.",
+  "next.job.providersEmpty": "Niet vastgelegd voor deze taak.",
   "next.job.serverId": "Server {{id}}",
   "next.job.articles.one": "{{count}} artikel",
   "next.job.articles.other": "{{count}} artikelen",
@@ -624,7 +617,6 @@ export const nextNl: LocaleDictionary = {
     "Weaver herkent deze release niet langer als duplicaat van iets wat het al heeft gezien. Een volgende download van dezelfde release wordt als nieuw behandeld.",
   "next.common.yes": "Ja",
   "next.common.no": "Nee",
-  "next.monitoring.note": "belasting van de pijplijn, providers, fouten",
   "next.monitoring.range": "Tijdsbereik",
   "next.monitoring.series.downloaded": "Gedownload",
   "next.monitoring.series.committed": "Weggeschreven",
@@ -654,23 +646,14 @@ export const nextNl: LocaleDictionary = {
   "next.monitoring.writeQueue": "Schrijfwachtrij",
   "next.monitoring.buffered": "{{unit}} gebufferd",
   "next.monitoring.sampled": "elke 5s gemeten · venster van {{window}}",
-  "next.monitoring.throughputNote":
-    "bytes per seconde, gedownload tegenover weggeschreven",
   "next.monitoring.segments": "Artikelen",
-  "next.monitoring.segmentsNote":
-    "gedownload, gedecodeerd en opnieuw geprobeerd per seconde",
   "next.monitoring.depths": "Wachtrijdiepte",
-  "next.monitoring.depthsNote":
-    "achterstand bij downloaden, decoderen en wegschrijven",
-  "next.monitoring.providersNote": "verbindingsbelasting, retourtijd en fouten",
-  "next.monitoring.noProviders":
-    "Geen providers ingesteld — voeg er een toe in Instellingen → Providers.",
+  "next.monitoring.noProviders": "Geen providers ingesteld.",
   "next.monitoring.roundTrip": "retourtijd",
   "next.monitoring.pinnedAddress": "adres dat nieuwe verbindingen gebruiken",
   "next.monitoring.failuresSinceStart": "fouten sinds de start",
   "next.monitoring.connectionShare": "aandeel in actieve verbindingen",
   "next.monitoring.failures": "Fouten",
-  "next.monitoring.failuresNote": "afgeleid uit tellers, sinds het opstarten",
   "next.monitoring.usedPercent": "{{size}} gebruikt · {{percent}}%",
   "next.monitoring.allowance": "{{size}} tegoed",
   "next.logs.buffered.one": "live meelezen · {{count}} regel gebufferd",
@@ -680,13 +663,11 @@ export const nextNl: LocaleDictionary = {
   "next.logs.resumeTail": "Meelezen hervatten",
   "next.logs.pauseTail": "Meelezen pauzeren",
   "next.logs.all": "alle",
-  "next.logs.pausedNote": "gepauzeerd — vrij scrollen",
+  "next.logs.pausedNote": "gepauzeerd",
   "next.logs.following": "nieuwe regels volgen",
   "next.logs.disconnected": "meelezen verbroken",
   "next.logs.shown": "{{shown}} van {{total}} getoond",
-  "next.logs.loadingBody": "Recente logregels worden opgehaald.",
   "next.logs.noMatch": "Geen regels passen bij dit filter",
-  "next.logs.noMatchBody": "Wis de zoekopdracht of kies een ander niveau.",
   "next.logs.filter.label": "Logniveau",
   "next.logs.filter.preset.default": "Standaard",
   "next.logs.filter.preset.download": "Debug downloaden",
@@ -697,7 +678,6 @@ export const nextNl: LocaleDictionary = {
   "next.logs.filter.apply": "Toepassen",
   "next.logs.filter.note": "Tot herstart",
   "next.logs.filter.failed": "Kon het logniveau niet wijzigen: {{error}}",
-  "next.system.note": "runtime, hardware en opslag",
   "next.system.usedOf": "{{used}} van {{total}}",
   "next.system.copyFailed": "Kon niet naar het klembord kopiëren.",
   "next.system.copied": "Gekopieerd",
@@ -706,7 +686,6 @@ export const nextNl: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Diagnose downloaden",
   "next.system.collectedAt": "verzameld om {{time}}",
   "next.system.unavailable": "Systeeminfo is niet beschikbaar",
-  "next.system.loadingBody": "Runtimegegevens van de daemon worden gelezen.",
   "next.system.software": "Software",
   "next.system.softwareNote": "v{{version}} · actief sinds {{uptime}}",
   "next.system.version": "Versie",
@@ -714,7 +693,6 @@ export const nextNl: LocaleDictionary = {
   "next.system.operatingSystem": "Besturingssysteem",
   "next.system.database": "Database",
   "next.system.compute": "Rekenkracht",
-  "next.system.computeNote": "decoder en CPU",
   "next.system.decoderTier": "Decoderniveau",
   "next.system.simd": "Gedetecteerde SIMD",
   "next.system.noneDetected": "niets gedetecteerd",
@@ -723,19 +701,16 @@ export const nextNl: LocaleDictionary = {
   "next.system.cpuQuota": "CPU-quotum van container",
   "next.system.notLimited": "Niet beperkt",
   "next.system.memory": "Geheugen",
-  "next.system.memoryNote": "host en container",
   "next.system.totalMemory": "Totaal geheugen",
   "next.system.availableAtStartup": "Beschikbaar bij opstarten",
   "next.system.containerLimit": "Containerlimiet",
   "next.system.effectiveLimit": "Effectieve limiet",
   "next.system.articleCache": "Artikelcache in gebruik",
   "next.system.primaryStorage": "Primaire opslag",
-  "next.system.primaryStorageNote": "gemeten bij opstarten",
   "next.system.filesystem": "Bestandssysteem",
   "next.system.storageClass": "Opslagklasse",
   "next.system.randomRead": "Benchmark willekeurig lezen",
   "next.system.volumes": "Volumes",
-  "next.system.volumesNote": "schrijfsnelheid bij het laden van deze pagina",
   "next.system.volumeNotMeasured": "niet gemeten",
   "next.system.volumeTakes": "verwerkt {{rate}}",
   "next.system.volumeWriting": "schrijft {{rate}}",
@@ -744,13 +719,11 @@ export const nextNl: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} van {{limit}} gebufferd",
   "next.system.noVolumes": "Er is nog niets geschreven.",
   "next.system.configuredStorage": "Ingestelde opslag",
-  "next.system.configuredStorageNote":
-    "paden zijn verborgen in geëxporteerde rapporten",
   "next.system.noStorage": "Er zijn nog geen opslaglocaties ingesteld.",
   "next.system.storageFallback": "opslag",
   "next.settings.panel.general": "Algemeen",
   "next.settings.panel.servers": "Providers",
-  "next.settings.panel.serversNote": "geprobeerd in volgorde van prioriteit",
+  "next.settings.panel.shares": "SMB-shares",
   "next.settings.panel.security": "Beveiliging",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Categorieën",
@@ -761,18 +734,10 @@ export const nextNl: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Taken",
   "next.settings.panel.secrets": "Geheimen",
   "next.secrets.secret": "Geheim",
-  "next.secrets.note":
-    "Een waarde wordt versleuteld onder zijn naam bewaard en nooit meer getoond. Scriptinvoer koppelt een geheim op naam, dus wie het hier wijzigt, wijzigt het voor elke taak die het koppelt.",
   "next.secrets.name": "Naam",
-  "next.secrets.nameHelp":
-    "Hoe scriptinvoer dit geheim kiest. Uniek, hoofdletters tellen niet mee.",
   "next.secrets.nameInvalid":
     "Geef het geheim een naam van maximaal 128 bytes.",
   "next.secrets.value": "Waarde",
-  "next.secrets.valueHelp":
-    "Versleuteld opgeslagen. Eenmaal opgeslagen wordt het nooit meer getoond.",
-  "next.secrets.valueKeepHelp":
-    "Laat leeg om de opgeslagen waarde te behouden, of typ een nieuwe om die te vervangen.",
   "next.secrets.valueSaved": "Opgeslagen · laat leeg om te behouden",
   "next.secrets.valueRequired": "Typ de waarde die bewaard moet worden.",
   "next.secrets.usedBy": "Gebruikt door",
@@ -789,7 +754,7 @@ export const nextNl: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Uitvoeringen",
   "next.settings.panel.watchFolder": "Bewaakte map",
   "next.settings.panel.torrents": "Torrents",
-  "next.settings.panel.torrentsNote": "seeden en verbinding",
+  "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Back-up",
   "next.settings.beta": "Bèta",
   "next.settings.unsaved": "Niet-opgeslagen wijzigingen",
@@ -799,47 +764,28 @@ export const nextNl: LocaleDictionary = {
   "next.settings.searchOpenPanel": "{{panel}} openen",
   "next.settings.searchOpenNow": "Nu openen",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody":
-    "Alle instellingenpanelen worden doorzocht.",
   "next.settings.revert": "Terugdraaien",
+  "next.settings.discard": "Weggooien",
+  "next.settings.keepEditing": "Doorgaan met bewerken",
   "next.settings.saveChanges": "Wijzigingen opslaan",
   "next.settings.saved": "Opgeslagen",
   "next.settings.saveFailed": "Kon deze instellingen niet opslaan.",
   "next.settings.noPanel": "Instellingenpaneel bestaat niet",
-  "next.settings.noPanelBody":
-    "Kies er een uit de lijst met instellingen in de navigatie.",
-  "next.settings.loadingBody": "Deze instellingen worden opgehaald.",
   "next.settings.nothingHere": "Hier valt niets in te stellen",
   "next.settings.noMatch": "Geen instellingen gevonden voor “{{search}}”",
-  "next.settings.nothingHereBody": "Dit paneel heeft nog geen instellingen.",
-  "next.settings.noMatchBody":
-    "Probeer een andere zoekterm, of wis de zoekopdracht om deze pagina te zien.",
   "next.settings.nothingConfigured": "Nog niets ingesteld.",
   "next.general.duplicateAction.accept": "Accepteren",
   "next.general.duplicateAction.warn": "Waarschuwen",
   "next.general.duplicateAction.pause": "Pauzeren",
   "next.general.duplicateAction.block": "Blokkeren",
   "next.general.duplicate.strictActive": "Zelfde release, al aanwezig",
-  "next.general.duplicate.strictActiveHelp":
-    "Een identieke NZB die nu wordt gedownload of met succes is voltooid.",
   "next.general.duplicate.strictFailed": "Zelfde release, eerder mislukt",
-  "next.general.duplicate.strictFailedHelp":
-    "Een identieke NZB waarvan een eerdere poging is mislukt of geannuleerd.",
   "next.general.duplicate.layoutActive": "Zelfde artikelindeling, al aanwezig",
-  "next.general.duplicate.layoutActiveHelp":
-    "Een andere NZB met dezelfde artikelen als een lopende of voltooide taak.",
   "next.general.duplicate.layoutFailed":
     "Zelfde artikelindeling, eerder mislukt",
-  "next.general.duplicate.layoutFailedHelp":
-    "Een andere NZB met dezelfde artikelen als een mislukte poging.",
   "next.general.duplicate.articleSet": "Overlappende artikelset",
-  "next.general.duplicate.articleSetHelp":
-    "Een gedeeltelijke overlap met iets wat Weaver al heeft gezien.",
   "next.general.duplicate.normalizedName": "Zelfde genormaliseerde naam",
-  "next.general.duplicate.normalizedNameHelp":
-    "Een release waarvan de naam overeenkomt zodra hoofdletters, spaties en tags zijn verwijderd.",
   "next.general.language": "Taal",
-  "next.general.languageHelp": "Geldt alleen voor deze browser.",
   "next.shell.theme": "Thema",
   "next.shell.docs": "Documentatie",
   "next.shell.social": "Sociaal",
@@ -877,8 +823,6 @@ export const nextNl: LocaleDictionary = {
   "next.general.interface": "Interface",
   "next.general.updates": "Updates",
   "next.general.checkForUpdates": "Controleren op updates",
-  "next.general.checkForUpdatesHelp":
-    "Weaver zoekt elke zes uur naar een nieuwe release.",
   "next.general.checkNow": "Nu controleren",
   "next.general.defaultApp": "Standaard-app voor .nzb-bestanden",
   "next.general.defaultAppTorrents":
@@ -894,14 +838,15 @@ export const nextNl: LocaleDictionary = {
   "next.general.attempts": "pogingen",
   "next.general.propagationDelay": "Verspreidingswachttijd",
   "next.general.maxConcurrentNzbs": "Maximaal aantal gelijktijdige NZB's",
-  "next.general.maxConcurrentNzbsHelp":
-    "Beperkt Usenet-NZB's vanaf de start tot en met reparatie, uitpakken en voltooiing. Gedeeld over alle providers.",
   "next.status.wait.nzb_slot": "Wachten op een NZB-plek",
   "next.status.wait.disk_space": "Weinig schijfruimte",
   "next.status.wait.disk_space_need":
     "Weinig schijfruimte: {{need}} nodig, {{free}} vrij",
   "next.status.wait.disk_space_unread":
     "Wachten op een schijfmeting: {{need}} nodig",
+  "next.status.wait.share_unreachable": "Wachten op de share",
+  "next.status.wait.share_full": "Share is vol",
+  "next.status.wait.share_busy": "Share is bezet",
   "next.status.wait.disk_too_small": "Schijf te klein",
   "next.status.wait.disk_too_small_need":
     "Schijf te klein: {{need}} nodig, biedt {{most}}",
@@ -927,18 +872,12 @@ export const nextNl: LocaleDictionary = {
     "Naar schijf schrijven: nog {{left}} te schrijven op {{volume}}",
   "next.attention.slowDisk": "Doelschijf is traag: schrijft {{rate}}",
   "next.attention.slowDiskUnmeasured": "Doelschijf is traag",
-  "next.general.propagationDelayHelp":
-    "Houd een nieuwe NZB zo lang vast voor het starten, zodat elk artikel de servers heeft bereikt.",
   "next.general.seconds": "seconden",
   "next.general.srrdb": "Release opzoeken in SRRDB",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "Stuur voor versluierde archiefonderdelen alleen hun CRC32-checksum naar de openbare SRRDB-index om een releasenaam terug te vinden.",
   "next.general.unacceptableExtensions": "Ongewenste extensies",
-  "next.general.unacceptableExtensionsHelp":
-    "Gescheiden door komma's. Wat er gebeurt met een voltooide download die er een bevat, bepaalt de actie hieronder.",
   "next.general.unwantedExtensionAction": "Actie bij ongewenste extensie",
-  "next.general.unwantedExtensionActionHelp":
-    "Een bestand op de lijst wordt nooit als archief geopend. Taak laten mislukken weigert de download; alleen ongewenste bestanden verwijderen haalt die bestanden weg en levert de rest als gedeeltelijk.",
   "next.general.unwantedExtensionAction.fail": "Taak laten mislukken",
   "next.general.unwantedExtensionAction.delete":
     "Alleen ongewenste bestanden verwijderen",
@@ -951,23 +890,14 @@ export const nextNl: LocaleDictionary = {
   "next.archivePasswords.file": "Wachtwoordbestand",
   "next.archivePasswords.password": "Archiefwachtwoord",
   "next.general.storage": "Opslag",
-  "next.general.dataDirHelp":
-    "Ingesteld bij het starten van de daemon; de database en de standaardmappen staan hier.",
   "next.general.workingDir": "Werkmap",
-  "next.general.workingDirHelp":
-    "Waar downloads worden samengesteld vóór de nabewerking. Leeg gebruikt de gegevensmap.",
   "next.general.completeDir": "Map voor voltooide downloads",
-  "next.general.completeDirHelp":
-    "Een categorie zonder eigen bestemming krijgt hier een map.",
   "next.general.cleanup": "Opruimen na uitpakken",
-  "next.general.cleanupHelp":
-    "Archieven en reparatiebestanden verwijderen zodra een release met succes is uitgepakt.",
   "next.general.deleteFailedJobFiles":
     "Onvolledige bestanden van mislukte taken verwijderen bij onderhoud",
   "next.general.historyRetentionDays": "Geschiedenis bewaren (dagen)",
-  "next.general.historyRetentionDaysHelp":
-    "Oudere items verdwijnen uit de geschiedenis; hun bestanden blijven op schijf. 0 bewaart de geschiedenis voor altijd.",
   "next.general.days": "dagen",
+  "next.general.forever": "voor altijd",
   "next.historyArchive.action": "Archiveren",
   "next.historyArchive.title": "Archiveren",
   "next.historyArchive.body":
@@ -999,8 +929,6 @@ export const nextNl: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Mislukt",
   "next.historyArchive.outcome.NOT_FINISHED": "Niet voltooid",
   "next.general.duplicates": "Duplicaten",
-  "next.general.duplicatesNote":
-    "wat er gebeurt als een nieuwe NZB overeenkomt met iets wat Weaver al heeft gezien",
   "next.weekday.mon": "Maandag",
   "next.weekday.tue": "Dinsdag",
   "next.weekday.wed": "Woensdag",
@@ -1037,40 +965,26 @@ export const nextNl: LocaleDictionary = {
   "next.schedules.days": "Dagen",
   "next.schedules.action": "Actie",
   "next.schedules.label": "Label",
-  "next.schedules.empty":
-    "Nog geen planningen. Weaver downloadt zodra er werk is.",
+  "next.schedules.empty": "Nog geen planningen.",
   "next.schedules.add": "Planning toevoegen",
   "next.schedules.enabledAria": "Planning van {{time}} ingeschakeld",
   "next.schedules.schedule": "Planning",
   "next.schedules.remove": "Planning verwijderen",
   "next.schedules.when": "Wanneer",
-  "next.schedules.daysHelp":
-    "Laat alle dagen uit om dit op elke dag uit te voeren.",
   "next.schedules.whatHappens": "Wat er gebeurt",
-  "next.schedules.speedLimitHelp": "Mebibytes per seconde.",
-  "next.schedules.labelHelp":
-    "Optioneel. Getoond in de tabel, zodat een paar regels als één tijdvenster lezen.",
   "next.schedules.labelPlaceholder": "Start daluren",
   "next.schedules.enabled": "Ingeschakeld",
   "next.schedules.removeBody":
     "De wachtrij behoudt de toestand waarin hij nu is; verder verandert er niets.",
   "next.categories.nameRequired": "Een categorie heeft een naam nodig.",
-  "next.categories.note":
-    "een lege bestemming betekent de map voor voltooide downloads",
   "next.categories.name": "Naam",
   "next.categories.destination": "Bestemming",
   "next.categories.aliases": "Ook bekend als",
-  "next.categories.empty": "Nog geen categorieën. Voeg er hieronder een toe.",
+  "next.categories.empty": "Nog geen categorieën.",
   "next.categories.add": "Categorie toevoegen",
   "next.categories.category": "Categorie",
   "next.categories.remove": "Categorie verwijderen",
-  "next.categories.nameHelp":
-    "Hoe de wachtrij, de zijbalk en je indexer deze categorie noemen.",
-  "next.categories.destinationHelp": "Laat leeg om {{path}} te gebruiken.",
-  "next.categories.completedFolder": "de map voor voltooide downloads",
   "next.categories.namePlaceholder": "<naam>",
-  "next.categories.aliasesHelp":
-    "Door komma's gescheiden namen die een indexer in plaats van deze kan sturen.",
   "next.categories.removeBody":
     "Downloads die al onder {{name}} staan, houden hun map; nieuwe komen in plaats daarvan in de map voor voltooide downloads.",
   "next.watchFolder.polling": "Peilen",
@@ -1079,18 +993,10 @@ export const nextNl: LocaleDictionary = {
     "Kies een map voordat je het bewaken inschakelt.",
   "next.watchFolder.saveFailed": "Kon de bewaakte map niet opslaan.",
   "next.watchFolder.watching": "Bewaken",
-  "next.watchFolder.watchingHelp":
-    "Live gebruikt bestandssysteemgebeurtenissen; peilen leest de map op vaste tijden opnieuw. Netwerkshares hebben meestal peilen nodig.",
   "next.watchFolder.folder": "Map",
-  "next.watchFolder.folderHelp":
-    "Elke .nzb die hier wordt neergezet, komt in de wachtrij en wordt daarna opzijgezet.",
   "next.watchFolder.pollInterval": "Peilinterval",
   "next.watchFolder.settleTime": "Rusttijd",
-  "next.watchFolder.settleTimeHelp":
-    "Wacht zo lang nadat een bestand niet meer verandert voordat het wordt gelezen, zodat een half geschreven NZB nooit in de wachtrij komt.",
   "next.watchFolder.categoryFromSubfolder": "Categorie uit submap",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "Een bestand in `watch/tv` komt in de wachtrij onder de categorie `tv`.",
   "next.watchFolder.pauseScanning": "Scannen pauzeren",
   "next.watchFolder.lastScan": "Laatste scan",
   "next.watchFolder.lastScanNote":
@@ -1132,18 +1038,14 @@ export const nextNl: LocaleDictionary = {
   "next.proxies.type": "Type",
   "next.proxies.endpoint": "Eindpunt",
   "next.proxies.host": "Host",
-  "next.proxies.endpointHelp":
-    "Een geplakte regel `Endpoint = host:port` werkt hier ook.",
   "next.proxies.port": "Poort",
   "next.proxies.timeout": "Time-out",
   "next.proxies.enabled": "Ingeschakeld",
-  "next.proxies.storedKeep": "Opgeslagen. Laat leeg om te behouden.",
   "next.proxies.optional": "Optioneel.",
   "next.proxies.privateKey": "Privésleutel",
   "next.proxies.peerPublicKey": "Publieke sleutel van peer",
   "next.proxies.presharedKey": "Vooraf gedeelde sleutel",
   "next.proxies.addresses": "Interfaceadressen",
-  "next.proxies.addressesHelp": "Eén per regel, bijvoorbeeld 10.6.0.2/32.",
   "next.dns.needsServer": "Voeg minstens één DNS-server toe.",
   "next.proxies.resolvedBy": "Opgezocht door",
   "next.dns.who": "Wie antwoordt",
@@ -1160,8 +1062,6 @@ export const nextNl: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC uit",
   "next.dns.trust.VALIDATE": "DNSSEC aan",
   "next.dns.tooMany": "Gebruik maximaal {{count}} DNS-servers.",
-  "next.dns.orderHelp":
-    "Servers worden in deze volgorde gevraagd, de bovenste eerst. Maximaal {{count}}.",
   "next.dns.badAddress":
     "DNS-server {{number}} heeft een IP-adres nodig, met een poort alleen als het niet de gebruikelijke is.",
   "next.dns.badUrl":
@@ -1171,20 +1071,10 @@ export const nextNl: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS-server {{number}} heeft een TLS-naam die geen geldige hostnaam is.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Opgeslagen DNS-serverlijsten en -profielen. Een proxynaamprofiel vindt een proxy waarvan het adres een naam is; je kiest het in de editor van de proxy. Elke route volgt één routeprofiel, gekozen in de editor van de route. Een wijziging geldt vanaf de volgende opzoeking.",
   "next.dns.who.SYSTEM": "Het systeem",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "De host",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "De host zoekt deze proxy op. Binnen een keten doet de proxy die hem draagt dat.",
   "next.dns.profiles.hostName": "Host",
-  "next.dns.whoHelp.SYSTEM":
-    "De eigen resolver van de host antwoordt, zoals voor elk programma.",
-  "next.dns.whoHelp.PROXY":
-    "SOCKS5-, HTTP- en SSH-proxy's krijgen de naam doorgegeven. De eigen DNS-servers van een WireGuard-proxy worden via de tunnel gevraagd.",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver vraagt de servers op een opgeslagen lijst, in volgorde.",
   "next.dns.list": "Serverlijst",
   "next.dns.listChoose": "Kies een lijst",
   "next.dns.listNew": "Nieuwe lijst",
@@ -1192,11 +1082,7 @@ export const nextNl: LocaleDictionary = {
   "next.dns.transit": "Verzenden via",
   "next.dns.transit.EGRESS": "Via de uitgang",
   "next.dns.transit.PROXY": "Via de proxy",
-  "next.dns.transitHelp":
-    "Via de proxy vraagt via de laatste hop van de actieve proxy van het traject. Een traject of trede zonder proxy vraagt vanaf zijn uitgang.",
   "next.dns.systemFallback": "Het systeem vragen op een traject zonder proxy",
-  "next.dns.systemFallbackHelp":
-    "Uit: een route met een direct traject of een directe terugval kan dit profiel niet gebruiken.",
   "next.dns.systemFallbackOn": "Systeem waar geen proxy wordt gebruikt",
   "next.dns.routeNeedsWireGuard":
     "Alleen de antwoorden van een WireGuard-proxy kunnen hier worden gevalideerd, dus elk traject van deze route moet eindigen bij een WireGuard-proxy, zonder direct traject of directe terugval.",
@@ -1241,8 +1127,6 @@ export const nextNl: LocaleDictionary = {
     "Het DNS-profiel {{name}} verwijderen? Een profiel dat een route nog volgt, kan niet worden verwijderd.",
   "next.dns.profiles.nameRequired": "Geef het profiel een naam.",
   "next.dns.profiles.builtIn": "Ingebouwd",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver vraagt de servers op een opgeslagen lijst, in volgorde, vanaf de uitgang.",
   "next.dns.nameProfiles.deleteBody":
     "Het DNS-profiel {{name}} verwijderen? Een profiel dat een proxy nog gebruikt, kan niet worden verwijderd.",
   "next.dns.nameProfiles.add": "Proxynaamprofiel toevoegen",
@@ -1265,24 +1149,79 @@ export const nextNl: LocaleDictionary = {
   "next.dns.test.ownWire": "het protocol dat deze rij gebruikt",
   "next.dns.test.signaturesValidated": "Handtekeningen gevalideerd",
   "next.proxies.tunnelDns": "DNS-servers",
-  "next.proxies.tunnelDnsHelp":
-    "De eigen DNS-servers van de tunnel, één IP-adres per regel. Ze antwoorden als het DNS-profiel van een route de proxy laat antwoorden.",
   "next.proxies.tunnelDnsBad":
     "DNS-servers van de tunnel moeten IP-adressen zijn.",
   "next.proxies.dnsProfileNumber": "DNS-profiel #{{id}}",
   "next.proxies.dnsProfileDetail": "Gevonden met {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Gebruikt om het adres van deze proxy op te zoeken als dat een naam is.",
   "next.proxies.dnsProfile": "Deze proxy vinden met",
-  "next.proxies.mtuHelp": "Leeg gebruikt {{value}}.",
   "next.proxies.keepalive": "Keepalive",
-  "next.proxies.keepaliveHelp":
-    "Leeg gebruikt {{seconds}} seconden; 0 schakelt het uit.",
   "next.proxies.natpmp": "NAT-PMP-poortdoorverwijzing",
   "next.proxies.forwardedPort": "Doorgestuurde poort",
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Ingebouwd",
+  "next.i2p.shared": "Gedeelde I2P-router",
+  "next.i2p.list": "I2P-startlijst",
+  "next.i2p.outboundOnly": "Alleen uitgaand",
+  "next.i2p.issue.unknownSource": "Bron niet meer geaccepteerd",
+  "next.i2p.issue.routeDown": "Route niet beschikbaar",
+  "next.i2p.issue.name": "Naamopzoeking mislukt",
+  "next.i2p.issue.noSuchName": "Naam bestaat niet",
+  "next.i2p.issue.noAddress": "Naam heeft geen adres",
+  "next.i2p.issue.lookupTimedOut": "Naamopzoeking verlopen",
+  "next.i2p.issue.notValidated": "DNSSEC-validatie van de naam mislukt",
+  "next.i2p.issue.addressRefused": "Adres geweigerd",
+  "next.i2p.issue.addressFamily": "Geen adres in een ingeschakelde IP-familie",
+  "next.i2p.issue.connect": "Kan geen verbinding maken",
+  "next.i2p.issue.certificate": "TLS-certificaat geweigerd",
+  "next.i2p.issue.status": "Onverwachte HTTP-status",
+  "next.i2p.issue.redirected": "Omleiding geweigerd",
+  "next.i2p.issue.tooLarge": "Bestand groter dan 512 KiB",
+  "next.i2p.issue.read": "Kan bestand niet lezen",
+  "next.i2p.issue.expired": "SU3-bestand verlopen",
+  "next.i2p.issue.stale": "Routerrecords verouderd",
+  "next.i2p.issue.wrongSigner": "SU3-ondertekenaar niet vertrouwd",
+  "next.i2p.issue.invalidEnvelope":
+    "Ongeldig SU3-bestand of ongeldige handtekening",
+  "next.i2p.issue.invalidArchive": "Ongeldig reseed-archief",
+  "next.i2p.issue.limit": "Archief overschrijdt de grootte- of recordlimiet",
+  "next.i2p.issue.empty": "Geen bruikbare routerrecords",
+  "next.i2p.issue.duplicate": "Geen nieuwe routerrecords",
+  "next.i2p.fetchList": "Ondertekende lijst ophalen van GitHub",
+  "next.i2p.proposedList": "Ingebouwde startlijst gebruiken",
+  "next.i2p.editSources":
+    "HTTPS-bronnen bewerken of een lokaal SU3-bestand gebruiken",
+  "next.i2p.httpsLines": "HTTPS-bronnen, één URL per regel",
+  "next.i2p.dnsHelp":
+    "Sla voor de import hetzelfde aangepaste DNS-profiel op voor de proxy en de router.",
+  "next.i2p.signers": "Vertrouwde ondertekenaars",
+  "next.i2p.names": "Lokale I2P-namen",
+  "next.i2p.nameAdd": "Toegevoegd",
+  "next.i2p.nameUpdate": "Bijgewerkt",
+  "next.i2p.nameSame": "Ongewijzigd",
+  "next.i2p.nameKeptEdited": "Bewerking behouden",
+  "next.i2p.nameKeptRemoved": "Verwijdering behouden",
+  "next.i2p.trust":
+    "Ik heb dit bestand onafhankelijk gecontroleerd. Vervang alle bronnen en ondertekenaars en werk de vermelde namen bij.",
+  "next.i2p.invalid": "Kies een geldige UTF-8 JSON-lijst van maximaal 1 MiB.",
+  "next.i2p.revoke": "Alle bronnen en ondertekenaars verwijderen",
+  "next.i2p.routers": "Bekende routers",
+  "next.i2p.sockets": "Opgeslagen socketlimiet",
+  "next.i2p.addresses": "I2P-adressen",
+  "next.i2p.reachability": "Bereikbaarheid",
+  "next.i2p.published": "Gepubliceerd",
+  "next.i2p.firewalled": "Achter firewall",
+  "next.i2p.endpoint": "Openbaar IP-adres en poort",
+  "next.i2p.rebind": "Opnieuw aan huidige route koppelen",
+  "next.i2p.relay": "Doorsturen",
+  "next.i2p.drain": "Wachttijd bij afsluiten",
+  "next.i2p.clearRouters": "Bekende routers wissen",
+  "next.i2p.clearHistory": "Routergeschiedenis wissen",
+  "next.i2p.resetIdentity": "Identiteit en poort herstellen",
+  "next.i2p.status": "Status",
+  "next.i2p.resources": "Limieten en middelen",
+  "next.i2p.network": "Adressen en bereikbaarheid",
+  "next.i2p.maintenance": "Onderhoud",
   "next.proxies.i2pTunnels": "I2P-tunnels",
   "next.proxies.i2pInboundQuantity": "Inkomende tunnels",
   "next.proxies.i2pOutboundQuantity": "Uitgaande tunnels",
@@ -1292,15 +1231,12 @@ export const nextNl: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Spreiding uitgaande hops",
   "next.proxies.username": "Gebruikersnaam",
   "next.proxies.password": "Wachtwoord",
-  "next.proxies.sshKeyHelp":
-    "Ed25519- of ML-DSA-sleutels (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Wachtwoordzin van sleutel",
   "next.proxies.connection": "Verbinding",
   "next.proxies.tunnel": "Tunnel",
   "next.proxies.credentials": "Inloggegevens",
-  "next.proxies.secretsNote": "geheimen worden alleen-schrijven opgeslagen",
   "next.proxies.lastTest": "Laatste test",
-  "next.proxies.empty": "Geen proxy's. Providers verbinden direct.",
+  "next.proxies.empty": "Geen proxy's.",
   "next.proxies.add": "Proxy toevoegen",
   "next.proxies.testVia": "Testen",
   "next.proxies.proxy": "Proxy",
@@ -1343,22 +1279,16 @@ export const nextNl: LocaleDictionary = {
     "Noem de sleutel naar wat hem gaat gebruiken.",
   "next.security.keyCreateFailed": "De sleutel kon niet worden aangemaakt.",
   "next.security.listenAddress": "Luisteradres",
-  "next.security.listenHelp":
-    "Weaver antwoordt standaard op 127.0.0.1, dat alleen deze machine kan bereiken. Gebruik 0.0.0.0 voor elke interface. Wordt actief bij de volgende herstart.",
   "next.security.listenPinnedHelp":
     "Vastgelegd door {{variable}} in de omgeving van Weaver; wijzig het in plaats daarvan in je installatie.",
   "next.security.listenPlaceholder": "{{address}} (standaard)",
   "next.security.browserAccess": "Browsertoegang",
   "next.security.accessPinnedHelp":
     "Beheerd door {{variable}} in de omgeving van Weaver.",
-  "next.security.accessHelp":
-    "Wie de webinterface mag gebruiken zonder zich aan te melden.",
   "next.security.trustedNetworks": "Vertrouwde netwerken",
-  "next.security.trustedNetworksHelp":
-    "Eén CIDR per regel. Browsers binnen deze bereiken slaan het aanmelden over.",
+  "next.security.trustedNetworksWarning":
+    "Browsers binnen deze bereiken slaan het aanmelden over.",
   "next.security.mcpEnabled": "MCP-server toestaan",
-  "next.security.mcpEnabledHelp":
-    "Laat agents met een API-sleutel de bewerkingen van de beheerdersvaardigheden uitvoeren op /mcp.",
   "next.security.signIn": "Aanmelden",
   "next.security.signedInAs": "aangemeld als {{name}}",
   "next.security.notConfigured": "niet ingesteld",
@@ -1370,13 +1300,11 @@ export const nextNl: LocaleDictionary = {
   "next.security.setUpLogin": "Aanmelding instellen",
   "next.security.networkAccess": "Netwerktoegang",
   "next.security.apiKeys": "API-sleutels",
-  "next.security.keysNote": "eenmalig getoond, op het moment van aanmaken",
   "next.security.name": "Naam",
   "next.security.scope": "Bereik",
   "next.security.created": "Aangemaakt",
   "next.security.lastUsed": "Laatst gebruikt",
-  "next.security.keysEmpty":
-    "Geen API-sleutels. Sonarr, Radarr en de NZBGet-facade hebben er elk een nodig.",
+  "next.security.keysEmpty": "Geen API-sleutels.",
   "next.security.addKey": "API-sleutel toevoegen",
   "next.security.never": "nooit",
   "next.security.revoke": "Intrekken",
@@ -1390,13 +1318,12 @@ export const nextNl: LocaleDictionary = {
   "next.security.repeatPassword": "Herhaal het wachtwoord",
   "next.security.currentPassword": "Huidig wachtwoord",
   "next.security.newPassword": "Nieuw wachtwoord",
+  "next.security.newPasswordWarning":
+    "Het wachtwoord wijzigen meldt elke sessie af.",
   "next.security.repeatNewPassword": "Herhaal het nieuwe wachtwoord",
   "next.security.newKey": "Nieuwe API-sleutel",
-  "next.security.newKeyNote": "je ziet hem maar één keer",
   "next.security.createKey": "Sleutel aanmaken",
   "next.security.key": "Sleutel",
-  "next.security.scopeHelp":
-    "Alleen lezen ziet de wachtrij; Wachtrij beheren mag werk toevoegen en verwijderen; Volledig beheer mag instellingen wijzigen.",
   "next.security.keyCreated": "API-sleutel aangemaakt",
   "next.security.copied": "Gekopieerd",
   "next.security.copyFailed": "Kopiëren mislukt; druk op Ctrl+C of ⌘C",
@@ -1415,7 +1342,6 @@ export const nextNl: LocaleDictionary = {
     "Alles wat {{name}} nog gebruikt, stopt direct met werken.",
   "next.security.thisKey": "deze sleutel",
   "next.security.checkTitle": "Bevestig je wachtwoord",
-  "next.security.checkNote": "eenmaal per 15 minuten gevraagd",
   "next.security.checkCancel": "Annuleren",
   "next.security.checkContinue": "Doorgaan",
   "next.security.checking": "Controleren…",
@@ -1424,7 +1350,6 @@ export const nextNl: LocaleDictionary = {
   "next.security.checkFailed": "Dat wachtwoord is niet juist.",
   "next.security.checkUnreachable":
     "Weaver kon niet worden bereikt om het wachtwoord te controleren.",
-  "next.security.passwordHelp": "Het wachtwoord wijzigen meldt elke sessie af.",
   "next.security.signOutEverywhere": "Overal afmelden",
   "next.security.signOutEverywhereTitle": "Elke browser afmelden",
   "next.security.signOutEverywhereBody":
@@ -1435,19 +1360,11 @@ export const nextNl: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver luistert nog op dit adres; het opgeslagen adres geldt vanaf de volgende herstart.",
   "next.security.rememberedNetworks": "Netwerken voor onthouden sessies",
-  "next.security.rememberedNetworksHelp":
-    "Browsers in deze bereiken mogen bij het aanmelden Deze browser onthouden aanvinken. Eén CIDR per regel; laat leeg om elke client toe te staan.",
   "next.security.trustedProxies": "Vertrouwde proxy's",
-  "next.security.trustedProxiesHelp":
-    "Forwarding-headers worden alleen geloofd van deze adressen of CIDR's. Noem alleen proxy's die je eigen installatie draait.",
   "next.security.thisBrowser": "Deze browser",
-  "next.security.connectionHelp":
-    "Het peeradres van de verbinding, en het clientadres dat Weaver daaruit heeft afgeleid.",
   "next.security.headersIgnored": "Forwarding-headers zijn genegeerd.",
   "next.security.unknown": "onbekend",
   "next.security.draft": "Concept",
-  "next.security.draftHelp":
-    "Waar de niet-opgeslagen wijzigingen op uitkomen, door Weaver gecontroleerd terwijl je typt.",
   "next.security.draftResolves":
     "Onthouden sessies vanaf {{networks}}; vertrouwde proxy's: {{proxies}}.",
   "next.security.anyClient": "elke client",
@@ -1479,37 +1396,26 @@ export const nextNl: LocaleDictionary = {
     "{{count}} download uit de geschiedenis teruggezet",
   "next.backup.restored.other":
     "{{count}} downloads uit de geschiedenis teruggezet",
-  "next.backup.theDataDirectory": "de gegevensmap",
   "next.backup.archive": "Archief",
-  "next.backup.archiveHelp":
-    "Het .enc-bestand dat een back-up heeft gemaakt, van deze machine of een andere.",
   "next.backup.noFile": "geen bestand gekozen",
   "next.backup.chooseFile": "Bestand kiezen",
   "next.backup.password": "Wachtwoord",
-  "next.backup.dataDirHelp":
-    "Waar de teruggezette database en status op deze machine worden geschreven.",
+  "next.backup.passwordWarning":
+    "Het archief wordt hiermee versleuteld. Weaver kan het niet voor je terughalen.",
   "next.backup.intermediateDir": "Tussenmap",
-  "next.backup.blankUses": "Leeg gebruikt {{path}}.",
   "next.backup.readTheArchive": "Het archief lezen",
-  "next.backup.readTheArchiveHelp":
-    "Weaver controleert het archief en meldt wat terugzetten zou doen, voordat het dat doet.",
   "next.backup.checking": "controleren…",
   "next.backup.restoreAvailable": "terugzetten mogelijk",
   "next.backup.restoreUnavailable": "terugzetten niet mogelijk",
   "next.backup.readArchive": "Archief lezen",
   "next.backup.restore": "Terugzetten",
-  "next.backup.restoreHelp":
+  "next.backup.restoreWarning":
     "Vervangt de instellingen, providers, categorieën en geschiedenis van deze machine door die uit het archief.",
   "next.backup.restoreFromArchive": "Terugzetten uit archief",
-  "next.backup.exportNote":
-    "instellingen, providers, categorieën, planningen en geschiedenis",
-  "next.backup.passwordHelp":
-    "Het archief wordt hiermee versleuteld. Weaver kan het niet voor je terughalen.",
   "next.backup.confirmPassword": "Wachtwoord bevestigen",
   "next.backup.stagedRestore": "Klaargezet terugzetten",
   "next.backup.waitingRestart": "Wacht op een herstart",
   "next.backup.lastAttemptFailed": "De laatste poging is mislukt",
-  "next.backup.restoreNote": "toegepast bij de volgende start van de daemon",
   "next.backup.holds": "Wat dit archief bevat",
   "next.backup.keyIncompatibleNote": "sleutel niet compatibel",
   "next.backup.taken": "Gemaakt",
@@ -1541,21 +1447,58 @@ export const nextNl: LocaleDictionary = {
   "next.postProcessing.execution": "Uitvoering",
   "next.postProcessing.strictOn": "strikte beveiliging staat aan",
   "next.postProcessing.runScripts": "Scripts uitvoeren",
-  "next.postProcessing.runScriptsHelp":
-    "Als dit uit staat, vindt Weaver scripts wel, maar voert het er nooit een uit.",
   "next.postProcessing.concurrency": "Gelijktijdige scripts",
-  "next.postProcessing.concurrencyHelp":
-    "Hoeveel scripts tegelijk mogen draaien, over alle downloads en gebeurtenissen heen. De eigen scripts van een download draaien nog steeds na elkaar.",
   "next.postProcessing.grace": "Respijt bij beëindigen",
   "next.postProcessing.interpreters": "Interpreters",
-  "next.postProcessing.interpretersNote":
-    "leeg gebruikt wat er in de PATH van de daemon staat",
+  "next.scriptRuntime.autoUpdate": "Automatisch bijwerken",
+  "next.scriptRuntime.lineDropped": "{{line}} wordt niet meer aangeboden",
+  "next.scriptRuntime.upgrade": "Upgraden naar {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "De downloadserver is niet bereikbaar.",
+  "next.scriptRuntime.error.hostError":
+    "De downloadserver antwoordde met een fout.",
+  "next.scriptRuntime.error.tooLarge":
+    "De download is groter dan Weaver aanneemt.",
+  "next.scriptRuntime.error.brokenOff": "De download is afgebroken.",
+  "next.scriptRuntime.error.stalled": "De download is stilgevallen.",
+  "next.scriptRuntime.error.listing":
+    "De lijst met versies kon niet worden gelezen.",
+  "next.scriptRuntime.error.noRelease": "Er is geen versie voor deze machine.",
+  "next.scriptRuntime.error.notOffered": "Die versie wordt niet aangeboden.",
+  "next.scriptRuntime.error.mismatch":
+    "De download komt niet overeen met het gepubliceerde bestand.",
+  "next.scriptRuntime.error.archive":
+    "Het gedownloade archief is niet bruikbaar.",
+  "next.scriptRuntime.error.disk":
+    "De gegevensmap kon niet worden gelezen of beschreven.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "Het bestand is groter dan 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
+    "Geen configuratiebestand van SABnzbd, NZBGet of qBittorrent.",
+  "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
+    "Het configuratiebestand hoort bij een andere client.",
+  "next.refusal.CLIENT_CONFIG_INVALID":
+    "Het configuratiebestand kan niet worden gelezen.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "De padtoewijzing is niet geldig.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "Het bestand is te groot.",
+  "next.refusal.TORRENT_IMPORT_INVALID":
+    "De bestanden van de torrent kunnen niet worden gelezen.",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "Het importeren is mislukt. Zie het logboek.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST":
+    "Het importverzoek is niet geldig.",
+  "next.refusal.REAUTH_REQUIRED": "Bevestig hiervoor opnieuw je wachtwoord.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Wordt nu geïnstalleerd of verwijderd.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Is al geïnstalleerd.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Is niet geïnstalleerd.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Die versie wordt niet aangeboden.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Die versie wordt niet aangeboden.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "De gegevensmap kon niet worden gelezen of beschreven.",
   "next.postProcessing.directory": "Scriptmap",
-  "next.postProcessing.directoryNote":
-    "gelezen van het eigen bestandssysteem van de daemon",
   "next.postProcessing.directoryLabel": "Map",
-  "next.postProcessing.directoryHelp":
-    "Scripts worden hier gevonden. Weaver uploadt, bewerkt of verwijdert ze nooit.",
   "next.postProcessing.change": "Wijzigen",
   "next.postProcessing.script": "Script",
   "next.postProcessing.timeout": "Time-out",
@@ -1567,29 +1510,18 @@ export const nextNl: LocaleDictionary = {
   "next.postProcessing.moveUp": "Omhoog",
   "next.postProcessing.moveDown": "Omlaag",
   "next.postProcessing.adapter": "Adapter",
-  "next.postProcessing.discoveredEmpty":
-    "Geen scripts gevonden. Zet er een in de scriptmap en vernieuw daarna.",
+  "next.postProcessing.discoveredEmpty": "Geen scripts gevonden.",
   "next.postProcessing.problems": "Scripts die niet gelezen konden worden",
   "next.postProcessing.changeDirTitle": "Scriptmap wijzigen",
   "next.postProcessing.changeDirConfirm": "Map wijzigen",
   "next.postProcessing.changeDirBody":
     "Elke scripttaak wordt uitgeschakeld, omdat een naam in de nieuwe map misschien niet het script is dat was gekoppeld. Alles wat erin is opgeslagen, blijft bewaard. Geen enkel bestand op schijf wordt aangeraakt.",
   "next.postProcessing.events": "Gebeurtenisscripts en bewaren van uitvoer",
-  "next.postProcessing.eventsNote":
-    "de wachtrijgebeurtenissen van een download draaien één voor één",
   "next.postProcessing.eventTimeout": "Standaard time-out voor gebeurtenissen",
-  "next.postProcessing.eventTimeoutHelp":
-    "Gebruikt als een scripttaak voor een wachtrij, scan, planning of feed geen eigen time-out heeft.",
   "next.postProcessing.fileEventInterval":
     "Interval voor bestandsgebeurtenissen",
-  "next.postProcessing.fileEventIntervalHelp":
-    "De minimale tijd tussen bestandsgebeurtenissen voor één download. 0 remt ze niet af; -1 schakelt ze uit. Een direct-opgeslagen download heeft mogelijk geen archiefbestand dat een script kan inspecteren.",
   "next.postProcessing.outputRuns": "Bewaarde uitvoeringen per download",
-  "next.postProcessing.outputRunsHelp":
-    "Hoeveel van de nieuwste uitvoeringen worden bewaard voor elke download, en voor elke scan, planning of feed.",
   "next.postProcessing.outputFailedRuns": "Mislukte uitvoeringen bewaren",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Mislukte uitvoeringen die boven dat aantal worden bewaard voor elke download, zodat fouten te inspecteren blijven.",
   "next.postProcessing.outputLoweringDeletes":
     "Dit verlagen verwijdert de oudere uitvoeringen van elke download zodra je opslaat.",
   "next.postProcessing.outputTruncatedChip": "Ingekort",
@@ -1597,23 +1529,16 @@ export const nextNl: LocaleDictionary = {
   "next.postProcessing.kindQueue": "Wachtrij",
   "next.postProcessing.kindScan": "Scan",
   "next.postProcessing.kindFeed": "Feed",
+  "next.postProcessing.kindRule": "Regel",
   "next.postProcessing.instances": "Taken",
-  "next.postProcessing.instancesNote":
-    "taken voor elke categorie draaien vóór de eigen taken van een categorie",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "taken voor elke categorie draaien alleen als de categorie zelf geen taken heeft",
   "next.postProcessing.noInstances": "Nog geen taken.",
   "next.postProcessing.createInstance": "Taak toevoegen",
   "next.postProcessing.chooseScript": "Kies een script",
   "next.postProcessing.queueEvent": "Wachtrijgebeurtenis",
   "next.postProcessing.instanceName": "Taaknaam",
-  "next.postProcessing.instanceNameHelp":
-    "Leeg gebruikt de naam van het script.",
   "next.postProcessing.inputs": "Invoer",
   "next.postProcessing.noInputs": "Deze taak heeft geen invoer.",
   "next.postProcessing.secret": "Geheim",
-  "next.postProcessing.secretLinkHelp":
-    "Gekoppeld vanuit Instellingen · Scripts · Geheimen. Het script krijgt de waarde bij het uitvoeren; hier wordt die nooit getoond.",
   "next.postProcessing.chooseSecret": "Kies een geheim",
   "next.postProcessing.noSecret": "Geen geheim",
   "next.postProcessing.createSecret": "Nieuw geheim aanmaken…",
@@ -1631,8 +1556,6 @@ export const nextNl: LocaleDictionary = {
     "Deze taak heeft al een invoer met die naam.",
   "next.postProcessing.runPolicy": "Hoe het draait",
   "next.postProcessing.categories": "Categorieën",
-  "next.postProcessing.categoriesHelp":
-    "Draait alleen voor downloads in deze categorieën. Als er geen is gekozen, draait het voor elke categorie.",
   "next.postProcessing.everyCategory": "Elke categorie",
   "next.postProcessing.noCategories": "Geen categorieën gedefinieerd",
   "next.postProcessing.runTimes": "Uitvoertijden",
@@ -1640,10 +1563,6 @@ export const nextNl: LocaleDictionary = {
     "Geef deze taak een tijd om te draaien, of schakel uitvoeren bij opstarten in.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} is geen tijd. Gebruik HH:MM, of *:MM voor elk uur.",
-  "next.postProcessing.runModeHelp":
-    "Op Blokkerend wordt gewacht voordat er iets anders gebeurt. Starten en loslaten wordt gestart en maakt zichzelf af.",
-  "next.postProcessing.timeoutHelp":
-    "0 gebruikt de standaard: één dag voor een nabewerkingsscript, de standaard time-out voor gebeurtenissen voor de rest. Het maximum is 7 dagen.",
   "next.postProcessing.timeoutDefault": "Standaard",
   "next.postProcessing.enabledFor": "{{name}} ingeschakeld",
   "next.postProcessing.headerDrift":
@@ -1656,8 +1575,6 @@ export const nextNl: LocaleDictionary = {
   "next.postProcessing.reapplied":
     "{{name}} opnieuw toegepast vanuit zijn header",
   "next.postProcessing.setUpFromHeader": "Taken instellen vanuit header",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Maakt een taak aan voor elke trigger die de header van het script declareert en die er nog geen heeft.",
   "next.postProcessing.setUpDone.one":
     "{{count}} taak aangemaakt voor {{name}}",
   "next.postProcessing.setUpDone.other":
@@ -1668,36 +1585,31 @@ export const nextNl: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Taak verwijderen",
   "next.postProcessing.deleteBody":
     "De taak wordt verwijderd, samen met zijn plek op elke feed. Het scriptbestand wordt niet aangeraakt.",
-  "next.postProcessing.feedGroupNote":
-    "draait op de feeds waaraan het gekoppeld is",
+  "next.postProcessing.unconfinedChip": "Zonder sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Scripts in sandbox uitvoeren",
+  "next.postProcessing.requireSandbox": "Sandbox vereisen",
+  "next.postProcessing.sandboxFolders": "Extra mappen",
   "next.postProcessing.globalScriptsRun": "Globale scripts draaien",
-  "next.postProcessing.globalScriptsRunHelp":
-    "Een globaal script is een taak zonder eigen categorie, en draait vóór de eigen taken van een categorie. Dit bepaalt of het ook draait voor een download waarvan de categorie scripts heeft.",
   "next.postProcessing.globalAlways": "Voor elke download",
   "next.postProcessing.globalOnlyWithout":
     "Alleen als de categorie er geen heeft",
   "next.postProcessing.test": "Testen",
   "next.postProcessing.testTitle": "{{name}} testen",
-  "next.postProcessing.testNote":
-    "De taak zoals opgeslagen, één keer uitgevoerd met verzonnen invoer. Niets waar het script om vraagt, wordt toegepast.",
   "next.postProcessing.testStarting": "Test starten…",
   "next.postProcessing.testRunning": "Bezig",
   "next.postProcessing.testGone":
     "De daemon heeft deze testuitvoering niet meer.",
   "next.postProcessing.testInputs": "Gesimuleerde invoer",
-  "next.postProcessing.testInputsNote":
-    "verzonnen voor deze uitvoering · de eigen invoer van de taak is weggelaten",
   "next.postProcessing.testArguments": "Argumenten",
   "next.postProcessing.testLog": "Uitvoeringslog",
   "next.postProcessing.testLogWaiting": "Het script heeft nog niets afgedrukt.",
   "next.postProcessing.testLogEmpty": "Het script heeft niets afgedrukt.",
   "next.postProcessing.testCommands": "Waar het script om vroeg",
-  "next.postProcessing.testCommandsNote": "niets daarvan is toegepast",
   "next.postProcessing.testCommandsTruncated":
     "Het script vroeg om meer dan hier wordt getoond.",
   "next.postProcessing.testAgain": "Opnieuw uitvoeren",
   "next.postProcessing.cancelTest": "Test annuleren",
-  "next.scriptRuns.note": "nieuwste eerst",
   "next.scriptRuns.finished": "Klaar",
   "next.scriptRuns.trigger": "Trigger",
   "next.scriptRuns.instance": "Scripttaak",
@@ -1731,24 +1643,15 @@ export const nextNl: LocaleDictionary = {
   "next.providers.connections": "Verbindingen",
   "next.providers.transport": "Transport",
   "next.providers.role": "Rol",
-  "next.providers.empty":
-    "Nog geen providers. Voeg er een toe om te beginnen met downloaden.",
+  "next.providers.empty": "Nog geen providers.",
   "next.providers.add": "Provider toevoegen",
   "next.providers.enabledAria": "{{host}} ingeschakeld",
   "next.providers.connection": "Verbinding",
   "next.providers.port": "Poort",
   "next.providers.username": "Gebruikersnaam",
   "next.providers.password": "Wachtwoord",
-  "next.providers.passwordKeep":
-    "Laat leeg om het opgeslagen wachtwoord te behouden.",
   "next.providers.enabled": "Ingeschakeld",
-  "next.providers.killSwitchHelp":
-    "Sla deze provider uitgeschakeld en ongetest op, zonder dat er iets naar buiten mag. Stel de route in onder Netwerk en schakel hem daarna hier in.",
-  "next.providers.priority": "Prioriteit",
-  "next.providers.priorityHelp":
-    "Lagere getallen hebben voorrang. Providers met hetzelfde getal delen de bandbreedte. Hogere getallen worden alleen gebruikt als de eerdere groepen dat artikel niet kunnen leveren; bezette verbindingen leiden niet tot terugval.",
-  "next.providers.backfillServerHelp":
-    "Vult alleen artikelen aan die de hoofdservers niet hebben. Wordt nooit gebruikt als een hoofdserver onbereikbaar is of zijn inloggegevens weigert.",
+  "next.providers.priority": "Prioriteit (laagste eerst)",
   "next.providers.retention": "Bewaartijd",
   "next.providers.days": "dagen",
   "next.providers.unlimitedSpeed": "Onbeperkte snelheid",
@@ -1774,7 +1677,7 @@ export const nextNl: LocaleDictionary = {
   "next.providers.usedSoFar": "Tot nu toe verbruikt: {{size}}.",
   "next.rss.accept": "Accepteren",
   "next.rss.reject": "Weigeren",
-  "next.rss.sizeHelp": "In bytes. Leeg betekent geen limiet.",
+  "next.rss.match": "Matchen",
   "next.rss.sizeHelpValue": "In bytes — {{size}}.",
   "next.rss.everyHours.one": "Elk uur.",
   "next.rss.everyHours.other": "Elke {{count}} uur.",
@@ -1810,19 +1713,16 @@ export const nextNl: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Interval",
   "next.rss.lastPoll": "Laatst opgehaald",
-  "next.rss.feedsEmpty":
-    "Geen feeds. Voeg er een toe om Weaver de zoekopdracht van een indexer te laten volgen.",
+  "next.rss.feedsEmpty": "Geen feeds.",
   "next.rss.addFeed": "Feed toevoegen",
   "next.rss.poll": "Ophalen",
-  "next.rss.rules": "Regels",
-  "next.rss.rulesNote": "op volgorde toegepast, de eerste treffer wint",
+  "next.rss.rules": "Feedregels",
   "next.rss.feed": "Feed",
   "next.rss.action": "Actie",
   "next.rss.order": "Volgorde",
   "next.rss.titleMatches": "Titel komt overeen met",
   "next.rss.filesInto": "Opslaan onder",
-  "next.rss.rulesEmpty":
-    "Geen regels. Elk item dat een feed meldt, wordt geaccepteerd.",
+  "next.rss.rulesEmpty": "Geen regels.",
   "next.rss.addRule": "Regel toevoegen",
   "next.rss.anything": "alles",
   "next.rss.recentlySeen": "Onlangs gezien",
@@ -1832,49 +1732,25 @@ export const nextNl: LocaleDictionary = {
   "next.rss.decisionColumn": "Besluit",
   "next.rss.size": "Grootte",
   "next.rss.seen": "Gezien",
-  "next.rss.seenEmpty":
-    "Nog niets gezien. Items verschijnen hier zodra een feed is opgehaald.",
+  "next.rss.seenEmpty": "Nog niets gezien.",
   "next.rss.clearHistory": "Geschiedenis wissen",
-  "next.rss.urlHelp":
-    "De RSS- of Newznab-zoekopdracht van de indexer, met de API-sleutel.",
   "next.rss.enabled": "Ingeschakeld",
-  "next.rss.killSwitchHelp":
-    "Sla deze feed uitgeschakeld op, zonder dat er iets naar buiten mag. Stel de route in onder Netwerk en schakel hem daarna hier in.",
   "next.rss.pollInterval": "Ophaalinterval",
   "next.rss.defaultCategory": "Standaardcategorie",
-  "next.rss.defaultCategoryHelp":
-    "Waar een geaccepteerd item onder komt als geen regel dat overschrijft.",
   "next.rss.feedScripts": "Feedscripts",
-  "next.rss.feedScriptsHelp":
-    "De feedtaken die deze feed uitvoert, in deze volgorde. Zonder taken draait er geen script op.",
   "next.rss.attachScript": "Een feedtaak koppelen",
-  "next.rss.noFeedInstances":
-    "Er zijn nog geen feedtaken. Maak er een aan onder Scripts.",
+  "next.rss.noFeedInstances": "Er zijn nog geen feedtaken.",
   "next.rss.defaultMetadata": "Standaardmetadata",
-  "next.rss.defaultMetadataHelp":
-    "Eén sleutel = waarde per regel, toegevoegd aan elk item dat deze feed in de wachtrij zet.",
   "next.rss.credentials": "Inloggegevens",
-  "next.rss.credentialsNote": "optioneel · alleen-schrijven opgeslagen",
   "next.rss.username": "Gebruikersnaam",
   "next.rss.password": "Wachtwoord",
-  "next.rss.passwordStored": "Opgeslagen. Laat leeg om te behouden.",
   "next.rss.forgetPassword": "Het opgeslagen wachtwoord vergeten",
-  "next.rss.orderHelp": "Lagere getallen worden eerst geprobeerd.",
-  "next.rss.titleMatchesHelp":
-    "Een reguliere expressie. Leeg komt overeen met elke titel.",
   "next.rss.feedCategories": "Feedcategorieën",
-  "next.rss.feedCategoriesHelp":
-    "Door komma's gescheiden categorieën zoals de indexer ze noemt. Leeg komt overeen met alles.",
   "next.rss.minSize": "Minimale grootte",
   "next.rss.maxSize": "Maximale grootte",
   "next.rss.fileInto": "Opslaan onder",
-  "next.rss.fileIntoHelp":
-    "Overschrijft de standaardcategorie van de feed voor items die deze regel accepteert.",
   "next.rss.metadata": "Metadata",
-  "next.rss.metadataHelp":
-    "Eén sleutel = waarde per regel, toegevoegd aan items die deze regel accepteert.",
   "next.rss.pollAll": "Alles ophalen",
-  "next.rss.newFeed": "nieuwe feed",
   "next.rss.removeFeed": "Feed verwijderen",
   "next.rss.editRule": "Regel bewerken",
   "next.rss.rule": "Regel",
@@ -1897,8 +1773,6 @@ export const nextNl: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Verwijderd bij opslaan",
   "next.proxies.storedCleared":
     "De opgeslagen waarde wordt verwijderd als je opslaat. Typ in plaats daarvan een nieuwe om die te vervangen.",
-  "next.proxies.typeLocked":
-    "Een profiel houdt zijn type. Voeg een nieuw profiel toe om een ander type te gebruiken.",
   "next.inspector.removeFailed": "Kon deze download niet verwijderen.",
   "next.schedules.pauseWatchFolder": "Scannen van de bewaakte map pauzeren",
   "next.schedules.resumeWatchFolder": "Scannen van de bewaakte map hervatten",
@@ -1933,10 +1807,7 @@ export const nextNl: LocaleDictionary = {
     "Bandbreedteverdeling: usenet {{usenet}}%, torrents {{torrent}}%",
   "next.schedules.splitLifted": "Bandbreedteverdeling: opheffen",
   "next.schedules.profile": "Hardwareprofiel",
-  "next.schedules.profileHelp":
-    "Blijft van kracht tot de volgende profielregel. Alleen de profielen die deze machine aankan, worden aangeboden.",
   "next.system.kernels": "Kernels",
-  "next.system.kernelsNote": "snelste eerst · gemarkeerd is in gebruik",
   "next.system.kernelLadder":
     "Kernels die deze bibliotheek kan kiezen, snelste eerst",
   "next.system.kernelPinned": "vastgezet door {{variable}}",
@@ -1977,15 +1848,12 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Prestaties",
   "next.firstRun.stepDone": "Klaar",
   "next.firstRun.skipSetup": "Installatie overslaan",
+  "next.firstRun.skip": "Overslaan",
   "next.firstRun.back": "Terug",
   "next.firstRun.continue": "Doorgaan",
   "next.firstRun.saving": "Opslaan…",
   "next.firstRun.provider.title": "Verbind je Usenet-provider",
-  "next.firstRun.provider.body":
-    "Weaver downloadt van de newsservers van je provider. Het serveradres, de poort en de inloggegevens staan in de welkomstmail of op de accountpagina van je provider.",
   "next.firstRun.provider.tls": "Versleutelde verbinding (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Bijna elke provider biedt het aan. De gebruikelijke poort is 563 met TLS en 119 zonder.",
   "next.providers.certFingerprint": "SHA-256-vingerafdruk: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Het certificaat van deze server dekt {{host}} niet. Het is uitgegeven voor {{names}}. Vertrouw het alleen als je zeker weet dat dit de server van je provider is.",
@@ -2006,14 +1874,195 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.folders.title": "Mappen instellen",
   "next.firstRun.folders.saveFailed": "Kon de mappen niet opslaan: {{message}}",
   "next.firstRun.categories.title": "Categorieën",
-  "next.firstRun.categories.body":
-    "Downloads in een categorie krijgen een eigen map. Apps die downloads naar Weaver sturen, noemen er meestal een, zoals tv of movies.",
   "next.firstRun.categories.remove": "{{name}} verwijderen",
   "next.firstRun.categories.saveFailed":
     "Kon de categorie niet opslaan: {{message}}",
+  "next.firstRun.import.title": "Importeren",
+  "next.firstRun.import.limits": "Snelheidslimieten",
+  "next.firstRun.import.torrentSettings": "Torrentinstellingen",
+  "next.firstRun.import.alreadyAdded": "Al toegevoegd",
+  "next.firstRun.import.added": "Toegevoegd",
+  "next.firstRun.import.notAFolder": "Geen map",
+  "next.firstRun.import.scriptNotValid": "Niet geldig",
+  "next.firstRun.import.scriptAmbiguous": "Meerdere scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Voer de map van de client in als volledig pad zonder "..".',
+  "next.firstRun.import.alreadySet": "Al ingesteld",
+  "next.firstRun.import.addScripts": "Geïmporteerde scripts toevoegen",
+  "next.firstRun.import.skip.queueOrHistory": "Wachtrij en geschiedenis",
+  "next.firstRun.import.skip.ownInterface": "Webinterface en API",
+  "next.firstRun.import.skip.notification": "Meldingen",
+  "next.firstRun.import.skip.noPlanField": "Geen overeenkomende instelling",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Geen overeenkomende scripttrigger",
+  "next.firstRun.import.skip.incomplete": "Onvolledige vermeldingen",
+  "next.firstRun.import.skip.ignoredByClient": "Niet gebruikt door de client",
+  "next.firstRun.import.skip.notASetting": "Geen instelling",
+  "next.firstRun.import.skip.unknownKey": "Onbekende instellingen",
+  "next.firstRun.import.skip.unsupportedValue": "Niet-ondersteunde waarden",
+  "next.firstRun.import.setting.listenPort": "Luisterpoort",
+  "next.firstRun.import.setting.ratioLimit": "Verhoudingslimiet",
+  "next.firstRun.import.setting.seedingLimit": "Limiet voor seedtijd (minuten)",
+  "next.firstRun.import.setting.inactiveSeedingLimit":
+    "Limiet voor inactieve seedtijd (minuten)",
+  "next.firstRun.import.setting.limitAction": "Actie bij limiet",
+  "next.firstRun.import.setting.limitMatch": "Te bereiken limieten",
+  "next.firstRun.import.skip.externalCommand": "Externe opdrachten",
+  "next.firstRun.import.skip.noWeaverSetting": "Geen instelling in Weaver",
+  "next.firstRun.import.refused.SERVER_NOT_VALID":
+    "Weaver kan de instellingen van deze server niet gebruiken.",
+  "next.firstRun.import.refused.FOLDER_MISSING":
+    "De map staat niet op deze server.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Het pad is geen map.",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE":
+    "De map kan niet worden gelezen.",
+  "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
+    "Weaver gebruikt één scriptmap, en er is een andere opgeslagen.",
+  "next.firstRun.import.refused.FOLDER_ALREADY_SET":
+    "In Weaver is een andere map ingesteld en die is behouden.",
+  "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
+    "Weaver kan deze categorienaam niet gebruiken.",
+  "next.firstRun.import.refused.SCRIPT_MISSING":
+    "Het script staat niet in de scriptmap.",
+  "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
+    "{{candidates}} scripts in de scriptmap hebben deze naam.",
+  "next.firstRun.import.refused.SCRIPT_NOT_VALID":
+    "Weaver kan dit script niet gebruiken.",
+  "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
+    "De configuratie vermeldt niet welke wachtrijgebeurtenis het script uitvoert.",
+  "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
+    "Een scripttaak heeft één trigger, en deze is met een andere toegevoegd.",
+  "next.firstRun.import.refused.LISTEN_PORT_PINNED":
+    "De omgeving stelt de luisterpoort in.",
+  "next.firstRun.import.invalid.NOT_BASE64":
+    "Het bestand is niet intact aangekomen.",
+  "next.firstRun.import.invalid.NOT_UTF8": "Het bestand is geen UTF-8-tekst.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "Een regel is te lang.",
+  "next.firstRun.import.invalid.NEWER_VERSION":
+    "Het bestand komt van een nieuwere versie van de client.",
+  "next.firstRun.import.invalid.MALFORMED":
+    "Het bestand is geen geldig configuratiebestand.",
+  "next.firstRun.import.invalid.SECTION_TOO_DEEP":
+    "Secties zijn te diep genest.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Een naam is te lang.",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS":
+    "Het bestand heeft te veel instellingen.",
+  "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
+    "Een waarde die naar andere verwijst, wordt te lang.",
+  "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
+    "Het categorieënbestand is geen geldige JSON.",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
+    "Het bestand heeft te veel servers.",
+  "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
+    "Het bestand heeft te veel categorieën.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
+    "Het bestand heeft te veel scripts.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
+    "Het bestand heeft te veel scriptopties.",
+  "next.firstRun.import.atLine": "Regel {{line}}: {{reason}}",
+  "next.torrentImport.title": "Importeren",
+  "next.torrentImport.pathMap": "Padtoewijzing",
+  "next.torrentImport.usable": "Bruikbaar",
+  "next.torrentImport.notMapped": "Niet toegewezen",
+  "next.torrentImport.finalNotKnown": "Definitieve map niet bekend",
+  "next.torrentImport.categoryUnknown": "Niet in Weaver",
+  "next.torrentImport.noMetadata": "Geen metadata",
+  "next.torrentImport.unfinishedNames": "Te hernoemen bestanden: {{count}}",
+  "next.torrentImport.goalMet": "Doel bereikt: {{action}}",
+  "next.torrentImport.selected": "Geselecteerd",
+  "next.torrentImport.selectNone": "Niets selecteren",
+  "next.torrentImport.progress": "{{done}} van {{total}}",
+  "next.torrentImport.none": "Geen .fastresume-bestanden in deze map",
+  "next.torrentImport.fileUnreadable":
+    "Het bestand kan niet worden gelezen. Kies de map opnieuw.",
+  "next.torrentImport.pathMapFrom":
+    'Voer de map van qBittorrent in als volledig pad zonder "..".',
+  "next.torrentImport.pathMapTo":
+    'Voer de map op deze server in als volledig pad zonder "..".',
+  "next.torrentImport.invalid.NOT_BENCODE":
+    "Het bestand is geen qBittorrent-bestand.",
+  "next.torrentImport.invalid.NOT_A_DICTIONARY":
+    "Het bestand bevat geen torrentgegevens.",
+  "next.torrentImport.invalid.TOO_DEEP": "Het bestand is te diep genest.",
+  "next.torrentImport.invalid.TOO_MANY":
+    "Het bestand heeft meer vermeldingen dan Weaver leest.",
+  "next.torrentImport.invalid.MISSING_KEY":
+    "In het bestand ontbreekt een waarde.",
+  "next.torrentImport.invalid.WRONG_TYPE":
+    "Het bestand heeft een waarde van het verkeerde type.",
+  "next.torrentImport.invalid.NOT_UTF8":
+    "Het bestand bevat tekst die geen UTF-8 is.",
+  "next.torrentImport.invalid.INVALID_VALUE":
+    "Het bestand heeft een ongeldige waarde.",
+  "next.torrentImport.invalid.INFO_HASH_MISMATCH":
+    "De .fastresume- en .torrent-bestanden horen bij verschillende torrents.",
+  "next.torrentImport.refused.STILL_REMOVING":
+    "Weaver is deze torrent nog aan het verwijderen.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Geen padtoewijzing dekt de map ervan.",
+  "next.torrentImport.refused.FINAL_NOT_MAPPED":
+    "Geen padtoewijzing dekt de definitieve map ervan.",
+  "next.torrentImport.refused.FOLDER_MISSING":
+    "De map ervan staat niet op deze server.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Het pad ervan is geen map.",
+  "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
+    "Een bestand heeft een prioriteit die Weaver niet kent.",
+  "next.torrentImport.refused.INVALID_NAME":
+    "Een bestand heeft een naam die Weaver niet kan gebruiken.",
+  "next.torrentImport.refused.NAME_TAKEN":
+    "Een bestand kan niet worden hernoemd: de naam is al in gebruik.",
+  "next.torrentImport.refused.LINKED_PATH":
+    "Een te hernoemen bestand staat in een gekoppelde map.",
+  "next.torrentImport.refused.SHARED_FILE":
+    "Een andere torrent gebruikt een te hernoemen bestand.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Een bestand kon niet worden hernoemd.",
+  "next.torrentImport.refused.EXECUTABLE_FILE":
+    "Er zit een uitvoerbaar bestand in, en dat weigeren de instellingen.",
+  "next.torrentImport.refused.UNNAMED": "De torrent heeft geen naam.",
+  "next.torrentImport.refused.FILES_LEAVING":
+    "De bestanden ervan worden met een andere torrent verwijderd.",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "Torrents zijn uitgeschakeld.",
+  "next.torrentImport.refused.INVALID_TORRENT": "De torrent is niet geldig.",
+  "next.torrentImport.refused.STOPPING": "Weaver is aan het stoppen.",
+  "next.torrentImport.refused.FAILED":
+    "Het importeren is mislukt. Zie het logboek.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Meld je opnieuw aan.",
+  "next.torrentImport.access.INVALID_API_KEY": "De API-sleutel is niet geldig.",
+  "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
+    "De browsersessie kon niet worden geverifieerd. Laad de pagina opnieuw.",
+  "next.torrentImport.access.FORBIDDEN": "Beheerderstoegang is vereist.",
+  "next.firstRun.import.schedule.serverOn": "Server inschakelen",
+  "next.firstRun.import.schedule.serverOff": "Server uitschakelen",
+  "next.firstRun.import.schedule.everyHour": "Elk uur om :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Alles hervatten",
+  "next.firstRun.import.schedule.scanWatchFolder": "Bewaakte map scannen",
+  "next.firstRun.import.schedule.removeFailed":
+    "Mislukte downloads en hun bestanden verwijderen",
+  "next.firstRun.import.schedule.removeCompleted":
+    "Voltooide downloads uit de geschiedenis verwijderen",
+  "next.firstRun.import.schedule.fetchFeeds": "RSS-feeds ophalen",
+  "next.firstRun.import.schedule.noWeaverAction": "Geen actie in Weaver",
+  "next.firstRun.import.schedule.serverNotSaved": "Server niet toegevoegd",
+  "next.firstRun.import.schedule.scriptNotValid": "Script niet geldig",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Meerdere scripts",
+  "next.firstRun.import.schedule.scriptMissing": "Script ontbreekt",
+  "next.firstRun.import.refused.NO_WEAVER_ACTION":
+    "Weaver heeft geen actie die dit doet.",
+  "next.firstRun.import.refused.SERVER_NOT_SAVED":
+    "De server is niet opgeslagen in Weaver.",
+  "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
+    "Het bestand heeft te veel planningen.",
+  "next.firstRun.interests.title": "Waar ben je in geïnteresseerd?",
+  "next.firstRun.network.title": "Proxy's, VPN en routes",
+  "next.firstRun.trackers.title": "Privétrackers",
+  "next.firstRun.gate.now": "Nu instellen",
+  "next.firstRun.addAnother": "Nog een toevoegen",
+  "next.firstRun.torrentImport.title": "Torrents importeren",
+  "next.firstRun.scripts.saveFailed":
+    "Kon de scripts niet opslaan: {{message}}",
   "next.firstRun.done.title": "Je bent klaar",
-  "next.firstRun.done.body":
-    "Voeg een NZB toe om je eerste download te starten. Alles hier kun je later wijzigen in Instellingen.",
   "next.firstRun.done.providers": "Providers",
   "next.firstRun.done.noProvider":
     "Nog geen. Voeg er een toe in Instellingen voordat je gaat downloaden.",
@@ -2023,14 +2072,9 @@ export const nextNl: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Prestaties",
   "next.performance.profile": "Hardwareprofiel",
-  "next.performance.body": "Kies je prestatieprofiel.",
   "next.performance.efficient": "Zuinig",
   "next.performance.balanced": "Gebalanceerd",
   "next.performance.performance": "Prestaties",
-  "next.performance.efficientBody": "Zuinig met systeembronnen.",
-  "next.performance.balancedBody":
-    "Een balans tussen snelheid en systeembronnen.",
-  "next.performance.performanceBody": "Gebouwd voor snelheid.",
   "next.performance.recommendedTag": "Aanbevolen",
   "next.performance.factDecodeMemory": "{{size}} geheugen voor 7z-decodering",
   "next.performance.factThreads":
@@ -2038,8 +2082,6 @@ export const nextNl: LocaleDictionary = {
   "next.performance.factDownloads": "tot {{count}} downloads tegelijk",
   "next.performance.detected":
     "Aanbevolen voor deze machine: {{memory}} RAM, {{cores}} kernen.",
-  "next.performance.timing":
-    "Wijzigingen gelden voor de volgende download of het volgende uitpakken dat start; werk dat al loopt, wordt afgemaakt met de instellingen waarmee het begon.",
   "next.performance.notConfirmed":
     "Het aanbevolen profiel is actief, maar nog niet bevestigd.",
   "next.performance.scheduled":
@@ -2088,12 +2130,7 @@ export const nextNl: LocaleDictionary = {
   "next.schedules.trackQuota": "Quotummeting",
   "next.schedules.trackServers": "Servers",
   "next.schedules.trackOneShot": "Eenmalige acties",
-  "next.schedules.scriptTimeHelp":
-    "Lokale tijd. HH:MM, of *:MM voor elk uur; scheid meerdere met komma's.",
   "next.schedules.runAtStartup": "Ook uitvoeren bij opstarten",
-  "next.schedules.trackNote":
-    "lokale tijd · geldt tot de volgende regel in de groep",
-  "next.schedules.oneShotNote": "lokale tijd · draait telkens één keer",
   "next.schedules.deleteFilesOf": "{{kind}}: ook bestanden verwijderen",
   "next.schedules.hourly": "Elk uur",
   "next.schedules.minute": "Minuut van het uur",
@@ -2105,18 +2142,6 @@ export const nextNl: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Voltooid",
   "next.schedules.pruneCancelled": "Geannuleerd",
   "next.schedules.deleteFiles": "Ook bestanden verwijderen",
-  "next.schedules.oneShotHelp":
-    "Uitvoeringen die zijn gemist terwijl Weaver was gestopt, worden overgeslagen.",
-  "next.schedules.multipleTimesHelp":
-    "Optioneel, door komma's gescheiden. Deze vervangen de enkele tijd hierboven.",
-  "next.schedules.pauseAllHelp":
-    "Pauzeert downloads, het scannen van de bewaakte map en RSS. Hervatten beëindigt deze pauze. Nabewerking gaat door.",
-  "next.schedules.postHelp":
-    "Lopend werk wordt afgemaakt; nieuwe verificatie, reparatie, uitpakken, verplaatsingen en scripts wachten tot er wordt hervat.",
-  "next.schedules.serverHelp":
-    "Slaat de instelling Actief op zonder verbindingstest en laadt de verbindingen van alle servers opnieuw.",
-  "next.schedules.quotaHelp":
-    "Niet-gemeten verkeer blijft in de statistieken, maar telt nooit mee voor het maximum. Je ingestelde maximum blijft ongewijzigd.",
   "next.schedules.pruneWarning":
     "Voltooide geschiedenis opschonen verwijdert de bescherming tegen duplicaten.",
   "next.schedules.pruneFilesWarning":
@@ -2125,17 +2150,11 @@ export const nextNl: LocaleDictionary = {
   "next.backup.customPath": "Eigen back-uppad",
   "next.backup.saveStorage": "Opslagpad opslaan",
   "next.backup.automatic": "Automatische back-ups",
-  "next.backup.retention":
-    "Bewaart drie back-ups van deze versie en één van de vorige versie. Handmatige back-ups blijven bewaard tot ze worden verwijderd.",
   "next.backup.verifyAccountPassword":
     "Bevestig je accountwachtwoord om door te gaan. Dit is je aanmeldwachtwoord, niet de versleutelingssleutel van het archief.",
   "next.backup.autoEnabled": "Automatische back-ups inschakelen",
   "next.backup.dailyTime": "Dagelijkse tijd (lokaal)",
   "next.backup.autoKey": "Sleutel voor automatische back-ups",
-  "next.backup.keyPresent":
-    "Er is een sleutel opgeslagen. Voer een nieuwe sleutel in om die te vervangen.",
-  "next.backup.keyAbsent":
-    "Stel vóór het inschakelen een sleutel in van minstens 8 tekens die geen witruimte zijn.",
   "next.backup.clearKey": "Sleutel voor automatische back-ups wissen",
   "next.backup.nextRun": "Volgende uitvoering",
   "next.backup.notScheduled": "Niet gepland",
@@ -2160,6 +2179,8 @@ export const nextNl: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Opgeslagen",
   "next.networking.killSwitch": "Killswitch",
+  "next.networking.killSwitchNew":
+    "Uitgeschakeld opslaan, met de killswitch aan",
   "next.networking.requestFailed": "Verzoek mislukt",
   "next.networking.loadFailed": "Netwerk kon niet worden geladen",
   "next.networking.retry": "Opnieuw proberen",
@@ -2298,8 +2319,49 @@ export const nextNl: LocaleDictionary = {
     "Alleen een torrentroute kan een I2P-proxy gebruiken.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Een route die I2P gebruikt, kan alleen I2P-proxy's gebruiken, zonder direct pad.",
+  "next.i2p.fetch.unreachable":
+    "De uitgaande route heeft de I2P-startlijst niet bereikt.",
+  "next.i2p.fetch.notPublished": "De I2P-startlijst is niet gepubliceerd.",
+  "next.i2p.fetch.status":
+    "De host van de I2P-startlijst antwoordde met een onverwachte HTTP-status.",
+  "next.i2p.fetch.signature":
+    "De I2P-startlijst is niet door de handtekeningcontrole gekomen.",
+  "next.i2p.fetch.older":
+    "De aangeboden I2P-startlijst is ouder dan een die deze Weaver al heeft gezien.",
+  "next.i2p.conflict.changeInProgress":
+    "Een andere wijziging van de I2P-router wordt nog toegepast. Probeer het opnieuw zodra die klaar is.",
+  "next.i2p.conflict.stopping":
+    "De I2P-router wordt afgesloten. Probeer het opnieuw nadat Weaver opnieuw is gestart.",
+  "next.i2p.route.noPath":
+    "Geen opgeslagen route eindigt in een ingeschakelde proxy met ingebouwde I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Alle proxy's met ingebouwde I2P moeten via hetzelfde pad worden bereikt.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Het openbare eindpunt vinden vereist een direct pad op een ingeschakelde uitgang.",
+  "next.i2p.route.listenPortDiffers":
+    "Op een direct pad moet de luisterpoort de poort van het openbare eindpunt zijn.",
+  "next.i2p.route.endpointNotPublic":
+    "Het openbare eindpunt moet een openbaar adres zijn met een niet-geprivilegieerde poort.",
+  "next.i2p.route.pathDisabled":
+    "De uitgang van het ingebouwde I2P-pad, of een proxy erop, is uitgeschakeld of verwijderd.",
+  "next.i2p.route.exitUnfit":
+    "De laatste proxy van het ingebouwde I2P-pad kan het openbare eindpunt niet dragen.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Het DNS-profiel van de I2P-router kan de adressen van de proxy's niet vinden.",
+  "next.i2p.route.endpointMissing":
+    "Een gepubliceerde relay heeft een openbaar eindpunt nodig.",
+  "next.i2p.route.endpointStale":
+    "Het openbare eindpunt is opgeslagen voor een ander pad.",
+  "next.i2p.route.familyDiffers":
+    "De adresfamilie van het openbare eindpunt is niet die van de relay.",
+  "next.i2p.route.firewalled":
+    "Een router achter een firewall kan geen relay publiceren.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Deze Weaver heeft geen ingebouwde I2P-router.",
+    "De ingebouwde I2P-router is niet beschikbaar op deze route.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Alle proxy’s met ingebouwde I2P moeten dezelfde uitgang, proxyketen en hetzelfde DNS-profiel voor het opstarten gebruiken.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Kies een DNS-profiel voor de I2P-router voordat u HTTPS-bronnen accepteert.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Een I2P-proxy neemt geen inloggegevens.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2386,6 +2448,8 @@ export const nextNl: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Alleen een torrentroute kan een torrenttest uitvoeren.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrents staan uit.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Snelheidstests gaan naar het clearnet, en deze route bereikt alleen I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Laat minstens één traject online.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} heeft zijn downloadquotum verbruikt.",
@@ -2484,14 +2548,10 @@ export const nextNl: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} verbinding",
   "next.networking.flow.holding.other": "{{count}} verbindingen",
   "next.networking.flow.parked": "{{count}} geparkeerd",
-  "next.networking.flow.expandGroup":
-    "Open een uitgangsgroep om de trajecten ervan te zien.",
   "next.networking.flow.noLegs":
     "Voeg een server of feed toe om de route ervan te zien.",
   "next.networking.flow.waiting": "Wachten op een live meting",
   "next.networking.flow.emptyTitle": "Nog niets te tekenen",
-  "next.networking.flow.emptyBody":
-    "Voeg een server of RSS-feed toe om te zien waar de verbindingen ervan vertrekken.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} open · {{opening}} openen · doel {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Vastgezette bestemming",
@@ -2514,13 +2574,10 @@ export const nextNl: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "{{name}} verwijderen? Routes die deze uitgang gebruiken, moeten eerst worden gewijzigd.",
   "next.networking.egress.section": "Uitgang",
-  "next.networking.egress.newNote": "waar verbindingen deze machine verlaten",
   "next.networking.egress.empty": "Nog geen uitgangsinterfaces.",
   "next.networking.egress.name": "Naam",
   "next.networking.egress.bindingColumn": "Binding / live adressen",
   "next.networking.egress.binding": "Binding",
-  "next.networking.egress.bindingHelp":
-    "Bind aan een interface met een naam, of aan één bronadres.",
   "next.networking.egress.health": "Gezondheid",
   "next.networking.egress.limit": "Limiet",
   "next.networking.egress.interface": "Interface",
@@ -2561,7 +2618,7 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Dit annuleert alle torrents geforceerd en kan op privétrackers tot een hit-and-run leiden.",
   "next.torrents.offStopNow": "Alle torrentactiviteit nu stoppen",
-  "next.torrents.offStopNowNote": "Elke torrent stopt meteen.",
+  "next.torrents.offStopNowWarning": "Elke torrent stopt meteen.",
   "next.torrents.stopNow": "Nu stoppen",
   "next.torrents.finishAllForced":
     "Een geforceerde torrent, of een zonder seedlimiet, blijft seeden tot je op “Nu stoppen” klikt.",
@@ -2575,31 +2632,24 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Willekeurig",
   "next.torrents.encryption": "Versleuteling",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Peers zoeken via de DHT. Uit betekent dat geen enkele torrent het gebruikt, wat de trackerregel ook zegt.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Peerlijsten uitwisselen met verbonden peers. Uit betekent dat geen enkele torrent het gebruikt, wat de trackerregel ook zegt.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Peers zoeken op het lokale netwerk. Uit betekent dat geen enkele torrent het gebruikt, wat de trackerregel ook zegt.",
   "next.torrents.offGlobally": "Overal uit",
   "next.torrents.encryptionOff": "Uit",
   "next.torrents.encryptionAllowed": "Toegestaan",
   "next.torrents.encryptionPreferred": "Voorkeur",
   "next.torrents.encryptionAlways": "Altijd",
   "next.torrents.maxActiveDownloads": "Max. actieve downloads",
+  "next.torrents.dontCountSlowTorrents": "Trage torrents niet meetellen",
+  "next.torrents.slowDownloadRate": "Trage downloadsnelheid",
+  "next.torrents.slowInactiveTimer": "Timer voor trage torrents",
   "next.torrents.maxPeers": "Peers per torrent",
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Geavanceerd",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Maak via WebSocket-trackers verbinding met WebTorrent-peers.",
   "next.torrents.stunServer": "STUN-server",
-  "next.torrents.stunServerHelp":
-    "Voer host:poort in of laat het veld leeg om STUN uit te schakelen. De server ziet het openbare IP-adres van de route.",
   "next.torrents.preferDownloading": "Voorkeur tijdens downloaden",
   "next.torrents.preferSeeding": "Voorkeur tijdens seeden",
   "next.torrents.connectionsLimit": "Algemeen maximaal aantal verbindingen",
@@ -2610,11 +2660,18 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.bannedIps": "Verbannen IP-adressen",
   "next.torrents.blockPrivilegedPorts": "Peers op systeempoorten blokkeren",
   "next.torrents.connectionSpeed": "Uitgaande verbindingen per seconde",
+  "next.torrents.tcpSendBuffer": "TCP-verzendbuffer",
   "next.torrents.multipleConnectionsPerIp": "Meerdere verbindingen per IP",
   "next.torrents.stopTrackerTimeout": "Time-out voor stoppen van tracker",
   "next.torrents.dhtBootstrapNodes": "DHT-bootstrapnodes",
   "next.torrents.unpack": "Uitpakken",
   "next.torrents.unpackInherit": "Overnemen",
+  "next.torrents.contentLayout": "Indeling van inhoud",
+  "next.torrents.layoutWeaver": "Weaver-map",
+  "next.torrents.layoutOriginal": "Origineel",
+  "next.torrents.layoutSubfolder": "Submap maken",
+  "next.torrents.layoutNoSubfolder": "Geen submap maken",
+  "next.torrents.incompleteDir": "Map voor onvolledige downloads",
   "next.torrents.portInvalid": "Een poort ligt tussen 1 en 65535.",
   "next.torrents.saveFailed": "Kon de torrentinstellingen niet opslaan.",
   "next.torrents.trackerRules": "Trackerregels",
@@ -2625,8 +2682,6 @@ export const nextNl: LocaleDictionary = {
     "Torrents van deze tracker vallen terug op het seedbeleid van hun categorie, of op het algemene beleid.",
   "next.torrents.trackerRuleName": "Naam",
   "next.torrents.trackerRuleHosts": "Hosts",
-  "next.torrents.trackerRuleHostsNote":
-    "Een torrent krijgt deze regel als een van zijn trackers op een aangevinkte host staat. Wijzigingen gelden meteen, voor de torrents die er al zijn en voor nieuwe.",
   "next.torrents.trackerRuleHostUnder": "en elke host eronder",
   "next.torrents.trackerRuleHostOnly": "alleen deze host",
   "next.torrents.trackerRuleHostLocked":
@@ -2634,10 +2689,6 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.trackerRuleHostAdd": "Toevoegen",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Voeg minstens één host toe.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Privétorrent: elke tracker die erin staat, is aangevinkt.",
-  "next.torrents.trackerRuleFilePublic":
-    "Publieke torrent: alleen de hoofdtracker is aangevinkt. Vink de andere aan die de regel moet dekken.",
   "next.torrents.trackerRuleHostKnown": "Bekend",
   "next.torrents.trackerRuleHostCustom": "Aangepast",
   "next.torrents.trackerRuleHostFile": "Torrentbestand",
@@ -2653,8 +2704,6 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Privétracker",
   "next.torrents.trackerRulePublic": "Publieke tracker",
   "next.torrents.trackerRuleAdvanced": "Geavanceerde instellingen",
-  "next.torrents.trackerRuleCovers":
-    "Geldt voor elke torrent met een tracker op een aangevinkte host, en dan voor alle trackers en peers van die torrent.",
   "next.torrents.trackerRuleEffective": "Geldend: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "Uit de algemene seedinstellingen",
   "next.torrents.trackerRuleRouteOwn": "Bewerken in Routes",
@@ -2734,6 +2783,14 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Trackers, DHT en LSD om peers vragen",
   "next.torrents.stated.FETCH_WAITING": "Geen peers van trackers",
+  "next.torrents.stated.COPY_FAILED":
+    "Gestopt: gegevens van een bestand konden niet worden gekopieerd",
+  "next.torrents.stated.LINKED_FILES":
+    "Gestopt: deelt bestanden met een andere torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Gestopt: een andere torrent heeft hetzelfde bestand",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Wacht: controleert of een andere torrent de bestanden heeft",
   "next.torrents.routesEmpty": "Geen routes.",
   "next.seeding.ratioGoal": "Verhoudingsdoel",
   "next.seeding.seedTimeGoal": "Seedtijddoel",
@@ -2761,6 +2818,7 @@ export const nextNl: LocaleDictionary = {
   "next.categories.torrentRoute": "Eigen netwerkroute voor torrents",
   "next.categories.routeOwn": "Bewerken in Routes",
   "next.networking.defaultTorrent": "Standaard torrent",
+  "next.networking.shareDiscovery": "SMB-servers zoeken",
   "next.networking.deletedRoute": "een verwijderde route",
   "next.networking.torrentCategory": "[Categorie] {{name}}",
   "next.networking.torrentTracker": "[Trackerregel] {{name}}",
@@ -2822,18 +2880,12 @@ export const nextNl: LocaleDictionary = {
   "next.torrent.renamed": "Hernoemd",
   "next.torrent.useOriginalName": "Oorspronkelijke naam gebruiken",
   "next.torrent.originalName": "Oorspronkelijk: {{name}}",
-  "next.torrent.nameHelp":
-    "De naam waaronder de torrent wordt getoond. Er verandert geen bestand of map.",
   "next.torrent.folder": "Map",
-  "next.torrent.folderHelp":
-    "De eigen map van de torrent, hernoemd op zijn plek.",
   "next.torrent.folders": "Mappen",
   "next.torrent.renameFolder": "Map hernoemen",
   "next.torrent.renameFile": "{{name}} hernoemen",
   "next.torrent.renameFileTitle": "Bestand hernoemen",
   "next.torrent.path": "Pad",
-  "next.torrent.pathHelp":
-    "Onder de map van de torrent, met de delen gescheiden door /.",
   "next.torrent.originalPath": "Oorspronkelijk: {{path}}",
   "next.torrent.useOriginalPath": "Oorspronkelijk pad gebruiken",
   "next.torrent.noCategory": "Geen",
@@ -2888,6 +2940,44 @@ export const nextNl: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Uitgeschakeld",
   "next.torrent.tracker.TRACKER_ERROR": "Trackerfout",
   "next.torrent.tracker.UNREACHABLE": "Niet bereikbaar",
+  "next.torrent.tracker.UNSUPPORTED": "Niet ondersteund",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Tracker niet bereikt via I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "I2P-leaseset van tracker onbruikbaar",
+  "next.torrent.trackerI2pCause.noTunnels": "Geen I2P-tunnels",
+  "next.torrent.trackerI2pCause.nameUnknown": "Onbekende I2P-naam",
+  "next.torrent.trackerI2pCause.nameInvalid": "Geen I2P-naam",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P-sessie start",
+  "next.torrent.trackerI2pCause.noSession": "Geen I2P-sessie",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P-router draait niet",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P-router kon niet starten",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P-router heeft geen bootstrapbronnen",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Bootstrapbronnen van I2P-router ongeldig",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Bootstrap van I2P-router mislukt",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Identiteit van I2P-router onleesbaar",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P-router heeft geen transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Opslag van I2P-router niet beschikbaar",
+  "next.torrent.trackerI2pCause.routerFull": "I2P-router op capaciteit",
+  "next.torrent.trackerI2pCause.namesFull": "I2P-namentabel vol",
+  "next.torrent.trackerI2pCause.portInUse": "I2P-datagrampoort in gebruik",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P-sessie-instellingen niet geaccepteerd",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "Willekeurigheidsbron mislukt",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP niet ondersteund op deze I2P-route",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "HTTPS niet ondersteund op I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P-datagram te groot",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM-bridge onbereikbaar",
+  "next.torrent.trackerI2pCause.samError": "SAM-bridgefout",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Toegevoegd",
   "next.torrent.addTrackers": "Trackers toevoegen",
@@ -2905,6 +2995,8 @@ export const nextNl: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} peer",
   "next.torrent.peerCount.other": "{{count}} peers",
   "next.torrent.ban": "Verbannen",
+  "next.torrent.addPeers": "Peers toevoegen",
+  "next.torrent.peerAddresses": "Peer-adressen",
   "next.torrent.peerClient": "Client",
   "next.torrent.peerConnection": "Verbinding",
   "next.torrent.priority.IGNORED": "Niet downloaden",
@@ -2924,12 +3016,123 @@ export const nextNl: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Gepauzeerd toevoegen",
   "next.addNzb.existingDir": "Hervatten vanaf",
+  "next.crossSeed.matchMode": "Cross-seed-overeenkomst",
+  "next.crossSeed.match.STRICT": "Strikt",
+  "next.crossSeed.match.FLEXIBLE": "Flexibel",
+  "next.crossSeed.match.PARTIAL": "Gedeeltelijk",
+  "next.crossSeed.addAs": "Toevoegen als cross-seed",
+  "next.crossSeed.source": "Cross-seed van",
+  "next.crossSeed.origin": "Herkomst",
+  "next.crossSeed.linkKind": "Soort koppeling",
+  "next.crossSeed.link.CLONED": "Kloon",
+  "next.crossSeed.link.HARD_LINKED": "Harde koppeling",
+  "next.crossSeed.link.COPIED": "Kopie",
+  "next.crossSeed.link.IN_PLACE": "Ter plaatse",
+  "next.crossSeed.count.one": "{{count}} cross-seed",
+  "next.crossSeed.count.other": "{{count}} cross-seeds",
+  "next.crossSeed.state.FETCHING": "Ophalen",
+  "next.crossSeed.state.FETCHED": "Opgehaald",
+  "next.crossSeed.attempts": "Pogingen",
+  "next.crossSeed.route": "Cross-seeds zoeken",
+  "next.crossSeed.search": "Indexers doorzoeken",
+  "next.crossSeed.indexers": "Indexers",
+  "next.crossSeed.indexer": "Indexer",
+  "next.crossSeed.announce": "Aankondiging",
+  "next.crossSeed.addIndexer": "Indexer toevoegen",
+  "next.crossSeed.removeIndexer": "Indexer verwijderen",
+  "next.crossSeed.indexersEmpty": "Geen indexers.",
+  "next.crossSeed.removeIndexerBody": "Wat erop is gezocht, wordt vergeten.",
+  "next.crossSeed.lastSweep": "Laatste ronde",
+  "next.crossSeed.snoozedUntil": "Gepauzeerd tot {{time}}",
+  "next.crossSeed.clearKey": "Opgeslagen sleutel verwijderen",
+  "next.crossSeed.status.OK": "Antwoordt",
+  "next.crossSeed.status.KEY_SEALED": "Opgeslagen sleutel is niet leesbaar",
+  "next.crossSeed.status.RATE_LIMITED": "Te veel verzoeken",
+  "next.crossSeed.status.ROUTES_CHANGING": "Routes worden gewijzigd",
+  "next.crossSeed.status.NAME_UNRESOLVED": "Naam niet gevonden",
+  "next.crossSeed.status.ADDRESS_REFUSED": "Adres niet toegestaan",
+  "next.crossSeed.status.TLS_FAILED": "TLS mislukt",
+  "next.crossSeed.status.CONNECTION_FAILED": "Verbinding mislukt",
+  "next.crossSeed.status.BAD_URL": "URL niet geldig",
+  "next.crossSeed.status.UNAUTHORIZED": "API-sleutel geweigerd",
+  "next.crossSeed.status.TOO_LARGE": "Antwoord te groot",
+  "next.crossSeed.status.NOT_TORZNAB": "Geen Torznab-antwoord",
+  "next.crossSeed.status.REFUSED": "Geweigerd door de indexer",
+  "next.crossSeed.status.NO_SEARCH": "Biedt geen zoekfunctie",
+  "next.crossSeed.empty": "Geen cross-seed-activiteit.",
+  "next.crossSeed.decision.ADDED": "Toegevoegd",
+  "next.crossSeed.decision.ADDED_PARTLY": "Toegevoegd, downloadt de rest",
+  "next.crossSeed.decision.ADDED_WAITING": "Toegevoegd, wacht op hervatten",
+  "next.crossSeed.decision.ALREADY_HELD": "Al aanwezig",
+  "next.crossSeed.decision.NO_SIZE_ALIKE": "Geen torrent van die grootte",
+  "next.crossSeed.decision.NOTHING_ALIKE": "Geen torrent met zo’n bestand",
+  "next.crossSeed.decision.NO_MATCH": "Bestanden komen niet overeen",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Er ontbreekt te veel",
+  "next.crossSeed.decision.NOT_PROVEN": "Bestanden niet bewezen gelijk",
+  "next.crossSeed.decision.NOT_PLACED":
+    "Bestanden konden niet worden gekoppeld",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Een ontbrekend bestand deelt een deel met een gelinkt bestand",
+  "next.crossSeed.decision.NOT_ADMITTED": "Niet toegestaan",
+  "next.crossSeed.decision.PATH_TAKEN": "Twee bestanden hebben hetzelfde pad",
+  "next.crossSeed.decision.EXPIRED": "Niet op tijd beslist",
+  "next.crossSeed.decision.FETCH_FAILED": "Kon niet worden opgehaald",
+  "next.crossSeed.decision.NOT_A_TORRENT": "Geen torrentbestand",
+  "next.crossSeed.decision.TOO_LARGE": "Torrentbestand te groot",
+  "next.crossSeed.decision.NO_SIZE": "Geen grootte opgegeven",
+  "next.crossSeed.torrentsOff": "Torrents staan uit",
+  "next.crossSeed.added": "Toegevoegd als cross-seed van #{{id}}",
+  "next.crossSeed.downloads": "{{size}} over, downloadt na controle",
+  "next.crossSeed.waits": "{{size}} over, hervat om te downloaden",
+  "next.crossSeed.trackersAdded.one":
+    "{{count}} tracker toegevoegd aan #{{id}}",
+  "next.crossSeed.trackersAdded.other":
+    "{{count}} trackers toegevoegd aan #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackers van een ander netwerk weggelaten bij #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Nog niet alle torrents bekeken",
+  "next.crossSeed.reason.FILES_BEING_INDEXED":
+    "Bestanden worden nog geïndexeerd",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Een torrent kon niet worden gelezen",
+  "next.crossSeed.reason.EXECUTABLE_FILE": "Bevat een geweigerd bestandstype",
+  "next.crossSeed.reason.UNNAMED": "Heeft geen naam",
+  "next.crossSeed.reason.BEING_REMOVED": "Wordt nog verwijderd",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "De bestanden worden verwijderd",
+  "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Aanwezig onder zijn andere hash",
+  "next.crossSeed.reason.NO_NETWORK": "Geen netwerkroute",
+  "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Map niet toegestaan",
+  "next.crossSeed.reason.FILE_UNMATCHED": "Een bestand heeft geen overeenkomst",
+  "next.crossSeed.reason.SAME_TORRENT": "Dezelfde torrent",
+  "next.crossSeed.reason.NO_FILES": "Geen bestanden om te matchen",
+  "next.crossSeed.reason.NOTHING_PAIRED":
+    "Geen enkel bestand heeft een overeenkomst",
+  "next.crossSeed.reason.SOURCE_UNCHECKED":
+    "Bron moet opnieuw worden gecontroleerd",
+  "next.crossSeed.reason.SOURCE_INCOMPLETE": "Bron is niet compleet",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Bron is nog niet geladen",
+  "next.crossSeed.reason.PIECE_MISMATCH": "Een deel komt niet overeen",
+  "next.crossSeed.reason.FILE_HASH_MISMATCH": "Bestandshashes verschillen",
+  "next.crossSeed.reason.CANNOT_PROVE": "Niets om de bestanden mee te bewijzen",
+  "next.crossSeed.reason.SOURCE_FILE_MISSING": "Bronbestand ontbreekt",
+  "next.crossSeed.reason.SOURCE_FILE_TRUNCATED": "Bronbestand te kort",
+  "next.crossSeed.reason.SOURCE_FILE_OUTSIDE": "Bronbestand buiten zijn map",
+  "next.crossSeed.reason.SOURCE_FILES_CLOSED": "Bronbestanden zijn nu gesloten",
+  "next.crossSeed.reason.READ_STOPPED": "Weaver was aan het stoppen",
+  "next.crossSeed.reason.READ_FAILED": "Bronbestand kon niet worden gelezen",
+  "next.crossSeed.reason.DESTINATION_EXISTS": "Doelmap bestaat al",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Eigenaar van de doelmap kon niet worden gelezen",
+  "next.crossSeed.reason.FOLDER_NOT_MADE": "Map kon niet worden gemaakt",
+  "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
+    "De schijf kan geen bestanden koppelen",
+  "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Bronbestand is gewijzigd",
+  "next.crossSeed.reason.PATH_NOT_USABLE": "Bestandspad niet bruikbaar",
+  "next.crossSeed.reason.FILE_NOT_LINKED":
+    "Een bestand kon niet worden gekoppeld",
   "next.addNzb.chooseFile": "Bestand kiezen",
   "next.addNzb.pasteLink": "Link plakken",
   "next.networking.egress.quota": "Quotum",
   "next.networking.egress.enabled": "Ingeschakeld",
-  "next.networking.egress.systemHelp":
-    "De systeemuitgang blijft altijd aan; het is de eigen routering van het besturingssysteem.",
   "next.networking.egress.nameRequired": "Geef de uitgang een naam.",
   "next.networking.egress.interfaceRequired":
     "Kies de interface om aan te binden.",
@@ -2967,18 +3170,14 @@ export const nextNl: LocaleDictionary = {
   "next.networking.pools.title": "Proxypools",
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} pools",
-  "next.networking.pools.note":
-    "Pools laten proxy's van één type tegen elkaar racen en geven daarna de voorkeur aan de leden die aantoonbaar leveren. WireGuard staat tot {{count}} tunnels toe over alle uitgangspaden, en elke tunnel reserveert {{budget}} MiB.",
   "next.networking.pools.name": "Naam",
   "next.networking.pools.type": "Proxytype",
-  "next.networking.pools.typeHelp":
-    "Elk lid heeft dit type; wijzigen maakt de ledenlijst leeg.",
+  "next.networking.pools.typeWarning": "Wijzigen maakt de ledenlijst leeg.",
   "next.networking.pools.members": "Leden",
   "next.networking.pools.noCandidates": "Nog geen {{kind}}-proxy's.",
   "next.networking.pools.state": "Toestand",
   "next.networking.pools.enabled": "Ingeschakeld",
-  "next.networking.pools.empty":
-    "Nog geen pools. Een enkele proxy kan ook direct in een route worden gebruikt.",
+  "next.networking.pools.empty": "Nog geen pools.",
   "next.networking.pools.add": "Pool toevoegen",
   "next.networking.pools.save": "Pool opslaan",
   "next.networking.pools.section": "Pool",
@@ -2989,12 +3188,12 @@ export const nextNl: LocaleDictionary = {
   "next.networking.pools.test": "Pool testen",
   "next.networking.pools.testVia": "Testen",
   "next.networking.routes.title": "Routes per gebruiker",
-  "next.networking.routes.note": "elke server en feed heeft een eigen route",
   "next.networking.routes.consumer": "Gebruiker",
   "next.networking.routes.type": "Type",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Usenet-posten",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "Zelfde als download",
   "next.networking.postingRoute": "{{name}} (posten)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -3004,8 +3203,6 @@ export const nextNl: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS-feed",
   "next.networking.routes.editorTitle": "Route voor {{name}}",
   "next.networking.routes.save": "Route opslaan",
-  "next.networking.route.intro":
-    "Verdeel tot {{count}} verbindingen over onafhankelijke paden. Overdrachten die al lopen, worden afgemaakt waar ze zijn als de gewichten veranderen.",
   "next.networking.route.distribution": "Gewichtsverdeling over trajecten",
   "next.networking.route.legWeight": "Gewicht van traject {{position}}",
   "next.networking.route.preview":
@@ -3209,7 +3406,7 @@ export const nextNl: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "De SAM-bridge van de I2P-router heeft de sessie geweigerd of beëindigd.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Deze Weaver heeft geen ingebouwde I2P-router.",
+    "De ingebouwde I2P-router is niet beschikbaar op deze route.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "De proxy is uitgeschakeld of kon niet worden ingesteld.",
   "next.proxyFault.STREAM_FAILED":
@@ -3323,12 +3520,8 @@ export const nextNl: LocaleDictionary = {
   "next.integrity.failed": "Mislukt",
   "next.integrity.repairsPerDay": "Gerepareerd per dag",
   "next.integrity.noRepairs": "Geen reparaties",
-  "next.integrity.noRepairsBody":
-    "Taken die een reparatie nodig hadden, verschijnen hier.",
   "next.integrity.causes": "Mislukkingen per oorzaak",
   "next.integrity.noFailures": "Geen mislukkingen",
-  "next.integrity.noFailuresBody":
-    "Mislukte taken verschijnen hier per oorzaak.",
   "next.integrity.cause.repair": "Reparatie mislukt",
   "next.integrity.cause.password": "Verkeerd of ontbrekend wachtwoord",
   "next.integrity.cause.disk_full": "Schijf vol",
@@ -3339,8 +3532,6 @@ export const nextNl: LocaleDictionary = {
   "next.integrity.cause.other": "Overig",
   "next.integrity.stages": "Duur per fase",
   "next.integrity.noStages": "Geen faseduur",
-  "next.integrity.noStagesBody":
-    "De duur van elke fase verschijnt hier zodra een taak draait.",
   "next.integrity.stage": "Fase",
   "next.integrity.runs": "Uitvoeringen",
   "next.integrity.average": "Gemiddeld",
@@ -3359,22 +3550,16 @@ export const nextNl: LocaleDictionary = {
   "next.torrentDash.peersNote": "Seeds: {{seeds}} · Torrents: {{torrents}}",
   "next.torrentDash.perDay": "Per dag",
   "next.torrentDash.trackers": "Trackers",
-  "next.torrentDash.trackersNote":
-    "Een torrent telt mee onder zijn trackerregel, of bij gebrek daaraan onder elke tracker die hij noemt",
   "next.torrentDash.tracker": "Tracker",
   "next.torrentDash.downloaded": "Gedownload",
   "next.torrentDash.uploaded": "Geüpload",
   "next.torrentDash.noTracker": "Geen tracker",
   "next.torrentDash.none": "Geen torrents",
-  "next.torrentDash.noneBody":
-    "Verhouding, seedtijd en trackers verschijnen hier zodra er een torrent is toegevoegd.",
   "next.completed.since": "Sinds {{time}}",
   "next.completed.showAll": "Alles tonen",
   // VPN provider accounts
   "next.vpn.account": "Account",
   "next.vpn.accounts": "Provideraccounts",
-  "next.vpn.accountsNote":
-    "Koppel een account bij een VPN-provider om WireGuard-proxy's te maken uit de serverlijst ervan. De lijst van een gekoppeld account wordt eenmaal per dag opnieuw gelezen.",
   "next.vpn.any": "Alle",
   "next.vpn.category": "Categorie",
   "next.vpn.chooseAccount": "Kies een account",
@@ -3382,8 +3567,6 @@ export const nextNl: LocaleDictionary = {
   "next.vpn.city": "Stad",
   "next.vpn.config": "WireGuard-configuratie",
   "next.vpn.chooseConfig": "Bestand kiezen",
-  "next.vpn.configHelp":
-    "Plak of kies één .conf-bestand van de provider. De privésleutel en instellingen ervan gelden voor elke server die je kiest.",
   "next.vpn.configRequired": "Plak de WireGuard-configuratie van de provider.",
   "next.vpn.country": "Land",
   "next.vpn.create": "Proxy's maken",
@@ -3401,17 +3584,12 @@ export const nextNl: LocaleDictionary = {
   "next.vpn.fromAccount": "Van een gekoppeld account",
   "next.vpn.isp": "Internetprovider",
   "next.vpn.label": "Naam",
-  "next.vpn.labelHelp": "Standaard de naam van de provider.",
   "next.vpn.lastRefreshed": "Laatst vernieuwd",
   "next.vpn.link": "Account koppelen",
   "next.vpn.linkAction": "Koppelen",
-  "next.vpn.linkFirst":
-    "Koppel een account onder Provideraccounts om proxy's te maken van de servers van een VPN-provider.",
   "next.vpn.linked": "Gekoppeld",
   "next.vpn.name": "Naam of hostnaam",
   "next.vpn.needsSignIn": "Aanmelding nodig",
-  "next.vpn.needsSignInHelp":
-    "De provider heeft de sessie geweigerd. De lijst wordt niet meer vernieuwd tot je opnieuw aanmeldt; de proxy's blijven werken.",
   "next.vpn.nextPage": "Volgende",
   "next.vpn.noServers": "Geen server komt overeen.",
   "next.vpn.notListed": "Server staat niet meer in de lijst",
@@ -3434,8 +3612,6 @@ export const nextNl: LocaleDictionary = {
   "next.vpn.signIn": "Aanmelden",
   "next.vpn.signInAction": "Aanmelden",
   "next.vpn.signInAgain": "Opnieuw aanmelden",
-  "next.vpn.signInNote":
-    "Het wachtwoord en de codes worden één keer naar de provider gestuurd en nooit opgeslagen.",
   "next.vpn.state": "Toestand",
   "next.vpn.totp": "Tweestapscode",
   "next.vpn.totpNeeded":
@@ -3448,22 +3624,6 @@ export const nextNl: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "De provider vraagt je te bewijzen dat je een mens bent. Open de verificatiepagina, rond die af en probeer het dan opnieuw.",
   "next.vpn.verificationToken": "Verificatietoken",
-  "next.vpn.providerHelp.AIRVPN":
-    "Maak een WireGuard-configuratie met de Config Generator in de AirVPN Client Area.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Gebruik een WireGuard-configuratie uit je FastestVPN-account.",
-  "next.vpn.providerHelp.IVPN":
-    "Maak een WireGuard-configuratie op je IVPN-accountpagina.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Maak een WireGuard-configuratie op je Mullvad-accountpagina.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Gebruik een NordLynx-configuratie (WireGuard) met je privésleutel. Een ontbrekend adres wordt aangevuld.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Maak een WireGuard-configuratie in je Proton VPN-account en meld je daarna aan, zodat Weaver de serverlijst kan lezen.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Maak een WireGuard-configuratie onder handmatige installatie in je Surfshark-account.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Maak een WireGuard-configuratie met de configuratiegenerator van Windscribe.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND":
     "Het provideraccount bestaat niet meer.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
@@ -3525,6 +3685,8 @@ export const nextNl: LocaleDictionary = {
     "Kies 1 tot {{max}} verschillende servers.",
   "next.posting.refusal.POSTING_DISABLED":
     "Posten staat uit. Zet het aan in Instellingen.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "UDP-trackers op I2P hebben de ingebouwde I2P-router nodig op de route waarop deze torrent seedt.",
 
   // Posting
   "next.nav.upload": "Uploads",
@@ -3581,6 +3743,7 @@ export const nextNl: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Grootte deeltjes",
   "next.posting.torrent.pieces": "Deeltjes",
   "next.posting.torrent.private": "Privé",
+  "next.posting.torrent.i2p": "I2P-torrent",
   "next.posting.torrent.trackers": "Trackers",
   "next.posting.torrent.webSeeds": "Webseeds",
   "next.posting.torrent.notUrl":
@@ -3678,7 +3841,7 @@ export const nextNl: LocaleDictionary = {
   "next.posting.start": "Starten",
   "next.posting.profileName": "Profielnaam",
   "next.posting.field.groups": "Nieuwsgroepen",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "Afzender (From)",
   "next.posting.field.domain": "Message-ID-domein",
   "next.posting.field.obfuscation": "Versluiering",
   "next.posting.field.articleBytes": "Artikelgrootte",
@@ -3708,6 +3871,21 @@ export const nextNl: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 en PAR3",
   "next.posting.packaging.DIRECT": "Direct",
   "next.posting.packaging.SEVEN_Z": "7z-archief",
+  "next.posting.encrypt": "Versleutelen met een wachtwoord",
+  "next.posting.generatePassword": "Wachtwoord genereren",
+  "next.posting.archivePassword": "Archiefwachtwoord",
+  "next.posting.passwordInNzb": "Wachtwoord in de NZB zetten",
+  "next.posting.passwordInNzbShort": "Wachtwoord in NZB",
+  "next.posting.showPassword": "Wachtwoord tonen",
+  "next.posting.hidePassword": "Wachtwoord verbergen",
+  "next.posting.copyPassword": "Wachtwoord kopiëren",
+  "next.posting.refusal.EMPTY": "Typ een wachtwoord of genereer er een.",
+  "next.posting.refusal.TOO_LONG": "Het wachtwoord is langer dan 128 tekens.",
+  "next.posting.refusal.CONTROL_CHARACTER":
+    "Het wachtwoord bevat een stuurteken.",
+  "next.posting.refusal.NEEDS_7Z": "Een wachtwoord vereist 7z-verpakking.",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "Weaver heeft geen opgeslagen versleutelingssleutel en kan het wachtwoord dus niet bewaren.",
   "next.posting.reset": "Resetten",
   "next.posting.defaults": "Mijn standaardwaarden",
   "next.posting.profiles": "Profielen",
@@ -3718,11 +3896,7 @@ export const nextNl: LocaleDictionary = {
     "Het profiel {{name}} verwijderen? Taken die al zijn gemaakt, behouden hun instellingen.",
   "next.providers.posting": "Posten",
   "next.providers.postingAllowed": "Posten toestaan",
-  "next.providers.postingAllowedHelp":
-    "Taken voor posten mogen naar deze server posten.",
   "next.providers.postingDownloadRoute": "De downloadroute gebruiken",
-  "next.providers.postingDownloadRouteHelp":
-    "Uit betekent dat posts via een eigen route vertrekken, die je hieronder instelt.",
   "next.providers.testPosting": "Route voor posten testen",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "Server had verbindingsfouten; wacht om opnieuw te verbinden",
@@ -3802,4 +3976,700 @@ export const nextNl: LocaleDictionary = {
   "next.downloads.left.one": "Nog {{count}} download",
   "next.downloads.left.other": "Nog {{count}} downloads",
   "next.appearance.customProgress": "Aangepast",
+  "next.menu.open": "Openen",
+  "next.menu.copyName": "Naam kopiëren",
+  "next.menu.nameCopied": "Naam gekopieerd",
+  "next.menu.copyFailed": "Kon niet kopiëren",
+  "next.menu.actionsFor": "Acties voor {{name}}",
+  "next.rules.builder.when": "Wanneer",
+  "next.rules.builder.then": "Dan",
+  "next.rules.builder.joinAll": "Alle voorwaarden",
+  "next.rules.builder.joinAny": "Een van de voorwaarden",
+  "next.rules.builder.field": "Veld",
+  "next.rules.builder.comparison": "Vergelijking",
+  "next.rules.builder.value": "Waarde",
+  "next.rules.builder.action": "Actie",
+  "next.rules.builder.addCondition": "Voorwaarde toevoegen",
+  "next.rules.builder.addAction": "Actie toevoegen",
+  "next.rules.section.SUBJECT": "Download",
+  "next.rules.section.FACTS": "Feiten",
+  "next.rules.comparison.IS_TRUE": "is waar",
+  "next.rules.comparison.IS_FALSE": "is onwaar",
+  "next.rules.comparison.EQUALS": "is",
+  "next.rules.comparison.NOT_EQUALS": "is niet",
+  "next.rules.comparison.GREATER_THAN": "is meer dan",
+  "next.rules.comparison.GREATER_OR_EQUAL": "is minstens",
+  "next.rules.comparison.LESS_THAN": "is minder dan",
+  "next.rules.comparison.LESS_OR_EQUAL": "is hoogstens",
+  "next.rules.comparison.IS_ONE_OF": "is een van",
+  "next.rules.comparison.IS_NOT_ONE_OF": "is geen van",
+  "next.rules.comparison.CONTAINS": "bevat",
+  "next.rules.comparison.NOT_CONTAINS": "bevat niet",
+  "next.rules.comparison.CONTAINS_ANY": "bevat een van",
+  "next.rules.comparison.CONTAINS_NONE": "bevat geen van",
+  "next.rules.comparison.IS_EMPTY": "is leeg",
+  "next.rules.comparison.IS_NOT_EMPTY": "is niet leeg",
+  "next.rules.comparison.HAS_VALUE": "heeft een waarde",
+  "next.rules.comparison.HAS_NO_VALUE": "heeft geen waarde",
+  "next.rules.field.age": "Leeftijd",
+  "next.rules.field.runUploaded": "Geüpload sinds start",
+  "next.rules.field.runDownloaded": "Gedownload sinds start",
+  "next.rules.field.have": "Aanwezige data",
+  "next.rules.field.wanted": "Grootte van gewenste bestanden",
+  "next.rules.field.remaining": "Resterend",
+  "next.rules.field.peersSeeding": "Verbonden seeds",
+  "next.rules.field.peersLeeching": "Verbonden leechers",
+  "next.rules.field.swarmSeeds": "Seeds in de zwerm",
+  "next.rules.field.swarmLeechers": "Leechers in de zwerm",
+  "next.rules.field.active": "Actieve tijd",
+  "next.rules.field.seedingRun": "Seedtijd zonder onderbreking",
+  "next.rules.field.idle": "Inactieve tijd",
+  "next.rules.field.completedFor": "Tijd sinds voltooiing",
+  "next.rules.field.lastSeenComplete": "Tijd sinds laatst compleet gezien",
+  "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.infohash": "Info-hash",
+  "next.rules.field.originalName": "Oorspronkelijke naam",
+  "next.rules.field.trackerHosts": "Trackerhosts",
+  "next.rules.field.trackerStatus": "Trackerstatus",
+  "next.rules.field.queuePosition": "Plaats in de wachtrij",
+  "next.rules.field.pausedBy": "Gepauzeerd door",
+  "next.rules.field.diskFree": "Vrije ruimte",
+  "next.rules.field.completedFiles": "Voltooide bestanden",
+  "next.rules.field.recoveryLeft": "Resterende herstelbestanden",
+  "next.rules.field.hasPassword": "Heeft een wachtwoord",
+  "next.rules.field.acceptedArticles": "Geaccepteerde artikelen",
+  "next.rules.field.errorCode": "Foutcode",
+  "next.rules.choice.kind.usenet_upload": "Usenet-upload",
+  "next.rules.choice.kind.torrent_upload": "Torrent-upload",
+  "next.rules.choice.paused_by.wifi": "Wifi",
+  "next.rules.choice.state.queued": "In wachtrij",
+  "next.rules.choice.state.checking": "Controleren",
+  "next.rules.choice.state.fetching_metadata": "Metadata ophalen",
+  "next.rules.choice.state.downloading": "Downloaden",
+  "next.rules.choice.state.stalled": "Vastgelopen",
+  "next.rules.choice.state.needs_certificate": "Certificaat nodig",
+  "next.rules.choice.state.seeding": "Seeden",
+  "next.rules.choice.state.paused": "Gepauzeerd",
+  "next.rules.choice.state.files_missing": "Ontbrekende bestanden",
+  "next.rules.choice.state.stopped": "Gestopt",
+  "next.rules.choice.state.moving": "Verplaatsen",
+  "next.rules.choice.state.processing": "Verwerken",
+  "next.rules.choice.state.complete": "Voltooid",
+  "next.rules.choice.state.partial": "Gedeeltelijk",
+  "next.rules.choice.state.failed": "Mislukt",
+  "next.rules.choice.state.preparing": "Voorbereiden",
+  "next.rules.choice.state.posting": "Posten",
+  "next.rules.choice.state.held": "Vastgehouden",
+  "next.rules.choice.state.posted": "Gepost",
+  "next.rules.choice.state.cancelled": "Geannuleerd",
+  "next.rules.choice.state.created": "Gemaakt",
+  "next.rules.choice.tracker_statuses.not_contacted": "Nog niet gecontacteerd",
+  "next.rules.choice.tracker_statuses.working": "Werkend",
+  "next.rules.choice.tracker_statuses.not_working": "Niet werkend",
+  "next.rules.choice.tracker_statuses.tracker_error": "Trackerfout",
+  "next.rules.choice.tracker_statuses.unreachable": "Niet bereikbaar",
+  "next.rules.choice.tracker_statuses.disabled": "Uitgeschakeld",
+  "next.rules.choice.tracker_statuses.unsupported": "Niet ondersteund",
+  "next.rules.builder.problem.UNFINISHED": "Onvolledig",
+  "next.rules.builder.problem.NOT_A_NUMBER": "Geen getal",
+  "next.rules.builder.problem.NOT_WHOLE": "Moet een geheel getal zijn",
+  "next.rules.builder.problem.NEGATIVE": "Mag niet negatief zijn",
+  "next.rules.builder.problem.TOO_LARGE": "Te groot",
+  "next.rules.builder.problem.TOO_LONG": "Te lang",
+  "next.rules.builder.problem.TOO_MANY": "Te veel waarden",
+  "next.rules.builder.problem.EMPTY": "Waarde vereist",
+  "next.rules.builder.problem.NOT_A_CHOICE": "Niet een van de keuzes",
+  "next.rules.editor.builder": "Formulier",
+  "next.rules.editor.rego": "Rego",
+  "next.rules.editor.editAsRego": "Bewerken als Rego",
+  "next.rules.builder.problem.UNREPRESENTABLE":
+    "Bevat een teken dat niet kan worden gebruikt",
+  "next.rules.builder.problem.DUPLICATE": "Conflicteert met een andere actie",
+  "next.rules.mode.label": "Modus",
+  "next.rules.mode.DISABLED": "Uit",
+  "next.rules.mode.DRY_RUN": "Proefuitvoering",
+  "next.rules.mode.ENABLED": "Aan",
+  "next.rules.dryRunReason.EDITED": "Bewerkt",
+  "next.rules.dryRunReason.RESTORED": "Hersteld",
+  "next.rules.dryRunReason.MASS_MATCH": "Te veel overeenkomsten",
+  "next.rules.list.add": "Regel toevoegen",
+  "next.rules.list.matches": "Overeenkomsten",
+  "next.rules.list.lastAction": "Laatste actie",
+  "next.rules.list.held": "Vastgehouden",
+  "next.rules.list.failing": "Faalt",
+  "next.rules.enable.title": "Regel inschakelen",
+  "next.rules.enable.matches": "Overeenkomsten",
+  "next.rules.enable.private": "Privétorrents",
+  "next.rules.enable.shortOfGoal": "Onder het seeddoel",
+  "next.rules.enable.confirm": "Inschakelen",
+  "next.rules.candidate.MATCHED": "Komt overeen",
+  "next.rules.candidate.WAITING": "Wacht",
+  "next.rules.candidate.ACTED": "Uitgevoerd",
+  "next.rules.candidates.none": "Geen overeenkomsten",
+  "next.rules.column.download": "Download",
+  "next.rules.column.state": "Status",
+  "next.rules.column.firstMatch": "Eerste overeenkomst",
+  "next.rules.column.due": "Gepland",
+  "next.rules.column.time": "Tijd",
+  "next.rules.column.rule": "Regel",
+  "next.rules.column.action": "Actie",
+  "next.rules.column.result": "Resultaat",
+  "next.rules.action.ADD_TAG": "Label toevoegen",
+  "next.rules.action.REMOVE_TAG": "Label verwijderen",
+  "next.rules.action.SET_UPLOAD_LIMIT": "Uploadlimiet",
+  "next.rules.action.SET_DOWNLOAD_LIMIT": "Downloadlimiet",
+  "next.rules.action.PAUSE": "Pauzeren",
+  "next.rules.action.RESUME": "Hervatten",
+  "next.rules.action.STOP_SEEDING": "Stoppen met seeden",
+  "next.rules.action.RUN_SCRIPT": "Script uitvoeren",
+  "next.rules.action.noLimit": "Geen limiet",
+  "next.rules.result.APPLIED": "Toegepast",
+  "next.rules.result.NO_MATCH_AT_EXECUTION": "Komt niet meer overeen",
+  "next.rules.result.UNKNOWN_AT_EXECUTION": "Feiten onbekend",
+  "next.rules.result.NOT_APPLICABLE": "Niet van toepassing",
+  "next.rules.result.JOB_GONE": "Download bestaat niet meer",
+  "next.rules.result.FAILED": "Mislukt",
+  "next.rules.actions.none": "Geen acties",
+  "next.rules.template.tag-private": "Privétorrents labelen",
+  "next.rules.template.limit-upload-after-ratio": "Upload beperken na ratio",
+  "next.rules.template.stop-idle-seeds": "Inactieve seeds stoppen",
+  "next.rules.template.pause-stalled": "Vastgelopen downloads pauzeren",
+  "next.rules.template.tag-failed-uploads": "Mislukte uploads labelen",
+  "next.rules.try.noMatch": "Geen overeenkomst",
+  "next.rules.try.held": "Wacht op feiten",
+  "next.rules.try.failed.TIME_LIMIT": "Duurde te lang",
+  "next.rules.try.failed.RUNTIME": "Regelfout",
+  "next.rules.try.failed.OUTPUT": "Ongeldig resultaat",
+  "next.rules.try.failed.INPUT_TOO_LARGE": "Invoer te groot",
+  "next.rules.list.none": "Geen regels",
+  "next.rules.tab.actions": "Actielogboek",
+  "next.rules.tab.revisions": "Revisies",
+  "next.rules.actionsPerRun": "Acties per uitvoering",
+  "next.rules.check": "Controleren",
+  "next.rules.checked": "Geen fouten gevonden",
+  "next.rules.definition": "Voorwaarden en acties",
+  "next.rules.delete": "Regel verwijderen",
+  "next.rules.reload": "Opnieuw laden",
+  "next.rules.gone": "Deze regel bestaat niet meer.",
+  "next.rules.outOfDate": "Deze pagina is verouderd. Laad de pagina opnieuw.",
+  "next.rules.revision": "Revisie",
+  "next.rules.revisionGone": "Deze revisie wordt niet meer bewaard.",
+  "next.rules.template.blank": "Lege regel",
+  "next.rules.try.run": "Proberen",
+  "next.rules.try.jobId": "Download-ID",
+  "next.rules.try.noSuchJob": "Download bestaat niet",
+  "next.rules.health.HEALTHY": "In orde",
+  "next.rules.health.REFUSED": "Bevat fouten",
+  "next.rules.noForm.writtenAsText": "Geschreven als Rego",
+  "next.rules.noForm.unknownVersion": "Formulier van een andere versie",
+  "next.rules.noForm.unreadable": "Formulier kan niet worden gelezen",
+  "next.rules.reason.NO_TRACKER_ANSWER": "Geen antwoord van tracker",
+  "next.rules.reason.NOT_READ": "Nog niet gelezen",
+  "next.rules.outputProblem.WRONG_KIND": "Verkeerd soort waarde",
+  "next.rules.outputProblem.REFUSED": "Niet geaccepteerd",
+  "next.refusal.RULE_REVISION_MOVED":
+    "De regel is gewijzigd sinds deze is geopend.",
+  "next.refusal.RULE_MATCHES_MOVED":
+    "Het aantal overeenkomsten is gewijzigd van {{given}} naar {{found}}.",
+  "next.refusal.RULE_REFUSED": "De regel bevat fouten.",
+  "next.refusal.RULE_FORM_REFUSED": "Het formulier bevat fouten.",
+  "next.refusal.RULE_FORM_TOO_LARGE": "Het formulier is te groot.",
+  "next.refusal.RULE_TEXT_TOO_LARGE": "De regeltekst is te groot.",
+  "next.refusal.RULE_FIELD_UNKNOWN":
+    "De regel leest een veld dat deze server niet heeft.",
+  "next.refusal.RULE_NAME_TAKEN": "Een andere regel heeft deze naam.",
+  "next.refusal.RULE_NAME_INVALID": "De naam kan niet worden gebruikt.",
+  "next.refusal.RULE_LIMIT_REACHED":
+    "Er kunnen geen regels meer worden toegevoegd.",
+  "next.refusal.RULE_REVISIONS_EXHAUSTED":
+    "De regel kan niet opnieuw worden opgeslagen.",
+  "next.refusal.RULE_POSITION_INVALID":
+    "De regel kan daar niet naartoe worden verplaatst.",
+  "next.refusal.RULES_UNAVAILABLE":
+    "Regels zijn niet beschikbaar op deze server.",
+  "next.rules.health.FAILING": "Faalt",
+  "next.settings.panel.rules": "Regels",
+  "next.webhooks.title": "Webhooks",
+  "next.webhooks.deliveries": "Leveringen",
+  "next.webhooks.add": "Webhook toevoegen",
+  "next.webhooks.edit": "Webhook bewerken",
+  "next.webhooks.remove": "Webhook verwijderen",
+  "next.webhooks.removeConfirm": "{{name}} verwijderen?",
+  "next.webhooks.empty": "Geen webhooks.",
+  "next.webhooks.events": "Gebeurtenissen",
+  "next.webhooks.eventName.JOB_ADDED": "Download toegevoegd",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "Alle bestanden gedownload",
+  "next.webhooks.eventName.JOB_FINISHED": "Download klaar",
+  "next.webhooks.eventName.JOB_DELETED": "Download verwijderd",
+  "next.webhooks.eventName.URL_COMPLETED": "Link verwerkt",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "Bestand gedownload",
+  "next.webhooks.eventName.NZB_ADDED": "NZB toegevoegd",
+  "next.webhooks.eventName.NZB_NAMED": "NZB benoemd",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB gedownload",
+  "next.webhooks.eventName.NZB_MARKED": "NZB gemarkeerd",
+  "next.webhooks.eventName.NZB_DELETED": "NZB verwijderd",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent toegevoegd",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent gedownload",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent gemarkeerd",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent verwijderd",
+  "next.webhooks.eventName.SEEDING_FINISHED": "Seeden klaar",
+  "next.webhooks.eventName.SEEDING_STOPPED": "Seeden gestopt",
+  "next.webhooks.eventName.QUOTA_NORMAL": "Quotum: normale snelheid",
+  "next.webhooks.eventName.QUOTA_TRICKLE": "Quotum: verlaagde snelheid",
+  "next.webhooks.eventName.QUOTA_STOPPED": "Quotum: gestopt",
+  "next.webhooks.eventName.ROUTE_UP": "Route beschikbaar",
+  "next.webhooks.eventName.ROUTE_DOWN": "Route uitgevallen",
+  "next.webhooks.eventGroup.jobs": "Taken",
+  "next.webhooks.eventGroup.usenet": "Usenet",
+  "next.webhooks.eventGroup.torrents": "Torrents",
+  "next.webhooks.eventGroup.quota": "Quotum",
+  "next.webhooks.eventGroup.routes": "Routes",
+  "next.webhooks.lastDelivery": "Laatste levering",
+  "next.webhooks.method": "Methode",
+  "next.webhooks.addressSealed": "Het opgeslagen adres is niet leesbaar.",
+  "next.webhooks.notFound": "Deze webhook bestaat niet meer.",
+  "next.webhooks.body": "Inhoud",
+  "next.webhooks.bodyTemplate": "Sjabloon",
+  "next.webhooks.contentType": "Inhoudstype",
+  "next.webhooks.contentType.JSON": "JSON",
+  "next.webhooks.contentType.FORM": "Formulier",
+  "next.webhooks.contentType.TEXT": "Platte tekst",
+  "next.webhooks.headers": "Headers",
+  "next.webhooks.headerName": "Headernaam",
+  "next.webhooks.headerValue": "Headerwaarde",
+  "next.webhooks.addHeader": "Header toevoegen",
+  "next.webhooks.signingSecret": "Ondertekeningsgeheim",
+  "next.webhooks.generateSecret": "Genereren",
+  "next.webhooks.showSecret": "Geheim tonen",
+  "next.webhooks.hideSecret": "Geheim verbergen",
+  "next.webhooks.copySecret": "Geheim kopiëren",
+  "next.webhooks.facts": "Feiten",
+  "next.webhooks.factList": "Lijst",
+  "next.webhooks.factSomeEvents": "Sommige gebeurtenissen",
+  "next.webhooks.sampleEvent": "Voorbeeldgebeurtenis",
+  "next.webhooks.send": "Test verzenden",
+  "next.webhooks.sending": "Verzenden…",
+  "next.webhooks.sendAgain": "Opnieuw verzenden",
+  "next.webhooks.webhook": "Webhook",
+  "next.webhooks.event": "Gebeurtenis",
+  "next.webhooks.httpStatus": "HTTP-status",
+  "next.webhooks.noDeliveries": "Geen leveringen.",
+  "next.webhooks.outcome.WAITING_FOR_ROUTE": "Wacht op route",
+  "next.webhooks.outcome.RETRYING": "Probeert opnieuw",
+  "next.webhooks.outcome.DROPPED": "Vervallen",
+  "next.webhooks.failure.HTTP_STATUS": "HTTP {{status}}",
+  "next.webhooks.failure.BAD_ADDRESS": "Adres niet geldig",
+  "next.webhooks.failure.MESSAGE_TOO_LONG": "Bericht te lang",
+  "next.webhooks.failure.SECRET_SEALED": "Opgeslagen geheim is niet leesbaar",
+  "next.webhooks.failure.QUEUE_FULL": "Te veel leveringen in de wacht",
+  "next.webhooks.failure.EXPIRED": "Niet op tijd geleverd",
+  "next.webhooks.failure.INTERNAL": "Bericht kon niet worden geschreven",
+  "next.webhooks.template.TOO_LONG":
+    "Het sjabloon is langer dan {{limit}} bytes.",
+  "next.webhooks.template.TOO_MANY_TOKENS":
+    "Het sjabloon heeft meer dan {{limit}} feiten.",
+  "next.webhooks.template.TOO_MANY_FILTERS":
+    "Dit feit heeft meer dan {{limit}} filters.",
+  "next.webhooks.template.UNMATCHED_OPEN": "Deze accolade is niet gesloten.",
+  "next.webhooks.template.UNMATCHED_CLOSE": "Deze accolade sluit niets.",
+  "next.webhooks.template.EMPTY_NAME": "De naam van het feit ontbreekt.",
+  "next.webhooks.template.BAD_PADDING": "De opvulling is geen getal.",
+  "next.webhooks.template.PADDING_TOO_WIDE":
+    "De opvulling is breder dan {{limit}}.",
+  "next.webhooks.template.UNKNOWN_FILTER": "Onbekend filter.",
+  "next.webhooks.template.BAD_FILTER_ARGUMENT":
+    "De waarde voor {{filter}} is niet geldig.",
+  "next.webhooks.template.FILTER_ARGUMENT_TOO_LARGE":
+    "{{filter}} accepteert maximaal {{limit}}.",
+  "next.webhooks.template.JSON_LIST_NOT_LAST":
+    "json_list moet het laatste filter zijn.",
+  "next.webhooks.template.BAD_GUARD":
+    "De optionele groep heeft een feitnaam vóór de dubbele punt nodig.",
+  "next.webhooks.template.NESTED_GROUP":
+    "Een optionele groep kan geen andere bevatten.",
+  "next.webhooks.template.GROUP_ALTERNATIVE":
+    "Een optionele groep kan geen alternatief hebben.",
+  "next.webhooks.template.UNKNOWN_NAME": "Onbekend feit: {{name}}",
+  "next.webhooks.template.PADDING_ON_LIST":
+    "Een lijst kan niet worden opgevuld.",
+  "next.webhooks.template.LIST_FILTER_ON_TEXT":
+    "{{filter}} werkt alleen op lijsten.",
+  "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
+    "json_list werkt alleen in JSON.",
+  "next.webhooks.header.EMPTY_NAME": "Voer een headernaam in.",
+  "next.webhooks.header.NAME_TOO_LONG":
+    "De headernaam is langer dan {{limit}} bytes.",
+  "next.webhooks.header.NAME_LINE_BREAK": "De headernaam bevat een regeleinde.",
+  "next.webhooks.header.NAME_NOT_TOKEN":
+    "De headernaam bevat een teken dat niet is toegestaan.",
+  "next.webhooks.header.SET_BY_SENDER": "Weaver stelt deze header in.",
+  "next.webhooks.header.VALUE_TOO_LONG":
+    "De headerwaarde is langer dan {{limit}} bytes.",
+  "next.webhooks.header.VALUE_LINE_BREAK":
+    "De headerwaarde bevat een regeleinde.",
+  "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII":
+    "De headerwaarde bevat een teken dat niet is toegestaan.",
+  "next.webhooks.header.DUPLICATE": "Deze header staat er twee keer in.",
+  "next.webhooks.header.TOO_MANY":
+    "Een webhook kan maximaal {{limit}} headers hebben.",
+  "next.webhooks.header.VALUE_MISSING": "Voer een headerwaarde in.",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "De webhook {{webhook}} gebruikt de route van deze feed.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Deze webhook bestaat niet meer.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED":
+    "Er kunnen maximaal {{limit}} webhooks zijn.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Voer een naam in.",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "De naam is langer dan {{limit}} tekens.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Kies minstens één gebeurtenis.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver activeert {{event}} nooit.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Deze route bestaat niet meer.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "Het sjabloon is niet geldig.",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "Voer een geldig HTTP- of HTTPS-adres in.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Een header is niet geldig.",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "De gebruikersnaam mag geen dubbele punt of besturingsteken bevatten.",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "De gebruikersnaam of het wachtwoord is langer dan {{limit}} bytes.",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "Het ondertekeningsgeheim moet na decodering uit base64 {{minimum}} tot {{maximum}} bytes bevatten.",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "Schrijf het ondertekeningsgeheim in base64, met of zonder whsec_ ervoor.",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "Webhooks worden niet opgeslagen zolang de versleutelingssleutel alleen in het geheugen staat. Stel een sleutelopslag in of geef WEAVER_ENCRYPTION_KEY op.",
+  "next.oidc.reason.unknown": "Aanmelden is mislukt.",
+  "next.oauth.apps": "Gekoppelde apps",
+  "next.oauth.empty": "Geen gekoppelde apps.",
+  "next.oauth.host": "Host",
+  "next.oauth.linked": "Gekoppeld",
+  "next.oauth.access": "Toegangsniveau",
+  "next.oauth.revokeTitle": "App intrekken",
+  "next.oauth.revokeBody": "{{name}} verliest de toegang tot Weaver.",
+  "next.oauth.allow": "Toestaan",
+  "next.oauth.deny": "Weigeren",
+  "next.oauth.unknownApp": "Deze app is niet bij Weaver geregistreerd.",
+  "next.oauth.addressMismatch":
+    "Het retouradres van de app is niet geregistreerd.",
+  "next.oauth.failed": "Weaver kon de app niet antwoorden.",
+  "next.oidc.title": "Eenmalige aanmelding",
+  "next.oidc.on": "Aan",
+  "next.oidc.off": "Uit",
+  "next.oidc.provider": "Provider",
+  "next.oidc.setUp": "Provider instellen",
+  "next.oidc.edit": "Provider bewerken",
+  "next.oidc.remove": "Provider verwijderen",
+  "next.oidc.removeBody":
+    "{{name}} verwijderen? Iedereen die hiermee is aangemeld, wordt afgemeld.",
+  "next.oidc.account": "Toegestaan account",
+  "next.oidc.useMyAccount": "Mijn account gebruiken",
+  "next.oidc.callbackAddress": "Callback-adres",
+  "next.oidc.logoutAddress": "Adres voor afmelden door de provider",
+  "next.oidc.copyAddress": "Adres kopiëren",
+  "next.oidc.enabled": "Aanmelden met deze provider toestaan",
+  "next.oidc.displayName": "Naam",
+  "next.oidc.issuer": "Uitgever",
+  "next.oidc.clientId": "Client-ID",
+  "next.oidc.clientSecret": "Clientgeheim",
+  "next.oidc.saved": "Opgeslagen",
+  "next.oidc.caCertificate": "CA-certificaat",
+  "next.oidc.caRemove": "Opgeslagen certificaat verwijderen",
+  "next.oidc.extraScopes": "Extra scopes",
+  "next.oidc.access": "Wie zich mag aanmelden",
+  "next.oidc.requiredGroup": "Vereiste groep",
+  "next.oidc.groupsClaim": "Claim met groepen",
+  "next.oidc.providerOnly": "Aanmelden met wachtwoord uitschakelen",
+  "next.oidc.test": "Provider testen",
+  "next.oidc.testing": "Testen…",
+  "next.oidc.testOk": "De provider werkt.",
+  "next.login.withProvider": "Aanmelden met {{name}}",
+  "next.login.passwordOff": "Aanmelden met wachtwoord is uitgeschakeld.",
+  "next.login.code": "Eenmalige code",
+  "next.login.recoveryCode": "Herstelcode",
+  "next.login.useRecovery": "Een herstelcode gebruiken",
+  "next.login.useCode": "Een eenmalige code gebruiken",
+  "next.login.codeInvalid": "Deze code is niet geldig.",
+  "next.login.withPasskey": "Inloggen met een passkey",
+  "next.login.passkeyRefused": "Deze passkey is niet geaccepteerd.",
+  "next.codes.title": "Eenmalige codes",
+  "next.codes.turnOn": "Inschakelen",
+  "next.codes.authenticator": "Authenticator-app",
+  "next.codes.secret": "Geheime sleutel",
+  "next.codes.qr": "QR-code",
+  "next.codes.recovery": "Herstelcodes",
+  "next.codes.left": "Nog {{count}} over",
+  "next.codes.regenerate": "Nieuwe herstelcodes",
+  "next.codes.regenerateBody": "De huidige herstelcodes werken dan niet meer.",
+  "next.codes.turnOffBody":
+    "Bij het inloggen wordt alleen om het wachtwoord gevraagd.",
+  "next.passkeys.title": "Passkeys",
+  "next.passkeys.empty": "Geen passkeys.",
+  "next.passkeys.add": "Passkey toevoegen",
+  "next.passkeys.added": "Toegevoegd",
+  "next.passkeys.renameTitle": "Passkey hernoemen",
+  "next.passkeys.removeTitle": "Passkey verwijderen",
+  "next.passkeys.removeBody": "{{name}} kan niet meer inloggen.",
+  "next.passkeys.duplicate": "Deze passkey is al toegevoegd.",
+  "next.passkeys.notUsed": "Het passkey-verzoek is niet voltooid.",
+  "next.networking.signInProvider": "Aanmeldprovider",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "Eenmalige aanmelding is uitgeschakeld.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "De aanmelding is vanaf een andere site gestart.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "De aanmelding is verlopen. Probeer het opnieuw.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "De instellingen van de provider zijn tijdens het aanmelden gewijzigd. Probeer het opnieuw.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Dit account mag zich niet aanmelden.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Dit account zit niet in de vereiste groep.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "De provider heeft geen groepen voor dit account gestuurd.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "De provider heeft de groepen gestuurd in een vorm die Weaver niet kan lezen.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "De provider heeft te veel groepen gestuurd.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Bevestig je wachtwoord en probeer het dan opnieuw.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Je sessie eindigde voordat het account was gekoppeld.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Te veel pogingen. Probeer het later opnieuw.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver kon de aanmelding niet voltooien.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Voer een naam van maximaal 64 tekens in.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Een instelling is te lang.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Voer een vereiste groep of een toegestaan account in.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Meld je aan met de provider voordat je het wachtwoord uitschakelt.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "De uitgever is geen geldig HTTPS-adres.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "De client-ID is niet geldig.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Het clientgeheim ontbreekt of is niet geldig.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Het callback-adres is niet geldig.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Een scope is niet geldig.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "De claim met groepen is niet geldig.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Het CA-certificaat kan niet worden gelezen.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "De provider is niet bereikbaar.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "De provider heeft niet op tijd geantwoord.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Het certificaat van de provider wordt niet vertrouwd.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Het adres van de provider is niet toegestaan.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "De provider is niet beschikbaar.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "De provider heeft met een fout geantwoord.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Het antwoord van de provider is te groot.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Het antwoord van de provider kan niet worden gelezen.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Het discovery-document van de provider is niet geldig.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "De provider geeft een andere uitgever op.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "De provider mist een functie die Weaver nodig heeft.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "De ondertekeningssleutels van de provider zijn niet geldig.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "De provider heeft ondertekend met een onbekende sleutel.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "De callback van de provider is niet geldig.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "De aanmelding hoort niet bij deze browser. Probeer het opnieuw.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "De callback van de provider noemt de uitgever niet.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "De callback kwam van een andere uitgever.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "De provider heeft de aanmelding geweigerd.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "De provider heeft de client geweigerd. Controleer de client-ID en het clientgeheim.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Het tokenantwoord van de provider is niet geldig.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Het token van de provider kan niet worden gelezen.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Het token van de provider heeft een niet-ondersteunde header.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "De provider heeft het verkeerde type token gestuurd.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Het token van de provider gebruikt een algoritme dat niet is toegestaan.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Het token van de provider heeft een ongeldige handtekening.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Het token van de provider noemt een andere uitgever.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Het token van de provider is voor een andere toepassing.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Het token van de provider is uitgegeven aan een andere toepassing.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Het token van de provider is verlopen. Controleer beide klokken.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Het token van de provider is nog niet geldig. Controleer beide klokken.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Het token van de provider is te oud. Controleer beide klokken.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "In het token van de provider ontbreekt een vereiste claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Het token van de provider bevat een ongeldige claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Het token van de provider hoort bij een andere aanmelding. Probeer het opnieuw.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "De tokens van de provider komen niet met elkaar overeen.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "De gebruikersgegevens van de provider zijn van een ander account.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "De gebruikersgegevens van de provider hebben een niet-ondersteunde indeling.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver kon geen veilige aanmelding maken.",
+  "next.settings.panel.devices": "Apparaten en apps",
+  "next.devices.allow": "Andere apparaten toestaan",
+  "next.devices.app": "App · {{access}}",
+  "next.devices.scope.read": "Lezen",
+  "next.devices.scope.control": "Bediening",
+  "next.devices.scope.admin": "Beheer",
+  "next.devices.address": "Adres",
+  "next.devices.newCode": "Nieuwe code over {{time}}",
+  "next.devices.timeLeft": "Resterende tijd voor deze code",
+  "next.devices.qr": "Koppelcode als QR-code",
+  "next.devices.noNetwork": "Geen netwerk",
+  "next.devices.failed": "Dat is niet gelukt. Probeer het opnieuw.",
+  "next.devices.restartFailed":
+    "Weaver is niet opnieuw gestart. De wijziging geldt vanaf de volgende start.",
+  "next.devices.platform.androidPhone": "Android-telefoon",
+  "next.devices.platform.androidTablet": "Android-tablet",
+  "next.devices.platform.windows": "Windows-pc",
+  "next.devices.platform.linux": "Linux-pc",
+  "next.devices.platform.other": "Ander apparaat",
+  "next.pair.code": "Code",
+  "next.pair.submit": "Koppelen",
+  "next.pair.wrong": "Verkeerde code",
+  "next.pair.paused": "Koppelen gepauzeerd · {{time}}",
+  "next.pair.closed": "Er staat geen code op de tv.",
+  "next.pair.off": "Andere apparaten zijn niet toegestaan.",
+  "next.pair.full": "Er zijn te veel apparaten gekoppeld.",
+  "next.pair.failed": "Koppelen mislukt. Probeer het opnieuw.",
+  "next.devices.platform.iphone": "iPhone",
+  "next.devices.platform.ipad": "iPad",
+  "next.devices.platform.mac": "Mac",
+
+  // SMB shares
+  "next.shares.smbShare": "SMB-share",
+  "next.shares.add": "Share toevoegen",
+  "next.shares.remove": "Share verwijderen",
+  "next.shares.removeBody": "{{name}} verwijderen?",
+  "next.shares.empty": "Geen SMB-shares",
+  "next.shares.share": "Share",
+  "next.shares.encryption": "Versleuteling vereisen",
+  "next.shares.verify": "Uploads controleren",
+  "next.shares.domain": "Domein",
+  "next.shares.findServers": "Servers zoeken",
+  "next.shares.chooseShare": "Share kiezen",
+  "next.shares.searching": "Zoeken…",
+  "next.shares.noServers": "Geen servers gevonden",
+  "next.shares.noShares": "Geen shares gevonden",
+  "next.shares.saved": "Opgeslagen",
+  "next.shares.onNetwork": "Op je netwerk",
+  "next.shares.searchingMark": "Zoeken",
+  "next.shares.enterAddress": "Adres invoeren",
+  "next.shares.shares": "Shares",
+  "next.shares.signedIn": "Aangemeld",
+  "next.shares.signInRefused": "Aanmelding geweigerd",
+  "next.shares.sendTo": "Verzenden naar",
+  "next.shares.dropped": "Nog {{count}} niet vermeld",
+  "next.shares.room": "{{free}} vrij van {{total}}",
+  "next.shares.outcome.OK": "De share heeft geantwoord",
+  "next.shares.outcome.ROUTE_DOWN": "De route is uitgevallen",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "De route loopt via een proxy, die het lokale netwerk niet kan doorzoeken",
+  "next.shares.outcome.SOCKET_REFUSED":
+    "Het systeem weigerde de zoekactie een socket",
+  "next.shares.outcome.SHARE_UNREACHABLE": "De server antwoordt niet",
+  "next.shares.outcome.SHARE_FULL": "De share is vol",
+  "next.shares.outcome.QUOTA_FULL": "Het quotum van het account is op",
+  "next.shares.outcome.SHARE_BUSY": "De share is bezet",
+  "next.shares.outcome.SIGN_IN_REFUSED": "De server weigerde de aanmelding",
+  "next.shares.outcome.SESSION_REFUSED": "De server weigerde de sessie",
+  "next.shares.outcome.ACCESS_DENIED":
+    "Het account mag de share niet gebruiken",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Het account mag niet naar de share schrijven",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
+    "De server biedt geen versleuteling",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "De server eist versleuteling, en daarvoor is een account nodig",
+  "next.shares.outcome.SHARE_NOT_FOUND": "De server heeft deze share niet",
+  "next.shares.outcome.TAMPERED":
+    "De antwoorden van de server doorstaan de handtekeningcontrole niet",
+  "next.shares.outcome.PROTOCOL_ERROR": "De server schond het SMB-protocol",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "De server weigerde toegang tot {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "De categorie verstuurt niet meer naar deze share",
+  "next.shares.failure.NAME_INVALID": "De share kan de naam niet opslaan",
+  "next.shares.failure.VERIFY_FAILED":
+    "Het bestand op de share wijkt af van dat van de taak",
+  "next.shares.failure.LOCAL_READ":
+    "Een bestand op de machine van Weaver was niet leesbaar",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "De server gaf een onverwacht antwoord",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Er ontbreekt een bestand of map op de share",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Een ander bestand op de share heeft de naam",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Op de share staat een bestand waar een map hoort",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Op de share staat een map waar een bestand hoort",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "Een map op de share is niet leeg",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "De server ondersteunt geen harde koppelingen",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "De server ondersteunt het kopiëren van bestanden niet",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "De paden staan op verschillende volumes",
+  "next.shares.failure.TOO_LARGE": "Het bestand is te groot voor de server",
+  "next.shares.failure.RESUME_REFUSED": "De upload kan niet worden hervat",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "De opgeslagen positie van de upload is niet leesbaar",
+  "next.shares.failure.IS_A_LINK":
+    "Op de share staat een koppeling waar een bestand hoort",
+  "next.shares.failure.SHORT_WRITE":
+    "De server schreef minder dan er is verstuurd",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "De server ondersteunt het direct naar schijf schrijven van bestanden niet",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "De share ondersteunt geen sparse-bestanden",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "De server ondersteunt het reserveren van ruimte niet",
+  "next.refusal.NAME_TAKEN": "De naam is al in gebruik.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Voer een naam in.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Voer een server in.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Voer alleen de naam of het adres van de server in.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "De poort moet tussen 1 en 65535 liggen.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Voer een share in.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "De naam van de share mag geen schuine streep bevatten.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Voer een gebruikersnaam in.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "De share bestaat niet meer.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "De categorie {{category}} verstuurt haar taken naar deze share.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Het wachtwoord kon niet worden opgeslagen.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Het opgeslagen wachtwoord kon niet worden gelezen.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "De map op de share is niet geldig.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Kies een opgeslagen share of een server, niet allebei.",
 };

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::Path;
 use std::time::Duration;
 
 use async_graphql::{
@@ -14,7 +13,7 @@ use weaver_server_core::runtime::log_buffer::LogRingBuffer;
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::{Database, JobHistoryRow, JobInfo, SchedulerHandle};
 
-use crate::auth::types::{ApiKey, ApiKeyScope};
+use crate::auth::types::ApiKey;
 use crate::auth::{AdminGuard, ControlGuard, ReadGuard, graphql_error};
 use crate::categories::types::Category;
 use crate::history::timeline::build_job_timeline;
@@ -68,9 +67,15 @@ pub struct QueryRoot(
     settings_query::SettingsQuery,
     system_query::SystemQuery,
     crate::torrents::TorrentsQuery,
+    crate::torrents::CrossSeedIndexersQuery,
+    crate::webhooks::WebhooksQuery,
     crate::posting::PostingQuery,
     crate::tags::TagsQuery,
     crate::vpn_providers::VpnProvidersQuery,
+    rules_query::RulesQuery,
+    crate::script_runtimes::ScriptRuntimesQuery,
+    crate::smb_shares::SmbSharesQuery,
+    crate::smb_discovery::SmbDiscoveryQuery,
 );
 
 #[derive(Default, MergedObject)]
@@ -90,17 +95,24 @@ struct ConnectivityMutations(
     crate::posting::PostingMutation,
     crate::tags::TagsMutation,
     crate::vpn_providers::VpnProvidersMutation,
+    crate::smb_shares::SmbSharesMutation,
+    crate::smb_discovery::SmbDiscoveryMutation,
 );
 
 #[derive(Default, MergedObject)]
 struct ApplicationMutations(
     crate::backup::BackupMutation,
     categories_mutation::CategoriesMutation,
+    crate::client_import::ClientImportMutation,
     jobs_mutation::JobsMutation,
     post_processing_mutation::PostProcessingMutation,
     settings_mutation::SettingsMutation,
     system_mutation::SystemMutation,
     crate::torrents::TorrentsMutation,
+    crate::torrents::CrossSeedIndexersMutation,
+    rules_mutation::RulesMutation,
+    crate::script_runtimes::ScriptRuntimesMutation,
+    crate::webhooks::WebhooksMutation,
 );
 
 #[derive(Default, MergedSubscription)]
@@ -130,6 +142,9 @@ pub mod post_processing_query;
 #[path = "rss/query.rs"]
 pub mod rss_query;
 
+#[path = "rules/query.rs"]
+pub mod rules_query;
+
 #[path = "servers/query.rs"]
 pub mod servers_query;
 
@@ -153,6 +168,9 @@ pub mod post_processing_mutation;
 
 #[path = "rss/mutation.rs"]
 pub mod rss_mutation;
+
+#[path = "rules/mutation.rs"]
+pub mod rules_mutation;
 
 #[path = "servers/mutation.rs"]
 pub mod servers_mutation;

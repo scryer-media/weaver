@@ -66,6 +66,13 @@ export const nextRouter = createBrowserRouter(
           ...lazyRoute(() => import("./pages/LogsPage"), "LogsPage"),
         },
         {
+          path: "cross-seeds",
+          ...lazyRoute(
+            () => import("./pages/CrossSeedsPage"),
+            "CrossSeedsPage",
+          ),
+        },
+        {
           path: "tools/analyzer",
           ...lazyRoute(() => import("./pages/AnalyzerPage"), "AnalyzerPage"),
         },
@@ -98,13 +105,30 @@ export const nextRouter = createBrowserRouter(
           ),
         },
         {
+          path: "oauth/authorize",
+          ...lazyRoute(
+            () => import("./pages/OauthConsentPage"),
+            "OauthConsentPage",
+          ),
+        },
+        {
           path: "tools/nzb-analyzer",
           element: <Navigate to="/tools/analyzer" replace />,
         },
         {
+          path: "link",
+          ...lazyRoute(() => import("./pages/TvLinkPage"), "LinkPage"),
+        },
+        {
           path: "settings",
           children: [
-            { index: true, element: <Navigate to="general" replace /> },
+            {
+              index: true,
+              ...lazyRoute(
+                () => import("./pages/settings/SettingsPage"),
+                "SettingsPage",
+              ),
+            },
             ...SETTINGS_REDIRECTS,
             {
               path: ":panel/*",

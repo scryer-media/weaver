@@ -5,7 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use crate::peer_handle::Network;
+use crate::peer_handle::{Candidate, Network, TrackerPeerId};
 use crate::session::Networks;
 use std::{
     cmp::Reverse,
@@ -29,7 +29,7 @@ use tracing::warn;
 
 use crate::{
     mse::Encryption,
-    peer_book::{BookEntry, Endpoint, I2pHash, PeerBook},
+    peer_book::{BookEntry, DestHash, Endpoint, PeerBook},
     peer_connection::{DEFAULT_HANDSHAKE_TIMEOUT, WriterRequest},
     peer_protocol::{
         Message,
@@ -181,6 +181,12 @@ pub(crate) struct PeerStates {
     // (`torrent::second_tick`). Taken while an entry of `states` is held,
     // never the other way.
     live: Mutex<IndexSet<PeerHandle>>,
+    // The live peers an I2P PEX message names ([`Self::i2p_pex_listed`]),
+    // in the order they came to be named: kept as each goes live, names
+    // its listen port, or leaves, so a connection's first message reads
+    // the peers it sends and no other. Taken while an entry of `states` is
+    // held, never the other way.
+    i2p_listed: Mutex<IndexSet<PeerHandle>>,
     // The connection that holds each peer id a handshake sent, so one
     // client reached at two addresses keeps one connection (libtorrent
     // `allow_multiple_connections_per_pid` off): claimed at the handshake
@@ -376,6 +382,38 @@ impl PeerList {
         let from = PeerHandle::from(from);
         if let Some(peer) = self.peers.iter_mut().find(|peer| peer.addr == from) {
             peer.outgoing_address = Some(listen);
+        }
+    }
+
+    /// `senders` sent the blocks of a piece that passed its check and was
+    /// written after their run ended: each earns a point and leaves parole,
+    /// as [`PeerStates::for_senders`] credits a live one. A sender listed
+    /// elsewhere since is the one peer at its address, when `one_per_ip`
+    /// holds.
+    pub(crate) fn piece_passed(&mut self, senders: &BTreeSet<PeerHandle>, one_per_ip: bool) {
+        let mut gone: HashSet<PeerHandle> = senders
+            .iter()
+            .copied()
+            .filter(|sender| one_per_ip && sender.ip().is_some())
+            .collect();
+        for peer in &self.peers {
+            gone.remove(&peer.addr);
+        }
+        let ips: HashSet<IpAddr> = gone.iter().filter_map(|sender| sender.ip()).collect();
+        // The one peer at each such address, or none when there are several.
+        let mut at: HashMap<IpAddr, Option<PeerHandle>> = HashMap::new();
+        for peer in &self.peers {
+            if let Some(ip) = peer.addr.ip().filter(|ip| ips.contains(ip)) {
+                at.entry(ip)
+                    .and_modify(|one| *one = None)
+                    .or_insert(Some(peer.addr));
+            }
+        }
+        let moved: HashSet<PeerHandle> = at.into_values().flatten().collect();
+        for peer in &mut self.peers {
+            if senders.contains(&peer.addr) || moved.contains(&peer.addr) {
+                peer.credited();
+            }
         }
     }
 
@@ -633,7 +671,7 @@ impl ResumePeers {
         }
         let room = RESUME_PEERS.saturating_sub(saved.len());
         kept.truncate(room);
-        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut rand::rng());
+        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut crate::random::system());
         let left = room - kept.len();
         kept.extend(never.into_iter().take(left));
         picks.extend(kept.iter().map(|(addr, _)| *addr));
@@ -694,6 +732,8 @@ pub(crate) enum NextCandidate {
 pub(crate) enum Have {
     /// The peer already had the piece.
     Known,
+    /// The peer already had the piece, and had refused it to us.
+    Reoffered,
     /// The peer has a piece it did not have.
     Gained,
     /// The peer has a piece it did not have, and now has them all.
@@ -739,7 +779,7 @@ enum SecondLinks {
     Refused,
     // On I2P, settled as [`second_i2p_link`] says, with our destination's
     // hash now, None while we have none.
-    Settled(Option<I2pHash>),
+    Settled(Option<DestHash>),
     // No redial and no replacement by address. Peer ids settle duplicates.
     DataChannel { ours: bool },
 }
@@ -758,8 +798,8 @@ pub(crate) fn i2p_dial_settles() -> std::time::Duration {
 /// the peer's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct I2pEnds {
-    pub ours: I2pHash,
-    pub theirs: I2pHash,
+    pub ours: DestHash,
+    pub theirs: DestHash,
 }
 
 /// How a second link to an I2P peer settles against the link `held` the
@@ -805,7 +845,7 @@ pub(crate) fn second_i2p_link(
         return SecondLink::Refused;
     }
     match ends {
-        Some(ends) if held_ours && settling && ends.ours.0 < ends.theirs.0 => SecondLink::Refused,
+        Some(ends) if held_ours && settling && ends.ours < ends.theirs => SecondLink::Refused,
         _ => SecondLink::Replaces,
     }
 }
@@ -848,6 +888,17 @@ impl Drop for PeerStates {
 }
 
 impl PeerStates {
+    /// Whether a WebRTC setup with `candidate` may go on: no ban covers its
+    /// address, or no connection holds the id its tracker named it by.
+    pub(crate) fn rtc_permits(&self, candidate: Candidate) -> bool {
+        match candidate {
+            Candidate::Ip(addr) => !self.is_banned(addr),
+            Candidate::Rtc(TrackerPeerId(id)) => !self.has_peer_id(id),
+            // No data channel reaches a destination.
+            Candidate::I2p(_) => false,
+        }
+    }
+
     pub(crate) fn has_peer_id(&self, peer: Id20) -> bool {
         self.peer_ids.lock().contains_key(&peer)
     }
@@ -887,6 +938,7 @@ impl PeerStates {
             smart_ban: Mutex::new(list.smart_ban),
             index: Mutex::new(PeerIndex::new(basis)),
             live: Default::default(),
+            i2p_listed: Default::default(),
             peer_ids: Default::default(),
             pex_version: AtomicU64::new(0),
             pex_moved: Notify::new(),
@@ -1179,8 +1231,14 @@ impl PeerStates {
                 if !peer.holds(connection) {
                     return false;
                 }
-                peer.get_live_mut()
-                    .is_some_and(LivePeerState::told_listen_port)
+                let Some(live) = peer.get_live_mut() else {
+                    return false;
+                };
+                let news = live.told_listen_port();
+                if news && live.connection_kind == ConnectionKind::I2p {
+                    self.i2p_listed.lock().insert(handle);
+                }
+                news
             })
             .unwrap_or(false);
         if news {
@@ -1662,7 +1720,7 @@ impl PeerStates {
         tx: PeerTx,
         kind: ConnectionKind,
         our_port: u16,
-        our_i2p: Option<I2pHash>,
+        our_i2p: Option<DestHash>,
     ) -> Result<Attached, IncomingRefused> {
         self.take_incoming(
             addr,
@@ -1832,7 +1890,7 @@ impl PeerStates {
     }
 
     // The hash of the I2P destination at `handle`, from the book.
-    pub(crate) fn i2p_hash_of(&self, handle: PeerHandle) -> Option<I2pHash> {
+    pub(crate) fn i2p_hash_of(&self, handle: PeerHandle) -> Option<DestHash> {
         let Endpoint::I2p(hash) = self.book.as_ref()?.endpoint(handle)?;
         Some(hash)
     }
@@ -1999,7 +2057,7 @@ impl PeerStates {
             && match our_port.cmp(&port_of(other)) {
                 std::cmp::Ordering::Less => false,
                 std::cmp::Ordering::Greater => true,
-                std::cmp::Ordering::Equal => rand::random(),
+                std::cmp::Ordering::Equal => crate::random::draw(),
             };
         if keep {
             self.with_peer(other, Peer::disconnect);
@@ -2312,6 +2370,13 @@ impl PeerStates {
         }
     }
 
+    /// Whether the list holds one peer an address.
+    pub(crate) fn one_per_ip(&self) -> bool {
+        !self
+            .allow_multiple_connections_per_ip
+            .load(Ordering::Relaxed)
+    }
+
     // Where the senders that moved are listed now (see [`Self::for_senders`]),
     // with the admission lock held.
     fn moved_senders_now(
@@ -2580,25 +2645,48 @@ impl PeerStates {
         self.pex_moved.notify_waiters();
     }
 
-    /// The I2P peers an I2P PEX message names, each by its destination's
-    /// hash (libtorrent v2.1.2 src/i2p_pex.cpp:40-52, `include_peer`): every
-    /// peer connected over I2P past its handshake on a link we made, or
-    /// that named its listen port on its own link. A peer another source
-    /// named does not count by that alone. In the order the live peers
-    /// stand.
-    pub(crate) fn i2p_pex_listed(&self) -> Vec<I2pHash> {
+    /// The I2P peers an I2P PEX message names, at most `most` of them,
+    /// each by its destination's hash (libtorrent v2.1.2
+    /// src/i2p_pex.cpp:40-52, `include_peer`): every peer connected over
+    /// I2P past its handshake on a link we made, or that named its listen
+    /// port on its own link. A peer another source named does not count by
+    /// that alone. In the order they came to be named; the walk reads
+    /// those it returns, not the other live peers.
+    pub(crate) fn i2p_pex_listed(&self, most: usize) -> Vec<DestHash> {
         let Some(book) = &self.book else {
             return Vec::new();
         };
         let mut listed = Vec::new();
-        self.for_each_live(|handle, _, live| {
-            if live.connection_kind == ConnectionKind::I2p
-                && live.i2p_pex_lists()
-                && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
-            {
-                listed.push(hash);
+        let mut seen = HashSet::new();
+        let mut at: usize = 0;
+        while listed.len() < most {
+            // Read off in runs, so no entry of `states` is taken while the
+            // set is held.
+            let run: Vec<PeerHandle> = {
+                let set = self.i2p_listed.lock();
+                let end = set.len().min(at.saturating_add(most - listed.len()));
+                (at..end)
+                    .filter_map(|i| set.get_index(i).copied())
+                    .collect()
+            };
+            if run.is_empty() {
+                break;
             }
-        });
+            at += run.len();
+            for handle in run {
+                let lists = self.states.get(&handle).is_some_and(|e| {
+                    e.value().get_live().is_some_and(|live| {
+                        live.connection_kind == ConnectionKind::I2p && live.i2p_pex_lists()
+                    })
+                });
+                if lists
+                    && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
+                    && seen.insert(hash)
+                {
+                    listed.push(hash);
+                }
+            }
+        }
         listed
     }
 
@@ -2651,6 +2739,9 @@ impl PeerStates {
         }
         if let PeerState::Live(live) = state {
             self.live.lock().insert(addr);
+            if live.connection_kind == ConnectionKind::I2p && live.i2p_pex_lists() {
+                self.i2p_listed.lock().insert(addr);
+            }
             self.pex_changed();
             self.availability.add(&live.bitfield);
             self.went_live.notify_one();
@@ -2677,6 +2768,7 @@ impl PeerStates {
         }
         if let PeerState::Live(live) = state {
             self.live.lock().swap_remove(&addr);
+            self.i2p_listed.lock().swap_remove(&addr);
             self.pex_changed();
             self.availability.remove(&live.bitfield);
             let mut ids = self.peer_ids.lock();
@@ -2730,17 +2822,23 @@ impl PeerStates {
             self.availability.remove(&live.bitfield);
             self.availability.add(&bitfield);
             live.bitfield = bitfield;
+            live.forget_refusals();
             self.update_seeder_flag(live);
         })
     }
 
     /// The peer sent HAVE for `piece`. A peer that sent no bitfield had
     /// nothing until now. A HAVE for a piece the peer already has changes
-    /// nothing.
+    /// nothing, unless the peer had refused it to us.
     pub(crate) fn peer_has(&self, handle: PeerHandle, piece: ValidPieceIndex) -> Option<Have> {
         self.with_live_mut(handle, "peer_has", |live| {
+            let refused = live.announced(piece);
             if live.bitfield.replace(piece.get_usize(), true) {
-                return Have::Known;
+                return if refused {
+                    Have::Reoffered
+                } else {
+                    Have::Known
+                };
             }
             let seeder = live.seeder;
             self.update_seeder_flag(live);
@@ -2805,14 +2903,26 @@ impl PeerStates {
         });
     }
 
-    /// Tells every live peer that lacks `piece` that we have it now. A peer
-    /// that sent no bitfield has nothing, so it lacks every piece. The HAVE
-    /// goes on the peer's own unbounded writer queue, so a slow connection
-    /// receives it late but never loses it. A peer that goes live after this
-    /// walk reads our have-bitfield afterwards, which holds the piece.
+    /// Tells every live peer that we have `piece` now, one that has it too: a
+    /// super-seeding peer hands us its next piece once we report the last
+    /// (libtorrent `peer_connection::announce_piece`,
+    /// peer_connection.cpp:1007-1037, with `send_redundant_have` on, as
+    /// settings_pack.cpp:138 sets it; the super-seed's side is
+    /// `incoming_have`, :2032-2034). Choking and interest, either way, do not
+    /// count.
+    ///
+    /// Not told: a connection still in its handshake, which is not live, and
+    /// one whose first bitfield is not written yet, which holds the piece
+    /// (`bt_peer_connection::write_have`, bt_peer_connection.cpp:2626-2628);
+    /// nor a web seed (web_connection_base.hpp:62). libtorrent closes a
+    /// connection of no use to either side here (`disconnect_if_redundant`);
+    /// ours is closed by its requester, behind the HAVE.
+    ///
+    /// The HAVE goes on the peer's own unbounded writer queue, so a slow
+    /// connection receives it late but never loses it.
     pub(crate) fn announce_have(&self, piece: ValidPieceIndex) {
         self.for_each_live(|_, _, live| {
-            if !live.bitfield.get(piece.get_usize()).is_some_and(|has| *has) {
+            if live.hears_haves() {
                 let _ = live
                     .tx
                     .send(WriterRequest::Message(Message::Have(piece.get())));

@@ -12,10 +12,13 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
+import { cn } from "@/lib/utils";
 import {
   closedPath,
   isDown,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
   type DownTarget,
   type Egress,
   type FailingHop,
@@ -41,6 +44,8 @@ import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
 import { Icon } from "../../components/icons";
+import { onTv } from "../../components/tv-frame";
+import { formatWhen } from "../../data/format";
 import { countLabel } from "../../i18n/labels";
 import {
   metered,
@@ -52,6 +57,7 @@ import {
   canCheck,
   heldPublicCheck,
   DNS_PAGE,
+  endpointIcon,
   EGRESS_PAGE,
   hopState,
   legKey,
@@ -70,6 +76,12 @@ import {
 import { formatRate, stateColor, stateLabel, stateTone } from "./presentation";
 
 export type { FlowEndpoint, FlowTarget } from "./flow-facts";
+
+/** When the figures were taken: the TV app tells it as its lists tell a moment. */
+function sampledText(sampledAt: number): string {
+  const epochMs = sampledAt * 1000;
+  return onTv() ? formatWhen(epochMs) : new Date(epochMs).toISOString();
+}
 
 /** The flow's colours: the theme's own tokens, as literal values. The accent stays a variable. */
 const INK = {
@@ -305,9 +317,14 @@ const MAX_CELLS = 100;
 const ENDPOINT_HEIGHT = 106;
 const ENDPOINT_GAP = 20;
 // Only a server's card counts its connections. A feed's card is its name over
-// what it is; Default outbound's is its name alone.
+// what it is; Default outbound's, the sign-in provider's and the cross-seed
+// search's are their names, which already say it.
 const FEED_HEIGHT = 56;
 const OUTBOUND_HEIGHT = 38;
+const nameOnly = (consumer: string) =>
+  consumer === OUTBOUND_CONSUMER ||
+  consumer === SIGN_IN_CONSUMER ||
+  consumer === CROSS_SEED_SEARCH_CONSUMER;
 
 type EndpointCard = {
   cap: number;
@@ -317,6 +334,9 @@ type EndpointCard = {
   height: number;
   anchor: number;
 };
+
+/** Whether a route's card is a small one: a feed's or a share's, which counts no connections. */
+const brief = (consumer: string) => !nameOnly(consumer) && !sustained(consumer);
 
 /**
  * Where each route card sits, and where its legs meet it: halfway down, or on
@@ -334,12 +354,11 @@ function endpointCards(
     const cap = consumer.cap ?? own.reduce((sum, leg) => sum + leg.target, 0);
     const cells = Math.min(cap, MAX_CELLS);
     const rows = Math.max(1, Math.ceil(cells / CELLS_PER_ROW));
-    const height =
-      consumer.key === OUTBOUND_CONSUMER
-        ? OUTBOUND_HEIGHT
-        : consumer.key.startsWith("rss:")
-          ? FEED_HEIGHT
-          : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
+    const height = nameOnly(consumer.key)
+      ? OUTBOUND_HEIGHT
+      : brief(consumer.key)
+        ? FEED_HEIGHT
+        : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
     cards.set(consumer.key, {
       cap,
       cells,
@@ -568,7 +587,8 @@ const switchHalf = (words: readonly string[]) =>
 /**
  * An Up/Down switch drawn inside a box, Up until it is turned: Down leaves the
  * box out of the route a speed test measures. A click does not leave a focus
- * ring behind; the keyboard still shows where it is.
+ * ring behind; the keyboard still shows where it is. On a TV the arrows only
+ * pass over it, and OK turns it.
  */
 function UpDownSwitch({
   x,
@@ -589,10 +609,15 @@ function UpDownSwitch({
   onToggle: () => void;
   testId: string;
 }) {
+  const tv = androidApp() === "tv";
   const pick = (wantDown: boolean) => {
     if (wantDown !== down) {
       onToggle();
     }
+  };
+  const turn = (group: Element, wantDown: boolean) => {
+    pick(wantDown);
+    (group.children[wantDown ? 1 : 0] as SVGGElement | undefined)?.focus();
   };
   return (
     <g
@@ -605,18 +630,12 @@ function UpDownSwitch({
           : ["ArrowLeft", "ArrowUp"].includes(event.key)
             ? false
             : null;
-        // On a TV the arrows also move between controls: one that would
-        // change nothing here is left to take focus on to the next.
-        if (wantDown === null || (wantDown === down && androidApp() === "tv")) {
+        if (wantDown === null || tv) {
           return;
         }
         event.preventDefault();
         event.stopPropagation();
-        pick(wantDown);
-        (
-          event.currentTarget.children[wantDown ? 1 : 0] as
-            SVGGElement | undefined
-        )?.focus();
+        turn(event.currentTarget, wantDown);
       }}
     >
       {words.map((word, index) => {
@@ -631,7 +650,7 @@ function UpDownSwitch({
             data-testid={networkIds.switchSide(testId, isDown ? "down" : "up")}
             aria-checked={checked}
             tabIndex={checked ? 0 : -1}
-            className="group cursor-pointer outline-none"
+            className="group wv-own-ring cursor-pointer outline-none"
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.preventDefault();
@@ -642,7 +661,12 @@ function UpDownSwitch({
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 event.stopPropagation();
-                pick(isDown);
+                const group = event.currentTarget.parentElement;
+                if (tv && group !== null) {
+                  turn(group, !down);
+                } else {
+                  pick(isDown);
+                }
               }
             }}
           >
@@ -660,7 +684,8 @@ function UpDownSwitch({
               width={half - 3}
               height="13"
               fill="none"
-              stroke={INK.fg}
+              stroke={tv && checked ? INK.ground : INK.fg}
+              strokeWidth={tv ? 2 : undefined}
               className="opacity-0 group-focus-visible:opacity-100"
             />
             <text
@@ -898,6 +923,7 @@ export const NetworkFlow = memo(function NetworkFlow({
 }) {
   const t = useTranslate();
   const [hover, setHover] = useState<Focus | null>(null);
+  const tv = androidApp() === "tv";
   const {
     checks: publicChecks,
     heldCheck,
@@ -1419,6 +1445,10 @@ export const NetworkFlow = memo(function NetworkFlow({
   const point = (target: Focus) => ({
     onPointerEnter: () => setHover(target),
     onPointerLeave: () => setHover(null),
+    // On a TV the remote points by moving focus.
+    ...(tv
+      ? { onFocus: () => setHover(target), onBlur: () => setHover(null) }
+      : {}),
   });
   /**
    * A box that opens the editor for what it stands for. It is a real link to that thing's page; on
@@ -1430,6 +1460,7 @@ export const NetworkFlow = memo(function NetworkFlow({
     children: ReactNode,
     label?: string,
     key?: number,
+    testId?: string,
   ) {
     if (!onEdit || !target) {
       return <g key={key}>{children}</g>;
@@ -1439,6 +1470,7 @@ export const NetworkFlow = memo(function NetworkFlow({
         key={key}
         href={href}
         aria-label={label}
+        data-testid={testId}
         onClick={(event) => {
           event.preventDefault();
           // The editor covers the box, so the pointer leaves it without saying so.
@@ -2096,12 +2128,7 @@ export const NetworkFlow = memo(function NetworkFlow({
   }
 
   if (consumers.length === 0 && egresses.length === 0) {
-    return (
-      <EmptyState
-        title={t("next.networking.flow.emptyTitle")}
-        body={t("next.networking.flow.emptyBody")}
-      />
-    );
+    return <EmptyState title={t("next.networking.flow.emptyTitle")} />;
   }
 
   return (
@@ -2146,22 +2173,33 @@ export const NetworkFlow = memo(function NetworkFlow({
           ))}
         </div>
       ) : null}
-      <div className="min-w-0 overflow-x-auto bg-wv-app">
+      <div
+        className={cn(
+          "min-w-0 bg-wv-app",
+          tv ? "px-[var(--wv-safe-x)]" : "overflow-x-auto",
+        )}
+      >
         <svg
           xmlns="http://www.w3.org/2000/svg"
-          viewBox={`0 0 ${span} ${drawnHeight}`}
+          // On a TV the screen's own inset is the only margin: the drawing's is cut off.
+          viewBox={
+            tv
+              ? `${LEGS.x} 0 ${span - 2 * LEGS.x} ${drawnHeight}`
+              : `0 0 ${span} ${drawnHeight}`
+          }
           role="group"
           aria-label={t("next.networking.flow.diagram")}
           data-testid={networkIds.flowDiagram}
-          className="block"
+          className={tv ? "block overflow-visible" : "block"}
           style={
             fitWidth
               ? { background: INK.ground, fontFamily: FONT, width: "100%" }
               : {
                   background: INK.ground,
                   fontFamily: FONT,
-                  width: `${(100 * span) / WIDTH}%`,
-                  minWidth: (1160 * span) / WIDTH,
+                  // A TV has no sideways scroll: the drawing takes the screen's width.
+                  width: tv ? "100%" : `${(100 * span) / WIDTH}%`,
+                  minWidth: tv ? undefined : (1160 * span) / WIDTH,
                 }
           }
         >
@@ -2638,6 +2676,9 @@ export const NetworkFlow = memo(function NetworkFlow({
                       );
                     })}
                   </>,
+                  undefined,
+                  undefined,
+                  networkIds.flowBox("egress", egress.id),
                 )}
               </g>
             );
@@ -3017,11 +3058,12 @@ export const NetworkFlow = memo(function NetworkFlow({
                 Math.max(1, Math.min(cells, CELLS_PER_ROW)),
                 188,
               );
+              // A feed or a share says under its name what it is.
+              const small = brief(consumer.key);
               const rss = consumer.key.startsWith("rss:");
-              // Default outbound's name already says what it is.
-              const outbound = consumer.key === OUTBOUND_CONSUMER;
+              const outbound = nameOnly(consumer.key);
               // Only a server's card counts its connections.
-              const server = !rss && !outbound;
+              const server = !small && !outbound;
               const x = endpoints.x + 14;
               return (
                 <g
@@ -3057,21 +3099,28 @@ export const NetworkFlow = memo(function NetworkFlow({
                         fontFamily={TITLE_FONT}
                         fontWeight="600"
                       >
-                        {rss
+                        {small
                           ? fit(consumer.name, endpoints.width - 50, 12.5)
                           : consumer.name.slice(0, 24)}
                       </text>
-                      {rss ? (
+                      {small ? (
                         <g
                           transform={`translate(${endpoints.end - 26} ${y + 12})`}
                           color={INK.muted}
                         >
-                          <Icon name="rss" size={12} />
+                          <Icon
+                            name={endpointIcon(rss ? "RSS" : "SHARE")}
+                            size={12}
+                          />
                         </g>
                       ) : null}
-                      {rss ? (
+                      {small ? (
                         <text x={x} y={y + 41} fill={INK.muted} fontSize="9.5">
-                          {t("next.networking.routes.rssFeed")}
+                          {t(
+                            rss
+                              ? "next.networking.routes.rssFeed"
+                              : "next.networking.routes.typeSmb",
+                          )}
                         </text>
                       ) : null}
                       {server ? (
@@ -3114,6 +3163,9 @@ export const NetworkFlow = memo(function NetworkFlow({
                         </>
                       ) : null}
                     </>,
+                    undefined,
+                    undefined,
+                    networkIds.flowBox("endpoint", consumer.key),
                   )}
                 </g>
               );
@@ -3194,16 +3246,14 @@ export const NetworkFlow = memo(function NetworkFlow({
             </g>
           ))}
 
-          {layout.rows.length ? null : (
+          {layout.rows.length || grouped ? null : (
             <text x={LEGS.x} y="85" fill={INK.muted} fontSize="12">
-              {grouped
-                ? t("next.networking.flow.expandGroup")
-                : t("next.networking.flow.noLegs")}
+              {t("next.networking.flow.noLegs")}
             </text>
           )}
           {single ? null : (
             <text x="20" y={drawnHeight - 15} fill={INK.faint} fontSize="10">
-              {`Weaver · ${flow.sampledAt ? new Date(flow.sampledAt * 1000).toISOString() : t("next.networking.flow.waiting")}`}
+              {`Weaver · ${flow.sampledAt ? sampledText(flow.sampledAt) : t("next.networking.flow.waiting")}`}
             </text>
           )}
         </svg>

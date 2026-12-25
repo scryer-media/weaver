@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 use crate::categories::CategoryConfig;
+use crate::settings::faults::ConfigFault;
 #[cfg(test)]
 use crate::torrents::identity::IDENTITY;
 use crate::watch_folder::WatchFolderConfig;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_jobs::jobs::duplicate::DuplicatePolicy;
 use weaver_server_net::servers::ServerConfig;
 #[cfg(test)]
@@ -188,34 +190,42 @@ impl Config {
 
     // Validate the configuration, returning any issues found.
     // Empty server list is allowed (users add servers via UI).
-    pub fn validate(&self) -> Result<(), Vec<String>> {
+    pub fn validate(&self) -> Result<(), Vec<ConfigFault>> {
         let mut errors = Vec::new();
 
-        for (i, server) in self.servers.iter().enumerate() {
+        for (index, server) in self.servers.iter().enumerate() {
+            let host = || server.host.clone();
             if server.port == 0 {
-                errors.push(format!("server[{i}] ({}) port must be > 0", server.host));
+                errors.push(ConfigFault::ServerPort {
+                    index,
+                    host: host(),
+                });
             }
             if server.connections == 0 {
-                errors.push(format!(
-                    "server[{i}] ({}) connections must be > 0",
-                    server.host
-                ));
+                errors.push(ConfigFault::ServerConnections {
+                    index,
+                    host: host(),
+                });
             }
-            if let Err(error) = server.validate_download_limits() {
-                errors.push(format!("server[{i}] ({}) {error}", server.host));
+            if let Err(fault) = server.validate_download_limits() {
+                errors.push(ConfigFault::ServerLimits {
+                    index,
+                    host: host(),
+                    fault,
+                });
             }
         }
 
         if self.data_dir.is_empty() {
-            errors.push("data_dir must not be empty".to_string());
+            errors.push(ConfigFault::NoDataDir);
         }
 
-        if let Err(error) = self.watch_folder.validate() {
-            errors.push(error);
+        if let Err(fault) = self.watch_folder.validate() {
+            errors.push(fault.into());
         }
 
         if let Err(torrent) = self.torrent.validate() {
-            errors.extend(torrent);
+            errors.extend(torrent.into_iter().map(ConfigFault::from));
         }
 
         if errors.is_empty() {
@@ -232,7 +242,7 @@ impl Config {
             .as_ref()
             .ok_or_else(|| std::io::Error::other("no config path set"))?;
         let toml_str = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, toml_str)
+        Ok(Disk::local().write_blocking(&Location::local(path.as_path()), toml_str.as_bytes())?)
     }
 
     // Return the next available server ID.
@@ -447,10 +457,7 @@ mod tests {
         ];
         for ssl in refused {
             let error = with(ssl).unwrap_err();
-            assert!(
-                error.starts_with("the SSL certificate is refused"),
-                "{error}"
-            );
+            assert!(matches!(error, TrackerRuleFault::Certificate(_)), "{error}");
         }
         // The key never shows in what is logged.
         assert!(!format!("{issued:?}").contains(&issued.private_key_pem));
@@ -512,7 +519,7 @@ mod tests {
             assert_eq!(Client::parse(client.as_str()), Some(client));
         }
         assert_eq!(Client::parse("deluge"), None);
-        assert_eq!(Client::parse("transmission"), Some(Client::Weaver));
+        assert_eq!(Client::parse("transmission"), None);
     }
 
     #[test]
@@ -820,9 +827,7 @@ mod tests {
         };
         assert_eq!(
             refused.clone().checked(),
-            Err(vec![
-                "torrent.transports: TCP and uTP cannot both be off".to_owned()
-            ])
+            Err(vec![TorrentSettingsFault::TransportsOff])
         );
         assert!(refused.validate().is_err());
     }
@@ -971,6 +976,7 @@ name = "tv"
             connections_limit: TorrentLimit::Unlimited,
             unchoke_slots_limit: TorrentLimit::Count(NonZeroU32::new(20).unwrap()),
             connection_speed: NonZeroU32::new(50).unwrap(),
+            tcp_send_buffer_bytes: 1_048_576,
             allow_multiple_connections_per_ip: true,
             transports: PeerTransports {
                 tcp: true,
@@ -992,6 +998,13 @@ name = "tv"
             filter_trackers: true,
             ssl_enabled: true,
             ssl_port: Some(4_433),
+            content_layout: Some(ContentLayout::NoSubfolder),
+            incomplete_dir: Some(std::env::temp_dir().join("weaver-incomplete")),
+            dont_count_slow_torrents: true,
+            slow_download_rate_kib: 5,
+            slow_inactive_secs: 90,
+            cross_seed_match: CrossSeedMatch::Strict,
+            cross_seed_search: false,
         };
 
         let reparsed: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
@@ -1009,6 +1022,7 @@ name = "tv"
         assert_eq!(torrent.connections_limit, count(200));
         assert_eq!(torrent.unchoke_slots_limit, count(8));
         assert_eq!(torrent.connection_speed.get(), 30);
+        assert_eq!(torrent.tcp_send_buffer_bytes, 0);
         assert!(!torrent.allow_multiple_connections_per_ip);
         // Both transports on, TCP first while downloading and uTP first
         // while seeding.
@@ -1184,8 +1198,7 @@ connections_limit = 0
             assert!(
                 errors
                     .iter()
-                    .any(|error| error
-                        == "torrent.stun_server must be empty or up to 4 host:port entries separated by commas"),
+                    .any(|error| matches!(error, TorrentSettingsFault::StunServer)),
                 "{server}"
             );
         }
@@ -1294,6 +1307,11 @@ connections_limit = 0
                 dht_bootstrap_nodes: "a.example:70000".to_owned(),
                 ..TorrentConfig::default()
             },
+            // The host takes a signed 32-bit size.
+            TorrentConfig {
+                tcp_send_buffer_bytes: 1 << 31,
+                ..TorrentConfig::default()
+            },
         ] {
             assert_eq!(refused(torrent.clone()).len(), 1, "{torrent:?}");
         }
@@ -1309,6 +1327,7 @@ connections_limit = 0
             stop_tracker_timeout_secs: 0,
             connections_limit: TorrentLimit::Unlimited,
             unchoke_slots_limit: TorrentLimit::Unlimited,
+            tcp_send_buffer_bytes: (1 << 31) - 1,
             blocklist_enabled: true,
             blocklist: Some("lists/level1.p2p".to_owned()),
             ..TorrentConfig::default()
@@ -1374,19 +1393,19 @@ enabled = true
         let mut config = config_with_server();
         config.servers[0].max_download_speed = MAX_PERSISTED_SERVER_DOWNLOAD_BYTES + 1;
         let errors = config.validate().unwrap_err();
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("max download speed exceeds database range"))
-        );
+        assert!(errors.iter().any(|error| {
+            error
+                .to_string()
+                .contains("max download speed exceeds database range")
+        }));
 
         config.servers[0].max_download_speed = 0;
         config.servers[0].download_quota.limit_bytes = MAX_PERSISTED_SERVER_DOWNLOAD_BYTES + 1;
         let errors = config.validate().unwrap_err();
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("download quota limit exceeds database range"))
-        );
+        assert!(errors.iter().any(|error| {
+            error
+                .to_string()
+                .contains("download quota limit exceeds database range")
+        }));
     }
 }

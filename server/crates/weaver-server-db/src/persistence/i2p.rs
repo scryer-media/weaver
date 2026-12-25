@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! One store per embedded router. Share it between the router and reset
+//! actions so queued saves see the same generation. Secret key material
+//! never enters SQL arguments or error messages in the clear.
+
+mod directory;
+mod identity;
+pub mod name_storage;
+mod settings;
+mod sources;
+#[cfg(test)]
+mod tests;
+
+pub use settings::{Automatic, Reachability, Settings};
+pub use sources::{
+    Bootstrap, CheckedName, ListChange, ListNameChange, Name, NameOrigin, NameRefusal, NameTarget,
+    Signer, SignerFields, SignerView, Source, SourceKind, canonical,
+};
+pub use weaver_i2p_router::StoreFault;
+
+use super::{
+    StateError,
+    encryption::EncryptionKey,
+    sql_runtime::{SqlArg as Arg, SqlResult, SqlRow, SqlRuntime as Sql, SqlTx, StoreDatastore},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+use tokio::sync::Mutex;
+use weaver_i2p_router::{
+    BoxFuture, Delta, HISTORY_CHECKPOINT_BATCH, HistoryBytes, Identity, IdentityError, Page, Prune,
+    RouterHash, RouterInfoBytes, RouterStore, StoredHistory, StoredRouter, UnixSeconds,
+};
+
+pub struct SqlRouterStore {
+    db: StoreDatastore,
+    key: Arc<EncryptionKey>,
+    writer: Arc<Writer>,
+    bound_generation: Option<u64>,
+}
+
+#[derive(Default)]
+struct Writer {
+    gate: Mutex<()>,
+    generation: AtomicU64,
+    // An in-run directory clear cancels queued deltas without retiring the router.
+    revision: AtomicU64,
+}
+
+fn invalid() -> StoreFault {
+    StoreFault::Invalid
+}
+
+// A database error may include SQL values or a rejected URL: none of it is
+// kept.
+fn unavailable(_: StateError) -> StoreFault {
+    StoreFault::Unavailable
+}
+
+/// Why an I2P list, name or settings call failed, by cause. A database error
+/// may include SQL values or a rejected URL: none of it is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum I2pFault {
+    /// The input, or a stored value, is not one this build takes.
+    #[error("I2P input refused")]
+    Refused,
+    /// The write would hold more names than the table allows.
+    #[error("I2P name table full")]
+    NamesFull,
+    /// The write would keep more removed names than the table allows.
+    #[error("I2P removed names full")]
+    RemovedFull,
+    /// The database did not answer; a write may have committed.
+    #[error("I2P storage unavailable")]
+    Storage,
+    /// The blocking step that checks or encodes the input did not finish.
+    #[error("I2P input check interrupted")]
+    Interrupted,
+}
+
+impl I2pFault {
+    /// Whether the call failed before anything was written: a refusal. A
+    /// storage fault can follow a durable commit.
+    pub fn wrote_nothing(self) -> bool {
+        match self {
+            Self::Refused | Self::NamesFull | Self::RemovedFull => true,
+            Self::Storage | Self::Interrupted => false,
+        }
+    }
+}
+
+impl From<I2pFault> for StateError {
+    fn from(fault: I2pFault) -> Self {
+        Self::I2p(fault)
+    }
+}
+
+/// What the I2P list, name and settings calls answer.
+pub type I2pResult<T> = Result<T, I2pFault>;
+
+fn refused() -> I2pFault {
+    I2pFault::Refused
+}
+
+fn storage(_: StateError) -> I2pFault {
+    I2pFault::Storage
+}
+
+// The cause a transaction carried out, or storage for any other fault.
+fn fault_of(error: StateError) -> I2pFault {
+    match error {
+        StateError::I2p(fault) => fault,
+        StateError::Io(_)
+        | StateError::Database(_)
+        | StateError::OutOfSpace(_)
+        | StateError::Conflict(_)
+        | StateError::Refused(_)
+        | StateError::Network(_)
+        | StateError::Torrent(_)
+        | StateError::TorrentRow(_)
+        | StateError::ApiKey(_)
+        | StateError::Server(_)
+        | StateError::Schedule(_)
+        | StateError::Confirmation(_)
+        | StateError::Routing(_)
+        | StateError::Vpn(_)
+        | StateError::Share(_)
+        | StateError::Setting(_)
+        | StateError::Seal(_)
+        | StateError::FeedVerdict(_)
+        | StateError::Script(_)
+        | StateError::TaskEnded(_)
+        | StateError::NoRandomBytes(_) => I2pFault::Storage,
+    }
+}
+
+fn seconds(time: UnixSeconds) -> Result<i64, StoreFault> {
+    time.0.try_into().map_err(|_| invalid())
+}
+
+fn page_size(limit: usize) -> Result<usize, I2pFault> {
+    bounded_page_size(limit, 64).map_err(|_| refused())
+}
+
+fn bounded_page_size(limit: usize, maximum: usize) -> Result<usize, StoreFault> {
+    if limit == 0 {
+        return Err(invalid());
+    }
+    Ok(limit.min(maximum))
+}
+
+impl SqlRouterStore {
+    pub fn new(datastore: StoreDatastore, key: &EncryptionKey) -> Result<Self, StoreFault> {
+        if key.is_ephemeral() {
+            return Err(StoreFault::EphemeralKey);
+        }
+        Ok(Self {
+            db: datastore,
+            key: Arc::new(key.clone()),
+            writer: Arc::new(Writer::default()),
+            bound_generation: None,
+        })
+    }
+
+    /// Bind once at router startup. A stopped router may create its final
+    /// checkpoint future after a reset has already completed.
+    pub fn for_generation(&self) -> Arc<dyn RouterStore> {
+        Arc::new(Self {
+            db: self.db.clone(),
+            key: self.key.clone(),
+            writer: self.writer.clone(),
+            bound_generation: Some(self.generation()),
+        })
+    }
+
+    fn generation(&self) -> u64 {
+        self.bound_generation
+            .unwrap_or_else(|| self.writer.generation.load(Ordering::Acquire))
+    }
+
+    fn current(&self, generation: u64) -> bool {
+        generation == self.writer.generation.load(Ordering::Acquire)
+    }
+
+    pub async fn reset_identity(&self) -> Result<(), StoreFault> {
+        let _guard = self.writer.gate.lock().await;
+        self.writer.generation.fetch_add(1, Ordering::AcqRel);
+        self.durable_identity_write("DELETE FROM i2p_router WHERE router_id = 1", Vec::new())
+            .await
+    }
+
+    pub async fn clear_routers(&self) -> Result<(), StoreFault> {
+        self.clear(directory::INFO).await
+    }
+
+    pub async fn clear_history(&self) -> Result<(), StoreFault> {
+        self.clear(directory::HISTORY).await
+    }
+}
+
+impl RouterStore for SqlRouterStore {
+    fn load_identity(&self) -> BoxFuture<'_, Result<Option<Identity>, IdentityError>> {
+        let generation = self.generation();
+        Box::pin(async move {
+            // A view created during reset must wait for the durable delete.
+            let _guard = self.writer.gate.lock().await;
+            if !self.current(generation) {
+                return Err(StoreFault::Reset.into());
+            }
+            self.read_identity().await
+        })
+    }
+
+    fn commit_identity<'a>(
+        &'a self,
+        identity: &'a Identity,
+    ) -> BoxFuture<'a, Result<(), StoreFault>> {
+        let generation = self.generation();
+        Box::pin(async move {
+            let _guard = self.writer.gate.lock().await;
+            if !self.current(generation) {
+                return Err(StoreFault::Reset);
+            }
+            self.write_identity(identity).await
+        })
+    }
+
+    fn load_routers(
+        &self,
+        after: Option<RouterHash>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Page<StoredRouter>, StoreFault>> {
+        Box::pin(self.read_routers(after, limit))
+    }
+
+    fn load_router(
+        &self,
+        hash: RouterHash,
+    ) -> BoxFuture<'_, Result<Option<StoredRouter>, StoreFault>> {
+        Box::pin(self.read_router(hash))
+    }
+
+    fn load_history(
+        &self,
+        after: Option<RouterHash>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Page<StoredHistory>, StoreFault>> {
+        Box::pin(self.read_history(after, limit))
+    }
+
+    fn save(&self, delta: Delta) -> BoxFuture<'_, Result<(), StoreFault>> {
+        // Capture before polling: even a future queued behind a reset
+        // must not reintroduce the state that was just cleared.
+        let generation = self.generation();
+        let revision = self.writer.revision.load(Ordering::Acquire);
+        Box::pin(async move {
+            if delta.is_empty() {
+                return Ok(());
+            }
+            let _guard = self.writer.gate.lock().await;
+            if !self.current(generation) || revision != self.writer.revision.load(Ordering::Acquire)
+            {
+                return Ok(());
+            }
+            self.save_delta::<HISTORY_CHECKPOINT_BATCH>(delta).await
+        })
+    }
+
+    fn prune(&self, prune: Prune) -> BoxFuture<'_, Result<bool, StoreFault>> {
+        let generation = self.generation();
+        Box::pin(async move {
+            let _guard = self.writer.gate.lock().await;
+            if !self.current(generation) {
+                return Ok(false);
+            }
+            if prune.routers_kept == 0 || prune.history_kept == 0 {
+                self.writer.revision.fetch_add(1, Ordering::AcqRel);
+            }
+            self.prune_batch(prune).await
+        })
+    }
+}

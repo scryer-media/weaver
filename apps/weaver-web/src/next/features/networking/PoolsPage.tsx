@@ -16,7 +16,7 @@ import {
   type SettingsBlock,
 } from "../../pages/settings/framework";
 import type { NetworkingAction, NetworkingData } from "./data";
-import { CheckRow, Hint, stateColor, StatusMark } from "./presentation";
+import { CheckRow, stateColor, StatusMark } from "./presentation";
 import { RecordStatus } from "../../components/cards";
 import { TestViaDialog } from "./TestViaDialog";
 
@@ -30,9 +30,6 @@ const NEW_POOL: ProxyPool = {
   memberIds: [],
   enabled: true,
 };
-
-/** WireGuard keeps a tunnel per member per egress, and each reserves this much memory. */
-const WIREGUARD_BUDGET_MIB = 516;
 
 /**
  * Proxy pools, then the proxies themselves.
@@ -167,12 +164,6 @@ export function PoolsPage({
 
   return (
     <>
-      <Hint>
-        {t("next.networking.pools.note", {
-          count: data.platformNetworking.maxWireguardInstances,
-          budget: WIREGUARD_BUDGET_MIB,
-        })}
-      </Hint>
       <SettingsBlocks blocks={blocks} />
       {proxies}
       {editing ? (
@@ -293,7 +284,7 @@ export function PoolEditor({
               {
                 id: "kind",
                 label: t("next.networking.pools.type"),
-                help: t("next.networking.pools.typeHelp"),
+                warning: t("next.networking.pools.typeWarning"),
                 control: {
                   kind: "select",
                   value: editing.kind,

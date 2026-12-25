@@ -73,7 +73,7 @@ export function PostingLayers() {
     );
   }
   if (!data) {
-    return <EmptyState loading title={t("next.common.loading")} body="" />;
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
 
   const defaults = data.postingDefaults ? layerOf(data.postingDefaults) : null;

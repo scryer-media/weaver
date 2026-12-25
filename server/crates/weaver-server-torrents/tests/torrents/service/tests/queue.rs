@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::settings::TorrentLimit;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::queries::TorrentsQueries;
@@ -57,7 +58,7 @@ async fn the_queue_orders_torrents_and_jobs_by_when_they_were_added() {
     assert_eq!(
         finished.0.status,
         JobStatus::Failed {
-            error: "cancelled".into()
+            error: crate::jobs::job_failure::JobFailure::Cancelled
         }
     );
     assert_eq!(finished.0.protocol, Protocol::Torrent);
@@ -261,11 +262,13 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         unpack_end: None,
         content_ready: false,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: None,
         paused_by: None,
         category: None,
+        cross_seed: None,
         scope: TorrentScope::Default,
         private: false,
         forced: false,
@@ -308,6 +311,7 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         completed_at_ms: None,
         storage_dir: None,
         files_dir: None,
+        move_to: None,
         queue_position: None,
         seeding_left: None,
         seeding_goals: Vec::new(),
@@ -411,11 +415,11 @@ async fn a_refused_unpause_keeps_the_intent_and_shows_the_error() {
     );
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stopped);
-    assert_eq!(view.detail.as_deref(), Some("already live"));
+    assert_eq!(view.detail_words().as_deref(), Some("already live"));
     assert_eq!(
         job_status(&view),
         JobStatus::Failed {
-            error: "already live".into()
+            error: crate::jobs::job_failure::JobFailure::torrent_session_failed("already live")
         }
     );
 }
@@ -459,7 +463,7 @@ async fn a_forced_torrent_seeds_past_its_goal() {
     assert_eq!(intent(&rig), TorrentIntent::Stopped);
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.stated, view.detail.as_deref()),
+        (view.state, view.stated, view.detail_words().as_deref()),
         (TorrentState::Stopped, Some(status::Stated::GoalMet), None)
     );
 }
@@ -1089,9 +1093,10 @@ async fn a_removal_whose_mark_is_refused_keeps_its_slot() {
         one.turns(&[a, b]).await,
         [(false, Some(1)), (true, Some(2))]
     );
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let removed = service.remove(a, false).await;
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     removed.expect_err("the removal fails");
     service.settle().await;
     assert_eq!(
@@ -1105,9 +1110,10 @@ async fn a_removal_whose_mark_is_refused_keeps_its_slot() {
 async fn a_seed_whose_removals_mark_is_refused_still_announces() {
     let mut seeded = seeded().await;
     let service = seeded.rig.service.clone();
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let removed = service.remove(seeded.job_id, false).await;
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     removed.expect_err("the removal fails");
     assert_eq!(seeded.view().await.state, TorrentState::Seeding);
     seeded.reannounced().await;
@@ -1188,7 +1194,7 @@ async fn a_client_that_fails_to_start_is_not_seated_as_the_torrent_class() {
     let store = rig.db.datastore();
     rig.db
         .run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "missing_tracker_rules_fixture", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
                 Box::pin(async move {
                     tx.execute("DROP TABLE tracker_rules", &[]).await?;
                     Ok(())

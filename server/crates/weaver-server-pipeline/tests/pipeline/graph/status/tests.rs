@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::job_failure::JobFailure;
 use crate::pipeline::extraction::ExtractionFailure;
 use weaver_graph::recovery::RepairOutcome;
 use weaver_graph::slots::AskerId;
@@ -423,7 +424,7 @@ fn an_impossible_repair_fails_in_the_recovery_failure_shape() {
     // The job delivers; what it ends as is read off its claims.
     assert_eq!(drive(&mut job, &mut slots, AskerId(1), 1), Step::Deliver);
     assert_eq!(
-        failure(&job.summary, &job.ruled, &job).map(|failure| failure.message),
+        failure(&job.summary, &job.ruled, &job).map(|failure| failure.to_string()),
         Some(
             "PAR2 recovery failed for 1 set(s): ember.par2 (ember.bin): \
              not repairable: 3 damaged slices, only 1 recovery blocks reachable"
@@ -489,7 +490,7 @@ fn a_repair_of_one_set_never_excuses_another() {
     let mut slots = RepairSlots::default();
     assert_eq!(drive(&mut job, &mut slots, AskerId(1), 1), Step::Deliver);
     assert_eq!(
-        failure(&job.summary, &job.ruled, &job).map(|failure| failure.message),
+        failure(&job.summary, &job.ruled, &job).map(|failure| failure.to_string()),
         Some(
             "PAR2 recovery failed for 1 set(s): ember.dat.par2 (ember.dat): \
              not repairable: 2 damaged slices, only 0 recovery blocks reachable"
@@ -581,13 +582,13 @@ fn a_delivery_ends_complete_partial_or_failed_by_its_short_files() {
         unrepaired: names(unrepaired),
         ..Delivery::default()
     };
-    let error = "PAR2 recovery failed for 1 set(s)";
+    let error = RECOVERY_FAILED;
     assert_eq!(
         delivery(&["ember.bin"], &[], &[]).status(None),
         JobStatus::Complete
     );
     assert_eq!(
-        delivery(&["ember.mkv"], &[], &["ember.dat"]).status(Some(&failed(error))),
+        delivery(&["ember.mkv"], &[], &["ember.dat"]).status(Some(&failed())),
         JobStatus::Partial
     );
     assert_eq!(
@@ -598,25 +599,27 @@ fn a_delivery_ends_complete_partial_or_failed_by_its_short_files() {
     assert_eq!(
         delivery(&[], &["ember.dat"], &[]).status(None),
         JobStatus::Failed {
-            error: "no file was delivered whole; 1 short: ember.dat".to_string()
+            error: JobFailure::files_damaged("no file was delivered whole; 1 short: ember.dat")
         }
     );
     assert_eq!(
         delivery(&[], &["ember.dat"], &["ember.idx"]).status(None),
         JobStatus::Failed {
-            error: "no file was delivered whole; 2 short: ember.dat, ember.idx".to_string()
+            error: JobFailure::files_damaged(
+                "no file was delivered whole; 2 short: ember.dat, ember.idx"
+            )
         }
     );
     assert_eq!(
-        delivery(&[], &[], &["ember.dat"]).status(Some(&failed(error))),
+        delivery(&[], &[], &["ember.dat"]).status(Some(&failed())),
         JobStatus::Failed {
-            error: error.to_string()
+            error: JobFailure::repair_failed(error)
         }
     );
     assert_eq!(
-        delivery(&[], &["ember.dat"], &[]).status(Some(&failed(error))),
+        delivery(&[], &["ember.dat"], &[]).status(Some(&failed())),
         JobStatus::Failed {
-            error: error.to_string()
+            error: JobFailure::repair_failed(error)
         }
     );
 }
@@ -626,30 +629,32 @@ fn a_delivery_ends_complete_partial_or_failed_by_its_short_files() {
 // leaves the job failed, and stays in its working directory.
 #[test]
 fn a_short_delivery_is_partial_only_by_a_whole_file_of_a_known_type() {
-    let error = "PAR2 recovery failed for 1 set(s)";
+    let error = RECOVERY_FAILED;
     let posted = |whole: &str| Delivery {
         whole: vec![whole.to_string()],
         unrepaired: vec!["ember.mkv".to_string()],
         ..Delivery::default()
     };
     assert_eq!(
-        posted("d1c70000.bin").status(Some(&failed(error))),
+        posted("d1c70000.bin").status(Some(&failed())),
         JobStatus::Failed {
-            error: error.to_string()
+            error: JobFailure::repair_failed(error)
         }
     );
     assert_eq!(
         posted("d1c70000.bin").status(None),
         JobStatus::Failed {
-            error: "no usable file was delivered whole; 1 short: ember.mkv".to_string()
+            error: JobFailure::files_damaged(
+                "no usable file was delivered whole; 1 short: ember.mkv"
+            )
         }
     );
     assert_eq!(
-        posted("ember.nfo").status(Some(&failed(error))),
+        posted("ember.nfo").status(Some(&failed())),
         JobStatus::Partial
     );
     assert_eq!(
-        posted("ember.srt").status(Some(&failed(error))),
+        posted("ember.srt").status(Some(&failed())),
         JobStatus::Partial
     );
     // One member of a 7z unpacked whole, the other lost with the volume
@@ -672,7 +677,9 @@ fn a_short_delivery_is_partial_only_by_a_whole_file_of_a_known_type() {
     assert_eq!(
         unpacked("ember.bin").status(None),
         JobStatus::Failed {
-            error: "no usable file was delivered whole; 1 short: ember.idx".to_string()
+            error: JobFailure::files_damaged(
+                "no usable file was delivered whole; 1 short: ember.idx"
+            )
         }
     );
     assert_eq!(unpacked("ember.mkv").status(None), JobStatus::Partial);
@@ -781,8 +788,9 @@ fn files_the_policy_removes_leave_the_delivery_partial_or_failed() {
     assert_eq!(
         only.status(None),
         JobStatus::Failed {
-            error: "no file was delivered whole; removed for an unwanted extension: show/setup.exe"
-                .to_string()
+            error: JobFailure::unwanted_content(
+                "no file was delivered whole; removed for an unwanted extension: show/setup.exe"
+            )
         }
     );
 
@@ -798,19 +806,22 @@ fn an_empty_delivery_cannot_complete() {
     assert_eq!(
         Delivery::default().status(None),
         JobStatus::Failed {
-            error: "no file was delivered whole".to_string(),
+            error: JobFailure::files_damaged("no file was delivered whole"),
         }
     );
 }
 
 #[test]
 fn an_empty_delivery_preserves_the_feed_failure() {
-    let mut failure = failed("the source ended without usable output");
-    failure.from_feed = true;
+    let failure =
+        super::Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::FirstArticles {
+            missing: 9,
+            total: 10,
+        });
     assert_eq!(
         Delivery::default().status(Some(&failure)),
         JobStatus::Failed {
-            error: failure.message,
+            error: JobFailure::missing_articles(&failure),
         }
     );
 }
@@ -898,7 +909,11 @@ fn a_posted_file_that_never_arrived_is_what_its_name_says() {
     );
     // The feed gave the post up over the file that never came: its words
     // rule nothing, and the delivery is still complete.
-    let feed = super::Failure::post_given_up("health 75.0% below critical 85.0%".to_string());
+    let feed = super::Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::Health {
+        health: 750,
+        critical: 850,
+        sampled: None,
+    });
     assert_eq!(
         unnamed(&[("ember.bin", 1)]).status(Some(&feed)),
         JobStatus::Complete
@@ -907,13 +922,13 @@ fn a_posted_file_that_never_arrived_is_what_its_name_says() {
     assert_eq!(
         unnamed(&[]).status(None),
         JobStatus::Failed {
-            error: "no file was delivered whole; 1 short: d1c70000".to_string()
+            error: JobFailure::missing_articles("no file was delivered whole; 1 short: d1c70000")
         }
     );
     assert_eq!(
         unnamed(&[]).status(Some(&feed)),
         JobStatus::Failed {
-            error: "health 75.0% below critical 85.0%".to_string()
+            error: JobFailure::missing_articles("health 75.0% below critical 85.0%")
         }
     );
 }
@@ -941,7 +956,7 @@ fn a_delivery_with_a_withheld_member_fails_worded_by_the_refusal() {
         assert_eq!(
             withheld(&[], &[("lantern.rar", why)]).status(None),
             JobStatus::Failed {
-                error: password.to_string()
+                error: JobFailure::password_required(password)
             }
         );
         let given = Delivery {
@@ -951,7 +966,7 @@ fn a_delivery_with_a_withheld_member_fails_worded_by_the_refusal() {
         assert_eq!(
             given.status(None),
             JobStatus::Failed {
-                error: wrong.to_string()
+                error: JobFailure::password_required(wrong)
             }
         );
     }
@@ -989,11 +1004,11 @@ fn a_delivery_with_a_withheld_member_fails_worded_by_the_refusal() {
         JobStatus::Partial
     );
     // A recovery object's failure is the one that left the job short.
-    let error = "PAR2 recovery failed for 1 set(s)";
+    let error = RECOVERY_FAILED;
     assert_eq!(
-        withheld(&[], &[("lantern.rar", Why::Encrypted)]).status(Some(&failed(error))),
+        withheld(&[], &[("lantern.rar", Why::Encrypted)]).status(Some(&failed())),
         JobStatus::Failed {
-            error: error.to_string()
+            error: JobFailure::repair_failed(error)
         }
     );
 }
@@ -1051,8 +1066,9 @@ fn a_set_short_of_a_volume_names_the_volume_it_lacks() {
     assert_eq!(
         withheld(&[("lantern.rar", unfound(1))]).status(None),
         JobStatus::Failed {
-            error: "lantern.rar never placed every member it named: unable to find lantern.r00"
-                .to_string()
+            error: JobFailure::archive_unreadable(
+                "lantern.rar never placed every member it named: unable to find lantern.r00"
+            )
         }
     );
 }
@@ -1094,7 +1110,7 @@ fn an_archive_withheld_too_large_is_worded_with_the_sizes_it_carried() {
         assert_eq!(
             withheld(&[], needed, allowed).status(None),
             JobStatus::Failed {
-                error: error.to_string()
+                error: JobFailure::memory_limit(error)
             }
         );
         assert_eq!(
@@ -1260,19 +1276,27 @@ async fn a_graph_census_keeps_a_damaged_member_and_refuses_an_empty_delivery() {
         panic!("an empty graph delivery is refused");
     };
     assert_eq!(
-        error,
+        error.to_string(),
         "1 payload file(s) were never delivered and no verification, repair or discard \
          accounts for them (64 declared bytes): ember.bin"
     );
 }
 
+// What the recovery failure of `failed` reads.
+const RECOVERY_FAILED: &str = "PAR2 recovery failed for 1 set(s): ember.par2: \
+     not repairable: 3 damaged slices, only 1 recovery blocks reachable";
+
 // A recovery failure as the rulings word it, naming no object.
-fn failed(message: &str) -> super::Failure {
+fn failed() -> super::Failure {
     super::Failure {
         objects: Vec::new(),
-        message: message.to_owned(),
-        rejection: None,
-        from_feed: false,
+        cause: super::FailureCause::Unrepairable(vec![super::SetShort {
+            kind: Kind::Par2,
+            name: "ember.par2".to_owned(),
+            damaged_members: Vec::new(),
+            slices: 3,
+            reachable: 1,
+        }]),
     }
 }
 
@@ -1287,16 +1311,15 @@ fn a_short_delivery_names_the_repair_when_a_recovery_object_ruled_though_it_boun
         damaged: vec!["ember.bin".to_string()],
         ..Delivery::default()
     };
-    let message = "PAR2 recovery failed for 1 set(s)";
     assert_eq!(
         delivery.shortfall_stage(None),
         PipelineFailureStage::Extract
     );
     assert_eq!(
-        delivery.shortfall_stage(Some(&failed(message))),
+        delivery.shortfall_stage(Some(&failed())),
         PipelineFailureStage::Extract
     );
-    let mut ruled = failed(message);
+    let mut ruled = failed();
     ruled.objects = vec![NodeId(1)];
     assert_eq!(
         delivery.shortfall_stage(Some(&ruled)),

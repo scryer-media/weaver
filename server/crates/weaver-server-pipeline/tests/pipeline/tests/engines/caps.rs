@@ -13,11 +13,11 @@
 use super::harness::{ARTICLE, Post, Scenario, assert_fetched_once, payload, run, run_then};
 use super::restart::run_restarting;
 use super::streams::{gzip, tar, xz};
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::{multi_member_store_set, single_member_store_set};
 use weaver_server_composition::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_disk::pipeline::extraction::safety::ExtractionLimits;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_pipeline::settings::queries::SettingsQueries;
 
@@ -433,7 +433,7 @@ async fn a_member_the_extension_policy_rejects_fails_the_job_at_any_depth() {
             "{:?}",
             graph.status
         );
-        assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Unpack));
+        assert_eq!(graph.failure_cause, Some(JobFailureCode::UnwantedContent));
         assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     }
 }
@@ -532,9 +532,9 @@ async fn a_restored_job_whose_policy_does_not_parse_is_judged_by_the_default() {
     assert_eq!(
         restarted.status,
         Some(JobStatus::Failed {
-            error:
+            error: crate::jobs::job_failure::JobFailure::unwanted_content(
                 "no usable file was delivered whole; removed for an unwanted extension: beacon.exe"
-                    .into()
+            )
         })
     );
     assert!(restarted.files.is_empty(), "{:?}", restarted.files.keys());
@@ -586,7 +586,7 @@ async fn a_job_restarted_mid_extraction_keeps_counting_its_bytes() {
         matches!(
             &restarted.status,
             Some(JobStatus::Failed { error })
-                if error.starts_with("WEAVER_EXTRACTION_REJECTED[job_bytes]: ")
+                if error.to_string().starts_with("WEAVER_EXTRACTION_REJECTED[job_bytes]: ")
         ),
         "{:?}",
         restarted.status
@@ -742,7 +742,7 @@ async fn a_breadth_post_restarted_counts_its_entries_and_resident_bytes_as_befor
             matches!(
                 &restarted.status,
                 Some(JobStatus::Failed { error })
-                    if error.starts_with(&format!("WEAVER_EXTRACTION_REJECTED[{reason}]: "))
+                    if error.to_string().starts_with(&format!("WEAVER_EXTRACTION_REJECTED[{reason}]: "))
             ),
             "{reason}: {:?}",
             restarted.status
@@ -972,8 +972,9 @@ mod unwanted {
         assert_eq!(
             graph.status,
             Some(JobStatus::Failed {
-                error: "no file was delivered whole; removed for an unwanted extension: beacon.exe"
-                    .into()
+                error: crate::jobs::job_failure::JobFailure::unwanted_content(
+                    "no file was delivered whole; removed for an unwanted extension: beacon.exe"
+                )
             })
         );
         assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
@@ -1127,7 +1128,9 @@ mod unwanted {
         assert_eq!(
             restarted.status,
             Some(JobStatus::Failed {
-                error: "unwanted extension '.exe' in 'setup.exe'".into()
+                error: crate::jobs::job_failure::JobFailure::unwanted_content(
+                    "unwanted extension '.exe' in 'setup.exe'"
+                )
             })
         );
         assert!(restarted.files.is_empty());
@@ -1146,7 +1149,9 @@ mod unwanted {
         assert_eq!(
             restarted.status,
             Some(JobStatus::Failed {
-                error: "unwanted extension '.exe' in 'setup.exe'".into()
+                error: crate::jobs::job_failure::JobFailure::unwanted_content(
+                    "unwanted extension '.exe' in 'setup.exe'"
+                )
             })
         );
     }

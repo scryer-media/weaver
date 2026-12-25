@@ -15,7 +15,7 @@
 // on a track does not undo its last applied state, except one egress's quota
 // metering, which goes back to the setting for every egress.
 
-use crate::history::delete_queue::HistoryDeleteQueueQueries;
+use crate::history::delete_queue::{HistoryDeleteQueueQueries, PruneFault};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -28,10 +28,14 @@ use tracing::{info, warn};
 use crate::bandwidth::schedule_metrics::{
     self, ActionOutcome, Evaluator, HoldReason, ReplayReason,
 };
-use crate::bandwidth::{QuotaTarget, ScheduleAction, ScheduleEntry, ScheduleTrack, Weekday};
+use crate::bandwidth::{
+    QuotaTarget, ScheduleAction, ScheduleEntry, ScheduleTrack, SpeedTarget, Weekday,
+};
 
 use crate::jobs::handle::SchedulerHandle;
-use crate::watch_folder::WatchFolderService;
+use crate::servers::service::ServerChangeFault;
+use crate::watch_folder::{WatchFolderService, WatchFolderServiceError};
+use weaver_server_base::security::StoredSwitch;
 
 // State shared between the evaluator and the API layer for reloading schedules.
 pub type SharedSchedules = Arc<RwLock<Vec<ScheduleEntry>>>;
@@ -94,9 +98,24 @@ pub struct ScheduleEvaluatorTask {
     stop: tokio::sync::oneshot::Sender<()>,
     cancellation: crate::bandwidth::schedule::ScheduleCancellation,
     task: tokio::task::JoinHandle<()>,
+    // Closes once the first pass is done with the split and the global speed
+    // limit. Nothing is sent on it. `None` once waited for.
+    global_limits_settled: Option<tokio::sync::oneshot::Receiver<std::convert::Infallible>>,
 }
 
 impl ScheduleEvaluatorTask {
+    // Put the global limits a run starts on in force: the saved ones under
+    // the scheduled limit and split that apply now. Waits until the first
+    // pass is done with those two, and not for the rest of it, whose server
+    // rules wait for the pipeline to run. A first pass that fails before
+    // them leaves the saved limits in force until a retry applies the rules.
+    pub async fn start_global_limits(&mut self, pipeline: &mut weaver_server_pipeline::Pipeline) {
+        if let Some(settled) = self.global_limits_settled.take() {
+            let _closed = settled.await;
+        }
+        pipeline.take_global_limits();
+    }
+
     // Stop admitting actions and finish running work before its services stop.
     pub async fn shutdown(self) {
         self.cancellation.cancel();
@@ -116,6 +135,7 @@ pub fn spawn_evaluator_with_services(
     tokio::sync::oneshot::Receiver<Result<(), String>>,
 ) {
     let (ready, replayed) = tokio::sync::oneshot::channel();
+    let (settling_limits, global_limits_settled) = tokio::sync::oneshot::channel();
     schedule_metrics::set_admission_hold(
         &handle,
         HoldReason::InitialReplay,
@@ -127,6 +147,8 @@ pub fn spawn_evaluator_with_services(
     let task = tokio::spawn(async move {
         let mut stop_open = true;
         let mut ready = Some(ready);
+        // Dropped by the first pass, however it goes.
+        let mut settling_limits = Some(settling_limits);
         let mut evaluator = HoldEvaluator::default();
         let mut intake_state_loaded = services.db.is_none();
         let mut intake_before_failure = None;
@@ -181,14 +203,15 @@ pub fn spawn_evaluator_with_services(
                     .any(|entry| entry.enabled && matches!(entry.action, ScheduleAction::PauseAll));
                 match tokio::task::spawn_blocking(move || {
                     if pause_all_configured {
-                        db.set_setting("schedule_pause_all_used", "true")?;
+                        db.set_setting("schedule_pause_all_used", StoredSwitch::stored(true))?;
                     }
                     db.get_setting("schedule_pause_all_used")
                 })
                 .await
                 {
                     Ok(Ok(value)) => {
-                        evaluator.pause_all_seen |= value.as_deref() == Some("true");
+                        evaluator.pause_all_seen |=
+                            value.as_deref().map(StoredSwitch::parse) == Some(StoredSwitch::On);
                         intake_state_loaded = true;
                     }
                     result => {
@@ -213,6 +236,7 @@ pub fn spawn_evaluator_with_services(
                             ?result,
                             "cannot load schedule intake state; retrying next tick"
                         );
+                        drop(settling_limits.take());
                         schedule_metrics::set_admission_hold(
                             &handle,
                             HoldReason::StateUnavailable,
@@ -277,10 +301,16 @@ pub fn spawn_evaluator_with_services(
             let mut tick = evaluator.clone();
             let tick_handle = handle.clone();
             let tick_services = services.clone();
+            let mut settling_limits = settling_limits.take();
             let result = tokio::spawn(async move {
                 // Do not hold the settings lock while applying runtime commands.
                 let failures = tick
                     .apply_effects_at(&entries, now, utc, |action, track| {
+                        // Tracks come in order: past these two, neither can
+                        // follow in this pass.
+                        if track > ScheduleTrack::Speed(SpeedTarget::Global) {
+                            drop(settling_limits.take());
+                        }
                         apply_schedule_action(
                             tick_handle.clone(),
                             tick_services.clone(),
@@ -289,6 +319,7 @@ pub fn spawn_evaluator_with_services(
                         )
                     })
                     .await;
+                drop(settling_limits);
                 let released = tick.take_released_egress_quotas();
                 if !released.is_empty()
                     && let Some(policy) = tick_handle.server_transfer_policy()
@@ -330,7 +361,11 @@ pub fn spawn_evaluator_with_services(
                         let _ = ready.send(if failures.is_empty() {
                             Ok(())
                         } else {
-                            Err(failures.join("; "))
+                            Err(failures
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join("; "))
                         });
                     }
                 }
@@ -379,6 +414,7 @@ pub fn spawn_evaluator_with_services(
             stop,
             task,
             cancellation,
+            global_limits_settled: Some(global_limits_settled),
         },
         replayed,
     )
@@ -462,7 +498,7 @@ impl HoldEvaluator {
     async fn apply<F, Fut>(&mut self, entries: &[ScheduleEntry], now: NaiveDateTime, mut apply: F)
     where
         F: FnMut(ScheduleAction) -> Fut,
-        Fut: std::future::Future<Output = Result<(), String>>,
+        Fut: std::future::Future<Output = Result<(), ScheduleFault>>,
     {
         self.apply_effects(entries, now, |action, _track| {
             let pending = apply(action);
@@ -490,7 +526,7 @@ impl HoldEvaluator {
         now: NaiveDateTime,
         utc: NaiveDateTime,
         mut apply: F,
-    ) -> Vec<String>
+    ) -> Vec<ScheduleFault>
     where
         F: FnMut(ScheduleAction, ScheduleTrack) -> Fut,
         Fut: std::future::Future<Output = Result<(), ScheduleApplyError>>,
@@ -632,23 +668,50 @@ impl HoldEvaluator {
 #[derive(Debug)]
 enum ScheduleApplyError {
     Pending,
-    Failed(String),
+    Failed(ScheduleFault),
 }
-impl From<String> for ScheduleApplyError {
-    fn from(value: String) -> Self {
-        Self::Failed(value)
+
+// Why a rule's action was not put in force.
+#[derive(Debug, thiserror::Error)]
+enum ScheduleFault {
+    #[error("servers service is not available")]
+    NoServers,
+    #[error("database is not available")]
+    NoDatabase,
+    #[error("RSS service is not available")]
+    NoRss,
+    #[error("watch folder service is not available")]
+    NoWatchFolder,
+    #[error("{0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error("{0}")]
+    Store(#[from] crate::StateError),
+    #[error("{0}")]
+    WatchFolder(#[from] WatchFolderServiceError),
+    #[error("{0}")]
+    Server(Box<ServerChangeFault>),
+    #[error("{0}")]
+    Prune(#[from] PruneFault),
+    #[error("{0}")]
+    Scheduler(#[from] crate::jobs::SchedulerError),
+}
+
+impl From<ServerChangeFault> for ScheduleFault {
+    fn from(fault: ServerChangeFault) -> Self {
+        Self::Server(Box::new(fault))
     }
 }
-impl From<&str> for ScheduleApplyError {
-    fn from(value: &str) -> Self {
-        Self::Failed(value.into())
+
+impl From<ScheduleFault> for ScheduleApplyError {
+    fn from(fault: ScheduleFault) -> Self {
+        Self::Failed(fault)
     }
 }
 impl std::fmt::Display for ScheduleApplyError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Pending => formatter.write_str("schedule action pending"),
-            Self::Failed(error) => formatter.write_str(error),
+            Self::Failed(fault) => fault.fmt(formatter),
         }
     }
 }
@@ -664,8 +727,8 @@ async fn apply_schedule_action(
         && let Some(db) = services.db.clone()
         && tokio::task::spawn_blocking(move || db.get_setting("nzbget.scheduled_resume_at"))
             .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
+            .map_err(ScheduleFault::from)?
+            .map_err(ScheduleFault::from)?
             .and_then(|value| value.parse::<u64>().ok())
             .is_some_and(|at| at > 0)
     {
@@ -674,7 +737,7 @@ async fn apply_schedule_action(
     if track == Some(ScheduleTrack::Rss) {
         services
             .rss
-            .ok_or("RSS service is not available")?
+            .ok_or(ScheduleFault::NoRss)?
             .set_scheduled_paused(matches!(
                 action,
                 ScheduleAction::PauseAll | ScheduleAction::PauseRss
@@ -682,9 +745,7 @@ async fn apply_schedule_action(
         return Ok(());
     }
     if track == Some(ScheduleTrack::WatchFolder) {
-        let watch_folder = services
-            .watch_folder
-            .ok_or("watch folder service is not available")?;
+        let watch_folder = services.watch_folder.ok_or(ScheduleFault::NoWatchFolder)?;
         let pausing = matches!(
             action,
             ScheduleAction::PauseAll | ScheduleAction::PauseWatchFolderScanning
@@ -696,16 +757,15 @@ async fn apply_schedule_action(
         if result.is_err() && pausing {
             watch_folder.pause_scanning_runtime().await;
         }
-        return result.map_err(|error| ScheduleApplyError::Failed(error.to_string()));
+        return result.map_err(|error| ScheduleFault::from(error).into());
     }
     let result = match action {
-        ScheduleAction::SetServerActive { server_id, active } => {
-            services
-                .servers
-                .ok_or("servers service is not available")?
-                .set_active(server_id, active)
-                .await
-        }
+        ScheduleAction::SetServerActive { server_id, active } => services
+            .servers
+            .ok_or(ScheduleFault::NoServers)?
+            .set_active(server_id, active)
+            .await
+            .map_err(ScheduleFault::from),
         ScheduleAction::SpeedLimit { limits } => {
             apply_speed_limits(&handle, services.servers.as_ref(), limits).await
         }
@@ -713,21 +773,20 @@ async fn apply_schedule_action(
             failed,
             completed,
             cancelled,
-        } => {
-            services
-                .db
-                .ok_or("database is not available")?
-                .prune_history(failed, completed, cancelled)
-                .await
-        }
+        } => services
+            .db
+            .ok_or(ScheduleFault::NoDatabase)?
+            .prune_history(failed, completed, cancelled)
+            .await
+            .map_err(ScheduleFault::from),
         ScheduleAction::HardwareProfile { profile } => handle
             .set_scheduled_hardware_profile(Some(profile))
             .await
-            .map_err(|error| error.to_string()),
+            .map_err(ScheduleFault::from),
         other => handle
             .apply_schedule_action(other)
             .await
-            .map_err(|error| error.to_string()),
+            .map_err(ScheduleFault::from),
     };
     result.map_err(ScheduleApplyError::Failed)
 }
@@ -739,25 +798,25 @@ async fn apply_speed_limits(
     handle: &SchedulerHandle,
     servers: Option<&crate::servers::service::ServersService>,
     limits: Vec<crate::bandwidth::SpeedLimitChange>,
-) -> Result<(), String> {
-    use crate::bandwidth::SpeedTarget;
+) -> Result<(), ScheduleFault> {
     for limit in limits {
         match limit.target {
-            SpeedTarget::Global => handle
-                .apply_schedule_action(ScheduleAction::SpeedLimit {
-                    limits: vec![limit],
-                })
-                .await
-                .map_err(|error| error.to_string())?,
+            SpeedTarget::Global => {
+                handle
+                    .apply_schedule_action(ScheduleAction::SpeedLimit {
+                        limits: vec![limit],
+                    })
+                    .await?
+            }
             SpeedTarget::Egress(egress_id) => {
                 servers
-                    .ok_or("servers service is not available")?
+                    .ok_or(ScheduleFault::NoServers)?
                     .set_egress_speed_limit(egress_id, limit.bytes_per_sec)
                     .await?
             }
             SpeedTarget::Server(server_id) => {
                 servers
-                    .ok_or("servers service is not available")?
+                    .ok_or(ScheduleFault::NoServers)?
                     // A provider's limit of 0 is no limit; a rule that would
                     // close one is refused when it is saved.
                     .set_server_speed_limit(server_id, limit.bytes_per_sec.unwrap_or(0))

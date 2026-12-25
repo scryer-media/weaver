@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::Read;
 use std::path::Path;
 
 use chrono::{SecondsFormat, Utc};
@@ -17,6 +16,7 @@ use weaver_server_core::ingest::{self, SubmissionOptions, SubmitNzbError};
 use weaver_server_core::jobs::{DuplicateMode, JobId, JobStatus, SubmissionOrigin};
 use weaver_server_core::settings::Config;
 use weaver_server_core::{Pipeline, SchedulerHandle};
+use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
@@ -29,19 +29,27 @@ pub(crate) async fn run(
     report_ack_path: Option<&Path>,
     force: bool,
     data_dir: &Path,
-    intermediate_dir: &Path,
-    complete_dir: &Path,
+    intermediate_dir: &Location,
+    complete_dir: &Location,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if report_ack_path.is_some() && report_path.is_none() {
         return Err("--report-ack requires --report".into());
     }
-    let effective_intermediate_dir = output.unwrap_or(intermediate_dir);
+    let effective_intermediate_dir = output.map_or_else(
+        || intermediate_dir.clone(),
+        |named| {
+            named
+                .to_str()
+                .map_or_else(|| Location::local(named), Location::from_text)
+        },
+    );
 
-    let nzb_bytes = std::fs::read(nzb_path)?;
+    let mut nzb_bytes = Vec::new();
+    super::open(nzb_path)?.read_to_end(&mut nzb_bytes)?;
     info!(path = %nzb_path.display(), force, "starting standalone NZB submission");
 
     let (profile, late_classification) =
-        weaver_server_core::runtime::detect_system_profile(data_dir).await;
+        weaver_server_core::runtime::detect_system_profile(&Location::local(data_dir)).await;
     let wiring::RuntimeContext { profile, backlog } = wiring::build_runtime_context(profile);
 
     // Build the NNTP client from capability values validated when servers were saved.
@@ -60,11 +68,18 @@ pub(crate) async fn run(
     let proxy_db = db.clone();
     let runtime_handle = tokio::runtime::Handle::current();
     let proxy_policy = std::sync::Arc::clone(&server_transfer_policy);
+    let allowance = weaver_server_core::HardwareProfile::resolve(config.hardware_profile, &profile)
+        .tuning(
+            &profile,
+            weaver_server_core::Reservations::webrtc(config.torrent.webrtc),
+        )
+        .i2p;
     let proxies = tokio::task::spawn_blocking(move || {
-        weaver_server_core::proxies::ProxyRuntime::with_quota_policy(
+        weaver_server_core::proxies::ProxyRuntime::with_limits(
             proxy_db,
             runtime_handle,
             Some(proxy_policy),
+            allowance,
         )
     })
     .await??;
@@ -112,8 +127,8 @@ pub(crate) async fn run(
                 PipelineEvent::JobCompleted { job_id, .. } => {
                     info!(job_id = job_id.0, "job completed");
                 }
-                PipelineEvent::JobFailed { job_id, error, .. } => {
-                    error!(job_id = job_id.0, error, "job failed");
+                PipelineEvent::JobFailed { job_id, failure } => {
+                    error!(job_id = job_id.0, error = %failure, "job failed");
                 }
                 _ => {}
             }
@@ -135,8 +150,8 @@ pub(crate) async fn run(
         backlog.base_bytes,
         profile,
         data_dir.to_path_buf(),
-        effective_intermediate_dir.to_path_buf(),
-        complete_dir.to_path_buf(),
+        effective_intermediate_dir,
+        complete_dir.clone(),
         total_connections,
         backlog.pending_writes_per_file,
         vec![],
@@ -330,11 +345,13 @@ fn write_report(
         completion_at,
         status: ended.status(),
     };
-    let contents = serde_json::to_vec_pretty(&report).map_err(std::io::Error::other)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(&contents)?;
-    file.write_all(b"\n")?;
-    file.sync_all()
+    let mut contents = serde_json::to_vec_pretty(&report).map_err(std::io::Error::other)?;
+    contents.push(b'\n');
+    let at = Location::local(path);
+    let file = Disk::local().open_blocking(&at, OpenMode::CreateNew)?;
+    file.write_all_at(0, &contents)?;
+    file.sync()?.noted(&at);
+    Ok(())
 }
 
 async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
@@ -343,8 +360,8 @@ async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
 
     match tokio::time::timeout(REPORT_ACK_TIMEOUT, async {
         loop {
-            match tokio::fs::metadata(path).await {
-                Ok(metadata) if metadata.is_file() => return Ok(()),
+            match Disk::local().stat(Location::local(path)).await {
+                Ok(stat) if stat.is_plain_file() => return Ok(()),
                 Ok(_) => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
@@ -354,8 +371,8 @@ async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
                         ),
                     ));
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Err(error) if error.cause() == Cause::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
             tokio::time::sleep(REPORT_ACK_POLL_INTERVAL).await;
         }
@@ -390,7 +407,7 @@ async fn wait_for_job_terminal(
                         return Ok(ended);
                     }
                 }
-                Ok(PipelineEvent::JobFailed { job_id: failed, error }) if failed == job_id => return Err(error),
+                Ok(PipelineEvent::JobFailed { job_id: failed, failure }) if failed == job_id => return Err(failure.to_string()),
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(count)) => {
                     tracing::warn!(job_id = job_id.0, count, "standalone download event receiver lagged; checking job status");
@@ -399,7 +416,7 @@ async fn wait_for_job_terminal(
             },
             _ = status_tick.tick() => match handle.get_job(job_id) {
                 Ok(job) => match &job.status {
-                    JobStatus::Failed { error } => return Err(error.clone()),
+                    JobStatus::Failed { error } => return Err(error.to_string()),
                     status => if let Some(ended) = Ended::of(status) {
                         return Ok(ended);
                     },

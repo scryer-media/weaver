@@ -18,19 +18,22 @@ use std::{
     future::Future,
     io::{self, IoSlice},
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6},
+    num::NonZeroU32,
     sync::Arc,
     task::{Context, Poll},
 };
 
 use weaver_tunnel::egress::SocketEgress;
+use weaver_tunnel::pipe::Purpose;
+use weaver_tunnel::send_buffer::{PeerSends, SendBuffer, send_bytes};
 use weaver_utp::{DefaultUtpEnvironment, PollSendToVectored, Transport, UtpStream};
 pub use weaver_utp::{
     canonical_ip_addr, canonical_socket_addr, is_message_size_error, message_size_error,
 };
 
 pub use crate::core::net::{
-    BoxFuture, DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, NoNames,
-    RecordsDeparture, Resolved, Resolver, TorrentNaming,
+    BoxFuture, DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, NoI2p, NoNames,
+    OffI2p, RecordsDeparture, Resolved, Resolver, TorrentNaming, is_i2p_name, tracker_url,
 };
 pub use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 pub use crate::vectored_traits::{
@@ -164,6 +167,19 @@ pub trait SocketFactory: Send + Sync + 'static {
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>>;
 
+    /// Bind a datagram socket on `addr` as [`Self::bind_udp`] does, with a
+    /// receive buffer of `receive_buffer` bytes where the factory sets one:
+    /// the socket WebRTC reads. A factory that sets none, as a tunnel's or a
+    /// proxy's, binds it as any other.
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        let _ = receive_buffer;
+        self.bind_udp(addr)
+    }
+
     /// Bind the datagram socket uTP runs over on `addr`, with a receive
     /// buffer of `receive_buffer` bytes where the factory sets one. A factory
     /// that sets none binds it as any other.
@@ -197,10 +213,9 @@ pub trait SocketFactory: Send + Sync + 'static {
 
     /// The I2P endpoint of this route: the session's I2P peers are dialled
     /// and accepted through it, and the engine reaches I2P no other way.
-    /// None for a route with no I2P.
-    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
-        None
-    }
+    /// None for a route with no I2P. Every factory says: one that wraps
+    /// another answers as it does, so no wrapper drops the route's I2P.
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>>;
 
     /// A datagram socket bound at `local` on the network the gateway is
     /// reached on: the one a port mapper asks the gateway from. A route with
@@ -218,47 +233,11 @@ pub trait SocketFactory: Send + Sync + 'static {
     }
 }
 
-pub use crate::peer_book::I2pHash;
+pub use crate::peer_book::DestHash;
 
-/// This side of an I2P session: what peers dial to reach it. A new session
-/// (a restart of the router's, or a new route) has a new generation.
-#[derive(Clone, PartialEq, Eq)]
-pub struct I2pLocal {
-    /// Raised by each new session.
-    pub generation: u64,
-    /// The full destination, base64 as I2P writes it: what a tracker is
-    /// told in `ip=`.
-    pub destination: Arc<str>,
-    /// The destination's hash: what peers are told of it.
-    pub hash: I2pHash,
-}
-
-// A destination is never written: a log names its generation.
-impl std::fmt::Debug for I2pLocal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("I2pLocal")
-            .field("generation", &self.generation)
-            .finish_non_exhaustive()
-    }
-}
-
-/// An I2P session the route keeps: the one way the engine reaches I2P
-/// peers. The engine never dials I2P itself.
-pub trait I2pEndpoint: Send + Sync + 'static {
-    /// This side of the session, None while it has none (not yet open, or
-    /// lost).
-    fn local(&self) -> tokio::sync::watch::Receiver<Option<I2pLocal>>;
-
-    /// A stream to the destination whose hash is `to`.
-    fn connect(
-        &self,
-        to: I2pHash,
-    ) -> BoxFuture<'_, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>>;
-
-    /// The next stream a peer opened, with the hash of its destination.
-    fn accept(&self)
-    -> BoxFuture<'_, io::Result<((BoxAsyncReadVectored, BoxAsyncWrite), I2pHash)>>;
-}
+/// The route's I2P leg: the session's I2P peers are dialled and accepted
+/// through it alone. The engine never dials I2P itself.
+pub use weaver_tunnel::i2p::I2pLeg;
 
 impl std::fmt::Debug for dyn SocketFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -644,36 +623,32 @@ impl Transport for DatagramTransport {
         self.0.recv_many_most()
     }
 
-    // The datagrams of one call the DHT takes are handed to it; the rest
-    // close up in their order.
+    // The datagrams of one call for the DHT or WebRTC are handed over; those
+    // for uTP close up in their order. All of them count in uTP's read, so
+    // the call returns even when it keeps none.
     fn poll_recv_many(
         &self,
         cx: &mut Context<'_>,
         into: &mut [weaver_utp::Received],
         spill: &mut [u8],
-    ) -> Poll<io::Result<usize>> {
-        loop {
-            let got = std::task::ready!(self.0.poll_recv_many(cx, into, spill))?;
-            let Some(tap) = &self.1 else {
-                return Poll::Ready(Ok(got));
-            };
-            let mut kept = 0;
-            for i in 0..got {
-                let entry = &into[i];
-                // One that reads as long as `spill` is not whole, and no
-                // message for the DHT.
-                if entry.len < spill.len()
-                    && tap.take_split(&entry.head, spill, entry.len, entry.from)
-                {
-                    continue;
-                }
-                into.swap(kept, i);
-                kept += 1;
+    ) -> Poll<io::Result<weaver_utp::ReceivedMany>> {
+        let read = std::task::ready!(self.0.poll_recv_many(cx, into, spill))?;
+        let Some(tap) = &self.1 else {
+            return Poll::Ready(Ok(weaver_utp::ReceivedMany { kept: read, read }));
+        };
+        let mut kept = 0;
+        for i in 0..read {
+            let entry = &into[i];
+            // One that reads as long as `spill` is not whole, and no
+            // message for the DHT.
+            if entry.len < spill.len() && tap.take_split(&entry.head, spill, entry.len, entry.from)
+            {
+                continue;
             }
-            if kept > 0 {
-                return Poll::Ready(Ok(kept));
-            }
+            into.swap(kept, i);
+            kept += 1;
         }
+        Poll::Ready(Ok(weaver_utp::ReceivedMany { kept, read }))
     }
 }
 
@@ -707,6 +682,18 @@ impl UtpSocket {
 /// wraps this and hands the session the wrapper.
 pub struct KernelSockets {
     egress: SocketEgress,
+    // Set where the TCP sockets are a session's peers: each asks for the
+    // send buffer in force, and what it got and waited on is added here.
+    sends: Option<Arc<PeerSends>>,
+}
+
+// What a datagram socket is bound for: the kernel's defaults, or a receive
+// buffer of its own, for uTP or another reader.
+#[derive(Clone, Copy)]
+enum Datagrams {
+    Plain,
+    Buffered(usize),
+    Utp(usize),
 }
 
 impl KernelSockets {
@@ -717,7 +704,25 @@ impl KernelSockets {
             Some(name) => SocketEgress::existing_interface(name)?,
             None => SocketEgress::System,
         };
-        Ok(Self { egress })
+        Ok(Self {
+            egress,
+            sends: None,
+        })
+    }
+
+    /// These sockets as a session's peer sockets: each TCP one asks for the
+    /// send buffer the settings give torrent peers, and `sends` counts what
+    /// it got and what its writes waited on.
+    pub fn counting(mut self, sends: Arc<PeerSends>) -> Self {
+        self.sends = Some(sends);
+        self
+    }
+
+    // The send buffer a TCP socket opened now asks for.
+    fn send_buffer(&self) -> Option<NonZeroU32> {
+        self.sends
+            .as_ref()
+            .and_then(|_| send_bytes(&Purpose::Torrent))
     }
 
     // Whether a bind at `addr` opens a socket for each family, IPv6 alone at
@@ -749,6 +754,18 @@ impl KernelSockets {
         self.egress.bind_udp_reusing(addr, reuse)
     }
 
+    // As `kernel_udp`, with a receive buffer of `receive_buffer` bytes.
+    fn kernel_buffered_udp(
+        &self,
+        addr: SocketAddr,
+        reuse: bool,
+        receive_buffer: usize,
+    ) -> io::Result<KernelUdp> {
+        let (socket, dual_stack) = self.bound_udp(addr, reuse)?;
+        crate::udp_options::set_receive_buffer(&socket, addr, receive_buffer);
+        KernelUdp::registered(socket, dual_stack)
+    }
+
     // A datagram socket at `addr` as `kernel_udp` binds it, set for uTP
     // with a receive buffer of `receive_buffer` bytes, and left for uTP to
     // register with the runtime its I/O runs on.
@@ -763,16 +780,14 @@ impl KernelSockets {
         KernelUdp::unregistered(socket, dual_stack)
     }
 
-    // The datagram sockets at `addr`, each set for uTP with a receive buffer
-    // of `utp` bytes when it holds one.
-    fn datagrams(
-        &self,
-        addr: SocketAddr,
-        utp: Option<usize>,
-    ) -> io::Result<Arc<dyn DatagramSocket>> {
-        let bind = |at, reuse| match utp {
-            Some(receive_buffer) => self.kernel_utp(at, reuse, receive_buffer),
-            None => self.kernel_udp(at, reuse),
+    // The datagram sockets at `addr`, each bound for `made`.
+    fn datagrams(&self, addr: SocketAddr, made: Datagrams) -> io::Result<Arc<dyn DatagramSocket>> {
+        let bind = |at, reuse| match made {
+            Datagrams::Plain => self.kernel_udp(at, reuse),
+            Datagrams::Buffered(receive_buffer) => {
+                self.kernel_buffered_udp(at, reuse, receive_buffer)
+            }
+            Datagrams::Utp(receive_buffer) => self.kernel_utp(at, reuse, receive_buffer),
         };
         if !self.paired(addr) {
             return Ok(Arc::new(bind(addr, reuses(addr))?));
@@ -841,6 +856,11 @@ fn bind_pair<T>(
 }
 
 impl SocketFactory for KernelSockets {
+    // The host's own sockets reach no I2P.
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -850,12 +870,8 @@ impl SocketFactory for KernelSockets {
                 clippy::disallowed_methods,
                 reason = "the kernel's own route dials from its device, or the host's"
             )]
-            let stream = self.egress.connect(addr).await?;
-            let (read, write) = stream.into_split();
-            Ok((
-                Box::new(read) as BoxAsyncReadVectored,
-                Box::new(write) as BoxAsyncWrite,
-            ))
+            let (stream, sized) = self.egress.connect(addr, self.send_buffer()).await?;
+            Ok(peer_halves(stream, sized, self.sends.as_ref()))
         })
     }
 
@@ -869,11 +885,13 @@ impl SocketFactory for KernelSockets {
                     clippy::disallowed_methods,
                     reason = "the kernel's own route listens on its device, or the host's"
                 )]
-                let listener =
-                    tokio::net::TcpListener::from_std(self.egress.listen_tcp(at, reuse)?)?;
+                let (listener, sized) = self.egress.listen_tcp(at, reuse, self.send_buffer())?;
+                let listener = tokio::net::TcpListener::from_std(listener)?;
                 Ok(KernelListener {
                     local: listener.local_addr()?,
                     listener,
+                    sized,
+                    sends: self.sends.clone(),
                 })
             };
             if !self.paired(addr) {
@@ -888,7 +906,15 @@ impl SocketFactory for KernelSockets {
         &'a self,
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
-        Box::pin(async move { self.datagrams(addr, None) })
+        Box::pin(async move { self.datagrams(addr, Datagrams::Plain) })
+    }
+
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        Box::pin(async move { self.datagrams(addr, Datagrams::Buffered(receive_buffer)) })
     }
 
     fn bind_utp<'a>(
@@ -896,7 +922,7 @@ impl SocketFactory for KernelSockets {
         addr: SocketAddr,
         receive_buffer: usize,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
-        Box::pin(async move { self.datagrams(addr, Some(receive_buffer)) })
+        Box::pin(async move { self.datagrams(addr, Datagrams::Utp(receive_buffer)) })
     }
 
     // The port mapper asks the gateway from a socket of its own, bound as
@@ -909,17 +935,40 @@ impl SocketFactory for KernelSockets {
     }
 }
 
+// The halves of a peer's socket, which got `sized` of the send buffer it
+// asked for; counted in `sends`, when they are.
+fn peer_halves(
+    stream: tokio::net::TcpStream,
+    sized: Option<SendBuffer>,
+    sends: Option<&Arc<PeerSends>>,
+) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
+    let (read, write) = stream.into_split();
+    let write: BoxAsyncWrite = match sends {
+        Some(sends) => {
+            sends.opened(sized);
+            sends.watch(write)
+        }
+        None => Box::new(write),
+    };
+    (Box::new(read), write)
+}
+
 struct KernelListener {
     listener: tokio::net::TcpListener,
     local: SocketAddr,
+    // What the listener got of the send buffer it asked for, which each
+    // connection it accepts has.
+    sized: Option<SendBuffer>,
+    sends: Option<Arc<PeerSends>>,
 }
 
 impl KernelListener {
     // The next peer, an IPv4 one on a socket that takes both families
     // named by its IPv4 address.
-    async fn take(&self) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {
+    async fn take(&self) -> io::Result<(SocketAddr, BoxAsyncReadVectored, BoxAsyncWrite)> {
         let (stream, peer) = self.listener.accept().await?;
-        Ok((stream, canonical_socket_addr(peer)))
+        let (read, write) = peer_halves(stream, self.sized, self.sends.as_ref());
+        Ok((canonical_socket_addr(peer), read, write))
     }
 }
 
@@ -931,15 +980,7 @@ impl StreamListener for KernelListener {
     fn accept<'a>(
         &'a self,
     ) -> BoxFuture<'a, io::Result<(SocketAddr, BoxAsyncReadVectored, BoxAsyncWrite)>> {
-        Box::pin(async move {
-            let (stream, peer) = self.take().await?;
-            let (read, write) = stream.into_split();
-            Ok((
-                peer,
-                Box::new(read) as BoxAsyncReadVectored,
-                Box::new(write) as BoxAsyncWrite,
-            ))
-        })
+        Box::pin(self.take())
     }
 }
 
@@ -958,16 +999,10 @@ impl StreamListener for PairedListener {
         &'a self,
     ) -> BoxFuture<'a, io::Result<(SocketAddr, BoxAsyncReadVectored, BoxAsyncWrite)>> {
         Box::pin(async move {
-            let (stream, peer) = tokio::select! {
-                accepted = self.v6.take() => accepted?,
-                accepted = self.v4.take() => accepted?,
-            };
-            let (read, write) = stream.into_split();
-            Ok((
-                peer,
-                Box::new(read) as BoxAsyncReadVectored,
-                Box::new(write) as BoxAsyncWrite,
-            ))
+            tokio::select! {
+                accepted = self.v6.take() => accepted,
+                accepted = self.v4.take() => accepted,
+            }
         })
     }
 }
@@ -993,6 +1028,20 @@ impl PairedUdp {
             SocketAddr::V4(_) => (&self.v4, target),
         }
     }
+
+    // The socket for the first of `parts`, and those from it on that go out
+    // on it.
+    fn same_family<'a>(
+        &self,
+        parts: &'a [(usize, SocketAddr)],
+    ) -> (&KernelUdp, &'a [(usize, SocketAddr)]) {
+        let (socket, _) = self.toward(parts[0].1);
+        let same = parts
+            .iter()
+            .take_while(|(_, target)| std::ptr::eq(self.toward(*target).0, socket))
+            .count();
+        (socket, &parts[..same])
+    }
 }
 
 impl DatagramSocket for PairedUdp {
@@ -1016,7 +1065,7 @@ impl DatagramSocket for PairedUdp {
                     ready = v6.readable() => { ready?; v6 }
                     ready = v4.readable() => { ready?; v4 }
                 };
-                match socket.try_recv_from(buf) {
+                match socket.try_recv(|| receive_one(socket, buf)) {
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                     received => return received,
                 }
@@ -1122,12 +1171,22 @@ impl DatagramSocket for PairedUdp {
         bytes: &[u8],
         parts: &[(usize, SocketAddr)],
     ) -> Poll<io::Result<usize>> {
-        let (socket, _) = self.toward(parts[0].1);
-        let same = parts
-            .iter()
-            .take_while(|(_, target)| std::ptr::eq(self.toward(*target).0, socket))
-            .count();
-        socket.send_many(cx, bytes, &parts[..same])
+        let (socket, same) = self.same_family(parts);
+        socket.send_many(cx, bytes, same)
+    }
+
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        let (socket, target) = self.toward(target);
+        if socket.run_most() == 1 {
+            let first = &bytes[..segment.min(bytes.len())];
+            return socket.try_send_many(first, &[(first.len(), target)]);
+        }
+        socket.try_send_run(bytes, segment, target)
+    }
+
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        let (socket, same) = self.same_family(parts);
+        socket.try_send_many(bytes, same)
     }
 
     fn recv_many_most(&self) -> usize {
@@ -1162,7 +1221,7 @@ impl DatagramSocket for PairedUdp {
 pub(crate) struct KernelUdp {
     // Registered with a runtime's reactor when it is made, or, for one uTP
     // runs over, by uTP with the runtime its I/O task runs on, once.
-    socket: std::sync::OnceLock<tokio::net::UdpSocket>,
+    socket: std::sync::OnceLock<polled::Polled>,
     // Bound and set, waiting for that registration.
     unregistered: parking_lot::Mutex<Option<std::net::UdpSocket>>,
     local: SocketAddr,
@@ -1225,14 +1284,14 @@ impl KernelUdp {
                 )),
             };
         };
-        let _ = self.socket.set(tokio::net::UdpSocket::from_std(socket)?);
+        let _ = self.socket.set(polled::Polled::new(socket)?);
         Ok(())
     }
 
     // The registered socket, while the legs it was bound through stand.
     // Every send and receive takes it at each poll, so none goes out or
     // comes in once one of them is revoked.
-    fn io(&self) -> io::Result<&tokio::net::UdpSocket> {
+    fn io(&self) -> io::Result<&polled::Polled> {
         self.gate.check()?;
         self.socket.get().ok_or_else(|| {
             io::Error::new(
@@ -1255,27 +1314,26 @@ impl KernelUdp {
         let socket = self.io()?;
         let most = spill.len();
         let tail = most.saturating_sub(head.len());
-        loop {
-            std::task::ready!(socket.poll_recv_ready(cx))?;
-            let received = socket.try_io(tokio::io::Interest::READABLE, || {
-                let mut bufs = [
-                    socket2::MaybeUninitSlice::new(as_uninit(head)),
-                    socket2::MaybeUninitSlice::new(as_uninit(&mut spill[..tail])),
-                ];
-                socket2::SockRef::from(socket).recv_from_vectored(&mut bufs)
-            });
-            match received {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) => return Poll::Ready(Err(error)),
-                Ok((len, flags, from)) => {
-                    let from = from.as_socket().ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "a datagram from no IP address")
-                    })?;
-                    let len = if flags.is_truncated() { most } else { len };
-                    return Poll::Ready(Ok((len, canonical_socket_addr(from))));
-                }
-            }
-        }
+        let (len, flags, from) = std::task::ready!(socket.poll_recv(cx, || {
+            let mut bufs = [
+                socket2::MaybeUninitSlice::new(as_uninit(head)),
+                socket2::MaybeUninitSlice::new(as_uninit(&mut spill[..tail])),
+            ];
+            socket2::SockRef::from(socket).recv_from_vectored(&mut bufs)
+        }))?;
+        let from = ip_sender(&from)?;
+        let len = if flags.is_truncated() { most } else { len };
+        Poll::Ready(Ok((len, canonical_socket_addr(from))))
+    }
+
+    // One datagram to `target`.
+    fn send_one(
+        &self,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+        target: SocketAddr,
+    ) -> Poll<io::Result<usize>> {
+        poll_send_one(self.io()?, cx, bytes, self.toward(target))
     }
 
     // How many datagrams one call sends on this socket.
@@ -1299,15 +1357,31 @@ impl KernelUdp {
         segment: usize,
         target: SocketAddr,
     ) -> Poll<io::Result<usize>> {
-        use std::sync::atomic::Ordering::Relaxed;
+        let (count, mut run) = self.run(bytes, segment, target)?;
+        let sent = std::task::ready!(self.io()?.poll_send(cx, &mut run));
+        Poll::Ready(self.ran(sent, count))
+    }
 
+    // [`Self::send_run`], of what the socket takes now.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        let (count, run) = self.run(bytes, segment, target)?;
+        self.ran(self.io()?.try_send(run), count)
+    }
+
+    // How many datagrams of a run one call carries, and that call.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn run<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        segment: usize,
+        target: SocketAddr,
+    ) -> io::Result<(usize, impl FnMut() -> io::Result<usize> + 'a)> {
         use crate::udp_options::{SEND_RUN_BYTES, SEND_RUN_DATAGRAMS};
 
-        let Ok(size) = u16::try_from(segment) else {
-            return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
-        };
+        let size = u16::try_from(segment).map_err(|_| io::ErrorKind::InvalidInput)?;
         if size == 0 {
-            return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         let count = bytes
             .len()
@@ -1317,23 +1391,28 @@ impl KernelUdp {
         let run = &bytes[..bytes.len().min(count * segment)];
         let target: socket2::SockAddr = self.toward(target).into();
         let socket = self.io()?;
-        loop {
-            std::task::ready!(socket.poll_send_ready(cx))?;
-            match socket.try_io(tokio::io::Interest::WRITABLE, || {
-                crate::udp_options::send_run(socket, run, size, &target)
-            }) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) => {
-                    let failures = self.run_failures.load(Relaxed);
-                    self.run_failures.store(failures.saturating_add(1), Relaxed);
-                    return Poll::Ready(Err(error));
+        Ok((count, move || {
+            crate::udp_options::send_run(socket, run, size, &target)
+        }))
+    }
+
+    // What became of a run of `count`, and what it says of the device.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn ran(&self, sent: io::Result<usize>, count: usize) -> io::Result<usize> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let failures = self.run_failures.load(Relaxed);
+        match sent {
+            // No room, which says nothing of the device.
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
+            Err(error) => {
+                self.run_failures.store(failures.saturating_add(1), Relaxed);
+                Err(error)
+            }
+            Ok(_) => {
+                if failures != 0 {
+                    self.run_failures.store(0, Relaxed);
                 }
-                Ok(_) => {
-                    if self.run_failures.load(Relaxed) != 0 {
-                        self.run_failures.store(0, Relaxed);
-                    }
-                    return Poll::Ready(Ok(count));
-                }
+                Ok(count)
             }
         }
     }
@@ -1348,9 +1427,13 @@ impl KernelUdp {
         target: SocketAddr,
     ) -> Poll<io::Result<usize>> {
         let first = &bytes[..segment.min(bytes.len())];
-        self.io()?
-            .poll_send_to(cx, first, self.toward(target))
-            .map_ok(|_| 1)
+        self.send_one(cx, first, target).map_ok(|_| 1)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        let first = &bytes[..segment.min(bytes.len())];
+        self.try_send_many(first, &[(first.len(), target)])
     }
 
     // `most` where the host has calls for several datagrams, else 1.
@@ -1372,26 +1455,35 @@ impl KernelUdp {
         bytes: &[u8],
         parts: &[(usize, SocketAddr)],
     ) -> Poll<io::Result<usize>> {
+        let mut many = self.many(bytes, parts)?;
+        self.io()?.poll_send(cx, &mut many)
+    }
+
+    // [`Self::send_many`], of what the socket takes now.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        self.io()?.try_send(self.many(bytes, parts)?)
+    }
+
+    // The call for as many datagrams, from the first, as one call carries.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn many<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        parts: &[(usize, SocketAddr)],
+    ) -> io::Result<impl FnMut() -> io::Result<usize> + 'a> {
         use crate::udp_options::SEND_MANY_DATAGRAMS;
 
         let count = parts.len().min(SEND_MANY_DATAGRAMS);
         if count == 0 {
-            return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut named = [(0, self.local); SEND_MANY_DATAGRAMS];
         for (to, (len, target)) in named.iter_mut().zip(&parts[..count]) {
             *to = (*len, self.toward(*target));
         }
         let socket = self.io()?;
-        loop {
-            std::task::ready!(socket.poll_send_ready(cx))?;
-            match socket.try_io(tokio::io::Interest::WRITABLE, || {
-                crate::udp_options::send_many(socket, bytes, &named[..count])
-            }) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                sent => return Poll::Ready(sent),
-            }
-        }
+        Ok(move || crate::udp_options::send_many(socket, bytes, &named[..count]))
     }
 
     // A host with no call for several datagrams sends the first alone.
@@ -1405,9 +1497,18 @@ impl KernelUdp {
         let Some((len, target)) = parts.first() else {
             return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
         };
-        self.io()?
-            .poll_send_to(cx, &bytes[..*len], self.toward(*target))
-            .map_ok(|_| 1)
+        self.send_one(cx, &bytes[..*len], *target).map_ok(|_| 1)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        let Some(&(len, target)) = parts.first() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let target = self.toward(target).into();
+        let socket = self.io()?;
+        socket.try_send(|| socket2::SockRef::from(socket).send_to(&bytes[..len], &target))?;
+        Ok(1)
     }
 
     // The datagrams that wait, read in one system call into `into`'s
@@ -1422,21 +1523,13 @@ impl KernelUdp {
         spill: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         let socket = self.io()?;
-        loop {
-            std::task::ready!(socket.poll_recv_ready(cx))?;
-            match socket.try_io(tokio::io::Interest::READABLE, || {
-                crate::udp_options::recv_many(socket, into, spill)
-            }) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) => return Poll::Ready(Err(error)),
-                Ok(got) => {
-                    for entry in &mut into[..got] {
-                        entry.from = canonical_socket_addr(entry.from);
-                    }
-                    return Poll::Ready(Ok(got));
-                }
-            }
+        let got = std::task::ready!(
+            socket.poll_recv(cx, || crate::udp_options::recv_many(socket, into, spill))
+        )?;
+        for entry in &mut into[..got] {
+            entry.from = canonical_socket_addr(entry.from);
         }
+        Poll::Ready(Ok(got))
     }
 
     // A host with no call for several datagrams is never asked for them.
@@ -1485,22 +1578,38 @@ pub fn utp_datagrams(
 /// entered now and used as the plain socket it is: it stops when a leg it
 /// was bound through is revoked.
 pub fn leg_datagrams(bound: weaver_tunnel::pipe::LocalUdp) -> io::Result<Arc<dyn DatagramSocket>> {
+    bound.socket.set_nonblocking(true)?;
+    let local = bound.socket.local_addr()?;
     Ok(Arc::new(LegUdp {
-        socket: tokio::net::UdpSocket::from_std(bound.socket)?,
+        local,
+        socket: polled::Polled::new(bound.socket)?,
         gate: bound.gate,
     }))
 }
 
+/// [`leg_datagrams`], bound at `requested`, with a receive buffer of
+/// `receive_buffer` bytes as far as the host allows, as
+/// [`SocketFactory::bind_buffered_udp`] asks.
+pub fn buffered_leg_datagrams(
+    bound: weaver_tunnel::pipe::LocalUdp,
+    requested: SocketAddr,
+    receive_buffer: usize,
+) -> io::Result<Arc<dyn DatagramSocket>> {
+    crate::udp_options::set_receive_buffer(&bound.socket, requested, receive_buffer);
+    leg_datagrams(bound)
+}
+
 // A plain kernel datagram socket behind its legs' gate.
 struct LegUdp {
-    socket: tokio::net::UdpSocket,
+    socket: polled::Polled,
+    local: SocketAddr,
     gate: weaver_tunnel::pipe::LegGate,
 }
 
 impl LegUdp {
     // The socket, while the legs it was bound through stand. Every send and
     // receive takes it at each poll.
-    fn io(&self) -> io::Result<&tokio::net::UdpSocket> {
+    fn io(&self) -> io::Result<&polled::Polled> {
         self.gate.check()?;
         Ok(&self.socket)
     }
@@ -1512,9 +1621,7 @@ impl DatagramSocket for LegUdp {
     }
 
     fn bind_addr(&self) -> SocketAddr {
-        self.socket
-            .local_addr()
-            .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)))
+        self.local
     }
 
     fn recv_from<'a>(
@@ -1538,61 +1645,80 @@ impl DatagramSocket for LegUdp {
         buf: &[u8],
         target: SocketAddr,
     ) -> Poll<io::Result<usize>> {
-        self.io()?.poll_send_to(cx, buf, target)
+        poll_send_one(self.io()?, cx, buf, target)
     }
 }
 
-// One datagram from `socket`, waited for as tokio's own `recv_from` waits,
-// alongside any number of other tasks, with `gate` checked before every try:
-// none is taken once a leg the socket was bound through is revoked.
+// One datagram from `socket`, waited for alongside any number of other
+// tasks, with `gate` checked before every try: none is taken once a leg the
+// socket was bound through is revoked.
 async fn gated_recv_from(
-    socket: &tokio::net::UdpSocket,
+    socket: &polled::Polled,
     gate: &weaver_tunnel::pipe::LegGate,
     buf: &mut [u8],
 ) -> io::Result<(usize, SocketAddr)> {
     socket
-        .async_io(
-            tokio::io::Interest::READABLE | tokio::io::Interest::ERROR,
-            || {
-                gate.check()?;
-                let (len, from) = socket2::SockRef::from(socket).recv_from(as_uninit(&mut *buf))?;
-                let from = from.as_socket().ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "a datagram from no IP address")
-                })?;
-                Ok((len, from))
-            },
-        )
-        .await
-}
-
-// One datagram to `target` on `socket`, waited for as tokio's own `send_to`
-// waits, alongside any number of other tasks, with `gate` checked before
-// every try: none goes out once a leg the socket was bound through is
-// revoked.
-async fn gated_send_to(
-    socket: &tokio::net::UdpSocket,
-    gate: &weaver_tunnel::pipe::LegGate,
-    buf: &[u8],
-    target: SocketAddr,
-) -> io::Result<usize> {
-    socket
-        .async_io(tokio::io::Interest::WRITABLE, || {
+        .recv(|| {
             gate.check()?;
-            socket2::SockRef::from(socket).send_to(buf, &target.into())
+            receive_one(socket, buf)
         })
         .await
 }
 
-/// Datagrams the kernel sockets sent from slices, each in one system call.
+// One datagram to `target` on `socket`, waited for alongside any number of
+// other tasks, with `gate` checked before every try: none goes out once a
+// leg the socket was bound through is revoked.
+async fn gated_send_to(
+    socket: &polled::Polled,
+    gate: &weaver_tunnel::pipe::LegGate,
+    buf: &[u8],
+    target: SocketAddr,
+) -> io::Result<usize> {
+    let target = target.into();
+    socket
+        .send(|| {
+            gate.check()?;
+            socket2::SockRef::from(socket).send_to(buf, &target)
+        })
+        .await
+}
+
+// One datagram to `target` on `socket`, for the one task that waits so.
+fn poll_send_one(
+    socket: &polled::Polled,
+    cx: &mut Context<'_>,
+    bytes: &[u8],
+    target: SocketAddr,
+) -> Poll<io::Result<usize>> {
+    let target = target.into();
+    socket.poll_send(cx, || {
+        socket2::SockRef::from(socket).send_to(bytes, &target)
+    })
+}
+
 #[cfg(test)]
-pub(crate) static VECTORED_SENDS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Datagrams the kernel sockets sent from slices on this thread, each
+    /// in one system call.
+    pub(crate) static VECTORED_SENDS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 impl KernelSockets {
     /// A datagram socket at `addr`, bound at once, as the kernel socket it is.
     pub(crate) fn bind_kernel_udp(&self, addr: SocketAddr) -> io::Result<Arc<KernelUdp>> {
         self.kernel_udp(addr, reuses(addr)).map(Arc::new)
+    }
+
+    /// [`Self::bind_kernel_udp`], with a receive buffer of `receive_buffer`.
+    pub(crate) fn bind_kernel_buffered_udp(
+        &self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> io::Result<Arc<KernelUdp>> {
+        self.kernel_buffered_udp(addr, reuses(addr), receive_buffer)
+            .map(Arc::new)
     }
 
     /// [`Self::bind_kernel_udp`], set for uTP with `receive_buffer`.
@@ -1611,13 +1737,29 @@ impl KernelSockets {
 impl KernelUdp {
     /// A datagram already waiting, without waiting for one.
     pub(crate) fn try_recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        self.io()?.try_recv_from(buf)
+        let socket = self.io()?;
+        socket.try_recv(|| receive_one(socket, buf))
     }
 
     /// The kernel socket itself.
-    pub(crate) fn socket(&self) -> &tokio::net::UdpSocket {
+    pub(crate) fn socket(&self) -> &polled::Polled {
         self.io().expect("a registered socket")
     }
+}
+
+// One datagram read from `socket` into `buf`, and its sender.
+fn receive_one(
+    socket: &impl crate::udp_options::AsSocket,
+    buf: &mut [u8],
+) -> io::Result<(usize, SocketAddr)> {
+    let (len, from) = socket2::SockRef::from(socket).recv_from(as_uninit(buf))?;
+    Ok((len, ip_sender(&from)?))
+}
+
+// The sender the host named.
+fn ip_sender(from: &socket2::SockAddr) -> io::Result<SocketAddr> {
+    from.as_socket()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a datagram from no IP address"))
 }
 
 // `buf` as bytes a read may fill.
@@ -1674,35 +1816,27 @@ impl DatagramSocket for KernelUdp {
         buf: &[u8],
         target: SocketAddr,
     ) -> Poll<io::Result<usize>> {
-        self.io()?.poll_send_to(cx, buf, self.toward(target))
+        self.send_one(cx, buf, target)
     }
 
     // One datagram from every slice, in one system call, without joining
-    // them first. A send the kernel cannot take yet clears the socket's
-    // readiness, so the task waits for room instead of trying again at once.
+    // them first.
     fn poll_send_to_vectored(
         &self,
         cx: &mut Context<'_>,
         bufs: &[IoSlice<'_>],
         target: SocketAddr,
     ) -> Poll<io::Result<usize>> {
-        let target = self.toward(target);
+        let target = self.toward(target).into();
         let socket = self.io()?;
-        loop {
-            std::task::ready!(socket.poll_send_ready(cx))?;
-            match socket.try_io(tokio::io::Interest::WRITABLE, || {
-                socket2::SockRef::from(socket).send_to_vectored(bufs, &target.into())
-            }) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                sent => {
-                    #[cfg(test)]
-                    if sent.is_ok() {
-                        VECTORED_SENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    return Poll::Ready(sent);
-                }
-            }
+        let sent = std::task::ready!(socket.poll_send(cx, || {
+            socket2::SockRef::from(socket).send_to_vectored(bufs, &target)
+        }));
+        #[cfg(test)]
+        if sent.is_ok() {
+            VECTORED_SENDS.with(|sent| sent.set(sent.get() + 1));
         }
+        Poll::Ready(sent)
     }
 
     fn spreads_streams(&self) -> bool {
@@ -1749,6 +1883,14 @@ impl DatagramSocket for KernelUdp {
         self.send_run(cx, bytes, segment, target)
     }
 
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        self.try_send_run(bytes, segment, target)
+    }
+
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        self.try_send_many(bytes, parts)
+    }
+
     // One datagram from every slice, as the vectored send above, under the
     // socket's lock for sends that test the path's size. A probe to an IPv4
     // peer goes with don't-fragment on, switched off again before the lock
@@ -1771,28 +1913,20 @@ impl DatagramSocket for KernelUdp {
             }
             SocketAddr::V6(_) => crate::udp_options::Family::V6,
         };
-        let target = self.toward(target);
+        let target = self.toward(target).into();
         let socket = self.io()?;
-        loop {
-            std::task::ready!(socket.poll_send_ready(cx))?;
-            let sent = {
-                let _held = self.size_sends.lock();
-                socket.try_io(tokio::io::Interest::WRITABLE, || {
-                    let send =
-                        || socket2::SockRef::from(socket).send_to_vectored(bufs, &target.into());
-                    match fragmenting {
-                        Fragmenting::Never => crate::udp_options::send_probe(socket, family, send),
-                        Fragmenting::Allowed => send(),
-                    }
-                })
-            };
-            match sent {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                sent => return Poll::Ready(sent),
+        socket.poll_send(cx, || {
+            let _held = self.size_sends.lock();
+            let send = || socket2::SockRef::from(socket).send_to_vectored(bufs, &target);
+            match fragmenting {
+                Fragmenting::Never => crate::udp_options::send_probe(socket, family, send),
+                Fragmenting::Allowed => send(),
             }
-        }
+        })
     }
 }
+
+mod polled;
 
 #[cfg(test)]
 mod mapped_endpoint_tests;
@@ -1912,6 +2046,31 @@ mod tests {
             assert_eq!(&got, b"hi");
         }
     }
+
+    // A session's peers over the kernel's sockets, dialed and accepted, ask
+    // for the send buffer in force and are counted; sockets that are no
+    // session's peers ask for none.
+    #[tokio::test]
+    async fn a_sessions_peers_ask_for_the_send_buffer_and_other_sockets_do_not() {
+        const ASKED: u32 = 64 * 1024;
+        weaver_tunnel::send_buffer::set_torrent_send_bytes(ASKED);
+        let sends = std::sync::Arc::new(super::PeerSends::default());
+        let counting = KernelSockets::new(None).unwrap().counting(sends.clone());
+        let plain = KernelSockets::new(None).unwrap();
+        assert_eq!(plain.send_buffer(), None);
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        for sockets in [&plain, &counting] {
+            let listener = sockets.listen_tcp(loopback).await.unwrap();
+            let _dialed = sockets.connect_tcp(listener.local_addr()).await.unwrap();
+            let _accepted = listener.accept().await.unwrap();
+        }
+        let totals = sends.totals();
+        assert_eq!((totals.granted, totals.capped, totals.failed), (2, 0, 0));
+        assert_eq!(
+            (totals.smallest, totals.largest),
+            (Some(ASKED), Some(ASKED))
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1977,6 +2136,110 @@ mod pair_tests {
                 on - off
             );
         }
+    }
+
+    // A call returns after one read of the socket and says how many datagrams
+    // that read took, however few of them are for uTP: WebRTC's cannot hold
+    // uTP's loop from its limit, after which the streams send.
+    #[test]
+    fn webrtc_datagrams_count_in_a_read_that_keeps_none_for_utp() {
+        use std::sync::{Arc, Mutex};
+        use std::task::{Context, Poll, Waker};
+
+        use weaver_utp::{Received, ReceivedMany, Transport as _};
+
+        #[derive(Default)]
+        struct Capture(Mutex<Vec<Vec<u8>>>);
+        impl super::DatagramTap for Capture {
+            fn take(&self, head: &[u8], tail: &[u8], _: SocketAddr) {
+                self.0.lock().unwrap().push([head, tail].concat());
+            }
+        }
+        // Every datagram given waits before a call.
+        struct Given(Mutex<std::collections::VecDeque<Vec<u8>>>);
+        impl DatagramSocket for Given {
+            fn bind_addr(&self) -> SocketAddr {
+                ([127, 0, 0, 1], 9000).into()
+            }
+            fn recv_from<'a>(
+                &'a self,
+                _: &'a mut [u8],
+            ) -> super::BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+                unreachable!()
+            }
+            fn send_to<'a>(
+                &'a self,
+                _: &'a [u8],
+                _: SocketAddr,
+            ) -> super::BoxFuture<'a, io::Result<usize>> {
+                unreachable!()
+            }
+            fn poll_send_to(
+                &self,
+                _: &mut Context<'_>,
+                _: &[u8],
+                _: SocketAddr,
+            ) -> Poll<io::Result<usize>> {
+                unreachable!()
+            }
+            fn poll_recv_many(
+                &self,
+                _: &mut Context<'_>,
+                into: &mut [Received],
+                _: &mut [u8],
+            ) -> Poll<io::Result<usize>> {
+                let mut waiting = self.0.lock().unwrap();
+                if waiting.is_empty() {
+                    return Poll::Pending;
+                }
+                let count = waiting.len().min(into.len());
+                for (entry, bytes) in into.iter_mut().zip(waiting.drain(..count)) {
+                    entry.head[..bytes.len()].copy_from_slice(&bytes);
+                    entry.len = bytes.len();
+                }
+                Poll::Ready(Ok(count))
+            }
+        }
+        const MOST: usize = 8;
+        let given = Arc::new(Given(Mutex::default()));
+        let tap = Arc::new(super::DhtTap::default());
+        let capture = Arc::new(Capture::default());
+        assert!(tap.rtc.set(capture.clone()).is_ok());
+        let transport = super::DatagramTransport(given.clone(), Some(tap));
+        let mut into: Vec<Received> = (0..MOST)
+            .map(|_| Received {
+                head: vec![0; 2048].into(),
+                len: 0,
+                from: given.bind_addr(),
+            })
+            .collect();
+        let mut spill = vec![0; usize::from(u16::MAX)];
+        let rtc: Vec<_> = (0..3 * MOST)
+            .map(|n| vec![23, u8::try_from(n).unwrap()])
+            .collect();
+        let utp = [vec![1, 7, 1], vec![1, 7, 2]];
+        given.0.lock().unwrap().extend(rtc.iter().cloned());
+        given.0.lock().unwrap().extend(utp.iter().cloned());
+        let mut cx = Context::from_waker(Waker::noop());
+        for reads in 1..=3 {
+            let Poll::Ready(many) = transport.poll_recv_many(&mut cx, &mut into, &mut spill) else {
+                panic!("datagrams wait");
+            };
+            let expected = ReceivedMany {
+                kept: 0,
+                read: MOST,
+            };
+            assert_eq!(many.unwrap(), expected);
+            assert_eq!(*capture.0.lock().unwrap(), rtc[..reads * MOST]);
+        }
+        let Poll::Ready(many) = transport.poll_recv_many(&mut cx, &mut into, &mut spill) else {
+            panic!("datagrams wait");
+        };
+        assert_eq!(many.unwrap(), ReceivedMany { kept: 2, read: 2 });
+        for (entry, sent) in into.iter().zip(&utp) {
+            assert_eq!(entry.head[..entry.len], sent[..]);
+        }
+        assert_eq!(capture.0.lock().unwrap().len(), rtc.len());
     }
 
     #[test]
@@ -2487,11 +2750,11 @@ mod pair_tests {
         ) -> Vec<(Option<Vec<u8>>, SocketAddr)> {
             let mut got = Vec::new();
             while got.len() < want {
-                let count = std::future::poll_fn(|cx| transport.poll_recv_many(cx, into, spill))
+                let many = std::future::poll_fn(|cx| transport.poll_recv_many(cx, into, spill))
                     .await
                     .unwrap();
-                assert!(count > 0);
-                for entry in &into[..count] {
+                assert!(many.read > 0);
+                for entry in &into[..many.kept] {
                     let bytes = (entry.len < spill.len()).then(|| {
                         let mut bytes = entry.head[..entry.len.min(2048)].to_vec();
                         bytes.extend_from_slice(&spill[..entry.len.saturating_sub(2048)]);

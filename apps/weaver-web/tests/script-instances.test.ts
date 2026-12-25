@@ -15,6 +15,9 @@ import {
   inputFromInstance,
   inputNameProblem,
   isTorrentQueueEvent,
+  readInstance,
+  readQueueEvent,
+  readScript,
   jobSchedule,
   NO_SCHEDULE,
   MAX_TIMEOUT_SECONDS,
@@ -138,6 +141,7 @@ test("instances are grouped by trigger, and the queue's by event, each in run or
       runOrder: 0,
     }),
     instance("nightly", { trigger: "SCHEDULER", runOrder: 0 }),
+    instance("tidy", { trigger: "RULE", runOrder: 0 }),
   ]);
   assert.deepEqual(
     groups.map((group) => [group.id, group.instances.map((entry) => entry.id)]),
@@ -147,6 +151,7 @@ test("instances are grouped by trigger, and the queue's by event, each in run or
       ["QUEUE:NZB_DELETED", ["deleted"]],
       ["SCHEDULER", ["nightly"]],
       ["FEED", ["feed"]],
+      ["RULE", ["tidy"]],
     ],
   );
 });
@@ -154,7 +159,10 @@ test("instances are grouped by trigger, and the queue's by event, each in run or
 test("a trigger nothing runs on has no group, and an unknown queue event still has one", () => {
   assert.deepEqual(groupInstances([]), []);
   const groups = groupInstances([
-    instance("odd", { trigger: "QUEUE", queueEvent: "NZB_ARCHIVED" as never }),
+    instance("odd", {
+      trigger: "QUEUE",
+      queueEvent: readQueueEvent("NZB_ARCHIVED"),
+    }),
     instance("scan", { trigger: "SCAN" }),
   ]);
   assert.deepEqual(
@@ -169,6 +177,7 @@ test("a group's heading names the trigger, and the event for the queue", () => {
   assert.equal(triggerTitle(t, "QUEUE", null), "Queue");
   assert.equal(triggerTitle(t, "SCHEDULER", null), "Schedule");
   assert.equal(triggerTitle(t, "FEED", "NZB_ADDED"), "Feed");
+  assert.equal(triggerTitle(t, "RULE", null), "Rule");
 });
 
 test("a move trades places with the next row of the same group and sends the whole trigger", () => {
@@ -555,12 +564,27 @@ test("what is sent leaves out what the trigger has no use for", () => {
   );
 });
 
+test("a job a rule runs is sent with no event, category or schedule", () => {
+  const sent = inputFromForm({
+    ...newInstanceForm(NOTIFY),
+    trigger: "RULE",
+    queueEvent: "NZB_DELETED",
+    categories: ["tv"],
+    schedule: { times: "04:00", days: ["mon"], startup: true },
+  });
+  assert.equal(sent.trigger, "RULE");
+  assert.equal(sent.queueEvent, null);
+  assert.deepEqual(sent.categories, []);
+  assert.deepEqual(sent.schedule, NO_SCHEDULE);
+});
+
 test("only a download's triggers can be narrowed to a category", () => {
   assert.equal(categoryScoped("POST_PROCESSING"), true);
   assert.equal(categoryScoped("QUEUE"), true);
   assert.equal(categoryScoped("SCAN"), false);
   assert.equal(categoryScoped("SCHEDULER"), false);
   assert.equal(categoryScoped("FEED"), false);
+  assert.equal(categoryScoped("RULE"), false);
 });
 
 test("an instance sent back from its row keeps its secret links and changes only what was asked", () => {
@@ -755,6 +779,51 @@ test("a schedule job is saved with its run times and a job of any other trigger 
     startup: false,
   });
   assert.deepEqual(inputFromInstance(saved).schedule, saved.schedule);
+});
+
+test("a queue event is read as the daemon named it, known here or not", () => {
+  for (const event of QUEUE_EVENTS) assert.equal(readQueueEvent(event), event);
+  assert.equal(readQueueEvent("NZB_ARCHIVED"), "NZB_ARCHIVED");
+  assert.equal(readQueueEvent(""), null);
+  assert.equal(readQueueEvent(null), null);
+  const read = readInstance({
+    ...instance("odd", { trigger: "QUEUE" }),
+    queueEvent: "NZB_ARCHIVED",
+  });
+  assert.equal(inputFromInstance(read).queueEvent, "NZB_ARCHIVED");
+  const script = readScript({
+    ...NOTIFY,
+    queueEvents: ["NZB_ADDED", "NZB_ARCHIVED"],
+  });
+  assert.deepEqual(script.queueEvents, ["NZB_ADDED", "NZB_ARCHIVED"]);
+  assert.deepEqual(script.preset, NOTIFY.preset);
+});
+
+test("a trigger or an adapter this page does not know is kept, listed and told as unknown", () => {
+  const read = readInstance({
+    ...instance("odd", { categories: ["tv"] }),
+    trigger: "NEWER",
+  });
+  assert.equal(inputFromInstance(read).trigger, "NEWER");
+  // Saved again untouched, it keeps the categories it has.
+  assert.deepEqual(inputFromForm(formFromInstance(read, undefined)), {
+    ...inputFromInstance(read),
+    inputs: [],
+  });
+  assert.deepEqual(
+    groupInstances([read, instance("scan", { trigger: "SCAN" })]).map(
+      (group) => group.id,
+    ),
+    ["SCAN", "NEWER"],
+  );
+  assert.equal(triggerTitle(t, read.trigger, null), "Unknown: NEWER");
+  const script = readScript({
+    ...NOTIFY,
+    adapter: "OTHER",
+    kinds: ["QUEUE", "NEWER"],
+  });
+  assert.equal(script.adapter, "OTHER");
+  assert.deepEqual(script.kinds, ["QUEUE", "NEWER"]);
 });
 
 test("the events a server without torrents offers leave out the torrents' own, and only those", () => {

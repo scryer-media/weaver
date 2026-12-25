@@ -3,6 +3,9 @@
 
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryQueries;
+use crate::jobs::model::ActiveStatus;
+use crate::jobs::model::HistoryStatus;
+use crate::jobs::model::StoredStatus;
 use crate::jobs::persistence::CompletedHashProvenance;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
@@ -11,6 +14,7 @@ use crate::jobs::repository::JobsRepositoryQueries;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use crate::StateError;
 use crate::jobs::assembly::{DetectedArchiveIdentity, DetectedArchiveKind};
@@ -74,14 +78,14 @@ fn sample_job(id: u64) -> ActiveJob {
         nzb_hash: [0xAA; 32],
         nzb_path: PathBuf::from(format!("/tmp/test_{id}.nzb")),
         nzb_zstd: sample_nzb_zstd(),
-        output_dir: PathBuf::from(format!("/tmp/output_{id}")),
+        output_dir: Location::local(PathBuf::from(format!("/tmp/output_{id}"))),
         created_at: 1700000000 + id,
         category: None,
         metadata: vec![],
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -99,7 +103,7 @@ fn create_and_load_active_job() {
     assert_eq!(jobs.len(), 1);
     let job = &jobs[&JobId(1)];
     assert_eq!(job.nzb_path, PathBuf::from("/tmp/test_1.nzb"));
-    assert_eq!(job.status, "queued");
+    assert_eq!(job.status, StoredStatus::Known(ActiveStatus::Queued));
     assert!(job.complete_files.is_empty());
 }
 
@@ -142,7 +146,7 @@ fn create_active_job_with_file_identities_roundtrips_initial_state() {
 
     let jobs = db.load_active_jobs().unwrap();
     let job = &jobs[&JobId(1)];
-    assert_eq!(job.status, "queued");
+    assert_eq!(job.status, StoredStatus::Known(ActiveStatus::Queued));
     assert_eq!(job.file_identities.len(), 2);
     assert_eq!(job.file_identities.get(&0), Some(&identities[0]));
     assert_eq!(job.file_identities.get(&1), Some(&identities[1]));
@@ -169,11 +173,14 @@ fn complete_file_and_load() {
 fn set_status() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&sample_job(1)).unwrap();
-    db.set_active_job_status(JobId(1), "verifying", None)
+    db.set_active_job_status(JobId(1), ActiveStatus::Verifying, None)
         .unwrap();
 
     let jobs = db.load_active_jobs().unwrap();
-    assert_eq!(jobs[&JobId(1)].status, "verifying");
+    assert_eq!(
+        jobs[&JobId(1)].status,
+        StoredStatus::Known(ActiveStatus::Verifying)
+    );
 }
 
 #[test]
@@ -182,14 +189,14 @@ fn set_runtime_state_roundtrip() {
     db.create_active_job(&sample_job(1)).unwrap();
     db.set_active_job_runtime(
         JobId(1),
-        "paused",
+        ActiveStatus::Paused,
         None,
         None,
         None,
         None,
         Some(12_345.0),
         Some(67_890.0),
-        Some("queued_extract"),
+        Some(ActiveStatus::QueuedExtract),
         None,
         None,
     )
@@ -197,12 +204,12 @@ fn set_runtime_state_roundtrip() {
 
     let jobs = db.load_active_jobs().unwrap();
     let recovered = &jobs[&JobId(1)];
-    assert_eq!(recovered.status, "paused");
+    assert_eq!(recovered.status, StoredStatus::Known(ActiveStatus::Paused));
     assert_eq!(recovered.queued_repair_at_epoch_ms, Some(12_345.0));
     assert_eq!(recovered.queued_extract_at_epoch_ms, Some(67_890.0));
     assert_eq!(
-        recovered.paused_resume_status.as_deref(),
-        Some("queued_extract")
+        recovered.paused_resume_status,
+        Some(StoredStatus::Known(ActiveStatus::QueuedExtract))
     );
 }
 
@@ -238,11 +245,14 @@ fn archive_job_moves_to_history() {
     .unwrap();
 
     let history = JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
         name: "test.nzb".to_string(),
-        status: "complete".to_string(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1_000_000,
         downloaded_bytes: 1_000_000,
@@ -339,7 +349,7 @@ fn postprocessing_relocation_replaces_the_earlier_queue_destination() {
     std::fs::create_dir(&first).unwrap();
     let db = Database::open_in_memory().unwrap();
     let mut active = sample_job(1);
-    active.output_dir = first.clone();
+    active.output_dir = Location::local(first.clone());
     db.create_active_job(&active).unwrap();
     let mut context = JobExecutionContext {
         job_id: 1,
@@ -365,7 +375,8 @@ fn postprocessing_relocation_replaces_the_earlier_queue_destination() {
     )
     .unwrap();
     std::fs::write(first.join("payload.bin"), b"payload").unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&first, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&first), JobId(1))
+        .unwrap();
     std::fs::rename(&first, &relocated).unwrap();
     apply_job_directive(
         &db,
@@ -393,7 +404,7 @@ fn postprocessing_relocation_replaces_the_earlier_queue_destination() {
         relocated
     );
     assert!(crate::jobs::working_dir::is_weaver_owned_output_dir(
-        &relocated
+        &Location::local(&relocated)
     ));
     assert_eq!(
         std::fs::read(relocated.join("payload.bin")).unwrap(),
@@ -470,11 +481,14 @@ fn cancellation_archive_preserves_directives_newer_than_the_runtime_snapshot() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&sample_job(42)).unwrap();
     let history = JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 42,
         job_hash: None,
         name: "cancelled-script".into(),
-        status: "cancelled".into(),
+        status: HistoryStatus::Cancelled,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,
@@ -516,11 +530,14 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
     db.create_active_job(&sample_job(1)).unwrap();
 
     let mut history = JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
         name: "test.nzb".to_string(),
-        status: "complete".to_string(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1_000_000,
         downloaded_bytes: 1_000_000,
@@ -540,7 +557,7 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
     db.archive_job(JobId(1), &history).unwrap();
     let (_, expected_nzb_zstd) = db.load_history_job_persisted_nzb(1).unwrap().unwrap();
 
-    history.status = "failed".to_string();
+    history.status = HistoryStatus::Failed;
     history.error_message = Some("late archive rewrite".to_string());
     history.nzb_path = None;
     db.archive_job(JobId(1), &history).unwrap();
@@ -553,10 +570,13 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
 
 fn finished(job_id: u64) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("job-{job_id}.nzb"),
-        status: "complete".to_string(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1_000,
         downloaded_bytes: 1_000,
@@ -598,7 +618,6 @@ fn the_output_of_a_history_row_is_what_the_whole_row_holds() {
                 for archived_at in [None, Some(77)] {
                     id += 1;
                     let mut row = finished(id);
-                    row.status = status.to_string();
                     row.output_dir = output_dir.map(str::to_string);
                     row.protocol = protocol;
                     row.archived_at = archived_at;
@@ -607,7 +626,7 @@ fn the_output_of_a_history_row_is_what_the_whole_row_holds() {
                         row.server_attribution = Some("{}".to_string());
                     }
                     // As stored: no writer uses `odd`.
-                    db.insert_stored_job_history(&row).unwrap();
+                    db.insert_stored_job_history(&row, status).unwrap();
                 }
             }
         }
@@ -747,11 +766,14 @@ fn max_job_id_all_spans_both_tables() {
     db.create_active_job(&sample_job(5)).unwrap();
 
     let history = JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 10,
         job_hash: None,
         name: "old.nzb".to_string(),
-        status: "complete".to_string(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -898,11 +920,14 @@ fn archive_job_uses_requested_job_id_for_history_row() {
     db.archive_job(
         JobId(7),
         &JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 999,
             job_hash: None,
             name: "mismatch.nzb".to_string(),
-            status: "complete".to_string(),
+            status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,
@@ -936,11 +961,14 @@ fn late_active_state_writes_noop_after_archive() {
     db.archive_job(
         JobId(1),
         &JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 1,
             job_hash: None,
             name: "test.nzb".to_string(),
-            status: "complete".to_string(),
+            status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,
@@ -1220,11 +1248,14 @@ fn archive_job_records_that_the_job_had_a_submitted_password() {
 
     for job_id in [1, 2] {
         let history = JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,
             name: format!("test-{job_id}.nzb"),
-            status: "complete".to_string(),
+            status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1_000,
             downloaded_bytes: 1_000,
@@ -1500,7 +1531,6 @@ async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
             JobId(7),
             row.clone(),
             None,
-            None,
             incomplete.map(|paths| paths.iter().map(|path| path.to_string()).collect()),
         )
         .unwrap()
@@ -1524,7 +1554,7 @@ async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
     };
 
     let mut partial = finished(7);
-    partial.status = "partial".to_string();
+    partial.status = HistoryStatus::Partial;
     archive(&partial, Some(&["E02.mkv", "Sub/E03.mkv", "E02.mkv"]))
         .await
         .unwrap();
@@ -1548,4 +1578,197 @@ async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
     assert_eq!(among(&asked), ["E04.mkv"]);
     assert!(db.delete_job_history(7).unwrap());
     assert_eq!(stored(), 0);
+}
+
+#[test]
+fn a_send_is_kept_with_its_job_and_leaves_with_it() {
+    use crate::jobs::JobsShareSendPersistenceQueries;
+    use crate::jobs::share_send::{SendCheckpoint, SendingFile, ShareSendRow};
+    let db = Database::open_in_memory().unwrap();
+    let mut send = ShareSendRow {
+        share_id: 4,
+        dest_dir: "Media/Job".into(),
+        file: Some(SendingFile {
+            rel: "sub/film.mkv".into(),
+            checkpoint: Some(SendCheckpoint::new(vec![1, 2, 3]).unwrap()),
+        }),
+        sent: false,
+    };
+    // A job not in the queue gets no row.
+    db.save_share_send(JobId(1), &send).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
+
+    db.create_active_job(&sample_job(1)).unwrap();
+    db.save_share_send(JobId(1), &send).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), Some(send.clone()));
+    send.file = None;
+    send.sent = true;
+    db.save_share_send(JobId(1), &send).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), Some(send));
+
+    use crate::history::cache::HistoryCacheQueries;
+    // A job sent before the port was kept has none.
+    for (id, port) in [(1, Some(1445)), (2, Some(u16::MAX)), (3, None)] {
+        let output_share = Some(crate::jobs::share_send::OutputShare {
+            share_id: 4,
+            host: "nas.invalid".into(),
+            port,
+            share: "media".into(),
+            path: "Media/Job".into(),
+        });
+        let mut history = finished(id);
+        history.output_share = output_share.clone();
+        if id != 1 {
+            db.create_active_job(&sample_job(id)).unwrap();
+        }
+        // A job's move to history, and a row written on its own.
+        db.archive_job(JobId(id), &history).unwrap();
+        history.job_id = 1_000 + id;
+        db.insert_job_history(&history).unwrap();
+        for id in [id, 1_000 + id] {
+            // What the database holds, not the row kept in memory.
+            db.invalidate_job_history_cache(id);
+            assert_eq!(
+                db.get_job_history(id).unwrap().unwrap().output_share,
+                output_share
+            );
+        }
+    }
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
+}
+
+#[test]
+fn the_files_a_job_sent_are_kept_with_it_and_leave_with_it() {
+    use crate::history::queries::{SentFileAt, SentFileTotals, SentFiles};
+    use crate::jobs::JobsShareSendPersistenceQueries;
+    use crate::jobs::share_send::{OutputShare, SentFile, ShareSendRow};
+
+    let db = Database::open_in_memory().unwrap();
+    let send = ShareSendRow {
+        share_id: 4,
+        dest_dir: "Media/Job".into(),
+        file: None,
+        sent: true,
+    };
+    // More than one statement holds.
+    let files: std::sync::Arc<[SentFile]> = (0..9_000_u64)
+        .map(|at| SentFile {
+            rel_path: format!("disc/{at:05}.bin"),
+            size_bytes: at,
+        })
+        .collect();
+    let paths = |id, which, from, limit| -> Vec<(u64, String)> {
+        db.list_sent_files(id, which, from, limit)
+            .unwrap()
+            .into_iter()
+            .map(|SentFileAt { at, file }| (at, file.rel_path))
+            .collect()
+    };
+    let totals = |id| db.sent_file_totals(id).unwrap();
+    let all = SentFileTotals {
+        count: 9_000,
+        bytes: 9_000 * 8_999 / 2,
+    };
+
+    // A job not in the queue is not marked sent and lists nothing.
+    db.save_share_sent(JobId(1), &send, files.clone()).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
+    assert_eq!(totals(1), None);
+
+    for id in 1..=3 {
+        db.create_active_job(&sample_job(id)).unwrap();
+        db.save_share_sent(JobId(id), &send, files.clone()).unwrap();
+        assert_eq!(db.load_share_send(JobId(id)).unwrap(), Some(send.clone()));
+        assert_eq!(totals(id), Some(all));
+    }
+    // Written again, the list is the new one and not both.
+    db.save_share_sent(JobId(1), &send, files.clone()).unwrap();
+    assert_eq!(totals(1), Some(all));
+    assert_eq!(
+        paths(1, SentFiles::All, 8_998, 10),
+        [
+            (8_998, "disc/08998.bin".to_string()),
+            (8_999, "disc/08999.bin".to_string())
+        ]
+    );
+
+    // On its share, the entry keeps them until it is deleted.
+    let mut history = finished(1);
+    history.status = HistoryStatus::Partial;
+    history.output_share = Some(OutputShare {
+        share_id: 4,
+        host: "nas.invalid".into(),
+        port: None,
+        share: "media".into(),
+        path: "Media/Job".into(),
+    });
+    db.archive_job(JobId(1), &history).unwrap();
+    assert_eq!(totals(1), Some(all));
+    execute_sql(
+        &db,
+        "INSERT INTO job_history_incomplete_files (job_id, path) VALUES (1, 'disc/00001.bin')",
+        vec![],
+    );
+    assert_eq!(
+        paths(1, SentFiles::Whole, 0, 2),
+        [
+            (0, "disc/00000.bin".to_string()),
+            (2, "disc/00002.bin".to_string())
+        ]
+    );
+    assert!(db.delete_job_history(1).unwrap());
+    assert_eq!(totals(1), None);
+
+    // Ended without its share, or dropped from the queue: none are left.
+    db.archive_job(JobId(2), &finished(2)).unwrap();
+    assert_eq!(totals(2), None);
+    db.delete_active_job(JobId(3)).unwrap();
+    assert_eq!(totals(3), None);
+    assert_eq!(
+        fetch_i64(&db, "SELECT COUNT(*) FROM job_sent_files", vec![]),
+        0
+    );
+}
+
+#[test]
+fn every_share_send_failure_is_kept_with_its_file() {
+    use crate::history::cache::HistoryCacheQueries;
+    use crate::jobs::share_send::{ShareSendFailure, ShareSendFailureCode};
+
+    let db = Database::open_in_memory().unwrap();
+    // What the database holds, not the rows kept in memory.
+    let stored = |id| {
+        db.invalidate_job_history_cache(id);
+        db.get_job_history(id).unwrap().unwrap()
+    };
+    for (id, code) in (1..).zip(ShareSendFailureCode::ALL) {
+        let failure = Some(ShareSendFailure {
+            code: *code,
+            file: (id % 2 == 0).then(|| format!("extras/{id}.mkv")),
+        });
+        let mut history = finished(id);
+        history.status = HistoryStatus::Failed;
+        history.failure = failure.clone();
+        // A job's move to history, and a row written on its own.
+        db.create_active_job(&sample_job(id)).unwrap();
+        db.archive_job(JobId(id), &history).unwrap();
+        history.job_id = 1_000 + id;
+        db.insert_job_history(&history).unwrap();
+        for id in [id, 1_000 + id] {
+            assert_eq!(stored(id).failure, failure);
+        }
+    }
+
+    // A job that ends again keeps nothing of the failure.
+    db.create_active_job(&sample_job(2)).unwrap();
+    db.archive_job(JobId(2), &finished(2)).unwrap();
+    assert_eq!(stored(2).failure, None);
+
+    // A code a later version stored reads as none, and the row still reads.
+    execute_sql(
+        &db,
+        "UPDATE job_history SET failure_code = 'later' WHERE job_id = 4",
+        Vec::new(),
+    );
+    assert_eq!(stored(4).failure, None);
 }

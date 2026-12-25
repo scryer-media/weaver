@@ -36,16 +36,18 @@ pub enum RunKind {
     Scan,
     Scheduler,
     Feed,
+    Rule,
 }
 
 impl RunKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::PostProcessing,
         Self::Background,
         Self::Queue,
         Self::Scan,
         Self::Scheduler,
         Self::Feed,
+        Self::Rule,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -56,6 +58,7 @@ impl RunKind {
             Self::Scan => "scan",
             Self::Scheduler => "scheduler",
             Self::Feed => "feed",
+            Self::Rule => "rule",
         }
     }
 
@@ -67,6 +70,7 @@ impl RunKind {
             ScriptEventLabel::Scan => Self::Scan,
             ScriptEventLabel::Scheduler(_) => Self::Scheduler,
             ScriptEventLabel::Feed(_) => Self::Feed,
+            ScriptEventLabel::Rule => Self::Rule,
         }
     }
 }
@@ -436,7 +440,7 @@ pub(crate) async fn pruned_scripts(
     let mut scripts = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(256) {
         let sql = format!(
-            "SELECT result_json FROM script_outputs WHERE id IN ({})",
+            "SELECT result_json FROM script_outputs WHERE handler = 'script' AND id IN ({})",
             vec!["{}"; chunk.len()].join(", ")
         );
         let args = chunk.iter().cloned().map(SqlArg::Text).collect::<Vec<_>>();
@@ -630,7 +634,7 @@ impl PostProcessingRunMetricsQueries for SqlDatabase {
         self.run_sql_blocking_read(async move {
             Ok(SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT COUNT(*) AS count FROM script_event_queue WHERE state = 'queued'",
+                "SELECT COUNT(*) AS count FROM script_event_queue WHERE handler = 'script' AND state = 'queued'",
                 &[],
             )
             .await?

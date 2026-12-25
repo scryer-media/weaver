@@ -117,6 +117,9 @@ fn history_snapshot(speed: u64, bytes_downloaded: u64) -> MetricsSnapshot {
 
 fn history_job(job_id: u64, status: JobStatus) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -135,6 +138,8 @@ fn history_job(job_id: u64, status: JobStatus) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -147,6 +152,7 @@ fn history_job(job_id: u64, status: JobStatus) -> JobInfo {
         category: None,
         metadata: Default::default(),
         output_dir: None,
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

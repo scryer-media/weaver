@@ -12,6 +12,7 @@ use weaver_server_core::categories::queries::CategoriesQueries;
 use base64::Engine;
 use weaver_server_api::{SchemaContext, SystemRuntimeContext, build_schema};
 use weaver_server_core::clock::SystemClock;
+use weaver_server_core::proxies::BodyError;
 use weaver_server_core::proxies::{
     EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
@@ -23,6 +24,7 @@ use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::{
     Leaf, SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig,
 };
+use weaver_server_core::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_core::torrents::net::LegKind;
 use weaver_server_core::torrents::service::{JobEnv, TorrentService, TorrentSettings};
 use weaver_server_core::torrents::sessions::{
@@ -49,7 +51,7 @@ impl Routes for Offline {
                 names: Some(ResolvedBy::Host),
                 down: Some(
                     weaver_server_core::torrents::sessions::RouteFailure::leg_down(
-                        "offline".into(),
+                        weaver_server_core::proxies::LegDown::said("offline"),
                     ),
                 ),
                 members: Vec::new(),
@@ -61,32 +63,40 @@ impl Routes for Offline {
         &self,
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
-        Some(weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into()))
+        Some(
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            ),
+        )
     }
 
     fn open<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 
@@ -97,7 +107,7 @@ fn bstr(out: &mut Vec<u8>, bytes: &[u8]) {
 
 // A one-file torrent's metainfo, base64. Nothing is fetched, so the piece
 // hashes only need the right length.
-fn metainfo(name: &str, length: usize) -> String {
+pub(super) fn metainfo(name: &str, length: usize) -> String {
     let mut info = b"d".to_vec();
     bstr(&mut info, b"length");
     info.extend_from_slice(format!("i{length}e").as_bytes());
@@ -141,7 +151,16 @@ fn profile() -> SystemProfile {
 
 // The endpoint as the server mounts it, over a schema built with `torrents`.
 async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService) -> Router {
-    let handle = test_scheduler_handle();
+    endpoint_over(dir, db, torrents, test_scheduler_handle()).await
+}
+
+// `endpoint` over the queue of `handle`.
+pub(super) async fn endpoint_over(
+    dir: &std::path::Path,
+    db: Database,
+    torrents: TorrentService,
+    handle: TestQueue,
+) -> Router {
     let config = test_config();
     torrents.make_categories_in(config.clone());
     let server_transfer_policy = Arc::new(
@@ -157,6 +176,8 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
     )
     .unwrap();
     handle.set_proxy_runtime(proxies.clone());
+    let starter_lists =
+        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     let application_upgrade =
@@ -176,7 +197,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(KEY),
         id: 1,
-        scope: "admin".to_owned(),
+        scope: CallerScope::Admin,
     });
     let schema = build_schema(SchemaContext {
         handle: handle.handle.clone(),
@@ -200,6 +221,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
             config.clone(),
         ),
         update_check,
+        starter_lists,
         application_upgrade,
         schedules: Arc::new(RwLock::new(vec![])),
         log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity(),
@@ -214,8 +236,12 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
         usage_recorder: None,
         vpn_accounts: None,
+        script_runtimes: None,
         posting: None,
         torrent_create: None,
+        rules: None,
+        oidc_sign_in: None,
+        webhooks: None,
     });
     Router::new()
         .route("/graphql", post(super::super::graphql::graphql_handler))
@@ -226,10 +252,11 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
             api_key_cache,
             session_token: SessionToken(Arc::new("browser-session-token".to_owned())),
             security: Arc::new(RuntimeSecurityConfig::default()),
+            oauth: Default::default(),
         }))
 }
 
-async fn graphql(app: &Router, query: &str) -> serde_json::Value {
+pub(super) async fn graphql(app: &Router, query: &str) -> serde_json::Value {
     let body = serde_json::json!({ "query": query }).to_string();
     let response = app
         .clone()
@@ -248,7 +275,7 @@ async fn graphql(app: &Router, query: &str) -> serde_json::Value {
 }
 
 // A torrent client under the global seeding policy `seeding`, started.
-async fn started(
+pub(super) async fn started(
     dir: &std::path::Path,
     db: &Database,
     seeding: Option<SeedingPolicy>,

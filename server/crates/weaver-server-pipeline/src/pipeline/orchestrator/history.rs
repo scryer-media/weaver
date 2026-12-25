@@ -2,6 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::job_failure::JobFailure;
+use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+use crate::post_processing::facts::{DeliveredFiles, JobFinishedFacts};
+use crate::post_processing::handlers::RaisedEvent;
+use crate::post_processing::model::QueueEvent;
 
 impl Pipeline {
     pub fn purge_terminal_job_runtime(&mut self, job_id: JobId) {
@@ -22,8 +27,10 @@ impl Pipeline {
         self.inflight_moves.remove(&job_id);
         self.deferred_moves.remove(&job_id);
         self.moves_awaiting_disk.remove(&job_id);
+        self.share_sends.forget(job_id);
         self.reserved_complete_destinations.remove(&job_id);
         self.delivery_renames.remove(&job_id);
+        self.undelivered.remove(&job_id);
         self.active_download_passes.remove(&job_id);
         self.jobs_finalizing_download.remove(&job_id);
         self.active_download_connections_by_job.remove(&job_id);
@@ -101,7 +108,7 @@ impl Pipeline {
         let graph_shortfall = matches!(state.status, JobStatus::Partial)
             .then(|| self.delivered_verdict(job_id))
             .flatten()
-            .map(|verdict| (verdict.shortfall_stage, verdict.shortfall_message));
+            .map(|verdict| (verdict.shortfall_stage, verdict.shortfall));
         let shortfall = graph_shortfall
             .as_ref()
             .map(|(stage, _)| *stage)
@@ -110,12 +117,12 @@ impl Pipeline {
         let Some(history_status) = state.status.history_status() else {
             return;
         };
-        let error_message = match &state.status {
-            JobStatus::Partial => graph_shortfall.and_then(|(_, message)| message),
+        let ended_for = match &state.status {
+            JobStatus::Partial => graph_shortfall.and_then(|(_, shortfall)| shortfall),
             JobStatus::Failed { error } => Some(error.clone()),
             _ => None,
         };
-        let status_str = history_status.as_str().to_string();
+        let failure_cause = ended_for.as_ref().map(JobFailure::code);
         let completed = matches!(state.status, JobStatus::Complete | JobStatus::Partial);
         // What a delivered graph job left in its output that is not whole,
         // under the names the final move gave it: every other file there is
@@ -171,13 +178,23 @@ impl Pipeline {
             )
         });
 
+        // A failed job's files stay here, whatever part of them was sent.
+        let output_share = completed
+            .then(|| self.share_sends.output_of(job_id))
+            .flatten();
+        let failure = matches!(state.status, JobStatus::Failed { .. })
+            .then(|| self.share_sends.failure_of(job_id))
+            .flatten();
         let row = crate::JobHistoryRow {
+            output_share: output_share.clone(),
+            failure: failure.clone(),
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
             name: state.spec.name.clone(),
-            status: status_str,
-            error_message,
+            status: history_status,
+            failure_cause: failure_cause.map(Into::into),
+            error_message: ended_for.map(|failure| failure.to_string()),
             total_bytes: total,
             downloaded_bytes: Self::effective_downloaded_bytes(state),
             optional_recovery_bytes,
@@ -185,7 +202,7 @@ impl Pipeline {
             failed_bytes,
             health,
             category: state.spec.category.clone(),
-            output_dir: Some(state.working_dir.display().to_string()),
+            output_dir: Some(state.working_dir.to_string()),
             nzb_path: None,
             created_at,
             completed_at: now,
@@ -199,17 +216,17 @@ impl Pipeline {
         let (download_state, post_state, run_state) =
             crate::jobs::model::runtime_lanes_from_status_snapshot(&state.status);
         let finished = JobInfo {
+            send_wait: None,
+            output_share,
+            failure,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: Some(state.job_hash),
             name: state.spec.name.clone(),
             // A failure's error, or what a partial delivery lacks, as its
             // history row says it.
-            error: match &state.status {
-                JobStatus::Failed { error } => Some(error.clone()),
-                JobStatus::Partial => row.error_message.clone(),
-                _ => None,
-            },
+            failure_cause,
+            error: row.error_message.clone(),
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
             status: state.status.clone(),
@@ -218,7 +235,15 @@ impl Pipeline {
             fetching_repair_data: false,
             post_state,
             run_state,
-            progress: Self::effective_progress(state),
+            progress: state
+                .assembly_progress()
+                .max(crate::jobs::handle::ended_progress(
+                    total,
+                    Self::effective_downloaded_bytes(state),
+                    optional_recovery_bytes,
+                    optional_recovery_downloaded_bytes,
+                ))
+                .clamp(0.0, 1.0),
             total_bytes: total,
             downloaded_bytes: Self::effective_downloaded_bytes(state),
             optional_recovery_bytes,
@@ -226,6 +251,8 @@ impl Pipeline {
             phase_progress: Vec::new(),
             failed_bytes,
             health,
+            critical_health: self.critical_health(state),
+            feed_stop: self.post_probes.dead.get(&job_id).cloned(),
             terminal_discards,
             total_files: state.total_file_count() as u32,
             completed_files: self.completed_file_count(state),
@@ -237,7 +264,7 @@ impl Pipeline {
             password: state.spec.password.clone(),
             category: state.spec.category.clone(),
             metadata: state.spec.metadata.clone(),
-            output_dir: Some(state.working_dir.display().to_string()),
+            output_dir: Some(state.working_dir.to_string()),
             server_attribution: state.server_attribution.contributions().to_vec(),
             disk_need_bytes: None,
             disk_free_bytes: None,
@@ -245,30 +272,49 @@ impl Pipeline {
         };
 
         let whole = completed && shortfall.is_none();
-        let typed_terminal_cause = if whole {
-            Some(crate::jobs::SemanticTerminalCause::Success)
+        let articles = if whole {
+            None
         } else {
             self.semantic_terminal_causes.remove(&job_id)
         };
         let failure_stage = self.pipeline_failure_stages.remove(&job_id).or(shortfall);
-        let failure_kind = (!whole).then(|| {
-            crate::history::HistoryFailureKind::derive(
-                failure_stage,
-                typed_terminal_cause,
-                row.error_message.as_deref(),
-                row.health,
-                row.failed_bytes,
-            )
-        });
 
         self.persist_download_summary_before_archive(job_id);
         self.persist_support_facts_before_archive(job_id);
         let archive_started = Instant::now();
+        // The job's end, raised once its row is written: what it says is
+        // gone from here by then.
+        let raised = self
+            .db
+            .queue_events_possible()
+            .then(|| self.raised_event(job_id, QueueEvent::JobFinished))
+            .flatten()
+            .map(|raised| {
+                raised.finished(
+                    JobFinishedFacts {
+                        status: history_status,
+                        stage: failure_stage,
+                        message: row.error_message.clone(),
+                        duration: u64::try_from(elapsed_secs).unwrap_or_default(),
+                        output_folder: row.output_dir.clone(),
+                        file_count: None,
+                    },
+                    completed
+                        .then(|| self.graph_delivery(job_id))
+                        .flatten()
+                        .map(|delivery| {
+                            let renames = self
+                                .delivery_renames
+                                .get(&job_id)
+                                .map_or(&[][..], Vec::as_slice);
+                            whole_output_files(&delivery, renames, self.undelivered.get(&job_id))
+                        }),
+                )
+            });
         let archived = match self.db.try_queue_delivered_archive(
             job_id,
             row,
-            typed_terminal_cause,
-            failure_kind,
+            articles,
             incomplete_files,
         ) {
             Ok(archived) => archived,
@@ -318,7 +364,13 @@ impl Pipeline {
             crate::pipeline::queue::Change::changed(())
         });
         self.purge_terminal_job_runtime(job_id);
-        self.publish_terminal_event_after_archive(job_id, Some(finished), archived, terminal_event);
+        self.publish_terminal_event_after_archive(
+            job_id,
+            Some(finished),
+            archived,
+            raised,
+            terminal_event,
+        );
     }
 
     // Hold the terminal event until the history archive has committed, so the
@@ -329,10 +381,12 @@ impl Pipeline {
         job_id: JobId,
         finished: Option<JobInfo>,
         archived: oneshot::Receiver<()>,
+        raised: Option<RaisedEvent>,
         terminal_event: Option<PipelineEvent>,
     ) {
         let event_tx = self.event_tx.clone();
         let queue = self.shared_state.queue.clone();
+        let db = self.db.clone();
         let keeper = terminal_event
             .as_ref()
             .and_then(|_| self.db.job_event_rows_keeper());
@@ -343,6 +397,9 @@ impl Pipeline {
             if archived.await.is_err() {
                 tracing::error!(job_id = job_id.0, "history archive completion was lost");
                 return;
+            }
+            if let Some(raised) = raised {
+                drop(db.admit_queue_script_event(raised, false));
             }
             // The job's event list is final once its terminal event is
             // heard: the subscriber that keeps the rows commits every row
@@ -367,14 +424,8 @@ impl Pipeline {
     }
 }
 
-// The files a delivery left in its output that are not whole, relative to the
-// output folder, under the names `renames` gave them, in order: damaged,
-// unrepaired, unchecked and withheld files, and any other file it delivered
-// as it stands. Files it never wrote (unnamed, removed) are not listed.
-pub(crate) fn incomplete_output_files(
-    delivery: &crate::pipeline::graph::status::Delivery,
-    renames: &[crate::ingest::FileRename],
-) -> Vec<String> {
+// The name a delivered file has in the output folder, as `renames` left it.
+fn final_names(renames: &[crate::ingest::FileRename]) -> impl Fn(&str) -> String + '_ {
     let normalize = |name: &str| name.replace('\\', "/");
     let renamed: HashMap<String, &str> = renames
         .iter()
@@ -382,7 +433,7 @@ pub(crate) fn incomplete_output_files(
         .collect();
     // A name renamed more than once follows each rename, at most as many
     // steps as there are renames.
-    let final_name = |name: &str| {
+    move |name| {
         let mut name = normalize(name);
         for _ in 0..renames.len() {
             match renamed.get(&name) {
@@ -391,7 +442,37 @@ pub(crate) fn incomplete_output_files(
             }
         }
         name
-    };
+    }
+}
+
+// The files a delivery left whole in its output, under the names `renames`
+// gave them. `undelivered` are those a failed move did not put there.
+fn whole_output_files(
+    delivery: &crate::pipeline::graph::status::Delivery,
+    renames: &[crate::ingest::FileRename],
+    undelivered: Option<&HashSet<String>>,
+) -> DeliveredFiles {
+    let final_name = final_names(renames);
+    DeliveredFiles::of(
+        delivery
+            .files
+            .iter()
+            .filter(|file| {
+                file.whole && undelivered.is_none_or(|missing| !missing.contains(&file.name))
+            })
+            .map(|file| final_name(&file.name)),
+    )
+}
+
+// The files a delivery left in its output that are not whole, relative to the
+// output folder, under the names `renames` gave them, in order: damaged,
+// unrepaired, unchecked and withheld files, and any other file it delivered
+// as it stands. Files it never wrote (unnamed, removed) are not listed.
+pub(crate) fn incomplete_output_files(
+    delivery: &crate::pipeline::graph::status::Delivery,
+    renames: &[crate::ingest::FileRename],
+) -> Vec<String> {
+    let final_name = final_names(renames);
     let mut names: Vec<String> = delivery
         .damaged
         .iter()
@@ -414,10 +495,11 @@ pub(crate) fn incomplete_output_files(
 
 #[cfg(test)]
 mod incomplete_output_files_tests {
-    use super::incomplete_output_files;
+    use super::{incomplete_output_files, whole_output_files};
     use crate::ingest::FileRename;
     use crate::pipeline::graph::status::Delivery;
     use crate::pipeline::graph::status::claims::Delivered;
+    use crate::post_processing::facts::DeliveredFiles;
 
     fn delivered(name: &str, whole: bool) -> Delivered {
         Delivered {
@@ -470,5 +552,35 @@ mod incomplete_output_files_tests {
             ..Delivery::default()
         };
         assert!(incomplete_output_files(&delivery, &[]).is_empty());
+    }
+
+    #[test]
+    fn whole_files_are_named_as_the_renames_left_them() {
+        let delivery = Delivery {
+            files: vec![
+                delivered("sub\\first.bin", true),
+                delivered("second.bin", false),
+                delivered("third.bin", true),
+            ],
+            ..Delivery::default()
+        };
+        let renames = [FileRename {
+            from: "third.bin".into(),
+            to: "renamed.bin".into(),
+            full_name: String::new(),
+        }];
+        assert_eq!(
+            whole_output_files(&delivery, &renames, None),
+            DeliveredFiles::of(["sub/first.bin".to_string(), "renamed.bin".to_string()])
+        );
+        // A file a failed move left behind is not in the output.
+        assert_eq!(
+            whole_output_files(
+                &delivery,
+                &renames,
+                Some(&std::collections::HashSet::from(["sub\\first.bin".into()]))
+            ),
+            DeliveredFiles::of(["renamed.bin".to_string()])
+        );
     }
 }

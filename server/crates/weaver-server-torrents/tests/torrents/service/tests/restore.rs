@@ -5,12 +5,14 @@ use super::*;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
+use crate::persistence::WriteLabel;
 use crate::persistence::sql_runtime::SqlRuntime;
 use crate::settings::SettingsArchivePasswordsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::{EngineFault, RestoreHeld};
 
 // A restart brings back what the operator asked, not the state last shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -274,6 +276,48 @@ async fn a_start_of_every_torrent_is_not_held_by_a_route_whose_session_does_not_
     again.stop().await;
 }
 
+// A torrent in a shared folder, with no folder of its own, rejoins at a
+// restart and reads its files where they are; nothing is made for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_with_no_folder_of_its_own_reads_its_files_after_a_restart() {
+    let (metainfo, data) = placed_torrent();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let save = rig.dir.path().join("flat");
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(save.join("a.bin"), &data).unwrap();
+    let (job_id, _) = completed_placed(
+        &rig,
+        metainfo,
+        Placement {
+            save_path: Some(save.to_string_lossy().into_owned()),
+            layout: Some(ContentLayout::NoSubfolder),
+            ..Placement::default()
+        },
+    )
+    .await;
+    rig.service.stop().await;
+    rig.db.prune_orphan_active_state(JobId(u64::MAX)).unwrap();
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    again.opened(job_id).await;
+    let handle = handle_of(&again, job_id).await;
+    handle.wait_until_initialized().await.unwrap();
+    let stats = handle.stats();
+    assert!(stats.finished);
+    assert_eq!(stats.progress_bytes, data.len() as u64);
+    let read = upload_read(&again, job_id).await.unwrap();
+    assert_eq!(read, data[..read.len()]);
+    let view = again.torrent(job_id).await.unwrap();
+    assert_eq!(view.storage_dir, None);
+    assert_eq!(view.files_dir.as_deref(), save.to_str());
+    assert_eq!(names_in(&save), ["a.bin"]);
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
+    again.stop().await;
+}
+
 // A torrent held for its files moved to where they are now takes that
 // place as its own: nothing is moved or made, and it runs with every piece
 // (qBittorrent `TorrentImpl::handleMoveStorageJobFinished`,
@@ -410,7 +454,7 @@ async fn a_torrent_that_crashed_the_daemon_stays_paused_until_resumed() {
     );
     let view = again.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.detail.as_deref()),
+        (view.state, view.detail_words().as_deref()),
         (
             TorrentState::Paused,
             Some("crashed the daemon: in its unpacking")
@@ -510,11 +554,11 @@ async fn a_panic_in_a_torrents_restore_leaves_its_marker_and_parks_it() {
     let view = third.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Paused);
     assert!(
-        view.detail
+        view.detail_words()
             .as_deref()
             .is_some_and(|detail| detail.starts_with("crashed the daemon: ")),
         "{:?}",
-        view.detail
+        view.detail_words()
     );
     third.stop().await;
 }
@@ -595,7 +639,12 @@ async fn a_batch_resume_dropped_during_its_write_keeps_the_crash_hold() {
     reopen(&again).await;
     let crashed = Some("crashed the daemon: in its unpacking");
     assert_eq!(
-        again.torrent(job_id).await.unwrap().detail.as_deref(),
+        again
+            .torrent(job_id)
+            .await
+            .unwrap()
+            .detail_words()
+            .as_deref(),
         crashed
     );
 
@@ -620,7 +669,12 @@ async fn a_batch_resume_dropped_during_its_write_keeps_the_crash_hold() {
         TorrentIntent::Paused
     );
     assert_eq!(
-        again.torrent(job_id).await.unwrap().detail.as_deref(),
+        again
+            .torrent(job_id)
+            .await
+            .unwrap()
+            .detail_words()
+            .as_deref(),
         crashed
     );
 
@@ -670,7 +724,7 @@ async fn a_stopped_torrent_that_crashed_the_daemon_says_why() {
     );
     let view = again.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.detail.as_deref()),
+        (view.state, view.detail_words().as_deref()),
         (
             TorrentState::Stopped,
             Some("crashed the daemon: in its unpacking")
@@ -1182,7 +1236,7 @@ async fn a_store_made_for_a_torrent_failed_meanwhile_is_let_go_of() {
     assert!(again.inner.restoring.lock().unwrap().is_empty());
     let (landed, landing) = tokio::sync::oneshot::channel();
     rig.db
-        .try_queue_job_write(job_id, "after", move |_| {
+        .try_queue_job_write(job_id, WriteLabel::Test, move |_| {
             let _ = landed.send(());
             Ok(())
         })
@@ -1458,7 +1512,7 @@ async fn a_checkpoint_the_database_fails_to_read_holds_the_restore_until_it_read
         assert!(
             matches!(
                 &torrent.observed(Engine::Absent).engine,
-                Engine::Error(why) if why.starts_with("its restore is held: ")
+                Engine::Error(EngineFault::RestoreHeld(RestoreHeld::Waits(_)))
             ),
             "{:?}",
             torrent.observed(Engine::Absent).engine
@@ -2221,7 +2275,7 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
         .wait_for(|events| {
             events
                 .iter()
-                .filter(|(event, _)| event == "started")
+                .filter(|(event, _)| *event == Told::Started)
                 .count()
                 == 2
         })
@@ -2267,9 +2321,9 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
         .await
         .unwrap()[before..]
         .iter()
-        .map(|(event, _)| event.clone())
+        .map(|(event, _)| *event)
         .collect::<Vec<_>>();
-    assert_eq!(heard, ["started", "stopped"]);
+    assert_eq!(heard, [Told::Started, Told::Stopped]);
     let taken: usize = again
         .inner
         .sessions
@@ -2315,7 +2369,7 @@ async fn a_page_that_fails_is_read_again_from_where_the_load_stood() {
     assert_eq!(again.whole(), Err(NotReady::Faulted(why.clone())));
     assert_eq!(
         again.warnings().await,
-        [NotReady::Faulted(why.clone()).to_string()]
+        [StandingWarning::NotLoaded(NotReady::Faulted(why.clone()))]
     );
     let here = || async {
         again
@@ -2592,7 +2646,7 @@ async fn a_restored_torrent_joins_one_session_though_its_route_changed() {
         .unwrap();
     tracked(&rig.service, job_id, &url).await;
     answered
-        .wait_for(|events| events.iter().any(|(event, _)| event == "started"))
+        .wait_for(|events| events.iter().any(|(event, _)| *event == Told::Started))
         .await
         .unwrap();
     rig.service.stop().await;
@@ -2644,9 +2698,9 @@ async fn a_restored_torrent_joins_one_session_though_its_route_changed() {
         .await
         .unwrap()[before..]
         .iter()
-        .map(|(event, _)| event.clone())
+        .map(|(event, _)| *event)
         .collect::<Vec<_>>();
-    assert_eq!(heard, ["started", "stopped"]);
+    assert_eq!(heard, [Told::Started, Told::Stopped]);
     // Each session numbers the torrents it takes from 0: the one that took
     // the torrent gives the next 1, and the other, which never took it, 0.
     assert_eq!(running.len(), 2);
@@ -2950,7 +3004,7 @@ async fn a_crash_after_completing_restores_every_piece() {
     // all kept by the settle that completed it.
     assert_eq!(kept_pieces(&rig.db, job_id), 4);
     answered
-        .wait_for(|events| events.iter().any(|(event, _)| event == "completed"))
+        .wait_for(|events| events.iter().any(|(event, _)| *event == Told::Completed))
         .await
         .unwrap();
     // The process ends here: its sessions go with it, and nothing else is
@@ -2980,9 +3034,9 @@ async fn a_crash_after_completing_restores_every_piece() {
         .await
         .unwrap()[before..]
         .iter()
-        .map(|(event, _)| event.clone())
+        .map(|(event, _)| *event)
         .collect::<Vec<_>>();
-    assert_eq!(heard, ["started", "stopped"]);
+    assert_eq!(heard, [Told::Started, Told::Stopped]);
     let view = again.torrent(job_id).await.unwrap();
     assert_eq!(view.run_downloaded_bytes, 0);
     assert!(view.completed_at_ms.is_some());

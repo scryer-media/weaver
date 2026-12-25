@@ -61,6 +61,11 @@ pub fn route_feeds(service: &RssService, db: &Database) {
     );
 }
 
+// Switches the search of the indexers for cross-seeds on.
+pub async fn search_indexers(service: &RssService) {
+    service.inner.config.write().await.torrent.cross_seed_search = true;
+}
+
 pub fn test_scheduler_handle(data_dir: &Path, db: Database) -> SchedulerHandle {
     let (events, _) = tokio::sync::broadcast::channel(8);
     let state = SharedPipelineState::new(PipelineMetrics::new(), vec![]);

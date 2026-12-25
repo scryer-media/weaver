@@ -17,6 +17,7 @@ import {
 import { useQuery, useSubscription } from "urql";
 import type { DocumentNode } from "graphql";
 import {
+  isSocketDown,
   useGraphqlConnectionState,
   type GraphqlConnectionStatus,
 } from "@/graphql/client";
@@ -39,6 +40,7 @@ import {
   releaseNotification,
   type UpdateStatus,
 } from "@/next/features/updates/update-notification";
+import { androidApp } from "@/lib/android-bridge";
 import { useReconnectPolling } from "@/lib/hooks/use-reconnect-polling";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
@@ -49,6 +51,7 @@ import {
 import type { JobDownloadRate } from "@/lib/live-job-download-rates";
 import { noteDismissedConfirmations } from "./confirm-once";
 import { formatRate } from "./format";
+import { scriptsOffered, type ScriptOffer } from "./scripts-offered";
 import { sameItems, shallowEqual, useSettled } from "./settled";
 import {
   torrentsStateFrom,
@@ -57,7 +60,6 @@ import {
 } from "./torrents-shown";
 import {
   postingStateFrom,
-  uploadStateFrom,
   type PostingState,
   type UploadPresence,
 } from "./posting-shown";
@@ -65,6 +67,7 @@ import {
   withLiveConnections,
   type ProviderConnections,
 } from "./provider-connections";
+import type { ProviderState } from "../i18n/labels";
 import { useHistoryLiveRefresh } from "./use-history-live-refresh";
 import { useLiveQueue, type LiveQueue } from "./use-live-queue";
 import { usePageVisible, useVisibleInterval } from "./timers";
@@ -83,15 +86,22 @@ export interface ProviderHealth {
   port: number;
   label: string;
   /** `PRIMARY` for the first configured server, `BACKUP` for the rest. */
-  tier: string;
-  state: string;
+  tier: "PRIMARY" | "BACKUP";
+  state: ProviderState;
   /**
    * What the pool is doing with this server right now: `downloading`, `idle`,
    * `preparing`, `over_limit`, `cooling_down`, `degraded` or `disabled`. The
    * rail leads with this rather than with a connection fraction, which reads
    * as a fault whenever the daemon is deliberately holding back.
    */
-  activity: string;
+  activity:
+    | "downloading"
+    | "idle"
+    | "preparing"
+    | "over_limit"
+    | "cooling_down"
+    | "degraded"
+    | "disabled";
   /** When the current activity is expected to end, when the daemon knows. */
   activityUntilEpochMs: number | null;
   connectionsOpen: number;
@@ -182,17 +192,17 @@ export interface NextData {
    */
   torrentPresence: TorrentPresence | undefined;
   /**
-   * Whether posting things show. Read through `usePostingShown` or
-   * `postingView`, never here.
+   * Whether posting things show. Read through `usePostingShown`, never
+   * here.
    */
   posting: PostingState;
-  /**
-   * Whether the Upload section shows. Read through `useUploadShown` or
-   * `UploadOnly`, never here.
-   */
-  upload: PostingState;
   /** Whether posting is on and the upload jobs there are; undefined until known. */
   uploadPresence: UploadPresence | undefined;
+  /**
+   * Whether the server offers scripts. Read through `useScriptsOffered`,
+   * never here.
+   */
+  scriptsOffered: boolean;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
   resumeAt: number | null;
   /** When the timed pause of every torrent lifts, in epoch milliseconds; null when none is set. */
@@ -474,11 +484,13 @@ export function useDnsProfileReads(): Pick<
 
 export function NextDataProvider({ children }: { children: ReactNode }) {
   const connectionState = useGraphqlConnectionState();
+  const socketDown = isSocketDown(connectionState.status);
   const queue = useLiveQueue();
 
   const [{ data: versionData }] = useQuery<{
     version: string;
     dismissedConfirmations: string[] | null;
+    scriptOffer: ScriptOffer;
   }>({
     query: VERSION_QUERY,
   });
@@ -486,6 +498,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     noteDismissedConfirmations(versionData?.dismissedConfirmations);
   }, [versionData]);
+  const scriptsShown = scriptsOffered(versionData?.scriptOffer);
   const [{ data: updateStatusData }] = useQuery<{ updateStatus: UpdateStatus }>(
     {
       query: UPDATE_STATUS_QUERY,
@@ -495,7 +508,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     updateStatusUpdates: UpdateStatus;
   }>({
     query: UPDATE_STATUS_SUBSCRIPTION,
-    pause: connectionState.status === "disconnected",
+    pause: socketDown,
   });
   const [{ data: historyCountData }, reexecuteHistoryCount] = useQuery<{
     all: number;
@@ -531,7 +544,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     LiveMetricsSnapshot | undefined
   >();
   const reconnectPolling = useReconnectPolling<LiveMetricsSnapshot>({
-    enabled: connectionState.status === "disconnected",
+    enabled: socketDown,
     query: LIVE_METRICS_QUERY,
     onData: setPolledMetrics,
   });
@@ -590,7 +603,6 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   // Posting rides the same reading, and is unknown, never off, the same way.
   const uploadPresence = useSettled(snapshot?.uploads, samePresence);
   const posting = postingStateFrom(uploadPresence);
-  const upload = uploadStateFrom(uploadPresence);
   const pageVisible = usePageVisible();
   useEffect(() => {
     if (pageVisible && torrentPresence === undefined && metricsQueryError) {
@@ -661,6 +673,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     () =>
       releaseNotification(
         updateStatusLive?.updateStatusUpdates ?? updateStatusData?.updateStatus,
+        androidApp() !== null,
       ),
     [updateStatusData?.updateStatus, updateStatusLive?.updateStatusUpdates],
   );
@@ -671,10 +684,10 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   const connection = useMemo(
     () => ({
       status: connectionState.status,
-      isDisconnected: connectionState.status === "disconnected",
+      isDisconnected: socketDown,
       isPolling,
     }),
-    [connectionState.status, isPolling],
+    [connectionState.status, isPolling, socketDown],
   );
 
   const value = useMemo<NextData>(
@@ -690,8 +703,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrents,
       torrentPresence,
       posting,
-      upload,
       uploadPresence,
+      scriptsOffered: scriptsShown,
       resumeAt,
       torrentsResumeAt,
       speedLimit,
@@ -737,8 +750,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrents,
       torrentPresence,
       posting,
-      upload,
       uploadPresence,
+      scriptsShown,
       pausedClasses,
       update,
       version,

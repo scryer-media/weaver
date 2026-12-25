@@ -25,19 +25,25 @@ use par2_rs::ProgressCallback;
 use thiserror::Error;
 
 pub use crate::archive::PlannedArchive;
-use crate::archive::{ArchiveError, ArchiveInputs, Packaging, member_decisions, planned_archive};
+use crate::archive::{
+    ArchiveError, ArchiveInputs, ArchivePassword, Packaging, aes_options, member_decisions,
+    planned_archive,
+};
 use crate::buffer::PostingBuffer;
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
 use crate::driver::{
     CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
     DEFAULT_LINE_LENGTH, Feed, Gate, Halt, PipelineWorker, PostCheckpoint, PostFile, PostJob,
-    PostJobError, PostLimits, PostProgress, PostResume, PostedJob, Run, mark_incomplete,
+    PostJobError, PostLimits, PostProgress, PostResume, PostedJob, Run, SaveFault, mark_incomplete,
+    pipeline_worker,
 };
-use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
+use crate::files::{EntryKind, SourceFiles, StagingFiles};
+use crate::geometry::{CutStyle, DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::names::{Lines, Renames, Rules, name_walked};
+use crate::par2_layout::{ScanError, recovery_starts};
 use crate::par2_sizing::{
     DEFAULT_RECOVERY_PERCENT, MAX_RECOVERY_PERCENT, MIN_RECOVERY_PERCENT, Par2Shape,
     Par2SizingError, par2_shape,
@@ -79,6 +85,8 @@ impl Recovery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSettings {
     pub article_bytes: u64,
+    // How the PAR2 files the job makes are cut into articles.
+    pub par2_cut: CutStyle,
     pub line_length: usize,
     pub identity: IdentityPlan,
     pub groups: Vec<String>,
@@ -106,6 +114,7 @@ impl JobSettings {
     ) -> Self {
         Self {
             article_bytes: DEFAULT_ARTICLE_BYTES,
+            par2_cut: CutStyle::Par2PacketAligned,
             line_length: DEFAULT_LINE_LENGTH,
             identity,
             groups,
@@ -300,6 +309,8 @@ pub struct JobPlan {
     // Names the PAR2 set, `{name}.par2`, and in 7z mode the archive,
     // `{name}.7z`.
     pub name: String,
+    // The folder the inputs are in, as the source gave it: saved and shown,
+    // never opened. Every path below it is relative to it.
     pub base: PathBuf,
     pub files: Vec<WalkedFile>,
     // In direct mode not posted, as no article can carry them: recorded in
@@ -502,14 +513,17 @@ pub enum JobError {
     Post(PostJobError),
     #[error("cancelled")]
     Cancelled,
+    // The plan's archive is encrypted, and the run was given no password.
+    #[error("the archive is encrypted and the run has no password")]
+    PasswordMissing,
 }
 
-// Walk `inputs` (files and folders inside `base`) and size the job. In 7z
+// Walk `inputs` (files and folders below `source`) and size the job. In 7z
 // mode with compression on, the head of each file is read to decide how it
 // is coded; otherwise nothing is read.
 pub fn plan_job(
     name: &str,
-    base: &Path,
+    source: &dyn SourceFiles,
     inputs: &[PathBuf],
     settings: JobSettings,
 ) -> Result<JobPlan, JobError> {
@@ -517,7 +531,7 @@ pub fn plan_job(
         return Err(JobError::Name(name.to_owned()));
     }
     validate_settings(&settings)?;
-    let mut walked = walk_inputs(base, inputs)?;
+    let mut walked = walk_inputs(source, inputs)?;
     if walked.files.is_empty() {
         return Err(JobError::NoFiles);
     }
@@ -530,7 +544,8 @@ pub fn plan_job(
             let renames = name_walked(&mut walked, Rules::BASIC);
             // In 7z mode with compression on, each member's head is read
             // here, to decide whether it is stored.
-            let stored = member_decisions(&walked.files, sevenz).map_err(JobError::Archive)?;
+            let stored =
+                member_decisions(source, &walked.files, sevenz).map_err(JobError::Archive)?;
             let archive = planned_archive(
                 name,
                 ArchiveInputs {
@@ -540,6 +555,7 @@ pub fn plan_job(
                 },
                 stored,
                 &settings.identity.seed,
+                sevenz.encrypt,
             );
             let (par2, par3) = recovery_shapes(&[archive.estimate_bytes], &settings)?;
             (Some(archive), par2, par3, renames)
@@ -547,14 +563,16 @@ pub fn plan_job(
         Packaging::Direct => {
             let sizes: Vec<u64> = walked.files.iter().map(|file| file.size).collect();
             let (par2, par3) = recovery_shapes(&sizes, &settings)?;
-            let recovery_files = par2
+            // The payload's posted names are kept apart from these.
+            let mut recovery = par2
                 .as_ref()
-                .map_or(0, |shape| par2_names(name, shape).len())
-                + par3
-                    .as_ref()
-                    .map_or(0, |shape| par3_names(name, shape).len());
+                .map(|shape| par2_names(name, shape))
+                .unwrap_or_default();
+            if let Some(shape) = &par3 {
+                recovery.extend(par3_names(name, shape));
+            }
             let total_files =
-                u32::try_from(walked.files.len() + recovery_files).unwrap_or(u32::MAX);
+                u32::try_from(walked.files.len() + recovery.len()).unwrap_or(u32::MAX);
             let renames = name_walked(
                 &mut walked,
                 Rules {
@@ -564,6 +582,7 @@ pub fn plan_job(
                         article_bytes: settings.article_bytes,
                         line_length: settings.line_length,
                         total_files,
+                        recovery: &recovery,
                     }),
                 },
             );
@@ -572,7 +591,7 @@ pub fn plan_job(
     };
     Ok(JobPlan {
         name: name.to_owned(),
-        base: base.to_path_buf(),
+        base: source.base().to_path_buf(),
         files: walked.files,
         empty_files: walked.empty_files,
         empty_paths: walked.empty_paths,
@@ -607,7 +626,7 @@ fn recovery_shapes(
 // Called with the job's checkpoint as it moves on, at a bounded rate and
 // only when it changed. Returns why it could not be saved; see
 // `PostResume::sink` for what a failed save means to the run.
-pub type ResumeSink = Arc<dyn Fn(&PostCheckpoint) -> Result<(), String> + Send + Sync>;
+pub type ResumeSink = Arc<dyn Fn(&PostCheckpoint) -> Result<(), SaveFault> + Send + Sync>;
 
 // Called with an input's index once the archive has read all of it.
 pub type ArchiveProgress = Arc<dyn Fn(usize) + Send + Sync>;
@@ -615,7 +634,7 @@ pub type ArchiveProgress = Arc<dyn Fn(usize) + Send + Sync>;
 // Where a run puts its files, how much memory PAR2 creation may take, and
 // where it resumes from and saves to.
 pub struct RunOptions {
-    pub staging: PathBuf,
+    pub staging: Arc<dyn StagingFiles>,
     // The budget `par2-rs` sizes its forward-processing buffers to, and
     // the budget `par3-rs` plans and writes in.
     pub par2_memory_limit: usize,
@@ -629,10 +648,13 @@ pub struct RunOptions {
     // See `PostResume`.
     pub checkpoint_window: u32,
     pub checkpoint_interval: Duration,
+    // The password an encrypted archive is written under. A plan whose
+    // archive is encrypted does not run without one.
+    pub archive_password: Option<ArchivePassword>,
 }
 
 impl RunOptions {
-    pub fn new(staging: PathBuf, par2_memory_limit: usize) -> Self {
+    pub fn new(staging: Arc<dyn StagingFiles>, par2_memory_limit: usize) -> Self {
         Self {
             staging,
             par2_memory_limit,
@@ -642,6 +664,7 @@ impl RunOptions {
             resume_sink: None,
             checkpoint_window: DEFAULT_CHECKPOINT_WINDOW,
             checkpoint_interval: DEFAULT_CHECKPOINT_INTERVAL,
+            archive_password: None,
         }
     }
 }
@@ -667,15 +690,17 @@ pub struct JobRun {
     pub failed_articles: u64,
 }
 
-// Run `plan` to its end.
+// Run `plan` to its end, its inputs read from `source`, the folder it was
+// planned over.
 pub fn run_job<L: PostingLanes, C: Clock>(
     plan: &JobPlan,
+    source: &Arc<dyn SourceFiles>,
     options: &RunOptions,
     context: &JobContext<'_, L, C>,
 ) -> JobRun {
     let started = context.clock.now();
     let mut failed_nzb = None;
-    let outcome = run(plan, options, context, &mut failed_nzb);
+    let outcome = run(plan, source, options, context, &mut failed_nzb);
     if matches!(
         outcome,
         Ok(_) | Err(JobError::Cancelled | JobError::Post(PostJobError::ServersRefused { .. }))
@@ -700,13 +725,14 @@ pub fn run_job<L: PostingLanes, C: Clock>(
 
 fn run<L: PostingLanes, C: Clock>(
     plan: &JobPlan,
+    source: &Arc<dyn SourceFiles>,
     options: &RunOptions,
     context: &JobContext<'_, L, C>,
     failed_nzb: &mut Option<Vec<u8>>,
 ) -> Result<PostedJob, JobError> {
-    confirm_inputs(plan)?;
-    let mut staging = Staging::open(&options.staging).map_err(JobError::Staging)?;
-    match run_staged(plan, options, context, &mut staging, failed_nzb) {
+    confirm_inputs(plan, &**source)?;
+    let mut staging = Staging::open(&*options.staging).map_err(JobError::Staging)?;
+    match run_staged(plan, source, options, context, &mut staging, failed_nzb) {
         Ok(posted) => {
             if let Err(error) = staging.delete_made() {
                 *failed_nzb = mark_incomplete(&posted.nzb);
@@ -771,14 +797,35 @@ pub(crate) fn recovery_sets(plan: &JobPlan) -> Vec<RecoverySet> {
 // made at a time.
 fn run_staged<L: PostingLanes, C: Clock>(
     plan: &JobPlan,
+    source: &Arc<dyn SourceFiles>,
     options: &RunOptions,
     context: &JobContext<'_, L, C>,
-    staging: &mut Staging,
+    staging: &mut Staging<'_>,
     failed_nzb: &mut Option<Vec<u8>>,
 ) -> Result<PostedJob, JobError> {
     let prior = options.resume_from.as_ref();
     let sets = recovery_sets(plan);
-    let job = post_job(plan, &sets, staging.dir());
+    // An encrypted archive's coder, made once for the run so its key is
+    // derived once; the NZB names the password only when asked to.
+    let password = match &plan.archive {
+        Some(archive) if archive.encrypted => Some(
+            options
+                .archive_password
+                .as_ref()
+                .ok_or(JobError::PasswordMissing)?,
+        ),
+        _ => None,
+    };
+    let aes = plan
+        .archive
+        .as_ref()
+        .zip(password)
+        .map(|(archive, password)| aes_options(archive, &password.text));
+    let aes = aes.as_ref();
+    let mut job = post_job(plan, &sets);
+    job.nzb_password = password
+        .filter(|password| password.in_nzb)
+        .map(|password| password.text.clone());
     let payload_files = match &plan.archive {
         Some(_) => 1,
         None => plan.files.len(),
@@ -791,6 +838,7 @@ fn run_staged<L: PostingLanes, C: Clock>(
         Some(sink) => sink(&checkpoint),
         None => Ok(()),
     };
+    let files: &dyn StagingFiles = staging.files();
     let staging = Mutex::new(staging);
     let staging = &staging;
     // The archive once whole, in 7z mode: what the recovery sets cover.
@@ -798,23 +846,26 @@ fn run_staged<L: PostingLanes, C: Clock>(
     let archive_file = &archive_file;
     let mut workers: Vec<PipelineWorker<'_, '_, C, JobError>> = Vec::with_capacity(sets.len() + 1);
     match &plan.archive {
-        Some(archive) => workers.push(Box::new(move |feed: &Feed<'_, '_, C>| {
+        Some(archive) => workers.push(pipeline_worker(move |feed| {
             sevenz_payload(
                 feed,
                 ArchiveWork {
                     plan,
+                    source: &**source,
                     archive,
+                    files,
                     staging,
                     prior,
                     saves: options.resume_sink.is_some(),
                     interval: options.checkpoint_interval,
                     progress: options.archive_progress.clone(),
                     written: archive_file,
+                    aes,
                 },
             )
         })),
-        None => workers.push(Box::new(|feed: &Feed<'_, '_, C>| {
-            direct_payload(feed, plan)
+        None => workers.push(pipeline_worker(move |feed| {
+            direct_payload(feed, plan, &**source)
         })),
     }
     let mut first = payload_files as u32;
@@ -823,15 +874,17 @@ fn run_staged<L: PostingLanes, C: Clock>(
         let after_par2 = at > 0 && set.kind == SetKind::Par3;
         let set_first = first;
         first += set.names.len() as u32;
-        workers.push(Box::new(move |feed: &Feed<'_, '_, C>| {
+        workers.push(pipeline_worker(move |feed| {
             recovery_worker(
                 feed,
                 RecoveryWork {
                     plan,
+                    source,
                     options,
                     set,
                     first: set_first,
                     listed: listed.as_deref(),
+                    files,
                     staging,
                     after_par2,
                     archive_file,
@@ -861,7 +914,7 @@ fn run_staged<L: PostingLanes, C: Clock>(
         Err(Halt::Worker(error)) => return Err(error),
         Err(Halt::Post(error)) => return Err(post_error(error)),
     };
-    if let Err(error) = confirm_inputs(plan) {
+    if let Err(error) = confirm_inputs(plan, &**source) {
         *failed_nzb = mark_incomplete(&posted.nzb);
         return Err(error);
     }
@@ -880,13 +933,17 @@ fn post_error(error: PostJobError) -> JobError {
 
 // The payload worker in direct mode: the payload's inputs are the plan's
 // files, complete from the start, and it posts them in plan order.
-fn direct_payload<C: Clock>(feed: &Feed<'_, '_, C>, plan: &JobPlan) -> Result<(), JobError> {
+fn direct_payload<'a, C: Clock>(
+    feed: &Feed<'_, 'a, C>,
+    plan: &JobPlan,
+    source: &'a dyn SourceFiles,
+) -> Result<(), JobError> {
     feed.raise(Gate::PayloadInputs);
     // The files are on disk already.
     feed.written(u64::MAX);
     for (index, file) in plan.files.iter().enumerate() {
         if !feed
-            .open(index as u32, &file.path, file.size)
+            .open(index as u32, source, &file.path, file.size)
             .map_err(post_error)?
         {
             return Ok(());
@@ -897,24 +954,27 @@ fn direct_payload<C: Clock>(feed: &Feed<'_, '_, C>, plan: &JobPlan) -> Result<()
 }
 
 // What a recovery worker is given.
-struct RecoveryWork<'a, 's> {
+struct RecoveryWork<'a, 'b, 'f, 's> {
     plan: &'a JobPlan,
+    source: &'a Arc<dyn SourceFiles>,
     options: &'a RunOptions,
     set: &'a RecoverySet,
     // The job's index of the set's first file.
     first: u32,
     // The set as the checkpoint the run resumed from lists it.
     listed: Option<&'a [RecoveryFile]>,
-    staging: &'a Mutex<&'s mut Staging>,
+    // Where the set is written.
+    files: &'b dyn StagingFiles,
+    staging: &'a Mutex<&'s mut Staging<'f>>,
     // Wait for the PAR2 set to be made first.
     after_par2: bool,
     // In 7z mode, the archive the set covers, once it is whole.
     archive_file: &'a OnceLock<WalkedFile>,
 }
 
-fn recovery_worker<C: Clock>(
-    feed: &Feed<'_, '_, C>,
-    work: RecoveryWork<'_, '_>,
+fn recovery_worker<'b, C: Clock>(
+    feed: &Feed<'_, 'b, C>,
+    work: RecoveryWork<'_, 'b, '_, '_>,
 ) -> Result<(), JobError> {
     if !feed.wait(Gate::PayloadInputs) || (work.after_par2 && !feed.wait(Gate::Par2Made)) {
         return Ok(());
@@ -927,15 +987,46 @@ fn recovery_worker<C: Clock>(
     // The set is made whole before any of it is shipped.
     feed.written(u64::MAX);
     for (offset, file) in made.iter().enumerate() {
-        if !feed
-            .open(work.first + offset as u32, &file.path, file.size)
-            .map_err(post_error)?
-        {
+        let index = work.first + offset as u32;
+        let name = Path::new(&file.name);
+        let cut = work.plan.settings.par2_cut;
+        let opened = match aligned_starts(work.files, work.set.kind, cut, file)? {
+            Some(starts) => feed.open_par2(index, work.files, name, file.size, &starts),
+            None => feed.open(index, work.files, name, file.size),
+        };
+        if !opened.map_err(post_error)? {
             return Ok(());
         }
     }
     feed.post();
     Ok(())
+}
+
+// Where the recovery packets of `file` start, when its articles are cut at
+// them; none when it takes the fixed cut: by the job's settings, as a PAR3
+// file, or as one that does not read as whole PAR2 packets. The file is
+// there at its listed hash, so a resumed run finds the same. A read that
+// fails is no layout, and fails the job.
+fn aligned_starts(
+    files: &dyn StagingFiles,
+    kind: SetKind,
+    cut: CutStyle,
+    file: &StagedFile,
+) -> Result<Option<Vec<u64>>, JobError> {
+    match (kind, cut) {
+        (SetKind::Par3, _) | (SetKind::Par2, CutStyle::Fixed) => Ok(None),
+        (SetKind::Par2, CutStyle::Par2PacketAligned) => {
+            let name = Path::new(&file.name);
+            match recovery_starts(files, name, file.size) {
+                Ok(starts) => Ok(Some(starts)),
+                Err(ScanError::Layout(_)) => Ok(None),
+                Err(ScanError::Read(source)) => Err(JobError::Recovery(RecoveryError::Read {
+                    path: files.path(name),
+                    source,
+                })),
+            }
+        }
+    }
 }
 
 // The files of `set` the checkpoint lists, in the set's order; none when
@@ -950,7 +1041,9 @@ fn listed_set(prior: Option<&PostCheckpoint>, set: &RecoverySet) -> Option<Vec<R
     (!listed.is_empty()).then_some(listed)
 }
 
-fn lock<'g, 's>(staging: &'g Mutex<&'s mut Staging>) -> std::sync::MutexGuard<'g, &'s mut Staging> {
+fn lock<'g, 's, 'f>(
+    staging: &'g Mutex<&'s mut Staging<'f>>,
+) -> std::sync::MutexGuard<'g, &'s mut Staging<'f>> {
     staging.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -961,20 +1054,19 @@ fn lock<'g, 's>(staging: &'g Mutex<&'s mut Staging>) -> std::sync::MutexGuard<'g
 // it may be posted already. A set must come out under the names the job
 // declared for it.
 fn staged_set(
-    work: &RecoveryWork<'_, '_>,
+    work: &RecoveryWork<'_, '_, '_, '_>,
     cancel: &PostCancel,
 ) -> Result<Vec<StagedFile>, JobError> {
     let plan = work.plan;
-    let dir = lock(work.staging).dir().to_path_buf();
     if let Some(listed) = work.listed {
         let mut staging = lock(work.staging);
         for file in listed {
-            staging.made(dir.join(&file.name));
+            staging.made(PathBuf::from(&file.name));
         }
         drop(staging);
         if plan.settings.keep_staging
             && listed.len() == work.set.names.len()
-            && let Some(kept) = kept_recovery(&dir, listed)
+            && let Some(kept) = kept_recovery(work.files, listed)
         {
             return Ok(kept);
         }
@@ -987,17 +1079,26 @@ fn staged_set(
         .names
         .iter()
         .filter(|name| one_name(name))
-        .map(|name| dir.join(name))
+        .map(PathBuf::from)
         .collect();
     let mut staging = lock(work.staging);
-    for path in &declared {
-        staging.made(path.clone());
+    for name in &declared {
+        staging.made(name.clone());
     }
     staging.delete_some(&declared).map_err(JobError::Staging)?;
     drop(staging);
     // In 7z mode the set covers the archive as written, in as many blocks as
     // it takes; the recovery blocks stay as planned over its estimate.
     let archive_only;
+    // It is read from staging, the plan's files from the source.
+    let archive_from: Arc<dyn SourceFiles>;
+    let source = match work.archive_file.get() {
+        Some(_) => {
+            archive_from = work.options.staging.clone();
+            &archive_from
+        }
+        None => work.source,
+    };
     let (files, empty_files, empty_paths, empty_dirs, archive_size): SetInputs<'_> =
         match work.archive_file.get() {
             Some(archive) => {
@@ -1013,9 +1114,9 @@ fn staged_set(
             ),
         };
     let mut written = Vec::new();
-    let mut made_one = |path: &Path| {
-        lock(work.staging).made(path.to_path_buf());
-        written.push(path.to_path_buf());
+    let mut made_one = |name: &Path| {
+        lock(work.staging).made(name.to_path_buf());
+        written.push(name.to_path_buf());
     };
     let made = match work.set.kind {
         SetKind::Par2 => {
@@ -1029,7 +1130,8 @@ fn staged_set(
                 None => planned.clone(),
             };
             let request = Par2Request {
-                staging: &dir,
+                source,
+                staging: work.files,
                 stem: &plan.name,
                 shape: &shape,
                 memory_limit: work.options.par2_memory_limit,
@@ -1047,7 +1149,8 @@ fn staged_set(
                 None => planned.clone(),
             };
             let request = Par3Request {
-                staging: &dir,
+                source,
+                staging: work.files,
                 stem: &plan.name,
                 shape: &shape,
                 memory_limit: work.options.par2_memory_limit,
@@ -1126,18 +1229,17 @@ fn listed_file(file: &StagedFile) -> RecoveryFile {
     }
 }
 
-// The listed files, when each is in `dir` at its size and hash.
-fn kept_recovery(dir: &Path, listed: &[RecoveryFile]) -> Option<Vec<StagedFile>> {
+// The listed files, when each is in staging at its size and hash.
+fn kept_recovery(files: &dyn StagingFiles, listed: &[RecoveryFile]) -> Option<Vec<StagedFile>> {
     listed
         .iter()
         .map(|file| {
-            let path = dir.join(&file.name);
-            let found = std::fs::symlink_metadata(&path).ok()?;
-            if !found.is_file() || found.len() != file.size {
+            let name = Path::new(&file.name);
+            let found = files.look(name).ok()?;
+            if found.kind != EntryKind::File || found.len != file.size {
                 return None;
             }
-            (hash_file(&path).ok()? == file.blake3).then(|| StagedFile {
-                path,
+            (hash_file(files, name).ok()? == file.blake3).then(|| StagedFile {
                 name: file.name.clone(),
                 size: file.size,
                 blake3: file.blake3,
@@ -1151,12 +1253,12 @@ fn kept_recovery(dir: &Path, listed: &[RecoveryFile]) -> Option<Vec<StagedFile>>
 // archive), then the PAR2 index
 // and its volumes by size, then the PAR3 index and its volumes by size. A
 // recovery file's size is set when its worker opens it, once it is made.
-fn post_job(plan: &JobPlan, sets: &[RecoverySet], staging: &Path) -> PostJob {
+fn post_job(plan: &JobPlan, sets: &[RecoverySet]) -> PostJob {
     let settings = &plan.settings;
     let payload: Vec<PostFile> = match &plan.archive {
         // Its size is set when its worker opens it, once it is sized.
         Some(archive) => vec![PostFile {
-            path: staging.join(&archive.name),
+            path: PathBuf::from(&archive.name),
             name: archive.name.clone(),
             size: 0,
         }],
@@ -1174,7 +1276,7 @@ fn post_job(plan: &JobPlan, sets: &[RecoverySet], staging: &Path) -> PostJob {
         .into_iter()
         .chain(sets.iter().flat_map(|set| {
             set.names.iter().map(|name| PostFile {
-                path: staging.join(name),
+                path: PathBuf::from(name),
                 name: name.clone(),
                 size: 0,
             })
@@ -1183,6 +1285,10 @@ fn post_job(plan: &JobPlan, sets: &[RecoverySet], staging: &Path) -> PostJob {
     PostJob {
         files,
         article_bytes: settings.article_bytes,
+        par2_cut: match &plan.par2 {
+            Some(_) => settings.par2_cut,
+            None => CutStyle::Fixed,
+        },
         line_length: settings.line_length,
         identity: settings.identity.clone(),
         groups: settings.groups.clone(),
@@ -1192,44 +1298,51 @@ fn post_job(plan: &JobPlan, sets: &[RecoverySet], staging: &Path) -> PostJob {
         check: settings.check,
         check_delay: settings.check_delay,
         limits: settings.limits,
+        nzb_password: None,
     }
 }
 
 // Every input is still a regular file, not a link, with the size and
 // modified time the plan recorded, and every empty file is still empty.
-fn confirm_inputs(plan: &JobPlan) -> Result<(), JobError> {
+fn confirm_inputs(plan: &JobPlan, source: &dyn SourceFiles) -> Result<(), JobError> {
+    let unreadable = |name: &str, source| JobError::InputUnreadable {
+        name: name.to_owned(),
+        source,
+    };
+    let changed = |name: &str| {
+        Err(JobError::InputChanged {
+            name: name.to_owned(),
+        })
+    };
+    let paths: Vec<&Path> = plan
+        .files
+        .iter()
+        .map(|file| file.path.as_path())
+        .chain(plan.empty_paths.iter().map(PathBuf::as_path))
+        .collect();
+    let mut looks = source.look_many(&paths);
+    let mut look = || {
+        looks
+            .next()
+            .expect("a source answers for each name it is asked of")
+    };
     for file in &plan.files {
-        let metadata =
-            std::fs::symlink_metadata(&file.path).map_err(|source| JobError::InputUnreadable {
-                name: file.name.clone(),
-                source,
-            })?;
-        if !metadata.file_type().is_file() {
-            return Err(JobError::InputChanged {
-                name: file.name.clone(),
-            });
+        let entry = look().map_err(|source| unreadable(&file.name, source))?;
+        if entry.kind != EntryKind::File {
+            return changed(&file.name);
         }
-        let modified = metadata
+        let modified = entry
             .modified()
-            .map_err(|source| JobError::InputUnreadable {
-                name: file.name.clone(),
-                source,
-            })?;
-        if metadata.len() != file.size || FileTime::of(modified) != file.modified {
-            return Err(JobError::InputChanged {
-                name: file.name.clone(),
-            });
+            .map_err(|source| unreadable(&file.name, source))?;
+        if entry.len != file.size || FileTime::of(modified) != file.modified {
+            return changed(&file.name);
         }
     }
     // An empty file is recorded by name alone, so it must still be empty.
-    for (name, path) in plan.empty_files.iter().zip(&plan.empty_paths) {
-        let metadata =
-            std::fs::symlink_metadata(path).map_err(|source| JobError::InputUnreadable {
-                name: name.clone(),
-                source,
-            })?;
-        if !metadata.file_type().is_file() || metadata.len() != 0 {
-            return Err(JobError::InputChanged { name: name.clone() });
+    for (name, _) in plan.empty_files.iter().zip(&plan.empty_paths) {
+        let entry = look().map_err(|source| unreadable(name, source))?;
+        if entry.kind != EntryKind::File || entry.len != 0 {
+            return changed(name);
         }
     }
     Ok(())

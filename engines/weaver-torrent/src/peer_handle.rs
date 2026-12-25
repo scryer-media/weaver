@@ -13,6 +13,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use crate::core::hash_id::Id20;
+
 /// An entry of a torrent's peer table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum PeerHandle {
@@ -80,6 +82,26 @@ impl BookKey {
 // on the per-block path: no larger than the address it replaced.
 const _: () = assert!(size_of::<PeerHandle>() == size_of::<SocketAddr>());
 
+/// The peer id a WebSocket tracker names a peer by. The id in that peer's
+/// BitTorrent handshake need not be the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrackerPeerId(pub Id20);
+
+/// What names a peer we may open a connection to, before there is one. A
+/// WebRTC peer has no address until its data channel opens, so it is a
+/// candidate by the id its tracker gave, while its [`PeerHandle`] is the
+/// address the channel chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Candidate {
+    /// At an IP address: one the connect loop dials, or one a WebRTC setup
+    /// checks for its channel.
+    Ip(SocketAddr),
+    /// At an I2P destination, by its index in the session's peer book.
+    I2p(BookKey),
+    /// Behind a WebSocket tracker, which relays its offer or answer.
+    Rtc(TrackerPeerId),
+}
+
 /// The network a swarm peer is reached over: what a torrent's networks
 /// table says it may hold. A web seed is on none; it is reached by URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,6 +144,9 @@ pub(crate) struct Standing {
     /// It may be sent in a PEX message, and taken from one (BEP 11 carries
     /// IP addresses only).
     pub gossiped: bool,
+    /// A connection the peer closes before its BitTorrent handshake counts
+    /// as a failure, and lengthens the wait before it is dialled again.
+    pub handshake_close_fails: bool,
 }
 
 const SWARM: Standing = Standing {
@@ -132,6 +157,7 @@ const SWARM: Standing = Standing {
     redialable: true,
     saved: true,
     gossiped: true,
+    handshake_close_fails: false,
 };
 
 const WEB_SEED: Standing = Standing {
@@ -142,6 +168,7 @@ const WEB_SEED: Standing = Standing {
     redialable: false,
     saved: false,
     gossiped: false,
+    handshake_close_fails: false,
 };
 
 const I2P: Standing = Standing {
@@ -152,6 +179,7 @@ const I2P: Standing = Standing {
     redialable: true,
     saved: false,
     gossiped: false,
+    handshake_close_fails: true,
 };
 
 const RTC: Standing = Standing {
@@ -162,6 +190,7 @@ const RTC: Standing = Standing {
     redialable: false,
     saved: false,
     gossiped: false,
+    handshake_close_fails: false,
 };
 
 impl PeerHandle {
@@ -192,6 +221,17 @@ impl PeerHandle {
         match self {
             Self::Addr(addr) => Some(addr),
             _ => None,
+        }
+    }
+
+    /// The peer as the connect loop may dial it from the list. None for a
+    /// web seed, which is on no list, and for an open data channel, whose
+    /// address reaches no one once it closes.
+    pub const fn candidate(self) -> Option<Candidate> {
+        match self {
+            Self::Addr(addr) => Some(Candidate::Ip(addr)),
+            Self::I2p(key) => Some(Candidate::I2p(key)),
+            Self::WebSeed(_) | Self::Rtc(_) => None,
         }
     }
 
@@ -312,10 +352,28 @@ mod tests {
         assert_eq!(set.len(), 4 + addrs.len());
     }
 
+    // The connect loop dials exactly the kinds that stand as dialled again,
+    // each named by what it is dialled at.
+    #[test]
+    fn a_handle_is_a_candidate_where_it_is_dialled_again() {
+        let addr: SocketAddr = "1.2.3.4:6881".parse().unwrap();
+        let key = BookKey::new(3, 1);
+        for (peer, candidate) in [
+            (PeerHandle::Addr(addr), Some(Candidate::Ip(addr))),
+            (PeerHandle::I2p(key), Some(Candidate::I2p(key))),
+            (PeerHandle::Rtc(addr.into()), None),
+            (PeerHandle::WebSeed(3), None),
+        ] {
+            assert_eq!(peer.candidate(), candidate);
+            assert_eq!(peer.is_redialable(), candidate.is_some());
+        }
+    }
+
     // Each kind's standing: a swarm peer is listed and claims the peer id
     // it sends; a web seed is on no list and sends none. An I2P peer is
     // listed and dialled again but has no host, is never saved and never
-    // gossiped; a WebRTC peer is listed but never dialled again.
+    // gossiped, and a close before its handshake is a failure; a WebRTC
+    // peer is listed but never dialled again.
     #[test]
     fn each_kinds_standing() {
         let peer = PeerHandle::from("1.2.3.4:6881".parse::<SocketAddr>().unwrap());
@@ -335,6 +393,7 @@ mod tests {
                     redialable: true,
                     saved: true,
                     gossiped: true,
+                    handshake_close_fails: false,
                 },
                 Standing {
                     network: None,
@@ -344,6 +403,7 @@ mod tests {
                     redialable: false,
                     saved: false,
                     gossiped: false,
+                    handshake_close_fails: false,
                 },
                 Standing {
                     network: Some(Network::I2p),
@@ -353,6 +413,7 @@ mod tests {
                     redialable: true,
                     saved: false,
                     gossiped: false,
+                    handshake_close_fails: true,
                 },
                 Standing {
                     network: Some(Network::Rtc),
@@ -362,6 +423,7 @@ mod tests {
                     redialable: false,
                     saved: false,
                     gossiped: false,
+                    handshake_close_fails: false,
                 },
             ]
         );

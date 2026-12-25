@@ -27,6 +27,7 @@ import {
 } from "urql";
 import {
   CANCEL_JOB_MUTATION,
+  CANCEL_JOB_POST_PROCESSING_MUTATION,
   CANCEL_QUEUE_ITEMS_MUTATION,
   HISTORY_FACADE_EVENTS_SUBSCRIPTION,
   PAUSE_ALL_MUTATION,
@@ -41,12 +42,14 @@ import {
   SET_QUEUE_ITEMS_CATEGORY_MUTATION,
   SET_QUEUE_ITEMS_PRIORITY_MUTATION,
   STORAGE_VOLUMES_QUERY,
+  MOVE_JOB_TO_TOP_MUTATION,
 } from "@/graphql/queries";
 import {
   formatJobReleaseName,
   type JobData,
   type JobProtocol,
 } from "@/lib/job-types";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { usePageVisible } from "@/lib/page-visible";
 import { useNow } from "../data/clock";
@@ -55,6 +58,7 @@ import {
   useStableEtaSpeed,
 } from "@/lib/hooks/use-stable-queue-eta";
 import { useTranslate } from "@/lib/context/translate-context";
+import { oidcReasonText } from "@/lib/oidc";
 import { statusToken } from "@/lib/status-tokens";
 import {
   showsSeeding,
@@ -70,6 +74,7 @@ import {
 } from "../components/BulkBar";
 import { EmptyState, MetricCell, SectionHeader } from "../components/chrome";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { useContextMenu, type MenuPoint } from "../components/ContextMenu";
 import { CheckRow } from "../features/networking/presentation";
 import {
   CheckBox,
@@ -83,6 +88,8 @@ import { Pagination } from "../components/Pagination";
 import { StorageMounts, type StorageVolume } from "../components/storage";
 import { Tabs } from "../components/Tabs";
 import { useNextData } from "../data/next-data";
+import { useScriptsOffered } from "../data/use-scripts-offered";
+import { shareWait } from "../data/wait-reason";
 import { testIds, torrentIds as torrentTestIds } from "../testids";
 import {
   sameElements,
@@ -102,6 +109,7 @@ import {
   queuePageInput,
   queueSelection,
   slowDiskRate,
+  queueLeft,
   tabCounts as tabCountsFrom,
   withoutIds,
   type QueueBatchTarget,
@@ -148,6 +156,7 @@ import { useTouchLayout } from "../components/use-touch-layout";
 import { DownloadCard } from "./downloads/DownloadCard";
 import { JobDetail } from "./JobDetailPage";
 import { useJobPane } from "../components/use-job-pane";
+import { useOidcReason } from "../components/use-oidc-reason";
 import { useJobPanes } from "../components/use-panes";
 import { HoldStrip } from "../components/HoldStrip";
 import { PanelFrame } from "../shell/PhoneShell";
@@ -173,6 +182,7 @@ import {
 } from "../features/torrents/FilesMissingDialog";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
 import { copyMagnetLinks } from "../features/torrents/copy-magnet";
+import { useTorrentReason } from "../features/torrents/use-torrent-reason";
 import { useTorrentSummaries } from "../data/use-torrents";
 import {
   useTorrentAddsOffered,
@@ -185,9 +195,37 @@ import {
 import { DownloadInspector } from "./downloads/DownloadInspector";
 import { DownloadRow } from "./downloads/DownloadRow";
 import { QueueEtaContext } from "./downloads/queue-eta";
+import { queueRowMenu, queueSelectionMenu } from "./downloads/queue-menu";
+import {
+  TvDownloadLine,
+  TvNoDownloads,
+  TvQueueControls,
+} from "./downloads/TvDownloads";
+import { tvRowEntries, tvRowNote } from "./downloads/tv-row";
+import { onTv } from "../components/tv-frame";
+import {
+  isPageIndex,
+  leaveFromRow,
+  TvEmpty,
+  TvList,
+  TvPager,
+  TvPanel,
+  TvTabs,
+  useKeptState,
+  useReturnToRow,
+} from "../components/tv-page";
 
 /** All, then the state tabs; All is no state filter. */
 type TabId = "all" | QueueTab;
+const TAB_IDS: Record<TabId, true> = {
+  all: true,
+  downloading: true,
+  seeding: true,
+  queued: true,
+  paused: true,
+};
+const isTabId = (kept: unknown): kept is TabId =>
+  typeof kept === "string" && Object.hasOwn(TAB_IDS, kept);
 type SortId = QueueSort;
 
 /** Each sort and the key of its label. */
@@ -429,6 +467,7 @@ export function DownloadsPage() {
   const statusLabel = useStatusLabel();
   const t = useTranslate();
   const torrentsOn = useTorrentsShown();
+  const scripts = useScriptsOffered();
   // The empty text and the drop hint ask for torrents only while torrents are on.
   const torrentAdds = useTorrentAddsOffered();
 
@@ -437,12 +476,12 @@ export function DownloadsPage() {
   // The protocol filter is torrent-only: while it is hidden it filters nothing.
   const protocol = torrentsOn ? pickedProtocol : null;
   const [tag, setTag] = useState<string | null>(null);
-  const [pickedTab, setTab] = useState<TabId>("all");
+  const [pickedTab, setTab] = useKeptState<TabId>("tab", "all", isTabId);
   // The Seeding tab is torrent-only: while it is hidden the list falls back to All.
   const tab: TabId = !torrentsOn && pickedTab === "seeding" ? "all" : pickedTab;
   const [sort, setSort] = useState<SortId>("priority");
   const [query, setQuery] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useKeptState("page", 0, isPageIndex);
   const [pageSize, setPageSize] = useState<number>(50);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [sortOpen, setSortOpen] = useState(false);
@@ -497,7 +536,11 @@ export function DownloadsPage() {
     matched: number;
     run: () => void;
   } | null>(null);
-  const [report, setReport, reportId] = useReport();
+  // Why a sign-in with the provider ended, for a browser already signed in.
+  const signInReason = useOidcReason();
+  const [report, setReport, reportId] = useReport(
+    signInReason === null ? null : oidcReasonText(t, signInReason),
+  );
 
   const client = useClient();
 
@@ -511,9 +554,15 @@ export function DownloadsPage() {
   const [, cancelJob] = useMutation<{ cancelJob: boolean }>(
     CANCEL_JOB_MUTATION,
   );
+  const [, moveToTop] = useMutation(MOVE_JOB_TO_TOP_MUTATION);
+  const [, cancelPostProcessing] = useMutation(
+    CANCEL_JOB_POST_PROCESSING_MUTATION,
+  );
+  const tv = onTv();
+  // The TV shows no disk's room here.
   const [{ data: systemInfo }] = useQuery<{
     systemInfo: { configuredStorage: StorageVolume[] };
-  }>({ query: STORAGE_VOLUMES_QUERY });
+  }>({ query: STORAGE_VOLUMES_QUERY, pause: tv });
 
   const selection = useMemo(
     () =>
@@ -540,7 +589,7 @@ export function DownloadsPage() {
   const clampedPage = settled ? Math.min(pageIndex, pageCount - 1) : pageIndex;
   useEffect(() => {
     if (clampedPage !== pageIndex) setPageIndex(clampedPage);
-  }, [clampedPage, pageIndex]);
+  }, [clampedPage, pageIndex, setPageIndex]);
   const showingStale = page.stale || clampedPage !== pageIndex;
 
   /** A new filter, sort or page size starts again at the first page, with nothing ticked. */
@@ -564,7 +613,7 @@ export function DownloadsPage() {
   const torrents = useTorrentSummaries(torrentIds);
   const seedingColumn =
     torrentsOn &&
-    [...torrents.values()].some((torrent) => showsSeeding(torrent.state));
+    [...torrents.values()].some((torrent) => showsSeeding(torrent));
   // The row handlers read a job's protocol by id, so they keep their identity while the rows move.
   const jobsRef = useRef(jobs);
   const torrentsRef = useRef(torrents);
@@ -1033,6 +1082,165 @@ export function DownloadsPage() {
       ? null
       : (jobs.find((job) => job.id === confirmRowCancel) ?? null);
 
+  /** A row's own change of priority or category; what is ticked stays as it is. */
+  const updateRow = async (
+    id: number,
+    kind: BulkReport,
+    mutation: TypedDocumentNode<
+      Record<string, BatchResult>,
+      Record<string, unknown>
+    >,
+    field: string,
+    extra: Record<string, unknown>,
+  ) => {
+    const result = await client
+      .mutation(mutation, { target: { ids: [id] }, ...extra })
+      .toPromise();
+    const answer = result.data?.[field];
+    setReport(
+      answer
+        ? bulkReport(kind, answer.matched, answer.refused.length)
+        : t("next.downloads.bulk.failed", {
+            message: result.error?.message ?? "",
+          }),
+    );
+    refreshQueue();
+  };
+
+  const contextMenu = useContextMenu();
+  // The TV app's panel of one row's actions, and its question before a recheck.
+  const [panelId, setPanelId] = useState<number | null>(null);
+  const closePanel = useCallback(() => setPanelId(null), []);
+  const [recheckId, setRecheckId] = useState<number | null>(null);
+  const copyMagnets = (ids: readonly number[]) =>
+    void copyMagnetLinks(client, ids, t).then((outcome) =>
+      setReport(outcome.message),
+    );
+
+  const openSelectionMenu = (at: MenuPoint) =>
+    contextMenu.open({
+      at,
+      label: t("bulk.selected", { count: pickedCount }),
+      heading: t("bulk.selected", { count: pickedCount }),
+      entries: queueSelectionMenu(
+        { busy: bulkBusy, copyMagnet: torrentsOn && !allMatching },
+        { priorities: priorityOptions, categories: categoryOptions },
+        {
+          pause: t("action.pause"),
+          resume: t("action.resume"),
+          priority: t("table.priority"),
+          category: t("table.category"),
+          copyMagnet: t("next.torrent.copyMagnet"),
+          cancel: t("next.downloads.cancelTitle"),
+        },
+        {
+          onPause: () => void pausePicked(),
+          onResume: () => void resumePicked(),
+          onPriority: (priority) => void setPickedPriority(priority),
+          onCategory: (category) => void setPickedCategory(category),
+          onCopyMagnet: () => copyMagnets([...picked]),
+          onCancel: () => setConfirmCancel(true),
+        },
+      ),
+    });
+
+  /** What can be done with one row: its menu, and its panel in the TV app. */
+  const rowEntries = (job: JobData) => {
+    const { id } = job;
+    const name = formatJobReleaseName(job);
+    return queueRowMenu(
+      {
+        paused: statusToken(job.status) === "paused",
+        torrent: job.protocol === "TORRENT",
+        torrentsOn,
+        // Only while scripts run: a job waiting for a script slot reports itself as queued.
+        postProcessing: scripts && job.status === "POST_PROCESSING",
+        category: job.category ?? "",
+      },
+      { priorities: priorityOptions, categories: categoryOptions },
+      {
+        pause: t("action.pause"),
+        resume: t("action.resume"),
+        top: t("next.inspector.topOfQueue"),
+        priority: t("table.priority"),
+        category: t("table.category"),
+        open: t("next.menu.open"),
+        copyName: t("next.menu.copyName"),
+        copyMagnet: t("next.torrent.copyMagnet"),
+        stopScripts: t("next.inspector.stopScripts"),
+        cancel: t("next.job.cancelTitle"),
+      },
+      {
+        onPause: () => pauseRow(id, true),
+        onResume: () => pauseRow(id, false),
+        onTop: () =>
+          void moveToTop({ id }).then((result) => {
+            if (result.error) setReport(torrentErrorText(result.error));
+            refreshQueue();
+          }),
+        onPriority: (priority) =>
+          void updateRow(
+            id,
+            "priority",
+            SET_QUEUE_ITEMS_PRIORITY_MUTATION,
+            "setQueueItemsPriority",
+            { priority },
+          ),
+        onCategory: (category) =>
+          void updateRow(
+            id,
+            "category",
+            SET_QUEUE_ITEMS_CATEGORY_MUTATION,
+            "setQueueItemsCategory",
+            { category },
+          ),
+        onOpen: () => pane.open(id),
+        onCopyName: () =>
+          void copyText(name).then((taken) =>
+            setReport(
+              t(taken ? "next.menu.nameCopied" : "next.menu.copyFailed"),
+            ),
+          ),
+        onCopyMagnet: () => copyMagnets([id]),
+        onStopScripts: () =>
+          void cancelPostProcessing({ jobId: id }).then((result) => {
+            if (result.error) setReport(result.error.message);
+          }),
+        onCancel: () => askCancelRow(id),
+      },
+    );
+  };
+
+  const openRowMenu = (job: JobData, at: MenuPoint) => {
+    const name = formatJobReleaseName(job);
+    contextMenu.open({
+      at,
+      label: t("next.menu.actionsFor", { name }),
+      heading: name,
+      entries: rowEntries(job),
+    });
+  };
+
+  /** The menu of a right-clicked row: the selection's when the row is one of several ticked. */
+  const openMenu = (id: number, at: MenuPoint) => {
+    // Every match is the selection on whichever page the row is drawn.
+    if (allMatching || (picked.has(id) && picked.size > 1)) {
+      openSelectionMenu(at);
+      return;
+    }
+    const job = jobs.find((candidate) => candidate.id === id);
+    if (job) openRowMenu(job, at);
+  };
+  // The rows get one callback that never changes; it reads the page as last drawn.
+  const openMenuRef = useRef(openMenu);
+  useLayoutEffect(() => {
+    openMenuRef.current = openMenu;
+  });
+  const onRowMenu = useCallback(
+    (id: number, at: MenuPoint) => openMenuRef.current(id, at),
+    [],
+  );
+
   // An egress or a provider quota stops every download that would otherwise
   // be fetching, whatever its own status says; so does pausing everything.
   const blocked =
@@ -1148,20 +1356,238 @@ export function DownloadsPage() {
   const sortLabel = t(
     SORT_OPTIONS.find((option) => option.value === sort)!.label,
   );
-  const leftLine =
-    remainingBytes > 0
-      ? `${t("next.downloads.leftShort", { size: formatSize(remainingBytes) })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`
-      : page.isLoading
-        ? t("next.downloads.fetchingQueue")
-        : tabCounts.all === 0
-          ? t("next.downloads.queueClear")
-          : // With nothing left to fetch, a job may still be unpacking.
-            tabCounts.paused === tabCounts.all
-            ? t("status.paused")
-            : t("next.downloads.leftShort", { size: formatSize(0) });
+  const left = queueLeft(page.stateCounts, remainingBytes);
+  const leftText = (bytesLeft: (size: string) => string) => {
+    if (left.kind !== "bytes" && page.isLoading)
+      return t("next.downloads.fetchingQueue");
+    switch (left.kind) {
+      case "bytes":
+        return bytesLeft(formatSize(left.bytes));
+      case "clear":
+        return t("next.downloads.queueClear");
+      case "paused":
+        return t("status.paused");
+      case "stalled":
+        return t("status.stalled");
+      case "working":
+        return t("next.downloads.leftShort", { size: formatSize(0) });
+    }
+  };
+  const leftLine = leftText(
+    (size) =>
+      `${t("next.downloads.leftShort", { size })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`,
+  );
   const phoneSpeed = splitSpeed(
     (weaverPaused ? 0 : speed) + (torrentsOn ? torrentDownSpeed : 0),
   );
+
+  /** What a row's actions ask, whatever draws the rows. */
+  const rowDialogs = (
+    <>
+      <ConfirmDialog
+        open={confirmRowCancel !== null}
+        title={t("next.job.cancelTitle")}
+        note={rowCancelJob ? formatJobReleaseName(rowCancelJob) : undefined}
+        destructive
+        body={t("next.job.cancelBody")}
+        confirmLabel={t("next.job.cancelTitle")}
+        dismissLabel={t("next.downloads.keepDownloading")}
+        onConfirm={() => void cancelRow()}
+        onDismiss={() => setConfirmRowCancel(null)}
+      />
+
+      <FilesMissingDialog
+        open={filesMissingId !== null}
+        note={(() => {
+          const job = jobs.find((candidate) => candidate.id === filesMissingId);
+          return job ? formatJobReleaseName(job) : undefined;
+        })()}
+        onDismiss={() => setFilesMissingId(null)}
+        onRecheck={() => {
+          const id = filesMissingId;
+          setFilesMissingId(null);
+          if (id === null) return;
+          void recheckTorrent({ id }).then((result) => {
+            if (result.error) setReport(torrentErrorText(result.error));
+            refreshQueue();
+          });
+        }}
+        other={{
+          label: t("next.inspector.openDetail"),
+          onConfirm: () => {
+            const id = filesMissingId;
+            if (id === null) return;
+            setFilesMissingId(null);
+            pane.open(id);
+          },
+        }}
+      />
+
+      <TorrentRemoveDialog
+        id={removeTorrentId}
+        goalLeft={
+          removeTorrentId === null
+            ? null
+            : (torrents.get(removeTorrentId)?.seedingGoalLeft ?? null)
+        }
+        name={(() => {
+          const job = jobs.find(
+            (candidate) => candidate.id === removeTorrentId,
+          );
+          return job ? formatJobReleaseName(job) : undefined;
+        })()}
+        onRemoved={(id) => {
+          setRemoveTorrentId(null);
+          handleRemoved(id);
+          refreshQueue();
+        }}
+        onFailed={(message) => {
+          setRemoveTorrentId(null);
+          setReport(message);
+        }}
+        onDismiss={() => setRemoveTorrentId(null)}
+      />
+
+      <AddNzbDialog
+        open={uploadOpen}
+        initialFiles={droppedFiles}
+        initialLink={handedLink}
+        onClose={() => {
+          setUploadOpen(false);
+          setDroppedFiles(null);
+          setHandedLink(null);
+        }}
+      />
+    </>
+  );
+
+  const showRow = useCallback((id: number) => setPanelId(id), []);
+  const panelJob = jobs.find((job) => job.id === panelId) ?? null;
+  const panelReason = useTorrentReason(
+    panelJob?.protocol === "TORRENT" ? panelJob.id : null,
+  );
+  useReturnToRow(tv && jobs.length > 0);
+  if (tv) {
+    const listed = DOWNLOAD_GROUP_ORDER.flatMap((group) =>
+      sortJobs(grouped.get(group)!, sort, etaSort),
+    );
+    const empty = queue.summary.totalItems === 0 && jobs.length === 0;
+    return (
+      <NextShell
+        title={t("next.nav.downloads")}
+        tvControls={
+          <TvQueueControls
+            paused={weaverPaused}
+            onPause={() => void (weaverPaused ? resumeAll({}) : pauseAll({}))}
+          />
+        }
+        beforeContent={
+          <TvTabs
+            testId="queue"
+            tabs={queueTabs}
+            active={tab}
+            onSelect={(next) => reset(() => setTab(next))}
+          />
+        }
+        afterContent={
+          empty ? undefined : (
+            <TvPager
+              pageIndex={clampedPage}
+              pageCount={pageCount}
+              pageSize={pageSize}
+              total={page.totalCount}
+              onPage={setPageIndex}
+            >
+              <span className="text-wv-muted">{leftLine}</span>
+            </TvPager>
+          )
+        }
+        statusNoteId={reportId}
+        statusNote={report ?? undefined}
+      >
+        {!page.isLoading && empty ? (
+          <TvNoDownloads />
+        ) : (
+          <TvList>
+            {listed.length === 0 ? (
+              <TvEmpty>
+                {t(
+                  page.isLoading
+                    ? "next.common.loading"
+                    : "next.downloads.noMatchTitle",
+                )}
+              </TvEmpty>
+            ) : (
+              <QueueEtaContext value={etaById}>
+                {listed.map((job) => {
+                  const torrent = torrents.get(job.id);
+                  return (
+                    <TvDownloadLine
+                      key={job.id}
+                      job={job}
+                      statusLabel={statusLabel}
+                      held={heldValue(job)}
+                      hold={shareWait(t, job) ?? holdValue(job)}
+                      seeding={
+                        torrent !== undefined && showsSeeding(torrent)
+                          ? torrent
+                          : null
+                      }
+                      onSelect={showRow}
+                    />
+                  );
+                })}
+              </QueueEtaContext>
+            )}
+          </TvList>
+        )}
+        <TvPanel
+          request={
+            panelJob === null
+              ? null
+              : {
+                  title: formatJobReleaseName(panelJob),
+                  note: tvRowNote(t, panelJob, torrents.get(panelJob.id)),
+                  reason: panelReason ?? shareWait(t, panelJob) ?? undefined,
+                  openLabel: t("next.job.details"),
+                  onOpen: () => {
+                    leaveFromRow(torrentTestIds.queueRow(panelJob.id));
+                    pane.open(panelJob.id);
+                  },
+                  entries: tvRowEntries(
+                    rowEntries(panelJob),
+                    panelJob.protocol === "TORRENT"
+                      ? {
+                          recheck: t("next.torrent.recheck"),
+                          onRecheck: () => setRecheckId(panelJob.id),
+                          remove: t("next.common.remove"),
+                        }
+                      : null,
+                  ),
+                }
+          }
+          onClose={closePanel}
+        />
+        {rowDialogs}
+        <ConfirmDialog
+          open={recheckId !== null}
+          title={t("next.torrent.recheck")}
+          body={t("next.torrent.recheckBody")}
+          confirmLabel={t("next.torrent.recheck")}
+          onConfirm={() => {
+            const id = recheckId;
+            setRecheckId(null);
+            if (id === null) return;
+            void recheckTorrent({ id }).then((result) => {
+              if (result.error) setReport(torrentErrorText(result.error));
+              refreshQueue();
+            });
+          }}
+          onDismiss={() => setRecheckId(null)}
+        />
+      </NextShell>
+    );
+  }
 
   return (
     <NextShell
@@ -1446,15 +1872,9 @@ export function DownloadsPage() {
                   ? formatEtaFromRemainingBytes(remainingBytes, etaSpeed)
                   : EM_DASH
               }
-              note={
-                remainingBytes > 0
-                  ? t("next.downloads.leftToFetch", {
-                      size: formatSize(remainingBytes),
-                    })
-                  : page.isLoading
-                    ? t("next.downloads.fetchingQueue")
-                    : t("next.downloads.queueClear")
-              }
+              note={leftText((size) =>
+                t("next.downloads.leftToFetch", { size }),
+              )}
             />
             <StorageMounts
               volumes={volumes}
@@ -1641,22 +2061,12 @@ export function DownloadsPage() {
             />
           ) : null}
           {page.isLoading ? (
-            <EmptyState
-              loading
-              title={t("next.common.loading")}
-              body={t("next.downloads.loadingBody")}
-            />
+            <EmptyState loading title={t("next.common.loading")} />
           ) : queue.summary.totalItems === 0 && jobs.length === 0 ? (
             <EmptyState
               centered
               testId={testIds.queueEmpty}
-              help
               title={t("next.downloads.emptyTitle")}
-              body={t(
-                torrentAdds
-                  ? "next.downloads.emptyBody"
-                  : "next.downloads.emptyBodyNzb",
-              )}
               action={
                 <PrimaryButton icon="add" onClick={() => setUploadOpen(true)}>
                   {t("next.addNzb.title")}
@@ -1664,10 +2074,7 @@ export function DownloadsPage() {
               }
             />
           ) : jobs.length === 0 ? (
-            <EmptyState
-              title={t("next.downloads.noMatchTitle")}
-              body={t("next.downloads.noMatchBody")}
-            />
+            <EmptyState title={t("next.downloads.noMatchTitle")} />
           ) : (
             <QueueEtaContext value={etaById}>
               {visibleGroups.map((group) => (
@@ -1687,6 +2094,7 @@ export function DownloadsPage() {
                   statusLabel={statusLabel}
                   onPause={pauseRow}
                   onCancel={askCancelRow}
+                  onMenu={onRowMenu}
                   torrents={torrents}
                   seedingColumn={seedingColumn}
                   offWifi={offWifi}
@@ -1763,6 +2171,8 @@ export function DownloadsPage() {
         />
       )}
 
+      {contextMenu.menu}
+
       <ConfirmDialog
         open={confirmCancel}
         title={t("next.downloads.cancelTitle")}
@@ -1804,80 +2214,7 @@ export function DownloadsPage() {
         onDismiss={() => setReconfirm(null)}
       />
 
-      <ConfirmDialog
-        open={confirmRowCancel !== null}
-        title={t("next.job.cancelTitle")}
-        note={rowCancelJob ? formatJobReleaseName(rowCancelJob) : undefined}
-        destructive
-        body={t("next.job.cancelBody")}
-        confirmLabel={t("next.job.cancelTitle")}
-        dismissLabel={t("next.downloads.keepDownloading")}
-        onConfirm={() => void cancelRow()}
-        onDismiss={() => setConfirmRowCancel(null)}
-      />
-
-      <FilesMissingDialog
-        open={filesMissingId !== null}
-        note={(() => {
-          const job = jobs.find((candidate) => candidate.id === filesMissingId);
-          return job ? formatJobReleaseName(job) : undefined;
-        })()}
-        onDismiss={() => setFilesMissingId(null)}
-        onRecheck={() => {
-          const id = filesMissingId;
-          setFilesMissingId(null);
-          if (id === null) return;
-          void recheckTorrent({ id }).then((result) => {
-            if (result.error) setReport(torrentErrorText(result.error));
-            refreshQueue();
-          });
-        }}
-        other={{
-          label: t("next.inspector.openDetail"),
-          onConfirm: () => {
-            const id = filesMissingId;
-            if (id === null) return;
-            setFilesMissingId(null);
-            pane.open(id);
-          },
-        }}
-      />
-
-      <TorrentRemoveDialog
-        id={removeTorrentId}
-        goalLeft={
-          removeTorrentId === null
-            ? null
-            : (torrents.get(removeTorrentId)?.seedingGoalLeft ?? null)
-        }
-        name={(() => {
-          const job = jobs.find(
-            (candidate) => candidate.id === removeTorrentId,
-          );
-          return job ? formatJobReleaseName(job) : undefined;
-        })()}
-        onRemoved={(id) => {
-          setRemoveTorrentId(null);
-          handleRemoved(id);
-          refreshQueue();
-        }}
-        onFailed={(message) => {
-          setRemoveTorrentId(null);
-          setReport(message);
-        }}
-        onDismiss={() => setRemoveTorrentId(null)}
-      />
-
-      <AddNzbDialog
-        open={uploadOpen}
-        initialFiles={droppedFiles}
-        initialLink={handedLink}
-        onClose={() => {
-          setUploadOpen(false);
-          setDroppedFiles(null);
-          setHandedLink(null);
-        }}
-      />
+      {rowDialogs}
     </NextShell>
   );
 }
@@ -1913,6 +2250,8 @@ interface QueueGroupProps {
   statusLabel: (status: string) => string;
   onPause: (id: number, paused: boolean) => void;
   onCancel: (id: number) => void;
+  /** Open the menu of a row, or of the selection it is in, at a point. */
+  onMenu: (id: number, at: MenuPoint) => void;
   /** The device's Wi-Fi holds the whole queue, so no resume moves its rows. */
   offWifi: boolean;
   heldOf: (job: JobData) => string | null;
@@ -1945,6 +2284,7 @@ const QueueGroup = memo(function QueueGroup({
   statusLabel,
   onPause,
   onCancel,
+  onMenu,
   offWifi,
   heldOf,
   holdOf,
@@ -1975,6 +2315,7 @@ const QueueGroup = memo(function QueueGroup({
               onPick={onPick}
               onOpen={onOpen}
               onPause={onPause}
+              onMenu={onMenu}
               statusLabel={statusLabel}
               held={heldOf(job)}
               hold={
@@ -2036,6 +2377,7 @@ const QueueGroup = memo(function QueueGroup({
             statusLabel={statusLabel}
             onPause={onPause}
             onCancel={onCancel}
+            onMenu={onMenu}
             held={heldOf(job)}
             hold={
               stateLabel(torrents.get(job.id)) ??
@@ -2062,7 +2404,7 @@ const QueueGroup = memo(function QueueGroup({
 function seedingOf(
   torrent: TorrentSummaryData | undefined,
 ): TorrentSummaryData | null {
-  return torrent && showsSeeding(torrent.state) ? torrent : null;
+  return torrent && showsSeeding(torrent) ? torrent : null;
 }
 
 /** Whether a drag is carrying files from the desktop, not text or a link from the page. */

@@ -2,10 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::live::Live;
-use super::{TorrentService, state_error};
+use super::{StateFault, TorrentService, state_error};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::persistence::Database;
+use crate::persistence::WriteLabel;
 use crate::torrents::TorrentCounters;
 use crate::torrents::files::Stamping;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -285,7 +286,7 @@ fn checkpoints_write(
                     let peers = match peers {
                         Ok(peers) => peers,
                         Err(error) => {
-                            let _ = landed.send(Err(Unwritten::Failed(error.to_string())));
+                            let _ = landed.send(Err(Unwritten::Failed(error.into())));
                             continue;
                         }
                     };
@@ -309,7 +310,7 @@ fn checkpoints_write(
             },
             |_| true,
         );
-        let answer = result.map_err(|error| Unwritten::Failed(error.to_string()));
+        let answer = result.map_err(|error| Unwritten::Failed(error.into()));
         for landed in carried {
             let _ = landed.send(answer.clone());
         }
@@ -367,13 +368,13 @@ pub struct Resume {
 }
 
 // Why a torrent's checkpoint was not written.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Unwritten {
     // The writer left it out: its earlier writes wait behind its job's
     // graph checkpoint. Not a failure; it is written at a later tick.
     LeftOut,
     // Its write failed, or could not be made.
-    Failed(String),
+    Failed(StateFault),
 }
 
 // A write of a torrent's checkpoint, with its ledger and peers when they
@@ -535,18 +536,18 @@ impl TorrentService {
         let lost = Arc::clone(&resume.lost);
         let save = resume_write(job_id, resume);
         let (sent, landed) = oneshot::channel();
-        if let Err(error) =
-            self.inner
-                .db
-                .try_queue_jobs_write(&[job_id], "torrent_resume", move |db, left_out| {
-                    let _ = sent.send(if left_out.contains(&job_id) {
-                        Err(Unwritten::LeftOut)
-                    } else {
-                        save(db).map_err(|error| Unwritten::Failed(state_error(error)))
-                    });
-                    Ok(())
-                })
-        {
+        if let Err(error) = self.inner.db.try_queue_jobs_write(
+            &[job_id],
+            WriteLabel::TorrentResume,
+            move |db, left_out| {
+                let _ = sent.send(if left_out.contains(&job_id) {
+                    Err(Unwritten::LeftOut)
+                } else {
+                    save(db).map_err(|error| Unwritten::Failed(state_error(error)))
+                });
+                Ok(())
+            },
+        ) {
             weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's save");
         }
         Landing {
@@ -569,12 +570,11 @@ impl TorrentService {
         let job_id = taken.job_id;
         let (write, mut saves) = checkpoints_write(vec![taken]);
         if let Some(write) = write
-            && let Err(error) =
-                self.inner
-                    .db
-                    .try_queue_job_write(job_id, "torrent_checkpoint", move |db| {
-                        write(db, &BTreeSet::new())
-                    })
+            && let Err(error) = self.inner.db.try_queue_job_write(
+                job_id,
+                WriteLabel::TorrentCheckpoint,
+                move |db| write(db, &BTreeSet::new()),
+            )
         {
             weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's checkpoint");
         }
@@ -587,13 +587,14 @@ impl TorrentService {
         let lost = Arc::clone(&resume.lost);
         let save = resume_write(job_id, resume);
         let (sent, landed) = oneshot::channel();
-        if let Err(error) = self
-            .inner
-            .db
-            .try_queue_job_write(job_id, "torrent_resume", move |db| {
-                let _ = sent.send(save(db).map_err(|error| Unwritten::Failed(state_error(error))));
-                Ok(())
-            })
+        if let Err(error) =
+            self.inner
+                .db
+                .try_queue_job_write(job_id, WriteLabel::TorrentResume, move |db| {
+                    let _ =
+                        sent.send(save(db).map_err(|error| Unwritten::Failed(state_error(error))));
+                    Ok(())
+                })
         {
             weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's save");
         }
@@ -608,7 +609,7 @@ impl TorrentService {
     // written leaves what the database holds unknown, so the next writes
     // all of it. One left out is no failure: nothing is logged for it, and
     // it is due at the next tick, which writes it whole.
-    pub async fn landed(&self, landing: Option<Landing>) -> Result<(), String> {
+    pub async fn landed(&self, landing: Option<Landing>) -> Result<(), StateFault> {
         let Some(Landing {
             job_id,
             landed,
@@ -625,7 +626,7 @@ impl TorrentService {
                 return Ok(());
             }
             Ok(Err(Unwritten::Failed(error))) => Err(error),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error.into()),
         };
         match &result {
             Ok(()) => self
@@ -650,7 +651,7 @@ impl TorrentService {
     pub(super) fn queue_save<T: Send + 'static>(
         &self,
         job_id: JobId,
-        label: &'static str,
+        label: WriteLabel,
         save: impl FnOnce(&Database) -> Result<T, StateError> + Send + 'static,
     ) -> oneshot::Receiver<Result<T, StateError>> {
         let (landed, receiver) = oneshot::channel();
@@ -658,7 +659,7 @@ impl TorrentService {
             let _ = landed.send(save(db));
             Ok(())
         }) {
-            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, label, error = %error, "could not queue a torrent's save");
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, label = label.as_str(), error = %error, "could not queue a torrent's save");
         }
         receiver
     }
@@ -713,7 +714,7 @@ impl TorrentService {
                 && let Err(error) =
                     self.inner
                         .db
-                        .try_queue_jobs_write(&jobs, "torrent_checkpoints", write)
+                        .try_queue_jobs_write(&jobs, WriteLabel::TorrentCheckpoints, write)
             {
                 weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), error = %error, "could not queue the torrents' checkpoints");
             }
@@ -762,7 +763,7 @@ impl TorrentService {
             Some(landed) => match landed.await {
                 Ok(Ok(())) => None,
                 Ok(Err(unwritten)) => Some(unwritten),
-                Err(error) => Some(Unwritten::Failed(error.to_string())),
+                Err(error) => Some(Unwritten::Failed(error.into())),
             },
         };
         let Some(unwritten) = unwritten else {
@@ -954,8 +955,12 @@ mod tests {
             taken(job_id, 9, crowded, Arc::clone(&refused)),
             taken(other, 7, kept.clone(), Arc::clone(&other_saved)),
         ]);
-        db.try_queue_jobs_write(&[job_id, other], "torrent_checkpoints", write.unwrap())
-            .unwrap();
+        db.try_queue_jobs_write(
+            &[job_id, other],
+            WriteLabel::TorrentCheckpoints,
+            write.unwrap(),
+        )
+        .unwrap();
         let mut saves = saves.into_iter();
         let refused_save = saves.next().unwrap().landed.unwrap();
         let other_save = saves.next().unwrap().landed.unwrap();
@@ -980,6 +985,7 @@ mod tests {
     fn record(job_id: JobId) -> crate::torrents::TorrentRecord {
         use crate::torrents::{KeptIntent, TorrentIntent, TorrentRecord, TorrentSource};
         TorrentRecord {
+            cross_seed: None,
             unpack_in_force: None,
             unpack_over: false,
             unpack_end: None,
@@ -1030,7 +1036,7 @@ mod tests {
         db.insert_torrent(&record(job_id), &[]).unwrap();
         let saved = Arc::new(Mutex::new(PeersSaved::default()));
         let (open, gate) = std::sync::mpsc::channel::<()>();
-        db.try_queue_job_write(job_id, "gate", move |_| {
+        db.try_queue_job_write(job_id, WriteLabel::Test, move |_| {
             let _ = gate.recv();
             Ok(())
         })
@@ -1047,14 +1053,14 @@ mod tests {
             },
         );
         let sent = landed.clone();
-        db.try_queue_job_write(job_id, "torrent_resume", move |db| {
+        db.try_queue_job_write(job_id, WriteLabel::TorrentResume, move |db| {
             let _ = sent.send(save(db));
             Ok(())
         })
         .unwrap();
         let whole = peers("10.0.0.8", "10.0.0.2:6881");
         let (into, written) = (Arc::clone(&saved), whole.clone());
-        db.try_queue_job_write(job_id, "torrent_metainfo", move |db| {
+        db.try_queue_job_write(job_id, WriteLabel::TorrentMetainfo, move |db| {
             let _ = landed.send(save_peers_whole(&into, Some(&written), || {
                 db.set_torrent_metainfo(
                     job_id,
@@ -1063,14 +1069,15 @@ mod tests {
                     "magnet",
                     b"d4:infod4:name6:magnetee",
                     false,
-                    "/torrents/magnet",
+                    Some("/torrents/magnet"),
                     None,
                     &[],
                     &[],
-                    &Default::default(),
                     Some(&written),
                     &[],
+                    &Default::default(),
                 )
+                .map(|paths| paths == crate::torrents::file_paths::PathsWritten::Written)
             }));
             Ok(())
         })
@@ -1132,7 +1139,7 @@ mod tests {
             .unwrap();
         }
         let (open, gate) = std::sync::mpsc::channel::<()>();
-        db.try_queue_job_write(job_id, "gate", move |_| {
+        db.try_queue_job_write(job_id, WriteLabel::Test, move |_| {
             let _ = gate.recv();
             Ok(())
         })
@@ -1153,7 +1160,7 @@ mod tests {
             },
         );
         let (landed, lane_landed) = std::sync::mpsc::channel();
-        db.try_queue_job_write(job_id, "torrent_resume", move |db| {
+        db.try_queue_job_write(job_id, WriteLabel::TorrentResume, move |db| {
             let _ = landed.send(lane(db));
             Ok(())
         })
@@ -1177,8 +1184,10 @@ mod tests {
             row: None,
         }]);
         let write = write.unwrap();
-        db.try_queue_write("torrent_checkpoints", move |db| write(db, &BTreeSet::new()))
-            .unwrap();
+        db.try_queue_write(WriteLabel::TorrentCheckpoints, move |db| {
+            write(db, &BTreeSet::new())
+        })
+        .unwrap();
         open.send(()).unwrap();
 
         assert_eq!(lane_landed.recv().unwrap().is_err(), refused);
@@ -1335,7 +1344,7 @@ mod tests {
             },
         );
         let (older_landed, older_landing) = tokio::sync::oneshot::channel();
-        db.try_queue_job_write(job_id, "torrent_resume", move |db| {
+        db.try_queue_job_write(job_id, WriteLabel::TorrentResume, move |db| {
             let _ = older_landed.send(older(db));
             Ok(())
         })
@@ -1355,8 +1364,12 @@ mod tests {
                 Arc::new(Mutex::new(PeersSaved::unknown())),
             ),
         ]);
-        db.try_queue_jobs_write(&[job_id, other], "torrent_checkpoints", write.unwrap())
-            .unwrap();
+        db.try_queue_jobs_write(
+            &[job_id, other],
+            WriteLabel::TorrentCheckpoints,
+            write.unwrap(),
+        )
+        .unwrap();
         let mut saves = saves.into_iter();
         let held_save = saves.next().unwrap().landed.unwrap();
         let other_save = saves.next().unwrap().landed.unwrap();
@@ -1382,7 +1395,7 @@ mod tests {
         // Lost, torrent 1's next take is whole: its newer ledger and peers.
         let (write, saves) =
             checkpoints_write(vec![taken(job_id, 9, newer.clone(), Arc::clone(&saved))]);
-        db.try_queue_jobs_write(&[job_id], "torrent_checkpoints", write.unwrap())
+        db.try_queue_jobs_write(&[job_id], WriteLabel::TorrentCheckpoints, write.unwrap())
             .unwrap();
         for save in saves {
             assert_eq!(save.landed.unwrap().await.unwrap(), Ok(()));
@@ -1419,13 +1432,13 @@ mod tests {
                 peers("10.0.0.9", "10.0.0.1:6881"),
                 Arc::clone(&saved),
             )]);
-            db.try_queue_jobs_write(&[job_id], "torrent_checkpoints", write.unwrap())
+            db.try_queue_jobs_write(&[job_id], WriteLabel::TorrentCheckpoints, write.unwrap())
                 .unwrap();
             for save in saves {
                 assert_eq!(save.landed.unwrap().await.unwrap(), Err(Unwritten::LeftOut));
             }
             let (landed, landing) = oneshot::channel();
-            db.try_queue_write("after", move |_| {
+            db.try_queue_write(WriteLabel::Test, move |_| {
                 let _ = landed.send(());
                 Ok(())
             })
@@ -1441,7 +1454,7 @@ mod tests {
         control.cancel();
         assert!(ended.await.unwrap().is_err());
         let (forgot, forgotten) = oneshot::channel();
-        db.try_queue_job_write(job_id, "forget", move |db| {
+        db.try_queue_job_write(job_id, WriteLabel::Test, move |db| {
             db.forget_checkpoint_failure(job_id);
             let _ = forgot.send(());
             Ok(())
@@ -1505,7 +1518,7 @@ mod tests {
                 if ledger {
                     let save = resume_write(job, taken.resume.unwrap());
                     lanes
-                        .try_queue_job_write(job, "torrent_resume", move |db| {
+                        .try_queue_job_write(job, WriteLabel::TorrentResume, move |db| {
                             let _ = sent.send(save(db).is_ok());
                             Ok(())
                         })
@@ -1514,7 +1527,7 @@ mod tests {
                     let (write, _) = checkpoints_write(vec![taken]);
                     let write = write.unwrap();
                     lanes
-                        .try_queue_job_write(job, "torrent_checkpoint", move |db| {
+                        .try_queue_job_write(job, WriteLabel::TorrentCheckpoint, move |db| {
                             let _ = sent.send(write(db, &BTreeSet::new()).is_ok());
                             Ok(())
                         })
@@ -1539,7 +1552,11 @@ mod tests {
                 .collect();
             let (write, saves) = checkpoints_write(folded(taken));
             batched
-                .try_queue_jobs_write(&[job_id, other], "torrent_checkpoints", write.unwrap())
+                .try_queue_jobs_write(
+                    &[job_id, other],
+                    WriteLabel::TorrentCheckpoints,
+                    write.unwrap(),
+                )
                 .unwrap();
             for save in saves {
                 assert_eq!(save.landed.unwrap().await.unwrap(), Ok(()));

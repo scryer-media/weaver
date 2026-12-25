@@ -167,15 +167,20 @@ export type PoolFlow = {
   members: PoolMemberFlow[];
 };
 /**
- * What owns a route: a server, a server's posting, a feed, Default outbound,
- * which carries every other fetch, or torrent traffic: the default route, or
- * one category's or one tracker rule's own.
+ * What owns a route: a server, a server's posting, a feed, the sign-in
+ * provider, the search for cross-seeds, Default outbound, which carries every
+ * other fetch, an SMB share, the search for SMB servers, or torrent traffic:
+ * the default route, or one category's or one tracker rule's own.
  */
 export type ConsumerKind =
   | "SERVER"
   | "SERVER_POSTING"
   | "RSS"
   | "OUTBOUND"
+  | "SIGN_IN"
+  | "CROSS_SEED_SEARCH"
+  | "SHARE"
+  | "SHARE_DISCOVERY"
   | "TORRENT_DEFAULT"
   | "TORRENT_CATEGORY"
   | "TORRENT_TRACKER";
@@ -190,10 +195,21 @@ export const isTorrentConsumer = (
   kind === "TORRENT_DEFAULT" ||
   kind === "TORRENT_CATEGORY" ||
   kind === "TORRENT_TRACKER";
+/** Whether a consumer is there for torrents alone: their traffic, or the search for cross-seeds. */
+export const isTorrentOnlyConsumer = (kind: ConsumerKind): boolean =>
+  isTorrentConsumer(kind) || kind === "CROSS_SEED_SEARCH";
 /** Default outbound's key: there is one, and it is never made or removed. */
 export const OUTBOUND_CONSUMER = "outbound";
+/** The sign-in provider's key: there is one, and it is never made or removed. */
+export const SIGN_IN_CONSUMER = "sign-in";
+/** The key of the route cross-seeds are searched for on: there is one. */
+export const CROSS_SEED_SEARCH_CONSUMER = "cross_seed_search";
 /** The default torrent route's key: there is one, like Default outbound. */
 export const TORRENT_DEFAULT_CONSUMER = "torrent:default";
+/** The key of the search for SMB servers: there is one, like Default outbound. */
+export const SHARE_DISCOVERY_CONSUMER = "share-discovery";
+/** What the key of an SMB share's route starts with, before the share's id. */
+export const SHARE_CONSUMER_PREFIX = "share:";
 export const directLeg = (): Leg => ({
   egressId: 0,
   weight: 100,
@@ -202,6 +218,9 @@ export const directLeg = (): Leg => ({
 /** A path nothing can take: a ladder with no rung on it and no going direct. It is how a kill switch is stored. */
 export const closedPath = (path: Leg["path"]) =>
   path.kind === "LADDER" && !path.rungs.length && !path.directFallback;
+/** A route nothing can leave by: it has paths, and every one of them is closed. */
+export const blockedRoute = (route: NetworkRoute) =>
+  route.legs.length > 0 && route.legs.every((leg) => closedPath(leg.path));
 export function routeInput(route: NetworkRoute) {
   return {
     failover: route.failover,
@@ -467,7 +486,7 @@ export function toggleDown(
  * The route as a speed test takes it with these boxes down: which legs are down and
  * which rungs each leg loses. A pool rung is down when every member is, a chain when
  * any hop is, and a leg when it is downed, its egress is, or its ladder loses every
- * rung with no going direct.
+ * rung with no going direct. A closed path has no rung to lose: it is blocked, not down.
  */
 export function testedPlan(
   route: NetworkRoute,
@@ -492,6 +511,7 @@ export function testedPlan(
       overrides.downLegs.includes(position) ||
       overrides.downEgresses.includes(leg.egressId) ||
       (leg.path.kind === "LADDER" &&
+        !closedPath(leg.path) &&
         !leg.path.directFallback &&
         rungDown[position]!.every(Boolean)),
   );

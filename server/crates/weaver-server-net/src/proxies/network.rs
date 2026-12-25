@@ -8,6 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::weighted::AllocationError;
 use super::{NetworkRefusal, ProxyKind, ProxyProfile, RoutingPolicy};
 
 pub const SYSTEM_EGRESS_ID: u32 = 0;
@@ -90,6 +91,73 @@ pub fn validate_instance_budget(
     let required = wireguard_sessions(routes, profiles, pools).len();
     if required > limit {
         return Err(NetworkRefusal::WireGuardInstanceLimit { required, limit });
+    }
+    Ok(())
+}
+
+/// Bootstrap uses one resolver even if several profiles share the router.
+/// No configured route is needed yet when saving a proxy or router settings.
+pub fn builtin_dns(profiles: &HashMap<u32, ProxyProfile>) -> Result<Option<u32>, NetworkRefusal> {
+    let mut ids = profiles
+        .values()
+        .filter(|p| p.enabled && p.i2p_mode == super::I2pMode::BuiltIn)
+        .map(|p| p.dns_profile_id);
+    let first = ids.next();
+    if ids.any(|id| Some(id) != first) {
+        return Err(NetworkRefusal::BuiltInRouterPathConflict);
+    }
+    Ok(first)
+}
+
+// The identity is unique to this installation. Even two distinct proxies
+// may only share it if all links and bootstrap requests take the same path.
+pub fn validate_builtin_paths(
+    routes: &[Route],
+    profiles: &HashMap<u32, ProxyProfile>,
+    pools: &HashMap<u32, ProxyPool>,
+) -> Result<(), NetworkRefusal> {
+    builtin_dns(profiles)?;
+    let dns = |id: &u32| {
+        profiles
+            .get(id)
+            .filter(|p| p.kind == ProxyKind::I2p && p.i2p_mode == super::I2pMode::BuiltIn)
+            .map(|p| p.dns_profile_id)
+    };
+    let mut pool_dns = HashMap::new();
+    let mut saved = None;
+    for leg in routes.iter().flat_map(|r| &r.legs) {
+        let LegPath::Ladder { rungs, .. } = &leg.path else {
+            continue;
+        };
+        for rung in rungs {
+            let (prefix, profile): (&[u32], _) = match rung {
+                Rung::Proxy { id } => (&[], dns(id)),
+                Rung::Chain { ids } => {
+                    let Some((last, rest)) = ids.split_last() else {
+                        continue;
+                    };
+                    (rest, dns(last))
+                }
+                Rung::Pool { id } => {
+                    let Some(pool) = pools.get(id) else { continue };
+                    let profile = pool_dns.entry(*id).or_insert_with(|| {
+                        let mut members = pool.member_ids.iter().filter_map(dns);
+                        let first = members.next();
+                        if members.any(|member| Some(member) != first) {
+                            Err(NetworkRefusal::BuiltInRouterPathConflict)
+                        } else {
+                            Ok(first)
+                        }
+                    });
+                    (&[], profile.clone()?)
+                }
+            };
+            let Some(profile) = profile else { continue };
+            let key = (leg.egress_id, prefix, profile);
+            if saved.replace(key).is_some_and(|prior| prior != key) {
+                return Err(NetworkRefusal::BuiltInRouterPathConflict);
+            }
+        }
     }
     Ok(())
 }
@@ -378,7 +446,7 @@ pub enum Failover {
     Hold,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Rung {
     Proxy { id: u32 },
@@ -386,7 +454,7 @@ pub enum Rung {
     Chain { ids: Vec<u32> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LegPath {
     Direct,
@@ -607,10 +675,10 @@ impl Route {
 
     // Integer largest-remainder allocation; position breaks all ties.
     // HOLD parks a down leg's original allocation, including its rounding share.
-    pub fn targets(&self, cap: u16, healthy: &[bool]) -> Result<Vec<u16>, String> {
+    pub fn targets(&self, cap: u16, healthy: &[bool]) -> Result<Vec<u16>, AllocationError> {
         self.validate_allocation()?;
         if healthy.len() != self.legs.len() {
-            return Err("health must describe every route leg".into());
+            return Err(AllocationError::HealthCount);
         }
         let eligible = |i: usize| self.failover == Failover::Hold || healthy[i];
         let denominator: u32 = self

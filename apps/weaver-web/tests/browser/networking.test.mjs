@@ -726,7 +726,6 @@ test("a server's route with one leg offers Add leg alone, and the split and its 
   await page.goto(`${baseUrl}/tests/browser/networking.html`);
   const multi = [
     page.getByLabel("Leg weight distribution", { exact: true }),
-    page.getByText(/^Split up to/),
     page.getByText("Weight", { exact: true }),
     page.getByText("Simulate leg down", { exact: true }),
     page.getByText("When a leg goes down", { exact: true }),
@@ -742,14 +741,14 @@ test("a server's route with one leg offers Add leg alone, and the split and its 
   await page.getByLabel("Route weights").filter({ hasText: /^100$/ }).waitFor();
   assert.deepEqual(
     await Promise.all(multi.map((control) => control.count())),
-    [0, 0, 0, 0, 0],
+    [0, 0, 0, 0],
   );
   assert.equal(await remove.count(), 0);
   await page.getByRole("button", { name: "Add leg", exact: true }).click();
   await page.getByLabel("Leg weight distribution", { exact: true }).waitFor();
   assert.deepEqual(
     await Promise.all(multi.map((control) => control.count())),
-    [1, 1, 2, 2, 1],
+    [1, 2, 2, 1],
   );
   assert.equal(errors.length, 0, errors.join("\n"));
   await page.close();

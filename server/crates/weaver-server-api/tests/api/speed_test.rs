@@ -945,7 +945,15 @@ async fn a_torrent_run_pulls_and_serves_on_a_torrent_route() {
     let service = SpeedTestService::for_handle(&h.handle, h.config.clone(), h.db.clone(), true);
     service.test_torrent_source_for_tests(fixture.source.clone());
     service.peer_upload_budget_for_tests(u64::from(PIECE_LEN));
-    h.config.write().await.torrent.enabled = true;
+    {
+        let mut config = h.config.write().await;
+        config.torrent.enabled = true;
+        // Both peers listen on 127.0.0.1. With one connection per address, a
+        // pull that dials the leecher first holds the seeder back until that
+        // connection closes, which the idle leecher leaves to the peer
+        // timeout.
+        config.torrent.allow_multiple_connections_per_ip = true;
+    }
 
     let response = h
         .execute(&format!(

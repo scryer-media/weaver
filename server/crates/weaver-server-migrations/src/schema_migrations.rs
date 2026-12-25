@@ -4,6 +4,9 @@
 pub mod attribute_lists;
 pub mod candidate_attributes_v160;
 pub mod egress_quotas_v53;
+pub mod event_kinds_v200;
+pub mod failure_causes_v200;
+pub mod feed_verdicts_v200;
 pub mod history_attributes_v159;
 pub mod history_release_name_v87;
 pub mod history_retention_v89;
@@ -17,6 +20,7 @@ pub mod rss_attributes_v158;
 pub mod schedule_tracks_v55;
 pub mod script_concurrency_v58;
 pub mod script_instances_v55;
+pub mod stored_forms_v200;
 pub mod torrent_metainfo_outputs_v140;
 pub mod torrent_private_v126;
 pub mod torrent_saved_peers_v156;
@@ -639,7 +643,7 @@ pub async fn mirror_schema_version(
 
 use crate::{MIGRATION_21_BASE_SCHEMA_SQL, MIGRATION_22_SCHEMA_SQL};
 const LEGACY_SCHEMA_VERSION: i64 = 20;
-pub const CURRENT_SCHEMA_VERSION: i64 = 165;
+pub const CURRENT_SCHEMA_VERSION: i64 = 200;
 
 #[expect(
     clippy::disallowed_methods,

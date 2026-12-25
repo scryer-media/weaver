@@ -4,10 +4,12 @@
 use super::*;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{ListedServer, ListedWire, ProxySecrets, RouteLeg, RoutingPolicy};
+use crate::settings::repository::SettingsRepositoryQueries;
+use weaver_server_db::persistence::WriteLabel;
 
 fn refused<T: std::fmt::Debug>(result: Result<T, StateError>) -> &'static str {
     match result.unwrap_err() {
-        StateError::Refused(refusal) => refusal.code,
+        StateError::Refused(refusal) => refusal.code.as_str(),
         other => panic!("not a refusal: {other}"),
     }
 }
@@ -144,7 +146,7 @@ fn a_profile_in_use_names_every_stored_route_even_one_whose_key_cannot_be_read()
         .unwrap();
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "unreadable_route", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(
                     "INSERT INTO proxy_routes (consumer, policy, dns_profile_id) VALUES ({}, {}, {})",
@@ -165,7 +167,7 @@ fn a_profile_in_use_names_every_stored_route_even_one_whose_key_cannot_be_read()
     let StateError::Refused(refusal) = db.delete_dns_profile(profile.id).unwrap_err() else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_IN_USE");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_IN_USE");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "routes": ["server:3", "server:x"], "proxies": [] })
@@ -320,7 +322,7 @@ fn the_proxy_answering_at_a_wireguard_proxy_with_no_dns_servers_is_refused_namin
     else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_NEEDS_TUNNEL_DNS");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_NEEDS_TUNNEL_DNS");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "proxies": [silent], "routes": ["server:1"] })
@@ -383,6 +385,85 @@ fn proxy_name_on(db: &Database, list: u32) -> DnsProfile {
     .unwrap()
 }
 
+#[cfg(target_pointer_width = "64")]
+#[tokio::test]
+async fn built_in_dns_selection_is_atomic_and_unambiguous() {
+    use weaver_server_db::persistence::{
+        encryption::EncryptionKey,
+        i2p::{Settings, SqlRouterStore},
+    };
+
+    let mut db = Database::open_in_memory().unwrap();
+    let key = EncryptionKey::generate();
+    db.set_encryption_key(key.clone());
+    let store = SqlRouterStore::new(db.datastore(), &key).unwrap();
+    let list = plain_list(&db, "Listed", &["192.0.2.53:53"]);
+    let first = proxy_name_on(&db, list.id);
+    let second = db
+        .save_dns_profile(
+            DnsProfile {
+                name: "Other".into(),
+                id: 0,
+                ..first.clone()
+            },
+            true,
+        )
+        .unwrap();
+    socks(&db);
+    let mut profile = db.list_proxy_profiles().unwrap().remove(0);
+    profile.kind = ProxyKind::I2p;
+    profile.i2p_mode = crate::proxies::I2pMode::BuiltIn;
+    profile.host.clear();
+    profile.port = 0;
+    profile.revision += 1;
+    profile.dns_profile_id = first.id;
+    db.save_proxy_profile(&profile).unwrap();
+    assert_eq!(store.settings().await.unwrap().dns_profile_id, None);
+    store
+        .save_settings(&Settings {
+            dns_profile_id: Some(i64::from(first.id)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    profile.dns_profile_id = second.id;
+    db.save_proxy_profile(&profile).unwrap();
+    assert_eq!(
+        store.settings().await.unwrap().dns_profile_id,
+        Some(i64::from(second.id))
+    );
+    let mut other = profile.clone();
+    other.id += 1;
+    other.dns_profile_id = first.id;
+    assert_eq!(
+        refused(db.save_proxy_profile(&other)),
+        "I2P_BUILTIN_PATH_CONFLICT"
+    );
+    profile.dns_profile_id = 0;
+    assert_eq!(
+        refused(db.save_proxy_profile(&profile)),
+        "I2P_BUILTIN_PATH_CONFLICT"
+    );
+    let saved = db.list_proxy_profiles().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].dns_profile_id, second.id);
+    assert_eq!(
+        store.settings().await.unwrap().dns_profile_id,
+        Some(i64::from(second.id))
+    );
+    // Turning I2P on gave I2P trackers a rule routed through the proxy: the
+    // proxy is in use until that rule goes.
+    assert_eq!(refused(db.delete_proxy_profile(profile.id)), "PROXY_IN_USE");
+    for rule in db.list_tracker_rules().unwrap() {
+        assert!(db.delete_tracker_rule(rule.id).unwrap());
+    }
+    db.delete_proxy_profile(profile.id).unwrap();
+    assert_eq!(
+        refused(db.delete_dns_profile(second.id)),
+        "DNS_PROFILE_IN_USE"
+    );
+}
+
 // A route selects System or a route profile, a proxy System or a proxy name
 // profile; anything else is refused naming the kind expected. A profile a
 // proxy uses is not deleted, and the refusal names the proxy.
@@ -401,7 +482,7 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_KIND");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_KIND");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "expected": "ROUTE" })
@@ -414,7 +495,7 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     let StateError::Refused(refusal) = db.save_proxy_profile(&saved).unwrap_err() else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_KIND");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_KIND");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "expected": "PROXY_NAME" })
@@ -441,7 +522,7 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     let StateError::Refused(refusal) = db.delete_dns_profile(name_profile.id).unwrap_err() else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_IN_USE");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_IN_USE");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "routes": [], "proxies": [proxy] })
@@ -527,7 +608,7 @@ fn store_profile(db: &Database, consumer: &str, profile: u32) {
     let datastore = db.datastore();
     let consumer = consumer.to_string();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "store_route_profile", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let consumer = consumer.clone();
             Box::pin(async move {
                 tx.execute(
@@ -641,7 +722,7 @@ fn a_named_proxy_carried_by_a_wireguard_proxy_with_no_dns_is_refused_naming_the_
     else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "DNS_PROFILE_NEEDS_TUNNEL_DNS");
+    assert_eq!(refusal.code.as_str(), "DNS_PROFILE_NEEDS_TUNNEL_DNS");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "proxies": [carrier], "routes": ["server:1"] })

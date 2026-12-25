@@ -5,15 +5,18 @@ use super::*;
 use crate::rss::RssPersistenceQueries;
 use crate::rss::RssQueries;
 use std::time::Duration;
+mod announcing;
+mod matching;
 mod proxy_body;
 mod proxy_routing;
+mod searching;
 
 use super::test_fixture::{
     build_service, build_service_with_security, route_feeds, sample_nzb_bytes,
 };
 
 use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use axum::Router;
@@ -1516,4 +1519,68 @@ async fn a_new_feeds_first_sweep_leaves_its_items_for_the_rule_added_after_it() 
     assert_eq!((again.items_new, again.items_submitted), (0, 0));
     assert_eq!(state.nzb_requests.load(Ordering::SeqCst), 1);
     server_task.abort();
+}
+
+// What a feed's sync, its preview and its report say of each cause.
+#[test]
+fn an_rss_fault_reads_as_its_cause_says() {
+    use reqwest::StatusCode;
+    let gone = || crate::StateError::Database("closed".into());
+    let bad = reqwest::Url::parse("http://[").unwrap_err();
+    for (error, words) in [
+        (
+            RssServiceError::Parse(FeedUnread::Script("no channel".into())),
+            "feed parse error: no channel".to_owned(),
+        ),
+        (
+            RssServiceError::Http(FeedUnfetched::PreviewStatus(StatusCode::NOT_FOUND)),
+            "HTTP error: feed returned HTTP 404 Not Found".to_owned(),
+        ),
+        (
+            RssServiceError::Http(FeedUnfetched::Status {
+                feed_id: 7,
+                status: StatusCode::BAD_GATEWAY,
+            }),
+            "HTTP error: feed 7 returned HTTP 502 Bad Gateway".to_owned(),
+        ),
+        (
+            RssServiceError::Http(FeedUnfetched::NoRoute),
+            "HTTP error: RSS request has no route".to_owned(),
+        ),
+        (
+            RssServiceError::from(RequestFault::Url(bad)),
+            format!("HTTP error: {bad}"),
+        ),
+        (gone().into(), format!("HTTP error: {}", gone())),
+    ] {
+        assert_eq!(error.to_string(), words);
+    }
+    for (fault, words) in [
+        (
+            ItemFault::Unlinked,
+            "accepted item has no download URL".to_owned(),
+        ),
+        (
+            ItemFault::Attributes(AttributeLimit::Count),
+            format!(
+                "the item's attributes are refused: {}",
+                AttributeLimit::Count
+            ),
+        ),
+        (
+            ItemFault::Cancelled,
+            "scheduled RSS sync cancelled".to_owned(),
+        ),
+        (
+            ItemFault::Fetch(RssServiceError::Http(FeedUnfetched::NoRoute)),
+            "failed to fetch item: HTTP error: RSS request has no route".to_owned(),
+        ),
+        (
+            ItemFault::Status(StatusCode::FORBIDDEN),
+            "failed to fetch item: HTTP 403 Forbidden".to_owned(),
+        ),
+        (ItemFault::Seal(gone()), gone().to_string()),
+    ] {
+        assert_eq!(fault.to_string(), words);
+    }
 }

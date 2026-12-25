@@ -346,13 +346,12 @@ impl TorrentStateInitializing {
                 }
 
                 // For all the remaining pieces we claim we have, validate them with decreasing probability.
-                let queue = queue
-                    .iter_ones()
-                    .sample(&mut rand::rng(), MAX_FASTRESUME_CHECKS);
+                let mut rng = crate::random::system();
+                let queue = queue.iter_ones().sample(&mut rng, MAX_FASTRESUME_CHECKS);
 
                 for (tmp_id, piece_id) in queue.into_iter().enumerate() {
                     let denom: u32 = (tmp_id + 1).min(50).try_into().unwrap();
-                    if rand::rng().random_ratio(1, denom) {
+                    if rng.random_ratio(1, denom) {
                         to_validate.set(piece_id, true);
                     }
                 }
@@ -731,7 +730,7 @@ impl TorrentStateInitializing {
         let paused = TorrentStatePaused {
             shared: self.shared.clone(),
             metadata: self.metadata.clone(),
-            files: self.files.take()?,
+            files: self.files.take()?.into(),
             chunk_tracker,
             streams: Arc::new(Default::default()),
             // The list stays here until the state changes; see

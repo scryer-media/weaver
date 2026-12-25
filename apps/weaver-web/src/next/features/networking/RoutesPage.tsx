@@ -3,12 +3,10 @@
 
 import { useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { SAVE_ROUTE } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   closedPath,
   isTorrentConsumer,
-  routeInput,
   routeProblem,
   type NetworkFlow,
   type NetworkRoute,
@@ -16,7 +14,7 @@ import {
 import { SYSTEM_DNS_PROFILE_ID, dnsRouteProblem } from "@/lib/dns";
 import { cn } from "@/lib/utils";
 import { networkIds, testIds } from "@/next/testids";
-import { Dialog } from "../../components/Dialog";
+import { Dialog, DismissButton } from "../../components/Dialog";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import { Icon } from "../../components/icons";
 import { Cell } from "../../components/rows";
@@ -34,6 +32,7 @@ import {
 import { useRouteDnsProfiles } from "./dns-choices";
 import { consumerState, consumerType, TYPE_KEYS } from "./flow-facts";
 import { RouteEditor } from "./RouteEditor";
+import { saveRoute } from "./save-route";
 import { stateColor, stateLabel, StatusMark } from "./presentation";
 import { RecordStatus } from "../../components/cards";
 import { PhoneSortChip } from "../../components/phone-chips";
@@ -153,8 +152,6 @@ export function RoutesPage({
       id: "routes",
       title: t("next.networking.routes.title"),
       touchCards: true,
-      noteIsHelp: true,
-      note: t("next.networking.routes.note"),
       columns: "minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 1fr) 208px",
       headers: [
         <SortHeader
@@ -340,11 +337,7 @@ export function RouteDialog({
   const dnsProfiles = useRouteDnsProfiles();
 
   const save = async () => {
-    const failure = await action(SAVE_ROUTE, {
-      kind: consumer.kind,
-      id: consumer.id,
-      input: routeInput(route),
-    });
+    const failure = await saveRoute(action, consumer, route);
     if (failure) {
       setError(failure);
     } else {
@@ -373,6 +366,7 @@ export function RouteDialog({
       note={t(TYPE_KEYS[consumerType(consumer.kind)])}
       width={720}
       onDismiss={onClose}
+      form="watched"
       footer={
         <>
           {isTorrentConsumer(consumer.kind) ? (
@@ -384,9 +378,7 @@ export function RouteDialog({
               {t("next.networking.testVia.title")}
             </SecondaryButton>
           ) : null}
-          <SecondaryButton onClick={onClose}>
-            {t("action.cancel")}
-          </SecondaryButton>
+          <DismissButton onClick={onClose}>{t("action.cancel")}</DismissButton>
           <PrimaryButton
             icon="save"
             disabled={busy || problem !== null || dnsProblem !== null}

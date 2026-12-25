@@ -5,17 +5,19 @@ use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::servers::queries::ServersQueries;
 use crate::servers::service_queries::ServersServiceInternalQueries;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
-use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_db::persistence::{SettingStoreFault, StateError};
 use weaver_server_ingest::watch_folder::{WatchFolderConfig, WatchFolderMode};
 use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport,
-    PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction,
-    SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
+    Config, ContentLayout, CrossSeedMatch, DeliveryNamingOverrides, DirectStoreOverrides, Leaf,
+    MetricsConfig, PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides,
+    SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig,
+    TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -53,17 +55,34 @@ pub const POSTING_ENABLED_KEY: &str = "posting.enabled";
 /// for it.
 pub const TORRENT_PORT_ENV: &str = "WEAVER_TORRENT_PORT";
 
+/// A value of [`TORRENT_PORT_ENV`] that names no port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentPortInvalid {
+    pub value: String,
+}
+
+impl std::fmt::Display for TorrentPortInvalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{TORRENT_PORT_ENV} must be a port from 0 to 65535, not {:?}",
+            self.value
+        )
+    }
+}
+
+impl std::error::Error for TorrentPortInvalid {}
+
 /// The torrent listen port `value`, the value of [`TORRENT_PORT_ENV`], pins:
 /// none when it is unset or blank, else the port it names, valid as the
 /// stored port is. Anything else is refused.
-pub fn torrent_port_pin(value: Option<&str>) -> Result<Option<u16>, String> {
+pub fn torrent_port_pin(value: Option<&str>) -> Result<Option<u16>, TorrentPortInvalid> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    value
-        .parse()
-        .map(Some)
-        .map_err(|_| format!("{TORRENT_PORT_ENV} must be a port from 0 to 65535, not {value:?}"))
+    value.parse().map(Some).map_err(|_| TorrentPortInvalid {
+        value: value.to_owned(),
+    })
 }
 
 pub trait SettingsServiceInternalQueries {
@@ -77,9 +96,13 @@ impl SettingsServiceInternalQueries for SqlDatabase {
         use crate::torrents::sessions::{LISTEN_PORTS, random_port};
         let drawn = random_port(LISTEN_PORTS)?;
         let stored = self.setting_or_insert(BASE_PORT_KEY, &drawn.to_string())?;
-        stored
-            .parse()
-            .map_err(|_| StateError::Database(format!("{BASE_PORT_KEY} is not a port: {stored}")))
+        stored.parse().map_err(|_| {
+            SettingStoreFault::NotAPort {
+                key: BASE_PORT_KEY,
+                stored: stored.clone(),
+            }
+            .into()
+        })
     }
 }
 
@@ -172,6 +195,10 @@ impl SettingsEdit {
                 torrent.connection_speed.to_string(),
             ),
             (
+                "torrent.tcp_send_buffer_bytes",
+                torrent.tcp_send_buffer_bytes.to_string(),
+            ),
+            (
                 "torrent.stop_tracker_timeout_secs",
                 torrent.stop_tracker_timeout_secs.to_string(),
             ),
@@ -190,6 +217,26 @@ impl SettingsEdit {
             ("torrent.dht", torrent.dht.to_string()),
             ("torrent.lsd", torrent.lsd.to_string()),
             ("torrent.pex", torrent.pex.to_string()),
+            (
+                "torrent.dont_count_slow_torrents",
+                torrent.dont_count_slow_torrents.to_string(),
+            ),
+            (
+                "torrent.slow_download_rate_kib",
+                torrent.slow_download_rate_kib.to_string(),
+            ),
+            (
+                "torrent.slow_inactive_secs",
+                torrent.slow_inactive_secs.to_string(),
+            ),
+            (
+                "torrent.cross_seed_match",
+                torrent.cross_seed_match.as_str().to_owned(),
+            ),
+            (
+                "torrent.cross_seed_search",
+                torrent.cross_seed_search.to_string(),
+            ),
             ("torrent.webrtc", torrent.webrtc.to_string()),
             ("torrent.stun_server", torrent.stun_server.clone()),
             (
@@ -240,6 +287,19 @@ impl SettingsEdit {
                 "torrent.banned_ips",
                 (!torrent.banned_ips.is_empty()).then(|| torrent.banned_ips.join("\n")),
             ),
+            (
+                "torrent.content_layout",
+                torrent
+                    .content_layout
+                    .map(|layout| layout.as_str().to_owned()),
+            ),
+            (
+                "torrent.incomplete_dir",
+                torrent
+                    .incomplete_dir
+                    .as_deref()
+                    .map(|dir| dir.to_string_lossy().into_owned()),
+            ),
         ] {
             self.optional(key, value);
         }
@@ -267,7 +327,7 @@ impl SettingsEdit {
         }
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_settings_edit", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveSettingsEdit, |tx| {
                 let values = values.clone();
                 let remove = remove.clone();
                 Box::pin(async move {
@@ -788,6 +848,8 @@ fn torrent_config_from_settings(
             .unwrap_or(defaults.unchoke_slots_limit),
         connection_speed: parsed_setting(settings, "torrent.connection_speed")
             .unwrap_or(defaults.connection_speed),
+        tcp_send_buffer_bytes: parsed_setting(settings, "torrent.tcp_send_buffer_bytes")
+            .unwrap_or(defaults.tcp_send_buffer_bytes),
         allow_multiple_connections_per_ip: parsed_setting(
             settings,
             "torrent.allow_multiple_connections_per_ip",
@@ -834,6 +896,24 @@ fn torrent_config_from_settings(
         ssl_enabled: parsed_setting(settings, "torrent.ssl_enabled")
             .unwrap_or(defaults.ssl_enabled),
         ssl_port: parsed_setting(settings, "torrent.ssl_port"),
+        content_layout: settings
+            .get("torrent.content_layout")
+            .and_then(|v| ContentLayout::parse(v)),
+        incomplete_dir: settings
+            .get("torrent.incomplete_dir")
+            .map(std::path::PathBuf::from),
+        dont_count_slow_torrents: parsed_setting(settings, "torrent.dont_count_slow_torrents")
+            .unwrap_or(defaults.dont_count_slow_torrents),
+        slow_download_rate_kib: parsed_setting(settings, "torrent.slow_download_rate_kib")
+            .unwrap_or(defaults.slow_download_rate_kib),
+        slow_inactive_secs: parsed_setting(settings, "torrent.slow_inactive_secs")
+            .unwrap_or(defaults.slow_inactive_secs),
+        cross_seed_match: settings
+            .get("torrent.cross_seed_match")
+            .and_then(|v| CrossSeedMatch::parse(v))
+            .unwrap_or(defaults.cross_seed_match),
+        cross_seed_search: parsed_setting(settings, "torrent.cross_seed_search")
+            .unwrap_or(defaults.cross_seed_search),
     }
 }
 
@@ -865,14 +945,12 @@ mod tests {
         assert_eq!(torrent_port_pin(Some("65535")), Ok(Some(65_535)));
     }
 
-    // A stored `torrent.encryption` row reads by its text; `prefer`, stored
-    // before `preferred` existed, reads as allowed, and an unknown text as
-    // the default.
+    // A stored `torrent.encryption` row reads by its text, and an unknown text
+    // as the default.
     #[test]
     fn a_stored_encryption_reads_by_its_text() {
         use super::TorrentEncryption;
         for (stored, read) in [
-            ("prefer", TorrentEncryption::Allowed),
             ("allowed", TorrentEncryption::Allowed),
             ("preferred", TorrentEncryption::Preferred),
             ("require", TorrentEncryption::Require),
@@ -895,7 +973,6 @@ mod tests {
             TorrentEncryption::Require,
             TorrentEncryption::Disabled,
         ] {
-            assert_ne!(written.as_str(), "prefer");
             assert_eq!(TorrentEncryption::parse(written.as_str()), Some(written));
         }
     }
@@ -904,9 +981,9 @@ mod tests {
     fn a_torrent_port_that_is_not_a_port_is_refused() {
         for value in ["65536", "-1", "port", "6881a", "1.5"] {
             let error = torrent_port_pin(Some(value)).unwrap_err();
-            assert!(
-                error.starts_with("WEAVER_TORRENT_PORT must be a port"),
-                "{error}"
+            assert_eq!(
+                error.to_string(),
+                format!("WEAVER_TORRENT_PORT must be a port from 0 to 65535, not {value:?}")
             );
         }
     }

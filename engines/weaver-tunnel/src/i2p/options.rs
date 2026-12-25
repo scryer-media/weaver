@@ -20,8 +20,8 @@ pub struct TunnelShape {
 
 impl TunnelShape {
     pub fn new(quantity: i32, length: i32, length_variance: i32) -> Result<Self, TunnelError> {
-        fn within<T: TryFrom<i32> + PartialOrd + std::fmt::Display>(
-            name: &str,
+        fn within<T: TryFrom<i32> + PartialOrd + Copy + Into<i64>>(
+            name: &'static str,
             value: i32,
             range: std::ops::RangeInclusive<T>,
         ) -> Result<T, TunnelError> {
@@ -29,11 +29,13 @@ impl TunnelShape {
                 .ok()
                 .filter(|value| range.contains(value))
                 .ok_or_else(|| {
-                    TunnelError::Configuration(format!(
-                        "I2P tunnel {name} {value} is outside {}..={}",
-                        range.start(),
-                        range.end()
-                    ))
+                    crate::HopFault::I2pOption {
+                        name,
+                        value,
+                        min: (*range.start()).into(),
+                        max: (*range.end()).into(),
+                    }
+                    .configuration()
                 })
         }
         Ok(Self {

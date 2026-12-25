@@ -7,6 +7,7 @@ use super::EgressQuotaFault as Quota;
 use super::NetworkRefusal as R;
 use super::{Consumer, TorrentScope};
 use weaver_server_db::persistence::error::{Refusal, StateError};
+use weaver_server_db::persistence::refusal_code::RefusalCode;
 
 // Every refusal with the code and the sentence a client is promised. A code
 // is part of the API: renaming one, or rewording a sentence, fails here.
@@ -509,6 +510,13 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "proxy is used by server 3",
         ),
         (
+            R::FeedRouteInUse {
+                webhook: "Chat".into(),
+            },
+            "FEED_ROUTE_IN_USE",
+            "the feed's route is used by webhook Chat",
+        ),
+        (
             R::ProxyHostKeyNotSsh,
             "PROXY_HOST_KEY_NOT_SSH",
             "only SSH profiles have host-key trust",
@@ -539,6 +547,11 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "torrents are off; turn them on to run a torrent speed test",
         ),
         (
+            R::SpeedTestOverI2p,
+            "SPEED_TEST_OVER_I2P",
+            "a speed test reaches clearnet hosts only, and this route reaches I2P",
+        ),
+        (
             R::SpeedTestLegDownAll,
             "SPEED_TEST_LEG_DOWN_ALL",
             "every leg of the route would be down; leave at least one leg up",
@@ -556,7 +569,7 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             R::SpeedTestLeaseRefused {
                 server: 2,
                 name: "Primary".into(),
-                reason: "its health tracker has it out of service".into(),
+                reason: weaver_server_base::operations::speed_test::LeaseRefusal::OutOfService,
             },
             "SPEED_TEST_LEASE_REFUSED",
             "server Primary cannot lend its connections: its health tracker has it out of service",
@@ -619,7 +632,17 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
         (
             R::ProxyI2pBuiltinUnavailable,
             "I2P_BUILTIN_UNAVAILABLE",
-            "this Weaver has no built-in I2P router",
+            "the built-in I2P router is unavailable on this path",
+        ),
+        (
+            R::BuiltInRouterPathConflict,
+            "I2P_BUILTIN_PATH_CONFLICT",
+            "built-in I2P proxies must share one egress, proxy chain and bootstrap DNS profile",
+        ),
+        (
+            R::I2pBootstrapDnsRequired,
+            "I2P_BOOTSTRAP_DNS_REQUIRED",
+            "save an I2P DNS profile before accepting HTTPS bootstrap sources",
         ),
     ]
 }
@@ -748,9 +771,13 @@ fn slot(refusal: &R) -> usize {
         R::ProxyI2pVarianceRange => 117,
         R::RouteI2pNotMixed => 118,
         R::ProxyI2pBuiltinUnavailable => 119,
+        R::BuiltInRouterPathConflict => 120,
+        R::I2pBootstrapDnsRequired => 121,
+        R::SpeedTestOverI2p => 122,
+        R::FeedRouteInUse { .. } => 123,
     }
 }
-const SLOTS: usize = 120;
+const SLOTS: usize = 124;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {
@@ -763,7 +790,7 @@ fn every_refusal_keeps_its_code_and_its_sentence() {
         "a refusal has no row in the table"
     );
     for (refusal, code, sentence) in table {
-        assert_eq!(refusal.code(), code, "{refusal:?}");
+        assert_eq!(refusal.code().as_str(), code, "{refusal:?}");
         assert_eq!(refusal.to_string(), sentence, "{refusal:?}");
     }
 }
@@ -806,7 +833,8 @@ fn a_refusal_reaches_a_state_error_as_its_plain_sentence_and_code() {
         assert_eq!(error.to_string(), sentence);
         assert!(!sentence.contains("database error") && !sentence.contains("db error"));
         let carried = error.refusal().expect("a refusal");
-        assert_eq!(carried.code, code);
+        assert_eq!(carried.code, RefusalCode::Network(refusal.code()));
+        assert_eq!(carried.code.as_str(), code);
         assert_eq!(carried.message, sentence);
         assert_eq!(carried, &Refusal::from(refusal));
     }
@@ -859,6 +887,7 @@ fn only_the_sentences_that_name_values_carry_them() {
                 assert_eq!(params, serde_json::json!({ "consumer": "torrent:default" }))
             }
             "PROXY_IN_POOL" => assert_eq!(params, serde_json::json!({ "poolId": 2 })),
+            "FEED_ROUTE_IN_USE" => assert_eq!(params, serde_json::json!({ "webhook": "Chat" })),
             "PROXY_IN_USE" => assert_eq!(params, serde_json::json!({ "consumer": "server:3" })),
             "DNS_LIST_IN_USE" => {
                 assert_eq!(params, serde_json::json!({ "profiles": ["Quad", "Home"] }))

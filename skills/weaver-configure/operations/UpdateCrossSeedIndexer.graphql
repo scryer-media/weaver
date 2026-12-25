@@ -1,0 +1,15 @@
+# Write. Replaces an indexer's settings: send every field, from the list.
+# apiKey left out keeps the stored key, and null removes it. categories left
+# out is all of them. Needs the operator's yes naming the host. Scope: ADMIN.
+# Variables: {"id": 1, "input": {"name": "Example", "enabled": true,
+#   "url": "https://indexer.example.com/api", "categories": [2000, 5000]}}
+mutation UpdateCrossSeedIndexer($id: Int!, $input: CrossSeedIndexerInput!) {
+  updateCrossSeedIndexer(id: $id, input: $input) {
+    id
+    name
+    url
+    hasApiKey
+    enabled
+    categories
+  }
+}

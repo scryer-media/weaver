@@ -6,14 +6,15 @@ torrents.
 ## CategoryInput
 
 `addCategory(input)` and `updateCategory(id, input)` take the same input.
-This skill sends only `name`, `destDir` and `aliases`.
+This skill sends only `name`, `destDir`, `aliases` and `shareDest`.
 
 | Field | Type | Default | Left out on update | Meaning |
 |---|---|---|---|---|
 | `name` | String! | – | required | Trimmed; empty is refused. Unique, ignoring letter case. Without `destDir` it must be one safe folder name (below). |
-| `destDir` | String | null | **cleared** | The category's own folder. Empty = none. Not checked: Weaver trusts it as admin input. |
+| `destDir` | String | null | **cleared** | The category's own folder. Empty = none. A folder on the Weaver machine is not checked: Weaver trusts it as admin input. A folder on an SMB share is written `/smb/<host>[:port]/<share>/...`; the share has to answer when it is set, otherwise `INVALID_INPUT`. |
 | `aliases` | String! | `""` | → `""` | Comma-separated patterns, `*` and `?` wildcards, letter case ignored. |
-| `seeding`, `torrentRoute`, `unpack`, `uploadCap` | – | inherit / off | kept | Torrent settings. Out of scope: never send them. |
+| `shareDest` | `{shareId, folder}` | null | kept | The SMB share its finished Usenet jobs are sent to (`shares.md`). null = they stay on Weaver's machine. |
+| `seeding`, `torrentRoute`, `unpack`, `uploadCap`, `contentLayout`, `incompleteDir`, `incompleteOff` | – | inherit / off | kept | Torrent settings. Out of scope: never send them. |
 
 Update replaces name, folder and aliases: send all three, from
 `ListCategories`, changing only what was agreed.
@@ -50,9 +51,31 @@ under `Movies`.
 - `destDir` set: that folder.
 - `destDir` null: `<completed folder>/<name>`.
 - No category: the completed folder.
+- `shareDest` set: a finished Usenet job is then sent from that folder to the share
+  (`shares.md`).
 
 Changing `destDir` or `name` only changes the setting: no file already on
 disk is moved.
+
+## Where its torrents download
+
+Read only: this skill never sends `incompleteDir` or `incompleteOff`. A
+torrent whose add names no download folder downloads in its category's
+incomplete folder, then moves to its folder (above). "Its folder" below:
+it downloads there and does not move. With the global incomplete folder
+`/srv/incomplete`:
+
+| `incompleteOff` | `incompleteDir` | Downloads in | With no global folder |
+|---|---|---|---|
+| false | null | `/srv/incomplete` | its folder |
+| true | – | its folder | its folder |
+| false | `""` | `/srv/incomplete/<name>` | its folder |
+| false | `shows/hd` | `/srv/incomplete/shows/hd` | its folder |
+| false | `/mnt/fast/tv` | `/mnt/fast/tv` | `/mnt/fast/tv` |
+
+`<name>` is the category name made one safe folder name. A relative
+folder with `..`, or a name that gives no folder name, is refused with
+`INVALID_INPUT`.
 
 ## Removing a category
 

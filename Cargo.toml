@@ -8,8 +8,12 @@ members = [
     "server/crates/weaver-server-disk",
     "server/crates/weaver-server-db",
     "server/crates/weaver-server-migrations",
+    "server/crates/weaver-server-script-runtimes",
     "server/crates/weaver-server-settings",
     "server/crates/weaver-server-auth",
+    "server/crates/weaver-server-import",
+    "server/crates/weaver-server-import-torrents",
+    "server/crates/weaver-server-oidc",
     "server/crates/weaver-server-ingest",
     "server/crates/weaver-server-jobs",
     "server/crates/weaver-server-history",
@@ -25,8 +29,14 @@ members = [
     "server/crates/weaver-server-orchestration",
     "server/crates/weaver-server-torrents",
     "server/crates/weaver-server-posting-store",
+    "server/crates/weaver-server-rules-store",
+    "server/crates/weaver-server-rules",
+    "server/crates/weaver-server-rules-jobs",
     "server/crates/weaver-server-posting",
     "server/crates/weaver-server-torrent-create",
+    "server/crates/weaver-server-cross-seed",
+    "server/crates/weaver-server-webhook-message",
+    "server/crates/weaver-server-webhooks",
     "server/crates/weaver-server-api",
     "engines/weaver-nntp",
     "engines/weaver-tunnel",
@@ -41,12 +51,14 @@ members = [
     "engines/weaver-dnssec",
     "engines/weaver-i2p-proto",
     "engines/weaver-i2p-router",
+    "engines/weaver-i2p-router/tests/interop",
+    "engines/weaver-rules",
 ]
 exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
-version = "0.18.1"
+version = "0.18.2"
 edition = "2024"
 license-file = "LICENSE"
 repository = "https://github.com/scryer-media/weaver"
@@ -84,6 +96,9 @@ getrandom = { version = "0.4", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["std"] }
 rayon = { version = "1.12", default-features = false }
 libc = { version = "0.2", default-features = false }
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+# Confines the scripts Weaver runs, on Linux only.
+landlock = "=0.4.8"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
 webpki-roots = { version = "1", default-features = false }
@@ -96,13 +111,19 @@ bitvec = { version = "1.1", default-features = false, features = ["std"] }
 weaver-torrent = { path = "engines/weaver-torrent" }
 weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
+weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
+# SMB shares. An unpublished crate, on a development branch only: a pinned
+# published version replaces the path before any release.
+smb-share = { git = "https://github.com/scryer-media/smb-share.git", tag = "v0.1.1", default-features = false }
 anyhow = "1"
 arc-swap = "1.9"
 arrayvec = "0.7"
 async-compression = "0.4"
 async-stream = "0.3"
 async-trait = "0.1"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+scryer-media-auth = { git = "https://github.com/scryer-media/scryer-media-auth.git", tag = "v0.1.0", features = ["passkey", "otp"] }
 atoi = "3"
 backon = "1.7"
 bstr = "1"
@@ -123,6 +144,7 @@ percent-encoding = "2"
 serde_derive = "1"
 tokio-stream = "0.1"
 url = { version = "2", default-features = false }
+uuid = { version = "1.29", default-features = false, features = ["std"] }
 walkdir = "3"
 windows = "0.62"
 rmp-serde = { version = "1.3", default-features = false }
@@ -197,7 +219,7 @@ windows-sys = { version = "0.101", default-features = false }
 # leaves it off; it builds no GPU code. `wgpu` and `crypto-rust` stay off.
 # 0.15.2 adds `Par2Creator::with_source_names`: posting records each file
 # under its set name while reading it from its own path.
-par2-rs = { version = "0.15.4", default-features = false, features = ["crypto-aws-lc", "blake3"] }
+par2-rs = { version = "0.15.5", default-features = false, features = ["crypto-aws-lc", "blake3"] }
 # Native PAR3 verification and repair; shares CPU arithmetic with PAR2.
 # 0.4.1 is a floor, not just a preference: before it, a session alone on the
 # budget that could not fit its own admitted packets was reported as peer
@@ -217,7 +239,7 @@ par2-rs = { version = "0.15.4", default-features = false, features = ["crypto-aw
 # `ReadStrategy` for verification reads, and adds
 # `StreamingVerifier::set_pool_hashing`, which hashes a fed piece of
 # `POOL_HASH_BYTES` or more beside its blocks on the caller's Rayon pool.
-par3-rs = { version = "0.9.3", default-features = false }
+par3-rs = { version = "0.9.4", default-features = false }
 # 0.7 is a contract, not just a floor: `RarVolumeFacts::volume_number` is
 # `Option<u32>` there, and volume-facts registration keys on "the header
 # stated a number" versus "the format states none" — a distinction 0.5.x
@@ -260,10 +282,13 @@ par3-rs = { version = "0.9.3", default-features = false }
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
 unrar-rs = { version = "0.16.14", default-features = false, features = ["crypto-aws-lc"] }
 
+# Dev and test builds keep no symbol table: it is most of each test binary's
+# size. Panic backtraces show addresses instead of function names.
 [profile.dev]
 debug = 0
 split-debuginfo = "off"
 incremental = false
+strip = "symbols"
 
 [profile.release]
 lto = "fat"
@@ -350,6 +375,13 @@ opt-level = 3
 [profile.rc.package.zstd-sys]
 opt-level = 3
 
+# The rules engine: every job is judged by every rule that selects it.
+[profile.rc.package.regorus]
+opt-level = 3
+
+[profile.rc.package.weaver-rules]
+opt-level = 3
+
 [profile.rc.package.libsqlite3-sys]
 opt-level = 3
 
@@ -359,6 +391,7 @@ opt-level = 3
 debug = 0
 split-debuginfo = "off"
 incremental = false
+strip = "symbols"
 debug-assertions = false
 overflow-checks = true
 

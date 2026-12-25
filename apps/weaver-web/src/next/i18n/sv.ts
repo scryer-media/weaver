@@ -10,7 +10,22 @@ export const nextSv: LocaleDictionary = {
   "next.nav.systemInfo": "Systeminfo",
   "next.nav.monitoring": "Övervakning",
   "next.nav.logs": "Loggar",
+  "next.nav.crossSeeds": "Cross-seeds",
   "next.nav.analyzer": "Analysverktyg",
+  "next.nav.linkDevice": "Länka en enhet",
+  "next.settings.browserSetup": "Konfigurera i en webbläsare",
+  "next.job.details": "Detaljer",
+  "next.job.took": "Varaktighet",
+  "next.job.damaged": "Skadat",
+  "next.job.location": "Plats",
+  "next.job.missingArticles": "Saknade artiklar",
+  "next.job.damagedBlocks": "Skadade block",
+  "next.job.recoveryBlocks": "Återställningsblock",
+  "next.torrent.trackersAndPeers": "Spårare och jämlikar",
+  "next.devices.renew": "Ny kod",
+  "next.devices.linked": "Länkade enheter",
+  "next.protocol.nzbTag": "NZB",
+  "next.protocol.torrentTag": "TOR",
   "next.nav.thisDevice": "Den här enheten",
   "next.shell.closeNavigation": "Stäng navigering",
   "next.shell.openNavigation": "Öppna navigering",
@@ -18,6 +33,7 @@ export const nextSv: LocaleDictionary = {
   "next.shell.signOutFailed": "Utloggningen misslyckades",
   "next.shell.reconnectingPolling": "Återansluter – avfrågar",
   "next.shell.reconnecting": "Återansluter",
+  "next.shell.tooManyTabs": "För många flikar öppna",
   "next.shell.connected": "Ansluten",
   "next.shell.updateAvailable": "Uppdatering tillgänglig",
   "next.shell.updateVersion": "v{{version}} har släppts",
@@ -120,8 +136,6 @@ export const nextSv: LocaleDictionary = {
   "next.storage.noneConfigured": "ingen lagring konfigurerad",
   "next.storage.caveat.dockerDesktop":
     "Docker Desktop-delning: kan vara Macens huvuddisk",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Docker Desktops fildelning via VirtioFS rapporterar Macens huvuddisk för varje delad mapp, oavsett vilken disk mappen ligger på. Siffrorna gäller kanske inte den här mappen. Om du byter Docker Desktops fildelning till gRPC FUSE, eller kör Weaver utanför Docker Desktop, rapporteras den verkliga disken.",
   "next.waterfall.extractedFiles": "Extraherade filer ({{count}})",
   "next.chart.loading": "Läser in {{title}}",
   "next.common.timeLeft": "Tid kvar",
@@ -138,6 +152,7 @@ export const nextSv: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} av reparationen",
   "next.status.percentOf.EXTRACTING": "{{percent}} av extraheringen",
   "next.status.percentOf.MOVING": "{{percent}} av flytten",
+  "next.status.percentOf.SENDING": "{{percent}} av sändningen till resursen",
   "next.status.wait.propagation_delay": "spridningsfördröjning",
   "next.downloads.search": "Sök nedladdningar",
   "next.downloads.resumeAll": "Återuppta Weaver",
@@ -163,14 +178,8 @@ export const nextSv: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Markera alla {{count}}",
   "next.downloads.selectionChanged": "Markeringen har ändrats",
   "next.downloads.shown": "{{shown}} av {{total}} nedladdningar visas",
-  "next.downloads.loadingBody": "Hämtar kön.",
   "next.downloads.emptyTitle": "Inga aktiva nedladdningar",
-  "next.downloads.emptyBody":
-    "Lägg till en NZB eller torrent, eller släpp en var som helst i listan.",
-  "next.downloads.emptyBodyNzb":
-    "Lägg till en NZB, eller släpp en var som helst i listan.",
   "next.downloads.noMatchTitle": "Inget matchar den här vyn",
-  "next.downloads.noMatchBody": "Rensa sökningen eller välj ett annat filter.",
   "next.downloads.selectGroup": "Markera alla nedladdningar i {{group}}",
   "next.downloads.dropHint":
     "Släpp för att lägga till dessa NZB- eller torrentfiler",
@@ -212,8 +221,7 @@ export const nextSv: LocaleDictionary = {
   "next.inspector.rate": "Takt",
   "next.inspector.seedingTime": "Distributionstid",
   "next.inspector.destination": "Mål",
-  "next.inspector.noFiles":
-    "Inget har skrivits än – filerna visas när nedladdningen når sitt mål.",
+  "next.inspector.noFiles": "Inget har skrivits än.",
   "next.inspector.topOfQueue": "Först i kön",
   "next.inspector.stopScripts": "Stoppa skript",
   "next.inspector.removeDownload": "Ta bort nedladdning",
@@ -434,8 +442,6 @@ export const nextSv: LocaleDictionary = {
   "next.completed.done": "Klar",
   "next.completed.freeOn": "{{size}} ledigt på {{volume}}",
   "next.completed.freeAcross": "{{size}} ledigt på {{count}} volymer",
-  "next.completed.loadingBody": "Hämtar historiksidan.",
-  "next.completed.noMatchBody": "Rensa filtret eller välj ett annat resultat.",
   "next.completed.items.one": "{{count}} post",
   "next.completed.items.other": "{{count}} poster",
   "next.completed.dayTotal": "{{size}} färdigt",
@@ -445,10 +451,7 @@ export const nextSv: LocaleDictionary = {
     "”Radera, behåll filer” tar bort posterna och lämnar deras filer på disken. ”Radera” tar även bort de nedladdade filerna. Båda körs i bakgrunden; posterna ligger kvar här, låsta, tills de är borta.",
   "next.job.title": "Jobb",
   "next.job.missingTitle": "Jobbet finns inte",
-  "next.job.missingBody":
-    "Det har raderats från historiken, eller så pekar länken på ett id som weaver inte har.",
   "next.job.backToHistory": "Tillbaka till historiken",
-  "next.job.loadingBody": "Hämtar en ögonblicksbild av jobbet.",
   "next.job.outcomeFailed": "Misslyckades – ofullständigt, inget flyttades",
   "next.job.outcomePartial": "Delvis – levererat delvis, hela filer flyttades",
   "next.job.partial": "Delvis",
@@ -501,6 +504,7 @@ export const nextSv: LocaleDictionary = {
   "next.job.while.REPAIRING": "under reparation",
   "next.job.while.EXTRACTING": "under extrahering",
   "next.job.while.MOVING": "under flytt",
+  "next.job.while.SENDING": "under sändning till resursen",
   "next.job.thisPhase": "den här fasen",
   "next.job.overDownloading": "under {{span}} nedladdning",
   "next.job.recovery": "Återställning",
@@ -508,12 +512,10 @@ export const nextSv: LocaleDictionary = {
   "next.job.noSetPosted": "ingen återställningsuppsättning postad",
   "next.job.ofFetched": "av {{size}} hämtat",
   "next.job.setSkipped": "par2-uppsättning överhoppad",
-  "next.job.noStages":
-    "Inget steg har startat än – pipelinen visas när jobbet plockas upp.",
+  "next.job.noStages": "Inget steg har startat än.",
   "next.job.nothingWritten": "inget skrivet än",
   "next.job.fileCount.one": "{{count}} fil",
   "next.job.fileCount.other": "{{count}} filer",
-  "next.job.filesAppear": "Filerna visas här när jobbet når sitt mål.",
   "next.job.copyPathTitle": "Kopiera hela sökvägen",
   "next.job.downloadNzb": "Ladda ner NZB",
   "next.job.nzbSaved": "Sparade NZB-filen för {{name}}",
@@ -528,9 +530,6 @@ export const nextSv: LocaleDictionary = {
     "Webbläsaren blockerade urklipp. Använd Ladda ner JSON i stället.",
   "next.support.saved": "Supportrapporten sparades.",
   "next.support.failed": "Supportrapporten kunde inte skapas.",
-  "next.analyzer.note":
-    "Läs en NZB eller torrent utan att lägga till den i kön",
-  "next.analyzer.noteNzb": "Läs en NZB utan att lägga till den i kön",
   "next.analyzer.source": "NZB, torrent eller magnetlänk",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -544,10 +543,6 @@ export const nextSv: LocaleDictionary = {
   "next.analyzer.magnetFailed": "Magnetlänken kunde inte analyseras.",
   "next.analyzer.tooLarge": "Filen är större än {{size}}.",
   "next.analyzer.emptyTitle": "Inget analyserat än",
-  "next.analyzer.emptyBody":
-    "Rapporten visar strukturen, spårarna och varningssignalerna utan namn, sökvägar, grupper, meddelande-id:n eller passkeys, så den är säker att klistra in offentligt.",
-  "next.analyzer.emptyBodyNzb":
-    "Rapporten visar strukturen och varningssignalerna utan namn, sökvägar, grupper eller meddelande-id:n, så den är säker att klistra in offentligt.",
   "next.analyzer.report": "Rapport",
   "next.job.download": "Ladda ner",
   "next.job.downloadFileTitle": "Ladda ner {{name}}",
@@ -582,8 +577,7 @@ export const nextSv: LocaleDictionary = {
   "next.job.originalTitle": "Ursprunglig NZB-titel",
   "next.job.originalTorrentName": "Ursprungligt torrentnamn",
   "next.job.providersUsed": "Använda leverantörer",
-  "next.job.providersEmpty":
-    "Inte registrerat för det här jobbet – antingen har inget kommit in än, eller så slutfördes det innan weaver sparade antal per leverantör.",
+  "next.job.providersEmpty": "Inte registrerat för det här jobbet.",
   "next.job.serverId": "Server {{id}}",
   "next.job.articles.one": "{{count}} artikel",
   "next.job.articles.other": "{{count}} artiklar",
@@ -604,7 +598,6 @@ export const nextSv: LocaleDictionary = {
     "weaver slutar känna igen den här utgåvan som en dubblett av något den har sett. En framtida hämtning av samma utgåva behandlas som ny.",
   "next.common.yes": "Ja",
   "next.common.no": "Nej",
-  "next.monitoring.note": "belastning i pipelinen, leverantörer, fel",
   "next.monitoring.range": "Tidsintervall",
   "next.monitoring.series.downloaded": "Nedladdat",
   "next.monitoring.series.committed": "Skrivet",
@@ -634,22 +627,14 @@ export const nextSv: LocaleDictionary = {
   "next.monitoring.writeQueue": "Skrivkö",
   "next.monitoring.buffered": "{{unit}} buffrat",
   "next.monitoring.sampled": "mäts var 5:e s · fönster på {{window}}",
-  "next.monitoring.throughputNote": "byte per sekund, nedladdat mot skrivet",
   "next.monitoring.segments": "Artiklar",
-  "next.monitoring.segmentsNote":
-    "nedladdade, avkodade och nya försök per sekund",
   "next.monitoring.depths": "Ködjup",
-  "next.monitoring.depthsNote":
-    "eftersläpning i nedladdning, avkodning och skrivning",
-  "next.monitoring.providersNote": "anslutningsbelastning, svarstid och fel",
-  "next.monitoring.noProviders":
-    "Inga leverantörer konfigurerade – lägg till en under Inställningar → Leverantörer.",
+  "next.monitoring.noProviders": "Inga leverantörer konfigurerade.",
   "next.monitoring.roundTrip": "svarstid",
   "next.monitoring.pinnedAddress": "adress som nya anslutningar använder",
   "next.monitoring.failuresSinceStart": "fel sedan start",
   "next.monitoring.connectionShare": "andel av aktiva anslutningar",
   "next.monitoring.failures": "Fel",
-  "next.monitoring.failuresNote": "från räknarna, sedan start",
   "next.monitoring.usedPercent": "{{size}} använt · {{percent}} %",
   "next.monitoring.allowance": "{{size}} tilldelat",
   "next.logs.buffered.one": "realtidslogg · {{count}} rad buffrad",
@@ -659,13 +644,11 @@ export const nextSv: LocaleDictionary = {
   "next.logs.resumeTail": "Återuppta realtidsvisning",
   "next.logs.pauseTail": "Pausa realtidsvisning",
   "next.logs.all": "alla",
-  "next.logs.pausedNote": "pausad – skrolla fritt",
+  "next.logs.pausedNote": "pausad",
   "next.logs.following": "följer nya rader",
   "next.logs.disconnected": "realtidsvisningen frånkopplad",
   "next.logs.shown": "{{shown}} visas av {{total}}",
-  "next.logs.loadingBody": "Hämtar de senaste loggraderna.",
   "next.logs.noMatch": "Inga rader matchar filtret",
-  "next.logs.noMatchBody": "Rensa sökningen eller välj en annan nivå.",
   "next.logs.filter.label": "Loggnivå",
   "next.logs.filter.preset.default": "Standard",
   "next.logs.filter.preset.download": "Felsökning av nedladdning",
@@ -676,7 +659,6 @@ export const nextSv: LocaleDictionary = {
   "next.logs.filter.apply": "Verkställ",
   "next.logs.filter.note": "Till omstart",
   "next.logs.filter.failed": "Det gick inte att ändra loggnivån: {{error}}",
-  "next.system.note": "körmiljö, hårdvara och lagring",
   "next.system.usedOf": "{{used}} av {{total}}",
   "next.system.copyFailed": "Det gick inte att kopiera till urklipp.",
   "next.system.copied": "Kopierat",
@@ -685,7 +667,6 @@ export const nextSv: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Ladda ner diagnostik",
   "next.system.collectedAt": "insamlat {{time}}",
   "next.system.unavailable": "Systeminfo är inte tillgänglig",
-  "next.system.loadingBody": "Läser tjänstens körmiljöuppgifter.",
   "next.system.software": "Programvara",
   "next.system.softwareNote": "v{{version}} · igång {{uptime}}",
   "next.system.version": "Version",
@@ -693,7 +674,6 @@ export const nextSv: LocaleDictionary = {
   "next.system.operatingSystem": "Operativsystem",
   "next.system.database": "Databas",
   "next.system.compute": "Beräkning",
-  "next.system.computeNote": "avkodare och processor",
   "next.system.decoderTier": "Avkodarnivå",
   "next.system.simd": "Upptäckt SIMD",
   "next.system.noneDetected": "ingen upptäckt",
@@ -702,19 +682,16 @@ export const nextSv: LocaleDictionary = {
   "next.system.cpuQuota": "Containerns CPU-kvot",
   "next.system.notLimited": "Inte begränsad",
   "next.system.memory": "Minne",
-  "next.system.memoryNote": "värd och container",
   "next.system.totalMemory": "Totalt minne",
   "next.system.availableAtStartup": "Tillgängligt vid start",
   "next.system.containerLimit": "Containergräns",
   "next.system.effectiveLimit": "Effektiv gräns",
   "next.system.articleCache": "Artikelcache som används",
   "next.system.primaryStorage": "Primär lagring",
-  "next.system.primaryStorageNote": "mätt vid start",
   "next.system.filesystem": "Filsystem",
   "next.system.storageClass": "Lagringsklass",
   "next.system.randomRead": "Test av slumpmässig läsning",
   "next.system.volumes": "Volymer",
-  "next.system.volumesNote": "skrivhastighet när sidan lästes in",
   "next.system.volumeNotMeasured": "inte mätt",
   "next.system.volumeTakes": "tar emot {{rate}}",
   "next.system.volumeWriting": "skriver {{rate}}",
@@ -723,12 +700,11 @@ export const nextSv: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} av {{limit}} buffrat",
   "next.system.noVolumes": "Inget har skrivits än.",
   "next.system.configuredStorage": "Konfigurerad lagring",
-  "next.system.configuredStorageNote": "sökvägar döljs i exporterade rapporter",
   "next.system.noStorage": "Inga lagringsplatser har konfigurerats än.",
   "next.system.storageFallback": "lagring",
   "next.settings.panel.general": "Allmänt",
   "next.settings.panel.servers": "Leverantörer",
-  "next.settings.panel.serversNote": "provas i prioritetsordning",
+  "next.settings.panel.shares": "SMB-resurser",
   "next.settings.panel.security": "Säkerhet",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Kategorier",
@@ -739,17 +715,9 @@ export const nextSv: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Jobb",
   "next.settings.panel.secrets": "Hemligheter",
   "next.secrets.secret": "Hemlighet",
-  "next.secrets.note":
-    "Ett värde sparas krypterat under sitt namn och visas aldrig igen. Skriptindata länkar en hemlighet via namnet, så om du ändrar den här ändras den för alla jobb som länkar den.",
   "next.secrets.name": "Namn",
-  "next.secrets.nameHelp":
-    "Så väljer skriptindata den här hemligheten. Unikt, oberoende av skiftläge.",
   "next.secrets.nameInvalid": "Ge hemligheten ett namn på högst 128 byte.",
   "next.secrets.value": "Värde",
-  "next.secrets.valueHelp":
-    "Sparas krypterat. När det har sparats visas det aldrig igen.",
-  "next.secrets.valueKeepHelp":
-    "Lämna tomt för att behålla det sparade värdet, eller skriv ett nytt för att ersätta det.",
   "next.secrets.valueSaved": "Sparat · lämna tomt för att behålla",
   "next.secrets.valueRequired": "Skriv värdet som ska sparas.",
   "next.secrets.usedBy": "Används av",
@@ -766,7 +734,7 @@ export const nextSv: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Körningar",
   "next.settings.panel.watchFolder": "Bevakad mapp",
   "next.settings.panel.torrents": "Torrenter",
-  "next.settings.panel.torrentsNote": "distribution och anslutning",
+  "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Säkerhetskopiering",
   "next.settings.beta": "Beta",
   "next.settings.unsaved": "Osparade ändringar",
@@ -776,45 +744,28 @@ export const nextSv: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Öppna {{panel}}",
   "next.settings.searchOpenNow": "Öppna nu",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Söker i alla inställningspaneler.",
   "next.settings.revert": "Återställ",
+  "next.settings.discard": "Släng",
+  "next.settings.keepEditing": "Fortsätt redigera",
   "next.settings.saveChanges": "Spara ändringar",
   "next.settings.saved": "Sparat",
   "next.settings.saveFailed": "Det gick inte att spara inställningarna.",
   "next.settings.noPanel": "Inställningspanelen finns inte",
-  "next.settings.noPanelBody": "Välj en i inställningslistan i navigeringen.",
-  "next.settings.loadingBody": "Hämtar inställningarna.",
   "next.settings.nothingHere": "Inget att konfigurera här",
   "next.settings.noMatch": "Inga inställningar matchar ”{{search}}”",
-  "next.settings.nothingHereBody": "Den här panelen har inga inställningar än.",
-  "next.settings.noMatchBody":
-    "Prova ett annat ord, eller rensa sökningen för att se sidan.",
   "next.settings.nothingConfigured": "Inget konfigurerat än.",
   "next.general.duplicateAction.accept": "Godta",
   "next.general.duplicateAction.warn": "Varna",
   "next.general.duplicateAction.pause": "Pausa",
   "next.general.duplicateAction.block": "Blockera",
   "next.general.duplicate.strictActive": "Samma utgåva, finns redan",
-  "next.general.duplicate.strictActiveHelp":
-    "En identisk NZB som laddas ner nu eller som slutfördes utan fel.",
   "next.general.duplicate.strictFailed": "Samma utgåva, misslyckades tidigare",
-  "next.general.duplicate.strictFailedHelp":
-    "En identisk NZB vars tidigare försök misslyckades eller avbröts.",
   "next.general.duplicate.layoutActive": "Samma artikelstruktur, finns redan",
-  "next.general.duplicate.layoutActiveHelp":
-    "En annan NZB som postar samma artiklar som ett pågående eller färdigt jobb.",
   "next.general.duplicate.layoutFailed":
     "Samma artikelstruktur, misslyckades tidigare",
-  "next.general.duplicate.layoutFailedHelp":
-    "En annan NZB som postar samma artiklar som ett misslyckat försök.",
   "next.general.duplicate.articleSet": "Överlappande artikeluppsättning",
-  "next.general.duplicate.articleSetHelp":
-    "En delvis överlappning med något som weaver redan har sett.",
   "next.general.duplicate.normalizedName": "Samma normaliserade namn",
-  "next.general.duplicate.normalizedNameHelp":
-    "En utgåva vars namn matchar när skiftläge, mellanslag och taggar har tagits bort.",
   "next.general.language": "Språk",
-  "next.general.languageHelp": "Gäller endast den här webbläsaren.",
   "next.shell.theme": "Tema",
   "next.shell.docs": "Dokumentation",
   "next.shell.social": "Socialt",
@@ -852,8 +803,6 @@ export const nextSv: LocaleDictionary = {
   "next.general.interface": "Gränssnitt",
   "next.general.updates": "Uppdateringar",
   "next.general.checkForUpdates": "Sök efter uppdateringar",
-  "next.general.checkForUpdatesHelp":
-    "Weaver letar efter en ny version var sjätte timme.",
   "next.general.checkNow": "Sök nu",
   "next.general.defaultApp": "Standardapp för .nzb-filer",
   "next.general.defaultAppTorrents":
@@ -869,14 +818,15 @@ export const nextSv: LocaleDictionary = {
   "next.general.attempts": "försök",
   "next.general.propagationDelay": "Spridningsfördröjning",
   "next.general.maxConcurrentNzbs": "Högsta antal samtidiga NZB:er",
-  "next.general.maxConcurrentNzbsHelp":
-    "Begränsa Usenet-NZB:er från start genom reparation, extrahering och slutförande. Delas mellan alla leverantörer.",
   "next.status.wait.nzb_slot": "Väntar på en NZB-plats",
   "next.status.wait.disk_space": "Lite diskutrymme",
   "next.status.wait.disk_space_need":
     "Lite diskutrymme: behöver {{need}}, {{free}} ledigt",
   "next.status.wait.disk_space_unread":
     "Väntar på en diskavläsning: behöver {{need}}",
+  "next.status.wait.share_unreachable": "Väntar på resursen",
+  "next.status.wait.share_full": "Resursen är full",
+  "next.status.wait.share_busy": "Resursen är upptagen",
   "next.status.wait.disk_too_small": "Disken är för liten",
   "next.status.wait.disk_too_small_need":
     "Disken är för liten: behöver {{need}}, rymmer {{most}}",
@@ -902,18 +852,12 @@ export const nextSv: LocaleDictionary = {
     "Skriver till disk: {{left}} kvar att skriva på {{volume}}",
   "next.attention.slowDisk": "Måldisken är långsam: skriver med {{rate}}",
   "next.attention.slowDiskUnmeasured": "Måldisken är långsam",
-  "next.general.propagationDelayHelp":
-    "Vänta så här länge med att starta en ny NZB, så att alla artiklar har hunnit nå servrarna.",
   "next.general.seconds": "sekunder",
   "next.general.srrdb": "Uppslag av utgåvor i SRRDB",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "För obfuskerade arkivdelar skickas bara deras CRC32-kontrollsumma till det offentliga SRRDB-indexet för att få fram utgåvans namn.",
   "next.general.unacceptableExtensions": "Otillåtna filändelser",
-  "next.general.unacceptableExtensionsHelp":
-    "Kommaseparerade. Vad som händer med en färdig nedladdning som innehåller någon av dem styrs av åtgärden nedan.",
   "next.general.unwantedExtensionAction": "Åtgärd för oönskade filändelser",
-  "next.general.unwantedExtensionActionHelp":
-    "En fil på listan öppnas aldrig som arkiv. Låt jobbet misslyckas avvisar nedladdningen; radera bara oönskade filer tar bort de filerna och levererar resten som delvis.",
   "next.general.unwantedExtensionAction.fail": "Låt jobbet misslyckas",
   "next.general.unwantedExtensionAction.delete": "Radera bara oönskade filer",
   "next.archivePasswords.title": "Arkivlösenord",
@@ -925,22 +869,14 @@ export const nextSv: LocaleDictionary = {
   "next.archivePasswords.file": "Lösenordsfil",
   "next.archivePasswords.password": "Arkivlösenord",
   "next.general.storage": "Lagring",
-  "next.general.dataDirHelp":
-    "Anges när tjänsten startar; databasen och standardmapparna finns här.",
   "next.general.workingDir": "Arbetskatalog",
-  "next.general.workingDirHelp":
-    "Där nedladdningar sätts ihop före efterbehandling. Tomt använder datakatalogen.",
   "next.general.completeDir": "Katalog för färdiga",
-  "next.general.completeDirHelp": "En kategori utan eget mål får en mapp här.",
   "next.general.cleanup": "Städa upp efter uppackning",
-  "next.general.cleanupHelp":
-    "Radera arkiv- och reparationsfiler när en utgåva har packats upp.",
   "next.general.deleteFailedJobFiles":
     "Radera ofullständiga filer för misslyckade jobb vid städning",
   "next.general.historyRetentionDays": "Historikens lagringstid (dagar)",
-  "next.general.historyRetentionDaysHelp":
-    "Äldre poster tas bort från historiken; deras filer ligger kvar på disken. 0 sparar historiken för alltid.",
   "next.general.days": "dagar",
+  "next.general.forever": "för alltid",
   "next.historyArchive.action": "Arkivera",
   "next.historyArchive.title": "Arkivera",
   "next.historyArchive.body":
@@ -970,8 +906,6 @@ export const nextSv: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Misslyckades",
   "next.historyArchive.outcome.NOT_FINISHED": "Inte klar",
   "next.general.duplicates": "Dubbletter",
-  "next.general.duplicatesNote":
-    "vad som händer när en ny NZB matchar något som weaver har sett",
   "next.weekday.mon": "Måndag",
   "next.weekday.tue": "Tisdag",
   "next.weekday.wed": "Onsdag",
@@ -1009,39 +943,26 @@ export const nextSv: LocaleDictionary = {
   "next.schedules.days": "Dagar",
   "next.schedules.action": "Åtgärd",
   "next.schedules.label": "Etikett",
-  "next.schedules.empty":
-    "Inga scheman än. Weaver laddar ner så fort det finns något att göra.",
+  "next.schedules.empty": "Inga scheman än.",
   "next.schedules.add": "Lägg till schema",
   "next.schedules.enabledAria": "Schemat {{time}} aktiverat",
   "next.schedules.schedule": "Schema",
   "next.schedules.remove": "Ta bort schema",
   "next.schedules.when": "När",
-  "next.schedules.daysHelp":
-    "Låt alla dagar vara avmarkerade för att köra det varje dag.",
   "next.schedules.whatHappens": "Vad som händer",
-  "next.schedules.speedLimitHelp": "Mebibyte per sekund.",
-  "next.schedules.labelHelp":
-    "Valfritt. Visas i tabellen så att ett par poster läses som ett tidsfönster.",
   "next.schedules.labelPlaceholder": "Start lågtrafik",
   "next.schedules.enabled": "Aktiverad",
   "next.schedules.removeBody":
     "Kön behåller det tillstånd den har nu; inget annat ändras.",
   "next.categories.nameRequired": "En kategori behöver ett namn.",
-  "next.categories.note": "ett tomt mål betyder mappen för färdiga",
   "next.categories.name": "Namn",
   "next.categories.destination": "Mål",
   "next.categories.aliases": "Även kallad",
-  "next.categories.empty": "Inga kategorier än. Lägg till en nedan.",
+  "next.categories.empty": "Inga kategorier än.",
   "next.categories.add": "Lägg till kategori",
   "next.categories.category": "Kategori",
   "next.categories.remove": "Ta bort kategori",
-  "next.categories.nameHelp":
-    "Vad kön, sidopanelen och din indexerare kallar den här kategorin.",
-  "next.categories.destinationHelp": "Lämna tomt för att använda {{path}}.",
-  "next.categories.completedFolder": "mappen för färdiga",
   "next.categories.namePlaceholder": "<namn>",
-  "next.categories.aliasesHelp":
-    "Kommaseparerade namn som en indexerare kan skicka i stället för det här.",
   "next.categories.removeBody":
     "Nedladdningar som redan ligger under {{name}} behåller sin mapp; nya hamnar i mappen för färdiga i stället.",
   "next.watchFolder.polling": "Avfrågning",
@@ -1050,18 +971,10 @@ export const nextSv: LocaleDictionary = {
     "Välj en mapp innan du slår på bevakningen.",
   "next.watchFolder.saveFailed": "Det gick inte att spara den bevakade mappen.",
   "next.watchFolder.watching": "Bevakning",
-  "next.watchFolder.watchingHelp":
-    "Direkt använder filsystemhändelser; avfrågning läser om mappen med ett intervall. Nätverksresurser kräver oftast avfrågning.",
   "next.watchFolder.folder": "Mapp",
-  "next.watchFolder.folderHelp":
-    "Varje .nzb som släpps här köas och flyttas sedan undan.",
   "next.watchFolder.pollInterval": "Avfrågningsintervall",
   "next.watchFolder.settleTime": "Stabiliseringstid",
-  "next.watchFolder.settleTimeHelp":
-    "Vänta så här länge efter att en fil slutat ändras innan den läses, så att en halvskriven NZB aldrig köas.",
   "next.watchFolder.categoryFromSubfolder": "Kategori från undermapp",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "En fil i `watch/tv` köas under kategorin `tv`.",
   "next.watchFolder.pauseScanning": "Pausa skanning",
   "next.watchFolder.lastScan": "Senaste skanning",
   "next.watchFolder.lastScanNote": "{{queued}} köade av {{found}} hittade",
@@ -1100,18 +1013,14 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.type": "Typ",
   "next.proxies.endpoint": "Slutpunkt",
   "next.proxies.host": "Värd",
-  "next.proxies.endpointHelp":
-    "En inklistrad rad `Endpoint = host:port` fungerar också här.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Tidsgräns",
   "next.proxies.enabled": "Aktiverad",
-  "next.proxies.storedKeep": "Sparad. Lämna tomt för att behålla.",
   "next.proxies.optional": "Valfritt.",
   "next.proxies.privateKey": "Privat nyckel",
   "next.proxies.peerPublicKey": "Motpartens publika nyckel",
   "next.proxies.presharedKey": "Delad nyckel",
   "next.proxies.addresses": "Gränssnittsadresser",
-  "next.proxies.addressesHelp": "En per rad, till exempel 10.6.0.2/32.",
   "next.dns.needsServer": "Lägg till minst en DNS-server.",
   "next.proxies.resolvedBy": "Slås upp av",
   "next.dns.who": "Vem som svarar",
@@ -1128,8 +1037,6 @@ export const nextSv: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC av",
   "next.dns.trust.VALIDATE": "DNSSEC på",
   "next.dns.tooMany": "Ha högst {{count}} DNS-servrar.",
-  "next.dns.orderHelp":
-    "Servrarna tillfrågas i den här ordningen, uppifrån. Högst {{count}}.",
   "next.dns.badAddress":
     "DNS-server {{number}} behöver en IP-adress, med port bara om den inte är standardporten.",
   "next.dns.badUrl":
@@ -1139,20 +1046,10 @@ export const nextSv: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS-server {{number}} har ett TLS-namn som inte är ett giltigt värdnamn.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Sparade DNS-serverlistor och profiler. En proxynamnprofil hittar en proxy vars adress är ett namn, och väljs i proxyns redigerare. Varje rutt följer en ruttprofil, som väljs i dess redigerare. En ändring gäller från nästa uppslag.",
   "next.dns.who.SYSTEM": "Systemet",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "Värden",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "Värden slår upp den här proxyn. I en kedja gör proxyn som bär den det.",
   "next.dns.profiles.hostName": "Värd",
-  "next.dns.whoHelp.SYSTEM":
-    "Värdens egen resolver svarar, som för vilket program som helst.",
-  "next.dns.whoHelp.PROXY":
-    "SOCKS5-, HTTP- och SSH-proxyer får namnet. En WireGuard-proxys egna DNS-servrar tillfrågas genom tunneln.",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver frågar servrarna på en sparad lista, i ordning.",
   "next.dns.list": "Serverlista",
   "next.dns.listChoose": "Välj en lista",
   "next.dns.listNew": "Ny lista",
@@ -1160,11 +1057,7 @@ export const nextSv: LocaleDictionary = {
   "next.dns.transit": "Väg",
   "next.dns.transit.EGRESS": "Via utgången",
   "next.dns.transit.PROXY": "Via proxyn",
-  "next.dns.transitHelp":
-    "Via proxyn frågar genom sista hoppet i grenens aktiva proxy. En gren eller ett steg utan proxy frågar från sin utgång.",
   "next.dns.systemFallback": "Fråga systemet på en gren utan proxy",
-  "next.dns.systemFallbackHelp":
-    "Av: en rutt med en direkt gren eller en direkt reserv kan inte använda den här profilen.",
   "next.dns.systemFallbackOn": "Systemet där ingen proxy används",
   "next.dns.routeNeedsWireGuard":
     "Bara svar från en WireGuard-proxy kan valideras här, så varje gren i den här rutten måste sluta vid en WireGuard-proxy, utan direkt gren eller direkt reserv.",
@@ -1209,8 +1102,6 @@ export const nextSv: LocaleDictionary = {
     "Radera DNS-profilen {{name}}? En profil som en rutt fortfarande följer kan inte raderas.",
   "next.dns.profiles.nameRequired": "Ge profilen ett namn.",
   "next.dns.profiles.builtIn": "Inbyggd",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver frågar servrarna på en sparad lista, i ordning, från utgången.",
   "next.dns.nameProfiles.deleteBody":
     "Radera DNS-profilen {{name}}? En profil som en proxy fortfarande använder kan inte raderas.",
   "next.dns.nameProfiles.add": "Lägg till proxynamnprofil",
@@ -1233,23 +1124,76 @@ export const nextSv: LocaleDictionary = {
   "next.dns.test.ownWire": "protokollet som den här raden använder",
   "next.dns.test.signaturesValidated": "Signaturer validerade",
   "next.proxies.tunnelDns": "DNS-servrar",
-  "next.proxies.tunnelDnsHelp":
-    "Tunnelns egna DNS-servrar, en IP-adress per rad. De svarar när en rutts DNS-profil låter proxyn svara.",
   "next.proxies.tunnelDnsBad": "Tunnelns DNS-servrar måste vara IP-adresser.",
   "next.proxies.dnsProfileNumber": "DNS-profil nr {{id}}",
   "next.proxies.dnsProfileDetail": "Hittas med {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Används för att slå upp proxyns adress när den är ett namn.",
   "next.proxies.dnsProfile": "Hitta proxyn med",
-  "next.proxies.mtuHelp": "Tomt använder {{value}}.",
   "next.proxies.keepalive": "Keepalive",
-  "next.proxies.keepaliveHelp":
-    "Tomt använder {{seconds}} sekunder; 0 stänger av den.",
   "next.proxies.natpmp": "NAT-PMP-portvidarebefordran",
   "next.proxies.forwardedPort": "Vidarebefordrad port",
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Inbyggd",
+  "next.i2p.shared": "Delad I2P-router",
+  "next.i2p.list": "I2P-startlista",
+  "next.i2p.outboundOnly": "Endast utgående",
+  "next.i2p.issue.unknownSource": "Källan godtas inte längre",
+  "next.i2p.issue.routeDown": "Rutten är otillgänglig",
+  "next.i2p.issue.name": "Namnuppslag misslyckades",
+  "next.i2p.issue.noSuchName": "Namnet finns inte",
+  "next.i2p.issue.noAddress": "Namnet har ingen adress",
+  "next.i2p.issue.lookupTimedOut": "Namnuppslaget tog för lång tid",
+  "next.i2p.issue.notValidated": "DNSSEC-validering av namnet misslyckades",
+  "next.i2p.issue.addressRefused": "Adressen nekades",
+  "next.i2p.issue.addressFamily": "Ingen adress i en aktiverad IP-familj",
+  "next.i2p.issue.connect": "Kunde inte ansluta",
+  "next.i2p.issue.certificate": "TLS-certifikat avvisat",
+  "next.i2p.issue.status": "Oväntad HTTP-status",
+  "next.i2p.issue.redirected": "Omdirigering avvisad",
+  "next.i2p.issue.tooLarge": "Filen överstiger 512 KiB",
+  "next.i2p.issue.read": "Kunde inte läsa filen",
+  "next.i2p.issue.expired": "SU3-filen har gått ut",
+  "next.i2p.issue.stale": "Routerposterna är inaktuella",
+  "next.i2p.issue.wrongSigner": "SU3-signeraren är inte betrodd",
+  "next.i2p.issue.invalidEnvelope": "Ogiltig SU3-fil eller signatur",
+  "next.i2p.issue.invalidArchive": "Ogiltigt reseed-arkiv",
+  "next.i2p.issue.limit": "Arkivet överskrider storleks- eller postgränsen",
+  "next.i2p.issue.empty": "Inga användbara routerposter",
+  "next.i2p.issue.duplicate": "Inga nya routerposter",
+  "next.i2p.fetchList": "Hämta signerad lista från GitHub",
+  "next.i2p.proposedList": "Använd den inbyggda startlistan",
+  "next.i2p.editSources": "Redigera HTTPS-källor eller använd en lokal SU3-fil",
+  "next.i2p.httpsLines": "HTTPS-källor, en URL per rad",
+  "next.i2p.dnsHelp":
+    "Spara samma anpassade DNS-profil för proxyn och routern före import.",
+  "next.i2p.signers": "Betrodda undertecknare",
+  "next.i2p.names": "Lokala I2P-namn",
+  "next.i2p.nameAdd": "Tillagd",
+  "next.i2p.nameUpdate": "Uppdaterad",
+  "next.i2p.nameSame": "Oförändrad",
+  "next.i2p.nameKeptEdited": "Redigering behålls",
+  "next.i2p.nameKeptRemoved": "Borttagning behålls",
+  "next.i2p.trust":
+    "Jag har själv verifierat filen. Ersätt alla källor och undertecknare och uppdatera de angivna namnen.",
+  "next.i2p.invalid": "Välj en giltig JSON-lista i UTF-8 på högst 1 MiB.",
+  "next.i2p.revoke": "Ta bort alla källor och undertecknare",
+  "next.i2p.routers": "Kända routrar",
+  "next.i2p.sockets": "Sparad socketgräns",
+  "next.i2p.addresses": "I2P-adresser",
+  "next.i2p.reachability": "Nåbarhet",
+  "next.i2p.published": "Publicerad",
+  "next.i2p.firewalled": "Bakom brandvägg",
+  "next.i2p.endpoint": "Offentlig IP och port",
+  "next.i2p.rebind": "Bind till aktuell rutt igen",
+  "next.i2p.relay": "Vidarebefordran",
+  "next.i2p.drain": "Väntetid vid avstängning",
+  "next.i2p.clearRouters": "Rensa kända routrar",
+  "next.i2p.clearHistory": "Rensa routerhistorik",
+  "next.i2p.resetIdentity": "Återställ identitet och port",
+  "next.i2p.status": "Status",
+  "next.i2p.resources": "Gränser och resurser",
+  "next.i2p.network": "Adresser och nåbarhet",
+  "next.i2p.maintenance": "Underhåll",
   "next.proxies.i2pTunnels": "I2P-tunnlar",
   "next.proxies.i2pInboundQuantity": "Inkommande tunnlar",
   "next.proxies.i2pOutboundQuantity": "Utgående tunnlar",
@@ -1259,15 +1203,12 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Variation för utgående hopp",
   "next.proxies.username": "Användarnamn",
   "next.proxies.password": "Lösenord",
-  "next.proxies.sshKeyHelp":
-    "Ed25519- eller ML-DSA-nycklar (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Nyckelns lösenfras",
   "next.proxies.connection": "Anslutning",
   "next.proxies.tunnel": "Tunnel",
   "next.proxies.credentials": "Inloggningsuppgifter",
-  "next.proxies.secretsNote": "hemligheter kan skrivas men aldrig läsas",
   "next.proxies.lastTest": "Senaste test",
-  "next.proxies.empty": "Inga proxyer. Leverantörer ansluter direkt.",
+  "next.proxies.empty": "Inga proxyer.",
   "next.proxies.add": "Lägg till proxy",
   "next.proxies.testVia": "Testa",
   "next.proxies.proxy": "Proxy",
@@ -1309,21 +1250,15 @@ export const nextSv: LocaleDictionary = {
     "Namnge nyckeln efter det som ska använda den.",
   "next.security.keyCreateFailed": "Nyckeln kunde inte skapas.",
   "next.security.listenAddress": "Lyssningsadress",
-  "next.security.listenHelp":
-    "Weaver svarar som standard på 127.0.0.1, som bara den här datorn kan nå. Använd 0.0.0.0 för alla gränssnitt. Gäller från nästa omstart.",
   "next.security.listenPinnedHelp":
     "Låst av {{variable}} i weavers miljö; ändra den i din driftsättning i stället.",
   "next.security.listenPlaceholder": "{{address}} (standard)",
   "next.security.browserAccess": "Webbläsaråtkomst",
   "next.security.accessPinnedHelp": "Styrs av {{variable}} i weavers miljö.",
-  "next.security.accessHelp":
-    "Vem som får använda webbgränssnittet utan att logga in.",
   "next.security.trustedNetworks": "Betrodda nätverk",
-  "next.security.trustedNetworksHelp":
-    "En CIDR per rad. Webbläsare inom dessa intervall slipper logga in.",
+  "next.security.trustedNetworksWarning":
+    "Webbläsare inom dessa intervall slipper logga in.",
   "next.security.mcpEnabled": "Tillåt MCP-servern",
-  "next.security.mcpEnabledHelp":
-    "Låter agenter med en API-nyckel köra operatörsfärdigheternas operationer på /mcp.",
   "next.security.signIn": "Inloggning",
   "next.security.signedInAs": "inloggad som {{name}}",
   "next.security.notConfigured": "inte konfigurerad",
@@ -1335,13 +1270,11 @@ export const nextSv: LocaleDictionary = {
   "next.security.setUpLogin": "Konfigurera inloggning",
   "next.security.networkAccess": "Nätverksåtkomst",
   "next.security.apiKeys": "API-nycklar",
-  "next.security.keysNote": "visas en gång, när de skapas",
   "next.security.name": "Namn",
   "next.security.scope": "Behörighet",
   "next.security.created": "Skapad",
   "next.security.lastUsed": "Senast använd",
-  "next.security.keysEmpty":
-    "Inga API-nycklar. Sonarr, Radarr och NZBGet-fasaden behöver var sin.",
+  "next.security.keysEmpty": "Inga API-nycklar.",
   "next.security.addKey": "Lägg till API-nyckel",
   "next.security.never": "aldrig",
   "next.security.revoke": "Återkalla",
@@ -1355,13 +1288,12 @@ export const nextSv: LocaleDictionary = {
   "next.security.repeatPassword": "Upprepa lösenordet",
   "next.security.currentPassword": "Nuvarande lösenord",
   "next.security.newPassword": "Nytt lösenord",
+  "next.security.newPasswordWarning":
+    "Om du byter lösenord loggas alla sessioner ut.",
   "next.security.repeatNewPassword": "Upprepa det nya lösenordet",
   "next.security.newKey": "Ny API-nyckel",
-  "next.security.newKeyNote": "du ser den bara en gång",
   "next.security.createKey": "Skapa nyckel",
   "next.security.key": "Nyckel",
-  "next.security.scopeHelp":
-    "Läsa ser kön; Styra får även lägga till och ta bort arbete; Admin får även ändra inställningar.",
   "next.security.keyCreated": "API-nyckeln skapades",
   "next.security.copied": "Kopierat",
   "next.security.copyFailed":
@@ -1381,7 +1313,6 @@ export const nextSv: LocaleDictionary = {
     "Allt som fortfarande använder {{name}} slutar fungera direkt.",
   "next.security.thisKey": "den här nyckeln",
   "next.security.checkTitle": "Bekräfta ditt lösenord",
-  "next.security.checkNote": "frågas en gång per 15 minuter",
   "next.security.checkCancel": "Avbryt",
   "next.security.checkContinue": "Fortsätt",
   "next.security.checking": "Kontrollerar…",
@@ -1390,8 +1321,6 @@ export const nextSv: LocaleDictionary = {
   "next.security.checkFailed": "Lösenordet är fel.",
   "next.security.checkUnreachable":
     "Weaver kunde inte nås för att kontrollera lösenordet.",
-  "next.security.passwordHelp":
-    "Om du byter lösenord loggas alla sessioner ut.",
   "next.security.signOutEverywhere": "Logga ut överallt",
   "next.security.signOutEverywhereTitle": "Logga ut alla webbläsare",
   "next.security.signOutEverywhereBody":
@@ -1402,19 +1331,11 @@ export const nextSv: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver använder fortfarande den här adressen; den sparade gäller från nästa omstart.",
   "next.security.rememberedNetworks": "Nätverk för ihågkomna sessioner",
-  "next.security.rememberedNetworksHelp":
-    "Webbläsare inom dessa intervall får kryssa i Kom ihåg den här webbläsaren när de loggar in. En CIDR per rad; lämna tomt för att tillåta alla klienter.",
   "next.security.trustedProxies": "Betrodda proxyer",
-  "next.security.trustedProxiesHelp":
-    "Vidarebefordringshuvuden godtas bara från dessa adresser eller CIDR:er. Ange bara proxyer som din driftsättning kör.",
   "next.security.thisBrowser": "Den här webbläsaren",
-  "next.security.connectionHelp":
-    "Anslutningens motpartsadress, och klientadressen som weaver härledde ur den.",
   "next.security.headersIgnored": "Vidarebefordringshuvuden ignorerades.",
   "next.security.unknown": "okänd",
   "next.security.draft": "Utkast",
-  "next.security.draftHelp":
-    "Vad de osparade ändringarna leder till, kontrollerat av weaver medan du skriver.",
   "next.security.draftResolves":
     "Ihågkomna sessioner från {{networks}}; betrodda proxyer: {{proxies}}.",
   "next.security.anyClient": "alla klienter",
@@ -1446,37 +1367,26 @@ export const nextSv: LocaleDictionary = {
     "Återställde {{count}} nedladdning från historiken",
   "next.backup.restored.other":
     "Återställde {{count}} nedladdningar från historiken",
-  "next.backup.theDataDirectory": "datakatalogen",
   "next.backup.archive": "Arkiv",
-  "next.backup.archiveHelp":
-    ".enc-filen som en säkerhetskopiering skapade, från den här datorn eller en annan.",
   "next.backup.noFile": "ingen fil vald",
   "next.backup.chooseFile": "Välj fil",
   "next.backup.password": "Lösenord",
-  "next.backup.dataDirHelp":
-    "Där den återställda databasen och tillståndet skrivs på den här datorn.",
+  "next.backup.passwordWarning":
+    "Arkivet krypteras med det. Weaver kan inte återskapa det åt dig.",
   "next.backup.intermediateDir": "Mellanlagringskatalog",
-  "next.backup.blankUses": "Tomt använder {{path}}.",
   "next.backup.readTheArchive": "Läs arkivet",
-  "next.backup.readTheArchiveHelp":
-    "Weaver kontrollerar arkivet och rapporterar vad en återställning skulle göra, innan den görs.",
   "next.backup.checking": "kontrollerar…",
   "next.backup.restoreAvailable": "återställning möjlig",
   "next.backup.restoreUnavailable": "återställning inte möjlig",
   "next.backup.readArchive": "Läs arkiv",
   "next.backup.restore": "Återställ",
-  "next.backup.restoreHelp":
+  "next.backup.restoreWarning":
     "Ersätter den här datorns inställningar, leverantörer, kategorier och historik med arkivets.",
   "next.backup.restoreFromArchive": "Återställ från arkiv",
-  "next.backup.exportNote":
-    "inställningar, leverantörer, kategorier, scheman och historik",
-  "next.backup.passwordHelp":
-    "Arkivet krypteras med det. Weaver kan inte återskapa det åt dig.",
   "next.backup.confirmPassword": "Bekräfta lösenord",
   "next.backup.stagedRestore": "Förberedd återställning",
   "next.backup.waitingRestart": "Väntar på omstart",
   "next.backup.lastAttemptFailed": "Senaste försöket misslyckades",
-  "next.backup.restoreNote": "tillämpas när tjänsten startar nästa gång",
   "next.backup.holds": "Vad arkivet innehåller",
   "next.backup.keyIncompatibleNote": "nyckeln är inte kompatibel",
   "next.backup.taken": "Skapad",
@@ -1508,20 +1418,53 @@ export const nextSv: LocaleDictionary = {
   "next.postProcessing.execution": "Körning",
   "next.postProcessing.strictOn": "strikt säkerhet är på",
   "next.postProcessing.runScripts": "Kör skript",
-  "next.postProcessing.runScriptsHelp":
-    "När detta är av hittar weaver skript men kör aldrig något.",
   "next.postProcessing.concurrency": "Samtidiga skript",
-  "next.postProcessing.concurrencyHelp":
-    "Hur många skript som får köras samtidigt, över alla nedladdningar och händelser. En nedladdnings egna skript körs ändå efter varandra.",
   "next.postProcessing.grace": "Respittid vid avslut",
   "next.postProcessing.interpreters": "Tolkar",
-  "next.postProcessing.interpretersNote":
-    "tomt använder det som finns i tjänstens PATH",
+  "next.scriptRuntime.autoUpdate": "Automatisk uppdatering",
+  "next.scriptRuntime.lineDropped": "{{line}} erbjuds inte längre",
+  "next.scriptRuntime.upgrade": "Uppgradera till {{version}}",
+  "next.scriptRuntime.error.unreachable": "Nedladdningsservern kunde inte nås.",
+  "next.scriptRuntime.error.hostError":
+    "Nedladdningsservern svarade med ett fel.",
+  "next.scriptRuntime.error.tooLarge":
+    "Nedladdningen är större än Weaver tar emot.",
+  "next.scriptRuntime.error.brokenOff": "Nedladdningen bröts.",
+  "next.scriptRuntime.error.stalled": "Nedladdningen stannade av.",
+  "next.scriptRuntime.error.listing": "Listan över versioner kunde inte läsas.",
+  "next.scriptRuntime.error.noRelease":
+    "Det finns ingen version för den här datorn.",
+  "next.scriptRuntime.error.notOffered": "Den versionen erbjuds inte.",
+  "next.scriptRuntime.error.mismatch":
+    "Nedladdningen stämmer inte med den publicerade filen.",
+  "next.scriptRuntime.error.archive":
+    "Det nedladdade arkivet kan inte användas.",
+  "next.scriptRuntime.error.disk":
+    "Datakatalogen kunde inte läsas eller skrivas.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "Filen är större än 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
+    "Inte en konfigurationsfil från SABnzbd, NZBGet eller qBittorrent.",
+  "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
+    "Konfigurationsfilen hör till en annan klient.",
+  "next.refusal.CLIENT_CONFIG_INVALID": "Konfigurationsfilen kan inte läsas.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "Sökvägsmappningen är inte giltig.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "Filen är för stor.",
+  "next.refusal.TORRENT_IMPORT_INVALID": "Torrentens filer kan inte läsas.",
+  "next.refusal.TORRENT_IMPORT_FAILED": "Importen misslyckades. Se loggen.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "Importbegäran är inte giltig.",
+  "next.refusal.REAUTH_REQUIRED":
+    "Bekräfta ditt lösenord igen för att göra detta.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Den installeras eller tas bort just nu.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Den är redan installerad.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Den är inte installerad.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Den versionen erbjuds inte.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Den versionen erbjuds inte.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Datakatalogen kunde inte läsas eller skrivas.",
   "next.postProcessing.directory": "Skriptkatalog",
-  "next.postProcessing.directoryNote": "läses från tjänstens eget filsystem",
   "next.postProcessing.directoryLabel": "Katalog",
-  "next.postProcessing.directoryHelp":
-    "Skript hittas här. Weaver laddar aldrig upp, redigerar eller raderar dem.",
   "next.postProcessing.change": "Ändra",
   "next.postProcessing.script": "Skript",
   "next.postProcessing.timeout": "Tidsgräns",
@@ -1533,28 +1476,17 @@ export const nextSv: LocaleDictionary = {
   "next.postProcessing.moveUp": "Flytta upp",
   "next.postProcessing.moveDown": "Flytta ned",
   "next.postProcessing.adapter": "Adapter",
-  "next.postProcessing.discoveredEmpty":
-    "Inga skript hittades. Lägg ett i skriptkatalogen och uppdatera sedan.",
+  "next.postProcessing.discoveredEmpty": "Inga skript hittades.",
   "next.postProcessing.problems": "Skript som inte kunde läsas",
   "next.postProcessing.changeDirTitle": "Byt skriptkatalog",
   "next.postProcessing.changeDirConfirm": "Byt katalog",
   "next.postProcessing.changeDirBody":
     "Alla skriptjobb stängs av, eftersom ett namn i den nya katalogen kanske inte är samma skript som var kopplat. Allt som sparats i dem behålls. Inga filer på disken berörs.",
   "next.postProcessing.events": "Händelseskript och sparad utdata",
-  "next.postProcessing.eventsNote":
-    "en nedladdnings köhändelser körs en i taget",
   "next.postProcessing.eventTimeout": "Standardtidsgräns för händelser",
-  "next.postProcessing.eventTimeoutHelp":
-    "Används när ett skriptjobb för kö, skanning, schema eller flöde saknar egen tidsgräns.",
   "next.postProcessing.fileEventInterval": "Intervall för filhändelser",
-  "next.postProcessing.fileEventIntervalHelp":
-    "Minsta tid mellan filhändelser för en nedladdning. 0 begränsar dem inte; -1 stänger av dem. En nedladdning som lagras direkt kanske saknar arkivfil som ett skript kan granska.",
   "next.postProcessing.outputRuns": "Sparade körningar per nedladdning",
-  "next.postProcessing.outputRunsHelp":
-    "Hur många av de senaste körningarna som sparas för varje nedladdning, och för varje skanning, schema eller flöde.",
   "next.postProcessing.outputFailedRuns": "Spara misslyckade körningar",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Misslyckade körningar som sparas utöver det antalet för varje nedladdning, så att fel kan granskas.",
   "next.postProcessing.outputLoweringDeletes":
     "Om du sänker detta raderas äldre körningar för alla nedladdningar så fort du sparar.",
   "next.postProcessing.outputTruncatedChip": "Avkortad",
@@ -1562,22 +1494,16 @@ export const nextSv: LocaleDictionary = {
   "next.postProcessing.kindQueue": "Kö",
   "next.postProcessing.kindScan": "Skanning",
   "next.postProcessing.kindFeed": "Flöde",
+  "next.postProcessing.kindRule": "Regel",
   "next.postProcessing.instances": "Jobb",
-  "next.postProcessing.instancesNote":
-    "jobb för alla kategorier körs före en kategoris egna",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "jobb för alla kategorier körs bara när kategorin inte har några egna",
   "next.postProcessing.noInstances": "Inga jobb än.",
   "next.postProcessing.createInstance": "Lägg till jobb",
   "next.postProcessing.chooseScript": "Välj ett skript",
   "next.postProcessing.queueEvent": "Köhändelse",
   "next.postProcessing.instanceName": "Jobbnamn",
-  "next.postProcessing.instanceNameHelp": "Tomt använder skriptets namn.",
   "next.postProcessing.inputs": "Indata",
   "next.postProcessing.noInputs": "Det här jobbet har inga indata.",
   "next.postProcessing.secret": "Hemlighet",
-  "next.postProcessing.secretLinkHelp":
-    "Länkad från Inställningar · Skript · Hemligheter. Skriptet får värdet när det körs; det visas aldrig här.",
   "next.postProcessing.chooseSecret": "Välj en hemlighet",
   "next.postProcessing.noSecret": "Ingen hemlighet",
   "next.postProcessing.createSecret": "Skapa ny hemlighet…",
@@ -1595,8 +1521,6 @@ export const nextSv: LocaleDictionary = {
     "Det här jobbet har redan en indata med det namnet.",
   "next.postProcessing.runPolicy": "Hur det körs",
   "next.postProcessing.categories": "Kategorier",
-  "next.postProcessing.categoriesHelp":
-    "Körs bara för nedladdningar i dessa kategorier. Om ingen är vald körs det för alla kategorier.",
   "next.postProcessing.everyCategory": "Alla kategorier",
   "next.postProcessing.noCategories": "Inga kategorier definierade",
   "next.postProcessing.runTimes": "Körtider",
@@ -1604,10 +1528,6 @@ export const nextSv: LocaleDictionary = {
     "Ge jobbet en tid att köras på, eller slå på körning vid start.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} är ingen tid. Använd HH:MM, eller *:MM för varje timme.",
-  "next.postProcessing.runModeHelp":
-    "Blockerande väntas in innan något annat händer. Starta och glöm startas och får avslutas på egen hand.",
-  "next.postProcessing.timeoutHelp":
-    "0 använder standardvärdet: ett dygn för ett efterbehandlingsskript, standardtidsgränsen för händelser för övriga. Längst 7 dagar.",
   "next.postProcessing.timeoutDefault": "Standard",
   "next.postProcessing.enabledFor": "{{name}} aktiverad",
   "next.postProcessing.headerDrift": "Indata skiljer sig från skriptets huvud",
@@ -1618,8 +1538,6 @@ export const nextSv: LocaleDictionary = {
     "Sparade värden behålls, nya indata läggs till med sina standardvärden och indata som huvudet inte längre deklarerar tas bort. Utlösaren ändras inte.",
   "next.postProcessing.reapplied": "{{name}} tillämpades från sitt huvud igen",
   "next.postProcessing.setUpFromHeader": "Skapa jobb från huvudet",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Skapar ett jobb för varje utlösare som skriptets huvud deklarerar och som inte har något än.",
   "next.postProcessing.setUpDone.one": "{{count}} jobb skapades för {{name}}",
   "next.postProcessing.setUpDone.other": "{{count}} jobb skapades för {{name}}",
   "next.postProcessing.instanceCreated": "{{name}} skapades",
@@ -1628,35 +1546,31 @@ export const nextSv: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Radera jobb",
   "next.postProcessing.deleteBody":
     "Jobbet tas bort, liksom dess plats i alla flöden. Skriptfilen berörs inte.",
-  "next.postProcessing.feedGroupNote": "körs på flödena det är kopplat till",
+  "next.postProcessing.unconfinedChip": "Utan sandlåda",
+  "next.postProcessing.sandbox": "Sandlåda",
+  "next.postProcessing.sandboxScripts": "Kör skript i sandlåda",
+  "next.postProcessing.requireSandbox": "Kräv sandlåda",
+  "next.postProcessing.sandboxFolders": "Extra mappar",
   "next.postProcessing.globalScriptsRun": "Globala skript körs",
-  "next.postProcessing.globalScriptsRunHelp":
-    "Ett globalt skript är ett jobb utan egen kategori och körs före en kategoris egna. Detta avgör om det också körs för en nedladdning vars kategori har skript.",
   "next.postProcessing.globalAlways": "För alla nedladdningar",
   "next.postProcessing.globalOnlyWithout": "Bara när kategorin saknar egna",
   "next.postProcessing.test": "Testa",
   "next.postProcessing.testTitle": "Testa {{name}}",
-  "next.postProcessing.testNote":
-    "Jobbet som det är sparat, kört en gång mot påhittade indata. Inget som skriptet begär tillämpas.",
   "next.postProcessing.testStarting": "Startar testet…",
   "next.postProcessing.testRunning": "Körs",
   "next.postProcessing.testGone":
     "Tjänsten har inte längre den här testkörningen.",
   "next.postProcessing.testInputs": "Simulerade indata",
-  "next.postProcessing.testInputsNote":
-    "påhittade för den här körningen · jobbets egna indata utelämnas",
   "next.postProcessing.testArguments": "Argument",
   "next.postProcessing.testLog": "Körlogg",
   "next.postProcessing.testLogWaiting":
     "Skriptet har inte skrivit ut något än.",
   "next.postProcessing.testLogEmpty": "Skriptet skrev inte ut något.",
   "next.postProcessing.testCommands": "Vad skriptet begärde",
-  "next.postProcessing.testCommandsNote": "inget av det tillämpades",
   "next.postProcessing.testCommandsTruncated":
     "Skriptet begärde mer än vad som visas här.",
   "next.postProcessing.testAgain": "Kör igen",
   "next.postProcessing.cancelTest": "Avbryt test",
-  "next.scriptRuns.note": "nyaste först",
   "next.scriptRuns.finished": "Avslutad",
   "next.scriptRuns.trigger": "Utlösare",
   "next.scriptRuns.instance": "Skriptjobb",
@@ -1690,24 +1604,15 @@ export const nextSv: LocaleDictionary = {
   "next.providers.connections": "Anslutningar",
   "next.providers.transport": "Transport",
   "next.providers.role": "Roll",
-  "next.providers.empty":
-    "Inga leverantörer än. Lägg till en för att börja ladda ner.",
+  "next.providers.empty": "Inga leverantörer än.",
   "next.providers.add": "Lägg till leverantör",
   "next.providers.enabledAria": "{{host}} aktiverad",
   "next.providers.connection": "Anslutning",
   "next.providers.port": "Port",
   "next.providers.username": "Användarnamn",
   "next.providers.password": "Lösenord",
-  "next.providers.passwordKeep":
-    "Lämna tomt för att behålla det sparade lösenordet.",
   "next.providers.enabled": "Aktiverad",
-  "next.providers.killSwitchHelp":
-    "Spara leverantören avstängd, otestad och utan att något släpps ut. Ange dess rutt under Nätverk och aktivera den sedan här.",
-  "next.providers.priority": "Prioritet",
-  "next.providers.priorityHelp":
-    "Lägre tal har företräde. Leverantörer med samma tal delar på bandbredden. Högre tal används bara när de tidigare grupperna inte kan leverera artikeln; upptagna anslutningar utlöser ingen reserv.",
-  "next.providers.backfillServerHelp":
-    "Fyller bara i artiklar som huvudservrarna saknar. Används aldrig när en huvudserver är nere eller nekar sina inloggningsuppgifter.",
+  "next.providers.priority": "Prioritet (lägst först)",
   "next.providers.retention": "Lagringstid",
   "next.providers.days": "dagar",
   "next.providers.unlimitedSpeed": "Obegränsad hastighet",
@@ -1733,7 +1638,7 @@ export const nextSv: LocaleDictionary = {
   "next.providers.usedSoFar": "Förbrukat hittills: {{size}}.",
   "next.rss.accept": "Godta",
   "next.rss.reject": "Avvisa",
-  "next.rss.sizeHelp": "I byte. Tomt betyder ingen gräns.",
+  "next.rss.match": "Matcha",
   "next.rss.sizeHelpValue": "I byte – {{size}}.",
   "next.rss.everyHours.one": "Varje timme.",
   "next.rss.everyHours.other": "Med {{count}} timmars intervall.",
@@ -1769,19 +1674,16 @@ export const nextSv: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Intervall",
   "next.rss.lastPoll": "Senaste avfrågning",
-  "next.rss.feedsEmpty":
-    "Inga flöden. Lägg till ett för att låta weaver bevaka en indexerares sökning.",
+  "next.rss.feedsEmpty": "Inga flöden.",
   "next.rss.addFeed": "Lägg till flöde",
   "next.rss.poll": "Avfråga",
-  "next.rss.rules": "Regler",
-  "next.rss.rulesNote": "tillämpas i ordning, första träffen gäller",
+  "next.rss.rules": "Flödesregler",
   "next.rss.feed": "Flöde",
   "next.rss.action": "Åtgärd",
   "next.rss.order": "Ordning",
   "next.rss.titleMatches": "Titeln matchar",
   "next.rss.filesInto": "Sorteras in i",
-  "next.rss.rulesEmpty":
-    "Inga regler. Alla poster som ett flöde rapporterar godtas.",
+  "next.rss.rulesEmpty": "Inga regler.",
   "next.rss.addRule": "Lägg till regel",
   "next.rss.anything": "vad som helst",
   "next.rss.recentlySeen": "Nyligen sedda",
@@ -1791,49 +1693,25 @@ export const nextSv: LocaleDictionary = {
   "next.rss.decisionColumn": "Beslut",
   "next.rss.size": "Storlek",
   "next.rss.seen": "Sedd",
-  "next.rss.seenEmpty":
-    "Inget sett än. Poster visas här när ett flöde har avfrågats.",
+  "next.rss.seenEmpty": "Inget sett än.",
   "next.rss.clearHistory": "Rensa historik",
-  "next.rss.urlHelp":
-    "Indexerarens RSS- eller Newznab-sökning, med dess API-nyckel.",
   "next.rss.enabled": "Aktiverad",
-  "next.rss.killSwitchHelp":
-    "Spara flödet avstängt och utan att något släpps ut. Ange dess rutt under Nätverk och aktivera det sedan här.",
   "next.rss.pollInterval": "Avfrågningsintervall",
   "next.rss.defaultCategory": "Standardkategori",
-  "next.rss.defaultCategoryHelp":
-    "Vilken kategori en godtagen post sorteras in under när ingen regel åsidosätter den.",
   "next.rss.feedScripts": "Flödesskript",
-  "next.rss.feedScriptsHelp":
-    "Flödesjobben som det här flödet kör, i den här ordningen. Utan några körs inget skript på det.",
   "next.rss.attachScript": "Koppla ett flödesjobb",
-  "next.rss.noFeedInstances":
-    "Det finns inga flödesjobb än. Skapa ett under Skript.",
+  "next.rss.noFeedInstances": "Det finns inga flödesjobb än.",
   "next.rss.defaultMetadata": "Standardmetadata",
-  "next.rss.defaultMetadataHelp":
-    "En nyckel = värde per rad, kopplas till varje post som flödet köar.",
   "next.rss.credentials": "Inloggningsuppgifter",
-  "next.rss.credentialsNote": "valfritt · kan skrivas men aldrig läsas",
   "next.rss.username": "Användarnamn",
   "next.rss.password": "Lösenord",
-  "next.rss.passwordStored": "Sparat. Lämna tomt för att behålla.",
   "next.rss.forgetPassword": "Glöm det sparade lösenordet",
-  "next.rss.orderHelp": "Lägre tal provas först.",
-  "next.rss.titleMatchesHelp":
-    "Ett reguljärt uttryck. Tomt matchar alla titlar.",
   "next.rss.feedCategories": "Flödeskategorier",
-  "next.rss.feedCategoriesHelp":
-    "Kommaseparerade kategorier så som indexeraren märker dem. Tomt matchar alla.",
   "next.rss.minSize": "Minsta storlek",
   "next.rss.maxSize": "Största storlek",
   "next.rss.fileInto": "Sortera in i",
-  "next.rss.fileIntoHelp":
-    "Åsidosätter flödets standardkategori för poster som regeln godtar.",
   "next.rss.metadata": "Metadata",
-  "next.rss.metadataHelp":
-    "En nyckel = värde per rad, kopplas till poster som regeln godtar.",
   "next.rss.pollAll": "Avfråga alla",
-  "next.rss.newFeed": "nytt flöde",
   "next.rss.removeFeed": "Ta bort flöde",
   "next.rss.editRule": "Redigera regel",
   "next.rss.rule": "Regel",
@@ -1856,8 +1734,6 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Tas bort när du sparar",
   "next.proxies.storedCleared":
     "Det sparade värdet tas bort när du sparar. Skriv ett nytt för att ersätta det i stället.",
-  "next.proxies.typeLocked":
-    "En profil behåller sin typ. Lägg till en ny profil för att använda en annan.",
   "next.inspector.removeFailed": "Det gick inte att ta bort nedladdningen.",
   "next.schedules.pauseWatchFolder": "Pausa skanning av bevakad mapp",
   "next.schedules.resumeWatchFolder": "Återuppta skanning av bevakad mapp",
@@ -1891,10 +1767,7 @@ export const nextSv: LocaleDictionary = {
     "Bandbreddsfördelning: usenet {{usenet}} %, torrenter {{torrent}} %",
   "next.schedules.splitLifted": "Bandbreddsfördelning: häv",
   "next.schedules.profile": "Hårdvaruprofil",
-  "next.schedules.profileHelp":
-    "Gäller till nästa profilregel. Bara de profiler som den här datorn klarar erbjuds.",
   "next.system.kernels": "Beräkningskärnor",
-  "next.system.kernelsNote": "snabbast först · markerad används",
   "next.system.kernelLadder":
     "Beräkningskärnor som biblioteket kan välja, snabbast först",
   "next.system.kernelPinned": "låst av {{variable}}",
@@ -1935,15 +1808,12 @@ export const nextSv: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Prestanda",
   "next.firstRun.stepDone": "Klart",
   "next.firstRun.skipSetup": "Hoppa över konfigurationen",
+  "next.firstRun.skip": "Hoppa över",
   "next.firstRun.back": "Tillbaka",
   "next.firstRun.continue": "Fortsätt",
   "next.firstRun.saving": "Sparar…",
   "next.firstRun.provider.title": "Anslut din Usenet-leverantör",
-  "next.firstRun.provider.body":
-    "Weaver laddar ner från din leverantörs nyhetsservrar. Serveradress, port och inloggning finns i leverantörens välkomstmejl eller på ditt kontos sida.",
   "next.firstRun.provider.tls": "Krypterad anslutning (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Nästan alla leverantörer erbjuder det. Vanlig port är 563 med TLS och 119 utan.",
   "next.providers.certFingerprint": "SHA-256-fingeravtryck: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Serverns certifikat täcker inte {{host}}. Det är utfärdat för {{names}}. Lita bara på det om du är säker på att det är din leverantörs server.",
@@ -1965,14 +1835,188 @@ export const nextSv: LocaleDictionary = {
   "next.firstRun.folders.saveFailed":
     "Det gick inte att spara mapparna: {{message}}",
   "next.firstRun.categories.title": "Kategorier",
-  "next.firstRun.categories.body":
-    "En kategori ger sina nedladdningar en egen mapp. Appar som skickar nedladdningar till Weaver anger oftast en, till exempel tv eller movies.",
   "next.firstRun.categories.remove": "Ta bort {{name}}",
   "next.firstRun.categories.saveFailed":
     "Det gick inte att spara kategorin: {{message}}",
+  "next.firstRun.import.title": "Importera",
+  "next.firstRun.import.limits": "Hastighetsgränser",
+  "next.firstRun.import.torrentSettings": "Torrentinställningar",
+  "next.firstRun.import.alreadyAdded": "Redan tillagd",
+  "next.firstRun.import.added": "Tillagd",
+  "next.firstRun.import.notAFolder": "Inte en mapp",
+  "next.firstRun.import.scriptNotValid": "Inte giltigt",
+  "next.firstRun.import.scriptAmbiguous": "Flera skript",
+  "next.firstRun.import.pathMapFrom":
+    'Ange klientens mapp som en fullständig sökväg utan "..".',
+  "next.firstRun.import.alreadySet": "Redan angiven",
+  "next.firstRun.import.addScripts": "Lägg till importerade skript",
+  "next.firstRun.import.skip.queueOrHistory": "Kö och historik",
+  "next.firstRun.import.skip.ownInterface": "Webbgränssnitt och API",
+  "next.firstRun.import.skip.notification": "Aviseringar",
+  "next.firstRun.import.skip.noPlanField": "Ingen motsvarande inställning",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Ingen motsvarande skriptutlösare",
+  "next.firstRun.import.skip.incomplete": "Ofullständiga poster",
+  "next.firstRun.import.skip.ignoredByClient": "Används inte av klienten",
+  "next.firstRun.import.skip.notASetting": "Inte en inställning",
+  "next.firstRun.import.skip.unknownKey": "Okända inställningar",
+  "next.firstRun.import.skip.unsupportedValue": "Värden som inte stöds",
+  "next.firstRun.import.setting.listenPort": "Lyssningsport",
+  "next.firstRun.import.setting.ratioLimit": "Kvotgräns",
+  "next.firstRun.import.setting.seedingLimit":
+    "Gräns för distributionstid (minuter)",
+  "next.firstRun.import.setting.inactiveSeedingLimit":
+    "Gräns för inaktiv distributionstid (minuter)",
+  "next.firstRun.import.setting.limitAction": "Åtgärd vid gräns",
+  "next.firstRun.import.setting.limitMatch": "Gränser att nå",
+  "next.firstRun.import.skip.externalCommand": "Externa kommandon",
+  "next.firstRun.import.skip.noWeaverSetting": "Ingen inställning i Weaver",
+  "next.firstRun.import.refused.SERVER_NOT_VALID":
+    "Weaver kan inte använda den här serverns inställningar.",
+  "next.firstRun.import.refused.FOLDER_MISSING":
+    "Mappen finns inte på den här servern.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Sökvägen är inte en mapp.",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE": "Mappen kan inte läsas.",
+  "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
+    "Weaver använder en enda skriptmapp, och en annan sparades.",
+  "next.firstRun.import.refused.FOLDER_ALREADY_SET":
+    "Weaver har en annan mapp angiven och behöll den.",
+  "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
+    "Weaver kan inte använda det här kategorinamnet.",
+  "next.firstRun.import.refused.SCRIPT_MISSING":
+    "Skriptet finns inte i skriptmappen.",
+  "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
+    "{{candidates}} skript i skriptmappen har det här namnet.",
+  "next.firstRun.import.refused.SCRIPT_NOT_VALID":
+    "Weaver kan inte använda det här skriptet.",
+  "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
+    "Konfigurationen anger inte vilken köhändelse som kör skriptet.",
+  "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
+    "Ett skriptjobb har en utlösare, och det här lades till med en annan.",
+  "next.firstRun.import.refused.LISTEN_PORT_PINNED":
+    "Miljön anger lyssningsporten.",
+  "next.firstRun.import.invalid.NOT_BASE64": "Filen kom inte fram oskadd.",
+  "next.firstRun.import.invalid.NOT_UTF8": "Filen är inte UTF-8-text.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "En rad är för lång.",
+  "next.firstRun.import.invalid.NEWER_VERSION":
+    "Filen kommer från en nyare version av klienten.",
+  "next.firstRun.import.invalid.MALFORMED":
+    "Filen är inte en giltig konfigurationsfil.",
+  "next.firstRun.import.invalid.SECTION_TOO_DEEP":
+    "Avsnitt är nästlade för djupt.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Ett namn är för långt.",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS":
+    "Filen har för många inställningar.",
+  "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
+    "Ett värde som hänvisar till andra blir för långt.",
+  "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
+    "Kategorifilen är inte giltig JSON.",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
+    "Filen har för många servrar.",
+  "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
+    "Filen har för många kategorier.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
+    "Filen har för många skript.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
+    "Filen har för många skriptalternativ.",
+  "next.firstRun.import.atLine": "Rad {{line}}: {{reason}}",
+  "next.torrentImport.title": "Importera",
+  "next.torrentImport.pathMap": "Sökvägsmappning",
+  "next.torrentImport.usable": "Användbar",
+  "next.torrentImport.notMapped": "Inte mappad",
+  "next.torrentImport.finalNotKnown": "Slutlig mapp inte känd",
+  "next.torrentImport.categoryUnknown": "Finns inte i Weaver",
+  "next.torrentImport.noMetadata": "Inga metadata",
+  "next.torrentImport.unfinishedNames": "Filer att byta namn på: {{count}}",
+  "next.torrentImport.goalMet": "Mål nått: {{action}}",
+  "next.torrentImport.selected": "Valda",
+  "next.torrentImport.selectNone": "Avmarkera alla",
+  "next.torrentImport.progress": "{{done}} av {{total}}",
+  "next.torrentImport.none": "Inga .fastresume-filer i den här mappen",
+  "next.torrentImport.fileUnreadable":
+    "Filen kan inte läsas. Välj mappen igen.",
+  "next.torrentImport.pathMapFrom":
+    'Ange qBittorrents mapp som en fullständig sökväg utan "..".',
+  "next.torrentImport.pathMapTo":
+    'Ange mappen på den här servern som en fullständig sökväg utan "..".',
+  "next.torrentImport.invalid.NOT_BENCODE": "Filen är inte en qBittorrent-fil.",
+  "next.torrentImport.invalid.NOT_A_DICTIONARY":
+    "Filen innehåller inte en torrents data.",
+  "next.torrentImport.invalid.TOO_DEEP": "Filen är nästlad för djupt.",
+  "next.torrentImport.invalid.TOO_MANY":
+    "Filen har fler poster än Weaver läser.",
+  "next.torrentImport.invalid.MISSING_KEY": "Filen saknar ett värde.",
+  "next.torrentImport.invalid.WRONG_TYPE": "Filen har ett värde av fel typ.",
+  "next.torrentImport.invalid.NOT_UTF8": "Filen har text som inte är UTF-8.",
+  "next.torrentImport.invalid.INVALID_VALUE":
+    "Filen har ett värde som inte är giltigt.",
+  "next.torrentImport.invalid.INFO_HASH_MISMATCH":
+    ".fastresume- och .torrent-filerna hör till olika torrenter.",
+  "next.torrentImport.refused.STILL_REMOVING":
+    "Weaver håller fortfarande på att ta bort den här torrenten.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Ingen sökvägsmappning täcker dess mapp.",
+  "next.torrentImport.refused.FINAL_NOT_MAPPED":
+    "Ingen sökvägsmappning täcker dess slutliga mapp.",
+  "next.torrentImport.refused.FOLDER_MISSING":
+    "Dess mapp finns inte på den här servern.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Dess sökväg är inte en mapp.",
+  "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
+    "En fil har en prioritet som Weaver inte känner till.",
+  "next.torrentImport.refused.INVALID_NAME":
+    "En fil har ett namn som Weaver inte kan använda.",
+  "next.torrentImport.refused.NAME_TAKEN":
+    "En fil kan inte byta namn: namnet är upptaget.",
+  "next.torrentImport.refused.LINKED_PATH":
+    "En fil som ska byta namn ligger i en länkad mapp.",
+  "next.torrentImport.refused.SHARED_FILE":
+    "En annan torrent använder en fil som ska byta namn.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Det gick inte att byta namn på en fil.",
+  "next.torrentImport.refused.EXECUTABLE_FILE":
+    "Den har en körbar fil, vilket inställningarna nekar.",
+  "next.torrentImport.refused.UNNAMED": "Torrenten har inget namn.",
+  "next.torrentImport.refused.FILES_LEAVING":
+    "Dess filer håller på att tas bort med en annan torrent.",
+  "next.torrentImport.refused.TORRENTS_DISABLED": "Torrenter är avstängda.",
+  "next.torrentImport.refused.INVALID_TORRENT": "Torrenten är inte giltig.",
+  "next.torrentImport.refused.STOPPING": "Weaver håller på att stoppas.",
+  "next.torrentImport.refused.FAILED": "Importen misslyckades. Se loggen.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Logga in igen.",
+  "next.torrentImport.access.INVALID_API_KEY": "API-nyckeln är inte giltig.",
+  "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
+    "Det gick inte att verifiera webbläsarsessionen. Läs in sidan igen.",
+  "next.torrentImport.access.FORBIDDEN": "Administratörsåtkomst krävs.",
+  "next.firstRun.import.schedule.serverOn": "Slå på server",
+  "next.firstRun.import.schedule.serverOff": "Stäng av server",
+  "next.firstRun.import.schedule.everyHour": "Varje timme kl. :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Återuppta alla",
+  "next.firstRun.import.schedule.scanWatchFolder": "Skanna bevakad mapp",
+  "next.firstRun.import.schedule.removeFailed":
+    "Ta bort misslyckade nedladdningar och deras filer",
+  "next.firstRun.import.schedule.removeCompleted":
+    "Ta bort färdiga nedladdningar från historiken",
+  "next.firstRun.import.schedule.fetchFeeds": "Hämta RSS-flöden",
+  "next.firstRun.import.schedule.noWeaverAction": "Ingen åtgärd i Weaver",
+  "next.firstRun.import.schedule.serverNotSaved": "Servern har inte lagts till",
+  "next.firstRun.import.schedule.scriptNotValid": "Skriptet är inte giltigt",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Flera skript",
+  "next.firstRun.import.schedule.scriptMissing": "Skriptet saknas",
+  "next.firstRun.import.refused.NO_WEAVER_ACTION":
+    "Weaver har ingen åtgärd som gör detta.",
+  "next.firstRun.import.refused.SERVER_NOT_SAVED":
+    "Servern är inte sparad i Weaver.",
+  "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
+    "Filen har för många scheman.",
+  "next.firstRun.interests.title": "Vad är du intresserad av?",
+  "next.firstRun.network.title": "Proxyer, VPN och rutter",
+  "next.firstRun.trackers.title": "Privata spårare",
+  "next.firstRun.gate.now": "Konfigurera nu",
+  "next.firstRun.addAnother": "Lägg till en till",
+  "next.firstRun.torrentImport.title": "Importera torrenter",
+  "next.firstRun.scripts.saveFailed":
+    "Det gick inte att spara skripten: {{message}}",
   "next.firstRun.done.title": "Allt är klart",
-  "next.firstRun.done.body":
-    "Lägg till en NZB för att starta din första nedladdning. Allt här kan ändras senare under Inställningar.",
   "next.firstRun.done.providers": "Leverantörer",
   "next.firstRun.done.noProvider":
     "Inga än. Lägg till en under Inställningar innan du laddar ner.",
@@ -1983,13 +2027,9 @@ export const nextSv: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Prestanda",
   "next.performance.profile": "Hårdvaruprofil",
-  "next.performance.body": "Välj din prestandaprofil.",
   "next.performance.efficient": "Effektiv",
   "next.performance.balanced": "Balanserad",
   "next.performance.performance": "Prestanda",
-  "next.performance.efficientBody": "Snål med resurser.",
-  "next.performance.balancedBody": "En balans mellan hastighet och resurser.",
-  "next.performance.performanceBody": "Byggd för hastighet.",
   "next.performance.recommendedTag": "Rekommenderas",
   "next.performance.factDecodeMemory": "{{size}} minne för 7z-avkodning",
   "next.performance.factThreads":
@@ -1998,8 +2038,6 @@ export const nextSv: LocaleDictionary = {
     "upp till {{count}} nedladdningar samtidigt",
   "next.performance.detected":
     "Rekommenderas för den här datorn: {{memory}} RAM, {{cores}} kärnor.",
-  "next.performance.timing":
-    "Ändringar gäller för nästa nedladdning eller extrahering som startar; arbete som redan pågår slutförs med de inställningar det startade med.",
   "next.performance.notConfirmed":
     "Kör den rekommenderade profilen, inte bekräftad än.",
   "next.performance.scheduled":
@@ -2049,11 +2087,7 @@ export const nextSv: LocaleDictionary = {
   "next.schedules.trackQuota": "Kvotmätning",
   "next.schedules.trackServers": "Servrar",
   "next.schedules.trackOneShot": "Engångsåtgärder",
-  "next.schedules.scriptTimeHelp":
-    "Lokal tid. HH:MM, eller *:MM för varje timme; separera flera med kommatecken.",
   "next.schedules.runAtStartup": "Kör även vid start",
-  "next.schedules.trackNote": "lokal tid · gäller till nästa regel i gruppen",
-  "next.schedules.oneShotNote": "lokal tid · körs en gång varje gång",
   "next.schedules.deleteFilesOf": "{{kind}}: radera även filer",
   "next.schedules.hourly": "Varje timme",
   "next.schedules.minute": "Minut i timmen",
@@ -2065,18 +2099,6 @@ export const nextSv: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Färdiga",
   "next.schedules.pruneCancelled": "Avbrutna",
   "next.schedules.deleteFiles": "Radera även filer",
-  "next.schedules.oneShotHelp":
-    "Körningar som missas medan tjänsten är stoppad hoppas över.",
-  "next.schedules.multipleTimesHelp":
-    "Valfritt, kommaseparerat. Dessa ersätter den enskilda tiden ovan.",
-  "next.schedules.pauseAllHelp":
-    "Pausar nedladdningar, skanning av bevakad mapp och RSS. Återuppta avslutar pausen. Efterbehandlingen fortsätter.",
-  "next.schedules.postHelp":
-    "Pågående arbete slutförs; ny verifiering, reparation, extrahering, flytt och nya skript väntar tills det återupptas.",
-  "next.schedules.serverHelp":
-    "Sparar aktiv-flaggan utan anslutningstest och läser om anslutningarna för alla servrar.",
-  "next.schedules.quotaHelp":
-    "Omätt trafik finns kvar i statistiken men räknas aldrig mot taket. Ditt konfigurerade tak ändras inte.",
   "next.schedules.pruneWarning":
     "Att rensa färdig historik tar bort dubblettskyddet.",
   "next.schedules.pruneFilesWarning":
@@ -2085,17 +2107,11 @@ export const nextSv: LocaleDictionary = {
   "next.backup.customPath": "Egen sökväg för säkerhetskopior",
   "next.backup.saveStorage": "Spara lagringssökväg",
   "next.backup.automatic": "Automatiska säkerhetskopior",
-  "next.backup.retention":
-    "Behåller tre säkerhetskopior från den här versionen och en från föregående version. Manuella säkerhetskopior behålls tills de raderas.",
   "next.backup.verifyAccountPassword":
     "Bekräfta ditt kontolösenord för att fortsätta. Det är ditt inloggningslösenord, inte arkivets krypteringsnyckel.",
   "next.backup.autoEnabled": "Aktivera automatiska säkerhetskopior",
   "next.backup.dailyTime": "Daglig tid (lokal)",
   "next.backup.autoKey": "Nyckel för automatisk säkerhetskopiering",
-  "next.backup.keyPresent":
-    "En nyckel finns sparad. Ange en ny nyckel för att ersätta den.",
-  "next.backup.keyAbsent":
-    "Ange en nyckel med minst 8 tecken som inte är blanksteg innan du aktiverar.",
   "next.backup.clearKey": "Rensa nyckeln för automatisk säkerhetskopiering",
   "next.backup.nextRun": "Nästa körning",
   "next.backup.notScheduled": "Inte schemalagd",
@@ -2119,6 +2135,7 @@ export const nextSv: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Sparat",
   "next.networking.killSwitch": "Nödbrytare",
+  "next.networking.killSwitchNew": "Spara avstängd, med nödbrytaren på",
   "next.networking.requestFailed": "Förfrågan misslyckades",
   "next.networking.loadFailed": "Nätverk kunde inte läsas in",
   "next.networking.retry": "Försök igen",
@@ -2251,8 +2268,49 @@ export const nextSv: LocaleDictionary = {
     "Bara en torrentrutt kan använda en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
+  "next.i2p.fetch.unreachable":
+    "Den utgående rutten nådde inte I2P-startlistan.",
+  "next.i2p.fetch.notPublished": "I2P-startlistan är inte publicerad.",
+  "next.i2p.fetch.status":
+    "Värden för I2P-startlistan svarade med en oväntad HTTP-status.",
+  "next.i2p.fetch.signature":
+    "I2P-startlistan klarade inte signaturkontrollen.",
+  "next.i2p.fetch.older":
+    "Den erbjudna I2P-startlistan är äldre än en som denna Weaver redan har sett.",
+  "next.i2p.conflict.changeInProgress":
+    "En annan ändring av I2P-routern tillämpas fortfarande. Försök igen när den är klar.",
+  "next.i2p.conflict.stopping":
+    "I2P-routern stängs av. Försök igen när Weaver har startats om.",
+  "next.i2p.route.noPath":
+    "Ingen sparad rutt slutar i en aktiverad proxy med inbyggd I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Alla proxyer med inbyggd I2P måste nås via samma sökväg.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Att hitta den offentliga slutpunkten kräver en direkt sökväg på en aktiverad utgång.",
+  "next.i2p.route.listenPortDiffers":
+    "På en direkt sökväg måste lyssningsporten vara den offentliga slutpunktens port.",
+  "next.i2p.route.endpointNotPublic":
+    "Den offentliga slutpunkten måste vara en offentlig adress med en oprivilegierad port.",
+  "next.i2p.route.pathDisabled":
+    "Utgången för den inbyggda I2P-sökvägen, eller en proxy på den, är avstängd eller borttagen.",
+  "next.i2p.route.exitUnfit":
+    "Den sista proxyn på den inbyggda I2P-sökvägen kan inte bära den offentliga slutpunkten.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P-routerns DNS-profil hittar inte proxyernas adresser.",
+  "next.i2p.route.endpointMissing":
+    "Ett publicerat relä behöver en offentlig slutpunkt.",
+  "next.i2p.route.endpointStale":
+    "Den offentliga slutpunkten sparades för en annan sökväg.",
+  "next.i2p.route.familyDiffers":
+    "Den offentliga slutpunktens adressfamilj är inte reläets.",
+  "next.i2p.route.firewalled":
+    "En router bakom brandvägg kan inte publicera ett relä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Den här Weaver har ingen inbyggd I2P-router.",
+    "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Alla proxyservrar med inbyggd I2P måste använda samma utgång, proxykedja och DNS-profil för uppstart.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Välj en DNS-profil för I2P-routern innan du godkänner HTTPS-källor.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tar inga inloggningsuppgifter.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2338,6 +2396,8 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Bara en torrentrutt kan köra ett torrenttest.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrenter är avstängda.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Hastighetstester går till clearnet, och den här rutten når bara I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Låt minst en gren vara uppe.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} har förbrukat sin nedladdningskvot.",
@@ -2435,14 +2495,10 @@ export const nextSv: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} anslutning",
   "next.networking.flow.holding.other": "{{count}} anslutningar",
   "next.networking.flow.parked": "{{count}} parkerade",
-  "next.networking.flow.expandGroup":
-    "Öppna en utgångsgrupp för att se dess grenar.",
   "next.networking.flow.noLegs":
     "Lägg till en server eller ett flöde för att se dess rutt.",
   "next.networking.flow.waiting": "Väntar på ett realtidsvärde",
   "next.networking.flow.emptyTitle": "Inget att rita än",
-  "next.networking.flow.emptyBody":
-    "Lägg till en server eller ett RSS-flöde för att se var dess anslutningar går ut.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} öppna · {{opening}} öppnas · mål {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Låst mål",
@@ -2465,13 +2521,10 @@ export const nextSv: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "Radera {{name}}? Rutter som använder den måste ändras först.",
   "next.networking.egress.section": "Utgång",
-  "next.networking.egress.newNote": "där anslutningar lämnar den här datorn",
   "next.networking.egress.empty": "Inga utgångsgränssnitt än.",
   "next.networking.egress.name": "Namn",
   "next.networking.egress.bindingColumn": "Bindning / aktuella adresser",
   "next.networking.egress.binding": "Bindning",
-  "next.networking.egress.bindingHelp":
-    "Bind till ett namngivet gränssnitt, eller till en källadress.",
   "next.networking.egress.health": "Hälsa",
   "next.networking.egress.limit": "Gräns",
   "next.networking.egress.interface": "Gränssnitt",
@@ -2510,7 +2563,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Detta avbryter alla torrenter med tvång och kan leda till en hit and run på privata spårare.",
   "next.torrents.offStopNow": "Stoppa all torrentaktivitet nu",
-  "next.torrents.offStopNowNote": "Alla torrenter stoppas direkt.",
+  "next.torrents.offStopNowWarning": "Alla torrenter stoppas direkt.",
   "next.torrents.stopNow": "Stoppa nu",
   "next.torrents.finishAllForced":
     "En tvingad torrent, eller en utan distributionsgräns, distribueras tills Stoppa nu.",
@@ -2524,31 +2577,24 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Slumpmässig",
   "next.torrents.encryption": "Kryptering",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Hitta jämlikar via DHT. Av: ingen torrent använder det, oavsett vad dess spårarregel säger.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Byt jämlikelistor med anslutna jämlikar. Av: ingen torrent använder det, oavsett vad dess spårarregel säger.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Hitta jämlikar på det lokala nätverket. Av: ingen torrent använder det, oavsett vad dess spårarregel säger.",
   "next.torrents.offGlobally": "Av globalt",
   "next.torrents.encryptionOff": "Av",
   "next.torrents.encryptionAllowed": "Tillåten",
   "next.torrents.encryptionPreferred": "Föredragen",
   "next.torrents.encryptionAlways": "Alltid",
   "next.torrents.maxActiveDownloads": "Högst antal aktiva nedladdningar",
+  "next.torrents.dontCountSlowTorrents": "Räkna inte långsamma torrenter",
+  "next.torrents.slowDownloadRate": "Långsam nedladdningshastighet",
+  "next.torrents.slowInactiveTimer": "Timer för långsam torrent",
   "next.torrents.maxPeers": "Jämlikar per torrent",
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Avancerat",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Anslut till WebTorrent-klienter via WebSocket-spårare.",
   "next.torrents.stunServer": "STUN-server",
-  "next.torrents.stunServerHelp":
-    "Ange värd:port eller lämna fältet tomt för att stänga av STUN. Servern ser ruttens publika IP-adress.",
   "next.torrents.preferDownloading": "Föredra vid nedladdning",
   "next.torrents.preferSeeding": "Föredra vid distribution",
   "next.torrents.connectionsLimit": "Globala anslutningar",
@@ -2560,11 +2606,18 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Blockera jämlikar på privilegierade portar",
   "next.torrents.connectionSpeed": "Utgående anslutningar per sekund",
+  "next.torrents.tcpSendBuffer": "TCP-sändningsbuffert",
   "next.torrents.multipleConnectionsPerIp": "Flera anslutningar per IP",
   "next.torrents.stopTrackerTimeout": "Tidsgräns för stopp hos spårare",
   "next.torrents.dhtBootstrapNodes": "DHT-startnoder",
   "next.torrents.unpack": "Packa upp",
   "next.torrents.unpackInherit": "Ärv",
+  "next.torrents.contentLayout": "Innehållslayout",
+  "next.torrents.layoutWeaver": "Weaver-mapp",
+  "next.torrents.layoutOriginal": "Original",
+  "next.torrents.layoutSubfolder": "Skapa undermapp",
+  "next.torrents.layoutNoSubfolder": "Skapa inte undermapp",
+  "next.torrents.incompleteDir": "Mapp för ofullständiga",
   "next.torrents.portInvalid": "En port är 1 till 65535.",
   "next.torrents.saveFailed": "Det gick inte att spara torrentinställningarna.",
   "next.torrents.trackerRules": "Spårarregler",
@@ -2575,18 +2628,12 @@ export const nextSv: LocaleDictionary = {
     "Torrenter från den här spåraren återgår till sin kategoris distributionspolicy, eller den globala.",
   "next.torrents.trackerRuleName": "Namn",
   "next.torrents.trackerRuleHosts": "Värdar",
-  "next.torrents.trackerRuleHostsNote":
-    "En torrent får den här regeln när en av dess spårare finns på en ikryssad värd. Ändringar gäller direkt, både för torrenter som redan finns och för nya.",
   "next.torrents.trackerRuleHostUnder": "och alla värdar under den",
   "next.torrents.trackerRuleHostOnly": "bara den här värden",
   "next.torrents.trackerRuleHostLocked": "angiven av spårarfilen för {{name}}",
   "next.torrents.trackerRuleHostAdd": "Lägg till",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Lägg till minst en värd.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Privat torrent: alla spårare den anger är ikryssade.",
-  "next.torrents.trackerRuleFilePublic":
-    "Publik torrent: bara dess huvudspårare är ikryssad. Kryssa i andra som regeln ska omfatta.",
   "next.torrents.trackerRuleHostKnown": "Känd",
   "next.torrents.trackerRuleHostCustom": "Anpassad",
   "next.torrents.trackerRuleHostFile": "Torrentfil",
@@ -2602,8 +2649,6 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Privat spårare",
   "next.torrents.trackerRulePublic": "Publik spårare",
   "next.torrents.trackerRuleAdvanced": "Avancerade inställningar",
-  "next.torrents.trackerRuleCovers":
-    "Gäller alla torrenter med en spårare på en ikryssad värd, och sedan alla den torrentens spårare och jämlikar.",
   "next.torrents.trackerRuleEffective": "Gällande: {{value}}",
   "next.torrents.trackerRuleGoalInherited":
     "Från de globala distributionsinställningarna",
@@ -2685,6 +2730,14 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frågar spårare, DHT och LSD efter jämlikar",
   "next.torrents.stated.FETCH_WAITING": "Inga jämlikar från spårarna",
+  "next.torrents.stated.COPY_FAILED":
+    "Stoppad: det gick inte att kopiera data från en fil",
+  "next.torrents.stated.LINKED_FILES":
+    "Stoppad: delar filer med en annan torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Stoppad: en annan torrent har samma fil",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Väntar: kontrollerar om en annan torrent har filerna",
   "next.torrents.routesEmpty": "Inga rutter.",
   "next.seeding.ratioGoal": "Kvotmål",
   "next.seeding.seedTimeGoal": "Mål för distributionstid",
@@ -2712,6 +2765,7 @@ export const nextSv: LocaleDictionary = {
   "next.categories.torrentRoute": "Egen nätverksrutt för torrenter",
   "next.categories.routeOwn": "Redigera under Rutter",
   "next.networking.defaultTorrent": "Standard för torrenter",
+  "next.networking.shareDiscovery": "Sökning efter SMB-servrar",
   "next.networking.deletedRoute": "en raderad rutt",
   "next.networking.torrentCategory": "[Kategori] {{name}}",
   "next.networking.torrentTracker": "[Spårarregel] {{name}}",
@@ -2774,16 +2828,12 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.renamed": "Namnet ändrades",
   "next.torrent.useOriginalName": "Använd ursprungligt namn",
   "next.torrent.originalName": "Ursprungligt: {{name}}",
-  "next.torrent.nameHelp":
-    "Namnet som torrenten visas med. Inga filer eller mappar ändras.",
   "next.torrent.folder": "Mapp",
-  "next.torrent.folderHelp": "Torrentens egen mapp, omdöpt där den ligger.",
   "next.torrent.folders": "Mappar",
   "next.torrent.renameFolder": "Byt namn på mapp",
   "next.torrent.renameFile": "Byt namn på {{name}}",
   "next.torrent.renameFileTitle": "Byt namn på fil",
   "next.torrent.path": "Sökväg",
-  "next.torrent.pathHelp": "Under torrentens mapp, med delarna åtskilda av /.",
   "next.torrent.originalPath": "Ursprunglig: {{path}}",
   "next.torrent.useOriginalPath": "Använd ursprunglig sökväg",
   "next.torrent.noCategory": "Ingen",
@@ -2838,6 +2888,41 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Inaktiverad",
   "next.torrent.tracker.TRACKER_ERROR": "Spårarfel",
   "next.torrent.tracker.UNREACHABLE": "Kan inte nås",
+  "next.torrent.tracker.UNSUPPORTED": "Stöds inte",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Spårare inte nådd via I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Spårarens I2P-lease set kan inte användas",
+  "next.torrent.trackerI2pCause.noTunnels": "Inga I2P-tunnlar",
+  "next.torrent.trackerI2pCause.nameUnknown": "Okänt I2P-namn",
+  "next.torrent.trackerI2pCause.nameInvalid": "Inte ett I2P-namn",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P-session startar",
+  "next.torrent.trackerI2pCause.noSession": "Ingen I2P-session",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P-router körs inte",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P-router kunde inte starta",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P-router saknar bootstrap-källor",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P-routerns bootstrap-källor är ogiltiga",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P-routerns bootstrap misslyckades",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P-routerns identitet kan inte läsas",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P-router saknar transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P-routerns lagring är inte tillgänglig",
+  "next.torrent.trackerI2pCause.routerFull": "I2P-router vid kapacitetsgränsen",
+  "next.torrent.trackerI2pCause.namesFull": "I2P-namntabell full",
+  "next.torrent.trackerI2pCause.portInUse": "I2P-datagramport används redan",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P-sessionsinställningar godtogs inte",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Slumpkällan misslyckades",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP stöds inte på denna I2P-rutt",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS stöds inte på I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P-datagram för stort",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM-brygga kan inte nås",
+  "next.torrent.trackerI2pCause.samError": "SAM-bryggfel",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Tillagd",
   "next.torrent.addTrackers": "Lägg till spårare",
@@ -2855,6 +2940,8 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} jämlike",
   "next.torrent.peerCount.other": "{{count}} jämlikar",
   "next.torrent.ban": "Bannlys",
+  "next.torrent.addPeers": "Lägg till peers",
+  "next.torrent.peerAddresses": "Peer-adresser",
   "next.torrent.peerClient": "Klient",
   "next.torrent.peerConnection": "Anslutning",
   "next.torrent.priority.IGNORED": "Ignorerad",
@@ -2874,12 +2961,116 @@ export const nextSv: LocaleDictionary = {
   "next.addNzb.link": "Länk",
   "next.addNzb.paused": "Lägg till pausad",
   "next.addNzb.existingDir": "Återuppta från",
+  "next.crossSeed.matchMode": "Cross-seed-matchning",
+  "next.crossSeed.match.STRICT": "Strikt",
+  "next.crossSeed.match.FLEXIBLE": "Flexibel",
+  "next.crossSeed.match.PARTIAL": "Delvis",
+  "next.crossSeed.addAs": "Lägg till som cross-seed",
+  "next.crossSeed.source": "Cross-seedad från",
+  "next.crossSeed.origin": "Ursprung",
+  "next.crossSeed.linkKind": "Länktyp",
+  "next.crossSeed.link.CLONED": "Klon",
+  "next.crossSeed.link.HARD_LINKED": "Hård länk",
+  "next.crossSeed.link.COPIED": "Kopia",
+  "next.crossSeed.link.IN_PLACE": "På plats",
+  "next.crossSeed.count.one": "{{count}} cross-seed",
+  "next.crossSeed.count.other": "{{count}} cross-seeds",
+  "next.crossSeed.state.FETCHING": "Hämtar",
+  "next.crossSeed.state.FETCHED": "Hämtad",
+  "next.crossSeed.attempts": "Försök",
+  "next.crossSeed.route": "Cross-seed-sökning",
+  "next.crossSeed.search": "Sök på indexerare",
+  "next.crossSeed.indexers": "Indexerare",
+  "next.crossSeed.indexer": "Indexerare",
+  "next.crossSeed.announce": "Annonsering",
+  "next.crossSeed.addIndexer": "Lägg till indexerare",
+  "next.crossSeed.removeIndexer": "Ta bort indexerare",
+  "next.crossSeed.indexersEmpty": "Inga indexerare.",
+  "next.crossSeed.removeIndexerBody": "Det som har sökts på den glöms.",
+  "next.crossSeed.lastSweep": "Senaste genomgång",
+  "next.crossSeed.snoozedUntil": "Pausad till {{time}}",
+  "next.crossSeed.clearKey": "Ta bort sparad nyckel",
+  "next.crossSeed.status.OK": "Svarar",
+  "next.crossSeed.status.KEY_SEALED": "Den sparade nyckeln kan inte läsas",
+  "next.crossSeed.status.RATE_LIMITED": "För många förfrågningar",
+  "next.crossSeed.status.ROUTES_CHANGING": "Rutterna ändras",
+  "next.crossSeed.status.NAME_UNRESOLVED": "Namnet kunde inte slås upp",
+  "next.crossSeed.status.ADDRESS_REFUSED": "Adressen är inte tillåten",
+  "next.crossSeed.status.TLS_FAILED": "TLS misslyckades",
+  "next.crossSeed.status.CONNECTION_FAILED": "Anslutningen misslyckades",
+  "next.crossSeed.status.BAD_URL": "Ogiltig URL",
+  "next.crossSeed.status.UNAUTHORIZED": "API-nyckeln nekades",
+  "next.crossSeed.status.TOO_LARGE": "Svaret är för stort",
+  "next.crossSeed.status.NOT_TORZNAB": "Inte ett Torznab-svar",
+  "next.crossSeed.status.REFUSED": "Nekades av indexeraren",
+  "next.crossSeed.status.NO_SEARCH": "Erbjuder ingen sökning",
+  "next.crossSeed.empty": "Ingen cross-seed-aktivitet.",
+  "next.crossSeed.decision.ADDED": "Tillagd",
+  "next.crossSeed.decision.ADDED_PARTLY": "Tillagd, laddar ner resten",
+  "next.crossSeed.decision.ADDED_WAITING": "Tillagd, väntar på att återupptas",
+  "next.crossSeed.decision.ALREADY_HELD": "Finns redan",
+  "next.crossSeed.decision.NO_SIZE_ALIKE": "Ingen torrent av den storleken",
+  "next.crossSeed.decision.NOTHING_ALIKE": "Ingen torrent med en sådan fil",
+  "next.crossSeed.decision.NO_MATCH": "Filerna stämmer inte",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "För mycket saknas",
+  "next.crossSeed.decision.NOT_PROVEN": "Filerna är inte bevisat lika",
+  "next.crossSeed.decision.NOT_PLACED": "Filerna kunde inte länkas",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "En fil som saknas delar en del med en länkad fil",
+  "next.crossSeed.decision.NOT_ADMITTED": "Inte tillåtet",
+  "next.crossSeed.decision.PATH_TAKEN": "Två filer har samma sökväg",
+  "next.crossSeed.decision.EXPIRED": "Inte avgjort i tid",
+  "next.crossSeed.decision.FETCH_FAILED": "Kunde inte hämtas",
+  "next.crossSeed.decision.NOT_A_TORRENT": "Inte en torrentfil",
+  "next.crossSeed.decision.TOO_LARGE": "Torrentfilen är för stor",
+  "next.crossSeed.decision.NO_SIZE": "Ingen storlek angiven",
+  "next.crossSeed.torrentsOff": "Torrenter är av",
+  "next.crossSeed.added": "Tillagd som cross-seed av #{{id}}",
+  "next.crossSeed.downloads": "{{size}} kvar, laddas ner efter kontroll",
+  "next.crossSeed.waits": "{{size}} kvar, återuppta för att ladda ner",
+  "next.crossSeed.trackersAdded.one": "{{count}} spårare tillagd i #{{id}}",
+  "next.crossSeed.trackersAdded.other": "{{count}} spårare tillagda i #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Spårare från ett annat nätverk utelämnade för #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Alla torrenter är inte genomgångna än",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Filerna indexeras fortfarande",
+  "next.crossSeed.reason.TORRENT_UNREAD": "En torrent kunde inte läsas",
+  "next.crossSeed.reason.EXECUTABLE_FILE": "Innehåller en nekad filtyp",
+  "next.crossSeed.reason.UNNAMED": "Den saknar namn",
+  "next.crossSeed.reason.BEING_REMOVED": "Tas fortfarande bort",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Dess filer tas bort",
+  "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Finns under sin andra hash",
+  "next.crossSeed.reason.NO_NETWORK": "Ingen nätverksrutt",
+  "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Mappen är inte tillåten",
+  "next.crossSeed.reason.FILE_UNMATCHED": "En fil saknar motsvarighet",
+  "next.crossSeed.reason.SAME_TORRENT": "Samma torrent",
+  "next.crossSeed.reason.NO_FILES": "Inga filer att matcha",
+  "next.crossSeed.reason.NOTHING_PAIRED": "Ingen fil har någon motsvarighet",
+  "next.crossSeed.reason.SOURCE_UNCHECKED": "Källan behöver kontrolleras om",
+  "next.crossSeed.reason.SOURCE_INCOMPLETE": "Källan är inte komplett",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Källan är inte inläst än",
+  "next.crossSeed.reason.PIECE_MISMATCH": "En del stämmer inte",
+  "next.crossSeed.reason.FILE_HASH_MISMATCH": "Filernas hashar skiljer sig",
+  "next.crossSeed.reason.CANNOT_PROVE": "Inget att bevisa filerna med",
+  "next.crossSeed.reason.SOURCE_FILE_MISSING": "Källfilen saknas",
+  "next.crossSeed.reason.SOURCE_FILE_TRUNCATED": "Källfilen är för kort",
+  "next.crossSeed.reason.SOURCE_FILE_OUTSIDE":
+    "Källfilen ligger utanför sin mapp",
+  "next.crossSeed.reason.SOURCE_FILES_CLOSED": "Källfilerna är stängda just nu",
+  "next.crossSeed.reason.READ_STOPPED": "Weaver höll på att stoppas",
+  "next.crossSeed.reason.READ_FAILED": "Källfilen kunde inte läsas",
+  "next.crossSeed.reason.DESTINATION_EXISTS": "Målmappen finns redan",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Målmappens ägare kunde inte läsas",
+  "next.crossSeed.reason.FOLDER_NOT_MADE": "Mappen kunde inte skapas",
+  "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Disken kan inte länka filer",
+  "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Källfilen har ändrats",
+  "next.crossSeed.reason.PATH_NOT_USABLE": "Filsökvägen kan inte användas",
+  "next.crossSeed.reason.FILE_NOT_LINKED": "En fil kunde inte länkas",
   "next.addNzb.chooseFile": "Välj fil",
   "next.addNzb.pasteLink": "Klistra in länk",
   "next.networking.egress.quota": "Kvot",
   "next.networking.egress.enabled": "Aktiverad",
-  "next.networking.egress.systemHelp":
-    "Systemets utgång är alltid på; den är operativsystemets egen routning.",
   "next.networking.egress.nameRequired": "Ge utgången ett namn.",
   "next.networking.egress.interfaceRequired":
     "Välj gränssnittet att binda till.",
@@ -2916,18 +3107,14 @@ export const nextSv: LocaleDictionary = {
   "next.networking.pools.title": "Proxypooler",
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} pooler",
-  "next.networking.pools.note":
-    "Pooler låter proxyer av samma typ tävla och föredrar sedan medlemmarna som bevisligen har levererat. WireGuard tillåter upp till {{count}} tunnlar över alla utgångsvägar, och var och en reserverar {{budget}} MiB.",
   "next.networking.pools.name": "Namn",
   "next.networking.pools.type": "Proxytyp",
-  "next.networking.pools.typeHelp":
-    "Alla medlemmar har den här typen; om den ändras rensas medlemmarna.",
+  "next.networking.pools.typeWarning": "Om den ändras rensas medlemmarna.",
   "next.networking.pools.members": "Medlemmar",
   "next.networking.pools.noCandidates": "Inga {{kind}}-proxyer än.",
   "next.networking.pools.state": "Tillstånd",
   "next.networking.pools.enabled": "Aktiverad",
-  "next.networking.pools.empty":
-    "Inga pooler än. En enskild proxy kan också användas direkt i en rutt.",
+  "next.networking.pools.empty": "Inga pooler än.",
   "next.networking.pools.add": "Lägg till pool",
   "next.networking.pools.save": "Spara pool",
   "next.networking.pools.section": "Pool",
@@ -2938,12 +3125,12 @@ export const nextSv: LocaleDictionary = {
   "next.networking.pools.test": "Testa pool",
   "next.networking.pools.testVia": "Testa",
   "next.networking.routes.title": "Slutpunkternas rutter",
-  "next.networking.routes.note": "varje server och flöde äger sin rutt",
   "next.networking.routes.consumer": "Slutpunkt",
   "next.networking.routes.type": "Typ",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Usenet-postning",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "Samma som nedladdning",
   "next.networking.postingRoute": "{{name}} (postning)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -2953,8 +3140,6 @@ export const nextSv: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS-flöde",
   "next.networking.routes.editorTitle": "Rutt för {{name}}",
   "next.networking.routes.save": "Spara rutt",
-  "next.networking.route.intro":
-    "Fördela upp till {{count}} anslutningar över oberoende vägar. Överföringar som redan pågår avslutas där de är när vikterna ändras.",
   "next.networking.route.distribution": "Fördelning av grenvikter",
   "next.networking.route.legWeight": "Vikt för gren {{position}}",
   "next.networking.route.preview":
@@ -3157,7 +3342,7 @@ export const nextSv: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P-routerns SAM-brygga avvisade eller avslutade sessionen.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Den här Weaver har ingen inbyggd I2P-router.",
+    "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxyn är inaktiverad eller kunde inte konfigureras.",
   "next.proxyFault.STREAM_FAILED":
@@ -3270,10 +3455,8 @@ export const nextSv: LocaleDictionary = {
   "next.integrity.failed": "Misslyckade",
   "next.integrity.repairsPerDay": "Reparerade per dag",
   "next.integrity.noRepairs": "Inga reparationer",
-  "next.integrity.noRepairsBody": "Jobb som behövde reparation visas här.",
   "next.integrity.causes": "Fel per orsak",
   "next.integrity.noFailures": "Inga fel",
-  "next.integrity.noFailuresBody": "Misslyckade jobb visas här per orsak.",
   "next.integrity.cause.repair": "Reparationen misslyckades",
   "next.integrity.cause.password": "Fel eller saknat lösenord",
   "next.integrity.cause.disk_full": "Disken är full",
@@ -3284,8 +3467,6 @@ export const nextSv: LocaleDictionary = {
   "next.integrity.cause.other": "Annat",
   "next.integrity.stages": "Tid per steg",
   "next.integrity.noStages": "Inga stegtider",
-  "next.integrity.noStagesBody":
-    "Varje stegs tid visas här när ett jobb har körts.",
   "next.integrity.stage": "Steg",
   "next.integrity.runs": "Körningar",
   "next.integrity.average": "Genomsnitt",
@@ -3305,22 +3486,16 @@ export const nextSv: LocaleDictionary = {
     "Distributörer: {{seeds}} · Torrenter: {{torrents}}",
   "next.torrentDash.perDay": "Per dag",
   "next.torrentDash.trackers": "Spårare",
-  "next.torrentDash.trackersNote":
-    "En torrent räknas under sin spårarregel, eller om den saknar en, under varje spårare den anger",
   "next.torrentDash.tracker": "Spårare",
   "next.torrentDash.downloaded": "Nedladdat",
   "next.torrentDash.uploaded": "Uppladdat",
   "next.torrentDash.noTracker": "Ingen spårare",
   "next.torrentDash.none": "Inga torrenter",
-  "next.torrentDash.noneBody":
-    "Kvot, distributionstid och spårare visas här när en torrent har lagts till.",
   "next.completed.since": "Sedan {{time}}",
   "next.completed.showAll": "Visa alla",
   // VPN provider accounts
   "next.vpn.account": "Konto",
   "next.vpn.accounts": "Leverantörskonton",
-  "next.vpn.accountsNote":
-    "Koppla ett konto hos en VPN-leverantör för att skapa WireGuard-proxyer från dess serverlista. Ett kopplat kontos lista läses in igen en gång per dag.",
   "next.vpn.any": "Alla",
   "next.vpn.category": "Kategori",
   "next.vpn.chooseAccount": "Välj ett konto",
@@ -3328,8 +3503,6 @@ export const nextSv: LocaleDictionary = {
   "next.vpn.city": "Stad",
   "next.vpn.config": "WireGuard-konfiguration",
   "next.vpn.chooseConfig": "Välj fil",
-  "next.vpn.configHelp":
-    "Klistra in eller välj en .conf-fil från leverantören. Dess privata nyckel och inställningar används för alla servrar du väljer.",
   "next.vpn.configRequired":
     "Klistra in leverantörens WireGuard-konfiguration.",
   "next.vpn.country": "Land",
@@ -3347,17 +3520,12 @@ export const nextSv: LocaleDictionary = {
   "next.vpn.fromAccount": "Från ett kopplat konto",
   "next.vpn.isp": "Internetleverantör",
   "next.vpn.label": "Namn",
-  "next.vpn.labelHelp": "Leverantörens namn som standard.",
   "next.vpn.lastRefreshed": "Senast uppdaterad",
   "next.vpn.link": "Koppla konto",
   "next.vpn.linkAction": "Koppla",
-  "next.vpn.linkFirst":
-    "För att skapa proxyer från en VPN-leverantörs servrar, koppla ett konto under Leverantörskonton.",
   "next.vpn.linked": "Kopplat",
   "next.vpn.name": "Namn eller värdnamn",
   "next.vpn.needsSignIn": "Kräver inloggning",
-  "next.vpn.needsSignInHelp":
-    "Leverantören avvisade sessionen. Dess lista uppdateras inte förrän du loggar in igen; dess proxyer fortsätter att fungera.",
   "next.vpn.nextPage": "Nästa",
   "next.vpn.noServers": "Ingen server matchar.",
   "next.vpn.notListed": "Servern finns inte längre i listan",
@@ -3380,8 +3548,6 @@ export const nextSv: LocaleDictionary = {
   "next.vpn.signIn": "Logga in",
   "next.vpn.signInAction": "Logga in",
   "next.vpn.signInAgain": "Logga in igen",
-  "next.vpn.signInNote":
-    "Lösenordet och koderna skickas till leverantören en gång och sparas aldrig.",
   "next.vpn.state": "Tillstånd",
   "next.vpn.totp": "Tvåfaktorskod",
   "next.vpn.totpNeeded":
@@ -3394,22 +3560,6 @@ export const nextSv: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "Leverantören ber dig bevisa att du är en människa. Öppna verifieringssidan, slutför den och försök sedan igen.",
   "next.vpn.verificationToken": "Verifieringstoken",
-  "next.vpn.providerHelp.AIRVPN":
-    "Skapa en WireGuard-konfiguration med Config Generator i AirVPN:s Client Area.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Använd en WireGuard-konfiguration från ditt FastestVPN-konto.",
-  "next.vpn.providerHelp.IVPN":
-    "Skapa en WireGuard-konfiguration på din kontosida hos IVPN.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Skapa en WireGuard-konfiguration på din kontosida hos Mullvad.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Använd en NordLynx-konfiguration (WireGuard) med din privata nyckel. En saknad adress fylls i.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Skapa en WireGuard-konfiguration i ditt Proton VPN-konto och logga sedan in så att Weaver kan läsa serverlistan.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Skapa en WireGuard-konfiguration under Manual setup i ditt Surfshark-konto.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Skapa en WireGuard-konfiguration med Windscribes konfigurationsgenerator.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND": "Leverantörskontot finns inte längre.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
     "Högst {{limit}} leverantörskonton kan kopplas.",
@@ -3468,6 +3618,8 @@ export const nextSv: LocaleDictionary = {
     "Välj mellan 1 och {{max}} olika servrar.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postning är av. Slå på den under Inställningar.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "UDP-spårare på I2P kräver den inbyggda I2P-routern på den rutt som den här torrenten seedar på.",
 
   // Posting
   "next.nav.upload": "Uppladdningar",
@@ -3523,6 +3675,7 @@ export const nextSv: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Delstorlek",
   "next.posting.torrent.pieces": "Delar",
   "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.i2p": "I2P-torrent",
   "next.posting.torrent.trackers": "Spårare",
   "next.posting.torrent.webSeeds": "Webbdistributioner",
   "next.posting.torrent.notUrl":
@@ -3621,7 +3774,7 @@ export const nextSv: LocaleDictionary = {
   "next.posting.start": "Starta",
   "next.posting.profileName": "Profilnamn",
   "next.posting.field.groups": "Nyhetsgrupper",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "Avsändare (From)",
   "next.posting.field.domain": "Domän för Message-ID",
   "next.posting.field.obfuscation": "Förvrängning",
   "next.posting.field.articleBytes": "Artikelstorlek",
@@ -3651,6 +3804,21 @@ export const nextSv: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 och PAR3",
   "next.posting.packaging.DIRECT": "Direkt",
   "next.posting.packaging.SEVEN_Z": "7z-arkiv",
+  "next.posting.encrypt": "Kryptera med ett lösenord",
+  "next.posting.generatePassword": "Generera ett lösenord",
+  "next.posting.archivePassword": "Arkivlösenord",
+  "next.posting.passwordInNzb": "Lägg lösenordet i NZB-filen",
+  "next.posting.passwordInNzbShort": "Lösenord i NZB",
+  "next.posting.showPassword": "Visa lösenord",
+  "next.posting.hidePassword": "Dölj lösenord",
+  "next.posting.copyPassword": "Kopiera lösenord",
+  "next.posting.refusal.EMPTY": "Skriv ett lösenord eller generera ett.",
+  "next.posting.refusal.TOO_LONG": "Lösenordet är längre än 128 tecken.",
+  "next.posting.refusal.CONTROL_CHARACTER":
+    "Lösenordet innehåller ett kontrolltecken.",
+  "next.posting.refusal.NEEDS_7Z": "Ett lösenord kräver 7z-paketering.",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "Weaver har ingen sparad krypteringsnyckel och kan därför inte spara lösenordet.",
   "next.posting.reset": "Återställ",
   "next.posting.defaults": "Mina standardvärden",
   "next.posting.profiles": "Profiler",
@@ -3661,11 +3829,7 @@ export const nextSv: LocaleDictionary = {
     "Radera profilen {{name}}? Jobb som redan skapats behåller sina inställningar.",
   "next.providers.posting": "Postning",
   "next.providers.postingAllowed": "Tillåt postning",
-  "next.providers.postingAllowedHelp":
-    "Postningsjobb får posta på den här servern.",
   "next.providers.postingDownloadRoute": "Använd nedladdningsrutten",
-  "next.providers.postingDownloadRouteHelp":
-    "Av: postningar går ut på en egen rutt, som anges nedan.",
   "next.providers.testPosting": "Testa postningsrutten",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "Servern hade anslutningsfel; väntar på att ansluta igen",
@@ -3744,4 +3908,679 @@ export const nextSv: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} nedladdning kvar",
   "next.downloads.left.other": "{{count}} nedladdningar kvar",
   "next.appearance.customProgress": "Anpassade",
+  "next.menu.open": "Öppna",
+  "next.menu.copyName": "Kopiera namn",
+  "next.menu.nameCopied": "Namnet har kopierats",
+  "next.menu.copyFailed": "Det gick inte att kopiera",
+  "next.menu.actionsFor": "Åtgärder för {{name}}",
+  "next.rules.builder.when": "När",
+  "next.rules.builder.then": "Då",
+  "next.rules.builder.joinAll": "Alla villkor",
+  "next.rules.builder.joinAny": "Något av villkoren",
+  "next.rules.builder.field": "Fält",
+  "next.rules.builder.comparison": "Jämförelse",
+  "next.rules.builder.value": "Värde",
+  "next.rules.builder.action": "Åtgärd",
+  "next.rules.builder.addCondition": "Lägg till villkor",
+  "next.rules.builder.addAction": "Lägg till åtgärd",
+  "next.rules.section.SUBJECT": "Nedladdning",
+  "next.rules.section.FACTS": "Fakta",
+  "next.rules.comparison.IS_TRUE": "är sant",
+  "next.rules.comparison.IS_FALSE": "är falskt",
+  "next.rules.comparison.EQUALS": "är",
+  "next.rules.comparison.NOT_EQUALS": "är inte",
+  "next.rules.comparison.GREATER_THAN": "är mer än",
+  "next.rules.comparison.GREATER_OR_EQUAL": "är minst",
+  "next.rules.comparison.LESS_THAN": "är mindre än",
+  "next.rules.comparison.LESS_OR_EQUAL": "är högst",
+  "next.rules.comparison.IS_ONE_OF": "är något av",
+  "next.rules.comparison.IS_NOT_ONE_OF": "är inget av",
+  "next.rules.comparison.CONTAINS": "innehåller",
+  "next.rules.comparison.NOT_CONTAINS": "innehåller inte",
+  "next.rules.comparison.CONTAINS_ANY": "innehåller något av",
+  "next.rules.comparison.CONTAINS_NONE": "innehåller inget av",
+  "next.rules.comparison.IS_EMPTY": "är tomt",
+  "next.rules.comparison.IS_NOT_EMPTY": "är inte tomt",
+  "next.rules.comparison.HAS_VALUE": "har ett värde",
+  "next.rules.comparison.HAS_NO_VALUE": "saknar värde",
+  "next.rules.field.age": "Ålder",
+  "next.rules.field.runUploaded": "Uppladdat sedan start",
+  "next.rules.field.runDownloaded": "Nedladdat sedan start",
+  "next.rules.field.have": "Befintliga data",
+  "next.rules.field.wanted": "Storlek på önskade filer",
+  "next.rules.field.remaining": "Återstår",
+  "next.rules.field.peersSeeding": "Anslutna distributörer",
+  "next.rules.field.peersLeeching": "Anslutna reciprokörer",
+  "next.rules.field.swarmSeeds": "Distributörer i svärmen",
+  "next.rules.field.swarmLeechers": "Reciprokörer i svärmen",
+  "next.rules.field.active": "Aktiv tid",
+  "next.rules.field.seedingRun": "Distributionstid utan avbrott",
+  "next.rules.field.idle": "Inaktiv tid",
+  "next.rules.field.completedFor": "Tid sedan färdig",
+  "next.rules.field.lastSeenComplete": "Tid sedan senast sedd komplett",
+  "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.infohash": "Info-hash",
+  "next.rules.field.originalName": "Ursprungligt namn",
+  "next.rules.field.trackerHosts": "Spårarvärdar",
+  "next.rules.field.trackerStatus": "Spårarstatus",
+  "next.rules.field.queuePosition": "Plats i kön",
+  "next.rules.field.pausedBy": "Pausad av",
+  "next.rules.field.diskFree": "Ledigt utrymme",
+  "next.rules.field.completedFiles": "Färdiga filer",
+  "next.rules.field.recoveryLeft": "Återstående återställningsfiler",
+  "next.rules.field.hasPassword": "Har lösenord",
+  "next.rules.field.acceptedArticles": "Godkända artiklar",
+  "next.rules.field.errorCode": "Felkod",
+  "next.rules.choice.kind.usenet_upload": "Usenet-uppladdning",
+  "next.rules.choice.kind.torrent_upload": "Torrent-uppladdning",
+  "next.rules.choice.paused_by.wifi": "Wi-Fi",
+  "next.rules.choice.state.queued": "I kö",
+  "next.rules.choice.state.checking": "Kontrollerar",
+  "next.rules.choice.state.fetching_metadata": "Hämtar metadata",
+  "next.rules.choice.state.downloading": "Laddar ner",
+  "next.rules.choice.state.stalled": "Avstannad",
+  "next.rules.choice.state.needs_certificate": "Kräver certifikat",
+  "next.rules.choice.state.seeding": "Distribuerar",
+  "next.rules.choice.state.paused": "Pausad",
+  "next.rules.choice.state.files_missing": "Filer saknas",
+  "next.rules.choice.state.stopped": "Stoppad",
+  "next.rules.choice.state.moving": "Flyttar",
+  "next.rules.choice.state.processing": "Bearbetar",
+  "next.rules.choice.state.complete": "Färdig",
+  "next.rules.choice.state.partial": "Delvis",
+  "next.rules.choice.state.failed": "Misslyckades",
+  "next.rules.choice.state.preparing": "Förbereder",
+  "next.rules.choice.state.posting": "Postar",
+  "next.rules.choice.state.held": "Hålls kvar",
+  "next.rules.choice.state.posted": "Postad",
+  "next.rules.choice.state.cancelled": "Avbruten",
+  "next.rules.choice.state.created": "Skapad",
+  "next.rules.choice.tracker_statuses.not_contacted": "Inte kontaktad",
+  "next.rules.choice.tracker_statuses.working": "Fungerar",
+  "next.rules.choice.tracker_statuses.not_working": "Fungerar inte",
+  "next.rules.choice.tracker_statuses.tracker_error": "Spårarfel",
+  "next.rules.choice.tracker_statuses.unreachable": "Kan inte nås",
+  "next.rules.choice.tracker_statuses.disabled": "Inaktiverad",
+  "next.rules.choice.tracker_statuses.unsupported": "Stöds inte",
+  "next.rules.builder.problem.UNFINISHED": "Ofullständigt",
+  "next.rules.builder.problem.NOT_A_NUMBER": "Inte ett tal",
+  "next.rules.builder.problem.NOT_WHOLE": "Måste vara ett heltal",
+  "next.rules.builder.problem.NEGATIVE": "Får inte vara negativt",
+  "next.rules.builder.problem.TOO_LARGE": "För stort",
+  "next.rules.builder.problem.TOO_LONG": "För långt",
+  "next.rules.builder.problem.TOO_MANY": "För många värden",
+  "next.rules.builder.problem.EMPTY": "Behöver ett värde",
+  "next.rules.builder.problem.NOT_A_CHOICE": "Inte ett av alternativen",
+  "next.rules.editor.builder": "Formulär",
+  "next.rules.editor.rego": "Rego",
+  "next.rules.editor.editAsRego": "Redigera som Rego",
+  "next.rules.builder.problem.UNREPRESENTABLE":
+    "Innehåller ett tecken som inte kan användas",
+  "next.rules.builder.problem.DUPLICATE": "Står i konflikt med en annan åtgärd",
+  "next.rules.mode.label": "Läge",
+  "next.rules.mode.DISABLED": "Av",
+  "next.rules.mode.DRY_RUN": "Testkörning",
+  "next.rules.mode.ENABLED": "På",
+  "next.rules.dryRunReason.EDITED": "Redigerad",
+  "next.rules.dryRunReason.RESTORED": "Återställd",
+  "next.rules.dryRunReason.MASS_MATCH": "För många träffar",
+  "next.rules.list.add": "Lägg till regel",
+  "next.rules.list.matches": "Träffar",
+  "next.rules.list.lastAction": "Senaste åtgärd",
+  "next.rules.list.held": "Hålls kvar",
+  "next.rules.list.failing": "Misslyckas",
+  "next.rules.enable.title": "Slå på regel",
+  "next.rules.enable.matches": "Träffar",
+  "next.rules.enable.private": "Privata torrenter",
+  "next.rules.enable.shortOfGoal": "Under seedningsmålet",
+  "next.rules.enable.confirm": "Slå på",
+  "next.rules.candidate.MATCHED": "Träff",
+  "next.rules.candidate.WAITING": "Väntar",
+  "next.rules.candidate.ACTED": "Utförd",
+  "next.rules.candidates.none": "Inga träffar",
+  "next.rules.column.download": "Nedladdning",
+  "next.rules.column.state": "Tillstånd",
+  "next.rules.column.firstMatch": "Första träff",
+  "next.rules.column.due": "Förfaller",
+  "next.rules.column.time": "Tid",
+  "next.rules.column.rule": "Regel",
+  "next.rules.column.action": "Åtgärd",
+  "next.rules.column.result": "Resultat",
+  "next.rules.action.ADD_TAG": "Lägg till tagg",
+  "next.rules.action.REMOVE_TAG": "Ta bort tagg",
+  "next.rules.action.SET_UPLOAD_LIMIT": "Uppladdningsgräns",
+  "next.rules.action.SET_DOWNLOAD_LIMIT": "Nedladdningsgräns",
+  "next.rules.action.PAUSE": "Pausa",
+  "next.rules.action.RESUME": "Återuppta",
+  "next.rules.action.STOP_SEEDING": "Sluta seeda",
+  "next.rules.action.RUN_SCRIPT": "Kör skript",
+  "next.rules.action.noLimit": "Ingen gräns",
+  "next.rules.result.APPLIED": "Tillämpad",
+  "next.rules.result.NO_MATCH_AT_EXECUTION": "Matchar inte längre",
+  "next.rules.result.UNKNOWN_AT_EXECUTION": "Okända fakta",
+  "next.rules.result.NOT_APPLICABLE": "Ej tillämpligt",
+  "next.rules.result.JOB_GONE": "Nedladdningen finns inte längre",
+  "next.rules.result.FAILED": "Misslyckades",
+  "next.rules.actions.none": "Inga åtgärder",
+  "next.rules.template.tag-private": "Tagga privata torrenter",
+  "next.rules.template.limit-upload-after-ratio":
+    "Begränsa uppladdning efter kvot",
+  "next.rules.template.stop-idle-seeds": "Stoppa inaktiva seeds",
+  "next.rules.template.pause-stalled": "Pausa nedladdningar som fastnat",
+  "next.rules.template.tag-failed-uploads": "Tagga misslyckade uppladdningar",
+  "next.rules.try.noMatch": "Ingen träff",
+  "next.rules.try.held": "Väntar på fakta",
+  "next.rules.try.failed.TIME_LIMIT": "Tog för lång tid",
+  "next.rules.try.failed.RUNTIME": "Regelfel",
+  "next.rules.try.failed.OUTPUT": "Ogiltigt resultat",
+  "next.rules.try.failed.INPUT_TOO_LARGE": "För stor indata",
+  "next.rules.list.none": "Inga regler",
+  "next.rules.tab.actions": "Åtgärdslogg",
+  "next.rules.tab.revisions": "Revisioner",
+  "next.rules.actionsPerRun": "Åtgärder per körning",
+  "next.rules.check": "Kontrollera",
+  "next.rules.checked": "Inga fel hittades",
+  "next.rules.definition": "Villkor och åtgärder",
+  "next.rules.delete": "Ta bort regel",
+  "next.rules.reload": "Läs in igen",
+  "next.rules.gone": "Regeln finns inte längre.",
+  "next.rules.outOfDate": "Sidan är inaktuell. Läs in den igen.",
+  "next.rules.revision": "Revision",
+  "next.rules.revisionGone": "Revisionen sparas inte längre.",
+  "next.rules.template.blank": "Tom regel",
+  "next.rules.try.run": "Prova",
+  "next.rules.try.jobId": "Nedladdnings-ID",
+  "next.rules.try.noSuchJob": "Nedladdningen finns inte",
+  "next.rules.health.HEALTHY": "I ordning",
+  "next.rules.health.REFUSED": "Har fel",
+  "next.rules.noForm.writtenAsText": "Skriven som Rego",
+  "next.rules.noForm.unknownVersion": "Formulär från en annan version",
+  "next.rules.noForm.unreadable": "Formuläret kan inte läsas",
+  "next.rules.reason.NO_TRACKER_ANSWER": "Inget svar från tracker",
+  "next.rules.reason.NOT_READ": "Inte läst ännu",
+  "next.rules.outputProblem.WRONG_KIND": "Fel sorts värde",
+  "next.rules.outputProblem.REFUSED": "Godtogs inte",
+  "next.refusal.RULE_REVISION_MOVED": "Regeln har ändrats sedan den öppnades.",
+  "next.refusal.RULE_MATCHES_MOVED":
+    "Antalet träffar ändrades från {{given}} till {{found}}.",
+  "next.refusal.RULE_REFUSED": "Regeln har fel.",
+  "next.refusal.RULE_FORM_REFUSED": "Formuläret har fel.",
+  "next.refusal.RULE_FORM_TOO_LARGE": "Formuläret är för stort.",
+  "next.refusal.RULE_TEXT_TOO_LARGE": "Regeltexten är för stor.",
+  "next.refusal.RULE_FIELD_UNKNOWN":
+    "Regeln läser ett fält som den här servern inte har.",
+  "next.refusal.RULE_NAME_TAKEN": "En annan regel har det här namnet.",
+  "next.refusal.RULE_NAME_INVALID": "Namnet kan inte användas.",
+  "next.refusal.RULE_LIMIT_REACHED": "Det går inte att lägga till fler regler.",
+  "next.refusal.RULE_REVISIONS_EXHAUSTED": "Regeln kan inte sparas igen.",
+  "next.refusal.RULE_POSITION_INVALID": "Regeln kan inte flyttas dit.",
+  "next.refusal.RULES_UNAVAILABLE":
+    "Regler är inte tillgängliga på den här servern.",
+  "next.rules.health.FAILING": "Misslyckas",
+  "next.settings.panel.rules": "Regler",
+  "next.webhooks.title": "Webhookar",
+  "next.webhooks.deliveries": "Leveranser",
+  "next.webhooks.add": "Lägg till webhook",
+  "next.webhooks.edit": "Redigera webhook",
+  "next.webhooks.remove": "Ta bort webhook",
+  "next.webhooks.removeConfirm": "Ta bort {{name}}?",
+  "next.webhooks.empty": "Inga webhookar.",
+  "next.webhooks.events": "Händelser",
+  "next.webhooks.eventName.JOB_ADDED": "Nedladdning tillagd",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "Alla filer nedladdade",
+  "next.webhooks.eventName.JOB_FINISHED": "Nedladdning klar",
+  "next.webhooks.eventName.JOB_DELETED": "Nedladdning borttagen",
+  "next.webhooks.eventName.URL_COMPLETED": "Länk behandlad",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "Fil nedladdad",
+  "next.webhooks.eventName.NZB_ADDED": "NZB tillagd",
+  "next.webhooks.eventName.NZB_NAMED": "NZB namngiven",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB nedladdad",
+  "next.webhooks.eventName.NZB_MARKED": "NZB markerad",
+  "next.webhooks.eventName.NZB_DELETED": "NZB borttagen",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent tillagd",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent nedladdad",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent markerad",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent borttagen",
+  "next.webhooks.eventName.SEEDING_FINISHED": "Distribution klar",
+  "next.webhooks.eventName.SEEDING_STOPPED": "Distribution stoppad",
+  "next.webhooks.eventName.QUOTA_NORMAL": "Kvot: normal hastighet",
+  "next.webhooks.eventName.QUOTA_TRICKLE": "Kvot: sänkt hastighet",
+  "next.webhooks.eventName.QUOTA_STOPPED": "Kvot: stoppad",
+  "next.webhooks.eventName.ROUTE_UP": "Rutt uppe",
+  "next.webhooks.eventName.ROUTE_DOWN": "Rutt nere",
+  "next.webhooks.eventGroup.jobs": "Jobb",
+  "next.webhooks.eventGroup.usenet": "Usenet",
+  "next.webhooks.eventGroup.torrents": "Torrenter",
+  "next.webhooks.eventGroup.quota": "Kvot",
+  "next.webhooks.eventGroup.routes": "Rutter",
+  "next.webhooks.lastDelivery": "Senaste leverans",
+  "next.webhooks.method": "Metod",
+  "next.webhooks.addressSealed": "Den sparade adressen kan inte läsas.",
+  "next.webhooks.notFound": "Webhooken finns inte längre.",
+  "next.webhooks.body": "Innehåll",
+  "next.webhooks.bodyTemplate": "Mall",
+  "next.webhooks.contentType": "Innehållstyp",
+  "next.webhooks.contentType.JSON": "JSON",
+  "next.webhooks.contentType.FORM": "Formulär",
+  "next.webhooks.contentType.TEXT": "Oformaterad text",
+  "next.webhooks.headers": "Huvuden",
+  "next.webhooks.headerName": "Huvudnamn",
+  "next.webhooks.headerValue": "Huvudvärde",
+  "next.webhooks.addHeader": "Lägg till huvud",
+  "next.webhooks.signingSecret": "Signeringshemlighet",
+  "next.webhooks.generateSecret": "Generera",
+  "next.webhooks.showSecret": "Visa hemlighet",
+  "next.webhooks.hideSecret": "Dölj hemlighet",
+  "next.webhooks.copySecret": "Kopiera hemlighet",
+  "next.webhooks.facts": "Fakta",
+  "next.webhooks.factList": "Lista",
+  "next.webhooks.factSomeEvents": "Vissa händelser",
+  "next.webhooks.sampleEvent": "Exempelhändelse",
+  "next.webhooks.send": "Skicka test",
+  "next.webhooks.sending": "Skickar…",
+  "next.webhooks.sendAgain": "Skicka igen",
+  "next.webhooks.webhook": "Webhook",
+  "next.webhooks.event": "Händelse",
+  "next.webhooks.httpStatus": "HTTP-status",
+  "next.webhooks.noDeliveries": "Inga leveranser.",
+  "next.webhooks.outcome.WAITING_FOR_ROUTE": "Väntar på rutt",
+  "next.webhooks.outcome.RETRYING": "Försöker igen",
+  "next.webhooks.outcome.DROPPED": "Förkastad",
+  "next.webhooks.failure.HTTP_STATUS": "HTTP {{status}}",
+  "next.webhooks.failure.BAD_ADDRESS": "Ogiltig adress",
+  "next.webhooks.failure.MESSAGE_TOO_LONG": "Meddelandet är för långt",
+  "next.webhooks.failure.SECRET_SEALED":
+    "Den sparade hemligheten kan inte läsas",
+  "next.webhooks.failure.QUEUE_FULL": "För många leveranser väntar",
+  "next.webhooks.failure.EXPIRED": "Inte levererat i tid",
+  "next.webhooks.failure.INTERNAL": "Meddelandet kunde inte skrivas",
+  "next.webhooks.template.TOO_LONG": "Mallen är längre än {{limit}} byte.",
+  "next.webhooks.template.TOO_MANY_TOKENS":
+    "Mallen har fler än {{limit}} fakta.",
+  "next.webhooks.template.TOO_MANY_FILTERS":
+    "Detta faktum har fler än {{limit}} filter.",
+  "next.webhooks.template.UNMATCHED_OPEN": "Klammern är inte stängd.",
+  "next.webhooks.template.UNMATCHED_CLOSE": "Klammern stänger ingenting.",
+  "next.webhooks.template.EMPTY_NAME": "Namnet på faktumet saknas.",
+  "next.webhooks.template.BAD_PADDING": "Utfyllnaden är inte ett tal.",
+  "next.webhooks.template.PADDING_TOO_WIDE":
+    "Utfyllnaden är bredare än {{limit}}.",
+  "next.webhooks.template.UNKNOWN_FILTER": "Okänt filter.",
+  "next.webhooks.template.BAD_FILTER_ARGUMENT":
+    "Värdet för {{filter}} är inte giltigt.",
+  "next.webhooks.template.FILTER_ARGUMENT_TOO_LARGE":
+    "{{filter}} tar högst {{limit}}.",
+  "next.webhooks.template.JSON_LIST_NOT_LAST":
+    "json_list måste vara det sista filtret.",
+  "next.webhooks.template.BAD_GUARD":
+    "Den valfria gruppen behöver ett faktumnamn före kolonet.",
+  "next.webhooks.template.NESTED_GROUP":
+    "En valfri grupp kan inte innehålla en annan.",
+  "next.webhooks.template.GROUP_ALTERNATIVE":
+    "En valfri grupp kan inte ha ett alternativ.",
+  "next.webhooks.template.UNKNOWN_NAME": "Okänt faktum: {{name}}",
+  "next.webhooks.template.PADDING_ON_LIST": "En lista kan inte fyllas ut.",
+  "next.webhooks.template.LIST_FILTER_ON_TEXT":
+    "{{filter}} fungerar bara på listor.",
+  "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
+    "json_list fungerar bara i JSON.",
+  "next.webhooks.header.EMPTY_NAME": "Ange ett huvudnamn.",
+  "next.webhooks.header.NAME_TOO_LONG":
+    "Huvudnamnet är längre än {{limit}} byte.",
+  "next.webhooks.header.NAME_LINE_BREAK": "Huvudnamnet har en radbrytning.",
+  "next.webhooks.header.NAME_NOT_TOKEN":
+    "Huvudnamnet har ett tecken som inte är tillåtet.",
+  "next.webhooks.header.SET_BY_SENDER": "Weaver anger detta huvud.",
+  "next.webhooks.header.VALUE_TOO_LONG":
+    "Huvudvärdet är längre än {{limit}} byte.",
+  "next.webhooks.header.VALUE_LINE_BREAK": "Huvudvärdet har en radbrytning.",
+  "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII":
+    "Huvudvärdet har ett tecken som inte är tillåtet.",
+  "next.webhooks.header.DUPLICATE": "Huvudet är angivet två gånger.",
+  "next.webhooks.header.TOO_MANY": "En webhook kan ha högst {{limit}} huvuden.",
+  "next.webhooks.header.VALUE_MISSING": "Ange ett huvudvärde.",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "Webhooken {{webhook}} använder det här flödets rutt.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Webhooken finns inte längre.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED":
+    "Det får finnas högst {{limit}} webhookar.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Ange ett namn.",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "Namnet är längre än {{limit}} tecken.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Välj minst en händelse.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver utlöser aldrig {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Rutten finns inte längre.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "Mallen är inte giltig.",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "Ange en giltig HTTP- eller HTTPS-adress.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Ett huvud är inte giltigt.",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "Användarnamnet får inte innehålla kolon eller styrtecken.",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "Användarnamnet eller lösenordet är längre än {{limit}} byte.",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "Signeringshemligheten måste vara {{minimum}} till {{maximum}} byte efter avkodning från base64.",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "Skriv signeringshemligheten i base64, med eller utan whsec_ framför.",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "Webhookar sparas inte så länge krypteringsnyckeln bara finns i minnet. Konfigurera ett nyckellager eller ange WEAVER_ENCRYPTION_KEY.",
+  "next.oidc.reason.unknown": "Inloggningen misslyckades.",
+  "next.oauth.apps": "Anslutna appar",
+  "next.oauth.empty": "Inga anslutna appar.",
+  "next.oauth.host": "Värd",
+  "next.oauth.linked": "Länkad",
+  "next.oauth.access": "Åtkomstnivå",
+  "next.oauth.revokeTitle": "Återkalla app",
+  "next.oauth.revokeBody": "{{name}} förlorar åtkomsten till Weaver.",
+  "next.oauth.allow": "Tillåt",
+  "next.oauth.deny": "Neka",
+  "next.oauth.unknownApp": "Den här appen är inte registrerad hos Weaver.",
+  "next.oauth.addressMismatch": "Appens returadress är inte registrerad.",
+  "next.oauth.failed": "Weaver kunde inte svara appen.",
+  "next.oidc.title": "Enkel inloggning",
+  "next.oidc.on": "På",
+  "next.oidc.off": "Av",
+  "next.oidc.provider": "Leverantör",
+  "next.oidc.setUp": "Konfigurera leverantör",
+  "next.oidc.edit": "Redigera leverantör",
+  "next.oidc.remove": "Ta bort leverantör",
+  "next.oidc.removeBody":
+    "Ta bort {{name}}? Alla som loggat in med den loggas ut.",
+  "next.oidc.account": "Tillåtet konto",
+  "next.oidc.useMyAccount": "Använd mitt konto",
+  "next.oidc.callbackAddress": "Callback-adress",
+  "next.oidc.logoutAddress": "Adress för utloggning från leverantören",
+  "next.oidc.copyAddress": "Kopiera adress",
+  "next.oidc.enabled": "Tillåt inloggning med den här leverantören",
+  "next.oidc.displayName": "Namn",
+  "next.oidc.issuer": "Utfärdare",
+  "next.oidc.clientId": "Klient-ID",
+  "next.oidc.clientSecret": "Klienthemlighet",
+  "next.oidc.saved": "Sparat",
+  "next.oidc.caCertificate": "CA-certifikat",
+  "next.oidc.caRemove": "Ta bort sparat certifikat",
+  "next.oidc.extraScopes": "Extra scopes",
+  "next.oidc.access": "Vem som får logga in",
+  "next.oidc.requiredGroup": "Obligatorisk grupp",
+  "next.oidc.groupsClaim": "Claim med grupper",
+  "next.oidc.providerOnly": "Stäng av inloggning med lösenord",
+  "next.oidc.test": "Testa leverantör",
+  "next.oidc.testing": "Testar…",
+  "next.oidc.testOk": "Leverantören fungerar.",
+  "next.login.withProvider": "Logga in med {{name}}",
+  "next.login.passwordOff": "Inloggning med lösenord är avstängd.",
+  "next.login.code": "Engångskod",
+  "next.login.recoveryCode": "Återställningskod",
+  "next.login.useRecovery": "Använd en återställningskod",
+  "next.login.useCode": "Använd en engångskod",
+  "next.login.codeInvalid": "Koden är inte giltig.",
+  "next.login.withPasskey": "Logga in med en nyckel",
+  "next.login.passkeyRefused": "Nyckeln godkändes inte.",
+  "next.codes.title": "Engångskoder",
+  "next.codes.turnOn": "Slå på",
+  "next.codes.authenticator": "Autentiseringsapp",
+  "next.codes.secret": "Hemlig nyckel",
+  "next.codes.qr": "QR-kod",
+  "next.codes.recovery": "Återställningskoder",
+  "next.codes.left": "{{count}} kvar",
+  "next.codes.regenerate": "Nya återställningskoder",
+  "next.codes.regenerateBody":
+    "De nuvarande återställningskoderna slutar fungera.",
+  "next.codes.turnOffBody": "Inloggningen kräver bara lösenordet.",
+  "next.passkeys.title": "Nycklar",
+  "next.passkeys.empty": "Inga nycklar.",
+  "next.passkeys.add": "Lägg till nyckel",
+  "next.passkeys.added": "Tillagd",
+  "next.passkeys.renameTitle": "Byt namn på nyckel",
+  "next.passkeys.removeTitle": "Ta bort nyckel",
+  "next.passkeys.removeBody": "{{name}} kan inte längre logga in.",
+  "next.passkeys.duplicate": "Nyckeln är redan tillagd.",
+  "next.passkeys.notUsed": "Nyckelbegäran slutfördes inte.",
+  "next.networking.signInProvider": "Inloggningsleverantör",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Enkel inloggning är avstängd.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Inloggningen startades från en annan webbplats.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Inloggningen har gått ut. Försök igen.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Leverantörens inställningar ändrades under inloggningen. Försök igen.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Det här kontot får inte logga in.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Det här kontot ingår inte i den obligatoriska gruppen.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Leverantören skickade inga grupper för det här kontot.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Leverantören skickade grupperna i en form som Weaver inte kan läsa.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Leverantören skickade för många grupper.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Bekräfta ditt lösenord och försök sedan igen.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Din session avslutades innan kontot länkades.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "För många försök. Försök igen senare.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver kunde inte slutföra inloggningen.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Ange ett namn på högst 64 tecken.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "En inställning är för lång.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Ange en obligatorisk grupp eller ett tillåtet konto.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Logga in med leverantören innan du stänger av lösenordet.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Utfärdaren är inte en giltig HTTPS-adress.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "Klient-ID:t är inte giltigt.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Klienthemligheten saknas eller är inte giltig.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Callback-adressen är inte giltig.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Ett scope är inte giltigt.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claimet med grupper är inte giltigt.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA-certifikatet kan inte läsas.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE": "Leverantören kan inte nås.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Leverantören svarade inte i tid.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Leverantörens certifikat är inte betrott.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Leverantörens adress är inte tillåten.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Leverantören är inte tillgänglig.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Leverantören svarade med ett fel.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Leverantörens svar är för stort.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Leverantörens svar kan inte läsas.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Leverantörens discovery-dokument är inte giltigt.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Leverantören uppger en annan utfärdare.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Leverantören saknar en funktion som Weaver behöver.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Leverantörens signeringsnycklar är inte giltiga.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Leverantören signerade med en okänd nyckel.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Leverantörens callback är inte giltig.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Inloggningen hör inte till den här webbläsaren. Försök igen.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Leverantörens callback anger inte utfärdaren.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Callbacken kom från en annan utfärdare.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Leverantören nekade inloggningen.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Leverantören nekade klienten. Kontrollera klient-ID och klienthemlighet.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Leverantörens tokensvar är inte giltigt.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Leverantörens token kan inte läsas.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Leverantörens token har en header som inte stöds.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Leverantören skickade fel typ av token.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Leverantörens token använder en algoritm som inte är tillåten.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Leverantörens token har en ogiltig signatur.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Leverantörens token anger en annan utfärdare.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Leverantörens token är avsedd för ett annat program.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Leverantörens token utfärdades till ett annat program.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Leverantörens token har gått ut. Kontrollera båda klockorna.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Leverantörens token är inte giltig än. Kontrollera båda klockorna.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Leverantörens token är för gammal. Kontrollera båda klockorna.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Leverantörens token saknar ett obligatoriskt claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Leverantörens token har ett ogiltigt claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Leverantörens token hör till en annan inloggning. Försök igen.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Leverantörens tokens stämmer inte överens med varandra.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Leverantörens användaruppgifter gäller ett annat konto.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Leverantörens användaruppgifter har ett format som inte stöds.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver kunde inte skapa en säker inloggning.",
+  "next.settings.panel.devices": "Enheter och appar",
+  "next.devices.allow": "Tillåt andra enheter",
+  "next.devices.app": "App · {{access}}",
+  "next.devices.scope.read": "Läsning",
+  "next.devices.scope.control": "Styrning",
+  "next.devices.scope.admin": "Administration",
+  "next.devices.address": "Adress",
+  "next.devices.newCode": "Ny kod om {{time}}",
+  "next.devices.timeLeft": "Tid kvar för den här koden",
+  "next.devices.qr": "Parkopplingskod som QR-kod",
+  "next.devices.noNetwork": "Inget nätverk",
+  "next.devices.failed": "Det gick inte. Försök igen.",
+  "next.devices.restartFailed":
+    "Weaver startade inte om. Ändringen gäller vid nästa start.",
+  "next.devices.platform.androidPhone": "Android-telefon",
+  "next.devices.platform.androidTablet": "Android-surfplatta",
+  "next.devices.platform.windows": "Windows-dator",
+  "next.devices.platform.linux": "Linux-dator",
+  "next.devices.platform.other": "Annan enhet",
+  "next.pair.code": "Kod",
+  "next.pair.submit": "Parkoppla",
+  "next.pair.wrong": "Fel kod",
+  "next.pair.paused": "Parkoppling pausad · {{time}}",
+  "next.pair.closed": "Ingen kod visas på tv:n.",
+  "next.pair.off": "Andra enheter är inte tillåtna.",
+  "next.pair.full": "För många enheter är parkopplade.",
+  "next.pair.failed": "Parkopplingen misslyckades. Försök igen.",
+  "next.devices.platform.iphone": "iPhone",
+  "next.devices.platform.ipad": "iPad",
+  "next.devices.platform.mac": "Mac",
+
+  // SMB shares
+  "next.shares.smbShare": "SMB-resurs",
+  "next.shares.add": "Lägg till resurs",
+  "next.shares.remove": "Ta bort resurs",
+  "next.shares.removeBody": "Ta bort {{name}}?",
+  "next.shares.empty": "Inga SMB-resurser",
+  "next.shares.share": "Resurs",
+  "next.shares.encryption": "Kräv kryptering",
+  "next.shares.verify": "Verifiera uppladdningar",
+  "next.shares.domain": "Domän",
+  "next.shares.findServers": "Hitta servrar",
+  "next.shares.chooseShare": "Välj resurs",
+  "next.shares.searching": "Söker…",
+  "next.shares.noServers": "Inga servrar hittades",
+  "next.shares.noShares": "Inga resurser hittades",
+  "next.shares.saved": "Sparade",
+  "next.shares.onNetwork": "På ditt nätverk",
+  "next.shares.searchingMark": "Söker",
+  "next.shares.enterAddress": "Ange adress",
+  "next.shares.shares": "Resurser",
+  "next.shares.signedIn": "Inloggad",
+  "next.shares.signInRefused": "Inloggning nekad",
+  "next.shares.sendTo": "Skicka till",
+  "next.shares.dropped": "{{count}} till visas inte",
+  "next.shares.room": "{{free}} ledigt av {{total}}",
+  "next.shares.outcome.OK": "Resursen svarade",
+  "next.shares.outcome.ROUTE_DOWN": "Rutten är nere",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "Rutten går genom en proxy, som inte kan söka i det lokala nätverket",
+  "next.shares.outcome.SOCKET_REFUSED": "Systemet nekade sökningen en socket",
+  "next.shares.outcome.SHARE_UNREACHABLE": "Servern svarar inte",
+  "next.shares.outcome.SHARE_FULL": "Resursen är full",
+  "next.shares.outcome.QUOTA_FULL": "Kontots kvot är slut",
+  "next.shares.outcome.SHARE_BUSY": "Resursen är upptagen",
+  "next.shares.outcome.SIGN_IN_REFUSED": "Servern nekade inloggningen",
+  "next.shares.outcome.SESSION_REFUSED": "Servern nekade sessionen",
+  "next.shares.outcome.ACCESS_DENIED": "Kontot får inte använda resursen",
+  "next.shares.outcome.WRITE_REFUSED": "Kontot får inte skriva till resursen",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
+    "Servern erbjuder ingen kryptering",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Servern kräver kryptering, och det kräver ett konto",
+  "next.shares.outcome.SHARE_NOT_FOUND": "Servern har ingen sådan resurs",
+  "next.shares.outcome.TAMPERED":
+    "Serverns svar klarar inte signaturkontrollen",
+  "next.shares.outcome.PROTOCOL_ERROR": "Servern bröt mot SMB-protokollet",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Servern nekade åtkomst till {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "Kategorin skickar inte längre till den här resursen",
+  "next.shares.failure.NAME_INVALID": "Resursen kan inte använda namnet",
+  "next.shares.failure.VERIFY_FAILED":
+    "Filen på resursen skiljer sig från jobbets",
+  "next.shares.failure.LOCAL_READ": "En fil kunde inte läsas på Weavers dator",
+  "next.shares.failure.UNEXPECTED_STATUS": "Servern gav ett oväntat svar",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "En fil eller mapp saknas på resursen",
+  "next.shares.failure.ALREADY_EXISTS": "En annan fil på resursen har namnet",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Det finns en fil på resursen där en mapp ska vara",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Det finns en mapp på resursen där en fil ska vara",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "En mapp på resursen är inte tom",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Servern har inte stöd för hårda länkar",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Servern har inte stöd för att kopiera filer",
+  "next.shares.failure.DIFFERENT_SHARE": "Sökvägarna ligger på olika volymer",
+  "next.shares.failure.TOO_LARGE": "Filen är för stor för servern",
+  "next.shares.failure.RESUME_REFUSED": "Uppladdningen kan inte återupptas",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Uppladdningens sparade position kan inte läsas",
+  "next.shares.failure.IS_A_LINK":
+    "Det finns en länk på resursen där en fil ska vara",
+  "next.shares.failure.SHORT_WRITE": "Servern skrev mindre än den fick",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Servern har inte stöd för att tvinga filer till disk",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Resursen har inte stöd för glesa filer",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Servern har inte stöd för att reservera utrymme",
+  "next.refusal.NAME_TAKEN": "Namnet är redan upptaget.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Ange ett namn.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Ange en server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Ange bara serverns namn eller adress.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Porten måste vara mellan 1 och 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Ange en resurs.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Resursens namn får inte innehålla ett snedstreck.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Ange ett användarnamn.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Resursen finns inte längre.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Kategorin {{category}} skickar sina jobb till den här resursen.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Lösenordet kunde inte sparas.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Det sparade lösenordet kunde inte läsas.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "Mappen på resursen är inte giltig.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Välj en sparad resurs eller en server, inte båda.",
 };

@@ -10,7 +10,22 @@ export const nextHu: LocaleDictionary = {
   "next.nav.systemInfo": "Rendszerinformáció",
   "next.nav.monitoring": "Megfigyelés",
   "next.nav.logs": "Naplók",
+  "next.nav.crossSeeds": "Cross-seedek",
   "next.nav.analyzer": "Elemző",
+  "next.nav.linkDevice": "Eszköz társítása",
+  "next.settings.browserSetup": "Beállítás böngészőben",
+  "next.job.details": "Részletek",
+  "next.job.took": "Időtartam",
+  "next.job.damaged": "Sérült",
+  "next.job.location": "Hely",
+  "next.job.missingArticles": "Hiányzó cikkek",
+  "next.job.damagedBlocks": "Sérült blokkok",
+  "next.job.recoveryBlocks": "Helyreállító blokkok",
+  "next.torrent.trackersAndPeers": "Trackerek és peerek",
+  "next.devices.renew": "Új kód",
+  "next.devices.linked": "Társított eszközök",
+  "next.protocol.nzbTag": "NZB",
+  "next.protocol.torrentTag": "TOR",
   "next.nav.thisDevice": "Ez az eszköz",
   "next.shell.closeNavigation": "Navigáció bezárása",
   "next.shell.openNavigation": "Navigáció megnyitása",
@@ -18,6 +33,7 @@ export const nextHu: LocaleDictionary = {
   "next.shell.signOutFailed": "A kijelentkezés sikertelen",
   "next.shell.reconnectingPolling": "Újracsatlakozás – lekérdezéssel",
   "next.shell.reconnecting": "Újracsatlakozás",
+  "next.shell.tooManyTabs": "Túl sok lap van nyitva",
   "next.shell.connected": "Csatlakozva",
   "next.shell.updateAvailable": "Frissítés érhető el",
   "next.shell.updateVersion": "Megjelent a v{{version}}",
@@ -119,8 +135,6 @@ export const nextHu: LocaleDictionary = {
   "next.storage.noneConfigured": "nincs beállított tárhely",
   "next.storage.caveat.dockerDesktop":
     "Docker Desktop-megosztás: lehet, hogy a Mac fő lemeze",
-  "next.storage.caveat.dockerDesktopDetail":
-    "A Docker Desktop VirtioFS fájlmegosztása minden megosztott mappánál a Mac fő lemezét jelenti, bármelyik lemezen van is a mappa. Ezek az adatok így nem feltétlenül ehhez a mappához tartoznak. Ha a Docker Desktop fájlmegosztását gRPC FUSE-ra állítja, vagy a Weavert a Docker Desktopon kívül futtatja, a valódi lemez adatai jelennek meg.",
   "next.waterfall.extractedFiles": "Kicsomagolt fájlok ({{count}})",
   "next.chart.loading": "Betöltés: {{title}}",
   "next.common.timeLeft": "Hátralévő idő",
@@ -137,6 +151,7 @@ export const nextHu: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "a javítás {{percent}}-a",
   "next.status.percentOf.EXTRACTING": "a kicsomagolás {{percent}}-a",
   "next.status.percentOf.MOVING": "az áthelyezés {{percent}}-a",
+  "next.status.percentOf.SENDING": "a megosztásra küldés {{percent}}-a",
   "next.status.wait.propagation_delay": "terjedési késleltetés",
   "next.downloads.search": "Keresés a letöltésekben",
   "next.downloads.resumeAll": "A Weaver folytatása",
@@ -162,15 +177,8 @@ export const nextHu: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Mind a(z) {{count}} kijelölése",
   "next.downloads.selectionChanged": "A kijelölés megváltozott",
   "next.downloads.shown": "{{shown}} / {{total}} letöltés látható",
-  "next.downloads.loadingBody": "A sor lekérése.",
   "next.downloads.emptyTitle": "Nincs aktív letöltés",
-  "next.downloads.emptyBody":
-    "Adjon hozzá egy NZB-t vagy torrentet, vagy húzza a lista bármely pontjára.",
-  "next.downloads.emptyBodyNzb":
-    "Adjon hozzá egy NZB-t, vagy húzza a lista bármely pontjára.",
   "next.downloads.noMatchTitle": "Ebben a nézetben nincs találat",
-  "next.downloads.noMatchBody":
-    "Törölje a keresést, vagy válasszon másik szűrőt.",
   "next.downloads.selectGroup":
     "Minden letöltés kijelölése ebben a csoportban: {{group}}",
   "next.downloads.dropHint":
@@ -214,8 +222,7 @@ export const nextHu: LocaleDictionary = {
   "next.inspector.rate": "Sebesség",
   "next.inspector.seedingTime": "Seedelési idő",
   "next.inspector.destination": "Cél",
-  "next.inspector.noFiles":
-    "Még nincs kiírva semmi – a fájlok akkor jelennek meg, amikor a letöltés eléri a célhelyét.",
+  "next.inspector.noFiles": "Még nincs kiírva semmi.",
   "next.inspector.topOfQueue": "A sor elejére",
   "next.inspector.stopScripts": "Szkriptek leállítása",
   "next.inspector.removeDownload": "Letöltés eltávolítása",
@@ -443,9 +450,6 @@ export const nextHu: LocaleDictionary = {
   "next.completed.done": "Kész",
   "next.completed.freeOn": "{{size}} szabad · {{volume}}",
   "next.completed.freeAcross": "{{size}} szabad {{count}} köteten",
-  "next.completed.loadingBody": "Az előzményoldal lekérése.",
-  "next.completed.noMatchBody":
-    "Törölje a szűrőt, vagy válasszon másik eredményt.",
   "next.completed.items.one": "{{count}} elem",
   "next.completed.items.other": "{{count}} elem",
   "next.completed.dayTotal": "{{size}} befejezve",
@@ -455,10 +459,7 @@ export const nextHu: LocaleDictionary = {
     "A „Törlés, fájlok megtartása” eltávolítja a bejegyzéseket, a fájlokat pedig a lemezen hagyja. A „Törlés” a letöltött fájlokat is eltávolítja. Mindkettő a háttérben fut; a bejegyzések zárolva itt maradnak, amíg el nem tűnnek.",
   "next.job.title": "Feladat",
   "next.job.missingTitle": "Nincs ilyen feladat",
-  "next.job.missingBody":
-    "Törölték az előzményekből, vagy a hivatkozás olyan azonosítóra mutat, amely nincs a Weavernél.",
   "next.job.backToHistory": "Vissza az előzményekhez",
-  "next.job.loadingBody": "A feladat pillanatképének lekérése.",
   "next.job.outcomeFailed": "Sikertelen – hiányos, semmi sem lett áthelyezve",
   "next.job.outcomePartial":
     "Részleges – részben kézbesítve, az ép fájlok áthelyezve",
@@ -515,6 +516,7 @@ export const nextHu: LocaleDictionary = {
   "next.job.while.REPAIRING": "javítás közben",
   "next.job.while.EXTRACTING": "kicsomagolás közben",
   "next.job.while.MOVING": "áthelyezés közben",
+  "next.job.while.SENDING": "megosztásra küldés közben",
   "next.job.thisPhase": "ez a fázis",
   "next.job.overDownloading": "{{span}} letöltési idő alatt",
   "next.job.recovery": "Helyreállítás",
@@ -522,13 +524,10 @@ export const nextHu: LocaleDictionary = {
   "next.job.noSetPosted": "nincs posztolt helyreállítási készlet",
   "next.job.ofFetched": "/ {{size}} lekérve",
   "next.job.setSkipped": "par2-készlet kihagyva",
-  "next.job.noStages":
-    "Még egy szakasz sem indult el – a feldolgozási lánc akkor jelenik meg, amikor a feladat sorra kerül.",
+  "next.job.noStages": "Még egy szakasz sem indult el.",
   "next.job.nothingWritten": "még nincs kiírva semmi",
   "next.job.fileCount.one": "{{count}} fájl",
   "next.job.fileCount.other": "{{count}} fájl",
-  "next.job.filesAppear":
-    "A fájlok itt jelennek meg, amikor a feladat eléri a célhelyét.",
   "next.job.copyPathTitle": "A teljes útvonal másolása",
   "next.job.downloadNzb": "NZB letöltése",
   "next.job.nzbSaved": "NZB mentve: {{name}}",
@@ -543,8 +542,6 @@ export const nextHu: LocaleDictionary = {
     "A böngésző letiltotta a vágólapot. Használja helyette a JSON letöltését.",
   "next.support.saved": "A támogatási jelentés mentve.",
   "next.support.failed": "A támogatási jelentést nem sikerült összeállítani.",
-  "next.analyzer.note": "NZB vagy torrent beolvasása a sorba vétel nélkül",
-  "next.analyzer.noteNzb": "NZB beolvasása a sorba vétel nélkül",
   "next.analyzer.source": "NZB, torrent vagy magnet",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -558,10 +555,6 @@ export const nextHu: LocaleDictionary = {
   "next.analyzer.magnetFailed": "A magnet linket nem sikerült elemezni.",
   "next.analyzer.tooLarge": "A fájl nagyobb ennél: {{size}}.",
   "next.analyzer.emptyTitle": "Még nincs elemzés",
-  "next.analyzer.emptyBody":
-    "A jelentés a felépítést, a trackereket és a figyelmeztető jeleket sorolja fel nevek, útvonalak, csoportok, üzenetazonosítók és passkeyek nélkül, így nyilvánosan is beilleszthető.",
-  "next.analyzer.emptyBodyNzb":
-    "A jelentés a felépítést és a figyelmeztető jeleket sorolja fel nevek, útvonalak, csoportok és üzenetazonosítók nélkül, így nyilvánosan is beilleszthető.",
   "next.analyzer.report": "Jelentés",
   "next.job.download": "Letöltés",
   "next.job.downloadFileTitle": "Letöltés: {{name}}",
@@ -596,8 +589,7 @@ export const nextHu: LocaleDictionary = {
   "next.job.originalTitle": "Eredeti NZB-cím",
   "next.job.originalTorrentName": "Eredeti torrentnév",
   "next.job.providersUsed": "Használt szolgáltatók",
-  "next.job.providersEmpty":
-    "Ehhez a feladathoz nincs rögzítve – vagy még semmi sem érkezett meg, vagy azelőtt fejeződött be, hogy a Weaver szolgáltatónkénti számlálókat vezetett volna.",
+  "next.job.providersEmpty": "Ehhez a feladathoz nincs rögzítve.",
   "next.job.serverId": "{{id}}. szerver",
   "next.job.articles.one": "{{count}} cikk",
   "next.job.articles.other": "{{count}} cikk",
@@ -618,7 +610,6 @@ export const nextHu: LocaleDictionary = {
     "A Weaver nem tekinti többé ezt a kiadást semmilyen korábban látott elem duplikátumának. Ugyanennek a kiadásnak egy későbbi letöltését újként kezeli.",
   "next.common.yes": "Igen",
   "next.common.no": "Nem",
-  "next.monitoring.note": "feldolgozási terhelés, szolgáltatók, hibák",
   "next.monitoring.range": "Időtartomány",
   "next.monitoring.series.downloaded": "Letöltve",
   "next.monitoring.series.committed": "Lemezre írva",
@@ -647,22 +638,14 @@ export const nextHu: LocaleDictionary = {
   "next.monitoring.writeQueue": "Írási sor",
   "next.monitoring.buffered": "{{unit}} pufferelve",
   "next.monitoring.sampled": "mintavétel 5 mp-enként · {{window}} ablak",
-  "next.monitoring.throughputNote": "bájt/másodperc, letöltött és lemezre írt",
   "next.monitoring.segments": "Cikkek",
-  "next.monitoring.segmentsNote":
-    "másodpercenként letöltött, dekódolt és újrapróbált",
   "next.monitoring.depths": "Sormélységek",
-  "next.monitoring.depthsNote":
-    "torlódás a letöltésnél, a dekódolásnál és a lemezre írásnál",
-  "next.monitoring.providersNote": "kapcsolatterhelés, válaszidő és hibák",
-  "next.monitoring.noProviders":
-    "Nincs beállított szolgáltató – adjon hozzá egyet itt: Beállítások → Szolgáltatók.",
+  "next.monitoring.noProviders": "Nincs beállított szolgáltató.",
   "next.monitoring.roundTrip": "válaszidő",
   "next.monitoring.pinnedAddress": "az új kapcsolatok által használt cím",
   "next.monitoring.failuresSinceStart": "hibák az indulás óta",
   "next.monitoring.connectionShare": "részesedés az aktív kapcsolatokból",
   "next.monitoring.failures": "Hibák",
-  "next.monitoring.failuresNote": "számlálókból számítva, az indulás óta",
   "next.monitoring.usedPercent": "{{size}} felhasználva · {{percent}}%",
   "next.monitoring.allowance": "{{size}} keret",
   "next.logs.buffered.one": "élő követés · {{count}} sor pufferelve",
@@ -672,13 +655,11 @@ export const nextHu: LocaleDictionary = {
   "next.logs.resumeTail": "Követés folytatása",
   "next.logs.pauseTail": "Követés szüneteltetése",
   "next.logs.all": "mind",
-  "next.logs.pausedNote": "szüneteltetve – szabadon görgethet",
+  "next.logs.pausedNote": "szüneteltetve",
   "next.logs.following": "új sorok követése",
   "next.logs.disconnected": "a követés megszakadt",
   "next.logs.shown": "{{shown}} / {{total}} látható",
-  "next.logs.loadingBody": "A legutóbbi naplósorok lekérése.",
   "next.logs.noMatch": "Egy sor sem felel meg ennek a szűrőnek",
-  "next.logs.noMatchBody": "Törölje a keresést, vagy válasszon másik szintet.",
   "next.logs.filter.label": "Naplószint",
   "next.logs.filter.preset.default": "Alapértelmezett",
   "next.logs.filter.preset.download": "Letöltési hibakeresés",
@@ -690,7 +671,6 @@ export const nextHu: LocaleDictionary = {
   "next.logs.filter.note": "Újraindításig",
   "next.logs.filter.failed":
     "Nem sikerült módosítani a naplószintet: {{error}}",
-  "next.system.note": "futtatókörnyezet, hardver és tárhely",
   "next.system.usedOf": "{{used}} / {{total}}",
   "next.system.copyFailed": "Nem sikerült a vágólapra másolni.",
   "next.system.copied": "Másolva",
@@ -699,7 +679,6 @@ export const nextHu: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Diagnosztika letöltése",
   "next.system.collectedAt": "gyűjtve: {{time}}",
   "next.system.unavailable": "A rendszerinformáció nem érhető el",
-  "next.system.loadingBody": "A szolgáltatás futási adatainak beolvasása.",
   "next.system.software": "Szoftver",
   "next.system.softwareNote": "v{{version}} · üzemidő: {{uptime}}",
   "next.system.version": "Verzió",
@@ -707,7 +686,6 @@ export const nextHu: LocaleDictionary = {
   "next.system.operatingSystem": "Operációs rendszer",
   "next.system.database": "Adatbázis",
   "next.system.compute": "Számítási kapacitás",
-  "next.system.computeNote": "dekódoló és CPU",
   "next.system.decoderTier": "Dekódolószint",
   "next.system.simd": "Észlelt SIMD",
   "next.system.noneDetected": "nincs észlelve",
@@ -716,19 +694,16 @@ export const nextHu: LocaleDictionary = {
   "next.system.cpuQuota": "Konténer CPU-kvótája",
   "next.system.notLimited": "Nincs korlátozva",
   "next.system.memory": "Memória",
-  "next.system.memoryNote": "gazdagép és konténer",
   "next.system.totalMemory": "Teljes memória",
   "next.system.availableAtStartup": "Elérhető induláskor",
   "next.system.containerLimit": "Konténerkorlát",
   "next.system.effectiveLimit": "Tényleges korlát",
   "next.system.articleCache": "Használt cikkgyorsítótár",
   "next.system.primaryStorage": "Elsődleges tárhely",
-  "next.system.primaryStorageNote": "induláskor mérve",
   "next.system.filesystem": "Fájlrendszer",
   "next.system.storageClass": "Tárhelyosztály",
   "next.system.randomRead": "Véletlenszerű olvasási teszt",
   "next.system.volumes": "Kötetek",
-  "next.system.volumesNote": "írási sebesség az oldal betöltésekor",
   "next.system.volumeNotMeasured": "nincs mérve",
   "next.system.volumeTakes": "bírja: {{rate}}",
   "next.system.volumeWriting": "írás: {{rate}}",
@@ -737,13 +712,11 @@ export const nextHu: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} / {{limit}} pufferelve",
   "next.system.noVolumes": "Még nem íródott ki semmi.",
   "next.system.configuredStorage": "Beállított tárhely",
-  "next.system.configuredStorageNote":
-    "az exportált jelentésekben az útvonalak rejtve vannak",
   "next.system.noStorage": "Még nincs beállított tárolási hely.",
   "next.system.storageFallback": "tárhely",
   "next.settings.panel.general": "Általános",
   "next.settings.panel.servers": "Szolgáltatók",
-  "next.settings.panel.serversNote": "prioritási sorrendben próbálva",
+  "next.settings.panel.shares": "SMB-megosztások",
   "next.settings.panel.security": "Biztonság",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Kategóriák",
@@ -754,17 +727,9 @@ export const nextHu: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Feladatok",
   "next.settings.panel.secrets": "Titkok",
   "next.secrets.secret": "Titok",
-  "next.secrets.note":
-    "Az érték titkosítva, a neve alatt tárolódik, és soha többé nem jelenik meg. A szkriptbemenetek név alapján hivatkoznak a titokra, így ha itt módosítja, minden hivatkozó feladatnál módosul.",
   "next.secrets.name": "Név",
-  "next.secrets.nameHelp":
-    "Ezzel választják ki a szkriptbemenetek ezt a titkot. Egyedi, a kis- és nagybetűk nem számítanak.",
   "next.secrets.nameInvalid": "Adjon a titoknak legfeljebb 128 bájtos nevet.",
   "next.secrets.value": "Érték",
-  "next.secrets.valueHelp":
-    "Titkosítva tárolva. Mentés után soha többé nem jelenik meg.",
-  "next.secrets.valueKeepHelp":
-    "Hagyja üresen a mentett érték megtartásához, vagy írjon be újat a cseréjéhez.",
   "next.secrets.valueSaved": "Mentve · hagyja üresen a megtartáshoz",
   "next.secrets.valueRequired": "Írja be a tárolandó értéket.",
   "next.secrets.usedBy": "Használja",
@@ -781,7 +746,7 @@ export const nextHu: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Futtatások",
   "next.settings.panel.watchFolder": "Figyelt mappa",
   "next.settings.panel.torrents": "Torrentek",
-  "next.settings.panel.torrentsNote": "seedelés és kapcsolat",
+  "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Biztonsági mentés",
   "next.settings.beta": "Béta",
   "next.settings.unsaved": "Nem mentett változások",
@@ -791,47 +756,29 @@ export const nextHu: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Megnyitás: {{panel}}",
   "next.settings.searchOpenNow": "Megnyitás most",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Keresés az összes beállításpanelen.",
   "next.settings.revert": "Visszaállítás",
+  "next.settings.discard": "Elvetés",
+  "next.settings.keepEditing": "Szerkesztés folytatása",
   "next.settings.saveChanges": "Változások mentése",
   "next.settings.saved": "Mentve",
   "next.settings.saveFailed": "Nem sikerült menteni ezeket a beállításokat.",
   "next.settings.noPanel": "Nincs ilyen beállításpanel",
-  "next.settings.noPanelBody":
-    "Válasszon egyet a navigáció beállításlistájából.",
-  "next.settings.loadingBody": "A beállítások lekérése.",
   "next.settings.nothingHere": "Itt nincs mit beállítani",
   "next.settings.noMatch": "Egy beállítás sem felel meg ennek: „{{search}}”",
-  "next.settings.nothingHereBody": "Ezen a panelen még nincs beállítás.",
-  "next.settings.noMatchBody":
-    "Próbáljon másik kifejezést, vagy törölje a keresést az oldal megjelenítéséhez.",
   "next.settings.nothingConfigured": "Még nincs semmi beállítva.",
   "next.general.duplicateAction.accept": "Elfogadás",
   "next.general.duplicateAction.warn": "Figyelmeztetés",
   "next.general.duplicateAction.pause": "Szüneteltetés",
   "next.general.duplicateAction.block": "Letiltás",
   "next.general.duplicate.strictActive": "Ugyanaz a kiadás, már megvan",
-  "next.general.duplicate.strictActiveHelp":
-    "Azonos NZB, amely most töltődik le, vagy sikeresen befejeződött.",
   "next.general.duplicate.strictFailed":
     "Ugyanaz a kiadás, korábban sikertelen",
-  "next.general.duplicate.strictFailedHelp":
-    "Azonos NZB, amelynek korábbi kísérlete sikertelen volt vagy megszakadt.",
   "next.general.duplicate.layoutActive": "Azonos cikkelrendezés, már megvan",
-  "next.general.duplicate.layoutActiveHelp":
-    "Egy másik NZB, amely ugyanazokat a cikkeket tartalmazza, mint egy futó vagy befejezett feladat.",
   "next.general.duplicate.layoutFailed":
     "Azonos cikkelrendezés, korábban sikertelen",
-  "next.general.duplicate.layoutFailedHelp":
-    "Egy másik NZB, amely ugyanazokat a cikkeket tartalmazza, mint egy sikertelen kísérlet.",
   "next.general.duplicate.articleSet": "Átfedő cikkhalmaz",
-  "next.general.duplicate.articleSetHelp":
-    "Részleges átfedés valamivel, amit a Weaver már látott.",
   "next.general.duplicate.normalizedName": "Azonos normalizált név",
-  "next.general.duplicate.normalizedNameHelp":
-    "Olyan kiadás, amelynek neve a kis- és nagybetűk, a szóközök és a címkék figyelmen kívül hagyásával egyezik.",
   "next.general.language": "Nyelv",
-  "next.general.languageHelp": "Csak erre a böngészőre vonatkozik.",
   "next.shell.theme": "Téma",
   "next.shell.docs": "Dokumentáció",
   "next.shell.social": "Közösség",
@@ -869,7 +816,6 @@ export const nextHu: LocaleDictionary = {
   "next.general.interface": "Felület",
   "next.general.updates": "Frissítések",
   "next.general.checkForUpdates": "Frissítések keresése",
-  "next.general.checkForUpdatesHelp": "A Weaver hatóránként keres új kiadást.",
   "next.general.checkNow": "Ellenőrzés most",
   "next.general.defaultApp": "Alapértelmezett alkalmazás .nzb fájlokhoz",
   "next.general.defaultAppTorrents":
@@ -885,13 +831,14 @@ export const nextHu: LocaleDictionary = {
   "next.general.attempts": "kísérlet",
   "next.general.propagationDelay": "Terjedési késleltetés",
   "next.general.maxConcurrentNzbs": "Egyidejű NZB-k legnagyobb száma",
-  "next.general.maxConcurrentNzbsHelp":
-    "Korlátozza a Usenet-NZB-ket az indulástól a javításon és kicsomagoláson át a végső befejezésig. Minden szolgáltatóra közösen vonatkozik.",
   "next.status.wait.nzb_slot": "Várakozás NZB-helyre",
   "next.status.wait.disk_space": "Kevés a lemezterület",
   "next.status.wait.disk_space_need":
     "Kevés a lemezterület: {{need}} kell, {{free}} szabad",
   "next.status.wait.disk_space_unread": "Várakozás lemezmérésre: {{need}} kell",
+  "next.status.wait.share_unreachable": "Várakozás a megosztásra",
+  "next.status.wait.share_full": "A megosztás megtelt",
+  "next.status.wait.share_busy": "A megosztás foglalt",
   "next.status.wait.disk_too_small": "Túl kicsi a lemez",
   "next.status.wait.disk_too_small_need":
     "Túl kicsi a lemez: {{need}} kell, legfeljebb {{most}} fér el",
@@ -918,18 +865,12 @@ export const nextHu: LocaleDictionary = {
   "next.status.diskLeft": "Írás lemezre: {{left}} van hátra · {{volume}}",
   "next.attention.slowDisk": "A céllemez lassú: írási sebesség {{rate}}",
   "next.attention.slowDiskUnmeasured": "A céllemez lassú",
-  "next.general.propagationDelayHelp":
-    "Az új NZB ennyi ideig várakozik az indulás előtt, hogy minden cikk elérje a szervereket.",
   "next.general.seconds": "másodperc",
   "next.general.srrdb": "SRRDB-kiadáskeresés",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "Álcázott archívumtagok esetén csak a CRC32-ellenőrzőösszegüket küldi el a nyilvános SRRDB-indexnek, hogy visszanyerje a kiadás nevét.",
   "next.general.unacceptableExtensions": "Nem elfogadható kiterjesztések",
-  "next.general.unacceptableExtensionsHelp":
-    "Vesszővel elválasztva. Hogy mi történik egy ilyet tartalmazó befejezett letöltéssel, az alábbi művelet határozza meg.",
   "next.general.unwantedExtensionAction": "Nem kívánt kiterjesztés esetén",
-  "next.general.unwantedExtensionActionHelp":
-    "A listán szereplő fájl soha nem nyílik meg archívumként. A „Feladat sikertelenné tétele” elutasítja a letöltést; a „Csak a nem kívánt fájlok törlése” eltávolítja ezeket a fájlokat, a többit pedig részlegesként kézbesíti.",
   "next.general.unwantedExtensionAction.fail": "Feladat sikertelenné tétele",
   "next.general.unwantedExtensionAction.delete":
     "Csak a nem kívánt fájlok törlése",
@@ -942,23 +883,14 @@ export const nextHu: LocaleDictionary = {
   "next.archivePasswords.file": "Jelszófájl",
   "next.archivePasswords.password": "Archívumjelszó",
   "next.general.storage": "Tárhely",
-  "next.general.dataDirHelp":
-    "A szolgáltatás indulásakor van beállítva; itt található az adatbázis és az alapértelmezett mappák.",
   "next.general.workingDir": "Munkakönyvtár",
-  "next.general.workingDirHelp":
-    "Itt állnak össze a letöltések az utófeldolgozás előtt. Ha üres, az adatkönyvtárat használja.",
   "next.general.completeDir": "Befejezett letöltések könyvtára",
-  "next.general.completeDirHelp":
-    "A saját célhely nélküli kategória itt kap mappát.",
   "next.general.cleanup": "Takarítás kicsomagolás után",
-  "next.general.cleanupHelp":
-    "Az archívumok és javítófájlok törlése, ha egy kiadás kicsomagolása sikerült.",
   "next.general.deleteFailedJobFiles":
     "Sikertelen feladatok hiányos fájljainak törlése a karbantartás során",
   "next.general.historyRetentionDays": "Előzmények megőrzése (nap)",
-  "next.general.historyRetentionDaysHelp":
-    "A régebbi bejegyzések kikerülnek az előzményekből; a fájljaik a lemezen maradnak. 0 esetén az előzmények örökre megmaradnak.",
   "next.general.days": "nap",
+  "next.general.forever": "örökre",
   "next.historyArchive.action": "Archiválás",
   "next.historyArchive.title": "Archiválás",
   "next.historyArchive.body":
@@ -990,8 +922,6 @@ export const nextHu: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Sikertelen",
   "next.historyArchive.outcome.NOT_FINISHED": "Nincs befejezve",
   "next.general.duplicates": "Duplikátumok",
-  "next.general.duplicatesNote":
-    "mi történik, ha egy új NZB egyezik valamivel, amit a Weaver már látott",
   "next.weekday.mon": "hétfő",
   "next.weekday.tue": "kedd",
   "next.weekday.wed": "szerda",
@@ -1029,39 +959,26 @@ export const nextHu: LocaleDictionary = {
   "next.schedules.days": "Napok",
   "next.schedules.action": "Művelet",
   "next.schedules.label": "Címke",
-  "next.schedules.empty":
-    "Még nincs ütemezés. A Weaver bármikor letölt, ha van feladat.",
+  "next.schedules.empty": "Még nincs ütemezés.",
   "next.schedules.add": "Ütemezés hozzáadása",
   "next.schedules.enabledAria": "Ütemezés engedélyezve: {{time}}",
   "next.schedules.schedule": "Ütemezés",
   "next.schedules.remove": "Ütemezés eltávolítása",
   "next.schedules.when": "Mikor",
-  "next.schedules.daysHelp": "Ha egyik napot sem jelöli be, minden napon fut.",
   "next.schedules.whatHappens": "Mi történik",
-  "next.schedules.speedLimitHelp": "Mebibájt/másodperc.",
-  "next.schedules.labelHelp":
-    "Nem kötelező. A táblázatban jelenik meg, így egy bejegyzéspár egy időablakként olvasható.",
   "next.schedules.labelPlaceholder": "Csúcsidőn kívüli kezdés",
   "next.schedules.enabled": "Engedélyezve",
   "next.schedules.removeBody":
     "A sor megtartja jelenlegi állapotát; semmi más nem változik.",
   "next.categories.nameRequired": "A kategóriának név kell.",
-  "next.categories.note": "üres célhely esetén a befejezett letöltések mappája",
   "next.categories.name": "Név",
   "next.categories.destination": "Célhely",
   "next.categories.aliases": "Más néven",
-  "next.categories.empty": "Még nincs kategória. Adjon hozzá egyet alább.",
+  "next.categories.empty": "Még nincs kategória.",
   "next.categories.add": "Kategória hozzáadása",
   "next.categories.category": "Kategória",
   "next.categories.remove": "Kategória eltávolítása",
-  "next.categories.nameHelp":
-    "Így nevezi ezt a kategóriát a sor, az oldalsáv és az indexelő.",
-  "next.categories.destinationHelp":
-    "Hagyja üresen ennek használatához: {{path}}.",
-  "next.categories.completedFolder": "a befejezett letöltések mappája",
   "next.categories.namePlaceholder": "<név>",
-  "next.categories.aliasesHelp":
-    "Vesszővel elválasztott nevek, amelyeket egy indexelő ehelyett küldhet.",
   "next.categories.removeBody":
     "A már ebbe a kategóriába ({{name}}) sorolt letöltések megtartják a mappájukat; az újak a befejezett letöltések mappájába kerülnek.",
   "next.watchFolder.polling": "Lekérdezés",
@@ -1070,18 +987,10 @@ export const nextHu: LocaleDictionary = {
     "Válasszon mappát, mielőtt bekapcsolja a figyelést.",
   "next.watchFolder.saveFailed": "Nem sikerült menteni a figyelt mappát.",
   "next.watchFolder.watching": "Figyelés",
-  "next.watchFolder.watchingHelp":
-    "Az élő mód fájlrendszer-eseményeket használ; a lekérdezés időzítve újraolvassa a mappát. Hálózati megosztásokhoz általában lekérdezés kell.",
   "next.watchFolder.folder": "Mappa",
-  "next.watchFolder.folderHelp":
-    "Minden ide helyezett .nzb sorba kerül, majd félrekerül.",
   "next.watchFolder.pollInterval": "Lekérdezési időköz",
   "next.watchFolder.settleTime": "Várakozási idő",
-  "next.watchFolder.settleTimeHelp":
-    "Ennyit vár, miután egy fájl már nem változik, mielőtt beolvassa, így félig megírt NZB soha nem kerül sorba.",
   "next.watchFolder.categoryFromSubfolder": "Kategória az almappából",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "A `watch/tv` mappában lévő fájl a `tv` kategóriába kerül.",
   "next.watchFolder.pauseScanning": "Átvizsgálás szüneteltetése",
   "next.watchFolder.lastScan": "Utolsó átvizsgálás",
   "next.watchFolder.lastScanNote":
@@ -1120,18 +1029,14 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.type": "Típus",
   "next.proxies.endpoint": "Végpont",
   "next.proxies.host": "Gazdagép",
-  "next.proxies.endpointHelp":
-    "Egy beillesztett `Endpoint = host:port` sor itt is működik.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Időtúllépés",
   "next.proxies.enabled": "Engedélyezve",
-  "next.proxies.storedKeep": "Tárolva. Hagyja üresen a megtartáshoz.",
   "next.proxies.optional": "Nem kötelező.",
   "next.proxies.privateKey": "Privát kulcs",
   "next.proxies.peerPublicKey": "Peer nyilvános kulcsa",
   "next.proxies.presharedKey": "Előre megosztott kulcs",
   "next.proxies.addresses": "Interfészcímek",
-  "next.proxies.addressesHelp": "Soronként egy, például 10.6.0.2/32.",
   "next.dns.needsServer": "Adjon hozzá legalább egy DNS-szervert.",
   "next.proxies.resolvedBy": "Feloldja",
   "next.dns.who": "Ki válaszol",
@@ -1149,8 +1054,6 @@ export const nextHu: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC ki",
   "next.dns.trust.VALIDATE": "DNSSEC be",
   "next.dns.tooMany": "Legfeljebb {{count}} DNS-szerver lehet.",
-  "next.dns.orderHelp":
-    "A szerverek ebben a sorrendben kapják a kérdést, felülről kezdve. Legfeljebb {{count}}.",
   "next.dns.badAddress":
     "A(z) {{number}}. DNS-szerverhez IP-cím kell, port csak akkor, ha nem a szokásos.",
   "next.dns.badUrl":
@@ -1160,20 +1063,10 @@ export const nextHu: LocaleDictionary = {
   "next.dns.badTlsName":
     "A(z) {{number}}. DNS-szerver TLS-neve nem érvényes gazdagépnév.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Mentett DNS-szerverlisták és -profilok. A proxynévprofil olyan proxyt keres meg, amelynek címe név; a proxy szerkesztőjében választható. Minden útvonal egy útvonalprofilt követ, amely a szerkesztőjében választható. A módosítás a következő lekérdezéstől érvényes.",
   "next.dns.who.SYSTEM": "A rendszer",
   "next.dns.who.WEAVER": "A Weaver",
   "next.dns.who.HOST": "A gazdagép",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "A gazdagép keresi ki ezt a proxyt. Láncon belül az a proxy, amelyik továbbítja.",
   "next.dns.profiles.hostName": "Gazdagép",
-  "next.dns.whoHelp.SYSTEM":
-    "A gazdagép saját feloldója válaszol, ahogy bármely programnak.",
-  "next.dns.whoHelp.PROXY":
-    "A SOCKS5-, HTTP- és SSH-proxyk megkapják a nevet. A WireGuard-proxy saját DNS-szervereit az alagúton át kérdezi.",
-  "next.dns.whoHelp.WEAVER":
-    "A Weaver egy mentett lista szervereit kérdezi, sorrendben.",
   "next.dns.list": "Szerverlista",
   "next.dns.listChoose": "Lista kiválasztása",
   "next.dns.listNew": "Új lista",
@@ -1181,11 +1074,7 @@ export const nextHu: LocaleDictionary = {
   "next.dns.transit": "Továbbítás",
   "next.dns.transit.EGRESS": "A kimeneten át",
   "next.dns.transit.PROXY": "A proxyn át",
-  "next.dns.transitHelp":
-    "A „proxyn át” az ág aktív proxyjának utolsó ugrásán keresztül kérdez. A proxy nélküli ág vagy fokozat a saját kimenetéről kérdez.",
   "next.dns.systemFallback": "A rendszer kérdezése proxy nélküli ágon",
-  "next.dns.systemFallbackHelp":
-    "Kikapcsolva: közvetlen ágú vagy közvetlen tartalékú útvonal nem használhatja ezt a profilt.",
   "next.dns.systemFallbackOn": "Rendszer, ahol nincs proxy",
   "next.dns.routeNeedsWireGuard":
     "Itt csak WireGuard-proxy válaszai ellenőrizhetők, ezért az útvonal minden ágának WireGuard-proxyban kell végződnie, közvetlen ág és közvetlen tartalék nélkül.",
@@ -1230,8 +1119,6 @@ export const nextHu: LocaleDictionary = {
     "Törli ezt a DNS-profilt: {{name}}? Útvonal által még követett profil nem törölhető.",
   "next.dns.profiles.nameRequired": "Adjon nevet a profilnak.",
   "next.dns.profiles.builtIn": "Beépített",
-  "next.dns.nameWhoHelp.WEAVER":
-    "A Weaver egy mentett lista szervereit kérdezi, sorrendben, a kimenetről.",
   "next.dns.nameProfiles.deleteBody":
     "Törli ezt a DNS-profilt: {{name}}? Proxy által még használt profil nem törölhető.",
   "next.dns.nameProfiles.add": "Proxynévprofil hozzáadása",
@@ -1254,24 +1141,79 @@ export const nextHu: LocaleDictionary = {
   "next.dns.test.ownWire": "a sor által használt protokoll",
   "next.dns.test.signaturesValidated": "Aláírások ellenőrizve",
   "next.proxies.tunnelDns": "DNS-szerverek",
-  "next.proxies.tunnelDnsHelp":
-    "Az alagút saját DNS-szerverei, soronként egy IP-cím. Akkor válaszolnak, ha egy útvonal DNS-profilja a proxyra bízza a választ.",
   "next.proxies.tunnelDnsBad":
     "Az alagút DNS-szervereinek IP-címeknek kell lenniük.",
   "next.proxies.dnsProfileNumber": "#{{id}} DNS-profil",
   "next.proxies.dnsProfileDetail": "Megkeresve ezzel: {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "A proxy címének kikeresésére szolgál, ha az egy név.",
   "next.proxies.dnsProfile": "A proxy megkeresése ezzel",
-  "next.proxies.mtuHelp": "Üresen: {{value}}.",
   "next.proxies.keepalive": "Életben tartás",
-  "next.proxies.keepaliveHelp":
-    "Üresen {{seconds}} másodperc; a 0 kikapcsolja.",
   "next.proxies.natpmp": "NAT-PMP-porttovábbítás",
   "next.proxies.forwardedPort": "Továbbított port",
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Külső",
   "next.proxies.i2pModeBuiltIn": "Beépített",
+  "next.i2p.shared": "Közös I2P-útválasztó",
+  "next.i2p.list": "I2P-indítólista",
+  "next.i2p.outboundOnly": "Csak kimenő",
+  "next.i2p.issue.unknownSource": "A forrás már nem elfogadott",
+  "next.i2p.issue.routeDown": "Az útvonal nem érhető el",
+  "next.i2p.issue.name": "A névfeloldás sikertelen",
+  "next.i2p.issue.noSuchName": "A név nem létezik",
+  "next.i2p.issue.noAddress": "A névhez nincs cím",
+  "next.i2p.issue.lookupTimedOut": "A névfeloldás időtúllépés miatt megszakadt",
+  "next.i2p.issue.notValidated": "A név DNSSEC-ellenőrzése sikertelen",
+  "next.i2p.issue.addressRefused": "Cím elutasítva",
+  "next.i2p.issue.addressFamily": "Nincs cím engedélyezett IP-családban",
+  "next.i2p.issue.connect": "Nem sikerült csatlakozni",
+  "next.i2p.issue.certificate": "TLS-tanúsítvány elutasítva",
+  "next.i2p.issue.status": "Váratlan HTTP-állapot",
+  "next.i2p.issue.redirected": "Átirányítás elutasítva",
+  "next.i2p.issue.tooLarge": "A fájl meghaladja az 512 KiB-ot",
+  "next.i2p.issue.read": "A fájl nem olvasható",
+  "next.i2p.issue.expired": "Az SU3-fájl lejárt",
+  "next.i2p.issue.stale": "Az útválasztó-rekordok elavultak",
+  "next.i2p.issue.wrongSigner": "Az SU3 aláírója nem megbízható",
+  "next.i2p.issue.invalidEnvelope": "Érvénytelen SU3-fájl vagy aláírás",
+  "next.i2p.issue.invalidArchive": "Érvénytelen reseed-archívum",
+  "next.i2p.issue.limit": "Az archívum túllépi a méret- vagy rekordkorlátot",
+  "next.i2p.issue.empty": "Nincs használható routerrekord",
+  "next.i2p.issue.duplicate": "Nincs új routerrekord",
+  "next.i2p.fetchList": "Aláírt lista lekérése a GitHubról",
+  "next.i2p.proposedList": "Beépített kezdőlista használata",
+  "next.i2p.editSources":
+    "HTTPS-források szerkesztése vagy helyi SU3-fájl használata",
+  "next.i2p.httpsLines": "HTTPS-források, soronként egy URL",
+  "next.i2p.dnsHelp":
+    "Importálás előtt mentse ugyanazt az egyéni DNS-profilt a proxyhoz és az útválasztóhoz.",
+  "next.i2p.signers": "Megbízható aláírók",
+  "next.i2p.names": "Helyi I2P-nevek",
+  "next.i2p.nameAdd": "Hozzáadva",
+  "next.i2p.nameUpdate": "Frissítve",
+  "next.i2p.nameSame": "Változatlan",
+  "next.i2p.nameKeptEdited": "Szerkesztés megtartva",
+  "next.i2p.nameKeptRemoved": "Eltávolítás megtartva",
+  "next.i2p.trust":
+    "A fájlt függetlenül ellenőriztem. Az összes forrás és aláíró cseréje és a felsorolt nevek frissítése.",
+  "next.i2p.invalid":
+    "Válasszon érvényes UTF-8 JSON-listát legfeljebb 1 MiB méretben.",
+  "next.i2p.revoke": "Összes forrás és aláíró törlése",
+  "next.i2p.routers": "Ismert útválasztók",
+  "next.i2p.sockets": "Mentett foglalatkorlát",
+  "next.i2p.addresses": "I2P-címek",
+  "next.i2p.reachability": "Elérhetőség",
+  "next.i2p.published": "Közzétett",
+  "next.i2p.firewalled": "Tűzfal mögött",
+  "next.i2p.endpoint": "Nyilvános IP és port",
+  "next.i2p.rebind": "Újbóli kötés az aktuális útvonalhoz",
+  "next.i2p.relay": "Továbbítás",
+  "next.i2p.drain": "Leállítási türelmi idő",
+  "next.i2p.clearRouters": "Ismert útválasztók törlése",
+  "next.i2p.clearHistory": "Útválasztó előzményeinek törlése",
+  "next.i2p.resetIdentity": "Azonosító és port alaphelyzetbe állítása",
+  "next.i2p.status": "Állapot",
+  "next.i2p.resources": "Korlátok és erőforrások",
+  "next.i2p.network": "Címek és elérhetőség",
+  "next.i2p.maintenance": "Karbantartás",
   "next.proxies.i2pTunnels": "I2P-alagutak",
   "next.proxies.i2pInboundQuantity": "Bejövő alagutak",
   "next.proxies.i2pOutboundQuantity": "Kimenő alagutak",
@@ -1281,15 +1223,12 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Kimenő ugrások szórása",
   "next.proxies.username": "Felhasználónév",
   "next.proxies.password": "Jelszó",
-  "next.proxies.sshKeyHelp":
-    "Ed25519- vagy ML-DSA-kulcs (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Kulcs jelmondata",
   "next.proxies.connection": "Kapcsolat",
   "next.proxies.tunnel": "Alagút",
   "next.proxies.credentials": "Hitelesítő adatok",
-  "next.proxies.secretsNote": "a titkok csak írhatóan tárolódnak",
   "next.proxies.lastTest": "Utolsó teszt",
-  "next.proxies.empty": "Nincs proxy. A szolgáltatók közvetlenül csatlakoznak.",
+  "next.proxies.empty": "Nincs proxy.",
   "next.proxies.add": "Proxy hozzáadása",
   "next.proxies.testVia": "Teszt",
   "next.proxies.proxy": "Proxy",
@@ -1331,22 +1270,16 @@ export const nextHu: LocaleDictionary = {
     "Nevezze el a kulcsot arról, ami használni fogja.",
   "next.security.keyCreateFailed": "A kulcsot nem sikerült létrehozni.",
   "next.security.listenAddress": "Figyelési cím",
-  "next.security.listenHelp":
-    "A Weaver alapértelmezés szerint a 127.0.0.1 címen válaszol, amelyet csak ez a gép ér el. A 0.0.0.0 minden interfészt jelent. A következő újraindításkor lép életbe.",
   "next.security.listenPinnedHelp":
     "A Weaver környezetében rögzítve: {{variable}}; inkább a telepítésben módosítsa.",
   "next.security.listenPlaceholder": "{{address}} (alapértelmezett)",
   "next.security.browserAccess": "Böngészős hozzáférés",
   "next.security.accessPinnedHelp":
     "A Weaver környezetében kezelve: {{variable}}.",
-  "next.security.accessHelp":
-    "Ki használhatja a webes felületet bejelentkezés nélkül.",
   "next.security.trustedNetworks": "Megbízható hálózatok",
-  "next.security.trustedNetworksHelp":
-    "Soronként egy CIDR. Az ezekbe a tartományokba eső böngészőknek nem kell bejelentkezniük.",
+  "next.security.trustedNetworksWarning":
+    "Az ezekbe a tartományokba eső böngészőknek nem kell bejelentkezniük.",
   "next.security.mcpEnabled": "MCP-szerver engedélyezése",
-  "next.security.mcpEnabledHelp":
-    "Lehetővé teszi, hogy az API-kulccsal rendelkező ügynökök a /mcp címen futtassák az üzemeltetői készségek műveleteit.",
   "next.security.signIn": "Bejelentkezés",
   "next.security.signedInAs": "bejelentkezve: {{name}}",
   "next.security.notConfigured": "nincs beállítva",
@@ -1358,13 +1291,11 @@ export const nextHu: LocaleDictionary = {
   "next.security.setUpLogin": "Bejelentkezés beállítása",
   "next.security.networkAccess": "Hálózati hozzáférés",
   "next.security.apiKeys": "API-kulcsok",
-  "next.security.keysNote": "csak egyszer, a létrehozás pillanatában láthatók",
   "next.security.name": "Név",
   "next.security.scope": "Hatókör",
   "next.security.created": "Létrehozva",
   "next.security.lastUsed": "Utoljára használva",
-  "next.security.keysEmpty":
-    "Nincs API-kulcs. A Sonarrnak, a Radarrnak és az NZBGet-kompatibilis felületnek is kell egy-egy.",
+  "next.security.keysEmpty": "Nincs API-kulcs.",
   "next.security.addKey": "API-kulcs hozzáadása",
   "next.security.never": "soha",
   "next.security.revoke": "Visszavonás",
@@ -1378,13 +1309,12 @@ export const nextHu: LocaleDictionary = {
   "next.security.repeatPassword": "Jelszó ismét",
   "next.security.currentPassword": "Jelenlegi jelszó",
   "next.security.newPassword": "Új jelszó",
+  "next.security.newPasswordWarning":
+    "A jelszó módosítása minden munkamenetet kijelentkeztet.",
   "next.security.repeatNewPassword": "Új jelszó ismét",
   "next.security.newKey": "Új API-kulcs",
-  "next.security.newKeyNote": "csak egyszer fogja látni",
   "next.security.createKey": "Kulcs létrehozása",
   "next.security.key": "Kulcs",
-  "next.security.scopeHelp":
-    "Az Olvasás látja a sort; a Vezérlés feladatokat adhat hozzá és távolíthat el; az Admin beállításokat módosíthat.",
   "next.security.keyCreated": "API-kulcs létrehozva",
   "next.security.copied": "Másolva",
   "next.security.copyFailed":
@@ -1404,7 +1334,6 @@ export const nextHu: LocaleDictionary = {
     "Minden, ami még ezt használja, azonnal leáll: {{name}}.",
   "next.security.thisKey": "ez a kulcs",
   "next.security.checkTitle": "Jelszó megerősítése",
-  "next.security.checkNote": "15 percenként egyszer kérjük",
   "next.security.checkCancel": "Mégse",
   "next.security.checkContinue": "Tovább",
   "next.security.checking": "Ellenőrzés…",
@@ -1413,8 +1342,6 @@ export const nextHu: LocaleDictionary = {
   "next.security.checkFailed": "A jelszó helytelen.",
   "next.security.checkUnreachable":
     "A Weaver nem érhető el a jelszó ellenőrzéséhez.",
-  "next.security.passwordHelp":
-    "A jelszó módosítása minden munkamenetet kijelentkeztet.",
   "next.security.signOutEverywhere": "Kijelentkezés mindenhol",
   "next.security.signOutEverywhereTitle": "Minden böngésző kijelentkeztetése",
   "next.security.signOutEverywhereBody":
@@ -1425,20 +1352,12 @@ export const nextHu: LocaleDictionary = {
   "next.security.listenPending":
     "A Weaver még ezen a címen van; a mentett cím a következő újraindításkor lép életbe.",
   "next.security.rememberedNetworks": "Megjegyzett munkamenetek hálózatai",
-  "next.security.rememberedNetworksHelp":
-    "Az ezekbe a tartományokba eső böngészők bejelentkezéskor bejelölhetik „A böngésző megjegyzése” lehetőséget. Soronként egy CIDR; üresen bármely kliens engedélyezett.",
   "next.security.trustedProxies": "Megbízható proxyk",
-  "next.security.trustedProxiesHelp":
-    "A továbbítási fejléceket csak ezekről a címekről vagy CIDR-ekről fogadja el. Csak a saját telepítésében futó proxykat sorolja fel.",
   "next.security.thisBrowser": "Ez a böngésző",
-  "next.security.connectionHelp":
-    "A kapcsolat távoli címe, és a kliens címe, amelyet a Weaver ebből határozott meg.",
   "next.security.headersIgnored":
     "A továbbítási fejlécek figyelmen kívül maradtak.",
   "next.security.unknown": "ismeretlen",
   "next.security.draft": "Piszkozat",
-  "next.security.draftHelp":
-    "Mit eredményeznek a nem mentett változások; a Weaver gépelés közben ellenőrzi.",
   "next.security.draftResolves":
     "Megjegyzett munkamenetek innen: {{networks}}; megbízható proxyk: {{proxies}}.",
   "next.security.anyClient": "bármely kliens",
@@ -1470,37 +1389,26 @@ export const nextHu: LocaleDictionary = {
     "{{count}} letöltés visszaállítva az előzményekből",
   "next.backup.restored.other":
     "{{count}} letöltés visszaállítva az előzményekből",
-  "next.backup.theDataDirectory": "az adatkönyvtár",
   "next.backup.archive": "Archívum",
-  "next.backup.archiveHelp":
-    "Egy biztonsági mentés által készített .enc fájl, erről vagy egy másik gépről.",
   "next.backup.noFile": "nincs kiválasztott fájl",
   "next.backup.chooseFile": "Fájl kiválasztása",
   "next.backup.password": "Jelszó",
-  "next.backup.dataDirHelp":
-    "Ide íródik a visszaállított adatbázis és állapot ezen a gépen.",
+  "next.backup.passwordWarning":
+    "Az archívum ezzel van titkosítva. A Weaver nem tudja helyreállítani.",
   "next.backup.intermediateDir": "Köztes könyvtár",
-  "next.backup.blankUses": "Üresen: {{path}}.",
   "next.backup.readTheArchive": "Az archívum beolvasása",
-  "next.backup.readTheArchiveHelp":
-    "A Weaver ellenőrzi az archívumot, és még a visszaállítás előtt jelenti, mit tenne az.",
   "next.backup.checking": "ellenőrzés…",
   "next.backup.restoreAvailable": "visszaállítás elérhető",
   "next.backup.restoreUnavailable": "visszaállítás nem érhető el",
   "next.backup.readArchive": "Archívum beolvasása",
   "next.backup.restore": "Visszaállítás",
-  "next.backup.restoreHelp":
+  "next.backup.restoreWarning":
     "A gép beállításait, szolgáltatóit, kategóriáit és előzményeit az archívuméval cseréli le.",
   "next.backup.restoreFromArchive": "Visszaállítás archívumból",
-  "next.backup.exportNote":
-    "beállítások, szolgáltatók, kategóriák, ütemezések és előzmények",
-  "next.backup.passwordHelp":
-    "Az archívum ezzel van titkosítva. A Weaver nem tudja helyreállítani.",
   "next.backup.confirmPassword": "Jelszó megerősítése",
   "next.backup.stagedRestore": "Előkészített visszaállítás",
   "next.backup.waitingRestart": "Újraindításra vár",
   "next.backup.lastAttemptFailed": "Az utolsó kísérlet sikertelen volt",
-  "next.backup.restoreNote": "a szolgáltatás következő indulásakor alkalmazva",
   "next.backup.holds": "Az archívum tartalma",
   "next.backup.keyIncompatibleNote": "a kulcs nem kompatibilis",
   "next.backup.taken": "Készült",
@@ -1532,21 +1440,53 @@ export const nextHu: LocaleDictionary = {
   "next.postProcessing.execution": "Végrehajtás",
   "next.postProcessing.strictOn": "a szigorú biztonság be van kapcsolva",
   "next.postProcessing.runScripts": "Szkriptek futtatása",
-  "next.postProcessing.runScriptsHelp":
-    "Ha ki van kapcsolva, a Weaver megtalálja a szkripteket, de egyet sem futtat.",
   "next.postProcessing.concurrency": "Egyidejű szkriptek",
-  "next.postProcessing.concurrencyHelp":
-    "Hány szkript futhat egyszerre az összes letöltésre és eseményre együtt. Egy letöltés saját szkriptjei továbbra is egymás után futnak.",
   "next.postProcessing.grace": "Leállítási türelmi idő",
   "next.postProcessing.interpreters": "Értelmezők",
-  "next.postProcessing.interpretersNote":
-    "üresen a szolgáltatás PATH-jában lévőt használja",
+  "next.scriptRuntime.autoUpdate": "Automatikus frissítés",
+  "next.scriptRuntime.lineDropped": "A(z) {{line}} már nem érhető el",
+  "next.scriptRuntime.upgrade": "Frissítés erre: {{version}}",
+  "next.scriptRuntime.error.unreachable": "A letöltőkiszolgáló nem érhető el.",
+  "next.scriptRuntime.error.hostError":
+    "A letöltőkiszolgáló hibával válaszolt.",
+  "next.scriptRuntime.error.tooLarge":
+    "A letöltés nagyobb, mint amit a Weaver elfogad.",
+  "next.scriptRuntime.error.brokenOff": "A letöltés megszakadt.",
+  "next.scriptRuntime.error.stalled": "A letöltés elakadt.",
+  "next.scriptRuntime.error.listing": "A verziók listája nem olvasható.",
+  "next.scriptRuntime.error.noRelease": "Ehhez a géphez nincs verzió.",
+  "next.scriptRuntime.error.notOffered": "Ez a verzió nem választható.",
+  "next.scriptRuntime.error.mismatch":
+    "A letöltés nem egyezik a közzétett fájllal.",
+  "next.scriptRuntime.error.archive": "A letöltött archívum nem használható.",
+  "next.scriptRuntime.error.disk":
+    "Az adatkönyvtár nem olvasható vagy nem írható.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "A fájl nagyobb 4 MiB-nál.",
+  "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
+    "Nem SABnzbd-, NZBGet- vagy qBittorrent-konfigurációs fájl.",
+  "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
+    "A konfigurációs fájl egy másik klienshez tartozik.",
+  "next.refusal.CLIENT_CONFIG_INVALID": "A konfigurációs fájl nem olvasható.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "Az útvonal-leképezés nem érvényes.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "A fájl túl nagy.",
+  "next.refusal.TORRENT_IMPORT_INVALID": "A torrent fájljai nem olvashatók.",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "Az importálás nem sikerült. Lásd a naplót.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST":
+    "Az importálási kérés nem érvényes.",
+  "next.refusal.REAUTH_REQUIRED": "Ehhez erősítse meg újra a jelszavát.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Telepítés vagy eltávolítás folyamatban.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Már telepítve van.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Nincs telepítve.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Ez a verzió nem választható.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Ez a verzió nem választható.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Az adatkönyvtár nem olvasható vagy nem írható.",
   "next.postProcessing.directory": "Szkriptkönyvtár",
-  "next.postProcessing.directoryNote":
-    "a szolgáltatás saját fájlrendszeréből olvasva",
   "next.postProcessing.directoryLabel": "Könyvtár",
-  "next.postProcessing.directoryHelp":
-    "Itt keresi a szkripteket. A Weaver soha nem tölti fel, nem szerkeszti és nem törli őket.",
   "next.postProcessing.change": "Módosítás",
   "next.postProcessing.script": "Szkript",
   "next.postProcessing.timeout": "Időtúllépés",
@@ -1558,28 +1498,17 @@ export const nextHu: LocaleDictionary = {
   "next.postProcessing.moveUp": "Feljebb",
   "next.postProcessing.moveDown": "Lejjebb",
   "next.postProcessing.adapter": "Adapter",
-  "next.postProcessing.discoveredEmpty":
-    "Nincs szkript. Tegyen egyet a szkriptkönyvtárba, majd frissítsen.",
+  "next.postProcessing.discoveredEmpty": "Nincs szkript.",
   "next.postProcessing.problems": "Nem beolvasható szkriptek",
   "next.postProcessing.changeDirTitle": "Szkriptkönyvtár módosítása",
   "next.postProcessing.changeDirConfirm": "Könyvtár módosítása",
   "next.postProcessing.changeDirBody":
     "Minden szkriptfeladat kikapcsol, mert az új könyvtárban egy név nem feltétlenül ugyanazt a szkriptet jelenti, amelyet beállítottak. A bennük mentett adatok megmaradnak. Egyetlen fájl sem változik a lemezen.",
   "next.postProcessing.events": "Eseményszkriptek és kimenetmegőrzés",
-  "next.postProcessing.eventsNote":
-    "egy letöltés sorbeli eseményei egyenként futnak",
   "next.postProcessing.eventTimeout": "Alapértelmezett eseményidőtúllépés",
-  "next.postProcessing.eventTimeoutHelp":
-    "Akkor használatos, ha egy sorhoz, átvizsgáláshoz, ütemezéshez vagy hírcsatornához tartozó szkriptfeladatnak nincs saját időtúllépése.",
   "next.postProcessing.fileEventInterval": "Fájlesemények időköze",
-  "next.postProcessing.fileEventIntervalHelp":
-    "Egy letöltés fájleseményei közötti legrövidebb idő. A 0 nem korlátozza őket; a -1 kikapcsolja őket. Közvetlen tárolású letöltésnél lehet, hogy nincs archívumfájl, amelyet egy szkript megvizsgálhatna.",
   "next.postProcessing.outputRuns": "Megőrzött futtatások letöltésenként",
-  "next.postProcessing.outputRunsHelp":
-    "Hány legutóbbi futtatás marad meg letöltésenként, illetve átvizsgálásonként, ütemezésenként vagy hírcsatornánként.",
   "next.postProcessing.outputFailedRuns": "Sikertelen futtatások megőrzése",
-  "next.postProcessing.outputFailedRunsHelp":
-    "E számon felül megőrzött sikertelen futtatások letöltésenként, hogy a hibák vizsgálhatók maradjanak.",
   "next.postProcessing.outputLoweringDeletes":
     "Ha csökkenti, mentéskor azonnal törlődnek minden letöltés régebbi futtatásai.",
   "next.postProcessing.outputTruncatedChip": "Csonkolva",
@@ -1587,22 +1516,16 @@ export const nextHu: LocaleDictionary = {
   "next.postProcessing.kindQueue": "Sor",
   "next.postProcessing.kindScan": "Átvizsgálás",
   "next.postProcessing.kindFeed": "Hírcsatorna",
+  "next.postProcessing.kindRule": "Szabály",
   "next.postProcessing.instances": "Feladatok",
-  "next.postProcessing.instancesNote":
-    "a minden kategóriára vonatkozó feladatok a kategória saját feladatai előtt futnak",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "a minden kategóriára vonatkozó feladatok csak akkor futnak, ha a kategóriának nincs saját feladata",
   "next.postProcessing.noInstances": "Még nincs feladat.",
   "next.postProcessing.createInstance": "Feladat hozzáadása",
   "next.postProcessing.chooseScript": "Szkript kiválasztása",
   "next.postProcessing.queueEvent": "Soresemény",
   "next.postProcessing.instanceName": "Feladat neve",
-  "next.postProcessing.instanceNameHelp": "Üresen a szkript nevét használja.",
   "next.postProcessing.inputs": "Bemenetek",
   "next.postProcessing.noInputs": "Ennek a feladatnak nincs bemenete.",
   "next.postProcessing.secret": "Titok",
-  "next.postProcessing.secretLinkHelp":
-    "Hivatkozás innen: Beállítások · Szkriptek · Titkok. A szkript futáskor megkapja az értékét; itt soha nem jelenik meg.",
   "next.postProcessing.chooseSecret": "Titok kiválasztása",
   "next.postProcessing.noSecret": "Nincs titok",
   "next.postProcessing.createSecret": "Új titok létrehozása…",
@@ -1620,8 +1543,6 @@ export const nextHu: LocaleDictionary = {
     "Ennek a feladatnak már van ilyen nevű bemenete.",
   "next.postProcessing.runPolicy": "Futtatás módja",
   "next.postProcessing.categories": "Kategóriák",
-  "next.postProcessing.categoriesHelp":
-    "Csak az ezekbe a kategóriákba tartozó letöltéseknél fut. Ha egyik sincs kiválasztva, minden kategóriánál fut.",
   "next.postProcessing.everyCategory": "Minden kategória",
   "next.postProcessing.noCategories": "Nincs meghatározott kategória",
   "next.postProcessing.runTimes": "Futtatási időpontok",
@@ -1629,10 +1550,6 @@ export const nextHu: LocaleDictionary = {
     "Adjon meg futtatási időpontot ennek a feladatnak, vagy kapcsolja be az induláskori futtatást.",
   "next.postProcessing.runTimeInvalid":
     "Nem időpont: {{time}}. Használja az ÓÓ:PP formátumot, vagy óránkénti futtatáshoz a *:PP formátumot.",
-  "next.postProcessing.runModeHelp":
-    "A blokkolóra minden más vár. Az „Indítás és továbblépés” elindul, és magától fejeződik be.",
-  "next.postProcessing.timeoutHelp":
-    "A 0 az alapértelmezést használja: utófeldolgozási szkriptnél egy nap, a többinél az alapértelmezett eseményidőtúllépés. A leghosszabb 7 nap.",
   "next.postProcessing.timeoutDefault": "Alapértelmezett",
   "next.postProcessing.enabledFor": "Engedélyezve: {{name}}",
   "next.postProcessing.headerDrift":
@@ -1644,8 +1561,6 @@ export const nextHu: LocaleDictionary = {
     "A mentett értékek megmaradnak, az új bemenetek alapértékkel kerülnek be, a fejlécben már nem szereplő bemenetek pedig kimaradnak. Az eseményindító nem változik.",
   "next.postProcessing.reapplied": "Újraalkalmazva a fejlécből: {{name}}",
   "next.postProcessing.setUpFromHeader": "Feladatok beállítása a fejlécből",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Feladatot hoz létre a szkript fejlécében megadott minden olyan eseményindítóhoz, amelyhez még nincs.",
   "next.postProcessing.setUpDone.one": "{{count}} feladat létrehozva: {{name}}",
   "next.postProcessing.setUpDone.other":
     "{{count}} feladat létrehozva: {{name}}",
@@ -1655,35 +1570,30 @@ export const nextHu: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Feladat törlése",
   "next.postProcessing.deleteBody":
     "A feladat törlődik, a hírcsatornákon elfoglalt helyével együtt. A szkriptfájl nem változik.",
-  "next.postProcessing.feedGroupNote":
-    "azokon a hírcsatornákon fut, amelyekhez csatolva van",
+  "next.postProcessing.unconfinedChip": "Homokozó nélkül",
+  "next.postProcessing.sandbox": "Homokozó",
+  "next.postProcessing.sandboxScripts": "Szkriptek futtatása homokozóban",
+  "next.postProcessing.requireSandbox": "Homokozó megkövetelése",
+  "next.postProcessing.sandboxFolders": "További mappák",
   "next.postProcessing.globalScriptsRun": "Globális szkriptek futtatása",
-  "next.postProcessing.globalScriptsRunHelp":
-    "A globális szkript saját kategória nélküli feladat, amely a kategória saját feladatai előtt fut. Ez határozza meg, hogy olyan letöltésnél is fut-e, amelynek kategóriájához vannak szkriptek.",
   "next.postProcessing.globalAlways": "Minden letöltésnél",
   "next.postProcessing.globalOnlyWithout": "Csak ha a kategóriának nincs saját",
   "next.postProcessing.test": "Teszt",
   "next.postProcessing.testTitle": "Teszt: {{name}}",
-  "next.postProcessing.testNote":
-    "A feladat mentett formájában, egyszer futtatva kitalált bemenetekkel. Abból, amit a szkript kér, semmi sem lesz végrehajtva.",
   "next.postProcessing.testStarting": "A teszt indítása…",
   "next.postProcessing.testRunning": "Fut",
   "next.postProcessing.testGone":
     "A szolgáltatásnál már nincs meg ez a tesztfuttatás.",
   "next.postProcessing.testInputs": "Szimulált bemenetek",
-  "next.postProcessing.testInputsNote":
-    "ehhez a futtatáshoz kitalálva · a feladat saját bemenetei kimaradnak",
   "next.postProcessing.testArguments": "Argumentumok",
   "next.postProcessing.testLog": "Futtatási napló",
   "next.postProcessing.testLogWaiting": "A szkript még nem írt ki semmit.",
   "next.postProcessing.testLogEmpty": "A szkript nem írt ki semmit.",
   "next.postProcessing.testCommands": "Amit a szkript kért",
-  "next.postProcessing.testCommandsNote": "egyik sem lett végrehajtva",
   "next.postProcessing.testCommandsTruncated":
     "A szkript többet kért, mint ami itt látható.",
   "next.postProcessing.testAgain": "Újrafuttatás",
   "next.postProcessing.cancelTest": "Teszt megszakítása",
-  "next.scriptRuns.note": "legújabb elöl",
   "next.scriptRuns.finished": "Befejezve",
   "next.scriptRuns.trigger": "Eseményindító",
   "next.scriptRuns.instance": "Szkriptfeladat",
@@ -1718,23 +1628,15 @@ export const nextHu: LocaleDictionary = {
   "next.providers.connections": "Kapcsolatok",
   "next.providers.transport": "Átvitel",
   "next.providers.role": "Szerep",
-  "next.providers.empty":
-    "Még nincs szolgáltató. A letöltéshez adjon hozzá egyet.",
+  "next.providers.empty": "Még nincs szolgáltató.",
   "next.providers.add": "Szolgáltató hozzáadása",
   "next.providers.enabledAria": "Engedélyezve: {{host}}",
   "next.providers.connection": "Kapcsolat",
   "next.providers.port": "Port",
   "next.providers.username": "Felhasználónév",
   "next.providers.password": "Jelszó",
-  "next.providers.passwordKeep": "Hagyja üresen a tárolt jelszó megtartásához.",
   "next.providers.enabled": "Engedélyezve",
-  "next.providers.killSwitchHelp":
-    "A szolgáltató kikapcsolva, teszteletlenül mentődik, semmilyen kimenő forgalom nem engedélyezett. Állítsa be az útvonalát a Hálózat alatt, majd engedélyezze itt.",
-  "next.providers.priority": "Prioritás",
-  "next.providers.priorityHelp":
-    "A kisebb szám elsőbbséget élvez. Az azonos számú szolgáltatók megosztják a sávszélességet. A nagyobb számúakat csak akkor használja, ha a korábbi csoportok nem tudják szolgáltatni a cikket; a foglalt kapcsolatok nem indítanak tartalékra váltást.",
-  "next.providers.backfillServerHelp":
-    "Csak azokat a cikkeket pótolja, amelyek a fő szervereken nincsenek meg. Soha nem használja, ha egy fő szerver nem működik vagy elutasítja a hitelesítő adatait.",
+  "next.providers.priority": "Prioritás (a legkisebb az első)",
   "next.providers.retention": "Megőrzési idő",
   "next.providers.days": "nap",
   "next.providers.unlimitedSpeed": "Korlátlan sebesség",
@@ -1760,7 +1662,7 @@ export const nextHu: LocaleDictionary = {
   "next.providers.usedSoFar": "Eddig felhasználva: {{size}}.",
   "next.rss.accept": "Elfogadás",
   "next.rss.reject": "Elutasítás",
-  "next.rss.sizeHelp": "Bájtban. Üresen nincs korlát.",
+  "next.rss.match": "Párosítás",
   "next.rss.sizeHelpValue": "Bájtban – {{size}}.",
   "next.rss.everyHours.one": "Óránként.",
   "next.rss.everyHours.other": "{{count}} óránként.",
@@ -1797,19 +1699,16 @@ export const nextHu: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Időköz",
   "next.rss.lastPoll": "Utolsó lekérdezés",
-  "next.rss.feedsEmpty":
-    "Nincs hírcsatorna. Adjon hozzá egyet, hogy a Weaver figyelje egy indexelő keresését.",
+  "next.rss.feedsEmpty": "Nincs hírcsatorna.",
   "next.rss.addFeed": "Hírcsatorna hozzáadása",
   "next.rss.poll": "Lekérdezés",
-  "next.rss.rules": "Szabályok",
-  "next.rss.rulesNote": "sorrendben alkalmazva, az első egyezés dönt",
+  "next.rss.rules": "Hírcsatorna szabályai",
   "next.rss.feed": "Hírcsatorna",
   "next.rss.action": "Művelet",
   "next.rss.order": "Sorrend",
   "next.rss.titleMatches": "Címegyezés",
   "next.rss.filesInto": "Kategória",
-  "next.rss.rulesEmpty":
-    "Nincs szabály. A Weaver a hírcsatorna által jelentett minden elemet elfogad.",
+  "next.rss.rulesEmpty": "Nincs szabály.",
   "next.rss.addRule": "Szabály hozzáadása",
   "next.rss.anything": "bármi",
   "next.rss.recentlySeen": "Nemrég látott",
@@ -1819,49 +1718,25 @@ export const nextHu: LocaleDictionary = {
   "next.rss.decisionColumn": "Döntés",
   "next.rss.size": "Méret",
   "next.rss.seen": "Látva",
-  "next.rss.seenEmpty":
-    "Még nincs látott elem. Az elemek egy hírcsatorna lekérdezése után jelennek meg itt.",
+  "next.rss.seenEmpty": "Még nincs látott elem.",
   "next.rss.clearHistory": "Előzmények törlése",
-  "next.rss.urlHelp":
-    "Az indexelő RSS- vagy Newznab-keresése, az API-kulcsával együtt.",
   "next.rss.enabled": "Engedélyezve",
-  "next.rss.killSwitchHelp":
-    "A hírcsatorna kikapcsolva mentődik, semmilyen kimenő forgalom nem engedélyezett. Állítsa be az útvonalát a Hálózat alatt, majd engedélyezze itt.",
   "next.rss.pollInterval": "Lekérdezési időköz",
   "next.rss.defaultCategory": "Alapértelmezett kategória",
-  "next.rss.defaultCategoryHelp":
-    "Ebbe a kategóriába kerül az elfogadott elem, ha egy szabály sem írja felül.",
   "next.rss.feedScripts": "Hírcsatorna-szkriptek",
-  "next.rss.feedScriptsHelp":
-    "A hírcsatorna által futtatott hírcsatorna-feladatok, ebben a sorrendben. Ha nincs ilyen, egy szkript sem fut rajta.",
   "next.rss.attachScript": "Hírcsatorna-feladat csatolása",
-  "next.rss.noFeedInstances":
-    "Még nincs hírcsatorna-feladat. Hozzon létre egyet a Szkriptek alatt.",
+  "next.rss.noFeedInstances": "Még nincs hírcsatorna-feladat.",
   "next.rss.defaultMetadata": "Alapértelmezett metaadatok",
-  "next.rss.defaultMetadataHelp":
-    "Soronként egy kulcs = érték, a hírcsatorna által sorba állított minden elemhez csatolva.",
   "next.rss.credentials": "Hitelesítő adatok",
-  "next.rss.credentialsNote": "nem kötelező · csak írhatóan tárolva",
   "next.rss.username": "Felhasználónév",
   "next.rss.password": "Jelszó",
-  "next.rss.passwordStored": "Tárolva. Hagyja üresen a megtartáshoz.",
   "next.rss.forgetPassword": "A tárolt jelszó elfelejtése",
-  "next.rss.orderHelp": "A kisebb számokat próbálja először.",
-  "next.rss.titleMatchesHelp":
-    "Reguláris kifejezés. Üresen minden címre illeszkedik.",
   "next.rss.feedCategories": "Hírcsatorna-kategóriák",
-  "next.rss.feedCategoriesHelp":
-    "Vesszővel elválasztott kategóriák, ahogy az indexelő jelöli őket. Üresen bármelyikre illeszkedik.",
   "next.rss.minSize": "Minimális méret",
   "next.rss.maxSize": "Maximális méret",
   "next.rss.fileInto": "Kategória",
-  "next.rss.fileIntoHelp":
-    "Felülírja a hírcsatorna alapértelmezett kategóriáját a szabály által elfogadott elemeknél.",
   "next.rss.metadata": "Metaadatok",
-  "next.rss.metadataHelp":
-    "Soronként egy kulcs = érték, a szabály által elfogadott elemekhez csatolva.",
   "next.rss.pollAll": "Összes lekérdezése",
-  "next.rss.newFeed": "új hírcsatorna",
   "next.rss.removeFeed": "Hírcsatorna eltávolítása",
   "next.rss.editRule": "Szabály szerkesztése",
   "next.rss.rule": "Szabály",
@@ -1884,8 +1759,6 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Mentéskor eltávolítva",
   "next.proxies.storedCleared":
     "A tárolt érték mentéskor törlődik. Ha inkább cserélné, írjon be újat.",
-  "next.proxies.typeLocked":
-    "A profil típusa nem változtatható. Másik típushoz adjon hozzá új profilt.",
   "next.inspector.removeFailed": "Nem sikerült eltávolítani ezt a letöltést.",
   "next.schedules.pauseWatchFolder":
     "Figyelt mappa átvizsgálásának szüneteltetése",
@@ -1921,10 +1794,7 @@ export const nextHu: LocaleDictionary = {
     "Sávszélesség-elosztás: Usenet {{usenet}}%, torrentek {{torrent}}%",
   "next.schedules.splitLifted": "Sávszélesség-elosztás: feloldás",
   "next.schedules.profile": "Hardverprofil",
-  "next.schedules.profileHelp":
-    "A következő profilszabályig érvényben marad. Csak azok a profilok választhatók, amelyeket ez a gép teljesíteni tud.",
   "next.system.kernels": "Számítási kernelek",
-  "next.system.kernelsNote": "leggyorsabb elöl · a kiemelt van használatban",
   "next.system.kernelLadder":
     "A könyvtár által választható kernelek, leggyorsabb elöl",
   "next.system.kernelPinned": "rögzítve: {{variable}}",
@@ -1965,15 +1835,12 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Teljesítmény",
   "next.firstRun.stepDone": "Kész",
   "next.firstRun.skipSetup": "Beállítás kihagyása",
+  "next.firstRun.skip": "Kihagyás",
   "next.firstRun.back": "Vissza",
   "next.firstRun.continue": "Tovább",
   "next.firstRun.saving": "Mentés…",
   "next.firstRun.provider.title": "Usenet-szolgáltató csatlakoztatása",
-  "next.firstRun.provider.body":
-    "A Weaver a szolgáltatója hírszervereiről tölt le. A szerver címét, portját és a bejelentkezési adatokat a szolgáltató üdvözlő e-mailjében vagy fiókoldalán találja.",
   "next.firstRun.provider.tls": "Titkosított kapcsolat (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Szinte minden szolgáltató kínálja. A szokásos port TLS-sel 563, anélkül 119.",
   "next.providers.certFingerprint": "SHA-256 ujjlenyomat: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Ennek a szervernek a tanúsítványa nem fedi le ezt: {{host}}. Erre szól: {{names}}. Csak akkor fogadja el, ha biztos benne, hogy ez a szolgáltatója szervere.",
@@ -1995,14 +1862,192 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.folders.saveFailed":
     "Nem sikerült menteni a mappákat: {{message}}",
   "next.firstRun.categories.title": "Kategóriák",
-  "next.firstRun.categories.body":
-    "A kategória saját mappát ad a letöltéseinek. A Weavernek letöltéseket küldő alkalmazások általában megneveznek egyet, például tv vagy movies.",
   "next.firstRun.categories.remove": "Eltávolítás: {{name}}",
   "next.firstRun.categories.saveFailed":
     "Nem sikerült menteni a kategóriát: {{message}}",
+  "next.firstRun.import.title": "Importálás",
+  "next.firstRun.import.limits": "Sebességkorlátok",
+  "next.firstRun.import.torrentSettings": "Torrentbeállítások",
+  "next.firstRun.import.alreadyAdded": "Már hozzáadva",
+  "next.firstRun.import.added": "Hozzáadva",
+  "next.firstRun.import.notAFolder": "Nem mappa",
+  "next.firstRun.import.scriptNotValid": "Nem érvényes",
+  "next.firstRun.import.scriptAmbiguous": "Több szkript",
+  "next.firstRun.import.pathMapFrom":
+    "Adja meg a kliens mappáját teljes elérési úttal, „..” nélkül.",
+  "next.firstRun.import.alreadySet": "Már be van állítva",
+  "next.firstRun.import.addScripts": "Importált szkriptek hozzáadása",
+  "next.firstRun.import.skip.queueOrHistory": "Várólista és előzmények",
+  "next.firstRun.import.skip.ownInterface": "Webes felület és API",
+  "next.firstRun.import.skip.notification": "Értesítések",
+  "next.firstRun.import.skip.noPlanField": "Nincs megfelelő beállítás",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Nincs megfelelő szkriptindító",
+  "next.firstRun.import.skip.incomplete": "Hiányos bejegyzések",
+  "next.firstRun.import.skip.ignoredByClient": "A kliens nem használja",
+  "next.firstRun.import.skip.notASetting": "Nem beállítás",
+  "next.firstRun.import.skip.unknownKey": "Ismeretlen beállítások",
+  "next.firstRun.import.skip.unsupportedValue": "Nem támogatott értékek",
+  "next.firstRun.import.setting.listenPort": "Figyelési port",
+  "next.firstRun.import.setting.ratioLimit": "Aránykorlát",
+  "next.firstRun.import.setting.seedingLimit": "Seedelési idő korlátja (perc)",
+  "next.firstRun.import.setting.inactiveSeedingLimit":
+    "Inaktív seedelési idő korlátja (perc)",
+  "next.firstRun.import.setting.limitAction": "Művelet a korlátnál",
+  "next.firstRun.import.setting.limitMatch": "Elérendő korlátok",
+  "next.firstRun.import.skip.externalCommand": "Külső parancsok",
+  "next.firstRun.import.skip.noWeaverSetting":
+    "Nincs ilyen beállítás a Weaverben",
+  "next.firstRun.import.refused.SERVER_NOT_VALID":
+    "A Weaver nem tudja használni ennek a szervernek a beállításait.",
+  "next.firstRun.import.refused.FOLDER_MISSING":
+    "A mappa nincs ezen a szerveren.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Az elérési út nem mappa.",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE": "A mappa nem olvasható.",
+  "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
+    "A Weaver egyetlen szkriptmappát használ, és egy másik lett mentve.",
+  "next.firstRun.import.refused.FOLDER_ALREADY_SET":
+    "A Weaverben másik mappa van beállítva, és az megmaradt.",
+  "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
+    "A Weaver nem tudja használni ezt a kategórianevet.",
+  "next.firstRun.import.refused.SCRIPT_MISSING":
+    "A szkript nincs a szkriptmappában.",
+  "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
+    "A szkriptmappában {{candidates}} szkriptnek van ilyen neve.",
+  "next.firstRun.import.refused.SCRIPT_NOT_VALID":
+    "A Weaver nem tudja használni ezt a szkriptet.",
+  "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
+    "A konfiguráció nem adja meg, melyik várólista-esemény futtatja a szkriptet.",
+  "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
+    "Egy szkriptfeladatnak egy eseményindítója van, és ez egy másikkal lett hozzáadva.",
+  "next.firstRun.import.refused.LISTEN_PORT_PINNED":
+    "A figyelési portot a környezet állítja be.",
+  "next.firstRun.import.invalid.NOT_BASE64": "A fájl nem érkezett meg épen.",
+  "next.firstRun.import.invalid.NOT_UTF8": "A fájl nem UTF-8 szöveg.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "Egy sor túl hosszú.",
+  "next.firstRun.import.invalid.NEWER_VERSION":
+    "A fájl a kliens újabb verziójából származik.",
+  "next.firstRun.import.invalid.MALFORMED":
+    "A fájl nem érvényes konfigurációs fájl.",
+  "next.firstRun.import.invalid.SECTION_TOO_DEEP":
+    "A szakaszok túl mélyen vannak egymásba ágyazva.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Egy név túl hosszú.",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS":
+    "A fájlban túl sok beállítás van.",
+  "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
+    "Egy másokra hivatkozó érték túl hosszúra nő.",
+  "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
+    "A kategóriafájl nem érvényes JSON.",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
+    "A fájlban túl sok szerver van.",
+  "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
+    "A fájlban túl sok kategória van.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
+    "A fájlban túl sok szkript van.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
+    "A fájlban túl sok szkriptopció van.",
+  "next.firstRun.import.atLine": "{{line}}. sor: {{reason}}",
+  "next.torrentImport.title": "Importálás",
+  "next.torrentImport.pathMap": "Útvonal-leképezés",
+  "next.torrentImport.usable": "Használható",
+  "next.torrentImport.notMapped": "Nincs leképezve",
+  "next.torrentImport.finalNotKnown": "A végleges mappa nem ismert",
+  "next.torrentImport.categoryUnknown": "Nincs a Weaverben",
+  "next.torrentImport.noMetadata": "Nincsenek metaadatok",
+  "next.torrentImport.unfinishedNames": "Átnevezendő fájlok: {{count}}",
+  "next.torrentImport.goalMet": "Cél teljesítve: {{action}}",
+  "next.torrentImport.selected": "Kijelölve",
+  "next.torrentImport.selectNone": "Kijelölés törlése",
+  "next.torrentImport.progress": "{{done}} / {{total}}",
+  "next.torrentImport.none": "Nincs .fastresume fájl ebben a mappában",
+  "next.torrentImport.fileUnreadable":
+    "A fájl nem olvasható. Válassza ki újra a mappát.",
+  "next.torrentImport.pathMapFrom":
+    "Adja meg a qBittorrent mappáját teljes elérési úttal, „..” nélkül.",
+  "next.torrentImport.pathMapTo":
+    "Adja meg az ezen a szerveren lévő mappát teljes elérési úttal, „..” nélkül.",
+  "next.torrentImport.invalid.NOT_BENCODE": "A fájl nem qBittorrent-fájl.",
+  "next.torrentImport.invalid.NOT_A_DICTIONARY":
+    "A fájl nem tartalmazza egy torrent adatait.",
+  "next.torrentImport.invalid.TOO_DEEP":
+    "A fájl túl mélyen van egymásba ágyazva.",
+  "next.torrentImport.invalid.TOO_MANY":
+    "A fájlban több bejegyzés van, mint amennyit a Weaver beolvas.",
+  "next.torrentImport.invalid.MISSING_KEY": "A fájlból hiányzik egy érték.",
+  "next.torrentImport.invalid.WRONG_TYPE": "A fájlban egy érték típusa hibás.",
+  "next.torrentImport.invalid.NOT_UTF8": "A fájlban nem UTF-8 szöveg van.",
+  "next.torrentImport.invalid.INVALID_VALUE":
+    "A fájlban egy érték nem érvényes.",
+  "next.torrentImport.invalid.INFO_HASH_MISMATCH":
+    "A .fastresume és a .torrent fájl különböző torrentekhez tartozik.",
+  "next.torrentImport.refused.STILL_REMOVING":
+    "A Weaver még eltávolítja ezt a torrentet.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Egyetlen útvonal-leképezés sem fedi le a mappáját.",
+  "next.torrentImport.refused.FINAL_NOT_MAPPED":
+    "Egyetlen útvonal-leképezés sem fedi le a végleges mappáját.",
+  "next.torrentImport.refused.FOLDER_MISSING":
+    "A mappája nincs ezen a szerveren.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Az elérési útja nem mappa.",
+  "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
+    "Egy fájl prioritását a Weaver nem ismeri.",
+  "next.torrentImport.refused.INVALID_NAME":
+    "Egy fájl nevét a Weaver nem tudja használni.",
+  "next.torrentImport.refused.NAME_TAKEN":
+    "Egy fájl nem nevezhető át: a név foglalt.",
+  "next.torrentImport.refused.LINKED_PATH":
+    "Egy átnevezendő fájl hivatkozott mappában van.",
+  "next.torrentImport.refused.SHARED_FILE":
+    "Egy másik torrent használ egy átnevezendő fájlt.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Egy fájlt nem sikerült átnevezni.",
+  "next.torrentImport.refused.EXECUTABLE_FILE":
+    "Futtatható fájlt tartalmaz, amelyet a beállítások elutasítanak.",
+  "next.torrentImport.refused.UNNAMED": "A torrentnek nincs neve.",
+  "next.torrentImport.refused.FILES_LEAVING":
+    "A fájljai eltávolítása egy másik torrenttel együtt folyamatban van.",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "A torrentek ki vannak kapcsolva.",
+  "next.torrentImport.refused.INVALID_TORRENT": "A torrent nem érvényes.",
+  "next.torrentImport.refused.STOPPING": "A Weaver leáll.",
+  "next.torrentImport.refused.FAILED":
+    "Az importálás nem sikerült. Lásd a naplót.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Jelentkezzen be újra.",
+  "next.torrentImport.access.INVALID_API_KEY": "Az API-kulcs nem érvényes.",
+  "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
+    "A böngésző-munkamenetet nem sikerült ellenőrizni. Töltse be újra az oldalt.",
+  "next.torrentImport.access.FORBIDDEN": "Rendszergazdai hozzáférés szükséges.",
+  "next.firstRun.import.schedule.serverOn": "Szerver bekapcsolása",
+  "next.firstRun.import.schedule.serverOff": "Szerver kikapcsolása",
+  "next.firstRun.import.schedule.everyHour": "Minden órában :{{minute}}-kor",
+  "next.firstRun.import.schedule.resumeAll": "Összes folytatása",
+  "next.firstRun.import.schedule.scanWatchFolder": "Figyelt mappa átvizsgálása",
+  "next.firstRun.import.schedule.removeFailed":
+    "Sikertelen letöltések és fájljaik eltávolítása",
+  "next.firstRun.import.schedule.removeCompleted":
+    "Befejezett letöltések eltávolítása az előzményekből",
+  "next.firstRun.import.schedule.fetchFeeds": "RSS-hírcsatornák lekérése",
+  "next.firstRun.import.schedule.noWeaverAction":
+    "Nincs ilyen művelet a Weaverben",
+  "next.firstRun.import.schedule.serverNotSaved": "Szerver nincs hozzáadva",
+  "next.firstRun.import.schedule.scriptNotValid": "A szkript nem érvényes",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Több szkript",
+  "next.firstRun.import.schedule.scriptMissing": "Hiányzó szkript",
+  "next.firstRun.import.refused.NO_WEAVER_ACTION":
+    "A Weavernek nincs olyan művelete, amely ezt végzi.",
+  "next.firstRun.import.refused.SERVER_NOT_SAVED":
+    "A szerver nincs mentve a Weaverben.",
+  "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
+    "A fájlban túl sok ütemezés van.",
+  "next.firstRun.interests.title": "Mi érdekli?",
+  "next.firstRun.network.title": "Proxyk, VPN és útvonalak",
+  "next.firstRun.trackers.title": "Privát trackerek",
+  "next.firstRun.gate.now": "Beállítás most",
+  "next.firstRun.addAnother": "Még egy hozzáadása",
+  "next.firstRun.torrentImport.title": "Torrentek importálása",
+  "next.firstRun.scripts.saveFailed":
+    "Nem sikerült menteni a szkripteket: {{message}}",
   "next.firstRun.done.title": "Minden kész",
-  "next.firstRun.done.body":
-    "Az első letöltés elindításához adjon hozzá egy NZB-t. Itt mindent később is módosíthat a Beállításokban.",
   "next.firstRun.done.providers": "Szolgáltatók",
   "next.firstRun.done.noProvider":
     "Még nincs. Letöltés előtt adjon hozzá egyet a Beállításokban.",
@@ -2013,14 +2058,9 @@ export const nextHu: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Teljesítmény",
   "next.performance.profile": "Hardverprofil",
-  "next.performance.body": "Válassza ki a teljesítményprofilt.",
   "next.performance.efficient": "Takarékos",
   "next.performance.balanced": "Kiegyensúlyozott",
   "next.performance.performance": "Teljesítmény",
-  "next.performance.efficientBody": "Kíméli az erőforrásokat.",
-  "next.performance.balancedBody":
-    "Egyensúly a sebesség és az erőforrások között.",
-  "next.performance.performanceBody": "A sebességre optimalizálva.",
   "next.performance.recommendedTag": "Ajánlott",
   "next.performance.factDecodeMemory": "{{size}} memória 7z-dekódoláshoz",
   "next.performance.factThreads":
@@ -2028,8 +2068,6 @@ export const nextHu: LocaleDictionary = {
   "next.performance.factDownloads": "legfeljebb {{count}} letöltés egyszerre",
   "next.performance.detected":
     "Ajánlott erre a gépre: {{memory}} RAM, {{cores}} mag.",
-  "next.performance.timing":
-    "A módosítások a következő induló letöltésre vagy kicsomagolásra vonatkoznak; a már futó munka az induláskori beállításokkal fejeződik be.",
   "next.performance.notConfirmed":
     "Az ajánlott profil fut, még nincs megerősítve.",
   "next.performance.scheduled":
@@ -2078,12 +2116,7 @@ export const nextHu: LocaleDictionary = {
   "next.schedules.trackQuota": "Kvótamérés",
   "next.schedules.trackServers": "Szerverek",
   "next.schedules.trackOneShot": "Egyszeri műveletek",
-  "next.schedules.scriptTimeHelp":
-    "Helyi idő. ÓÓ:PP, vagy óránkénti futtatáshoz *:PP; többet vesszővel válasszon el.",
   "next.schedules.runAtStartup": "Futtatás induláskor is",
-  "next.schedules.trackNote":
-    "helyi idő · a csoport következő szabályáig érvényes",
-  "next.schedules.oneShotNote": "helyi idő · minden alkalommal egyszer fut",
   "next.schedules.deleteFilesOf": "{{kind}}: fájlok törlése is",
   "next.schedules.hourly": "Óránként",
   "next.schedules.minute": "Perc az órán belül",
@@ -2095,18 +2128,6 @@ export const nextHu: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Befejezett",
   "next.schedules.pruneCancelled": "Megszakított",
   "next.schedules.deleteFiles": "Fájlok törlése is",
-  "next.schedules.oneShotHelp":
-    "A leállás alatt elmaradt futtatások kimaradnak.",
-  "next.schedules.multipleTimesHelp":
-    "Nem kötelező, vesszővel elválasztva. Ezek felváltják a fenti egyetlen időpontot.",
-  "next.schedules.pauseAllHelp":
-    "Szünetelteti a letöltéseket, a figyelt mappa átvizsgálását és az RSS-t. A folytatás feloldja a visszatartást. Az utófeldolgozás folytatódik.",
-  "next.schedules.postHelp":
-    "A futó munka befejeződik; az új ellenőrzés, javítás, kicsomagolás, áthelyezés és szkript a folytatásig vár.",
-  "next.schedules.serverHelp":
-    "Kapcsolatteszt nélkül menti az aktív jelzőt, és minden szerver kapcsolatait újratölti.",
-  "next.schedules.quotaHelp":
-    "A nem mért forgalom megjelenik a statisztikában, de soha nem számít bele a korlátba. A beállított korlát nem változik.",
   "next.schedules.pruneWarning":
     "A befejezett előzmények tisztítása megszünteti a duplikátumvédelmet.",
   "next.schedules.pruneFilesWarning":
@@ -2115,16 +2136,11 @@ export const nextHu: LocaleDictionary = {
   "next.backup.customPath": "Egyéni mentési útvonal",
   "next.backup.saveStorage": "Tárolási útvonal mentése",
   "next.backup.automatic": "Automatikus biztonsági mentések",
-  "next.backup.retention":
-    "Három mentést őriz meg ebből a verzióból és egyet az előzőből. A kézi mentések törlésig megmaradnak.",
   "next.backup.verifyAccountPassword":
     "A folytatáshoz erősítse meg fiókja jelszavát. Ez a bejelentkezési jelszava, nem az archívum titkosítási kulcsa.",
   "next.backup.autoEnabled": "Automatikus biztonsági mentések engedélyezése",
   "next.backup.dailyTime": "Napi időpont (helyi)",
   "next.backup.autoKey": "Automatikus mentés kulcsa",
-  "next.backup.keyPresent": "Van tárolt kulcs. A cseréhez adjon meg újat.",
-  "next.backup.keyAbsent":
-    "Engedélyezés előtt állítson be legalább 8 nem szóköz karakterből álló kulcsot.",
   "next.backup.clearKey": "Automatikus mentés kulcsának törlése",
   "next.backup.nextRun": "Következő futtatás",
   "next.backup.notScheduled": "Nincs ütemezve",
@@ -2147,6 +2163,8 @@ export const nextHu: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Mentve",
   "next.networking.killSwitch": "Kill switch",
+  "next.networking.killSwitchNew":
+    "Mentés kikapcsolva, bekapcsolt kill switch-csel",
   "next.networking.requestFailed": "A kérés sikertelen",
   "next.networking.loadFailed":
     "A hálózati beállításokat nem sikerült betölteni",
@@ -2281,8 +2299,49 @@ export const nextHu: LocaleDictionary = {
     "I2P-proxyt csak torrentútvonal használhat.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
+  "next.i2p.fetch.unreachable":
+    "A kimenő útvonal nem érte el az I2P kezdőlistát.",
+  "next.i2p.fetch.notPublished": "Az I2P kezdőlista nincs közzétéve.",
+  "next.i2p.fetch.status":
+    "Az I2P kezdőlista kiszolgálója váratlan HTTP-állapottal válaszolt.",
+  "next.i2p.fetch.signature":
+    "Az I2P kezdőlista aláírás-ellenőrzése sikertelen.",
+  "next.i2p.fetch.older":
+    "A felkínált I2P kezdőlista régebbi annál, amelyet ez a Weaver már látott.",
+  "next.i2p.conflict.changeInProgress":
+    "Az I2P-útválasztó egy másik módosítása még folyamatban van. Próbálja újra, ha befejeződött.",
+  "next.i2p.conflict.stopping":
+    "Az I2P-útválasztó leáll. Próbálja újra a Weaver újraindítása után.",
+  "next.i2p.route.noPath":
+    "Egyetlen mentett útvonal sem végződik engedélyezett, beépített I2P-t használó proxyban.",
+  "next.i2p.route.pathsDiffer":
+    "Minden beépített I2P-t használó proxyt ugyanazon az úton kell elérni.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "A nyilvános végpont megtalálásához közvetlen út kell egy engedélyezett kimeneten.",
+  "next.i2p.route.listenPortDiffers":
+    "Közvetlen úton a figyelő portnak a nyilvános végpont portjának kell lennie.",
+  "next.i2p.route.endpointNotPublic":
+    "A nyilvános végpontnak nyilvános címnek kell lennie, nem privilegizált porttal.",
+  "next.i2p.route.pathDisabled":
+    "A beépített I2P út kimenete vagy egy rajta lévő proxy ki van kapcsolva vagy törölve lett.",
+  "next.i2p.route.exitUnfit":
+    "A beépített I2P út utolsó proxyja nem tudja hordozni a nyilvános végpontot.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Az I2P-útválasztó DNS-profilja nem találja a proxyk címét.",
+  "next.i2p.route.endpointMissing":
+    "A közzétett továbbítóhoz nyilvános végpont kell.",
+  "next.i2p.route.endpointStale":
+    "A nyilvános végpontot egy másik úthoz mentették.",
+  "next.i2p.route.familyDiffers":
+    "A nyilvános végpont címcsaládja nem a továbbítóé.",
+  "next.i2p.route.firewalled":
+    "Tűzfal mögötti útválasztó nem tehet közzé továbbítót.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Ebben a Weaverben nincs beépített I2P-router.",
+    "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Minden beépített I2P-t használó proxynak ugyanazt a kimenetet, proxyláncot és indítási DNS-profilt kell használnia.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS-források elfogadása előtt válasszon DNS-profilt az I2P-útválasztóhoz.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Az I2P-proxy nem fogad hitelesítő adatokat.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2367,6 +2426,8 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrentteszt csak torrentútvonalon futtatható.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "A torrentek ki vannak kapcsolva.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "A sebességtesztek a clearnetre mennek, ez az útvonal csak az I2P-t éri el.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Legalább egy ág maradjon működésben.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2468,14 +2529,10 @@ export const nextHu: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} kapcsolat",
   "next.networking.flow.holding.other": "{{count}} kapcsolat",
   "next.networking.flow.parked": "{{count}} parkolva",
-  "next.networking.flow.expandGroup":
-    "Nyisson meg egy kimenetcsoportot az ágai megtekintéséhez.",
   "next.networking.flow.noLegs":
     "Adjon hozzá szervert vagy hírcsatornát az útvonala megtekintéséhez.",
   "next.networking.flow.waiting": "Várakozás élő mintára",
   "next.networking.flow.emptyTitle": "Még nincs mit megjeleníteni",
-  "next.networking.flow.emptyBody":
-    "Adjon hozzá szervert vagy RSS-hírcsatornát, hogy lássa, hol lépnek ki a kapcsolatai.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} nyitva · {{opening}} nyílik · cél: {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Célrögzítés",
@@ -2498,13 +2555,10 @@ export const nextHu: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "Törli ezt: {{name}}? Az ezt használó útvonalakat előbb módosítani kell.",
   "next.networking.egress.section": "Kimenet",
-  "next.networking.egress.newNote": "ahol a kapcsolatok elhagyják ezt a gépet",
   "next.networking.egress.empty": "Még nincs kimenő interfész.",
   "next.networking.egress.name": "Név",
   "next.networking.egress.bindingColumn": "Kötés / élő címek",
   "next.networking.egress.binding": "Kötés",
-  "next.networking.egress.bindingHelp":
-    "Kötés egy megnevezett interfészhez vagy egyetlen forráscímhez.",
   "next.networking.egress.health": "Állapot",
   "next.networking.egress.limit": "Korlát",
   "next.networking.egress.interface": "Interfész",
@@ -2545,7 +2599,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Ez kényszerítve megszakít minden torrentet, ami privát trackereken hit and run (H&R) bejegyzést okozhat.",
   "next.torrents.offStopNow": "Minden torrenttevékenység leállítása most",
-  "next.torrents.offStopNowNote": "Minden torrent azonnal leáll.",
+  "next.torrents.offStopNowWarning": "Minden torrent azonnal leáll.",
   "next.torrents.stopNow": "Leállítás most",
   "next.torrents.finishAllForced":
     "A kényszerített vagy seedelési korlát nélküli torrent a „Leállítás most” parancsig seedel.",
@@ -2559,31 +2613,24 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Véletlenszerű",
   "next.torrents.encryption": "Titkosítás",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Peerek keresése a DHT-n. Kikapcsolva egy torrent sem használja, akármit mond a trackerszabálya.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Peerlisták cseréje a csatlakozott peerekkel. Kikapcsolva egy torrent sem használja, akármit mond a trackerszabálya.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Peerek keresése a helyi hálózaton. Kikapcsolva egy torrent sem használja, akármit mond a trackerszabálya.",
   "next.torrents.offGlobally": "Globálisan kikapcsolva",
   "next.torrents.encryptionOff": "Ki",
   "next.torrents.encryptionAllowed": "Engedélyezett",
   "next.torrents.encryptionPreferred": "Előnyben részesített",
   "next.torrents.encryptionAlways": "Mindig",
   "next.torrents.maxActiveDownloads": "Aktív letöltések legnagyobb száma",
+  "next.torrents.dontCountSlowTorrents": "Lassú torrentek nem számítanak",
+  "next.torrents.slowDownloadRate": "Lassú letöltési sebesség",
+  "next.torrents.slowInactiveTimer": "Lassú torrent időzítő",
   "next.torrents.maxPeers": "Peerek torrentenként",
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Speciális",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Csatlakozás a WebTorrent-partnerekhez WebSocket-trackereken keresztül.",
   "next.torrents.stunServer": "STUN-kiszolgáló",
-  "next.torrents.stunServerHelp":
-    "Adja meg a címet gépnév:port formátumban, vagy hagyja üresen a STUN kikapcsolásához. A kiszolgáló látja az útvonal nyilvános IP-címét.",
   "next.torrents.preferDownloading": "Előnyben letöltés közben",
   "next.torrents.preferSeeding": "Előnyben seedelés közben",
   "next.torrents.connectionsLimit": "Globális kapcsolatok",
@@ -2595,11 +2642,18 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Privilegizált portokon lévő peerek blokkolása",
   "next.torrents.connectionSpeed": "Kimenő kapcsolatok másodpercenként",
+  "next.torrents.tcpSendBuffer": "TCP küldési puffer",
   "next.torrents.multipleConnectionsPerIp": "Több kapcsolat IP-címenként",
   "next.torrents.stopTrackerTimeout": "Tracker leállítási időtúllépése",
   "next.torrents.dhtBootstrapNodes": "DHT-indítócsomópontok",
   "next.torrents.unpack": "Kicsomagolás",
   "next.torrents.unpackInherit": "Öröklés",
+  "next.torrents.contentLayout": "Tartalom elrendezése",
+  "next.torrents.layoutWeaver": "Weaver-mappa",
+  "next.torrents.layoutOriginal": "Eredeti",
+  "next.torrents.layoutSubfolder": "Almappa létrehozása",
+  "next.torrents.layoutNoSubfolder": "Ne hozzon létre almappát",
+  "next.torrents.incompleteDir": "Befejezetlenek mappája",
   "next.torrents.portInvalid": "A port 1 és 65535 között lehet.",
   "next.torrents.saveFailed": "Nem sikerült menteni a torrentbeállításokat.",
   "next.torrents.trackerRules": "Trackerszabályok",
@@ -2610,18 +2664,12 @@ export const nextHu: LocaleDictionary = {
     "Az ettől a trackertől származó torrentekre a kategóriájuk seedelési szabálya, vagy a globális vonatkozik.",
   "next.torrents.trackerRuleName": "Név",
   "next.torrents.trackerRuleHosts": "Gazdagépek",
-  "next.torrents.trackerRuleHostsNote":
-    "Egy torrentre akkor vonatkozik ez a szabály, ha valamelyik trackere bejelölt gazdagépen van. A módosítások azonnal érvényesek, a már meglévő és az új torrentekre is.",
   "next.torrents.trackerRuleHostUnder": "és minden alatta lévő gazdagép",
   "next.torrents.trackerRuleHostOnly": "csak ez a gazdagép",
   "next.torrents.trackerRuleHostLocked": "{{name}} trackerfájlja állította be",
   "next.torrents.trackerRuleHostAdd": "Hozzáadás",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Adjon hozzá legalább egy gazdagépet.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Privát torrent: minden megnevezett trackere be van jelölve.",
-  "next.torrents.trackerRuleFilePublic":
-    "Nyilvános torrent: csak a fő trackere van bejelölve. Jelölje be a többit, amelyre a szabálynak vonatkoznia kell.",
   "next.torrents.trackerRuleHostKnown": "Ismert",
   "next.torrents.trackerRuleHostCustom": "Egyéni",
   "next.torrents.trackerRuleHostFile": "Torrentfájl",
@@ -2638,8 +2686,6 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Privát tracker",
   "next.torrents.trackerRulePublic": "Nyilvános tracker",
   "next.torrents.trackerRuleAdvanced": "Speciális beállítások",
-  "next.torrents.trackerRuleCovers":
-    "Minden olyan torrentre vonatkozik, amelynek trackere bejelölt gazdagépen van, és ezután a torrent összes trackerére és peerjére.",
   "next.torrents.trackerRuleEffective": "Tényleges érték: {{value}}",
   "next.torrents.trackerRuleGoalInherited":
     "A globális seedelési beállításokból",
@@ -2722,6 +2768,13 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Peerek kérése a trackerektől, a DHT-tól és az LSD-től",
   "next.torrents.stated.FETCH_WAITING": "Nincs peer a trackerektől",
+  "next.torrents.stated.COPY_FAILED":
+    "Leállítva: egy fájl adatait nem sikerült átmásolni",
+  "next.torrents.stated.LINKED_FILES": "Leállítva: más torrenttel közös fájlok",
+  "next.torrents.stated.LISTED_FILES":
+    "Leállítva: egy másik torrenté ugyanez a fájl",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Várakozik: más torrentnél is megvannak-e a fájlok",
   "next.torrents.routesEmpty": "Nincs útvonal.",
   "next.seeding.ratioGoal": "Aránycél",
   "next.seeding.seedTimeGoal": "Seedelési időcél",
@@ -2749,6 +2802,7 @@ export const nextHu: LocaleDictionary = {
   "next.categories.torrentRoute": "Egyéni hálózati útvonal torrentekhez",
   "next.categories.routeOwn": "Szerkesztés az Útvonalak alatt",
   "next.networking.defaultTorrent": "Alapértelmezett torrent",
+  "next.networking.shareDiscovery": "SMB-szerverek keresése",
   "next.networking.deletedRoute": "egy törölt útvonal",
   "next.networking.torrentCategory": "[Kategória] {{name}}",
   "next.networking.torrentTracker": "[Trackerszabály] {{name}}",
@@ -2810,17 +2864,12 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.renamed": "Átnevezve",
   "next.torrent.useOriginalName": "Eredeti név használata",
   "next.torrent.originalName": "Eredeti: {{name}}",
-  "next.torrent.nameHelp":
-    "A név, amellyel a torrent megjelenik. Fájl vagy mappa nem változik.",
   "next.torrent.folder": "Mappa",
-  "next.torrent.folderHelp": "A torrent saját mappája, a helyén átnevezve.",
   "next.torrent.folders": "Mappák",
   "next.torrent.renameFolder": "Mappa átnevezése",
   "next.torrent.renameFile": "Átnevezés: {{name}}",
   "next.torrent.renameFileTitle": "Fájl átnevezése",
   "next.torrent.path": "Útvonal",
-  "next.torrent.pathHelp":
-    "A torrent mappáján belül, a részeit / választja el.",
   "next.torrent.originalPath": "Eredeti: {{path}}",
   "next.torrent.useOriginalPath": "Eredeti útvonal használata",
   "next.torrent.noCategory": "Nincs",
@@ -2875,6 +2924,45 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Letiltva",
   "next.torrent.tracker.TRACKER_ERROR": "Trackerhiba",
   "next.torrent.tracker.UNREACHABLE": "Nem elérhető",
+  "next.torrent.tracker.UNSUPPORTED": "Nem támogatott",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "A tracker nem érhető el I2P-n",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "A tracker I2P lease setje nem használható",
+  "next.torrent.trackerI2pCause.noTunnels": "Nincs I2P-alagút",
+  "next.torrent.trackerI2pCause.nameUnknown": "Ismeretlen I2P-név",
+  "next.torrent.trackerI2pCause.nameInvalid": "Nem I2P-név",
+  "next.torrent.trackerI2pCause.sessionStarting": "Az I2P-munkamenet indul",
+  "next.torrent.trackerI2pCause.noSession": "Nincs I2P-munkamenet",
+  "next.torrent.trackerI2pCause.routerStopped": "Az I2P-útválasztó nem fut",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Az I2P-útválasztó nem tudott elindulni",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Az I2P-útválasztónak nincsenek indítóforrásai",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Az I2P-útválasztó indítóforrásai érvénytelenek",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Az I2P-útválasztó indítása sikertelen",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Az I2P-útválasztó identitása nem olvasható",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Az I2P-útválasztónak nincs átvitele",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Az I2P-útválasztó tárolója nem érhető el",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Az I2P-útválasztó a kapacitása határán",
+  "next.torrent.trackerI2pCause.namesFull": "Az I2P-névtábla megtelt",
+  "next.torrent.trackerI2pCause.portInUse": "Az I2P-datagramport foglalt",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Az I2P-munkamenet beállításai nem elfogadottak",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "A véletlenforrás hibát adott",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP nem támogatott ezen az I2P-útvonalon",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS nem támogatott I2P-n",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Túl nagy I2P-datagram",
+  "next.torrent.trackerI2pCause.samUnreachable": "A SAM-híd nem érhető el",
+  "next.torrent.trackerI2pCause.samError": "SAM-híd hiba",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Hozzáadott",
   "next.torrent.addTrackers": "Trackerek hozzáadása",
@@ -2892,6 +2980,8 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} peer",
   "next.torrent.peerCount.other": "{{count}} peer",
   "next.torrent.ban": "Kitiltás",
+  "next.torrent.addPeers": "Peerek hozzáadása",
+  "next.torrent.peerAddresses": "Peer-címek",
   "next.torrent.peerClient": "Kliens",
   "next.torrent.peerConnection": "Kapcsolat",
   "next.torrent.priority.IGNORED": "Kihagyva",
@@ -2911,12 +3001,121 @@ export const nextHu: LocaleDictionary = {
   "next.addNzb.link": "Hivatkozás",
   "next.addNzb.paused": "Hozzáadás szüneteltetett állapotban",
   "next.addNzb.existingDir": "Folytatás innen",
+  "next.crossSeed.matchMode": "Cross-seed párosítás",
+  "next.crossSeed.match.STRICT": "Szigorú",
+  "next.crossSeed.match.FLEXIBLE": "Rugalmas",
+  "next.crossSeed.match.PARTIAL": "Részleges",
+  "next.crossSeed.addAs": "Hozzáadás cross-seedként",
+  "next.crossSeed.source": "Cross-seed forrása",
+  "next.crossSeed.origin": "Eredet",
+  "next.crossSeed.linkKind": "Hivatkozás típusa",
+  "next.crossSeed.link.CLONED": "Klón",
+  "next.crossSeed.link.HARD_LINKED": "Merev hivatkozás",
+  "next.crossSeed.link.COPIED": "Másolat",
+  "next.crossSeed.link.IN_PLACE": "Helyben",
+  "next.crossSeed.count.one": "{{count}} cross-seed",
+  "next.crossSeed.count.other": "{{count}} cross-seed",
+  "next.crossSeed.state.FETCHING": "Lekérés",
+  "next.crossSeed.state.FETCHED": "Lekérve",
+  "next.crossSeed.attempts": "Próbálkozások",
+  "next.crossSeed.route": "Cross-seed keresés",
+  "next.crossSeed.search": "Keresés az indexelőkön",
+  "next.crossSeed.indexers": "Indexelők",
+  "next.crossSeed.indexer": "Indexelő",
+  "next.crossSeed.announce": "Bejelentés",
+  "next.crossSeed.addIndexer": "Indexelő hozzáadása",
+  "next.crossSeed.removeIndexer": "Indexelő eltávolítása",
+  "next.crossSeed.indexersEmpty": "Nincs indexelő.",
+  "next.crossSeed.removeIndexerBody": "A rajta végzett keresések elvesznek.",
+  "next.crossSeed.lastSweep": "Utolsó átnézés",
+  "next.crossSeed.snoozedUntil": "Szünetel eddig: {{time}}",
+  "next.crossSeed.clearKey": "Tárolt kulcs törlése",
+  "next.crossSeed.status.OK": "Válaszol",
+  "next.crossSeed.status.KEY_SEALED": "A tárolt kulcs nem olvasható",
+  "next.crossSeed.status.RATE_LIMITED": "Túl sok kérés",
+  "next.crossSeed.status.ROUTES_CHANGING": "Az útvonalak változnak",
+  "next.crossSeed.status.NAME_UNRESOLVED": "A név nem oldható fel",
+  "next.crossSeed.status.ADDRESS_REFUSED": "A cím nem engedélyezett",
+  "next.crossSeed.status.TLS_FAILED": "TLS-hiba",
+  "next.crossSeed.status.CONNECTION_FAILED": "A kapcsolódás sikertelen",
+  "next.crossSeed.status.BAD_URL": "Érvénytelen URL",
+  "next.crossSeed.status.UNAUTHORIZED": "Az API-kulcs elutasítva",
+  "next.crossSeed.status.TOO_LARGE": "A válasz túl nagy",
+  "next.crossSeed.status.NOT_TORZNAB": "Nem Torznab-válasz",
+  "next.crossSeed.status.REFUSED": "Az indexelő elutasította",
+  "next.crossSeed.status.NO_SEARCH": "Nem kínál keresést",
+  "next.crossSeed.empty": "Nincs cross-seed tevékenység.",
+  "next.crossSeed.decision.ADDED": "Hozzáadva",
+  "next.crossSeed.decision.ADDED_PARTLY": "Hozzáadva, letölti a többit",
+  "next.crossSeed.decision.ADDED_WAITING": "Hozzáadva, folytatásra vár",
+  "next.crossSeed.decision.ALREADY_HELD": "Már itt van",
+  "next.crossSeed.decision.NO_SIZE_ALIKE": "Nincs ekkora torrent",
+  "next.crossSeed.decision.NOTHING_ALIKE": "Nincs torrent ilyen fájllal",
+  "next.crossSeed.decision.NO_MATCH": "A fájlok nem egyeznek",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Túl sok hiányzik",
+  "next.crossSeed.decision.NOT_PROVEN": "A fájlok egyezése nem bizonyított",
+  "next.crossSeed.decision.NOT_PLACED": "A fájlok nem kapcsolhatók össze",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Egy hiányzó fájl közös darabon osztozik egy linkelttel",
+  "next.crossSeed.decision.NOT_ADMITTED": "Nem engedélyezett",
+  "next.crossSeed.decision.PATH_TAKEN": "Két fájlnak azonos az útvonala",
+  "next.crossSeed.decision.EXPIRED": "Nem dőlt el időben",
+  "next.crossSeed.decision.FETCH_FAILED": "Nem sikerült lekérni",
+  "next.crossSeed.decision.NOT_A_TORRENT": "Nem torrentfájl",
+  "next.crossSeed.decision.TOO_LARGE": "A torrentfájl túl nagy",
+  "next.crossSeed.decision.NO_SIZE": "Nincs megadva méret",
+  "next.crossSeed.torrentsOff": "A torrentek ki vannak kapcsolva",
+  "next.crossSeed.added": "Hozzáadva a(z) #{{id}} cross-seedjeként",
+  "next.crossSeed.downloads": "{{size}} hiányzik, ellenőrzés után letöltődik",
+  "next.crossSeed.waits": "{{size}} hiányzik, folytassa a letöltéshez",
+  "next.crossSeed.trackersAdded.one":
+    "{{count}} tracker hozzáadva ehhez: #{{id}}",
+  "next.crossSeed.trackersAdded.other":
+    "{{count}} tracker hozzáadva ehhez: #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Más hálózat trackerei kihagyva (#{{id}}): {{count}}",
+  "next.crossSeed.notAllSeen": "Még nem minden torrent lett átnézve",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "A fájlok indexelése még tart",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Egy torrent nem olvasható",
+  "next.crossSeed.reason.EXECUTABLE_FILE": "Elutasított fájltípust tartalmaz",
+  "next.crossSeed.reason.UNNAMED": "Nincs neve",
+  "next.crossSeed.reason.BEING_REMOVED": "Eltávolítása még tart",
+  "next.crossSeed.reason.FILES_BEING_REMOVED":
+    "A fájljai eltávolítása folyamatban van",
+  "next.crossSeed.reason.HELD_BY_OTHER_HASH": "A másik hashével van itt",
+  "next.crossSeed.reason.NO_NETWORK": "Nincs hálózati útvonal",
+  "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "A mappa nem engedélyezett",
+  "next.crossSeed.reason.FILE_UNMATCHED": "Egy fájlnak nincs párja",
+  "next.crossSeed.reason.SAME_TORRENT": "Ugyanaz a torrent",
+  "next.crossSeed.reason.NO_FILES": "Nincs párosítható fájl",
+  "next.crossSeed.reason.NOTHING_PAIRED": "Egyetlen fájlnak sincs párja",
+  "next.crossSeed.reason.SOURCE_UNCHECKED": "A forrást újra kell ellenőrizni",
+  "next.crossSeed.reason.SOURCE_INCOMPLETE": "A forrás nem teljes",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "A forrás még nincs betöltve",
+  "next.crossSeed.reason.PIECE_MISMATCH": "Egy darab nem egyezik",
+  "next.crossSeed.reason.FILE_HASH_MISMATCH": "A fájlok hashei eltérnek",
+  "next.crossSeed.reason.CANNOT_PROVE": "Nincs mivel igazolni a fájlokat",
+  "next.crossSeed.reason.SOURCE_FILE_MISSING": "A forrásfájl hiányzik",
+  "next.crossSeed.reason.SOURCE_FILE_TRUNCATED": "A forrásfájl túl rövid",
+  "next.crossSeed.reason.SOURCE_FILE_OUTSIDE":
+    "A forrásfájl a mappáján kívül van",
+  "next.crossSeed.reason.SOURCE_FILES_CLOSED":
+    "A forrásfájlok most zárva vannak",
+  "next.crossSeed.reason.READ_STOPPED": "A Weaver leállóban volt",
+  "next.crossSeed.reason.READ_FAILED": "A forrásfájl nem olvasható",
+  "next.crossSeed.reason.DESTINATION_EXISTS": "A célmappa már létezik",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "A célmappa tulajdonosa nem olvasható",
+  "next.crossSeed.reason.FOLDER_NOT_MADE": "A mappa nem hozható létre",
+  "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
+    "A lemez nem tud fájlokat összekapcsolni",
+  "next.crossSeed.reason.SOURCE_FILE_CHANGED": "A forrásfájl megváltozott",
+  "next.crossSeed.reason.PATH_NOT_USABLE": "A fájl útvonala nem használható",
+  "next.crossSeed.reason.FILE_NOT_LINKED": "Egy fájl nem kapcsolható össze",
   "next.addNzb.chooseFile": "Fájl kiválasztása",
   "next.addNzb.pasteLink": "Hivatkozás beillesztése",
   "next.networking.egress.quota": "Kvóta",
   "next.networking.egress.enabled": "Engedélyezve",
-  "next.networking.egress.systemHelp":
-    "A rendszerkimenet mindig bekapcsolva marad; ez az operációs rendszer saját útválasztása.",
   "next.networking.egress.nameRequired": "Adjon nevet a kimenetnek.",
   "next.networking.egress.interfaceRequired":
     "Válassza ki, melyik interfészhez kötődjön.",
@@ -2955,18 +3154,14 @@ export const nextHu: LocaleDictionary = {
   "next.networking.pools.title": "Proxykészletek",
   "next.networking.pools.count.one": "{{count}} készlet",
   "next.networking.pools.count.other": "{{count}} készlet",
-  "next.networking.pools.note":
-    "A készletek egy típusú proxykat versenyeztetnek, majd azokat a tagokat részesítik előnyben, amelyek bizonyítottan szállítottak adatot. A WireGuard az összes kimeneti úton együtt legfeljebb {{count}} alagutat engedélyez, és mindegyik {{budget}} MiB-ot foglal le.",
   "next.networking.pools.name": "Név",
   "next.networking.pools.type": "Proxy típusa",
-  "next.networking.pools.typeHelp":
-    "Minden tag ilyen típusú; módosítása törli a tagokat.",
+  "next.networking.pools.typeWarning": "Módosítása törli a tagokat.",
   "next.networking.pools.members": "Tagok",
   "next.networking.pools.noCandidates": "Még nincs ilyen proxy: {{kind}}.",
   "next.networking.pools.state": "Állapot",
   "next.networking.pools.enabled": "Engedélyezve",
-  "next.networking.pools.empty":
-    "Még nincs készlet. Egyetlen proxy közvetlenül is használható egy útvonalban.",
+  "next.networking.pools.empty": "Még nincs készlet.",
   "next.networking.pools.add": "Készlet hozzáadása",
   "next.networking.pools.save": "Készlet mentése",
   "next.networking.pools.section": "Készlet",
@@ -2977,13 +3172,12 @@ export const nextHu: LocaleDictionary = {
   "next.networking.pools.test": "Készlet tesztelése",
   "next.networking.pools.testVia": "Teszt",
   "next.networking.routes.title": "Végpontok útvonalai",
-  "next.networking.routes.note":
-    "minden szervernek és hírcsatornának saját útvonala van",
   "next.networking.routes.consumer": "Végpont",
   "next.networking.routes.type": "Típus",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Usenet-posztolás",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "Ugyanaz, mint a letöltésé",
   "next.networking.postingRoute": "{{name}} (posztolás)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -2993,8 +3187,6 @@ export const nextHu: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS-hírcsatorna",
   "next.networking.routes.editorTitle": "Útvonal: {{name}}",
   "next.networking.routes.save": "Útvonal mentése",
-  "next.networking.route.intro":
-    "Legfeljebb {{count}} kapcsolat elosztása független utak között. A súlyok módosításakor a már futó átvitelek ott fejeződnek be, ahol vannak.",
   "next.networking.route.distribution": "Ágsúlyok elosztása",
   "next.networking.route.legWeight": "{{position}}. ág súlya",
   "next.networking.route.preview":
@@ -3199,7 +3391,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Az I2P-router SAM-hídja elutasította vagy lezárta a munkamenetet.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Ebben a Weaverben nincs beépített I2P-router.",
+    "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "A proxy le van tiltva, vagy nem sikerült beállítani.",
   "next.proxyFault.STREAM_FAILED":
@@ -3313,12 +3505,8 @@ export const nextHu: LocaleDictionary = {
   "next.integrity.failed": "Sikertelen",
   "next.integrity.repairsPerDay": "Javítások naponta",
   "next.integrity.noRepairs": "Nincs javítás",
-  "next.integrity.noRepairsBody":
-    "A javítást igénylő feladatok itt jelennek meg.",
   "next.integrity.causes": "Hibák ok szerint",
   "next.integrity.noFailures": "Nincs hiba",
-  "next.integrity.noFailuresBody":
-    "A sikertelen feladatok itt jelennek meg ok szerint.",
   "next.integrity.cause.repair": "Sikertelen javítás",
   "next.integrity.cause.password": "Hibás vagy hiányzó jelszó",
   "next.integrity.cause.disk_full": "Megtelt a lemez",
@@ -3329,8 +3517,6 @@ export const nextHu: LocaleDictionary = {
   "next.integrity.cause.other": "Egyéb",
   "next.integrity.stages": "Szakaszidők",
   "next.integrity.noStages": "Nincsenek szakaszidők",
-  "next.integrity.noStagesBody":
-    "Az egyes szakaszok ideje itt jelenik meg, ha már futott feladat.",
   "next.integrity.stage": "Szakasz",
   "next.integrity.runs": "Futások",
   "next.integrity.average": "Átlag",
@@ -3349,22 +3535,16 @@ export const nextHu: LocaleDictionary = {
   "next.torrentDash.peersNote": "Seedek: {{seeds}} · Torrentek: {{torrents}}",
   "next.torrentDash.perDay": "Naponta",
   "next.torrentDash.trackers": "Trackerek",
-  "next.torrentDash.trackersNote":
-    "Egy torrent a trackerszabálya alatt számít, ha nincs ilyen, akkor minden felsorolt trackere alatt",
   "next.torrentDash.tracker": "Tracker",
   "next.torrentDash.downloaded": "Letöltve",
   "next.torrentDash.uploaded": "Feltöltve",
   "next.torrentDash.noTracker": "Nincs tracker",
   "next.torrentDash.none": "Nincs torrent",
-  "next.torrentDash.noneBody":
-    "Az arány, a seedelési idő és a trackerek itt jelennek meg, ha hozzáad egy torrentet.",
   "next.completed.since": "{{time}} óta",
   "next.completed.showAll": "Összes megjelenítése",
   // VPN provider accounts
   "next.vpn.account": "Fiók",
   "next.vpn.accounts": "Szolgáltatói fiókok",
-  "next.vpn.accountsNote":
-    "Kapcsoljon össze egy VPN-szolgáltatói fiókot, hogy a szerverlistájából WireGuard-proxykat hozzon létre. A Weaver az összekapcsolt fiók listáját naponta egyszer újra beolvassa.",
   "next.vpn.any": "Bármelyik",
   "next.vpn.category": "Kategória",
   "next.vpn.chooseAccount": "Válasszon fiókot",
@@ -3372,8 +3552,6 @@ export const nextHu: LocaleDictionary = {
   "next.vpn.city": "Város",
   "next.vpn.config": "WireGuard-konfiguráció",
   "next.vpn.chooseConfig": "Fájl kiválasztása",
-  "next.vpn.configHelp":
-    "Illesszen be vagy válasszon ki egy .conf fájlt a szolgáltatótól. Privát kulcsa és beállításai minden kiválasztott szerverhez használatosak.",
   "next.vpn.configRequired":
     "Illessze be a szolgáltató WireGuard-konfigurációját.",
   "next.vpn.country": "Ország",
@@ -3391,17 +3569,12 @@ export const nextHu: LocaleDictionary = {
   "next.vpn.fromAccount": "Összekapcsolt fiókból",
   "next.vpn.isp": "Internetszolgáltató",
   "next.vpn.label": "Név",
-  "next.vpn.labelHelp": "Alapértelmezés szerint a szolgáltató neve.",
   "next.vpn.lastRefreshed": "Utolsó frissítés",
   "next.vpn.link": "Fiók összekapcsolása",
   "next.vpn.linkAction": "Összekapcsolás",
-  "next.vpn.linkFirst":
-    "Ha VPN-szolgáltató szervereiből szeretne proxykat létrehozni, kapcsoljon össze egy fiókot a Szolgáltatói fiókok alatt.",
   "next.vpn.linked": "Összekapcsolva",
   "next.vpn.name": "Név vagy gazdagépnév",
   "next.vpn.needsSignIn": "Bejelentkezés szükséges",
-  "next.vpn.needsSignInHelp":
-    "A szolgáltató elutasította a munkamenetet. A listája nem frissül, amíg újra be nem jelentkezik; a proxyjai továbbra is működnek.",
   "next.vpn.nextPage": "Következő",
   "next.vpn.noServers": "Nincs megfelelő szerver.",
   "next.vpn.notListed": "A szerver már nem szerepel a listán",
@@ -3424,8 +3597,6 @@ export const nextHu: LocaleDictionary = {
   "next.vpn.signIn": "Bejelentkezés",
   "next.vpn.signInAction": "Bejelentkezés",
   "next.vpn.signInAgain": "Újbóli bejelentkezés",
-  "next.vpn.signInNote":
-    "A Weaver a jelszót és a kódokat egyszer küldi el a szolgáltatónak, és soha nem tárolja.",
   "next.vpn.state": "Állapot",
   "next.vpn.totp": "Kétfaktoros kód",
   "next.vpn.totpNeeded":
@@ -3438,22 +3609,6 @@ export const nextHu: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "A szolgáltató azt kéri, igazolja, hogy Ön ember. Nyissa meg az ellenőrző oldalt, végezze el, majd próbálja újra.",
   "next.vpn.verificationToken": "Ellenőrző token",
-  "next.vpn.providerHelp.AIRVPN":
-    "Hozzon létre WireGuard-konfigurációt az AirVPN Client Area Config Generator eszközével.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Használjon WireGuard-konfigurációt a FastestVPN-fiókjából.",
-  "next.vpn.providerHelp.IVPN":
-    "Hozzon létre WireGuard-konfigurációt az IVPN-fiókja oldalán.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Hozzon létre WireGuard-konfigurációt a Mullvad-fiókja oldalán.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Használjon NordLynx (WireGuard) konfigurációt a saját privát kulcsával. A hiányzó címet a Weaver kitölti.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Hozzon létre WireGuard-konfigurációt a Proton VPN-fiókjában, majd jelentkezzen be, hogy a Weaver beolvashassa a szerverlistát.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Hozzon létre WireGuard-konfigurációt a Surfshark-fiókja Manual setup részében.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Hozzon létre WireGuard-konfigurációt a Windscribe konfigurációgenerátorával.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND": "A szolgáltatói fiók már nem létezik.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
     "Legfeljebb {{limit}} szolgáltatói fiók kapcsolható össze.",
@@ -3515,6 +3670,8 @@ export const nextHu: LocaleDictionary = {
     "Válasszon 1 és {{max}} közötti számú különböző szervert.",
   "next.posting.refusal.POSTING_DISABLED":
     "A posztolás ki van kapcsolva. Kapcsolja be a Beállításokban.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Az I2P-n lévő UDP-trackerekhez a beépített I2P-útválasztó kell azon az útvonalon, amelyen ez a torrent seedel.",
 
   // Posting
   "next.nav.upload": "Feltöltések",
@@ -3570,6 +3727,7 @@ export const nextHu: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Szeletméret",
   "next.posting.torrent.pieces": "Szeletek",
   "next.posting.torrent.private": "Privát",
+  "next.posting.torrent.i2p": "I2P-torrent",
   "next.posting.torrent.trackers": "Trackerek",
   "next.posting.torrent.webSeeds": "Webes seedek",
   "next.posting.torrent.notUrl":
@@ -3699,6 +3857,21 @@ export const nextHu: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 és PAR3",
   "next.posting.packaging.DIRECT": "Közvetlen",
   "next.posting.packaging.SEVEN_Z": "7z-archívum",
+  "next.posting.encrypt": "Titkosítás jelszóval",
+  "next.posting.generatePassword": "Jelszó generálása",
+  "next.posting.archivePassword": "Archívum jelszava",
+  "next.posting.passwordInNzb": "Jelszó beírása az NZB-be",
+  "next.posting.passwordInNzbShort": "Jelszó az NZB-ben",
+  "next.posting.showPassword": "Jelszó megjelenítése",
+  "next.posting.hidePassword": "Jelszó elrejtése",
+  "next.posting.copyPassword": "Jelszó másolása",
+  "next.posting.refusal.EMPTY": "Írj be egy jelszót, vagy generálj egyet.",
+  "next.posting.refusal.TOO_LONG": "A jelszó hosszabb 128 karakternél.",
+  "next.posting.refusal.CONTROL_CHARACTER":
+    "A jelszó vezérlőkaraktert tartalmaz.",
+  "next.posting.refusal.NEEDS_7Z": "A jelszóhoz 7z csomagolás kell.",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "A Weavernek nincs mentett titkosítási kulcsa, ezért nem tudja megőrizni a jelszót.",
   "next.posting.reset": "Visszaállítás",
   "next.posting.defaults": "Alapértelmezéseim",
   "next.posting.profiles": "Profilok",
@@ -3709,11 +3882,7 @@ export const nextHu: LocaleDictionary = {
     "Törli ezt a profilt: {{name}}? A már létrehozott feladatok megtartják a beállításaikat.",
   "next.providers.posting": "Posztolás",
   "next.providers.postingAllowed": "Posztolás engedélyezése",
-  "next.providers.postingAllowedHelp":
-    "A posztolási feladatok posztolhatnak erre a szerverre.",
   "next.providers.postingDownloadRoute": "A letöltési útvonal használata",
-  "next.providers.postingDownloadRouteHelp":
-    "Kikapcsolva a posztok saját útvonalon távoznak, amely lent állítható be.",
   "next.providers.testPosting": "Posztolási útvonal tesztelése",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "A szervernél kapcsolati hibák voltak; várakozás az újracsatlakozásra",
@@ -3794,4 +3963,700 @@ export const nextHu: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} letöltés van hátra",
   "next.downloads.left.other": "{{count}} letöltés van hátra",
   "next.appearance.customProgress": "Egyéni",
+  "next.menu.open": "Megnyitás",
+  "next.menu.copyName": "Név másolása",
+  "next.menu.nameCopied": "Név másolva",
+  "next.menu.copyFailed": "Nem sikerült a másolás",
+  "next.menu.actionsFor": "Műveletek: {{name}}",
+  "next.rules.builder.when": "Ha",
+  "next.rules.builder.then": "Akkor",
+  "next.rules.builder.joinAll": "Minden feltétel",
+  "next.rules.builder.joinAny": "Bármelyik feltétel",
+  "next.rules.builder.field": "Mező",
+  "next.rules.builder.comparison": "Összehasonlítás",
+  "next.rules.builder.value": "Érték",
+  "next.rules.builder.action": "Művelet",
+  "next.rules.builder.addCondition": "Feltétel hozzáadása",
+  "next.rules.builder.addAction": "Művelet hozzáadása",
+  "next.rules.section.SUBJECT": "Letöltés",
+  "next.rules.section.FACTS": "Tények",
+  "next.rules.comparison.IS_TRUE": "igaz",
+  "next.rules.comparison.IS_FALSE": "hamis",
+  "next.rules.comparison.EQUALS": "egyenlő",
+  "next.rules.comparison.NOT_EQUALS": "nem egyenlő",
+  "next.rules.comparison.GREATER_THAN": "nagyobb, mint",
+  "next.rules.comparison.GREATER_OR_EQUAL": "legalább",
+  "next.rules.comparison.LESS_THAN": "kisebb, mint",
+  "next.rules.comparison.LESS_OR_EQUAL": "legfeljebb",
+  "next.rules.comparison.IS_ONE_OF": "ezek egyike",
+  "next.rules.comparison.IS_NOT_ONE_OF": "nem ezek egyike",
+  "next.rules.comparison.CONTAINS": "tartalmazza",
+  "next.rules.comparison.NOT_CONTAINS": "nem tartalmazza",
+  "next.rules.comparison.CONTAINS_ANY": "ezek egyikét tartalmazza",
+  "next.rules.comparison.CONTAINS_NONE": "ezek egyikét sem tartalmazza",
+  "next.rules.comparison.IS_EMPTY": "üres",
+  "next.rules.comparison.IS_NOT_EMPTY": "nem üres",
+  "next.rules.comparison.HAS_VALUE": "van értéke",
+  "next.rules.comparison.HAS_NO_VALUE": "nincs értéke",
+  "next.rules.field.age": "Kor",
+  "next.rules.field.runUploaded": "Feltöltve az indítás óta",
+  "next.rules.field.runDownloaded": "Letöltve az indítás óta",
+  "next.rules.field.have": "Meglévő adat",
+  "next.rules.field.wanted": "Kért fájlok mérete",
+  "next.rules.field.remaining": "Hátralévő",
+  "next.rules.field.peersSeeding": "Csatlakozott seedek",
+  "next.rules.field.peersLeeching": "Csatlakozott leecherek",
+  "next.rules.field.swarmSeeds": "Seedek a rajban",
+  "next.rules.field.swarmLeechers": "Leecherek a rajban",
+  "next.rules.field.active": "Aktív idő",
+  "next.rules.field.seedingRun": "Megszakítás nélküli seedelési idő",
+  "next.rules.field.idle": "Tétlen idő",
+  "next.rules.field.completedFor": "Befejezés óta eltelt idő",
+  "next.rules.field.lastSeenComplete":
+    "Az utolsó teljes példány óta eltelt idő",
+  "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.infohash": "Info hash",
+  "next.rules.field.originalName": "Eredeti név",
+  "next.rules.field.trackerHosts": "Trackerek címei",
+  "next.rules.field.trackerStatus": "Tracker állapota",
+  "next.rules.field.queuePosition": "Hely a sorban",
+  "next.rules.field.pausedBy": "Szüneteltette",
+  "next.rules.field.diskFree": "Szabad hely",
+  "next.rules.field.completedFiles": "Kész fájlok",
+  "next.rules.field.recoveryLeft": "Hátralévő helyreállító fájlok",
+  "next.rules.field.hasPassword": "Van jelszava",
+  "next.rules.field.acceptedArticles": "Elfogadott cikkek",
+  "next.rules.field.errorCode": "Hibakód",
+  "next.rules.choice.kind.usenet_upload": "Usenet-feltöltés",
+  "next.rules.choice.kind.torrent_upload": "Torrentfeltöltés",
+  "next.rules.choice.paused_by.wifi": "Wi-Fi",
+  "next.rules.choice.state.queued": "Sorban áll",
+  "next.rules.choice.state.checking": "Ellenőrzés",
+  "next.rules.choice.state.fetching_metadata": "Metaadatok lekérése",
+  "next.rules.choice.state.downloading": "Letöltés",
+  "next.rules.choice.state.stalled": "Elakadt",
+  "next.rules.choice.state.needs_certificate": "Tanúsítvány szükséges",
+  "next.rules.choice.state.seeding": "Seedelés",
+  "next.rules.choice.state.paused": "Szüneteltetve",
+  "next.rules.choice.state.files_missing": "Hiányzó fájlok",
+  "next.rules.choice.state.stopped": "Leállítva",
+  "next.rules.choice.state.moving": "Áthelyezés",
+  "next.rules.choice.state.processing": "Feldolgozás",
+  "next.rules.choice.state.complete": "Kész",
+  "next.rules.choice.state.partial": "Részleges",
+  "next.rules.choice.state.failed": "Sikertelen",
+  "next.rules.choice.state.preparing": "Előkészítés",
+  "next.rules.choice.state.posting": "Posztolás",
+  "next.rules.choice.state.held": "Visszatartva",
+  "next.rules.choice.state.posted": "Posztolva",
+  "next.rules.choice.state.cancelled": "Megszakítva",
+  "next.rules.choice.state.created": "Létrehozva",
+  "next.rules.choice.tracker_statuses.not_contacted": "Még nem kapcsolódott",
+  "next.rules.choice.tracker_statuses.working": "Működik",
+  "next.rules.choice.tracker_statuses.not_working": "Nem működik",
+  "next.rules.choice.tracker_statuses.tracker_error": "Trackerhiba",
+  "next.rules.choice.tracker_statuses.unreachable": "Nem elérhető",
+  "next.rules.choice.tracker_statuses.disabled": "Letiltva",
+  "next.rules.choice.tracker_statuses.unsupported": "Nem támogatott",
+  "next.rules.builder.problem.UNFINISHED": "Hiányos",
+  "next.rules.builder.problem.NOT_A_NUMBER": "Nem szám",
+  "next.rules.builder.problem.NOT_WHOLE": "Egész számnak kell lennie",
+  "next.rules.builder.problem.NEGATIVE": "Nem lehet negatív",
+  "next.rules.builder.problem.TOO_LARGE": "Túl nagy",
+  "next.rules.builder.problem.TOO_LONG": "Túl hosszú",
+  "next.rules.builder.problem.TOO_MANY": "Túl sok érték",
+  "next.rules.builder.problem.EMPTY": "Értéket kell megadni",
+  "next.rules.builder.problem.NOT_A_CHOICE":
+    "Nem szerepel a lehetőségek között",
+  "next.rules.editor.builder": "Űrlap",
+  "next.rules.editor.rego": "Rego",
+  "next.rules.editor.editAsRego": "Szerkesztés Regóként",
+  "next.rules.builder.problem.UNREPRESENTABLE":
+    "Nem használható karaktert tartalmaz",
+  "next.rules.builder.problem.DUPLICATE": "Ütközik egy másik művelettel",
+  "next.rules.mode.label": "Mód",
+  "next.rules.mode.DISABLED": "Ki",
+  "next.rules.mode.DRY_RUN": "Próbafutás",
+  "next.rules.mode.ENABLED": "Be",
+  "next.rules.dryRunReason.EDITED": "Szerkesztve",
+  "next.rules.dryRunReason.RESTORED": "Visszaállítva",
+  "next.rules.dryRunReason.MASS_MATCH": "Túl sok találat",
+  "next.rules.list.add": "Szabály hozzáadása",
+  "next.rules.list.matches": "Találatok",
+  "next.rules.list.lastAction": "Utolsó művelet",
+  "next.rules.list.held": "Visszatartva",
+  "next.rules.list.failing": "Hibás",
+  "next.rules.enable.title": "Szabály bekapcsolása",
+  "next.rules.enable.matches": "Találatok",
+  "next.rules.enable.private": "Privát torrentek",
+  "next.rules.enable.shortOfGoal": "Seedelési cél alatt",
+  "next.rules.enable.confirm": "Bekapcsolás",
+  "next.rules.candidate.MATCHED": "Találat",
+  "next.rules.candidate.WAITING": "Várakozik",
+  "next.rules.candidate.ACTED": "Végrehajtva",
+  "next.rules.candidates.none": "Nincs találat",
+  "next.rules.column.download": "Letöltés",
+  "next.rules.column.state": "Állapot",
+  "next.rules.column.firstMatch": "Első találat",
+  "next.rules.column.due": "Esedékes",
+  "next.rules.column.time": "Idő",
+  "next.rules.column.rule": "Szabály",
+  "next.rules.column.action": "Művelet",
+  "next.rules.column.result": "Eredmény",
+  "next.rules.action.ADD_TAG": "Címke hozzáadása",
+  "next.rules.action.REMOVE_TAG": "Címke eltávolítása",
+  "next.rules.action.SET_UPLOAD_LIMIT": "Feltöltési korlát",
+  "next.rules.action.SET_DOWNLOAD_LIMIT": "Letöltési korlát",
+  "next.rules.action.PAUSE": "Szüneteltetés",
+  "next.rules.action.RESUME": "Folytatás",
+  "next.rules.action.STOP_SEEDING": "Seedelés leállítása",
+  "next.rules.action.RUN_SCRIPT": "Szkript futtatása",
+  "next.rules.action.noLimit": "Nincs korlát",
+  "next.rules.result.APPLIED": "Alkalmazva",
+  "next.rules.result.NO_MATCH_AT_EXECUTION": "Már nem találat",
+  "next.rules.result.UNKNOWN_AT_EXECUTION": "Ismeretlen tények",
+  "next.rules.result.NOT_APPLICABLE": "Nem alkalmazható",
+  "next.rules.result.JOB_GONE": "A letöltés már nem létezik",
+  "next.rules.result.FAILED": "Sikertelen",
+  "next.rules.actions.none": "Nincsenek műveletek",
+  "next.rules.template.tag-private": "Privát torrentek címkézése",
+  "next.rules.template.limit-upload-after-ratio":
+    "Feltöltés korlátozása az arány után",
+  "next.rules.template.stop-idle-seeds": "Tétlen seedek leállítása",
+  "next.rules.template.pause-stalled": "Elakadt letöltések szüneteltetése",
+  "next.rules.template.tag-failed-uploads": "Sikertelen feltöltések címkézése",
+  "next.rules.try.noMatch": "Nincs találat",
+  "next.rules.try.held": "Tényekre vár",
+  "next.rules.try.failed.TIME_LIMIT": "Túl sokáig tartott",
+  "next.rules.try.failed.RUNTIME": "Szabályhiba",
+  "next.rules.try.failed.OUTPUT": "Érvénytelen eredmény",
+  "next.rules.try.failed.INPUT_TOO_LARGE": "Túl nagy bemenet",
+  "next.rules.list.none": "Nincsenek szabályok",
+  "next.rules.tab.actions": "Műveletnapló",
+  "next.rules.tab.revisions": "Változatok",
+  "next.rules.actionsPerRun": "Műveletek futásonként",
+  "next.rules.check": "Ellenőrzés",
+  "next.rules.checked": "Nincs hiba",
+  "next.rules.definition": "Feltételek és műveletek",
+  "next.rules.delete": "Szabály törlése",
+  "next.rules.reload": "Újratöltés",
+  "next.rules.gone": "Ez a szabály már nem létezik.",
+  "next.rules.outOfDate": "Ez az oldal elavult. Töltse be újra.",
+  "next.rules.revision": "Változat",
+  "next.rules.revisionGone": "Ez a változat már nincs meg.",
+  "next.rules.template.blank": "Üres szabály",
+  "next.rules.try.run": "Kipróbálás",
+  "next.rules.try.jobId": "Letöltés azonosítója",
+  "next.rules.try.noSuchJob": "Nincs ilyen letöltés",
+  "next.rules.health.HEALTHY": "Rendben",
+  "next.rules.health.REFUSED": "Hibákat tartalmaz",
+  "next.rules.noForm.writtenAsText": "Regóban írva",
+  "next.rules.noForm.unknownVersion": "Másik verzió űrlapja",
+  "next.rules.noForm.unreadable": "Az űrlap nem olvasható",
+  "next.rules.reason.NO_TRACKER_ANSWER": "Nincs válasz a trackertől",
+  "next.rules.reason.NOT_READ": "Még nincs beolvasva",
+  "next.rules.outputProblem.WRONG_KIND": "Nem megfelelő típusú érték",
+  "next.rules.outputProblem.REFUSED": "Nem elfogadott",
+  "next.refusal.RULE_REVISION_MOVED":
+    "A szabály a megnyitása óta megváltozott.",
+  "next.refusal.RULE_MATCHES_MOVED":
+    "A találatok száma {{given}} értékről {{found}} értékre változott.",
+  "next.refusal.RULE_REFUSED": "A szabály hibákat tartalmaz.",
+  "next.refusal.RULE_FORM_REFUSED": "Az űrlap hibákat tartalmaz.",
+  "next.refusal.RULE_FORM_TOO_LARGE": "Az űrlap túl nagy.",
+  "next.refusal.RULE_TEXT_TOO_LARGE": "A szabály szövege túl nagy.",
+  "next.refusal.RULE_FIELD_UNKNOWN":
+    "A szabály olyan mezőt olvas, amely ezen a kiszolgálón nincs.",
+  "next.refusal.RULE_NAME_TAKEN": "Egy másik szabálynak már ez a neve.",
+  "next.refusal.RULE_NAME_INVALID": "A név nem használható.",
+  "next.refusal.RULE_LIMIT_REACHED": "Nem adható hozzá több szabály.",
+  "next.refusal.RULE_REVISIONS_EXHAUSTED": "A szabály nem menthető újra.",
+  "next.refusal.RULE_POSITION_INVALID": "A szabály nem helyezhető oda.",
+  "next.refusal.RULES_UNAVAILABLE":
+    "A szabályok nem érhetők el ezen a kiszolgálón.",
+  "next.rules.health.FAILING": "Hibás",
+  "next.settings.panel.rules": "Szabályok",
+  "next.webhooks.title": "Webhookok",
+  "next.webhooks.deliveries": "Kézbesítések",
+  "next.webhooks.add": "Webhook hozzáadása",
+  "next.webhooks.edit": "Webhook szerkesztése",
+  "next.webhooks.remove": "Webhook eltávolítása",
+  "next.webhooks.removeConfirm": "Eltávolítja ezt: {{name}}?",
+  "next.webhooks.empty": "Nincs webhook.",
+  "next.webhooks.events": "Események",
+  "next.webhooks.eventName.JOB_ADDED": "Letöltés hozzáadva",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "Minden fájl letöltve",
+  "next.webhooks.eventName.JOB_FINISHED": "Letöltés befejezve",
+  "next.webhooks.eventName.JOB_DELETED": "Letöltés eltávolítva",
+  "next.webhooks.eventName.URL_COMPLETED": "Hivatkozás feldolgozva",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "Fájl letöltve",
+  "next.webhooks.eventName.NZB_ADDED": "NZB hozzáadva",
+  "next.webhooks.eventName.NZB_NAMED": "NZB elnevezve",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB letöltve",
+  "next.webhooks.eventName.NZB_MARKED": "NZB megjelölve",
+  "next.webhooks.eventName.NZB_DELETED": "NZB eltávolítva",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent hozzáadva",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent letöltve",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent megjelölve",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent eltávolítva",
+  "next.webhooks.eventName.SEEDING_FINISHED": "Seedelés befejezve",
+  "next.webhooks.eventName.SEEDING_STOPPED": "Seedelés leállítva",
+  "next.webhooks.eventName.QUOTA_NORMAL": "Kvóta: normál sebesség",
+  "next.webhooks.eventName.QUOTA_TRICKLE": "Kvóta: csökkentett sebesség",
+  "next.webhooks.eventName.QUOTA_STOPPED": "Kvóta: leállítva",
+  "next.webhooks.eventName.ROUTE_UP": "Útvonal elérhető",
+  "next.webhooks.eventName.ROUTE_DOWN": "Útvonal nem elérhető",
+  "next.webhooks.eventGroup.jobs": "Feladatok",
+  "next.webhooks.eventGroup.usenet": "Usenet",
+  "next.webhooks.eventGroup.torrents": "Torrentek",
+  "next.webhooks.eventGroup.quota": "Kvóta",
+  "next.webhooks.eventGroup.routes": "Útvonalak",
+  "next.webhooks.lastDelivery": "Utolsó kézbesítés",
+  "next.webhooks.method": "Metódus",
+  "next.webhooks.addressSealed": "A tárolt cím nem olvasható.",
+  "next.webhooks.notFound": "Ez a webhook már nem létezik.",
+  "next.webhooks.body": "Törzs",
+  "next.webhooks.bodyTemplate": "Sablon",
+  "next.webhooks.contentType": "Tartalomtípus",
+  "next.webhooks.contentType.JSON": "JSON",
+  "next.webhooks.contentType.FORM": "Űrlap",
+  "next.webhooks.contentType.TEXT": "Egyszerű szöveg",
+  "next.webhooks.headers": "Fejlécek",
+  "next.webhooks.headerName": "Fejléc neve",
+  "next.webhooks.headerValue": "Fejléc értéke",
+  "next.webhooks.addHeader": "Fejléc hozzáadása",
+  "next.webhooks.signingSecret": "Aláírási titok",
+  "next.webhooks.generateSecret": "Generálás",
+  "next.webhooks.showSecret": "Titok megjelenítése",
+  "next.webhooks.hideSecret": "Titok elrejtése",
+  "next.webhooks.copySecret": "Titok másolása",
+  "next.webhooks.facts": "Tények",
+  "next.webhooks.factList": "Lista",
+  "next.webhooks.factSomeEvents": "Egyes események",
+  "next.webhooks.sampleEvent": "Mintaesemény",
+  "next.webhooks.send": "Teszt küldése",
+  "next.webhooks.sending": "Küldés…",
+  "next.webhooks.sendAgain": "Küldés újra",
+  "next.webhooks.webhook": "Webhook",
+  "next.webhooks.event": "Esemény",
+  "next.webhooks.httpStatus": "HTTP-állapot",
+  "next.webhooks.noDeliveries": "Nincs kézbesítés.",
+  "next.webhooks.outcome.WAITING_FOR_ROUTE": "Útvonalra vár",
+  "next.webhooks.outcome.RETRYING": "Újrapróbálkozás",
+  "next.webhooks.outcome.DROPPED": "Elvetve",
+  "next.webhooks.failure.HTTP_STATUS": "HTTP {{status}}",
+  "next.webhooks.failure.BAD_ADDRESS": "Érvénytelen cím",
+  "next.webhooks.failure.MESSAGE_TOO_LONG": "Túl hosszú üzenet",
+  "next.webhooks.failure.SECRET_SEALED": "A tárolt titok nem olvasható",
+  "next.webhooks.failure.QUEUE_FULL": "Túl sok kézbesítés várakozik",
+  "next.webhooks.failure.EXPIRED": "Nem kézbesítve időben",
+  "next.webhooks.failure.INTERNAL": "Az üzenetet nem sikerült megírni",
+  "next.webhooks.template.TOO_LONG": "A sablon hosszabb {{limit}} bájtnál.",
+  "next.webhooks.template.TOO_MANY_TOKENS":
+    "A sablonban több mint {{limit}} tény van.",
+  "next.webhooks.template.TOO_MANY_FILTERS":
+    "Ennek a ténynek több mint {{limit}} szűrője van.",
+  "next.webhooks.template.UNMATCHED_OPEN":
+    "Ez a kapcsos zárójel nincs lezárva.",
+  "next.webhooks.template.UNMATCHED_CLOSE":
+    "Ez a kapcsos zárójel nem zár le semmit.",
+  "next.webhooks.template.EMPTY_NAME": "Hiányzik a tény neve.",
+  "next.webhooks.template.BAD_PADDING": "A kitöltés nem szám.",
+  "next.webhooks.template.PADDING_TOO_WIDE":
+    "A kitöltés szélesebb, mint {{limit}}.",
+  "next.webhooks.template.UNKNOWN_FILTER": "Ismeretlen szűrő.",
+  "next.webhooks.template.BAD_FILTER_ARGUMENT":
+    "A(z) {{filter}} értéke nem érvényes.",
+  "next.webhooks.template.FILTER_ARGUMENT_TOO_LARGE":
+    "A(z) {{filter}} legfeljebb ennyi lehet: {{limit}}.",
+  "next.webhooks.template.JSON_LIST_NOT_LAST":
+    "A json_list csak az utolsó szűrő lehet.",
+  "next.webhooks.template.BAD_GUARD":
+    "A nem kötelező csoportnak ténynév kell a kettőspont elé.",
+  "next.webhooks.template.NESTED_GROUP":
+    "Nem kötelező csoport nem tartalmazhat másikat.",
+  "next.webhooks.template.GROUP_ALTERNATIVE":
+    "Nem kötelező csoportnak nem lehet alternatívája.",
+  "next.webhooks.template.UNKNOWN_NAME": "Ismeretlen tény: {{name}}",
+  "next.webhooks.template.PADDING_ON_LIST": "Lista nem tölthető ki.",
+  "next.webhooks.template.LIST_FILTER_ON_TEXT":
+    "A(z) {{filter}} csak listákkal működik.",
+  "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
+    "A json_list csak JSON-ban működik.",
+  "next.webhooks.header.EMPTY_NAME": "Adjon meg fejlécnevet.",
+  "next.webhooks.header.NAME_TOO_LONG":
+    "A fejléc neve hosszabb {{limit}} bájtnál.",
+  "next.webhooks.header.NAME_LINE_BREAK": "A fejléc nevében sortörés van.",
+  "next.webhooks.header.NAME_NOT_TOKEN":
+    "A fejléc nevében nem engedélyezett karakter van.",
+  "next.webhooks.header.SET_BY_SENDER": "Ezt a fejlécet a Weaver állítja be.",
+  "next.webhooks.header.VALUE_TOO_LONG":
+    "A fejléc értéke hosszabb {{limit}} bájtnál.",
+  "next.webhooks.header.VALUE_LINE_BREAK": "A fejléc értékében sortörés van.",
+  "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII":
+    "A fejléc értékében nem engedélyezett karakter van.",
+  "next.webhooks.header.DUPLICATE": "Ez a fejléc kétszer szerepel.",
+  "next.webhooks.header.TOO_MANY":
+    "Egy webhooknak legfeljebb {{limit}} fejléce lehet.",
+  "next.webhooks.header.VALUE_MISSING": "Adjon meg fejlécértéket.",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "A(z) {{webhook}} webhook ennek a hírcsatornának az útvonalát használja.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Ez a webhook már nem létezik.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED": "Legfeljebb {{limit}} webhook lehet.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Adjon meg egy nevet.",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "A név hosszabb {{limit}} karakternél.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Válasszon legalább egy eseményt.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "A Weaver soha nem vált ki ilyen eseményt: {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Ez az útvonal már nem létezik.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "A sablon nem érvényes.",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "Adjon meg érvényes HTTP- vagy HTTPS-címet.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Egy fejléc nem érvényes.",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "A felhasználónév nem tartalmazhat kettőspontot vagy vezérlőkaraktert.",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "A felhasználónév vagy a jelszó hosszabb {{limit}} bájtnál.",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "Az aláírási titoknak a base64 dekódolása után {{minimum}}–{{maximum}} bájtosnak kell lennie.",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "Írja az aláírási titkot base64 formában, előtte whsec_ előtaggal vagy anélkül.",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "A webhookok nem tárolódnak, amíg a titkosítási kulcs csak a memóriában van. Állítson be kulcstárat, vagy adja meg a WEAVER_ENCRYPTION_KEY értékét.",
+  "next.oidc.reason.unknown": "A bejelentkezés nem sikerült.",
+  "next.oauth.apps": "Csatlakoztatott alkalmazások",
+  "next.oauth.empty": "Nincs csatlakoztatott alkalmazás.",
+  "next.oauth.host": "Gazdagép",
+  "next.oauth.linked": "Összekapcsolva",
+  "next.oauth.access": "Hozzáférési szint",
+  "next.oauth.revokeTitle": "Alkalmazás visszavonása",
+  "next.oauth.revokeBody": "{{name}} elveszíti a hozzáférését a Weaverhez.",
+  "next.oauth.allow": "Engedélyezés",
+  "next.oauth.deny": "Elutasítás",
+  "next.oauth.unknownApp": "Ez az alkalmazás nincs regisztrálva a Weaverben.",
+  "next.oauth.addressMismatch":
+    "Az alkalmazás visszatérési címe nincs regisztrálva.",
+  "next.oauth.failed": "A Weaver nem tudott válaszolni az alkalmazásnak.",
+  "next.oidc.title": "Egyszeri bejelentkezés",
+  "next.oidc.on": "Be",
+  "next.oidc.off": "Ki",
+  "next.oidc.provider": "Szolgáltató",
+  "next.oidc.setUp": "Szolgáltató beállítása",
+  "next.oidc.edit": "Szolgáltató szerkesztése",
+  "next.oidc.remove": "Szolgáltató eltávolítása",
+  "next.oidc.removeBody":
+    "Eltávolítja: {{name}}? Mindenki, aki ezzel jelentkezett be, ki lesz jelentkeztetve.",
+  "next.oidc.account": "Engedélyezett fiók",
+  "next.oidc.useMyAccount": "Saját fiók használata",
+  "next.oidc.callbackAddress": "Visszahívási cím",
+  "next.oidc.logoutAddress": "A szolgáltató kijelentkeztetési címe",
+  "next.oidc.copyAddress": "Cím másolása",
+  "next.oidc.enabled": "Bejelentkezés engedélyezése ezzel a szolgáltatóval",
+  "next.oidc.displayName": "Név",
+  "next.oidc.issuer": "Kibocsátó",
+  "next.oidc.clientId": "Ügyfél-azonosító",
+  "next.oidc.clientSecret": "Ügyféltitok",
+  "next.oidc.saved": "Mentve",
+  "next.oidc.caCertificate": "CA-tanúsítvány",
+  "next.oidc.caRemove": "Mentett tanúsítvány eltávolítása",
+  "next.oidc.extraScopes": "További hatókörök",
+  "next.oidc.access": "Ki jelentkezhet be",
+  "next.oidc.requiredGroup": "Kötelező csoport",
+  "next.oidc.groupsClaim": "Csoportok claimje",
+  "next.oidc.providerOnly": "Jelszavas bejelentkezés kikapcsolása",
+  "next.oidc.test": "Szolgáltató tesztelése",
+  "next.oidc.testing": "Tesztelés…",
+  "next.oidc.testOk": "A szolgáltató működik.",
+  "next.login.withProvider": "Bejelentkezés ezzel: {{name}}",
+  "next.login.passwordOff": "A jelszavas bejelentkezés ki van kapcsolva.",
+  "next.login.code": "Egyszer használatos kód",
+  "next.login.recoveryCode": "Helyreállítási kód",
+  "next.login.useRecovery": "Helyreállítási kód használata",
+  "next.login.useCode": "Egyszer használatos kód használata",
+  "next.login.codeInvalid": "Ez a kód érvénytelen.",
+  "next.login.withPasskey": "Bejelentkezés azonosítókulccsal",
+  "next.login.passkeyRefused": "Az azonosítókulcs nem lett elfogadva.",
+  "next.codes.title": "Egyszer használatos kódok",
+  "next.codes.turnOn": "Bekapcsolás",
+  "next.codes.authenticator": "Hitelesítő alkalmazás",
+  "next.codes.secret": "Titkos kulcs",
+  "next.codes.qr": "QR-kód",
+  "next.codes.recovery": "Helyreállítási kódok",
+  "next.codes.left": "{{count}} maradt",
+  "next.codes.regenerate": "Új helyreállítási kódok",
+  "next.codes.regenerateBody":
+    "A jelenlegi helyreállítási kódok nem fognak működni.",
+  "next.codes.turnOffBody": "A bejelentkezés csak a jelszót kéri.",
+  "next.passkeys.title": "Azonosítókulcsok",
+  "next.passkeys.empty": "Nincsenek azonosítókulcsok.",
+  "next.passkeys.add": "Azonosítókulcs hozzáadása",
+  "next.passkeys.added": "Hozzáadva",
+  "next.passkeys.renameTitle": "Azonosítókulcs átnevezése",
+  "next.passkeys.removeTitle": "Azonosítókulcs eltávolítása",
+  "next.passkeys.removeBody":
+    "A(z) {{name}} kulccsal többé nem lehet bejelentkezni.",
+  "next.passkeys.duplicate": "Ez az azonosítókulcs már hozzá van adva.",
+  "next.passkeys.notUsed": "Az azonosítókulcs kérése nem fejeződött be.",
+  "next.networking.signInProvider": "Bejelentkezési szolgáltató",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "Az egyszeri bejelentkezés ki van kapcsolva.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "A bejelentkezést egy másik webhelyről indították.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "A bejelentkezés lejárt. Próbálja újra.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "A szolgáltató beállításai megváltoztak a bejelentkezés közben. Próbálja újra.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Ez a fiók nem jelentkezhet be.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Ez a fiók nincs a kötelező csoportban.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "A szolgáltató nem küldött csoportokat ehhez a fiókhoz.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "A szolgáltató olyan formában küldte a csoportokat, amelyet a Weaver nem tud olvasni.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "A szolgáltató túl sok csoportot küldött.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Erősítse meg a jelszavát, majd próbálja újra.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "A munkamenete véget ért, mielőtt a fiók össze lett volna kapcsolva.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Túl sok próbálkozás. Próbálja újra később.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "A Weaver nem tudta befejezni a bejelentkezést.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Adjon meg egy legfeljebb 64 karakteres nevet.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Az egyik beállítás túl hosszú.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Adjon meg egy kötelező csoportot vagy egy engedélyezett fiókot.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Jelentkezzen be a szolgáltatóval, mielőtt kikapcsolja a jelszót.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID": "A kibocsátó nem érvényes HTTPS-cím.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID":
+    "Az ügyfél-azonosító nem érvényes.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Az ügyféltitok hiányzik vagy nem érvényes.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "A visszahívási cím nem érvényes.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Az egyik hatókör nem érvényes.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "A csoportok claimje nem érvényes.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "A CA-tanúsítvány nem olvasható.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE": "A szolgáltató nem érhető el.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "A szolgáltató nem válaszolt időben.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "A szolgáltató tanúsítványa nem megbízható.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "A szolgáltató címe nem engedélyezett.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "A szolgáltató nem áll rendelkezésre.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "A szolgáltató hibával válaszolt.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "A szolgáltató válasza túl nagy.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "A szolgáltató válasza nem olvasható.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "A szolgáltató discovery dokumentuma nem érvényes.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "A szolgáltató másik kibocsátót közöl.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "A szolgáltatóból hiányzik egy funkció, amelyre a Weavernek szüksége van.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "A szolgáltató aláírókulcsai nem érvényesek.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "A szolgáltató ismeretlen kulccsal írt alá.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "A szolgáltató visszahívása nem érvényes.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "A bejelentkezés nem ehhez a böngészőhöz tartozik. Próbálja újra.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "A szolgáltató visszahívása nem nevezi meg a kibocsátót.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "A visszahívás másik kibocsátótól érkezett.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "A szolgáltató elutasította a bejelentkezést.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "A szolgáltató elutasította az ügyfelet. Ellenőrizze az ügyfél-azonosítót és az ügyféltitkot.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "A szolgáltató tokenválasza nem érvényes.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "A szolgáltató tokenje nem olvasható.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "A szolgáltató tokenjének fejléce nem támogatott.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "A szolgáltató rossz típusú tokent küldött.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "A szolgáltató tokenje nem engedélyezett algoritmust használ.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "A szolgáltató tokenjének aláírása érvénytelen.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "A szolgáltató tokenje másik kibocsátót nevez meg.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "A szolgáltató tokenje másik alkalmazásnak szól.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "A szolgáltató tokenjét másik alkalmazásnak állították ki.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "A szolgáltató tokenje lejárt. Ellenőrizze mindkét órát.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "A szolgáltató tokenje még nem érvényes. Ellenőrizze mindkét órát.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "A szolgáltató tokenje túl régi. Ellenőrizze mindkét órát.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "A szolgáltató tokenjéből hiányzik egy kötelező claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "A szolgáltató tokenjében érvénytelen claim van.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "A szolgáltató tokenje másik bejelentkezéshez tartozik. Próbálja újra.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "A szolgáltató tokenjei nem illenek össze.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "A szolgáltató felhasználói adatai másik fiókhoz tartoznak.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "A szolgáltató felhasználói adatainak formátuma nem támogatott.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "A Weaver nem tudott biztonságos bejelentkezést létrehozni.",
+  "next.settings.panel.devices": "Eszközök és alkalmazások",
+  "next.devices.allow": "Más eszközök engedélyezése",
+  "next.devices.app": "Alkalmazás · {{access}}",
+  "next.devices.scope.read": "Olvasás",
+  "next.devices.scope.control": "Vezérlés",
+  "next.devices.scope.admin": "Adminisztráció",
+  "next.devices.address": "Cím",
+  "next.devices.newCode": "Új kód: {{time}}",
+  "next.devices.timeLeft": "A kód hátralévő ideje",
+  "next.devices.qr": "Párosítási kód QR-kódként",
+  "next.devices.noNetwork": "Nincs hálózat",
+  "next.devices.failed": "Nem sikerült. Próbálja újra.",
+  "next.devices.restartFailed":
+    "A Weaver nem indult újra. A módosítás a következő indításkor lép életbe.",
+  "next.devices.platform.androidPhone": "Androidos telefon",
+  "next.devices.platform.androidTablet": "Androidos táblagép",
+  "next.devices.platform.windows": "Windowsos számítógép",
+  "next.devices.platform.linux": "Linuxos számítógép",
+  "next.devices.platform.other": "Egyéb eszköz",
+  "next.pair.code": "Kód",
+  "next.pair.submit": "Párosítás",
+  "next.pair.wrong": "Hibás kód",
+  "next.pair.paused": "A párosítás szünetel · {{time}}",
+  "next.pair.closed": "A tévén nem látható kód.",
+  "next.pair.off": "Más eszközök nem engedélyezettek.",
+  "next.pair.full": "Túl sok eszköz van párosítva.",
+  "next.pair.failed": "A párosítás nem sikerült. Próbálja újra.",
+  "next.devices.platform.iphone": "iPhone",
+  "next.devices.platform.ipad": "iPad",
+  "next.devices.platform.mac": "Mac",
+
+  // SMB shares
+  "next.shares.smbShare": "SMB-megosztás",
+  "next.shares.add": "Megosztás hozzáadása",
+  "next.shares.remove": "Megosztás eltávolítása",
+  "next.shares.removeBody": "Eltávolítja ezt: {{name}}?",
+  "next.shares.empty": "Nincs SMB-megosztás",
+  "next.shares.share": "Megosztás",
+  "next.shares.encryption": "Titkosítás megkövetelése",
+  "next.shares.verify": "Feltöltések ellenőrzése",
+  "next.shares.domain": "Tartomány",
+  "next.shares.findServers": "Szerverek keresése",
+  "next.shares.chooseShare": "Megosztás kiválasztása",
+  "next.shares.searching": "Keresés…",
+  "next.shares.noServers": "Nem található szerver",
+  "next.shares.noShares": "Nem található megosztás",
+  "next.shares.saved": "Mentett",
+  "next.shares.onNetwork": "A hálózaton",
+  "next.shares.searchingMark": "Keresés",
+  "next.shares.enterAddress": "Cím megadása",
+  "next.shares.shares": "Megosztások",
+  "next.shares.signedIn": "Bejelentkezve",
+  "next.shares.signInRefused": "Bejelentkezés elutasítva",
+  "next.shares.sendTo": "Küldés ide",
+  "next.shares.dropped": "További {{count}} nincs felsorolva",
+  "next.shares.room": "{{free}} szabad ennyiből: {{total}}",
+  "next.shares.outcome.OK": "A megosztás válaszolt",
+  "next.shares.outcome.ROUTE_DOWN": "Az útvonal nem működik",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "Az útvonal proxyn át vezet, amely nem tud a helyi hálózaton keresni",
+  "next.shares.outcome.SOCKET_REFUSED":
+    "A rendszer nem adott socketet a kereséshez",
+  "next.shares.outcome.SHARE_UNREACHABLE": "A szerver nem válaszol",
+  "next.shares.outcome.SHARE_FULL": "A megosztás megtelt",
+  "next.shares.outcome.QUOTA_FULL": "A fiók kvótája betelt",
+  "next.shares.outcome.SHARE_BUSY": "A megosztás foglalt",
+  "next.shares.outcome.SIGN_IN_REFUSED":
+    "A szerver elutasította a bejelentkezést",
+  "next.shares.outcome.SESSION_REFUSED":
+    "A szerver elutasította a munkamenetet",
+  "next.shares.outcome.ACCESS_DENIED": "A fiók nem használhatja a megosztást",
+  "next.shares.outcome.WRITE_REFUSED": "A fiók nem írhat a megosztásra",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
+    "A szerver nem kínál titkosítást",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "A szerver titkosítást követel meg, amelyhez fiók szükséges",
+  "next.shares.outcome.SHARE_NOT_FOUND": "A szerveren nincs ilyen megosztás",
+  "next.shares.outcome.TAMPERED":
+    "A szerver válaszai nem felelnek meg az aláírás-ellenőrzésen",
+  "next.shares.outcome.PROTOCOL_ERROR":
+    "A szerver megsértette az SMB protokollt",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "A szerver megtagadta a hozzáférést ehhez: {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "A kategória már nem küld erre a megosztásra",
+  "next.shares.failure.NAME_INVALID": "A megosztás nem tudja tárolni a nevet",
+  "next.shares.failure.VERIFY_FAILED":
+    "A megosztáson lévő fájl eltér a feladatétól",
+  "next.shares.failure.LOCAL_READ": "Egy fájl nem olvasható a Weaver gépén",
+  "next.shares.failure.UNEXPECTED_STATUS": "A szerver váratlan választ adott",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Egy fájl vagy mappa hiányzik a megosztásról",
+  "next.shares.failure.ALREADY_EXISTS":
+    "A megosztáson egy másik fájlé ez a név",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "A megosztáson fájl van egy mappa helyén",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "A megosztáson mappa van egy fájl helyén",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "A megosztás egyik mappája nem üres",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "A szerver nem támogatja a merev hivatkozásokat",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "A szerver nem támogatja a fájlok másolását",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Az útvonalak különböző köteteken vannak",
+  "next.shares.failure.TOO_LARGE": "A fájl túl nagy a szervernek",
+  "next.shares.failure.RESUME_REFUSED": "A feltöltés nem folytatható",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "A feltöltés mentett pozíciója nem olvasható",
+  "next.shares.failure.IS_A_LINK":
+    "A megosztáson hivatkozás van egy fájl helyén",
+  "next.shares.failure.SHORT_WRITE":
+    "A szerver kevesebbet írt ki, mint amennyit kapott",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "A szerver nem támogatja a fájlok azonnali lemezre írását",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "A megosztás nem támogatja a ritka fájlokat",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "A szerver nem támogatja a helyfoglalást",
+  "next.refusal.NAME_TAKEN": "A név már foglalt.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Adjon meg egy nevet.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Adjon meg egy szervert.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Csak a szerver nevét vagy címét adja meg.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "A portnak 1 és 65535 között kell lennie.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Adjon meg egy megosztást.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "A megosztás nevében nem lehet perjel.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Adjon meg egy felhasználónevet.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "A megosztás már nem létezik.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "A(z) {{category}} kategória erre a megosztásra küldi a feladatait.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "A jelszót nem sikerült menteni.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "A mentett jelszót nem sikerült beolvasni.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "A megosztáson megadott mappa érvénytelen.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Mentett megosztást vagy szervert válasszon, ne mindkettőt.",
 };

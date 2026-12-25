@@ -15,6 +15,9 @@ use weaver_server_rss::rss::record::{RssFeedRow, RssRuleRow};
 pub(crate) use weaver_server_rss::rss::model::RssFeedSchedule;
 pub const RSS_SYNC_TICK_SECS: u64 = 60;
 pub const RSS_SEEN_RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
+/// How long a .torrent fetched to match a feed's item is kept. What came of
+/// the item is kept as long as its seen row.
+pub const MATCHED_METAINFO_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Debug, Clone)]
 pub struct FeedItem {
@@ -43,6 +46,8 @@ struct ParsedFeedEntry {
     size: Option<u64>,
     magnet: Option<String>,
     infohash: Option<String>,
+    // The size an indexer states in an element of its own.
+    stated_size: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -201,7 +206,56 @@ pub fn build_submission_metadata(
     Ok(merged.into_iter().collect())
 }
 
-pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
+// Why a feed's or an indexer's XML did not read.
+#[derive(Debug)]
+pub enum FeedFault {
+    Xml(quick_xml::Error),
+    Attribute(quick_xml::events::attributes::AttrError),
+}
+
+impl std::fmt::Display for FeedFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Xml(error) => error.fmt(f),
+            Self::Attribute(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FeedFault {}
+
+pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, FeedFault> {
+    parse_entries(xml, feed_item_from_entry)
+}
+
+// The items of an indexer's answer to a search: as a feed's, with the size
+// and the hash it states of each.
+pub(super) fn parse_search_entries(
+    xml: &[u8],
+) -> Result<Vec<super::torznab::SearchItem>, FeedFault> {
+    parse_entries(xml, |entry| {
+        let v1 = entry.infohash.as_deref().and_then(v1_hash);
+        let stated = entry.stated_size.or(entry.size).filter(|size| *size > 0);
+        let mut item = feed_item_from_entry(entry);
+        item.size_bytes = item.size_bytes.filter(|size| *size > 0).or(stated);
+        super::torznab::SearchItem { item, v1 }
+    })
+}
+
+// A v1 info hash as an indexer writes it, in hex.
+fn v1_hash(text: &str) -> Option<[u8; 20]> {
+    let text = text.trim();
+    if text.len() != 40 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut hash = [0; 20];
+    for (byte, digits) in hash.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+    }
+    Some(hash)
+}
+
+fn parse_entries<T>(xml: &[u8], made: impl Fn(ParsedFeedEntry) -> T) -> Result<Vec<T>, FeedFault> {
     let mut reader = Reader::from_reader(Cursor::new(xml));
 
     let mut buf = Vec::new();
@@ -234,7 +288,7 @@ pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
             }
             // An element's text arrives in pieces, split at each reference.
             Ok(Event::Text(e)) => text_buf.push_str(&e.xml_content(XmlVersion::Implicit1_0)),
-            Ok(Event::GeneralRef(e)) => match e.resolve_char_ref().map_err(|e| e.to_string())? {
+            Ok(Event::GeneralRef(e)) => match e.resolve_char_ref().map_err(FeedFault::Xml)? {
                 Some(ch) => text_buf.push(ch),
                 None => match quick_xml::escape::resolve_predefined_entity(&e) {
                     Some(text) => text_buf.push_str(text),
@@ -250,14 +304,14 @@ pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
                 let local = local_name(name.as_ref()).to_ascii_lowercase();
                 if local == "item" || local == "entry" {
                     if let Some(entry) = current_entry.take() {
-                        items.push(feed_item_from_entry(entry));
+                        items.push(made(entry));
                     }
                 } else if let Some(entry) = current_entry.as_mut() {
                     apply_text_feed_element(&local, text_buf.trim(), entry);
                 }
                 text_buf.clear();
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(FeedFault::Xml(error)),
             _ => {}
         }
         buf.clear();
@@ -341,7 +395,7 @@ fn apply_empty_feed_element<R: std::io::BufRead>(
     raw_name: &str,
     local_name: &str,
     entry: &mut ParsedFeedEntry,
-) -> Result<(), String> {
+) -> Result<(), FeedFault> {
     match local_name {
         "link" => {
             if let Some(link) = feed_link_from_attrs(reader, element)? {
@@ -406,6 +460,7 @@ fn apply_text_feed_element(local_name: &str, text: &str, entry: &mut ParsedFeedE
         }),
         "category" => entry.categories.push(text.to_string()),
         "pubdate" | "published" => entry.published_at = parse_feed_timestamp(text),
+        "size" => entry.stated_size = text.parse().ok(),
         "updated" => entry.updated_at = parse_feed_timestamp(text),
         _ => {}
     }
@@ -414,7 +469,7 @@ fn apply_text_feed_element(local_name: &str, text: &str, entry: &mut ParsedFeedE
 fn feed_link_from_attrs<R: std::io::BufRead>(
     reader: &Reader<R>,
     element: &BytesStart<'_>,
-) -> Result<Option<ParsedFeedLink>, String> {
+) -> Result<Option<ParsedFeedLink>, FeedFault> {
     let href = match attr_value_by_name(reader, element, "href")? {
         Some(href) => Some(href),
         None => attr_value_by_name(reader, element, "url")?,
@@ -441,9 +496,9 @@ fn attr_value_by_name<R: std::io::BufRead>(
     _reader: &Reader<R>,
     element: &BytesStart<'_>,
     wanted: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, FeedFault> {
     for attr in element.attributes() {
-        let attr = attr.map_err(|e| e.to_string())?;
+        let attr = attr.map_err(FeedFault::Attribute)?;
         if local_name(attr.key.as_ref()).eq_ignore_ascii_case(wanted) {
             let value = attr
                 .normalized_value(XmlVersion::Implicit1_0)

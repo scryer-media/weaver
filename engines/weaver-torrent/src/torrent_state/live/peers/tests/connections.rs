@@ -516,7 +516,7 @@ async fn a_close_the_runs_end_made_starts_no_wait_on_either_side_of_the_let_go()
     let settle = |addr: SocketAddr, error: Option<crate::Error>| {
         peers
             .with_peer_mut(addr.into(), "test", |peer| {
-                let close = Close::of(true, error.as_ref());
+                let close = Close::of(true, error.as_ref(), addr.into());
                 let needed = peer.connection_closing(t0, close, false, &peers);
                 peers.settle_closed(peer, needed);
             })
@@ -2316,4 +2316,164 @@ fn a_dial_that_ends_wakes_the_connect_loop_and_a_web_seed_is_no_dial() {
         peers.candidates_changed().now_or_never().is_some(),
         "the dial's end wakes the connect loop"
     );
+}
+
+// A peer on I2P that closes our connection before its BitTorrent handshake
+// counts a failure, so the next dial waits the longer reconnect time a
+// failure starts; a peer at an address closing the same way does not, as
+// libtorrent's `normal` close does not. A close once the handshake is in
+// counts no failure on either.
+#[test]
+fn a_peer_on_i2p_that_closes_before_its_handshake_fails() {
+    use crate::torrent_state::peer::Close;
+    let i2p = crate::type_aliases::PeerHandle::I2p(crate::peer_handle::BookKey::new(0, 0));
+    let ip: crate::type_aliases::PeerHandle = peer_addr(1).into();
+    let before = crate::Error::PeerDisconnectedReadingHandshake;
+    let after = crate::Error::PeerDisconnected;
+    assert!(Close::of(false, Some(&before), i2p).failed());
+    assert!(!Close::of(false, Some(&before), ip).failed());
+    assert!(!Close::of(false, Some(&after), i2p).failed());
+    assert!(!Close::of(false, Some(&after), ip).failed());
+    // The run's end lets it go whatever the error.
+    assert!(!Close::of(true, None, i2p).failed());
+}
+
+// The faults of our own I2P router and of the route to it, one of each
+// kind, as a dial ends in them.
+fn own_i2p_faults() -> Vec<crate::Error> {
+    use weaver_tunnel::i2p::session::{
+        Fault, Lost, NoSessionCause, RouterFault, SamResult, Table, Unreached,
+    };
+    use weaver_tunnel::pipe::{DialError, Skip, TimedOut};
+    [
+        Fault::Unreached(Unreached::NoTunnels),
+        Fault::NotReady,
+        Fault::NoSession(NoSessionCause::Ended),
+        Fault::Lost(Lost::Closed),
+        Fault::Busy(Table::Sessions),
+        Fault::Settings,
+        Fault::Random,
+        Fault::DatagramTooLarge { max: 1 },
+        Fault::Router(RouterFault::Sam(SamResult::I2pError)),
+    ]
+    .into_iter()
+    .map(DialError::I2p)
+    .chain([
+        DialError::Skipped(Skip::LegRevoked),
+        DialError::SessionBudget,
+        DialError::Egress(std::io::ErrorKind::NetworkUnreachable.into()),
+        DialError::Timeout {
+            stage: TimedOut::Preparation { member: 1 },
+        },
+    ])
+    .map(crate::Error::I2pConnect)
+    .collect()
+}
+
+// Peers on I2P, one for each of `count`, that a tracker named.
+fn i2p_peers(count: usize) -> (PeerStates, Vec<PeerHandle>) {
+    let book = Arc::new(crate::peer_book::PeerBook::new(1024));
+    let peers = make_peer_states()
+        .on_networks(crate::session::Networks::I2P)
+        .in_book(Arc::clone(&book));
+    let handles: Vec<_> = (0..u32::try_from(count).unwrap())
+        .map(|i| book.intern(i2p_endpoint(i)).unwrap())
+        .collect();
+    for &peer in &handles {
+        peers.add_peer(peer, PeerSourceFlag::Tracker);
+    }
+    (peers, handles)
+}
+
+// A dial of `peer`, due at `at`, ends in `error` then, as a dial's end
+// settles it.
+fn dial_ends(peers: &PeerStates, peer: PeerHandle, at: Instant, error: &crate::Error) {
+    use crate::torrent_state::peer::Close;
+    peers
+        .with_peer_mut(peer, "test", |entry| {
+            entry.connect_if_due(at, peers).expect("a due candidate");
+            let close = Close::of(false, Some(error), peer);
+            let needed = entry.connection_closing(at, close, false, peers);
+            entry.settle_closed(needed, peers);
+        })
+        .unwrap();
+}
+
+// Whether `peer` may be dialled at `at`, and its failures in a row.
+fn standing_at(peers: &PeerStates, peer: PeerHandle, at: Instant) -> (bool, u32) {
+    peers
+        .with_peer(peer, |entry| (entry.is_due(at), entry.failcount()))
+        .unwrap()
+}
+
+// A dial our own I2P router or route failed leaves the peer's failures as
+// they were, and the peer waits one reconnect time like after any close.
+#[tokio::test(start_paused = true)]
+async fn a_fault_of_our_own_i2p_side_is_no_failure_of_the_peer() {
+    let faults = own_i2p_faults();
+    let (peers, handles) = i2p_peers(faults.len());
+    let t0 = Instant::now();
+    for (&peer, fault) in handles.iter().zip(&faults) {
+        assert!(!fault.is_dial_failure(), "{fault}");
+        dial_ends(&peers, peer, t0, fault);
+        let due = t0 + MIN_RECONNECT_TIME;
+        assert_eq!(
+            standing_at(&peers, peer, due - Duration::from_millis(1)),
+            (false, 0),
+            "{fault}"
+        );
+        assert_eq!(standing_at(&peers, peer, due), (true, 0), "{fault}");
+    }
+}
+
+// A dial the destination or its name failed counts, and the next waits the
+// longer time.
+#[tokio::test(start_paused = true)]
+async fn a_fault_of_the_far_side_on_i2p_is_the_peers_failure() {
+    use weaver_tunnel::i2p::session::{Fault, Missed, NameFault, Refusal, Unreached};
+    use weaver_tunnel::pipe::DialError;
+    let faults = [
+        Fault::Unreached(Unreached::NotFound),
+        Fault::Unreached(Unreached::NoReply),
+        Fault::Unreached(Unreached::Refused(Refusal::Expired)),
+        Fault::Unreached(Unreached::Unanswered),
+        Fault::Unreached(Unreached::Session),
+        Fault::Unreached(Unreached::Recently(Missed::NoReply)),
+        Fault::Name(NameFault::Unknown),
+    ]
+    .map(|fault| crate::Error::I2pConnect(DialError::I2p(fault)));
+    let (peers, handles) = i2p_peers(faults.len());
+    let t0 = Instant::now();
+    for (&peer, fault) in handles.iter().zip(&faults) {
+        assert!(fault.is_dial_failure(), "{fault}");
+        dial_ends(&peers, peer, t0, fault);
+        let due = t0 + reconnect_wait(1);
+        assert_eq!(
+            standing_at(&peers, peer, due - Duration::from_millis(1)),
+            (false, 1),
+            "{fault}"
+        );
+        assert_eq!(standing_at(&peers, peer, due), (true, 1), "{fault}");
+    }
+}
+
+// As many own-side faults in a row as failures that end a candidacy leave
+// the peer a candidate; as many far-side ones end it.
+#[tokio::test(start_paused = true)]
+async fn our_own_i2p_faults_never_end_a_peers_candidacy() {
+    use weaver_tunnel::i2p::session::{Fault, Unreached};
+    use weaver_tunnel::pipe::DialError;
+    let (peers, handles) = i2p_peers(2);
+    let [ours, theirs] = handles[..] else {
+        unreachable!("two peers")
+    };
+    let fault = |cause| crate::Error::I2pConnect(DialError::I2p(Fault::Unreached(cause)));
+    let mut at = Instant::now();
+    for _ in 0..MAX_FAILCOUNT {
+        dial_ends(&peers, ours, at, &fault(Unreached::NoTunnels));
+        dial_ends(&peers, theirs, at, &fault(Unreached::Unanswered));
+        at += reconnect_wait(MAX_FAILCOUNT);
+    }
+    assert_eq!(standing_at(&peers, ours, at), (true, 0));
+    assert_eq!(standing_at(&peers, theirs, at), (false, MAX_FAILCOUNT));
 }

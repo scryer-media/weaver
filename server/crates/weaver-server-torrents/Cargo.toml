@@ -16,6 +16,7 @@ test-support = [
 
 [dependencies]
 weaver-server-base = { path = "../weaver-server-base" }
+weaver-server-cross-seed = { path = "../weaver-server-cross-seed" }
 weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-auth = { path = "../weaver-server-auth" }
 weaver-server-settings = { path = "../weaver-server-settings" }
@@ -58,6 +59,7 @@ weaver-server-base = { path = "../weaver-server-base", features = ["test-support
 weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support"] }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false, features = ["test-support"] }
 weaver-graph = { path = "../../../engines/weaver-graph", features = ["test-support"] }
+weaver-torrent = { workspace = true, features = ["test-support"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 base64 = { workspace = true }

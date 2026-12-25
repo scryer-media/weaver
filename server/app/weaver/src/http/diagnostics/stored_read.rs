@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
+use weaver_server_core::auth::OidcProviderQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::categories::queries::CategoriesQueries;
 use weaver_server_core::jobs::diagnostic_names::JobsDiagnosticNamesDiagnosticRecentHistoryIdsQueries;
@@ -41,6 +42,9 @@ use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::settings::model::SharedConfig;
+use weaver_server_core::shares::SharesPersistenceQueries;
+use weaver_server_disk::store::{Cause, Disk, Location};
+use weaver_server_rules_store::RulesStore;
 
 use super::archive::{ManifestStep, ManifestTable};
 use super::sanitize::{Guard, StoredNames};
@@ -63,15 +67,19 @@ const PARSE_BUFFER: usize = 64 * 1024;
 pub(super) const STEP_SERVERS: &str = "servers";
 pub(super) const STEP_CATEGORIES: &str = "categories";
 pub(super) const STEP_LOGIN: &str = "login";
+pub(super) const STEP_SIGN_IN_PROVIDER: &str = "sign-in provider";
 pub(super) const STEP_SCHEDULES: &str = "schedules";
 pub(super) const STEP_PROXIES: &str = "proxy profiles";
+pub(super) const STEP_SHARES: &str = "SMB shares";
 pub(super) const STEP_EGRESS: &str = "egress interfaces";
 pub(super) const STEP_POOLS: &str = "proxy pools";
 pub(super) const STEP_DNS_LISTS: &str = "DNS server lists";
 pub(super) const STEP_DNS_PROFILES: &str = "DNS profiles";
 pub(super) const STEP_FEEDS: &str = "RSS feeds";
+pub(super) const STEP_WEBHOOKS: &str = "webhooks";
 pub(super) const STEP_SCRIPT_DIR: &str = "scripts directory";
 pub(super) const STEP_SCRIPT_INSTANCES: &str = "script instances";
+pub(super) const STEP_RULES: &str = "rules";
 pub(super) const STEP_HISTORY_TOTAL: &str = "history total";
 pub(super) const STEP_RECENT_HISTORY: &str = "recent history";
 pub(super) const STEP_ACTIVE_NAMES: &str = "active job names";
@@ -80,19 +88,23 @@ pub(super) const STEP_ACTIVE_NZBS: &str = "active job NZBs";
 pub(super) const STEP_HISTORY_NZBS: &str = "finished job NZBs";
 
 // Every step, in the order the read takes them.
-pub(super) const STEPS: [&str; 18] = [
+pub(super) const STEPS: [&str; 22] = [
     STEP_SERVERS,
     STEP_CATEGORIES,
     STEP_LOGIN,
+    STEP_SIGN_IN_PROVIDER,
     STEP_SCHEDULES,
     STEP_PROXIES,
+    STEP_SHARES,
     STEP_EGRESS,
     STEP_POOLS,
     STEP_DNS_LISTS,
     STEP_DNS_PROFILES,
     STEP_FEEDS,
+    STEP_WEBHOOKS,
     STEP_SCRIPT_DIR,
     STEP_SCRIPT_INSTANCES,
+    STEP_RULES,
     STEP_HISTORY_TOTAL,
     STEP_RECENT_HISTORY,
     STEP_ACTIVE_NAMES,
@@ -371,6 +383,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         },
     ))?;
     go(read.one(
+        STEP_SIGN_IN_PROVIDER,
+        || db.oidc_provider_names(),
+        |stored, value| {
+            stored.sign_in_provider = value;
+        },
+    ))?;
+    go(read.one(
         STEP_SCHEDULES,
         || db.list_schedules(),
         |stored, value| {
@@ -382,6 +401,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         || db.list_proxy_profiles(),
         |stored, value| {
             stored.proxies = value;
+        },
+    ))?;
+    go(read.one(
+        STEP_SHARES,
+        || db.list_shares(),
+        |stored, value| {
+            stored.shares = value;
         },
     ))?;
     go(read.one(
@@ -420,6 +446,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         },
     ))?;
     go(read.one(
+        STEP_WEBHOOKS,
+        || weaver_server_core::webhooks::webhook_identities(db),
+        |stored, value| {
+            stored.webhooks = value;
+        },
+    ))?;
+    go(read.one(
         STEP_SCRIPT_DIR,
         || script_directory(db),
         |stored, (dir, files)| {
@@ -435,6 +468,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
                 stored.scripts.push(instance.script.as_str().to_string());
                 stored.scripts.push(instance.name);
             }
+        },
+    ))?;
+    go(read.one(
+        STEP_RULES,
+        || RulesStore::new(db.clone()).rules(),
+        |stored, rules| {
+            stored.rules = rules.into_iter().map(|rule| (rule.id, rule.name)).collect();
         },
     ))?;
     go(read.one(
@@ -523,17 +563,17 @@ fn script_directory(db: &Database) -> Result<(Option<String>, Vec<String>), Stri
         .map_err(|error| error.to_string())?;
     let mut scripts = Vec::new();
     if let Some(dir) = &dir {
-        match std::fs::read_dir(dir) {
+        match Disk::local().list_blocking(&Location::local(dir.as_str())) {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(|error| error.to_string())?;
-                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let name = entry.name().to_string_lossy().into_owned();
                     if !name.starts_with('.') {
                         scripts.push(name);
                     }
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.cause() == Cause::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
     }

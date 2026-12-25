@@ -52,6 +52,7 @@ const zh: LocaleDictionary = {
   "status.postProcessing": "后处理中",
   "status.awaitingQueueScripts": "等待队列脚本",
   "status.moving": "移动中",
+  "status.sending": "正在发送到共享",
   "status.complete": "已完成",
   "status.failed": "失败",
   "status.paused": "已暂停",
@@ -61,6 +62,7 @@ const zh: LocaleDictionary = {
   "phase.repairing": "修复中",
   "phase.extracting": "解压中",
   "phase.moving": "移动中",
+  "phase.sending": "正在发送到共享",
 
   // Actions
   "action.pause": "暂停",
@@ -83,7 +85,7 @@ const zh: LocaleDictionary = {
   "upload.priorityHigh": "高",
   "upload.removeFile": "移除文件",
   "upload.rejected": "上传被服务器拒绝。",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired": "暂存的上传已过期。请重新添加文件。",
 
   // Jobs page
   "jobs.egressQuotaBadge": "出口配额",

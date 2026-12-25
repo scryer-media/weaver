@@ -19,14 +19,21 @@
 // wait to be placed.
 
 use super::*;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::{ActiveArticles, FileSummaries, FileSummary, JobArticles, SegmentSpec};
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
+use crate::jobs::unread::StoredNzbUnread;
 use crate::pipeline::download::queue::DownloadQueue;
-use crate::pipeline::download::repeated::RepeatedArticles;
-use crate::pipeline::graph::restore::{GraphRestore, GraphRestoreError, RestoreSeat, root_files};
+use crate::pipeline::download::repeated::{ArticleCacheUnbuilt, RepeatedArticles};
+use crate::pipeline::graph::leaf::LeafError;
+use crate::pipeline::graph::restore::{
+    GraphRestore, GraphRestoreError, RestoreSeat, delivery_volume, root_files,
+};
 use crate::pipeline::held::HeldPart;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 // A point a move stops at, for a test, until the test opens it.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -81,6 +88,63 @@ pub(crate) struct MoveGates {
     pub(crate) leaving: Option<Arc<MoveGate>>,
 }
 
+// Why a job's articles were not read back as it took its slot.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ArticlesUnread {
+    #[error("{0}")]
+    StoredNzb(StoredNzbUnread),
+    #[error("stored NZB no longer matches the job's files")]
+    FilesChanged,
+    #[error("{0}")]
+    Cache(ArticleCacheUnbuilt),
+    #[error("{0}")]
+    Graph(GraphRestoreError),
+    #[error("article read worker failed: {0}")]
+    ReadEnded(tokio::task::JoinError),
+    #[error("staging choice worker failed: {0}")]
+    StagingEnded(tokio::task::JoinError),
+}
+
+// The job fails for it.
+#[derive(Debug, thiserror::Error)]
+#[error("job articles could not be read: {0}")]
+pub(crate) struct NotActivated(ArticlesUnread);
+
+impl NotActivated {
+    fn failure(&self) -> JobFailure {
+        match &self.0 {
+            ArticlesUnread::StoredNzb(unread) => match unread {
+                StoredNzbUnread::Load(_) | StoredNzbUnread::NoRow | StoredNzbUnread::NoNzb => {
+                    JobFailure::store_unavailable(self)
+                }
+                StoredNzbUnread::Parse(_) => JobFailure::nzb_unreadable(self),
+            },
+            ArticlesUnread::FilesChanged => JobFailure::nzb_unreadable(self),
+            ArticlesUnread::Cache(unbuilt) => match unbuilt {
+                ArticleCacheUnbuilt::ScratchNotDirectory => JobFailure::disk_error(self),
+                ArticleCacheUnbuilt::ScratchUnread(error)
+                | ArticleCacheUnbuilt::ScratchNotCreated(error)
+                | ArticleCacheUnbuilt::DirectoryNotCreated(error) => JobFailure::of_io(error, self),
+            },
+            ArticlesUnread::Graph(unrestored) => match unrestored {
+                GraphRestoreError::NoCheckpoint(_)
+                | GraphRestoreError::Load(_)
+                | GraphRestoreError::Rows(_)
+                | GraphRestoreError::Checkpoint(_) => JobFailure::store_unavailable(self),
+                GraphRestoreError::Storage(LeafError::Io { source, .. }) => {
+                    JobFailure::of_io(source, self)
+                }
+                GraphRestoreError::Rebuild(_) | GraphRestoreError::Join(_) => {
+                    JobFailure::internal(self)
+                }
+            },
+            ArticlesUnread::ReadEnded(_) | ArticlesUnread::StagingEnded(_) => {
+                JobFailure::internal(self)
+            }
+        }
+    }
+}
+
 // What the read of one job's stored NZB produced.
 pub(crate) struct JobActivated {
     pub(crate) job_id: JobId,
@@ -88,11 +152,11 @@ pub(crate) struct JobActivated {
     pub(crate) activation: u64,
     // The working directory a job that never started moved to, under the
     // intermediate folder set now. It moved whatever the read found.
-    pub(crate) moved_to: Option<PathBuf>,
+    pub(crate) moved_to: Option<Location>,
     // The working directory the job had when the read was sent: a move is
     // taken only by what still names this one.
-    pub(crate) started_in: PathBuf,
-    pub(crate) result: Result<ReadArticles, String>,
+    pub(crate) started_in: Location,
+    pub(crate) result: Result<ReadArticles, ArticlesUnread>,
 }
 
 // Whether a move of a job's working directory is out, was cancelled while
@@ -159,14 +223,14 @@ pub(crate) struct ReadArticles {
     // The staging directory a job starting afresh delivers into, chosen for
     // where it delivers now: None when it stages nothing. A job its
     // checkpoint brings back keeps the one it has.
-    staging: Option<Option<PathBuf>>,
+    staging: Option<Option<Location>>,
     // The volumes of the job's directories, read off the loop before the
     // job is admitted: its writes go through these, whatever memory says of
     // the paths by then.
     volumes: crate::pipeline::graph::disk::ReadVolumes,
     // That staging directory, when it is not the one the job had: made by
     // this read, and the job's to lose should the job leave first.
-    made_staging: Option<PathBuf>,
+    made_staging: Option<Location>,
     // Regular files scanned from `existing_dir` on first activation, awaiting
     // verification against the NZB's own check files or sampled articles.
     adoption_inventory: Option<crate::pipeline::adoption::DiskInventory>,
@@ -183,9 +247,9 @@ impl ReadArticles {
 // Where a job delivers as its articles are read, so a job starting afresh
 // stages on its destination's device.
 struct StagingChoice {
-    current: Option<PathBuf>,
-    intermediate_dir: PathBuf,
-    complete_dir: PathBuf,
+    current: Option<Location>,
+    intermediate_dir: Location,
+    complete_dir: Location,
     config: crate::settings::SharedConfig,
     category: Option<String>,
     // The disk owner, which answers whether the intermediate directory and
@@ -196,7 +260,7 @@ struct StagingChoice {
 // What the staging choice needs settled before its blocking part: the
 // destination, and whether it shares the intermediate directory's device.
 struct StagingDestination {
-    root: PathBuf,
+    root: Location,
     one_device: bool,
     // The kind of storage under the destination and under the intermediate
     // directory, as the disk owner holds them, for the log.
@@ -234,7 +298,7 @@ impl StagingChoice {
     // be made leaves the job delivering from its working directory. A staging
     // directory that already holds delivered files is kept: the final move
     // carries them to wherever the job then delivers.
-    fn choose(self, job_id: JobId, destination: StagingDestination) -> Option<PathBuf> {
+    fn choose(self, job_id: JobId, destination: StagingDestination) -> Option<Location> {
         // Read without following a symbolic link: a staging directory swapped
         // for a link holds nothing of the job's, and is not delivered into.
         if let Some(current) = self.current.as_ref() {
@@ -242,7 +306,7 @@ impl StagingChoice {
                 Ok(true) => return self.current,
                 Ok(false) => {}
                 Err(error) => {
-                    warn!(job_id = job_id.0, dir = %current.display(), %error, "could not read the job's staging directory; it is not delivered into");
+                    warn!(job_id = job_id.0, dir = %current, %error, "could not read the job's staging directory; it is not delivered into");
                 }
             }
         }
@@ -257,12 +321,12 @@ impl StagingChoice {
             .filter(|dir| Some(*dir) != wanted.as_ref())
             && let Err(error) = crate::jobs::working_dir::remove_job_staging_dir(current, job_id)
         {
-            warn!(job_id = job_id.0, dir = %current.display(), %error, "could not remove a staging directory the job no longer delivers into");
+            warn!(job_id = job_id.0, dir = %current, %error, "could not remove a staging directory the job no longer delivers into");
         }
         let staging = wanted.filter(|staging| {
             crate::pipeline::queue::make_staging_dir(staging, job_id)
                 .inspect_err(|error| {
-                    warn!(job_id = job_id.0, dir = %staging.display(), %error, "could not make the staging directory; the job delivers from its working directory");
+                    warn!(job_id = job_id.0, dir = %staging, %error, "could not make the staging directory; the job delivers from its working directory");
                 })
                 .is_ok()
         });
@@ -293,11 +357,11 @@ impl StagingChoice {
 async fn follow_working_dir(
     db: &crate::Database,
     job_id: JobId,
-    root: PathBuf,
-    current: PathBuf,
+    root: Location,
+    current: Location,
     name: String,
     #[cfg(any(test, feature = "pipeline-test-fixtures"))] gate: Option<Arc<MoveGate>>,
-) -> Option<PathBuf> {
+) -> Option<Location> {
     let from = current.clone();
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     let seam_root = root.clone();
@@ -310,7 +374,7 @@ async fn follow_working_dir(
     let followed = match followed {
         Ok(followed) => followed?,
         Err(error) => {
-            warn!(job_id = job_id.0, dir = %from.display(), %error, "could not move the job's working directory to the intermediate folder; it keeps the one it has");
+            warn!(job_id = job_id.0, dir = %from, %error, "could not move the job's working directory to the intermediate folder; it keeps the one it has");
             return None;
         }
     };
@@ -320,20 +384,23 @@ async fn follow_working_dir(
     let moved_in_row = Arc::clone(&moved);
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     move_seams::before_row_write(&seam_root).await;
-    let recorded =
-        match db.try_queue_job_write_committed(job_id, "move_active_job_output_dir", move |db| {
+    let recorded = match db.try_queue_job_write_committed(
+        job_id,
+        WriteLabel::MoveActiveJobOutputDir,
+        move |db| {
             let took = db.move_active_job_output_dir(job_id, &from, &stored)?;
             moved_in_row.store(took, std::sync::atomic::Ordering::Release);
             Ok(())
-        }) {
-            Ok(committed) => committed
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|written| written.map_err(|error| error.to_string())),
-            Err(error) => Err(error.to_string()),
-        };
+        },
+    ) {
+        Ok(committed) => committed
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|written| written.map_err(|error| error.to_string())),
+        Err(error) => Err(error.to_string()),
+    };
     if let Err(error) = &recorded {
-        warn!(job_id = job_id.0, dir = %dir.display(), %error, "could not record the job's new working directory; it keeps the one it has");
+        warn!(job_id = job_id.0, dir = %dir, %error, "could not record the job's new working directory; it keeps the one it has");
     }
     // The row is the arbiter: a row that no longer names the directory the
     // job started in, or has gone, did not move, and the claim is given up.
@@ -450,17 +517,22 @@ impl Pipeline {
         let gate = self.move_gates.moving.clone();
         let seat = self
             .graph_restore_seat(None, &working_dir)
-            .for_job(spec_password, &working_dir, staging_dir.as_deref())
+            .for_job(
+                spec_password,
+                category.clone(),
+                &working_dir,
+                staging_dir.as_ref(),
+            )
             .lifted(&metadata);
         // The read waits for every write already queued for the job, so a
         // checkpoint taken as the job paused is the one it reads back.
         let (written_tx, written_rx) = tokio::sync::oneshot::channel();
-        if let Err(error) = self
-            .db
-            .try_queue_job_write(job_id, "job_articles_read", move |_| {
-                let _ = written_tx.send(());
-                Ok(())
-            })
+        if let Err(error) =
+            self.db
+                .try_queue_job_write(job_id, WriteLabel::JobArticlesRead, move |_| {
+                    let _ = written_tx.send(());
+                    Ok(())
+                })
         {
             warn!(job_id = job_id.0, error = %error, "could not queue the job's article read behind its writes");
         }
@@ -488,6 +560,8 @@ impl Pipeline {
             drop(move_out);
             drop(hold);
             let moved = moved_to.clone();
+            let seat = seat.destined().await;
+            let staged_db = db.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let seat = match moved {
                     Some(dir) => seat.moved_to(dir),
@@ -498,7 +572,7 @@ impl Pipeline {
                 )
             })
             .await
-            .unwrap_or_else(|error| Err(format!("article read worker failed: {error}")));
+            .unwrap_or_else(|error| Err(ArticlesUnread::ReadEnded(error)));
             // A job restored from its checkpoint keeps the staging it had,
             // and asks nothing of the disk.
             let result = match result {
@@ -515,18 +589,27 @@ impl Pipeline {
                         // unknown device.
                         let storage = Arc::clone(&staging.storage);
                         let had = staging.current.clone();
+                        read.volumes.lands_on = Some(delivery_volume(
+                            &staged_db,
+                            &storage,
+                            job_id,
+                            &destination.root,
+                        ));
                         let chosen = staging.choose(job_id, destination);
                         read.made_staging = chosen.clone().filter(|dir| had.as_ref() != Some(dir));
                         read.volumes
+                            .at
                             .push((working_dir.clone(), storage.read_volume(&working_dir)));
                         if let Some(dir) = &chosen {
-                            read.volumes.push((dir.clone(), storage.read_volume(dir)));
+                            read.volumes
+                                .at
+                                .push((dir.clone(), storage.read_volume(dir)));
                         }
                         read.staging = Some(chosen);
                         read
                     })
                     .await
-                    .map_err(|error| format!("staging choice worker failed: {error}"))
+                    .map_err(ArticlesUnread::StagingEnded)
                 }
                 other => other,
             };
@@ -549,7 +632,12 @@ impl Pipeline {
     // may have taken the directory as its own, so it stays, and that job's
     // own cleanup takes any directory that carries its marker.
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(crate) fn take_moved_dir(&mut self, job_id: JobId, started_in: &Path, dir: &Path) -> bool {
+    pub(crate) fn take_moved_dir(
+        &mut self,
+        job_id: JobId,
+        started_in: &Location,
+        dir: &Location,
+    ) -> bool {
         self.take_or_hold_moved_dir(job_id, started_in, dir, false)
     }
 
@@ -561,19 +649,19 @@ impl Pipeline {
     fn take_or_hold_moved_dir(
         &mut self,
         job_id: JobId,
-        started_in: &Path,
-        dir: &Path,
+        started_in: &Location,
+        dir: &Location,
         hold: bool,
     ) -> bool {
         let mut kept = false;
         if let Some(state) = self.jobs.get_mut(&job_id) {
-            kept |= state.working_dir == dir;
-            if state.working_dir == started_in {
-                state.working_dir = dir.to_path_buf();
+            kept |= state.working_dir == *dir;
+            if state.working_dir == *started_in {
+                state.working_dir = dir.clone();
                 kept = true;
             }
         }
-        let (from, to) = (started_in.display().to_string(), dir.display().to_string());
+        let (from, to) = (started_in.to_string(), dir.to_string());
         self.shared_state.queue.write(|inner| {
             let busy =
                 inner.admissions.contains(&job_id) || inner.history_operations.contains(&job_id);
@@ -689,10 +777,10 @@ impl Pipeline {
                 if let Some((dir, _out)) = left_dir
                     && let Some(root) = dir.parent()
                     && let Err(error) =
-                        crate::jobs::working_dir::remove_job_working_dir(root, &dir, job_id)
+                        crate::jobs::working_dir::remove_job_working_dir(&root, &dir, job_id)
                     && error.kind() != std::io::ErrorKind::NotFound
                 {
-                    warn!(job_id = job_id.0, dir = %dir.display(), %error, "could not remove the working directory claimed for a job that left");
+                    warn!(job_id = job_id.0, dir = %dir, %error, "could not remove the working directory claimed for a job that left");
                 }
                 if let Some((staging, _staging_hold)) = left_staging {
                     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -704,11 +792,11 @@ impl Pipeline {
                             if let Err(error) =
                                 crate::jobs::working_dir::remove_job_staging_dir(&staging, job_id)
                             {
-                                warn!(job_id = job_id.0, dir = %staging.display(), %error, "could not remove the staging directory made for a job that left");
+                                warn!(job_id = job_id.0, dir = %staging, %error, "could not remove the staging directory made for a job that left");
                             }
                         }
                         held => {
-                            tracing::debug!(job_id = job_id.0, dir = %staging.display(), ?held, "kept the staging directory of a job that left: it holds files or cannot be read");
+                            tracing::debug!(job_id = job_id.0, dir = %staging, ?held, "kept the staging directory of a job that left: it holds files or cannot be read");
                         }
                     }
                     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -731,8 +819,8 @@ impl Pipeline {
                         state.staging_dir = staging.clone();
                         if let Err(error) = self.db.try_queue_job_write(
                             job_id,
-                            "set_active_job_staging_dir",
-                            move |db| db.set_active_job_staging_dir(job_id, staging.as_deref()),
+                            WriteLabel::SetActiveJobStagingDir,
+                            move |db| db.set_active_job_staging_dir(job_id, staging.as_ref()),
                         ) {
                             warn!(job_id = job_id.0, error = %error, "could not record the job's staging directory");
                         }
@@ -779,7 +867,7 @@ impl Pipeline {
                 self.download_dispatch_wake = true;
             }
             Err(error) => {
-                self.fail_job(job_id, format!("job articles could not be read: {error}"));
+                self.fail_job(job_id, NotActivated(error).failure());
             }
         }
     }
@@ -801,10 +889,7 @@ impl Pipeline {
         adopted_files: std::collections::BTreeSet<u32>,
         repeated: Option<Arc<RepeatedArticles>>,
         held_parts: Vec<HeldPart>,
-        volumes: &[(
-            PathBuf,
-            Arc<weaver_server_disk::operations::disk::volume::Volume>,
-        )],
+        volumes: &crate::pipeline::graph::disk::ReadVolumes,
     ) {
         let Some(state) = self.jobs.get_mut(&job_id) else {
             return;
@@ -1146,15 +1231,15 @@ pub mod before_kept {
 pub(crate) fn read_stored_lists(
     db: &crate::Database,
     job_id: JobId,
-) -> Result<(PathBuf, crate::ingest::outline::StoredRead), String> {
+) -> Result<(PathBuf, crate::ingest::outline::StoredRead), StoredNzbUnread> {
     let (nzb_path, nzb_zstd) = db
         .load_active_job_persisted_nzb(job_id)
-        .map_err(|error| format!("stored NZB could not be loaded: {error}"))?
-        .ok_or_else(|| "the job has no stored row".to_string())?;
-    let nzb_zstd = nzb_zstd.ok_or_else(|| "the job has no stored NZB".to_string())?;
+        .map_err(StoredNzbUnread::Load)?
+        .ok_or(StoredNzbUnread::NoRow)?;
+    let nzb_zstd = nzb_zstd.ok_or(StoredNzbUnread::NoNzb)?;
     db.nzb_parsed();
     let read = crate::ingest::outline::read_stored_lists(&nzb_zstd, &nzb_path)
-        .map_err(|error| format!("stored NZB could not be parsed: {error}"))?;
+        .map_err(StoredNzbUnread::Parse)?;
     Ok((nzb_path, read))
 }
 
@@ -1164,7 +1249,7 @@ pub(crate) fn read_stored_spec(
     job_id: JobId,
     category: Option<String>,
     metadata: Vec<(String, String)>,
-) -> Result<JobSpec, String> {
+) -> Result<JobSpec, StoredNzbUnread> {
     let (nzb_path, mut read) = read_stored_lists(db, job_id)?;
     Ok(read.spec(&nzb_path, category, metadata))
 }
@@ -1177,16 +1262,15 @@ pub(crate) fn read_stored_spec_and_passwords(
     job_id: JobId,
     category: Option<String>,
     metadata: Vec<(String, String)>,
-) -> Result<(JobSpec, Option<Vec<crate::jobs::ArchivePasswordCandidate>>), String> {
+) -> Result<(JobSpec, Option<Vec<crate::jobs::ArchivePasswordCandidate>>), StoredNzbUnread> {
     let Ok(sources) = db.load_active_job_password_sources(job_id) else {
         return read_stored_spec(db, job_id, category, metadata).map(|spec| (spec, None));
     };
-    let ((nzb_path, nzb_zstd), supplied) =
-        sources.ok_or_else(|| "the job has no stored row".to_string())?;
-    let nzb_zstd = nzb_zstd.ok_or_else(|| "the job has no stored NZB".to_string())?;
+    let ((nzb_path, nzb_zstd), supplied) = sources.ok_or(StoredNzbUnread::NoRow)?;
+    let nzb_zstd = nzb_zstd.ok_or(StoredNzbUnread::NoNzb)?;
     db.nzb_parsed();
     let mut read = crate::ingest::outline::read_stored_lists(&nzb_zstd, &nzb_path)
-        .map_err(|error| format!("stored NZB could not be parsed: {error}"))?;
+        .map_err(StoredNzbUnread::Parse)?;
     drop(nzb_zstd);
     let passwords = crate::pipeline::job_carried_password_candidates(
         &supplied,
@@ -1209,7 +1293,7 @@ fn read_job_articles(
     ahead: Option<(JobSpec, crate::pipeline::next_up::HeldLists)>,
     memory: Arc<ProcessMemoryBudget>,
     seat: RestoreSeat,
-) -> Result<ReadArticles, String> {
+) -> Result<ReadArticles, ArticlesUnread> {
     let matches = |spec: &JobSpec| {
         spec.files.len() == expected.0.len()
             && spec
@@ -1227,20 +1311,26 @@ fn read_job_articles(
     // Lists read ahead that no longer match are read again.
     let spec = match ahead.filter(|spec| matches(spec)) {
         Some(spec) => spec,
-        None => read_stored_spec(db, job_id, category, metadata)?,
+        None => {
+            read_stored_spec(db, job_id, category, metadata).map_err(ArticlesUnread::StoredNzb)?
+        }
     };
     if !matches(&spec) {
-        return Err("stored NZB no longer matches the job's files".to_string());
+        return Err(ArticlesUnread::FilesChanged);
     }
-    let repeated = RepeatedArticles::new(&spec, seat.working_dir(), memory)?;
+    let repeated = RepeatedArticles::new(&spec, &seat.article_cache_dir(), memory)
+        .map_err(ArticlesUnread::Cache)?;
     let restored = match seat.restore(job_id, root_files(&spec)) {
         Ok(restored) => Some(restored),
         Err(GraphRestoreError::NoCheckpoint(_)) => None,
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(ArticlesUnread::Graph(error)),
     };
     let adoption_inventory = if restored.is_none() {
-        crate::history::attributes::existing_dir(&spec.metadata)
-            .and_then(|dir| crate::pipeline::adoption::scan_disk_inventory(Path::new(dir)))
+        crate::history::attributes::existing_dir(&spec.metadata).and_then(|dir| {
+            crate::pipeline::adoption::scan_disk_inventory(
+                &weaver_server_disk::store::Location::local(dir),
+            )
+        })
     } else {
         None
     };
@@ -1250,7 +1340,7 @@ fn read_job_articles(
         repeated,
         restored,
         staging: None,
-        volumes: Vec::new(),
+        volumes: Default::default(),
         made_staging: None,
         adoption_inventory,
     })

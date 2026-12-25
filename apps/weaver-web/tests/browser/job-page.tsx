@@ -389,7 +389,6 @@ const networking = {
     sourceAddressHint: null,
     container: false,
     bridgeNetworkSuspected: false,
-    maxWireguardInstances: 4,
     notes: [],
   },
   servers: [],
@@ -565,6 +564,7 @@ const nextData: NextData = {
     windingDown: false,
     windDown: null,
   },
+  scriptsOffered: true,
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

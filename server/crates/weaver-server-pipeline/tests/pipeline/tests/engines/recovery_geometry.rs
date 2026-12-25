@@ -3,9 +3,9 @@
 
 use super::harness::{Scenario, kinds, run};
 use super::sevenz;
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use sevenz_turbo::{EncoderConfiguration, EncoderMethod};
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // Padding is the stream's business, and the delivered bytes are the truth:
 // nothing trims, guesses at or reflows them because of the way they were
@@ -66,8 +66,8 @@ async fn a_padded_set_is_judged_by_what_was_decoded_whatever_the_encoding() {
             "uuencoded={uuencoded}"
         );
         assert_eq!(
-            outcome.failure_kind,
-            Some(HistoryFailureKind::Unpack),
+            outcome.failure_cause,
+            Some(JobFailureCode::FilesDamaged),
             "uuencoded={uuencoded}"
         );
     }

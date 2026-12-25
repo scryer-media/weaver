@@ -62,6 +62,13 @@ struct Entry {
     waits: Option<PathId>,
 }
 
+impl Entry {
+    // Whether it wants `name`, confined, in any spelling of it.
+    fn wants(&self, name: &str) -> bool {
+        key(&self.wanted) == key(name) && is_directory(&self.wanted) == is_directory(name)
+    }
+}
+
 // The forms of one wanted name, from the first, that seats read past: each
 // was shut to every file, or held by a file. A seat that ranks above every
 // file they hold, and holds or leaves none of them, would read past each of
@@ -231,8 +238,36 @@ impl Paths {
     }
 }
 
+// The names the folders a job writes to take. The owner knows the folders;
+// the ledger is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameRules {
+    // Any but a separator and a NUL.
+    Portable,
+    // Windows' own, which an exFAT, FAT or NTFS disk and an SMB share keep
+    // on every machine.
+    Windows,
+}
+
+impl NameRules {
+    // The rules of the machine the job runs on.
+    pub const HOST: Self = if cfg!(windows) {
+        Self::Windows
+    } else {
+        Self::Portable
+    };
+}
+
+impl Default for NameRules {
+    fn default() -> Self {
+        Self::HOST
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct NameLedger {
+    // What every name given from here on keeps to.
+    rules: NameRules,
     // Every path below, by its parts.
     paths: Paths,
     // Allocated name, as its path on disk, to the member holding it.
@@ -284,6 +319,15 @@ impl NameLedger {
         Self::default()
     }
 
+    // The names the job's folders take, for every name given after.
+    pub fn follow(&mut self, rules: NameRules) {
+        self.rules = rules;
+    }
+
+    pub fn rules(&self) -> NameRules {
+        self.rules
+    }
+
     // The name `holder` may write under for `wanted`. A name held by a
     // member that ranks below it is taken over, and that member moves to
     // its next free name. Every holder whose name changed, `holder` among
@@ -298,11 +342,12 @@ impl NameLedger {
         wanted: &str,
         moved: &mut Vec<Moved>,
     ) -> String {
-        let wanted = confined(wanted);
+        let raw = wanted;
+        let (wanted, stricter) = confine(raw, self.rules);
         let old = match self.entries.get(&holder) {
             Some(entry)
-                if key(&entry.wanted) == key(&wanted)
-                    && is_directory(&entry.wanted) == is_directory(&wanted) =>
+                if entry.wants(&wanted)
+                    || (stricter && entry.wants(&confined_for(raw, NameRules::Portable))) =>
             {
                 return entry.name.clone();
             }
@@ -364,8 +409,17 @@ impl NameLedger {
     // Restored in rank order, a set of names that were distinct are all
     // given back as they were; a name that is not free is allocated, and
     // whatever moves is not reported, since nothing was written under it.
+    // The file is on disk under the name held, so a holder that has the name
+    // it wanted keeps it, whatever the rules became since.
     pub fn restore(&mut self, holder: Holder, position: Position, wanted: &str, held: &str) {
-        let held = confined(held);
+        let held = confined_for(held, NameRules::HOST);
+        let mut wants = confined_for(wanted, self.rules);
+        if self.rules != NameRules::HOST {
+            let before = confined_for(wanted, NameRules::HOST);
+            if key(&before) == key(&held) && is_directory(&before) == is_directory(&held) {
+                wants = before;
+            }
+        }
         let rank = (position, holder);
         let path = key(&held);
         let name = if is_directory(&held) {
@@ -375,13 +429,14 @@ impl NameLedger {
             .find(&path)
             .is_some_and(|at| self.taken.contains_key(&at) || self.paths.dirs(at) > 0)
         {
-            self.place(holder, &rank, &confined(wanted), &mut Vec::new())
+            wants = confined_for(wanted, self.rules);
+            self.place(holder, &rank, &wants, &mut Vec::new())
         } else {
             self.take(&path, holder);
             held
         };
         self.claim(holder, &name, &mut Vec::new());
-        self.enter(holder, rank, confined(wanted), name);
+        self.enter(holder, rank, wants, name);
     }
 
     // A holder leaves the ledger. No name it held or was moving off is kept
@@ -1089,22 +1144,34 @@ const RESERVED: [&str; 5] = [
     ".weaver-job-dir.upgrade",
 ];
 
+// Whether a folder that takes `rules` takes the plain name `name` as it is.
+pub fn keeps(name: &str, rules: NameRules) -> bool {
+    confined_for(name, rules) == name
+}
+
 // A name an archive gave, kept inside the folder it is written under. This
 // is the one confinement every output name passes: the leaf that writes it
 // only asserts what is decided here. Either separator splits the name, and
 // empty, `.` and `..` parts are dropped, so a path can neither climb out nor
 // start at the root. A NUL, which no file system takes in a name, becomes
 // `_`. A part spelled like a drive (`C:`) is an ordinary directory where
-// paths have no drives; on Windows, where a colon in any part names a drive
-// (`C:`, `C:foo`) or a file's stream, every colon becomes `_`, as does every
-// character Windows refuses in a name. A path that starts at a reserved name
+// paths have no drives; under Windows' rules, where a colon in any part names
+// a drive (`C:`, `C:foo`) or a file's stream, every colon becomes `_`, as
+// does every character Windows refuses in a name. A path that starts at a reserved name
 // starts at that name's first suffixed form instead. A trailing separator,
 // which names a directory, is kept.
-fn confined(wanted: &str) -> String {
-    confined_for(wanted, cfg!(windows))
+fn confined_for(wanted: &str, rules: NameRules) -> String {
+    confine(wanted, rules).0
 }
 
-fn confined_for(wanted: &str, windows: bool) -> String {
+// `confined_for`, and whether `rules` made another name of it than
+// `NameRules::Portable` would.
+fn confine(wanted: &str, rules: NameRules) -> (String, bool) {
+    let windows = match rules {
+        NameRules::Portable => false,
+        NameRules::Windows => true,
+    };
+    let mut stricter = false;
     let mut name = String::with_capacity(wanted.len() + 1);
     for part in wanted
         .split(['/', '\\'])
@@ -1120,12 +1187,18 @@ fn confined_for(wanted: &str, windows: bool) -> String {
         } else {
             part
         };
-        name.extend(ordinary.chars().map(|c| confined_char(c, windows)));
+        stricter |= ordinary.len() != part.len();
+        name.extend(ordinary.chars().map(|c| {
+            let confined = confined_char(c, windows);
+            stricter |= confined != c && c != '\0';
+            confined
+        }));
         name.extend(std::iter::repeat_n('_', part.len() - ordinary.len()));
         // A trailing dot already became an underscore. Check the device
         // stem of the name that will actually reach the filesystem.
         if windows && windows_device_name(&name[start..]) {
             name.insert(start, '_');
+            stricter = true;
         }
         if first
             && let Some(reserved) = RESERVED
@@ -1136,12 +1209,12 @@ fn confined_for(wanted: &str, windows: bool) -> String {
         }
     }
     if name.is_empty() {
-        return "_".to_owned();
+        return ("_".to_owned(), stricter);
     }
     if wanted.ends_with(['/', '\\']) {
         name.push('/');
     }
-    name
+    (name, stricter)
 }
 
 // Win32 recognizes device stems even with an extension or a space before
@@ -1302,22 +1375,84 @@ mod tests {
     fn windows_corrections_precede_name_assignment() {
         let name = "dir/aux/part. /file:1";
         assert_eq!(
-            confined_for("dir/aux./COM0/Lpt0.txt/aux.txt.", true),
+            confined_for("dir/aux./COM0/Lpt0.txt/aux.txt.", NameRules::Windows),
             "dir/aux_/_COM0/_Lpt0.txt/_aux.txt_"
         );
         let safe = "dir/_aux/part__/file_1";
-        assert_eq!(confined_for(name, true), safe);
-        assert_eq!(confined_for(safe, true), safe);
-        assert_eq!(confined_for(name, false), name);
+        assert_eq!(confined_for(name, NameRules::Windows), safe);
+        assert_eq!(confined_for(safe, NameRules::Windows), safe);
+        assert_eq!(confined_for(name, NameRules::Portable), name);
     }
 
     #[test]
     fn characters_windows_refuses_become_underscores_there_alone() {
         let name = "Who? <1|2>/a*b\"c\u{1}d\u{1f}.mkv";
-        assert_eq!(confined_for(name, true), "Who_ _1_2_/a_b_c_d_.mkv");
-        assert_eq!(confined_for(name, false), name);
+        assert_eq!(
+            confined_for(name, NameRules::Windows),
+            "Who_ _1_2_/a_b_c_d_.mkv"
+        );
+        assert_eq!(confined_for(name, NameRules::Portable), name);
         let plain = "Show (1) [x] & 'y' ~\u{7f}é.mkv";
-        assert_eq!(confined_for(plain, true), plain);
+        assert_eq!(confined_for(plain, NameRules::Windows), plain);
+        assert!(!confine(plain, NameRules::Windows).1);
+        assert!(confine(name, NameRules::Windows).1);
+    }
+
+    fn holder(member: u32) -> Holder {
+        (NodeId(0), MemberId(member))
+    }
+
+    // A job writing where Windows' names are kept is given such names, and
+    // two that become one are told apart; elsewhere each keeps its own.
+    #[test]
+    fn a_ledger_gives_the_names_its_folders_take() {
+        let wanted = ["a:b?.mkv", "a_b_.mkv", "dir./x.srt"];
+        let given = |rules| {
+            let mut names = NameLedger::new();
+            names.follow(rules);
+            let mut moved = Vec::new();
+            for (at, wanted) in wanted.iter().enumerate() {
+                let rank = Position(vec![MemberId(at as u32)]);
+                names.allocate(holder(at as u32), rank, wanted, &mut moved);
+            }
+            assert_eq!(moved.len(), 0);
+            (0..wanted.len() as u32)
+                .map(|at| names.given(holder(at)).unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(given(NameRules::Portable), wanted);
+        assert_eq!(
+            given(NameRules::Windows),
+            ["a_b_.mkv", "a_b_ (1).mkv", "dir_/x.srt"]
+        );
+    }
+
+    // A file restored under the name it wanted keeps it, asked for again or
+    // settled, though the folders' rules would now give it another. A member
+    // that comes after follows them.
+    #[test]
+    fn a_restored_name_outlives_stricter_rules() {
+        let mut names = NameLedger::new();
+        names.follow(NameRules::Windows);
+        let mut moved = Vec::new();
+        names.restore(holder(0), Position(vec![MemberId(0)]), "a:b.mkv", "a:b.mkv");
+        names.settle(&mut moved);
+        let held = names.allocate(
+            holder(0),
+            Position(vec![MemberId(0)]),
+            "a:b.mkv",
+            &mut moved,
+        );
+        let later = names.allocate(
+            holder(1),
+            Position(vec![MemberId(1)]),
+            "c:d.mkv",
+            &mut moved,
+        );
+        // As the machine itself takes the first name.
+        assert_eq!(held, confined_for("a:b.mkv", NameRules::HOST));
+        assert_eq!(later, "c_d.mkv");
+        assert!(moved.is_empty());
     }
 
     // One part of a path is numbered as the ledger numbers a name: the same

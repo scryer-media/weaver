@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::settings::TorrentEncryption;
 use crate::speed_test::torrent_fixture::{Answer, CONTENT_LEN, LISTED, PIECE_LEN, TorrentFixture};
 
 fn loopback() -> Arc<dyn Dialer> {
@@ -21,11 +22,15 @@ fn source_address() -> LegKind {
 }
 
 // Torrent settings whose sessions reach no host: no DHT bootstrap node and
-// no port mapping.
+// no port mapping. The fixture's seeder and leecher both listen on
+// 127.0.0.1. With one connection per address, a probe that dials the leecher
+// first holds the seeder back until that connection closes, which the idle
+// leecher leaves to the peer timeout.
 fn quiet() -> TorrentConfig {
     TorrentConfig {
         upnp: false,
         dht_bootstrap_nodes: String::new(),
+        allow_multiple_connections_per_ip: true,
         ..TorrentConfig::default()
     }
 }
@@ -46,9 +51,13 @@ fn leg(kind: LegKind) -> P2pLeg {
 }
 
 async fn run_probe(fixture: &TorrentFixture, kind: LegKind, budget: Option<u64>) -> P2pReport {
+    run_probe_on(fixture, leg(kind), budget).await
+}
+
+async fn run_probe_on(fixture: &TorrentFixture, leg: P2pLeg, budget: Option<u64>) -> P2pReport {
     let stop = std::pin::pin!(std::future::pending::<()>());
     probe(
-        P2pPath::open(leg(kind)).await.unwrap(),
+        P2pPath::open(leg).await.unwrap(),
         &P2pPlan {
             source: fixture.source.clone(),
             upload_budget: budget,
@@ -69,7 +78,7 @@ fn outcome(report: &P2pReport, step: P2pStep) -> &P2pOutcome {
 
 fn failed(report: &P2pReport, step: P2pStep) -> String {
     match outcome(report, step) {
-        P2pOutcome::Failed(error) => error.clone(),
+        P2pOutcome::Failed(error) => error.to_string(),
         other => panic!("{step:?} did not fail: {other:?} in {report:?}"),
     }
 }
@@ -104,16 +113,24 @@ async fn every_rung_passes_against_a_loopback_tracker_and_seeder() {
 
     assert_eq!(
         outcome(&report, P2pStep::Torrent),
-        &P2pOutcome::Passed(LISTED.into())
+        &P2pOutcome::Passed(P2pFinding::Torrent(LISTED.into()))
     );
     assert_eq!(
         outcome(&report, P2pStep::Announce),
-        &P2pOutcome::Passed("1 seeders, 0 leechers".into())
+        &P2pOutcome::Passed(P2pFinding::Announced {
+            swarm: Some(Swarm {
+                seeders: 1,
+                leechers: 0
+            })
+        })
     );
     assert!(report.passed(P2pStep::Handshake), "{report:?}");
     assert_eq!(
         outcome(&report, P2pStep::Piece),
-        &P2pOutcome::Passed(format!("piece 0 ({PIECE_LEN} bytes) verified"))
+        &P2pOutcome::Passed(P2pFinding::Piece {
+            index: 0,
+            bytes: PIECE_LEN
+        })
     );
     assert_eq!(
         failed(&report, P2pStep::Inbound),
@@ -199,6 +216,102 @@ async fn a_tracker_failure_fails_the_announce_rung() {
     fixture.stop().await;
 }
 
+// The sentence each passed step answers over the API.
+#[test]
+fn a_passed_step_says_what_it_found() {
+    for (finding, words) in [
+        (P2pFinding::Torrent(LISTED.into()), LISTED),
+        (
+            P2pFinding::Announced {
+                swarm: Some(Swarm {
+                    seeders: 1,
+                    leechers: 0,
+                }),
+            },
+            "1 seeders, 0 leechers",
+        ),
+        (P2pFinding::Announced { swarm: None }, "announced"),
+        (
+            P2pFinding::Answered { peers: 2, dials: 3 },
+            "2 of 3 peers answered",
+        ),
+        (
+            P2pFinding::Piece {
+                index: 4,
+                bytes: 16_384,
+            },
+            "piece 4 (16384 bytes) verified",
+        ),
+        (P2pFinding::ConnectedIn { peers: 5 }, "5 connected in"),
+    ] {
+        assert_eq!(finding.to_string(), words);
+    }
+}
+
+// A private tracker's URL carries the passkey in its path or query: the
+// report names the tracker by scheme, host and port, and its debug output
+// carries no more.
+#[test]
+fn a_failed_announce_names_its_tracker_without_its_path_or_query() {
+    let refused = |url: &str, message: &str| TrackerAnnounce {
+        url: url.to_owned(),
+        last: Some(weaver_torrent::LastAnnounce {
+            at: std::time::UNIX_EPOCH,
+            result: Err(weaver_torrent::AnnounceError::new(
+                weaver_torrent::AnnounceErrorKind::Refused,
+                anyhow::Error::msg(message.to_owned()),
+            )),
+        }),
+        ..TrackerAnnounce::default()
+    };
+    let report = rungs(
+        "set".into(),
+        &[
+            refused(
+                "https://user:hidden-login@one.invalid/hidden-path/announce?passkey=hidden-query",
+                "not registered",
+            ),
+            refused("udp://two.invalid:6969/hidden-path", "banned"),
+        ],
+        &Watched::new(),
+        &Ended::AnnounceFailed,
+        0,
+        PIECE_LEN,
+        P2pOutcome::NotReached,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        failed(&report, P2pStep::Announce),
+        "https://one.invalid:443/…: not registered; udp://two.invalid:6969/…: banned"
+    );
+    let shown = format!("{report:?}");
+    assert!(!shown.contains("hidden"), "{shown}");
+}
+
+// A tracker that says its announce URL back in its refusal says the passkey
+// in it: the report's text carries that URL's scheme, host and port alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_announce_leaves_out_the_path_and_query_its_tracker_says_back() {
+    let fixture = TorrentFixture::start(true).await;
+    fixture.answer(Answer {
+        failure: Some(
+            "no torrent at https://one.invalid/hidden-path/announce?passkey=hidden-query".into(),
+        ),
+        ..Answer::default()
+    });
+    let report = run_probe(&fixture, LegKind::Ladder, None).await;
+    let announce = failed(&report, P2pStep::Announce);
+    assert!(
+        announce.contains("no torrent at https://one.invalid:443/…"),
+        "{announce}"
+    );
+    assert!(!announce.contains("hidden"), "{announce}");
+    assert!(!announce.contains("/announce"), "{announce}");
+    fixture.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_listing_without_the_netinst_torrent_fails_the_first_rung() {
     let fixture = TorrentFixture::start(false).await;
@@ -241,7 +354,10 @@ async fn the_piece_is_served_to_a_leecher_the_tracker_sends() {
 }
 
 // A leecher that speaks encrypted alone is served the piece, and the bytes
-// it took are counted as for a plain one.
+// it took are counted as for a plain one. The leg prefers encryption, so the
+// first dial to each peer is encrypted and each is answered. A leg that only
+// allows it dials plain first, and the encrypted dial that follows the
+// refusal waits out the reconnect time, longer than a run waits for demand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_piece_is_served_to_a_leecher_that_speaks_encrypted() {
     let fixture = TorrentFixture::start(true).await;
@@ -252,8 +368,20 @@ async fn the_piece_is_served_to_a_leecher_that_speaks_encrypted() {
         leechers: 1,
         ..Answer::default()
     });
-    let report = run_probe(&fixture, LegKind::Ladder, Some(u64::from(PIECE_LEN))).await;
+    let prefers = P2pLeg {
+        torrent: TorrentConfig {
+            encryption: TorrentEncryption::Preferred,
+            ..quiet()
+        },
+        ..leg(LegKind::Ladder)
+    };
+    let report = run_probe_on(&fixture, prefers, Some(u64::from(PIECE_LEN))).await;
 
+    // Neither peer refused a dial.
+    assert_eq!(
+        outcome(&report, P2pStep::Handshake),
+        &P2pOutcome::Passed(P2pFinding::Answered { peers: 2, dials: 2 })
+    );
     match &report.upload {
         Some(PeerUpload::Measured { bytes, .. }) => {
             assert_eq!(*bytes, u64::from(PIECE_LEN));
@@ -347,7 +475,7 @@ async fn a_down_leg_fetches_nothing() {
     };
     let path = P2pPath::open(P2pLeg {
         down: Some(crate::torrents::sessions::RouteFailure::leg_down(
-            "egress 3 is down".into(),
+            crate::proxies::LegDown::said("egress 3 is down"),
         )),
         ..leg(source_address())
     })

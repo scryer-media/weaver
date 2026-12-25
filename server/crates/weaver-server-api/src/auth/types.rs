@@ -1,16 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::refusal_code::RefusalCode;
 use std::collections::HashSet;
 use std::net::SocketAddr;
 
-use async_graphql::{Enum, Error, ErrorExtensions, InputObject, SimpleObject};
+use async_graphql::{Enum, Error, InputObject, SimpleObject};
+use weaver_server_core::auth::{ApiKeyRow, CallerScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum ApiKeyScope {
     Read,
     Control,
     Admin,
+}
+
+impl From<ApiKeyScope> for CallerScope {
+    fn from(scope: ApiKeyScope) -> Self {
+        match scope {
+            ApiKeyScope::Read => Self::Read,
+            ApiKeyScope::Control => Self::Control,
+            ApiKeyScope::Admin => Self::Admin,
+        }
+    }
+}
+
+impl From<CallerScope> for ApiKeyScope {
+    fn from(scope: CallerScope) -> Self {
+        match scope {
+            CallerScope::Local | CallerScope::Admin => Self::Admin,
+            CallerScope::Control => Self::Control,
+            // A script run reaches only its allowlist, which leaves out every
+            // field that shows a scope; it is named here so the match stays
+            // whole.
+            CallerScope::Read | CallerScope::ScriptRun => Self::Read,
+        }
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -20,6 +45,19 @@ pub struct ApiKey {
     pub scope: ApiKeyScope,
     pub created_at: f64,
     pub last_used_at: Option<f64>,
+}
+
+impl From<ApiKeyRow> for ApiKey {
+    // Its times are stored in Unix milliseconds, and answered so.
+    fn from(row: ApiKeyRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            scope: row.scope.into(),
+            created_at: row.created_at as f64,
+            last_used_at: row.last_used_at.map(|at| at as f64),
+        }
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -175,6 +213,11 @@ pub struct NetworkRequestSecurityContext {
     pub headers: axum::http::HeaderMap,
 }
 
+// The origin of the browser page a request comes from. `None` for a caller
+// that is no browser.
+#[derive(Clone)]
+pub struct BrowserOrigin(pub Option<String>);
+
 /// The source controlling the trusted-network list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum NetworkAccessSource {
@@ -285,7 +328,7 @@ pub(crate) fn preview_network_access(
                         .map(|network| network.trunc().to_string())
                         .ok_or_else(|| {
                             network_access_error(
-                                "INVALID_TRUSTED_PROXIES",
+                                RefusalCode::InvalidTrustedProxies,
                                 format!("Invalid proxy address or CIDR: {entry}"),
                             )
                         })
@@ -323,7 +366,7 @@ pub(crate) fn preview_network_access(
         .any(|proxy| !seen_proxies.insert(proxy))
     {
         return Err(network_access_error(
-            "DUPLICATE_TRUSTED_PROXY",
+            RefusalCode::DuplicateTrustedProxy,
             "Trusted proxies contains duplicate addresses",
         ));
     }
@@ -367,17 +410,20 @@ pub(crate) fn preview_network_access(
 }
 
 fn normalize_trusted_networks(values: &[String]) -> Result<Vec<String>, Error> {
-    let json = serde_json::to_string(values)
-        .map_err(|error| network_access_error("INVALID_TRUSTED_NETWORKS", error.to_string()))?;
-    let parsed = weaver_server_core::security::parse_trusted_networks_json(&json)
-        .map_err(|error| network_access_error("INVALID_TRUSTED_NETWORKS", error.to_string()))?;
+    let json = serde_json::to_string(values).map_err(|error| {
+        network_access_error(RefusalCode::InvalidTrustedNetworks, error.to_string())
+    })?;
+    let parsed =
+        weaver_server_core::security::parse_trusted_networks_json(&json).map_err(|error| {
+            network_access_error(RefusalCode::InvalidTrustedNetworks, error.to_string())
+        })?;
     let mut seen = HashSet::new();
     let mut normalized = Vec::with_capacity(parsed.len());
     for network in parsed {
         let network = network.trunc().to_string();
         if !seen.insert(network.clone()) {
             return Err(network_access_error(
-                "DUPLICATE_TRUSTED_NETWORK",
+                RefusalCode::DuplicateTrustedNetwork,
                 format!("trusted networks contains duplicate CIDR {network:?}"),
             ));
         }
@@ -395,14 +441,14 @@ fn normalize_bind_address(value: Option<&str>) -> Result<Option<String>, Error> 
         return Ok(None);
     }
     let (address, _) = weaver_server_core::security::resolve_bind_address(None, Some(value))
-        .map_err(|error| network_access_error("INVALID_BIND_ADDRESS", error.to_string()))?;
+        .map_err(|error| {
+            network_access_error(RefusalCode::InvalidBindAddress, error.to_string())
+        })?;
     Ok(Some(address.to_string()))
 }
 
-fn network_access_error(code: &'static str, message: impl Into<String>) -> Error {
-    Error::new(message.into()).extend_with(|_, extensions| {
-        extensions.set("code", code);
-    })
+fn network_access_error(code: RefusalCode, message: impl Into<String>) -> Error {
+    crate::auth::graphql_error(code, message)
 }
 
 #[cfg(test)]
@@ -463,4 +509,10 @@ pub enum CallerIdentity {
     // A running script, named by its run. It is a caller only for as long as
     // that run lasts.
     ScriptRun(String),
+    // An app the operator linked, named by its link.
+    OauthGrant(i64),
+    // The Android app this server runs in, by the token drawn at this start.
+    Device,
+    // A device paired with that app, named by its row.
+    PairedDevice(i64),
 }

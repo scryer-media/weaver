@@ -58,6 +58,7 @@ const nl: LocaleDictionary = {
   "status.postProcessing": "Nabewerking",
   "status.awaitingQueueScripts": "Wachten op wachtrijscripts",
   "status.moving": "Verplaatsen",
+  "status.sending": "Verzenden naar share",
   "status.complete": "Voltooid",
   "status.failed": "Mislukt",
   "status.paused": "Gepauzeerd",
@@ -67,6 +68,7 @@ const nl: LocaleDictionary = {
   "phase.repairing": "Repareren",
   "phase.extracting": "Uitpakken",
   "phase.moving": "Verplaatsen",
+  "phase.sending": "Verzenden naar share",
 
   // Actions
   "action.pause": "Pauzeren",

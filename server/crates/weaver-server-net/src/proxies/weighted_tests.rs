@@ -18,6 +18,9 @@ struct Scripted {
 }
 #[async_trait::async_trait]
 impl Dialer for Scripted {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, _: &Purpose) -> Result<(), Vec<Arc<Notify>>> {
         match &*self.full.lock().unwrap() {
             Some(freed) => Err(vec![freed.clone()]),
@@ -34,7 +37,7 @@ impl Dialer for Scripted {
                     "offline",
                 )));
             }
-            2 => return Err(DialError::Skipped("cooling".into())),
+            2 => return Err(DialError::Skipped(weaver_tunnel::Skip::RouteChanged)),
             3 => std::future::pending::<()>().await,
             _ => {}
         }
@@ -46,6 +49,7 @@ impl Dialer for Scripted {
             peer: Some("127.0.0.1:119".parse().unwrap()),
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -511,7 +515,7 @@ async fn restating_unchanged_egress_health_publishes_nothing() {
     updates.borrow_and_update();
     weighted.set_egress_health(0, EgressHealth::Up);
     assert!(!updates.has_changed().unwrap());
-    weighted.set_egress_health(0, EgressHealth::Down("link down".into()));
+    weighted.set_egress_health(0, EgressHealth::Down(LegDown::said("link down")));
     assert!(updates.has_changed().unwrap());
     assert!(matches!(
         updates.borrow_and_update()[0].health,
@@ -579,6 +583,9 @@ impl OwnNaming {
 }
 #[async_trait::async_trait]
 impl Dialer for OwnNaming {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dialled.lock().unwrap().push(target.addresses.clone());
         let (stream, _) = tokio::io::duplex(64);
@@ -589,6 +596,7 @@ impl Dialer for OwnNaming {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     async fn resolve(&self, _host: &str) -> Result<Resolution, DialError> {
@@ -683,4 +691,68 @@ async fn a_leg_whose_naming_disagrees_carries_nothing_and_stays_up() {
     assert!(second.dialled.lock().unwrap().is_empty());
     assert_eq!(weighted.allocations()[1].health, health);
     assert_eq!(weighted.allocations()[1].opening, 0);
+}
+
+// A datagram port, as an I2P leg's, whose replies are `sizes` bytes long.
+struct Replies(std::sync::Mutex<std::vec::IntoIter<usize>>);
+impl Replies {
+    fn of(sizes: &[usize]) -> Box<dyn I2pDatagrams> {
+        Box::new(Self(std::sync::Mutex::new(Vec::from(sizes).into_iter())))
+    }
+}
+#[async_trait::async_trait]
+impl I2pDatagrams for Replies {
+    fn port(&self) -> u16 {
+        6880
+    }
+    fn send(&self, _: Peer<'_>, _: u16, _: Sender, _: &[u8]) -> Result<DestHash, DialError> {
+        Ok(DestHash::new([1; 32]))
+    }
+    async fn recv(&self) -> Result<Received, DialError> {
+        let len = self.0.lock().unwrap().next().expect("a reply is left");
+        Ok(Received {
+            kind: weaver_tunnel::i2p::session::DatagramKind::Raw,
+            peer: weaver_tunnel::i2p::session::Origin::Known(DestHash::new([1; 32])),
+            from_port: 6969,
+            payload: vec![0; len].into(),
+        })
+    }
+}
+
+// What a datagram port carried through a leg receives counts in that
+// leg's rate, as a connection's reads do; one bound through a stage the
+// route does not hold counts on no leg.
+#[tokio::test(start_paused = true)]
+async fn received_datagrams_count_in_their_legs_rate() {
+    let (weighted, _) = create(5);
+    let (other, _) = create(5);
+    let held = weighted.legs.read().unwrap()[1].clone();
+    let foreign = other.legs.read().unwrap()[0].clone();
+    let mut updates = weighted.subscribe();
+    let port = weighted.carry_datagrams(&*held, Replies::of(&[600, 424]));
+    port.recv().await.unwrap();
+    port.recv().await.unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let rates = |updates: &mut watch::Receiver<Vec<LegAllocation>>| -> Vec<u64> {
+        updates
+            .borrow_and_update()
+            .iter()
+            .map(|leg| leg.bytes_per_second)
+            .collect()
+    };
+    while rates(&mut updates) != [0, 1024] {
+        updates.changed().await.unwrap();
+    }
+
+    let port = weighted.carry_datagrams(&*foreign, Replies::of(&[4096]));
+    port.recv().await.unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    loop {
+        let now = rates(&mut updates);
+        if now[1] == 512 {
+            assert_eq!(now[0], 0, "a foreign stage counted on a leg");
+            break;
+        }
+        updates.changed().await.unwrap();
+    }
 }

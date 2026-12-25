@@ -24,26 +24,27 @@ use weaver_server_composition::tags::TagsQueries;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
-use weaver_server_posting::{PostingClock, UPLOADS_UNAVAILABLE, UploadActivity};
+use weaver_server_disk::store::Location;
+use weaver_server_posting::{PostingClock, UploadActivity};
 use weaver_server_posting_store::{
-    MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentJobFormat, TorrentOptions,
-    TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
-    check_tags, check_torrent_texts,
+    MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentCode, TorrentJobFormat,
+    TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
+    UploadTorrentRow, check_tags, check_torrent_texts,
 };
 use weaver_server_torrent_store::torrents::metainfo;
 use weaver_server_torrent_store::torrents::model::ContentLayout;
 use weaver_server_torrent_store::torrents::sealed;
 use weaver_server_torrents::torrents::service::{
-    AddError, AddRequest, AddSource, Placement, TorrentService,
+    ActionError, AddError, AddRequest, AddSource, Placement, TorrentService,
 };
 use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
 use weaver_torrent::create::{
-    self, CREATED_BY, CreateError, HashRun, Listing, Sameness, SourceReads, TorrentFormat,
-    TorrentMeta,
+    self, CREATED_BY, CreateError, HashRun, HashingFault, Listing, Sameness, SourceReads,
+    TorrentFormat, TorrentMeta,
 };
 use weaver_torrent::storage::ReadTurns;
 
-use crate::codes;
+use crate::code::code_of;
 use crate::files::torrent_path;
 use crate::snapshot::{self, Snapshot};
 
@@ -109,51 +110,132 @@ pub enum TorrentCreateError {
     #[error("{0}")]
     Refused(#[from] CreateError),
     #[error("{0}")]
-    Invalid(String),
+    Invalid(RequestFault),
     #[error("there is no upload job {0}")]
     JobNotFound(u64),
     #[error("upload job {0} is not a torrent job")]
     NotTorrent(u64),
-    #[error("torrent job {id} is {status}: it cannot be {action}")]
+    #[error("torrent job {id} is {}: it cannot be {action}", status.as_str())]
     JobState {
         id: u64,
-        status: &'static str,
-        action: &'static str,
+        status: UploadStatus,
+        action: JobAction,
     },
     #[error("{0}")]
-    CopyInvalid(String),
+    CopyInvalid(CopyFault),
     #[error("the tracker's copy could not be added: {0}")]
-    CopyNotAdded(String),
+    CopyNotAdded(CopyNotAdded),
     #[error("the file does not describe the same data as the torrent job {0} made")]
     CopyDifferent(u64),
     #[error("the .torrent of job {0} cannot be read: {1}")]
-    FileUnreadable(u64, String),
+    FileUnreadable(u64, MadeUnreadable),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
     State(#[from] StateError),
     #[error("a torrent creation task ended early: {0}")]
-    Task(String),
+    Task(tokio::task::JoinError),
+}
+
+// What was asked of a torrent job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobAction {
+    Pause,
+    Resume,
+    Cancel,
+    Remove,
+    // Its .torrent.
+    Download,
+    TakeCopy,
+}
+
+impl std::fmt::Display for JobAction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Pause => "paused",
+            Self::Resume => "resumed",
+            Self::Cancel => "cancelled",
+            Self::Remove => "removed",
+            Self::Download => "downloaded",
+            Self::TakeCopy => "given a tracker's copy",
+        })
+    }
+}
+
+// Why a request is refused before any disk is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RequestFault {
+    #[error("the source must be an absolute path")]
+    RelativeSource,
+    // By its place in its list, from one.
+    #[error("{list} {at} is not a URL, such as {}", list.example())]
+    NotAUrl { list: UrlList, at: usize },
+}
+
+// A list of URLs a request gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlList {
+    Trackers,
+    WebSeeds,
+}
+
+impl UrlList {
+    fn example(self) -> &'static str {
+        match self {
+            Self::Trackers => "udp://tracker.example:1337/announce",
+            Self::WebSeeds => "https://files.example/",
+        }
+    }
+}
+
+impl std::fmt::Display for UrlList {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Trackers => "tracker",
+            Self::WebSeeds => "web seed",
+        })
+    }
+}
+
+// Why a tracker's copy is not a torrent to compare.
+#[derive(Debug, thiserror::Error)]
+pub enum CopyFault {
+    #[error("the torrent file is over {MAX_TORRENT_FILE_BYTES} bytes")]
+    TooLarge,
+    #[error("{0}")]
+    Metainfo(metainfo::MetainfoFault),
+    #[error("{0}")]
+    Compare(CreateError),
+}
+
+// Why a tracker's copy does not seed.
+#[derive(Debug, thiserror::Error)]
+pub enum CopyNotAdded {
+    #[error("{0}")]
+    Add(AddError),
+    // Its trackers or web seeds did not join the torrent already seeding.
+    #[error("{0}")]
+    Merge(ActionError),
 }
 
 impl TorrentCreateError {
     // The stable code a caller decides on, where the error has one.
-    pub fn code(&self) -> Option<&'static str> {
+    pub fn code(&self) -> Option<TorrentCode> {
         Some(match self {
-            Self::Disabled => codes::TORRENTS_DISABLED,
-            Self::Unavailable => UPLOADS_UNAVAILABLE,
-            Self::Refused(error) => codes::of(error),
+            Self::Disabled => TorrentCode::TorrentsDisabled,
+            Self::Unavailable => TorrentCode::UploadsUnavailable,
+            Self::Refused(error) => code_of(error),
             Self::Invalid(_) | Self::Store(StoreError::TorrentOptions(_)) => {
-                codes::TORRENT_OPTIONS_INVALID
+                TorrentCode::OptionsInvalid
             }
-            Self::Store(StoreError::Tags(_)) => codes::TORRENT_OPTIONS_INVALID,
-            Self::Store(StoreError::StateTooLarge(_)) => codes::TORRENT_SOURCE_TOO_LARGE,
-            Self::JobNotFound(_) | Self::NotTorrent(_) => codes::TORRENT_JOB_NOT_FOUND,
-            Self::JobState { .. } => codes::TORRENT_JOB_STATE,
-            Self::CopyInvalid(_) => codes::TORRENT_COPY_INVALID,
-            Self::CopyNotAdded(_) => codes::TORRENT_COPY_NOT_ADDED,
-            Self::CopyDifferent(_) => codes::TORRENT_COPY_DIFFERENT,
-            Self::FileUnreadable(..) => codes::TORRENT_FILE_UNREADABLE,
+            Self::Store(StoreError::Tags(_)) => TorrentCode::OptionsInvalid,
+            Self::Store(StoreError::StateTooLarge(_)) => TorrentCode::SourceTooLarge,
+            Self::JobNotFound(_) | Self::NotTorrent(_) => TorrentCode::JobNotFound,
+            Self::JobState { .. } => TorrentCode::JobState,
+            Self::CopyInvalid(_) => TorrentCode::CopyInvalid,
+            Self::CopyNotAdded(_) => TorrentCode::CopyNotAdded,
+            Self::CopyDifferent(_) => TorrentCode::CopyDifferent,
+            Self::FileUnreadable(..) => TorrentCode::FileUnreadable,
             Self::Store(_) | Self::State(_) | Self::Task(_) => return None,
         })
     }
@@ -360,11 +442,11 @@ impl Inner {
     }
 
     // A refusal of `action` on job `id` as it stands.
-    fn refused(&self, id: u64, action: &'static str) -> TorrentCreateError {
+    fn refused(&self, id: u64, action: JobAction) -> TorrentCreateError {
         match self.store.job(id) {
             Ok(Some(row)) => TorrentCreateError::JobState {
                 id,
-                status: row.status.as_str(),
+                status: row.status,
                 action,
             },
             Ok(None) => TorrentCreateError::JobNotFound(id),
@@ -404,7 +486,7 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|error| TorrentCreateError::Task(error.to_string()))?
+        .map_err(TorrentCreateError::Task)?
 }
 
 impl TorrentCreateService {
@@ -561,6 +643,7 @@ impl TorrentCreateService {
                     plan: snapshot::encode(&listing),
                     tags: request.tags.clone(),
                     servers: Vec::new(),
+                    password: None,
                 },
                 options,
                 texts_of(&request),
@@ -586,7 +669,7 @@ impl TorrentCreateService {
     pub async fn create_failed(
         &self,
         mut request: TorrentRequest,
-        error: (String, String),
+        error: (TorrentCode, String),
     ) -> Result<UploadJobRow, TorrentCreateError> {
         self.inner.check_on()?;
         request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
@@ -632,11 +715,12 @@ impl TorrentCreateService {
                     plan: Vec::new(),
                     tags: request.tags.clone(),
                     servers: Vec::new(),
+                    password: None,
                 },
                 options,
                 texts_of(&request),
                 now,
-                error,
+                (error.0.into(), error.1),
             )?;
             inner.count_jobs();
             drop(control);
@@ -659,7 +743,7 @@ impl TorrentCreateService {
             let control = inner.control();
             if let Some(live) = control.running.as_ref().filter(|live| live.id == id) {
                 if live.seeding.load(Ordering::Acquire) {
-                    return Err(inner.refused(id, "paused"));
+                    return Err(inner.refused(id, JobAction::Pause));
                 }
                 live.stop(StopReason::Pause);
                 return Ok(());
@@ -670,7 +754,7 @@ impl TorrentCreateService {
                     .store
                     .set_status(id, &[UploadStatus::Queued], UploadStatus::Paused, None)?;
             if !moved {
-                return Err(inner.refused(id, "paused"));
+                return Err(inner.refused(id, JobAction::Pause));
             }
             Ok(())
         })
@@ -692,7 +776,7 @@ impl TorrentCreateService {
                     .store
                     .set_status(id, &[UploadStatus::Paused], UploadStatus::Queued, None)?;
             if !moved {
-                return Err(inner.refused(id, "resumed"));
+                return Err(inner.refused(id, JobAction::Resume));
             }
             Ok(())
         })
@@ -710,14 +794,14 @@ impl TorrentCreateService {
             let control = inner.control();
             if let Some(live) = control.running.as_ref().filter(|live| live.id == id) {
                 if live.seeding.load(Ordering::Acquire) {
-                    return Err(inner.refused(id, "cancelled"));
+                    return Err(inner.refused(id, JobAction::Cancel));
                 }
                 live.stop(StopReason::Cancel);
                 return Ok(());
             }
             let row = inner.torrent_job(id)?;
             if row.status.settled() {
-                return Err(inner.refused(id, "cancelled"));
+                return Err(inner.refused(id, JobAction::Cancel));
             }
             inner.store.settle_torrent(
                 id,
@@ -739,7 +823,7 @@ impl TorrentCreateService {
         let row = blocking(move || {
             let control = inner.control();
             if control.running.as_ref().is_some_and(|live| live.id == id) {
-                return Err(inner.refused(id, "removed"));
+                return Err(inner.refused(id, JobAction::Remove));
             }
             let removed = remove_now(&inner, id)?;
             inner.count_jobs();
@@ -791,7 +875,7 @@ impl TorrentCreateService {
             let made = inner
                 .torrent_row(id)?
                 .made
-                .ok_or_else(|| inner.refused(id, "downloaded"))?;
+                .ok_or_else(|| inner.refused(id, JobAction::Download))?;
             let bytes = read_made(&inner, id, &made)?;
             Ok((format!("{}.torrent", row.name), bytes))
         })
@@ -814,9 +898,7 @@ impl TorrentCreateService {
             return Err(TorrentCreateError::Disabled);
         };
         if copy.len() > MAX_TORRENT_FILE_BYTES {
-            return Err(TorrentCreateError::CopyInvalid(format!(
-                "the torrent file is over {MAX_TORRENT_FILE_BYTES} bytes"
-            )));
+            return Err(TorrentCreateError::CopyInvalid(CopyFault::TooLarge));
         }
         let inner = Arc::clone(&self.inner);
         let (torrent, sameness, (tiers, web_seeds), copy, tags) = blocking(move || {
@@ -824,14 +906,16 @@ impl TorrentCreateService {
             let torrent = inner.torrent_row(id)?;
             let made = match (&row.status, &torrent.made) {
                 (UploadStatus::Created, Some(made)) => made.clone(),
-                _ => return Err(inner.refused(id, "given a tracker's copy")),
+                _ => return Err(inner.refused(id, JobAction::TakeCopy)),
             };
             let ours = read_made(&inner, id, &made)?;
-            let tiers = tiers_of(&metainfo::parse(&copy).map_err(TorrentCreateError::CopyInvalid)?);
+            let parsed = metainfo::parse(&copy)
+                .map_err(|fault| TorrentCreateError::CopyInvalid(CopyFault::Metainfo(fault)))?;
+            let tiers = tiers_of(&parsed);
             let web_seeds = url_seeds_of(&copy);
             let copy = Bytes::from(copy);
             let sameness = create::compare(&ours, &copy)
-                .map_err(|error| TorrentCreateError::CopyInvalid(error.to_string()))?;
+                .map_err(|error| TorrentCreateError::CopyInvalid(CopyFault::Compare(error)))?;
             Ok((
                 torrent,
                 sameness,
@@ -860,14 +944,20 @@ impl TorrentCreateService {
                 torrents
                     .add_trackers(existing, tiers)
                     .await
-                    .map_err(|error| TorrentCreateError::CopyNotAdded(error.to_string()))?;
+                    .map_err(|error| {
+                        TorrentCreateError::CopyNotAdded(CopyNotAdded::Merge(error))
+                    })?;
                 torrents
                     .add_torrent_named_web_seeds(existing, web_seeds)
                     .await
-                    .map_err(|error| TorrentCreateError::CopyNotAdded(error.to_string()))?;
+                    .map_err(|error| {
+                        TorrentCreateError::CopyNotAdded(CopyNotAdded::Merge(error))
+                    })?;
                 return Ok(TrackerCopyOutcome::AlreadySeeding(existing));
             }
-            (_, Err(error)) => return Err(TorrentCreateError::CopyNotAdded(error.to_string())),
+            (_, Err(error)) => {
+                return Err(TorrentCreateError::CopyNotAdded(CopyNotAdded::Add(error)));
+            }
             (_, Ok(added)) => added,
         };
         if let Some(made) = torrent.seed_job_id.filter(|made| *made != added.0) {
@@ -918,9 +1008,7 @@ impl TorrentCreateService {
 // Refusals that need no disk: the bounds the store checks at the write.
 fn check_request(request: &TorrentRequest) -> Result<(), TorrentCreateError> {
     if !request.source_path.is_absolute() {
-        return Err(TorrentCreateError::Invalid(
-            "the source must be an absolute path".to_owned(),
-        ));
+        return Err(TorrentCreateError::Invalid(RequestFault::RelativeSource));
     }
     check_tags(&request.tags)?;
     check_torrent_texts(&texts_of(request))?;
@@ -929,23 +1017,18 @@ fn check_request(request: &TorrentRequest) -> Result<(), TorrentCreateError> {
     // tracker URL may hold a passkey.
     let lists = [
         (
-            "tracker",
-            "udp://tracker.example:1337/announce",
+            UrlList::Trackers,
             request.trackers.iter().flatten().collect::<Vec<_>>(),
         ),
-        (
-            "web seed",
-            "https://files.example/",
-            request.web_seeds.iter().collect(),
-        ),
+        (UrlList::WebSeeds, request.web_seeds.iter().collect()),
     ];
-    for (what, example, urls) in lists {
+    for (list, urls) in lists {
         for (at, url) in urls.into_iter().enumerate() {
             if weaver_torrent::Url::parse(url.trim()).is_err() {
-                return Err(TorrentCreateError::Invalid(format!(
-                    "{what} {} is not a URL, such as {example}",
-                    at + 1
-                )));
+                return Err(TorrentCreateError::Invalid(RequestFault::NotAUrl {
+                    list,
+                    at: at + 1,
+                }));
             }
         }
     }
@@ -1031,6 +1114,7 @@ fn seeding_add(source_path: &str, bytes: Vec<u8>, tags: Vec<String>) -> AddReque
             layout: Some(ContentLayout::Original),
             download_path: None,
             seed_mode: true,
+            no_download_path: false,
         },
         tags,
     }
@@ -1088,7 +1172,7 @@ fn seal_made(inner: &Inner, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 fn read_made(inner: &Inner, id: u64, made: &MadeTorrent) -> Result<Bytes, TorrentCreateError> {
     read_made_torrent(inner.store.database(), made)
         .map(Bytes::from)
-        .map_err(|error| TorrentCreateError::FileUnreadable(id, error.to_string()))
+        .map_err(|error| TorrentCreateError::FileUnreadable(id, error))
 }
 
 // Why a made .torrent could not be read.
@@ -1097,7 +1181,18 @@ pub enum MadeUnreadable {
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
-    Refused(String),
+    Refused(MadeRefused),
+}
+
+// Why a made .torrent that was read is not served.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum MadeRefused {
+    #[error("it changed since it was made")]
+    Changed,
+    #[error("its recorded length is over the bound")]
+    LengthOverBound,
+    #[error("{0}")]
+    Unopened(sealed::Unopened),
 }
 
 // A made .torrent, read whole, checked against the hash its job recorded,
@@ -1105,18 +1200,16 @@ pub enum MadeUnreadable {
 // recorded: what its downloads serve. The hash is of the file as kept, the
 // length of the .torrent inside it.
 pub fn read_made_torrent(db: &Database, made: &MadeTorrent) -> Result<Vec<u8>, MadeUnreadable> {
-    let changed = || MadeUnreadable::Refused("it changed since it was made".to_owned());
+    let changed = || MadeUnreadable::Refused(MadeRefused::Changed);
     if made.len > MAX_TORRENT_FILE_BYTES as u64 {
-        return Err(MadeUnreadable::Refused(
-            "its recorded length is over the bound".to_owned(),
-        ));
+        return Err(MadeUnreadable::Refused(MadeRefused::LengthOverBound));
     }
     let stored = std::fs::read(&made.path)?;
     if *blake3::hash(&stored).as_bytes() != made.blake3 {
         return Err(changed());
     }
-    let opened =
-        sealed::open_metainfo(db.encryption_key(), stored).map_err(MadeUnreadable::Refused)?;
+    let opened = sealed::open_metainfo(db.encryption_key(), stored)
+        .map_err(|why| MadeUnreadable::Refused(MadeRefused::Unopened(why)))?;
     if opened.len() as u64 != made.len {
         return Err(changed());
     }
@@ -1127,7 +1220,7 @@ fn settle(
     inner: &Inner,
     row: &UploadJobRow,
     status: UploadStatus,
-    error: Option<(String, String)>,
+    error: Option<(TorrentCode, String)>,
 ) -> Settle {
     let now = inner.env.clock.unix_ms();
     let elapsed = row
@@ -1142,7 +1235,7 @@ fn settle(
         },
         totals: None,
         failure: None,
-        error,
+        error: error.map(|(code, text)| (code.into(), text)),
         nzb: None,
     }
 }
@@ -1240,7 +1333,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
             let unreadable = |what: &str, text: String| {
                 let row = inner.torrent_job(id)?;
                 let failure = (
-                    codes::TORRENT_STATE_UNREADABLE.to_owned(),
+                    TorrentCode::StateUnreadable,
                     format!("the job's saved {what} could not be read back: {text}"),
                 );
                 inner.store.settle_torrent(
@@ -1259,7 +1352,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
             let kept = match inner.store.load_state(id)? {
                 Some(state) => match snapshot::decode(state.plan_format, &state.plan) {
                     Ok(kept) => Some(kept),
-                    Err(text) => return unreadable("listing", text),
+                    Err(why) => return unreadable("listing", why.to_string()),
                 },
                 None => None,
             };
@@ -1311,7 +1404,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
             )
         })
         .await
-        .unwrap_or_else(|error| Err(CreateError::Hashing(error.to_string())))
+        .unwrap_or_else(|error| Err(CreateError::Hashing(HashingFault::Ended(error))))
     };
 
     let ended = {
@@ -1388,11 +1481,11 @@ pub(crate) fn make(
     )?;
     let (read_turns, reads) = match capacity {
         Some(capacity) => {
-            let volume = capacity.volume(source);
+            let volume = capacity.volume(&Location::local(source));
             let turns = capacity.volume_reads(&volume);
             (
                 ReadTurns::new(Arc::clone(turns.turns()), turns.whole_pieces()),
-                source_reads(Some(capacity.kind_on_device(volume.device))),
+                source_reads(Some(capacity.kind_on_disk(volume.disk.as_ref()))),
             )
         }
         None => (ReadTurns::private(), source_reads(None)),
@@ -1431,10 +1524,10 @@ pub(crate) fn make(
 fn remove_now(inner: &Inner, id: u64) -> Result<UploadJobRow, TorrentCreateError> {
     let row = inner.torrent_job(id)?;
     if !row.status.removable() {
-        return Err(inner.refused(id, "removed"));
+        return Err(inner.refused(id, JobAction::Remove));
     }
     let Some((removed, torrent_path)) = inner.store.remove(id)? else {
-        return Err(inner.refused(id, "removed"));
+        return Err(inner.refused(id, JobAction::Remove));
     };
     if let Some(path) = torrent_path {
         weaver_server_posting::delete_file(Path::new(&path));
@@ -1512,7 +1605,7 @@ fn write_end(
     let made = match made {
         Ok(made) => made,
         Err(error) => {
-            let failure = (codes::of(&error).to_owned(), error.to_string());
+            let failure = (code_of(&error), error.to_string());
             inner.store.settle_torrent(
                 id,
                 settle(inner, &row, UploadStatus::Failed, Some(failure)),
@@ -1533,7 +1626,7 @@ fn write_end(
         Ok(written) => written,
         Err(error) => {
             let failure = (
-                codes::TORRENT_WRITE_FAILED.to_owned(),
+                TorrentCode::WriteFailed,
                 format!("the .torrent could not be written: {error}"),
             );
             inner.store.settle_torrent(
@@ -1566,6 +1659,15 @@ fn write_end(
     Ok(None)
 }
 
+// Why what a job made does not seed.
+#[derive(Debug, thiserror::Error)]
+enum NotSeeded {
+    #[error("{0}")]
+    Add(AddError),
+    #[error("{}", TorrentCreateError::Disabled)]
+    Disabled,
+}
+
 // Seed what job `id` made where its source lies, and settle it created. A
 // failed add leaves it created, with the add's failure as its error. A
 // delete that came while the add was made removes the job once settled,
@@ -1590,13 +1692,13 @@ async fn seed(
             torrents
                 .add(seeding_add(&options.source_path, bytes.to_vec(), tags))
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(NotSeeded::Add)
         }
-        None => Err(TorrentCreateError::Disabled.to_string()),
+        None => Err(NotSeeded::Disabled),
     };
     let (seed_job, error) = match added {
         Ok(job) => (Some(job.0), None),
-        Err(text) => (None, Some((codes::TORRENT_SEED_FAILED.to_owned(), text))),
+        Err(why) => (None, Some((TorrentCode::SeedFailed, why.to_string()))),
     };
     let inner = Arc::clone(inner);
     let live = Arc::clone(live);

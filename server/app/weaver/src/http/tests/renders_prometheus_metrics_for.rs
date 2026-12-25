@@ -693,7 +693,7 @@ fn job_status_labels_cover_every_variant() {
         JobStatus::PostProcessing,
         JobStatus::Complete,
         JobStatus::Failed {
-            error: "boom".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("boom"),
         },
         JobStatus::Paused,
     ];
@@ -721,7 +721,7 @@ fn per_job_series_knob_controls_job_cardinality() {
             3,
             "Cobalt Drift",
             JobStatus::Failed {
-                error: "boom".into(),
+                error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("boom"),
             },
         ),
     ];
@@ -1657,6 +1657,17 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
             r#"weaver_torrent_dht_datagrams_ignored_total{{{ROUTE},reason="source_limit"}} 83"#
         ),
         format!("weaver_torrent_dht_peers_found_total{{{ROUTE}}} 84"),
+        format!("weaver_torrent_i2p_dht_nodes{{{ROUTE}}} 12"),
+        format!(r#"weaver_torrent_i2p_dht_queries_sent_total{{{ROUTE},type="get_peers"}} 15"#),
+        format!(r#"weaver_torrent_i2p_dht_queries_answered_total{{{ROUTE},type="ping"}} 16"#),
+        format!(
+            r#"weaver_torrent_i2p_dht_queries_received_total{{{ROUTE},type="announce_peer"}} 17"#
+        ),
+        format!(r#"weaver_torrent_i2p_dht_dropped_total{{{ROUTE},reason="raw_query"}} 18"#),
+        format!(r#"weaver_torrent_i2p_dht_dropped_total{{{ROUTE},reason="taken"}} 0"#),
+        format!("weaver_torrent_i2p_dht_lookups_total{{{ROUTE}}} 13"),
+        format!("weaver_torrent_i2p_dht_peers_found_total{{{ROUTE}}} 14"),
+        format!(r#"weaver_torrent_i2p_dht_bind_failures_total{{{ROUTE},reason="port_taken"}} 19"#),
         format!(
             r#"weaver_torrent_incoming_connections_total{{{ROUTE},transport="tcp",result="accepted"}} 85"#
         ),
@@ -1676,6 +1687,19 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
             r#"weaver_torrent_incoming_already_connected_total{{{ROUTE},transport="tcp",held="theirs",ports="equal",from="other"}} 0"#
         ),
         format!("weaver_torrent_session_unchoke_slots_held{{{ROUTE}}} 87"),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="granted"}} 110"#),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="capped"}} 111"#),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="failed"}} 112"#),
+        format!("weaver_torrent_tcp_send_buffer_asked_bytes{{{ROUTE}}} 16777216"),
+        format!(
+            r#"weaver_torrent_tcp_send_buffer_granted_bytes{{{ROUTE},bound="smallest"}} 4194304"#
+        ),
+        format!(
+            r#"weaver_torrent_tcp_send_buffer_granted_bytes{{{ROUTE},bound="largest"}} 16777216"#
+        ),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="busy"}} 2.5"#),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="send_buffer"}} 1.5"#),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="receive_window"}} 0.5"#),
         format!(r#"weaver_torrent_web_seed_requests_total{{{ROUTE},result="ok"}} 88"#),
         format!(r#"weaver_torrent_web_seed_requests_total{{{ROUTE},result="rejected"}} 89"#),
         format!("weaver_torrent_web_seed_received_bytes_total{{{ROUTE}}} 90"),
@@ -1728,6 +1752,8 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         format!("weaver_torrent_utp_packets_lost_total{{{HELD}}}"),
         format!("weaver_torrent_dht_nodes{{{HELD}"),
         format!("weaver_torrent_dht_outstanding_requests{{{HELD}}}"),
+        format!("weaver_torrent_i2p_dht_nodes{{{HELD}"),
+        format!("weaver_torrent_i2p_dht_queries_sent_total{{{HELD}"),
         format!("weaver_torrent_peer_messages_total{{{HELD}"),
         format!("weaver_torrent_peer_disconnects_total{{{HELD}"),
         format!("weaver_torrent_session_connected_seeders{{{HELD}}}"),
@@ -1761,8 +1787,8 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         ("weaver_torrent_state", SEEDING, 12),
         ("weaver_torrent_state", MAGNET, 12),
         ("weaver_torrent_metadata_fetch_phase", MAGNET, 3),
-        ("weaver_torrent_tracker_status", TRACKER, 6),
-        ("weaver_torrent_tracker_status", BACKUP, 6),
+        ("weaver_torrent_tracker_status", TRACKER, 7),
+        ("weaver_torrent_tracker_status", BACKUP, 7),
     ] {
         let prefix = format!("{family}{{{labels},");
         let samples: Vec<&str> = rendered

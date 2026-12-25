@@ -6,6 +6,7 @@ use super::*;
 fn address(ip: &str) -> InterfaceAddress {
     InterfaceAddress {
         address: ip.parse().unwrap(),
+        prefix: None,
         deprecated: false,
         tentative: false,
     }
@@ -53,12 +54,12 @@ fn health_distinguishes_missing_down_family_and_address_lifetime() {
     sample.interfaces[0].up = false;
     assert_eq!(
         sample.health(&route, None),
-        EgressHealth::Down("Interface is down".into())
+        EgressHealth::Down(LegDown::InterfaceDown)
     );
     sample.interfaces.clear();
     assert_eq!(
         sample.health(&route, None),
-        EgressHealth::Down("Interface is missing".into())
+        EgressHealth::Down(LegDown::InterfaceMissing)
     );
 }
 
@@ -73,7 +74,9 @@ fn source_must_be_present_and_usable_and_system_survives_enumeration_failure() {
         sample.health(&route, Some(true)),
         EgressHealth::Down(_)
     ));
-    sample.error = Some("enumeration failed".into());
+    sample.error = Some(crate::proxies::Held::new(std::io::Error::other(
+        "enumeration failed",
+    )));
     assert_eq!(sample.health(&route, None), EgressHealth::Unknown);
     assert_eq!(
         sample.health(&EgressInterface::system(), None),
@@ -253,4 +256,30 @@ async fn changes_before_the_receiver_looks_are_taken_together() {
         ["192.0.2.9".parse::<IpAddr>().unwrap()]
     );
     assert!(!changes.has_changed().unwrap(), "one ring for the three");
+}
+
+#[test]
+fn an_address_shares_the_network_of_its_prefix_alone() {
+    let own = |ip: &str, prefix| InterfaceAddress {
+        prefix,
+        ..address(ip)
+    };
+    for (ip, prefix, other, shares) in [
+        ("192.168.1.10", Some(24), "192.168.1.20", true),
+        ("192.168.1.10", Some(24), "192.168.2.20", false),
+        ("192.168.1.10", Some(16), "192.168.2.20", true),
+        ("192.168.1.10", Some(32), "192.168.1.10", true),
+        ("192.168.1.10", Some(32), "192.168.1.11", false),
+        ("192.168.1.10", Some(0), "8.8.8.8", true),
+        ("192.168.1.10", None, "192.168.1.10", false),
+        ("192.168.1.10", Some(24), "fe80::1", false),
+        ("fe80::1", Some(64), "fe80::2", true),
+        ("fe80::1", Some(64), "fe80:0:0:1::2", false),
+    ] {
+        assert_eq!(
+            own(ip, prefix).shares_network(other.parse().unwrap()),
+            shares,
+            "{ip}/{prefix:?} {other}"
+        );
+    }
 }

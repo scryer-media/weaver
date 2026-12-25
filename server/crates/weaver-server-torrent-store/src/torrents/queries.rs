@@ -2,17 +2,20 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::torrents::model::{
-    ContentLayout, FilePriority, Infohash, KeptIntent, PendingWebSeed, TorrentCounters,
-    TorrentRecord, TorrentSource, TrackerEntry, UnpackCause, UnpackEnd, UnpackResult,
+    ContentLayout, CrossSeed, CrossSeedOrigin, FilePriority, Infohash, KeptIntent, LinkKind,
+    LinkedFiles, PendingWebSeed, TorrentCounters, TorrentRecord, TorrentSource, TrackerEntry,
+    UnpackCause, UnpackEnd, UnpackResult,
 };
 use crate::torrents::model::{parse_file_priorities, parse_named_by};
+use crate::torrents::row_fault::TorrentRowFault;
+use crate::torrents::sealed::Unopened;
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::attribute_rows::AttributeReader;
 use weaver_server_db::persistence::encryption::EncryptionKey;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_server_settings::settings::SeedingPolicy;
 
 pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, custom_name, source, \
@@ -21,20 +24,27 @@ pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, custo
      sequential, first_last_piece_first, super_seeding, save_path, content_layout, files_dir, seed_mode, move_to, \
      queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause, i2p";
 
-pub fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
-    StateError::Database(format!("stored torrent {what} is not valid: {value}"))
+pub fn corrupt(what: TorrentColumn, value: impl std::fmt::Display) -> StateError {
+    TorrentRowFault::NotValid {
+        what,
+        value: value.to_string(),
+    }
+    .into()
 }
 
-fn hash<const N: usize>(row: &SqlRow, column: &str) -> Result<Option<[u8; N]>, StateError> {
-    row.opt_bytes(column)?
+pub(super) fn hash<const N: usize>(
+    row: &SqlRow,
+    column: TorrentColumn,
+) -> Result<Option<[u8; N]>, StateError> {
+    row.opt_bytes(column.as_str())?
         .map(|bytes| {
             <[u8; N]>::try_from(bytes.as_slice()).map_err(|_| corrupt(column, bytes.len()))
         })
         .transpose()
 }
 
-pub fn count(row: &SqlRow, column: &str) -> Result<u64, StateError> {
-    let value = row.i64(column)?;
+pub fn count(row: &SqlRow, column: TorrentColumn) -> Result<u64, StateError> {
+    let value = row.i64(column.as_str())?;
     u64::try_from(value).map_err(|_| corrupt(column, value))
 }
 
@@ -42,7 +52,7 @@ pub fn count(row: &SqlRow, column: &str) -> Result<u64, StateError> {
 pub fn tracker_entry(
     row: &SqlRow,
     key: Option<&EncryptionKey>,
-) -> Result<Result<TrackerEntry, String>, StateError> {
+) -> Result<Result<TrackerEntry, Unopened>, StateError> {
     let tier = row.i64("tier")?;
     let named_by = row.text("named_by")?;
     let url = match super::sealed::open_url(key, &row.text("url")?) {
@@ -50,20 +60,21 @@ pub fn tracker_entry(
         Err(error) => return Ok(Err(error)),
     };
     Ok(Ok(TrackerEntry {
-        tier: u32::try_from(tier).map_err(|_| corrupt("tracker tier", tier))?,
+        tier: u32::try_from(tier).map_err(|_| corrupt(TorrentColumn::TrackerTier, tier))?,
         url,
-        named_by: parse_named_by(&named_by).ok_or_else(|| corrupt("tracker naming", &named_by))?,
+        named_by: parse_named_by(&named_by)
+            .ok_or_else(|| corrupt(TorrentColumn::TrackerNaming, &named_by))?,
     }))
 }
 
-fn opt_u64(row: &SqlRow, column: &str) -> Result<Option<u64>, StateError> {
-    row.opt_i64(column)?
+pub(super) fn opt_u64(row: &SqlRow, column: TorrentColumn) -> Result<Option<u64>, StateError> {
+    row.opt_i64(column.as_str())?
         .map(|value| u64::try_from(value).map_err(|_| corrupt(column, value)))
         .transpose()
 }
 
-fn opt_u32(row: &SqlRow, column: &str) -> Result<Option<u32>, StateError> {
-    row.opt_i64(column)?
+fn opt_u32(row: &SqlRow, column: TorrentColumn) -> Result<Option<u32>, StateError> {
+    row.opt_i64(column.as_str())?
         .map(|value| u32::try_from(value).map_err(|_| corrupt(column, value)))
         .transpose()
 }
@@ -73,7 +84,7 @@ fn opt_u32(row: &SqlRow, column: &str) -> Result<Option<u32>, StateError> {
 pub fn opened_metainfo(
     key: Option<&EncryptionKey>,
     stored: Vec<u8>,
-) -> (Option<bytes::Bytes>, Option<String>) {
+) -> (Option<bytes::Bytes>, Option<Unopened>) {
     match super::sealed::open_metainfo(key, stored) {
         Ok(metainfo) => (Some(bytes::Bytes::from(metainfo)), None),
         Err(error) => (None, Some(error)),
@@ -113,7 +124,12 @@ pub async fn metainfo_among(
     )
     .await?;
     rows.into_iter()
-        .map(|row| Ok((JobId(count(&row, "job_id")?), row.bytes("metainfo")?)))
+        .map(|row| {
+            Ok((
+                JobId(count(&row, TorrentColumn::JobId)?),
+                row.bytes("metainfo")?,
+            ))
+        })
         .collect()
 }
 
@@ -135,7 +151,7 @@ pub async fn outputs_among(
     )
     .await?;
     rows.iter()
-        .map(|row| Ok((JobId(count(row, "job_id")?), row.text("name")?)))
+        .map(|row| Ok((JobId(count(row, TorrentColumn::JobId)?), row.text("name")?)))
         .collect()
 }
 
@@ -148,7 +164,7 @@ pub async fn pending_web_seeds_among(
     among: &str,
     args: &[SqlArg],
     key: Option<&EncryptionKey>,
-) -> Result<Vec<(JobId, Result<PendingWebSeed, String>)>, StateError> {
+) -> Result<Vec<(JobId, Result<PendingWebSeed, Unopened>)>, StateError> {
     let rows = SqlRuntime::fetch_all(
         datastore.read_exec(),
         &format!(
@@ -161,11 +177,11 @@ pub async fn pending_web_seeds_among(
     let mut seeds = Vec::with_capacity(rows.len());
     for row in &rows {
         let named_by = row.text("named_by")?;
-        let named_by =
-            parse_named_by(&named_by).ok_or_else(|| corrupt("web seed naming", &named_by))?;
+        let named_by = parse_named_by(&named_by)
+            .ok_or_else(|| corrupt(TorrentColumn::WebSeedNaming, &named_by))?;
         let seed = super::sealed::open_url(key, &row.text("url")?)
             .map(|url| PendingWebSeed { url, named_by });
-        seeds.push((JobId(count(row, "job_id")?), seed));
+        seeds.push((JobId(count(row, TorrentColumn::JobId)?), seed));
     }
     Ok(seeds)
 }
@@ -193,7 +209,7 @@ pub async fn operator_web_seeds_among(
     let mut keys: std::collections::HashMap<usize, std::collections::HashSet<Vec<u8>>> =
         std::collections::HashMap::new();
     for row in &rows {
-        if let Some(&index) = at.get(&count(row, "job_id")?) {
+        if let Some(&index) = at.get(&count(row, TorrentColumn::JobId)?) {
             keys.entry(index).or_default().insert(row.bytes("url_key")?);
         }
     }
@@ -237,31 +253,85 @@ pub async fn names_among(
     let mut names = Vec::with_capacity(rows.len());
     for row in &rows {
         if let Ok(file) = u32::try_from(row.i64("file_index")?) {
-            names.push((JobId(count(row, "job_id")?), file, row.text("name")?));
+            names.push((
+                JobId(count(row, TorrentColumn::JobId)?),
+                file,
+                row.text("name")?,
+            ));
         }
     }
     Ok(names)
+}
+
+// How each of the torrents `among`'s binds `args` name was placed from
+// another's files: one read by its table's key, no row for a torrent that
+// was not.
+pub async fn cross_seeds_among(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    among: &str,
+    args: &[SqlArg],
+) -> Result<Vec<(JobId, CrossSeed)>, StateError> {
+    let rows = SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!(
+            "SELECT job_id, source_job_id, link_kind, origin, origin_id, linked_files \
+               FROM torrent_cross_seeds \
+              WHERE job_id IN ({among})"
+        ),
+        args,
+    )
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let job_id = JobId(count(row, TorrentColumn::JobId)?);
+            let placed = CrossSeed {
+                source: opt_u64(row, TorrentColumn::SourceJobId)?.map(JobId),
+                link: LinkKind::of_code(&row.text("link_kind")?),
+                origin: CrossSeedOrigin::of_code(&row.text("origin")?),
+                origin_id: opt_u32(row, TorrentColumn::OriginId)?,
+                linked_files: row
+                    .opt_bytes("linked_files")?
+                    .and_then(|kept| linked_files(job_id, &kept)),
+            };
+            Ok((job_id, placed))
+        })
+        .collect()
+}
+
+// None, which is every file linked and none written, for what does not read.
+fn linked_files(job_id: JobId, kept: &[u8]) -> Option<LinkedFiles> {
+    let read = LinkedFiles::decode(kept);
+    if read.is_none() {
+        tracing::warn!(
+            job_id = job_id.0,
+            "which files of a cross-seed are linked does not read; all are taken as linked"
+        );
+    }
+    read
 }
 
 // A torrent's row, with no metainfo: that is read from its own table.
 pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
     let source = row.text("source")?;
     let state = row.text("state")?;
-    let kept = KeptIntent::parse(&state).ok_or_else(|| corrupt("intent", &state))?;
+    let kept = KeptIntent::parse(&state).ok_or_else(|| corrupt(TorrentColumn::Intent, &state))?;
     let policy_override = SeedingPolicy::kept(
         row.opt_text("policy_override")?
-            .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("policy", error)))
+            .map(|json| {
+                serde_json::from_str(&json).map_err(|error| corrupt(TorrentColumn::Policy, error))
+            })
             .transpose()?,
     );
     Ok(TorrentRecord {
-        job_id: JobId(count(row, "job_id")?),
-        infohash_v1: hash(row, "infohash_v1")?,
-        infohash_v2: hash(row, "infohash_v2")?,
+        job_id: JobId(count(row, TorrentColumn::JobId)?),
+        infohash_v1: hash(row, TorrentColumn::InfohashV1)?,
+        infohash_v2: hash(row, TorrentColumn::InfohashV2)?,
         name: row.text("name")?,
         custom_name: row.opt_text("custom_name")?,
-        source: TorrentSource::parse(&source).ok_or_else(|| corrupt("source", &source))?,
+        source: TorrentSource::parse(&source)
+            .ok_or_else(|| corrupt(TorrentColumn::Source, &source))?,
         metainfo: None,
-        category_id: opt_u32(row, "category_id")?,
+        category_id: opt_u32(row, TorrentColumn::CategoryId)?,
         added_at_ms: row.i64("added_at_ms")?,
         kept,
         forced: row.bool("forced")?,
@@ -272,8 +342,9 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
         unpack_in_force: row.opt_bool("unpack_in_force")?,
         // Read by the callers that use it, from its own rows.
         metadata: Default::default(),
-        upload_limit: opt_u64(row, "upload_limit")?,
-        download_limit: opt_u64(row, "download_limit")?,
+        cross_seed: None,
+        upload_limit: opt_u64(row, TorrentColumn::UploadLimit)?,
+        download_limit: opt_u64(row, TorrentColumn::DownloadLimit)?,
         sequential: row.bool("sequential")?,
         first_last_piece_first: row.bool("first_last_piece_first")?,
         super_seeding: row.bool("super_seeding")?,
@@ -281,17 +352,19 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
         save_path: row.opt_text("save_path")?,
         content_layout: row
             .opt_text("content_layout")?
-            .map(|layout| ContentLayout::parse(&layout).ok_or_else(|| corrupt("layout", &layout)))
+            .map(|layout| {
+                ContentLayout::parse(&layout).ok_or_else(|| corrupt(TorrentColumn::Layout, &layout))
+            })
             .transpose()?,
         files_dir: row.opt_text("files_dir")?,
         seed_mode: row.bool("seed_mode")?,
         move_to: row.opt_text("move_to")?,
         queue_position: row.i64("queue_position")?,
-        pool_member: opt_u32(row, "pool_member")?,
+        pool_member: opt_u32(row, TorrentColumn::PoolMember)?,
         private: row.bool("private")?,
         unpack_over: row.bool("unpack_over")?,
         unpack_end: unpack_end_of(row)?,
-        download_ends: opt_u64(row, "download_ends")?.unwrap_or_default(),
+        download_ends: opt_u64(row, TorrentColumn::DownloadEnds)?.unwrap_or_default(),
     })
 }
 
@@ -301,7 +374,8 @@ fn unpack_end_of(row: &SqlRow) -> Result<Option<UnpackEnd>, StateError> {
     let Some(result) = row.opt_text("unpack_end")? else {
         return Ok(None);
     };
-    let result = UnpackResult::parse(&result).ok_or_else(|| corrupt("unpack result", &result))?;
+    let result = UnpackResult::parse(&result)
+        .ok_or_else(|| corrupt(TorrentColumn::UnpackResult, &result))?;
     Ok(Some(UnpackEnd {
         result,
         why: row.opt_text("unpack_why")?,
@@ -331,13 +405,64 @@ pub fn infohash_filter(infohashes: &[Infohash]) -> (String, Vec<SqlArg>) {
 }
 
 /// The categories a torrent list keeps, by id: the torrents in one of
-/// `ids`, and, when `none` is set, those in no category, which is no id or
-/// one that is not among `known`, the ids the settings name.
+/// `ids`, those in one of `ordinary` that are not shown apart from it
+/// (`CrossSeed::set_apart`), those in one of `set_apart` that are, and those
+/// in no category, which is no id or one that is not among `known`, the ids
+/// the settings name: when `none` is set the ones not shown apart, and when
+/// `none_set_apart` is the ones that are. An id is in one list at most.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CategoryIds {
     pub ids: Vec<u32>,
+    pub ordinary: Vec<u32>,
+    pub set_apart: Vec<u32>,
     pub none: bool,
+    pub none_set_apart: bool,
     pub known: Vec<u32>,
+}
+
+// Whether a torrent is a cross-seed the operator did not ask for, as
+// `CrossSeed::set_apart` reads its record.
+const IS_SET_APART: &str = "EXISTS (SELECT 1 FROM torrent_cross_seeds placed \
+      WHERE placed.job_id = torrents.job_id AND placed.origin <> 'operator')";
+
+impl CategoryIds {
+    // Each id it keeps, with what is asked of a torrent beside it.
+    fn asked(&self) -> impl Iterator<Item = (u32, Option<String>)> {
+        let of = |ids: &[u32], also: Option<String>| -> Vec<(u32, Option<String>)> {
+            ids.iter().map(|id| (*id, also.clone())).collect()
+        };
+        [
+            of(&self.ids, None),
+            of(&self.ordinary, Some(format!("NOT {IS_SET_APART}"))),
+            of(&self.set_apart, Some(IS_SET_APART.to_owned())),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    // What it asks of a torrent in no category, and the ids that are some
+    // category's; none when it keeps no such torrent.
+    fn uncategorised(&self) -> Option<(String, Vec<SqlArg>)> {
+        let apart = match (self.none, self.none_set_apart) {
+            (false, false) => return None,
+            (true, true) => None,
+            (true, false) => Some(format!("NOT {IS_SET_APART}")),
+            (false, true) => Some(IS_SET_APART.to_owned()),
+        };
+        let none = (!self.known.is_empty()).then(|| {
+            format!(
+                "(category_id IS NULL OR category_id NOT IN ({}))",
+                binds(self.known.len())
+            )
+        });
+        let asked = match (none, apart) {
+            (None, None) => "1 = 1".to_owned(),
+            (Some(asked), None) | (None, Some(asked)) => asked,
+            (Some(none), Some(apart)) => format!("({none} AND {apart})"),
+        };
+        let known = self.known.iter().map(|id| SqlArg::I64(i64::from(*id)));
+        Some((asked, known.collect()))
+    }
 }
 
 /// Which torrents a list reads from the table: every one, or those a
@@ -364,22 +489,18 @@ impl TorrentListFilter {
                 kept.push(format!("category_id IN ({})", binds(categories.ids.len())));
                 args.extend(categories.ids.iter().map(|id| SqlArg::I64(i64::from(*id))));
             }
-            if categories.none {
-                kept.push("category_id IS NULL".to_owned());
-                if !categories.known.is_empty() {
+            for (ids, not) in [(&categories.ordinary, "NOT "), (&categories.set_apart, "")] {
+                if !ids.is_empty() {
                     kept.push(format!(
-                        "category_id NOT IN ({})",
-                        binds(categories.known.len())
+                        "(category_id IN ({}) AND {not}{IS_SET_APART})",
+                        binds(ids.len())
                     ));
-                    args.extend(
-                        categories
-                            .known
-                            .iter()
-                            .map(|id| SqlArg::I64(i64::from(*id))),
-                    );
-                } else {
-                    kept.push("category_id IS NOT NULL".to_owned());
+                    args.extend(ids.iter().map(|id| SqlArg::I64(i64::from(*id))));
                 }
+            }
+            if let Some((asked, known)) = categories.uncategorised() {
+                kept.push(asked);
+                args.extend(known);
             }
             terms.push(match kept.len() {
                 0 => "1 = 0".to_owned(),
@@ -443,32 +564,18 @@ impl TorrentListFilter {
             return vec![("1 = 1".to_owned(), Vec::new())];
         };
         let mut arms: Vec<(String, Vec<SqlArg>)> = categories
-            .ids
-            .iter()
-            .map(|id| {
+            .asked()
+            .map(|(id, also)| {
                 (
-                    "category_id = {}".to_owned(),
-                    vec![SqlArg::I64(i64::from(*id))],
+                    match also {
+                        Some(also) => format!("category_id = {{}} AND {also}"),
+                        None => "category_id = {}".to_owned(),
+                    },
+                    vec![SqlArg::I64(i64::from(id))],
                 )
             })
             .collect();
-        if categories.none {
-            arms.push(if categories.known.is_empty() {
-                ("1 = 1".to_owned(), Vec::new())
-            } else {
-                (
-                    format!(
-                        "(category_id IS NULL OR category_id NOT IN ({}))",
-                        binds(categories.known.len())
-                    ),
-                    categories
-                        .known
-                        .iter()
-                        .map(|id| SqlArg::I64(i64::from(*id)))
-                        .collect(),
-                )
-            });
-        }
+        arms.extend(categories.uncategorised());
         arms
     }
 
@@ -477,7 +584,9 @@ impl TorrentListFilter {
         usize::from(self.private.is_some())
             + self.categories.as_ref().map_or(0, |categories| {
                 categories.ids.len()
-                    + if categories.none {
+                    + categories.ordinary.len()
+                    + categories.set_apart.len()
+                    + if categories.none || categories.none_set_apart {
                         categories.known.len()
                     } else {
                         0
@@ -633,7 +742,7 @@ pub async fn named_torrents(
         )
         .await?;
         for row in &rows {
-            kept.push((row.i64("added_at_ms")?, count(row, "job_id")?));
+            kept.push((row.i64("added_at_ms")?, count(row, TorrentColumn::JobId)?));
         }
     }
     kept.sort_unstable();
@@ -654,21 +763,21 @@ pub async fn torrent_by_infohash_tx(
     )
     .await?
     .as_ref()
-    .map(|row| count(row, "job_id").map(JobId))
+    .map(|row| count(row, TorrentColumn::JobId).map(JobId))
     .transpose()
 }
 
 pub fn counters_from_row(row: &SqlRow) -> Result<TorrentCounters, StateError> {
     Ok(TorrentCounters {
-        uploaded_bytes: count(row, "uploaded_bytes")?,
-        downloaded_bytes: count(row, "downloaded_bytes")?,
-        active_duration_s: count(row, "active_duration_s")?,
+        uploaded_bytes: count(row, TorrentColumn::UploadedBytes)?,
+        downloaded_bytes: count(row, TorrentColumn::DownloadedBytes)?,
+        active_duration_s: count(row, TorrentColumn::ActiveDurationS)?,
         last_seen_complete_ms: row.opt_i64("last_seen_complete_ms")?,
-        finished_duration_s: count(row, "finished_duration_s")?,
+        finished_duration_s: count(row, TorrentColumn::FinishedDurationS)?,
         last_activity_ms: row.opt_i64("last_activity_ms")?,
-        consecutive_seeding_s: count(row, "consecutive_seeding_s")?,
-        failed_bytes: count(row, "failed_bytes")?,
-        redundant_bytes: count(row, "redundant_bytes")?,
+        consecutive_seeding_s: count(row, TorrentColumn::ConsecutiveSeedingS)?,
+        failed_bytes: count(row, TorrentColumn::FailedBytes)?,
+        redundant_bytes: count(row, TorrentColumn::RedundantBytes)?,
     })
 }
 
@@ -677,7 +786,7 @@ pub fn file_priorities_from_row(row: &SqlRow) -> Result<Vec<FilePriority>, State
     let Some(value) = row.opt_text("file_priorities")? else {
         return Ok(Vec::new());
     };
-    parse_file_priorities(&value).ok_or_else(|| corrupt("file priorities", &value))
+    parse_file_priorities(&value).ok_or_else(|| corrupt(TorrentColumn::FilePriorities, &value))
 }
 
 pub trait TorrentDatabase:
@@ -695,6 +804,10 @@ pub trait TorrentsInternalQueries {
     fn torrent_read(&self);
     fn torrent_rows(&self) -> Result<(Vec<JobId>, Vec<JobId>), StateError>;
     fn torrent_job_ids_among(
+        &self,
+        job_ids: &[JobId],
+    ) -> Result<std::collections::BTreeSet<JobId>, StateError>;
+    fn torrents_in_place(
         &self,
         job_ids: &[JobId],
     ) -> Result<std::collections::BTreeSet<JobId>, StateError>;
@@ -740,7 +853,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
             .await?;
             let (mut live, mut retiring) = (Vec::new(), Vec::new());
             for row in &rows {
-                let job_id = JobId(count(row, "job_id")?);
+                let job_id = JobId(count(row, TorrentColumn::JobId)?);
                 if row.i64("retiring")? == 0 {
                     live.push(job_id);
                 } else {
@@ -778,10 +891,42 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 )
                 .await?;
                 for row in rows {
-                    torrents.insert(JobId(count(&row, "job_id")?));
+                    torrents.insert(JobId(count(&row, TorrentColumn::JobId)?));
                 }
             }
             Ok(torrents)
+        })
+    }
+
+    // Which of `job_ids` have another torrent's files, where they are: one
+    // statement per bind-sized chunk, each served by the table's key.
+    fn torrents_in_place(
+        &self,
+        job_ids: &[JobId],
+    ) -> Result<std::collections::BTreeSet<JobId>, StateError> {
+        let datastore = self.borrow().datastore();
+        let ids: Vec<i64> = job_ids.iter().map(|job_id| job_id.0 as i64).collect();
+        self.borrow().run_sql_blocking_read(async move {
+            let mut in_place = std::collections::BTreeSet::new();
+            // One bind of each statement is the kind.
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1) - 1) {
+                let mut args = vec![SqlArg::Text(LinkKind::InPlace.code().to_owned())];
+                args.extend(chunk.iter().copied().map(SqlArg::I64));
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT job_id FROM torrent_cross_seeds \
+                          WHERE link_kind = {{}} AND job_id IN ({})",
+                        binds(chunk.len())
+                    ),
+                    &args,
+                )
+                .await?;
+                for row in &rows {
+                    in_place.insert(JobId(count(row, TorrentColumn::JobId)?));
+                }
+            }
+            Ok(in_place)
         })
     }
 
@@ -807,7 +952,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 for (sql, args) in statements {
                     let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
                     for row in &rows {
-                        kept.push((row.i64("added_at_ms")?, count(row, "job_id")?));
+                        kept.push((row.i64("added_at_ms")?, count(row, TorrentColumn::JobId)?));
                     }
                 }
                 if !one {
@@ -838,7 +983,10 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
             let mut kept = 0;
             for (sql, args) in count_statements(datastore.engine(), &filter) {
                 let row = SqlRuntime::fetch_optional(datastore.read_exec(), &sql, &args).await?;
-                kept += row.map(|row| count(&row, "kept")).transpose()?.unwrap_or(0) as usize;
+                kept += row
+                    .map(|row| count(&row, TorrentColumn::Kept))
+                    .transpose()?
+                    .unwrap_or(0) as usize;
             }
             Ok(kept)
         })
@@ -908,8 +1056,8 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
     // ledger, saved peers and kept pieces, the names its renamed files go
     // by, and, when its held paths are not its own, the files unpacking
     // placed, and, for a magnet with no metainfo, the web seeds it holds:
-    // what a boot reads of a torrent, six statements a page, a seventh for
-    // the page's torrents whose held paths are not their own and an eighth
+    // what a boot reads of a torrent, a set number of statements a page, one
+    // more for the page's torrents whose held paths are not their own and one
     // for its magnets with no metainfo, each by its table's key. A row that
     // does not read fails the read; a metainfo that does not open, a level,
     // a seed-mode column, a tracker URL or a part of the ledger that does
@@ -977,7 +1125,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 let among = binds(chunk.len());
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(reads) = &reads {
-                    reads.fetch_add(9, std::sync::atomic::Ordering::Relaxed);
+                    reads.fetch_add(10, std::sync::atomic::Ordering::Relaxed);
                 }
                 // The attributes of the page, its rows and its file names in
                 // one read each by key.
@@ -1019,7 +1167,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 )
                 .await?;
                 for row in &rows {
-                    let Some(&index) = at.get(&count(row, "job_id")?) else {
+                    let Some(&index) = at.get(&count(row, TorrentColumn::JobId)?) else {
                         continue;
                     };
                     match (
@@ -1036,6 +1184,11 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 {
                     if let Some(&index) = at.get(&job_id.0) {
                         restored[index].counters = Some(row);
+                    }
+                }
+                for (job_id, placed) in cross_seeds_among(&datastore, &among, &args).await? {
+                    if let Some(&index) = at.get(&job_id.0) {
+                        restored[index].record.cross_seed = Some(placed);
                     }
                 }
                 for (job_id, file, name) in names_among(&datastore, &among, &args).await? {
@@ -1056,7 +1209,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 )
                 .await?;
                 for row in &rows {
-                    let Some(&index) = at.get(&count(row, "job_id")?) else {
+                    let Some(&index) = at.get(&count(row, TorrentColumn::JobId)?) else {
                         continue;
                     };
                     let (Ok(file), Ok(time)) = (row.i64("file"), row.i64("modified_ns")) else {
@@ -1143,7 +1296,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 .map(|last| {
                     u64::try_from(last)
                         .map(JobId)
-                        .map_err(|_| corrupt("job", last))
+                        .map_err(|_| corrupt(TorrentColumn::Job, last))
                 })
                 .transpose()
         })
@@ -1194,6 +1347,11 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
             .await?
             .list()
             .into();
+            record.cross_seed =
+                cross_seeds_among(&datastore, "{}", &[SqlArg::I64(job_id.0 as i64)])
+                    .await?
+                    .pop()
+                    .map(|(_, placed)| placed);
             let stored = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT metainfo FROM torrent_metainfo WHERE job_id = {}",
@@ -1221,7 +1379,7 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
             )
             .await?
             .into_iter()
-            .map(|(_, seed)| seed.map_err(StateError::Database))
+            .map(|(_, seed)| seed.map_err(|error| TorrentRowFault::WebSeedUnread(error).into()))
             .collect()
         })
     }
@@ -1238,7 +1396,7 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
                 &[SqlArg::I64(job_id.0 as i64)],
             )
             .await?;
-            row.map_or(Ok(0), |row| count(&row, "n"))
+            row.map_or(Ok(0), |row| count(&row, TorrentColumn::RowCount))
         })
     }
 
@@ -1270,7 +1428,7 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
                 &args,
             )
             .await?
-            .map(|row| Ok(JobId(count(&row, "job_id")?)))
+            .map(|row| Ok(JobId(count(&row, TorrentColumn::JobId)?)))
             .transpose()
         })
     }
@@ -1368,10 +1526,7 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
                 .iter()
                 .map(|row| {
                     tracker_entry(row, key.as_ref())?.map_err(|error| {
-                        StateError::Database(format!(
-                            "a tracker URL of torrent {} does not decrypt: {error}",
-                            job_id.0
-                        ))
+                        StateError::from(TorrentRowFault::TrackerUnread { job_id, error })
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1422,14 +1577,17 @@ pub const METAINFO_SIZES: &str = "SELECT t.job_id AS job_id, \
                                WHERE t.retiring IS NULL";
 
 fn sized(row: &SqlRow) -> Result<(JobId, u64), StateError> {
-    Ok((JobId(count(row, "job_id")?), count(row, "bytes")?))
+    Ok((
+        JobId(count(row, TorrentColumn::JobId)?),
+        count(row, TorrentColumn::Bytes)?,
+    ))
 }
 
 // One torrent's rows as a boot reads them.
 pub struct RestoredTorrent {
     pub record: TorrentRecord,
     // Why its stored metainfo did not decrypt, when it did not.
-    pub sealed: Option<String>,
+    pub sealed: Option<Unopened>,
     pub levels: Result<Vec<FilePriority>, StateError>,
     pub seed_verified: Result<Option<Vec<u8>>, StateError>,
     // Whether its held paths are its own; when not, what unpacking placed
@@ -1439,7 +1597,7 @@ pub struct RestoredTorrent {
     pub unheld_outputs: Vec<String>,
     // Its trackers, in the order [`Database::list_torrent_trackers`] gives,
     // or why one of its URLs did not decrypt.
-    pub trackers: Result<Vec<TrackerEntry>, String>,
+    pub trackers: Result<Vec<TrackerEntry>, Unopened>,
     // Its ledger, saved peers and kept pieces; None with no row of them.
     pub counters: Option<crate::torrents::persistence::CountersRow>,
     // The names its renamed files go by, by file.
@@ -1447,7 +1605,7 @@ pub struct RestoredTorrent {
     // A magnet's web seeds before its metainfo, in the order they were
     // named, or why one of their URLs did not decrypt. Read only for a
     // torrent with no metainfo.
-    pub pending_web_seeds: Result<Vec<PendingWebSeed>, String>,
+    pub pending_web_seeds: Result<Vec<PendingWebSeed>, Unopened>,
     // The web seeds of its metainfo's `url-list` the operator named, as
     // written there, in its order.
     pub operator_web_seeds: Vec<String>,

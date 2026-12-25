@@ -13,7 +13,6 @@ use std::{
 };
 
 use crate::core::hash_id::Id20;
-use rand::Rng;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use tracing::{debug, trace};
 
@@ -243,7 +242,7 @@ impl<'a> Iterator for BucketTreeIterator<'a> {
 
 pub fn generate_random_id(start: &Id20, bits: u8) -> Id20 {
     let mut data = [0u8; 20];
-    rand::rng().fill_bytes(&mut data);
+    crate::random::fill(&mut data);
     let mut data = Id20::new(data);
     let remaining_bits = 160 - bits;
     for bit in 0..remaining_bits {

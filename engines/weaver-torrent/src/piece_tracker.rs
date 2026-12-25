@@ -278,7 +278,10 @@ impl PieceTracker {
 
     /// Create a new PieceTracker wrapping the given ChunkTracker.
     pub fn new(chunks: ChunkTracker) -> Self {
-        Self::with_rng(chunks, rand::make_rng())
+        // The picker's generator is seeded from the system's source alone.
+        let mut seed = <StdRng as SeedableRng>::Seed::default();
+        crate::random::fill(&mut seed);
+        Self::with_rng(chunks, StdRng::from_seed(seed))
     }
 
     fn with_rng(mut chunks: ChunkTracker, mut rng: StdRng) -> Self {
@@ -316,8 +319,9 @@ impl PieceTracker {
     /// This is used when pausing a torrent: a piece a peer was fetching, and
     /// one whose hash check is still queued or running (no longer in
     /// flight, still taken), goes back to the queue to be fetched again on
-    /// resume. A check that finishes after the pause finds the torrent
-    /// gone and changes nothing.
+    /// resume. A check that finishes after the pause finds the run over
+    /// and changes nothing. A piece that passed its check and is with the
+    /// storage stays out, and is had, or queued again, when its write ends.
     pub fn into_chunks(mut self) -> ChunkTracker {
         // No piece holds a slot past here: a block of it found later goes
         // to the tracker, which is gone. A piece in flight goes back to the
@@ -364,6 +368,16 @@ impl PieceTracker {
         S: Fn(ValidPieceIndex) -> bool,
     {
         self.acquire_admitted_piece(req, |_| true)
+    }
+
+    /// Whether a peer that has `piece` may be handed it: it is queued, and
+    /// for a peer on parole no one has started it.
+    pub fn may_reserve(&self, piece: ValidPieceIndex, on_parole: bool) -> bool {
+        let options = PickOptions {
+            on_parole,
+            ..Default::default()
+        };
+        self.chunks.is_piece_queued(piece) && may_hand(&self.chunks, &|_| true, options, piece)
     }
 
     /// [`Self::acquire_piece`], with `admit` asked of the one piece step 1 would
@@ -754,7 +768,23 @@ impl PieceTracker {
         }
     }
 
+    /// The piece passed its check and its storage has it: see
+    /// [`ChunkTracker::piece_had`].
+    pub(crate) fn piece_had(
+        &mut self,
+        piece: ValidPieceIndex,
+        file_infos: &[FileInfo],
+    ) -> Vec<usize> {
+        self.chunks.piece_had(piece, file_infos)
+    }
+
+    /// See [`ChunkTracker::hand_over`].
+    pub(crate) fn hand_over(&mut self, piece: ValidPieceIndex) -> crate::chunk_tracker::HandOver {
+        self.chunks.hand_over(piece)
+    }
+
     /// Mark piece as downloaded after successful hash verification.
+    #[cfg(test)]
     pub fn mark_piece_hash_ok(&mut self, piece: ValidPieceIndex) {
         self.chunks.mark_piece_downloaded(piece);
     }
@@ -804,8 +834,7 @@ impl PieceTracker {
         });
     }
 
-    /// Release all pieces owned by a peer: it died, choked us, or rejected
-    /// a request.
+    /// Release all pieces owned by a peer: it died or choked us.
     ///
     /// Moves all pieces owned by the peer from IN_FLIGHT back to QUEUED, with
     /// the chunks they already received, so the next owner asks only for the
@@ -819,6 +848,34 @@ impl PieceTracker {
             .collect();
         self.release_blocks_taken_by(peer);
         self.requeue(owned)
+    }
+
+    /// `peer` will not deliver `piece`: when it owns the piece, that goes
+    /// back to the queue with the chunks it already received; else the
+    /// blocks it took of it in the end game are its no longer. Returns
+    /// whether the piece was released.
+    pub fn release_piece_asked_of(&mut self, peer: PeerHandle, piece: ValidPieceIndex) -> bool {
+        if self
+            .inflight
+            .get(&piece)
+            .is_some_and(|info| info.peer == peer)
+        {
+            return self.requeue(vec![piece]) > 0;
+        }
+        if self.doubled.contains(&piece) {
+            let doubled = self
+                .slots
+                .lock_also(piece)
+                .as_deref_mut()
+                .is_some_and(|held| {
+                    held.duplicates.retain(|(_, holder)| *holder != peer);
+                    !held.duplicates.is_empty()
+                });
+            if !doubled {
+                self.doubled.remove(&piece);
+            }
+        }
+        false
     }
 
     /// The newest piece `peer` owns that waits on it alone goes back to the
@@ -1194,18 +1251,6 @@ impl PieceTracker {
         priorities: impl IntoIterator<Item = (ValidPieceIndex, PiecePriority)>,
     ) -> crate::chunk_tracker::HaveNeededSelected {
         self.chunks.set_piece_priorities(priorities)
-    }
-
-    /// Update per-file have bytes when a piece completes. True when the
-    /// piece made the file whole.
-    pub fn update_file_have_on_piece_completed(
-        &mut self,
-        piece_id: ValidPieceIndex,
-        file_id: usize,
-        file_info: &FileInfo,
-    ) -> bool {
-        self.chunks
-            .update_file_have_on_piece_completed(piece_id, file_id, file_info)
     }
 
     /// Flush the have pieces bitfield to disk.
@@ -1688,6 +1733,43 @@ mod tests {
         // A copy of a block of a piece we have is not written.
         tracker.mark_piece_hash_ok(piece);
         assert_eq!(tracker.block_arrived(&last, slow), Arrival::Discard);
+    }
+
+    #[test]
+    fn a_peer_that_rejects_a_piece_gives_back_that_piece_alone() {
+        let mut tracker = tracker(3);
+        let (rejecting, other) = (peer(1), peer(2));
+        let kept = reserved(tracker.acquire_piece(ask(rejecting, all, one)));
+        let given_back = reserved(tracker.acquire_piece(ask(rejecting, all, one)));
+        let others = reserved(tracker.acquire_piece(ask(other, all, one)));
+        let [kept, given_back, others] = [kept, given_back, others].map(|p| index(&tracker, p));
+
+        assert!(tracker.release_piece_asked_of(rejecting, given_back));
+        assert!(tracker.is_owned_by(kept, rejecting));
+        assert!(!tracker.is_inflight(given_back));
+
+        // A block it doubled of another's piece is free again, and the piece
+        // stays its owner's.
+        tracker
+            .slots
+            .lock(others)
+            .as_deref_mut()
+            .unwrap()
+            .duplicates
+            .push((3, rejecting));
+        tracker.doubled.insert(others);
+        assert!(!tracker.release_piece_asked_of(rejecting, others));
+        assert!(tracker.is_owned_by(others, other));
+        assert!(
+            tracker
+                .slots
+                .lock(others)
+                .as_deref()
+                .unwrap()
+                .duplicates
+                .is_empty()
+        );
+        assert!(tracker.doubled.is_empty());
     }
 
     #[test]

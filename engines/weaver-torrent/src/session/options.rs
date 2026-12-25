@@ -234,6 +234,11 @@ pub struct AddTorrentOptions {
     /// in resume data). Not read without seed mode.
     #[serde(skip)]
     pub seed_verified: Option<BF>,
+    /// The pieces another writer of the torrent's files writes over while
+    /// it runs, told by that writer: each is checked again before it is
+    /// served, in seed mode or out of it.
+    #[serde(skip)]
+    pub rewritten: Option<std::sync::Arc<crate::torrent_state::rewritten::Rewritten>>,
     /// A refused write puts the torrent in upload mode until its owner
     /// calls the live run's `leave_upload_mode`, with no timed retry: the
     /// owner hears every write its storage refuses, watches the disk for
@@ -399,6 +404,7 @@ impl Default for AddTorrentOptions {
             i2p: false,
             seed_mode: false,
             seed_verified: None,
+            rewritten: None,
             owner_wakes_full_disk: false,
             ssl_identity: None,
             metadata_fetch: None,
@@ -660,9 +666,10 @@ pub struct SessionOptions {
     /// Defaults to [`StoppedAnnounces::DEFAULT_TIMEOUT`].
     pub tracker_stopped_timeout: Option<Duration>,
 
-    /// How long an HTTP tracker may go without sending a byte of its answer
-    /// before the announce fails (libtorrent
-    /// `settings_pack::tracker_receive_timeout`). Defaults to 10 seconds.
+    /// How long a UDP tracker may take to send each reply before the
+    /// announce fails (libtorrent `settings_pack::tracker_receive_timeout`,
+    /// which libtorrent applies to UDP trackers only). Defaults to 10
+    /// seconds.
     pub tracker_receive_timeout: Option<Duration>,
 
     /// How long an announce, to a tracker of any protocol, may take from
@@ -821,6 +828,10 @@ pub struct SessionOptions {
     /// Told, by the torrent's hash, as any announce table of the session
     /// changes, and as a magnet's metadata fetch moves to another phase.
     pub trackers_changed: Option<TrackersChanged>,
+
+    /// Where the route keeps its I2P DHT node table across restarts. None
+    /// keeps nothing.
+    pub i2p_dht_nodes: Option<Arc<dyn crate::I2pDhtNodeStore>>,
 }
 
 /// Which torrents' announce tables changed, and which magnets' metadata
@@ -919,6 +930,7 @@ impl SessionOptions {
             allow_idna: false,
             port_map_events: None,
             trackers_changed: None,
+            i2p_dht_nodes: None,
         }
     }
 }

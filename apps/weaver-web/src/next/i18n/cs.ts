@@ -11,7 +11,22 @@ export const nextCs: LocaleDictionary = {
   "next.nav.systemInfo": "Informace o systému",
   "next.nav.monitoring": "Monitorování",
   "next.nav.logs": "Protokoly",
+  "next.nav.crossSeeds": "Cross-seedy",
   "next.nav.analyzer": "Analyzátor",
+  "next.nav.linkDevice": "Propojit zařízení",
+  "next.settings.browserSetup": "Nastavit v prohlížeči",
+  "next.job.details": "Podrobnosti",
+  "next.job.took": "Trvání",
+  "next.job.damaged": "Poškozeno",
+  "next.job.location": "Umístění",
+  "next.job.missingArticles": "Chybějící články",
+  "next.job.damagedBlocks": "Poškozené bloky",
+  "next.job.recoveryBlocks": "Bloky pro obnovu",
+  "next.torrent.trackersAndPeers": "Trackery a peery",
+  "next.devices.renew": "Nový kód",
+  "next.devices.linked": "Propojená zařízení",
+  "next.protocol.nzbTag": "NZB",
+  "next.protocol.torrentTag": "TOR",
   "next.nav.thisDevice": "Toto zařízení",
   "next.shell.closeNavigation": "Zavřít navigaci",
   "next.shell.openNavigation": "Otevřít navigaci",
@@ -19,6 +34,7 @@ export const nextCs: LocaleDictionary = {
   "next.shell.signOutFailed": "Odhlášení se nezdařilo",
   "next.shell.reconnectingPolling": "Opětovné připojování — dotazování",
   "next.shell.reconnecting": "Opětovné připojování",
+  "next.shell.tooManyTabs": "Příliš mnoho otevřených karet",
   "next.shell.connected": "Připojeno",
   "next.shell.updateAvailable": "Dostupná aktualizace",
   "next.shell.updateVersion": "Vyšla verze v{{version}}",
@@ -121,8 +137,6 @@ export const nextCs: LocaleDictionary = {
   "next.storage.noneConfigured": "úložiště není nastaveno",
   "next.storage.caveat.dockerDesktop":
     "Sdílení Docker Desktop: může jít o hlavní disk Macu",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Sdílení souborů VirtioFS v Docker Desktop hlásí pro každou sdílenou složku hlavní disk Macu, bez ohledu na to, na kterém disku složka leží. Tyto údaje proto nemusí patřit této složce. Skutečný disk se zobrazí, když v Docker Desktop přepnete sdílení souborů na gRPC FUSE nebo spustíte Weaver mimo Docker Desktop.",
   "next.waterfall.extractedFiles": "Rozbalené soubory ({{count}})",
   "next.chart.loading": "Načítání: {{title}}",
   "next.common.timeLeft": "Zbývající čas",
@@ -139,6 +153,8 @@ export const nextCs: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} fáze opravy",
   "next.status.percentOf.EXTRACTING": "{{percent}} fáze rozbalování",
   "next.status.percentOf.MOVING": "{{percent}} fáze přesunu",
+  "next.status.percentOf.SENDING":
+    "{{percent}} fáze odesílání do sdílené složky",
   "next.status.wait.propagation_delay": "zpoždění šíření",
   "next.downloads.search": "Hledat ve stahování",
   "next.downloads.resumeAll": "Obnovit Weaver",
@@ -164,14 +180,8 @@ export const nextCs: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Vybrat vše ({{count}})",
   "next.downloads.selectionChanged": "Výběr se změnil",
   "next.downloads.shown": "Zobrazeno {{shown}} z {{total}} stahování",
-  "next.downloads.loadingBody": "Načítání fronty.",
   "next.downloads.emptyTitle": "Žádná aktivní stahování",
-  "next.downloads.emptyBody":
-    "Přidejte NZB nebo torrent, nebo jej přetáhněte kamkoli na tento seznam.",
-  "next.downloads.emptyBodyNzb":
-    "Přidejte NZB, nebo jej přetáhněte kamkoli na tento seznam.",
   "next.downloads.noMatchTitle": "Tomuto zobrazení nic neodpovídá",
-  "next.downloads.noMatchBody": "Vymažte hledání nebo zvolte jiný filtr.",
   "next.downloads.selectGroup": "Vybrat všechna stahování ve skupině {{group}}",
   "next.downloads.dropHint":
     "Pusťte pro přidání těchto souborů NZB nebo torrent",
@@ -216,8 +226,7 @@ export const nextCs: LocaleDictionary = {
   "next.inspector.rate": "Rychlost",
   "next.inspector.seedingTime": "Doba seedování",
   "next.inspector.destination": "Cíl",
-  "next.inspector.noFiles":
-    "Zatím nic nezapsáno — soubory se objeví, jakmile stahování dorazí do cíle.",
+  "next.inspector.noFiles": "Zatím nic nezapsáno.",
   "next.inspector.topOfQueue": "Na začátek fronty",
   "next.inspector.stopScripts": "Zastavit skripty",
   "next.inspector.removeDownload": "Odebrat stahování",
@@ -452,8 +461,6 @@ export const nextCs: LocaleDictionary = {
   "next.completed.done": "Hotovo",
   "next.completed.freeOn": "{{size}} volno na {{volume}}",
   "next.completed.freeAcross": "{{size}} volno (svazky: {{count}})",
-  "next.completed.loadingBody": "Načítání stránky historie.",
-  "next.completed.noMatchBody": "Vymažte filtr nebo zvolte jiný výsledek.",
   "next.completed.items.one": "{{count}} položka",
   "next.completed.items.other": "{{count}} položek",
   "next.completed.items.few": "{{count}} položky",
@@ -464,10 +471,7 @@ export const nextCs: LocaleDictionary = {
     "„Smazat, ponechat soubory“ odebere položky a jejich soubory ponechá na disku. „Smazat“ odebere i stažené soubory. Obojí probíhá na pozadí; položky tu zůstanou uzamčené, dokud nezmizí.",
   "next.job.title": "Úloha",
   "next.job.missingTitle": "Taková úloha neexistuje",
-  "next.job.missingBody":
-    "Byla smazána z historie, nebo odkaz ukazuje na ID, které Weaver nemá.",
   "next.job.backToHistory": "Zpět na historii",
-  "next.job.loadingBody": "Načítání snímku této úlohy.",
   "next.job.outcomeFailed": "Selhalo — neúplné, nic nepřesunuto",
   "next.job.outcomePartial":
     "Částečně — doručeno zčásti, celé soubory přesunuty",
@@ -524,6 +528,7 @@ export const nextCs: LocaleDictionary = {
   "next.job.while.REPAIRING": "během opravy",
   "next.job.while.EXTRACTING": "během rozbalování",
   "next.job.while.MOVING": "během přesunu",
+  "next.job.while.SENDING": "během odesílání do sdílené složky",
   "next.job.thisPhase": "tato fáze",
   "next.job.overDownloading": "za {{span}} stahování",
   "next.job.recovery": "Obnova",
@@ -531,14 +536,11 @@ export const nextCs: LocaleDictionary = {
   "next.job.noSetPosted": "žádná obnovovací sada nebyla publikována",
   "next.job.ofFetched": "z {{size}} stažených",
   "next.job.setSkipped": "sada par2 přeskočena",
-  "next.job.noStages":
-    "Zatím nezačala žádná fáze — řetězec zpracování se zobrazí, jakmile se úloha převezme.",
+  "next.job.noStages": "Zatím nezačala žádná fáze.",
   "next.job.nothingWritten": "zatím nic nezapsáno",
   "next.job.fileCount.one": "{{count}} soubor",
   "next.job.fileCount.other": "{{count}} souborů",
   "next.job.fileCount.few": "{{count}} soubory",
-  "next.job.filesAppear":
-    "Soubory se zde objeví, jakmile úloha dorazí do cíle.",
   "next.job.copyPathTitle": "Zkopírovat celou cestu",
   "next.job.downloadNzb": "Stáhnout NZB",
   "next.job.nzbSaved": "NZB pro {{name}} uloženo",
@@ -553,9 +555,6 @@ export const nextCs: LocaleDictionary = {
     "Prohlížeč zablokoval schránku. Použijte místo toho Stáhnout JSON.",
   "next.support.saved": "Zpráva pro podporu uložena.",
   "next.support.failed": "Zprávu pro podporu se nepodařilo sestavit.",
-  "next.analyzer.note":
-    "Přečtěte NZB nebo torrent, aniž byste je přidali do fronty",
-  "next.analyzer.noteNzb": "Přečtěte NZB, aniž byste jej přidali do fronty",
   "next.analyzer.source": "NZB, torrent nebo magnet",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -569,10 +568,6 @@ export const nextCs: LocaleDictionary = {
   "next.analyzer.magnetFailed": "Magnet odkaz se nepodařilo analyzovat.",
   "next.analyzer.tooLarge": "Soubor je větší než {{size}}.",
   "next.analyzer.emptyTitle": "Zatím nic neanalyzováno",
-  "next.analyzer.emptyBody":
-    "Zpráva uvádí strukturu, trackery a varovné signály bez názvů, cest, skupin, ID zpráv a passkeyů, takže ji lze bezpečně vložit veřejně.",
-  "next.analyzer.emptyBodyNzb":
-    "Zpráva uvádí strukturu a varovné signály bez názvů, cest, skupin a ID zpráv, takže ji lze bezpečně vložit veřejně.",
   "next.analyzer.report": "Zpráva",
   "next.job.download": "Stáhnout",
   "next.job.downloadFileTitle": "Stáhnout {{name}}",
@@ -609,8 +604,7 @@ export const nextCs: LocaleDictionary = {
   "next.job.originalTitle": "Původní název NZB",
   "next.job.originalTorrentName": "Původní název torrentu",
   "next.job.providersUsed": "Použití poskytovatelé",
-  "next.job.providersEmpty":
-    "Pro tuto úlohu nezaznamenáno — buď zatím nic nedorazilo, nebo skončila dříve, než Weaver začal počty podle poskytovatelů uchovávat.",
+  "next.job.providersEmpty": "Pro tuto úlohu nezaznamenáno.",
   "next.job.serverId": "Server {{id}}",
   "next.job.articles.one": "{{count}} článek",
   "next.job.articles.other": "{{count}} článků",
@@ -632,7 +626,6 @@ export const nextCs: LocaleDictionary = {
     "Weaver přestane toto vydání považovat za duplikát čehokoli, co už viděl. Budoucí stažení stejného vydání bude bráno jako nové.",
   "next.common.yes": "Ano",
   "next.common.no": "Ne",
-  "next.monitoring.note": "zatížení zpracování, poskytovatelé, selhání",
   "next.monitoring.range": "Časový rozsah",
   "next.monitoring.series.downloaded": "Staženo",
   "next.monitoring.series.committed": "Zapsáno",
@@ -664,21 +657,14 @@ export const nextCs: LocaleDictionary = {
   "next.monitoring.writeQueue": "Fronta zápisu",
   "next.monitoring.buffered": "{{unit}} v paměti",
   "next.monitoring.sampled": "vzorkováno každých 5 s · okno {{window}}",
-  "next.monitoring.throughputNote": "bajty za sekundu, staženo vs. zapsáno",
   "next.monitoring.segments": "Články",
-  "next.monitoring.segmentsNote": "staženo, dekódováno a opakováno za sekundu",
   "next.monitoring.depths": "Hloubka front",
-  "next.monitoring.depthsNote":
-    "nevyřízené položky ve stahování, dekódování a zápisu",
-  "next.monitoring.providersNote": "zatížení připojení, doba odezvy a selhání",
-  "next.monitoring.noProviders":
-    "Nejsou nastaveni žádní poskytovatelé — přidejte jednoho v Nastavení → Poskytovatelé.",
+  "next.monitoring.noProviders": "Nejsou nastaveni žádní poskytovatelé.",
   "next.monitoring.roundTrip": "doba odezvy",
   "next.monitoring.pinnedAddress": "adresa pro nová připojení",
   "next.monitoring.failuresSinceStart": "selhání od spuštění",
   "next.monitoring.connectionShare": "podíl aktivních připojení",
   "next.monitoring.failures": "Selhání",
-  "next.monitoring.failuresNote": "z čítačů, od spuštění",
   "next.monitoring.usedPercent": "využito {{size}} · {{percent}} %",
   "next.monitoring.allowance": "povoleno {{size}}",
   "next.logs.buffered.one": "živý výpis · {{count}} řádek v paměti",
@@ -689,13 +675,11 @@ export const nextCs: LocaleDictionary = {
   "next.logs.resumeTail": "Obnovit výpis",
   "next.logs.pauseTail": "Pozastavit výpis",
   "next.logs.all": "vše",
-  "next.logs.pausedNote": "pozastaveno — volně posouvejte",
+  "next.logs.pausedNote": "pozastaveno",
   "next.logs.following": "sledování nových řádků",
   "next.logs.disconnected": "výpis odpojen",
   "next.logs.shown": "zobrazeno {{shown}} z {{total}}",
-  "next.logs.loadingBody": "Načítání posledních řádků protokolu.",
   "next.logs.noMatch": "Tomuto filtru neodpovídají žádné řádky",
-  "next.logs.noMatchBody": "Vymažte hledání nebo zvolte jinou úroveň.",
   "next.logs.filter.label": "Úroveň protokolu",
   "next.logs.filter.preset.default": "Výchozí",
   "next.logs.filter.preset.download": "Ladění stahování",
@@ -706,7 +690,6 @@ export const nextCs: LocaleDictionary = {
   "next.logs.filter.apply": "Použít",
   "next.logs.filter.note": "Do restartu",
   "next.logs.filter.failed": "Úroveň protokolu se nepodařilo změnit: {{error}}",
-  "next.system.note": "běh, hardware a úložiště",
   "next.system.usedOf": "{{used}} z {{total}}",
   "next.system.copyFailed": "Do schránky se nepodařilo kopírovat.",
   "next.system.copied": "Zkopírováno",
@@ -715,7 +698,6 @@ export const nextCs: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Stáhnout diagnostiku",
   "next.system.collectedAt": "shromážděno v {{time}}",
   "next.system.unavailable": "Informace o systému nejsou k dispozici",
-  "next.system.loadingBody": "Načítání údajů o běhu démona.",
   "next.system.software": "Software",
   "next.system.softwareNote": "v{{version}} · běží {{uptime}}",
   "next.system.version": "Verze",
@@ -723,7 +705,6 @@ export const nextCs: LocaleDictionary = {
   "next.system.operatingSystem": "Operační systém",
   "next.system.database": "Databáze",
   "next.system.compute": "Výpočetní výkon",
-  "next.system.computeNote": "dekodér a CPU",
   "next.system.decoderTier": "Úroveň dekodéru",
   "next.system.simd": "Zjištěné SIMD",
   "next.system.noneDetected": "nic nezjištěno",
@@ -732,19 +713,16 @@ export const nextCs: LocaleDictionary = {
   "next.system.cpuQuota": "Kvóta CPU kontejneru",
   "next.system.notLimited": "Neomezeno",
   "next.system.memory": "Paměť",
-  "next.system.memoryNote": "hostitel a kontejner",
   "next.system.totalMemory": "Celková paměť",
   "next.system.availableAtStartup": "Dostupná při spuštění",
   "next.system.containerLimit": "Limit kontejneru",
   "next.system.effectiveLimit": "Účinný limit",
   "next.system.articleCache": "Využitá mezipaměť článků",
   "next.system.primaryStorage": "Primární úložiště",
-  "next.system.primaryStorageNote": "měřeno při spuštění",
   "next.system.filesystem": "Souborový systém",
   "next.system.storageClass": "Třída úložiště",
   "next.system.randomRead": "Test náhodného čtení",
   "next.system.volumes": "Svazky",
-  "next.system.volumesNote": "rychlost zápisu při načtení stránky",
   "next.system.volumeNotMeasured": "neměřeno",
   "next.system.volumeTakes": "zvládá {{rate}}",
   "next.system.volumeWriting": "zapisuje {{rate}}",
@@ -753,13 +731,11 @@ export const nextCs: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} z {{limit}} v paměti",
   "next.system.noVolumes": "Zatím nebylo nic zapsáno.",
   "next.system.configuredStorage": "Nastavené úložiště",
-  "next.system.configuredStorageNote":
-    "v exportovaných zprávách jsou cesty skryty",
   "next.system.noStorage": "Zatím nejsou nastavena žádná umístění úložiště.",
   "next.system.storageFallback": "úložiště",
   "next.settings.panel.general": "Obecné",
   "next.settings.panel.servers": "Poskytovatelé",
-  "next.settings.panel.serversNote": "zkoušeni v pořadí priority",
+  "next.settings.panel.shares": "Sdílené složky SMB",
   "next.settings.panel.security": "Zabezpečení",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Kategorie",
@@ -770,18 +746,10 @@ export const nextCs: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Úlohy",
   "next.settings.panel.secrets": "Tajné údaje",
   "next.secrets.secret": "Tajný údaj",
-  "next.secrets.note":
-    "Hodnota se uchovává zašifrovaná pod svým názvem a už se nikdy nezobrazí. Vstupy skriptů odkazují na tajný údaj názvem, takže jeho změna zde platí pro každou úlohu, která na něj odkazuje.",
   "next.secrets.name": "Název",
-  "next.secrets.nameHelp":
-    "Podle něj vstupy skriptů vybírají tento tajný údaj. Jedinečný, bez ohledu na velikost písmen.",
   "next.secrets.nameInvalid":
     "Zadejte tajnému údaji název o délce nejvýše 128 bajtů.",
   "next.secrets.value": "Hodnota",
-  "next.secrets.valueHelp":
-    "Ukládá se zašifrovaná. Po uložení se už nikdy nezobrazí.",
-  "next.secrets.valueKeepHelp":
-    "Ponechte prázdné pro zachování uložené hodnoty, nebo ji nahraďte novou.",
   "next.secrets.valueSaved": "Uloženo · ponechte prázdné pro zachování",
   "next.secrets.valueRequired": "Zadejte hodnotu, která se má uložit.",
   "next.secrets.usedBy": "Používá",
@@ -798,7 +766,7 @@ export const nextCs: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Spuštění",
   "next.settings.panel.watchFolder": "Sledovaná složka",
   "next.settings.panel.torrents": "Torrenty",
-  "next.settings.panel.torrentsNote": "seedování a připojení",
+  "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Záloha",
   "next.settings.beta": "Beta",
   "next.settings.unsaved": "Neuložené změny",
@@ -808,45 +776,28 @@ export const nextCs: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Otevřít {{panel}}",
   "next.settings.searchOpenNow": "Otevřít hned",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Prohledávání všech panelů nastavení.",
   "next.settings.revert": "Vrátit",
+  "next.settings.discard": "Zahodit",
+  "next.settings.keepEditing": "Pokračovat v úpravách",
   "next.settings.saveChanges": "Uložit změny",
   "next.settings.saved": "Uloženo",
   "next.settings.saveFailed": "Tato nastavení se nepodařilo uložit.",
   "next.settings.noPanel": "Takový panel nastavení neexistuje",
-  "next.settings.noPanelBody": "Vyberte jeden ze seznamu nastavení v navigaci.",
-  "next.settings.loadingBody": "Načítání těchto nastavení.",
   "next.settings.nothingHere": "Zde není co nastavovat",
   "next.settings.noMatch": "Výrazu „{{search}}“ neodpovídá žádné nastavení",
-  "next.settings.nothingHereBody": "Tento panel zatím nemá žádná nastavení.",
-  "next.settings.noMatchBody":
-    "Zkuste jiný výraz, nebo vymažte hledání a zobrazte tuto stránku.",
   "next.settings.nothingConfigured": "Zatím nic nenastaveno.",
   "next.general.duplicateAction.accept": "Přijmout",
   "next.general.duplicateAction.warn": "Varovat",
   "next.general.duplicateAction.pause": "Pozastavit",
   "next.general.duplicateAction.block": "Blokovat",
   "next.general.duplicate.strictActive": "Stejné vydání, už je zde",
-  "next.general.duplicate.strictActiveHelp":
-    "Shodné NZB, které se právě stahuje nebo bylo úspěšně dokončeno.",
   "next.general.duplicate.strictFailed": "Stejné vydání, dříve selhalo",
-  "next.general.duplicate.strictFailedHelp":
-    "Shodné NZB, jehož dřívější pokus selhal nebo byl zrušen.",
   "next.general.duplicate.layoutActive": "Stejné rozložení článků, už je zde",
-  "next.general.duplicate.layoutActiveHelp":
-    "Jiné NZB, které obsahuje stejné články jako běžící nebo dokončená úloha.",
   "next.general.duplicate.layoutFailed":
     "Stejné rozložení článků, dříve selhalo",
-  "next.general.duplicate.layoutFailedHelp":
-    "Jiné NZB, které obsahuje stejné články jako neúspěšný pokus.",
   "next.general.duplicate.articleSet": "Překrývající se sada článků",
-  "next.general.duplicate.articleSetHelp":
-    "Částečný překryv s něčím, co už Weaver viděl.",
   "next.general.duplicate.normalizedName": "Stejný normalizovaný název",
-  "next.general.duplicate.normalizedNameHelp":
-    "Vydání, jehož název se shoduje po odstranění velikosti písmen, mezer a značek.",
   "next.general.language": "Jazyk",
-  "next.general.languageHelp": "Platí jen pro tento prohlížeč.",
   "next.shell.theme": "Motiv",
   "next.shell.docs": "Dokumentace",
   "next.shell.social": "Sociální sítě",
@@ -884,8 +835,6 @@ export const nextCs: LocaleDictionary = {
   "next.general.interface": "Rozhraní",
   "next.general.updates": "Aktualizace",
   "next.general.checkForUpdates": "Kontrolovat aktualizace",
-  "next.general.checkForUpdatesHelp":
-    "Weaver hledá nové vydání každých šest hodin.",
   "next.general.checkNow": "Zkontrolovat hned",
   "next.general.defaultApp": "Výchozí aplikace pro soubory .nzb",
   "next.general.defaultAppTorrents":
@@ -901,14 +850,15 @@ export const nextCs: LocaleDictionary = {
   "next.general.attempts": "pokusů",
   "next.general.propagationDelay": "Zpoždění šíření",
   "next.general.maxConcurrentNzbs": "Nejvyšší počet souběžných NZB",
-  "next.general.maxConcurrentNzbsHelp":
-    "Omezuje NZB z Usenetu od spuštění přes opravu a rozbalení až po konečné dokončení. Sdíleno všemi poskytovateli.",
   "next.status.wait.nzb_slot": "Čeká na volné místo pro NZB",
   "next.status.wait.disk_space": "Málo místa na disku",
   "next.status.wait.disk_space_need":
     "Málo místa na disku: potřeba {{need}}, volno {{free}}",
   "next.status.wait.disk_space_unread":
     "Čeká na zjištění stavu disku: potřeba {{need}}",
+  "next.status.wait.share_unreachable": "Čeká na sdílenou složku",
+  "next.status.wait.share_full": "Sdílená složka je plná",
+  "next.status.wait.share_busy": "Sdílená složka je zaneprázdněná",
   "next.status.wait.disk_too_small": "Disk je příliš malý",
   "next.status.wait.disk_too_small_need":
     "Disk je příliš malý: potřeba {{need}}, pojme {{most}}",
@@ -930,18 +880,12 @@ export const nextCs: LocaleDictionary = {
   "next.status.diskLeft": "Zápis na disk: na {{volume}} zbývá zapsat {{left}}",
   "next.attention.slowDisk": "Cílový disk je pomalý: zapisuje {{rate}}",
   "next.attention.slowDiskUnmeasured": "Cílový disk je pomalý",
-  "next.general.propagationDelayHelp":
-    "Nové NZB se před spuštěním po tuto dobu zadrží, aby každý článek stihl dorazit na servery.",
   "next.general.seconds": "sekund",
   "next.general.srrdb": "Vyhledání vydání v SRRDB",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "U obfuskovaných položek archivu odešle do veřejného indexu SRRDB jen jejich kontrolní součet CRC32, aby zjistil název vydání.",
   "next.general.unacceptableExtensions": "Nepřijatelné přípony",
-  "next.general.unacceptableExtensionsHelp":
-    "Oddělené čárkami. Co se stane s dokončeným stahováním, které některou obsahuje, určuje akce níže.",
   "next.general.unwantedExtensionAction": "Akce při nechtěné příponě",
-  "next.general.unwantedExtensionActionHelp":
-    "Soubor ze seznamu se nikdy neotevře jako archiv. Označit úlohu jako selhanou stahování odmítne; Smazat jen nechtěné soubory odstraní tyto soubory a zbytek doručí jako částečný.",
   "next.general.unwantedExtensionAction.fail": "Označit úlohu jako selhanou",
   "next.general.unwantedExtensionAction.delete": "Smazat jen nechtěné soubory",
   "next.archivePasswords.title": "Hesla archivů",
@@ -953,23 +897,14 @@ export const nextCs: LocaleDictionary = {
   "next.archivePasswords.file": "Soubor s hesly",
   "next.archivePasswords.password": "Heslo archivu",
   "next.general.storage": "Úložiště",
-  "next.general.dataDirHelp":
-    "Nastavuje se při spuštění démona; je zde databáze a výchozí složky.",
   "next.general.workingDir": "Pracovní složka",
-  "next.general.workingDirHelp":
-    "Zde se stahování skládají před následným zpracováním. Prázdné pole použije datovou složku.",
   "next.general.completeDir": "Složka dokončených",
-  "next.general.completeDirHelp":
-    "Kategorie bez vlastního cíle zde dostane složku.",
   "next.general.cleanup": "Uklidit po rozbalení",
-  "next.general.cleanupHelp":
-    "Po úspěšném rozbalení vydání smaže archivy a soubory pro opravu.",
   "next.general.deleteFailedJobFiles":
     "Při údržbě mazat neúplné soubory neúspěšných úloh",
   "next.general.historyRetentionDays": "Uchovávání historie (dny)",
-  "next.general.historyRetentionDaysHelp":
-    "Starší položky z historie zmizí; jejich soubory zůstanou na disku. 0 uchovává historii navždy.",
   "next.general.days": "dní",
+  "next.general.forever": "navždy",
   "next.historyArchive.action": "Archivovat",
   "next.historyArchive.title": "Archivovat",
   "next.historyArchive.body":
@@ -1000,8 +935,6 @@ export const nextCs: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Selhalo",
   "next.historyArchive.outcome.NOT_FINISHED": "Nedokončeno",
   "next.general.duplicates": "Duplikáty",
-  "next.general.duplicatesNote":
-    "co se stane, když nové NZB odpovídá něčemu, co už Weaver viděl",
   "next.weekday.mon": "Pondělí",
   "next.weekday.tue": "Úterý",
   "next.weekday.wed": "Středa",
@@ -1038,38 +971,26 @@ export const nextCs: LocaleDictionary = {
   "next.schedules.days": "Dny",
   "next.schedules.action": "Akce",
   "next.schedules.label": "Popisek",
-  "next.schedules.empty":
-    "Zatím žádné plány. Weaver stahuje, kdykoli je co dělat.",
+  "next.schedules.empty": "Zatím žádné plány.",
   "next.schedules.add": "Přidat plán",
   "next.schedules.enabledAria": "Plán v {{time}} zapnut",
   "next.schedules.schedule": "Plán",
   "next.schedules.remove": "Odebrat plán",
   "next.schedules.when": "Kdy",
-  "next.schedules.daysHelp": "Když nevyberete žádný den, poběží každý den.",
   "next.schedules.whatHappens": "Co se stane",
-  "next.schedules.speedLimitHelp": "Mebibajty za sekundu.",
-  "next.schedules.labelHelp":
-    "Volitelné. Zobrazí se v tabulce, aby se dvojice položek četla jako jedno okno.",
   "next.schedules.labelPlaceholder": "Začátek mimošpičky",
   "next.schedules.enabled": "Zapnuto",
   "next.schedules.removeBody":
     "Fronta zůstane ve stavu, v jakém je teď; nic jiného se nezmění.",
   "next.categories.nameRequired": "Kategorie potřebuje název.",
-  "next.categories.note": "prázdný cíl znamená složku dokončených",
   "next.categories.name": "Název",
   "next.categories.destination": "Cíl",
   "next.categories.aliases": "Další názvy",
-  "next.categories.empty": "Zatím žádné kategorie. Přidejte je níže.",
+  "next.categories.empty": "Zatím žádné kategorie.",
   "next.categories.add": "Přidat kategorii",
   "next.categories.category": "Kategorie",
   "next.categories.remove": "Odebrat kategorii",
-  "next.categories.nameHelp":
-    "Jak tuto kategorii nazývá fronta, boční panel a váš indexer.",
-  "next.categories.destinationHelp": "Ponechte prázdné pro použití {{path}}.",
-  "next.categories.completedFolder": "složky dokončených",
   "next.categories.namePlaceholder": "<název>",
-  "next.categories.aliasesHelp":
-    "Názvy oddělené čárkami, které může indexer poslat místo tohoto.",
   "next.categories.removeBody":
     "Stahování už zařazená do {{name}} si svou složku ponechají; nová skončí ve složce dokončených.",
   "next.watchFolder.polling": "Dotazování",
@@ -1077,18 +998,10 @@ export const nextCs: LocaleDictionary = {
   "next.watchFolder.folderRequired": "Než sledování zapnete, vyberte složku.",
   "next.watchFolder.saveFailed": "Sledovanou složku se nepodařilo uložit.",
   "next.watchFolder.watching": "Sledování",
-  "next.watchFolder.watchingHelp":
-    "Živě používá události souborového systému; dotazování složku čte znovu v časovém intervalu. Síťová sdílení obvykle vyžadují dotazování.",
   "next.watchFolder.folder": "Složka",
-  "next.watchFolder.folderHelp":
-    "Každý .nzb vložený sem se zařadí do fronty a pak přesune stranou.",
   "next.watchFolder.pollInterval": "Interval dotazování",
   "next.watchFolder.settleTime": "Doba ustálení",
-  "next.watchFolder.settleTimeHelp":
-    "Po poslední změně souboru se před jeho čtením čeká tuto dobu, aby se do fronty nikdy nedostalo napůl zapsané NZB.",
   "next.watchFolder.categoryFromSubfolder": "Kategorie podle podsložky",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "Soubor ve `watch/tv` se zařadí do kategorie `tv`.",
   "next.watchFolder.pauseScanning": "Pozastavit prohledávání",
   "next.watchFolder.lastScan": "Poslední prohledání",
   "next.watchFolder.lastScanNote": "zařazeno {{queued}} z {{found}} nalezených",
@@ -1127,18 +1040,14 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.type": "Typ",
   "next.proxies.endpoint": "Koncový bod",
   "next.proxies.host": "Hostitel",
-  "next.proxies.endpointHelp":
-    "Funguje i vložený řádek `Endpoint = host:port`.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Časový limit",
   "next.proxies.enabled": "Zapnuto",
-  "next.proxies.storedKeep": "Uloženo. Ponechte prázdné pro zachování.",
   "next.proxies.optional": "Volitelné.",
   "next.proxies.privateKey": "Soukromý klíč",
   "next.proxies.peerPublicKey": "Veřejný klíč peeru",
   "next.proxies.presharedKey": "Předsdílený klíč",
   "next.proxies.addresses": "Adresy rozhraní",
-  "next.proxies.addressesHelp": "Jedna na řádek, například 10.6.0.2/32.",
   "next.dns.needsServer": "Přidejte alespoň jeden server DNS.",
   "next.proxies.resolvedBy": "Překládá",
   "next.dns.who": "Kdo odpovídá",
@@ -1155,8 +1064,6 @@ export const nextCs: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC vypnuto",
   "next.dns.trust.VALIDATE": "DNSSEC zapnuto",
   "next.dns.tooMany": "Ponechte nejvýše {{count}} serverů DNS.",
-  "next.dns.orderHelp":
-    "Servery se dotazují v tomto pořadí, shora dolů. Nejvýše {{count}}.",
   "next.dns.badAddress":
     "Server DNS {{number}} potřebuje IP adresu, s portem jen tehdy, když není obvyklý.",
   "next.dns.badUrl":
@@ -1166,20 +1073,10 @@ export const nextCs: LocaleDictionary = {
   "next.dns.badTlsName":
     "Server DNS {{number}} má název TLS, který není platným názvem hostitele.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Uložené seznamy serverů DNS a profily. Profil názvu proxy vyhledá proxy, jejíž adresa je název; vybírá se v editoru proxy. Každá trasa se řídí jedním profilem trasy, vybraným v jejím editoru. Změna platí od příštího dotazu.",
   "next.dns.who.SYSTEM": "Systém",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "Hostitel",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "Tuto proxy vyhledá hostitel. V řetězci to udělá proxy, která ji nese.",
   "next.dns.profiles.hostName": "Hostitel",
-  "next.dns.whoHelp.SYSTEM":
-    "Odpovídá vlastní resolver hostitele, stejně jako pro jakýkoli jiný program.",
-  "next.dns.whoHelp.PROXY":
-    "Proxy SOCKS5, HTTP a SSH dostanou název k překladu. U proxy WireGuard se dotazují její vlastní servery DNS skrz tunel.",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver se v daném pořadí ptá serverů z uloženého seznamu.",
   "next.dns.list": "Seznam serverů",
   "next.dns.listChoose": "Vyberte seznam",
   "next.dns.listNew": "Nový seznam",
@@ -1187,11 +1084,7 @@ export const nextCs: LocaleDictionary = {
   "next.dns.transit": "Průchod",
   "next.dns.transit.EGRESS": "Přes výstup",
   "next.dns.transit.PROXY": "Přes proxy",
-  "next.dns.transitHelp":
-    "Přes proxy se ptá přes poslední skok aktivní proxy daného úseku. Úsek nebo stupeň bez proxy se ptá ze svého výstupu.",
   "next.dns.systemFallback": "Na úseku bez proxy se ptát systému",
-  "next.dns.systemFallbackHelp":
-    "Vypnuto: trasa s přímým úsekem nebo přímou zálohou nemůže tento profil použít.",
   "next.dns.systemFallbackOn": "Systém tam, kde se nepoužívá proxy",
   "next.dns.routeNeedsWireGuard":
     "Ověřit lze jen odpovědi proxy WireGuard, takže každý úsek této trasy musí končit u proxy WireGuard, bez přímého úseku a bez přímé zálohy.",
@@ -1240,8 +1133,6 @@ export const nextCs: LocaleDictionary = {
     "Smazat profil DNS {{name}}? Profil, kterým se některá trasa stále řídí, smazat nelze.",
   "next.dns.profiles.nameRequired": "Zadejte název profilu.",
   "next.dns.profiles.builtIn": "Vestavěný",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver se v daném pořadí ptá serverů z uloženého seznamu, a to z výstupu.",
   "next.dns.nameProfiles.deleteBody":
     "Smazat profil DNS {{name}}? Profil, který některá proxy stále používá, smazat nelze.",
   "next.dns.nameProfiles.add": "Přidat profil názvu proxy",
@@ -1264,22 +1155,76 @@ export const nextCs: LocaleDictionary = {
   "next.dns.test.ownWire": "protokol, který tento řádek používá",
   "next.dns.test.signaturesValidated": "Podpisy ověřeny",
   "next.proxies.tunnelDns": "Servery DNS",
-  "next.proxies.tunnelDnsHelp":
-    "Vlastní servery DNS tunelu, jedna IP adresa na řádek. Odpovídají, když profil DNS trasy nechává odpovídat proxy.",
   "next.proxies.tunnelDnsBad": "Servery DNS tunelu musí být IP adresy.",
   "next.proxies.dnsProfileNumber": "Profil DNS č. {{id}}",
   "next.proxies.dnsProfileDetail": "Nalezeno pomocí {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Slouží k vyhledání adresy této proxy, když je zadána názvem.",
   "next.proxies.dnsProfile": "Vyhledat tuto proxy pomocí",
-  "next.proxies.mtuHelp": "Prázdné použije {{value}}.",
   "next.proxies.keepalive": "Keepalive",
-  "next.proxies.keepaliveHelp": "Prázdné použije {{seconds}} s; 0 ho vypne.",
   "next.proxies.natpmp": "Přesměrování portu NAT-PMP",
   "next.proxies.forwardedPort": "Přesměrovaný port",
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Externí",
   "next.proxies.i2pModeBuiltIn": "Vestavěný",
+  "next.i2p.shared": "Sdílený směrovač I2P",
+  "next.i2p.list": "Počáteční seznam I2P",
+  "next.i2p.outboundOnly": "Pouze odchozí",
+  "next.i2p.issue.unknownSource": "Zdroj již není přijat",
+  "next.i2p.issue.routeDown": "Trasa není dostupná",
+  "next.i2p.issue.name": "Překlad názvu selhal",
+  "next.i2p.issue.noSuchName": "Název neexistuje",
+  "next.i2p.issue.noAddress": "Název nemá adresu",
+  "next.i2p.issue.lookupTimedOut": "Překlad názvu vypršel",
+  "next.i2p.issue.notValidated": "Ověření názvu DNSSEC selhalo",
+  "next.i2p.issue.addressRefused": "Adresa odmítnuta",
+  "next.i2p.issue.addressFamily": "Žádná adresa v povolené rodině IP",
+  "next.i2p.issue.connect": "Nelze se připojit",
+  "next.i2p.issue.certificate": "Certifikát TLS odmítnut",
+  "next.i2p.issue.status": "Neočekávaný stav HTTP",
+  "next.i2p.issue.redirected": "Přesměrování odmítnuto",
+  "next.i2p.issue.tooLarge": "Soubor přesahuje 512 KiB",
+  "next.i2p.issue.read": "Soubor nelze přečíst",
+  "next.i2p.issue.expired": "Platnost souboru SU3 vypršela",
+  "next.i2p.issue.stale": "Záznamy routerů jsou zastaralé",
+  "next.i2p.issue.wrongSigner": "Podepisující SU3 není důvěryhodný",
+  "next.i2p.issue.invalidEnvelope": "Neplatný soubor SU3 nebo podpis",
+  "next.i2p.issue.invalidArchive": "Neplatný archiv reseed",
+  "next.i2p.issue.limit": "Archiv překračuje limit velikosti nebo záznamů",
+  "next.i2p.issue.empty": "Žádné použitelné záznamy routerů",
+  "next.i2p.issue.duplicate": "Žádné nové záznamy routerů",
+  "next.i2p.fetchList": "Stáhnout podepsaný seznam z GitHubu",
+  "next.i2p.proposedList": "Použít vestavěný startovní seznam",
+  "next.i2p.editSources": "Upravit zdroje HTTPS nebo použít místní soubor SU3",
+  "next.i2p.httpsLines": "Zdroje HTTPS, jedna adresa URL na řádek",
+  "next.i2p.dnsHelp":
+    "Před importem uložte pro proxy i směrovač stejný vlastní profil DNS.",
+  "next.i2p.signers": "Důvěryhodní podepisující",
+  "next.i2p.names": "Místní názvy I2P",
+  "next.i2p.nameAdd": "Přidáno",
+  "next.i2p.nameUpdate": "Aktualizováno",
+  "next.i2p.nameSame": "Beze změny",
+  "next.i2p.nameKeptEdited": "Úprava zachována",
+  "next.i2p.nameKeptRemoved": "Odebrání zachováno",
+  "next.i2p.trust":
+    "Potvrzuji nezávislé ověření souboru. Nahradit všechny zdroje a podepisující a aktualizovat uvedené názvy.",
+  "next.i2p.invalid": "Vyberte platný seznam JSON v UTF-8 do 1 MiB.",
+  "next.i2p.revoke": "Odstranit všechny zdroje a podepisující",
+  "next.i2p.routers": "Známé směrovače",
+  "next.i2p.sockets": "Uložený limit soketů",
+  "next.i2p.addresses": "Adresy I2P",
+  "next.i2p.reachability": "Dosažitelnost",
+  "next.i2p.published": "Zveřejněný",
+  "next.i2p.firewalled": "Za firewallem",
+  "next.i2p.endpoint": "Veřejná IP a port",
+  "next.i2p.rebind": "Znovu svázat s aktuální trasou",
+  "next.i2p.relay": "Předávání",
+  "next.i2p.drain": "Lhůta pro vypnutí",
+  "next.i2p.clearRouters": "Vymazat známé směrovače",
+  "next.i2p.clearHistory": "Vymazat historii směrovače",
+  "next.i2p.resetIdentity": "Obnovit identitu a port",
+  "next.i2p.status": "Stav",
+  "next.i2p.resources": "Limity a prostředky",
+  "next.i2p.network": "Adresy a dosažitelnost",
+  "next.i2p.maintenance": "Údržba",
   "next.proxies.i2pTunnels": "Tunely I2P",
   "next.proxies.i2pInboundQuantity": "Příchozí tunely",
   "next.proxies.i2pOutboundQuantity": "Odchozí tunely",
@@ -1289,14 +1234,12 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Rozptyl odchozích skoků",
   "next.proxies.username": "Uživatelské jméno",
   "next.proxies.password": "Heslo",
-  "next.proxies.sshKeyHelp": "Klíče Ed25519 nebo ML-DSA (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Heslo ke klíči",
   "next.proxies.connection": "Připojení",
   "next.proxies.tunnel": "Tunel",
   "next.proxies.credentials": "Přihlašovací údaje",
-  "next.proxies.secretsNote": "tajné údaje se ukládají jen pro zápis",
   "next.proxies.lastTest": "Poslední test",
-  "next.proxies.empty": "Žádné proxy. Poskytovatelé se připojují přímo.",
+  "next.proxies.empty": "Žádné proxy.",
   "next.proxies.add": "Přidat proxy",
   "next.proxies.testVia": "Otestovat",
   "next.proxies.proxy": "Proxy",
@@ -1339,22 +1282,16 @@ export const nextCs: LocaleDictionary = {
     "Pojmenujte klíč podle toho, co ho bude používat.",
   "next.security.keyCreateFailed": "Klíč se nepodařilo vytvořit.",
   "next.security.listenAddress": "Adresa naslouchání",
-  "next.security.listenHelp":
-    "Weaver ve výchozím stavu odpovídá na 127.0.0.1, kam se dostane jen tento počítač. Pro všechna rozhraní použijte 0.0.0.0. Projeví se po příštím restartu.",
   "next.security.listenPinnedHelp":
     "Pevně nastaveno pomocí {{variable}} v prostředí Weaveru; změňte to raději ve svém nasazení.",
   "next.security.listenPlaceholder": "{{address}} (výchozí)",
   "next.security.browserAccess": "Přístup z prohlížeče",
   "next.security.accessPinnedHelp":
     "Spravováno pomocí {{variable}} v prostředí Weaveru.",
-  "next.security.accessHelp":
-    "Kdo smí používat webové rozhraní bez přihlášení.",
   "next.security.trustedNetworks": "Důvěryhodné sítě",
-  "next.security.trustedNetworksHelp":
-    "Jeden CIDR na řádek. Prohlížeče v těchto rozsazích přihlášení přeskočí.",
+  "next.security.trustedNetworksWarning":
+    "Prohlížeče v těchto rozsazích přihlášení přeskočí.",
   "next.security.mcpEnabled": "Povolit server MCP",
-  "next.security.mcpEnabledHelp":
-    "Umožní agentům s klíčem API spouštět operace dovedností operátora na /mcp.",
   "next.security.signIn": "Přihlášení",
   "next.security.signedInAs": "přihlášen jako {{name}}",
   "next.security.notConfigured": "nenastaveno",
@@ -1366,13 +1303,11 @@ export const nextCs: LocaleDictionary = {
   "next.security.setUpLogin": "Nastavit přihlášení",
   "next.security.networkAccess": "Síťový přístup",
   "next.security.apiKeys": "Klíče API",
-  "next.security.keysNote": "zobrazí se jen jednou, v okamžiku vytvoření",
   "next.security.name": "Název",
   "next.security.scope": "Rozsah",
   "next.security.created": "Vytvořeno",
   "next.security.lastUsed": "Naposledy použito",
-  "next.security.keysEmpty":
-    "Žádné klíče API. Sonarr, Radarr i fasáda NZBGet potřebují každý svůj.",
+  "next.security.keysEmpty": "Žádné klíče API.",
   "next.security.addKey": "Přidat klíč API",
   "next.security.never": "nikdy",
   "next.security.revoke": "Odvolat",
@@ -1386,13 +1321,11 @@ export const nextCs: LocaleDictionary = {
   "next.security.repeatPassword": "Zopakujte heslo",
   "next.security.currentPassword": "Současné heslo",
   "next.security.newPassword": "Nové heslo",
+  "next.security.newPasswordWarning": "Změna hesla odhlásí všechny relace.",
   "next.security.repeatNewPassword": "Zopakujte nové heslo",
   "next.security.newKey": "Nový klíč API",
-  "next.security.newKeyNote": "uvidíte ho jen jednou",
   "next.security.createKey": "Vytvořit klíč",
   "next.security.key": "Klíč",
-  "next.security.scopeHelp":
-    "Čtení vidí frontu; Ovládání může přidávat a odebírat práci; Správa může měnit nastavení.",
   "next.security.keyCreated": "Klíč API vytvořen",
   "next.security.copied": "Zkopírováno",
   "next.security.copyFailed":
@@ -1412,7 +1345,6 @@ export const nextCs: LocaleDictionary = {
     "Vše, co ještě používá {{name}}, okamžitě přestane fungovat.",
   "next.security.thisKey": "tento klíč",
   "next.security.checkTitle": "Potvrďte své heslo",
-  "next.security.checkNote": "vyžaduje se jednou za 15 minut",
   "next.security.checkCancel": "Zrušit",
   "next.security.checkContinue": "Pokračovat",
   "next.security.checking": "Kontrola…",
@@ -1421,7 +1353,6 @@ export const nextCs: LocaleDictionary = {
   "next.security.checkFailed": "Toto heslo není správné.",
   "next.security.checkUnreachable":
     "Weaver se nepodařilo kontaktovat kvůli ověření hesla.",
-  "next.security.passwordHelp": "Změna hesla odhlásí všechny relace.",
   "next.security.signOutEverywhere": "Odhlásit se všude",
   "next.security.signOutEverywhereTitle": "Odhlásit všechny prohlížeče",
   "next.security.signOutEverywhereBody":
@@ -1432,19 +1363,11 @@ export const nextCs: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver je stále na této adrese; uložená adresa platí od příštího restartu.",
   "next.security.rememberedNetworks": "Sítě pro zapamatované relace",
-  "next.security.rememberedNetworksHelp":
-    "Prohlížeče v těchto rozsazích si mohou při přihlášení zaškrtnout Zapamatovat tento prohlížeč. Jeden CIDR na řádek; nechte prázdné pro povolení jakéhokoli klienta.",
   "next.security.trustedProxies": "Důvěryhodné proxy",
-  "next.security.trustedProxiesHelp":
-    "Hlavičkám přesměrování se věří jen z těchto adres nebo CIDR. Uveďte jen proxy, které provozuje vaše nasazení.",
   "next.security.thisBrowser": "Tento prohlížeč",
-  "next.security.connectionHelp":
-    "Adresa protistrany spojení a adresa klienta, kterou z ní Weaver odvodil.",
   "next.security.headersIgnored": "Hlavičky přesměrování byly ignorovány.",
   "next.security.unknown": "neznámé",
   "next.security.draft": "Koncept",
-  "next.security.draftHelp":
-    "K čemu povedou neuložené změny; Weaver to kontroluje během psaní.",
   "next.security.draftResolves":
     "Zapamatované relace z {{networks}}; důvěryhodné proxy: {{proxies}}.",
   "next.security.anyClient": "jakýkoli klient",
@@ -1475,37 +1398,26 @@ export const nextCs: LocaleDictionary = {
   "next.backup.restored.one": "Obnoveno {{count}} stahování z historie",
   "next.backup.restored.other": "Obnoveno {{count}} stahování z historie",
   "next.backup.restored.few": "Obnovena {{count}} stahování z historie",
-  "next.backup.theDataDirectory": "datovou složku",
   "next.backup.archive": "Archiv",
-  "next.backup.archiveHelp":
-    "Soubor .enc vytvořený zálohou, z tohoto nebo jiného počítače.",
   "next.backup.noFile": "není vybrán žádný soubor",
   "next.backup.chooseFile": "Vybrat soubor",
   "next.backup.password": "Heslo",
-  "next.backup.dataDirHelp":
-    "Kam se na tomto počítači zapíše obnovená databáze a stav.",
+  "next.backup.passwordWarning":
+    "Archiv je jím zašifrován. Weaver ho za vás obnovit nedokáže.",
   "next.backup.intermediateDir": "Mezilehlá složka",
-  "next.backup.blankUses": "Prázdné použije {{path}}.",
   "next.backup.readTheArchive": "Přečíst archiv",
-  "next.backup.readTheArchiveHelp":
-    "Weaver archiv zkontroluje a ještě před obnovou ohlásí, co by obnova udělala.",
   "next.backup.checking": "kontrola…",
   "next.backup.restoreAvailable": "obnova je k dispozici",
   "next.backup.restoreUnavailable": "obnova není k dispozici",
   "next.backup.readArchive": "Přečíst archiv",
   "next.backup.restore": "Obnovit",
-  "next.backup.restoreHelp":
+  "next.backup.restoreWarning":
     "Nahradí nastavení, poskytovatele, kategorie a historii tohoto počítače obsahem archivu.",
   "next.backup.restoreFromArchive": "Obnovit z archivu",
-  "next.backup.exportNote":
-    "nastavení, poskytovatelé, kategorie, plány a historie",
-  "next.backup.passwordHelp":
-    "Archiv je jím zašifrován. Weaver ho za vás obnovit nedokáže.",
   "next.backup.confirmPassword": "Potvrďte heslo",
   "next.backup.stagedRestore": "Připravená obnova",
   "next.backup.waitingRestart": "Čeká na restart",
   "next.backup.lastAttemptFailed": "Poslední pokus selhal",
-  "next.backup.restoreNote": "použije se při příštím spuštění démona",
   "next.backup.holds": "Co tento archiv obsahuje",
   "next.backup.keyIncompatibleNote": "klíč není kompatibilní",
   "next.backup.taken": "Pořízeno",
@@ -1537,21 +1449,50 @@ export const nextCs: LocaleDictionary = {
   "next.postProcessing.execution": "Spouštění",
   "next.postProcessing.strictOn": "přísné zabezpečení je zapnuto",
   "next.postProcessing.runScripts": "Spouštět skripty",
-  "next.postProcessing.runScriptsHelp":
-    "Když je vypnuto, Weaver skripty vyhledá, ale žádný nespustí.",
   "next.postProcessing.concurrency": "Souběžné skripty",
-  "next.postProcessing.concurrencyHelp":
-    "Kolik skriptů smí běžet najednou napříč všemi stahováními a událostmi. Skripty jednoho stahování stále běží jeden po druhém.",
   "next.postProcessing.grace": "Lhůta pro ukončení",
   "next.postProcessing.interpreters": "Interprety",
-  "next.postProcessing.interpretersNote":
-    "prázdné použije to, co je v PATH démona",
+  "next.scriptRuntime.autoUpdate": "Automatická aktualizace",
+  "next.scriptRuntime.lineDropped": "{{line}} se už nenabízí",
+  "next.scriptRuntime.upgrade": "Upgradovat na {{version}}",
+  "next.scriptRuntime.error.unreachable": "Server pro stahování není dostupný.",
+  "next.scriptRuntime.error.hostError":
+    "Server pro stahování odpověděl chybou.",
+  "next.scriptRuntime.error.tooLarge":
+    "Stahovaný soubor je větší, než Weaver přijímá.",
+  "next.scriptRuntime.error.brokenOff": "Stahování se přerušilo.",
+  "next.scriptRuntime.error.stalled": "Stahování se zastavilo.",
+  "next.scriptRuntime.error.listing": "Seznam verzí se nepodařilo přečíst.",
+  "next.scriptRuntime.error.noRelease": "Pro tento počítač není žádná verze.",
+  "next.scriptRuntime.error.notOffered": "Tato verze není v nabídce.",
+  "next.scriptRuntime.error.mismatch":
+    "Stažený soubor neodpovídá zveřejněnému.",
+  "next.scriptRuntime.error.archive": "Stažený archiv nelze použít.",
+  "next.scriptRuntime.error.disk":
+    "Datovou složku nelze číst nebo do ní zapisovat.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "Soubor je větší než 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
+    "Nejde o konfigurační soubor SABnzbd, NZBGet ani qBittorrent.",
+  "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
+    "Konfigurační soubor patří jinému klientovi.",
+  "next.refusal.CLIENT_CONFIG_INVALID": "Konfigurační soubor nelze přečíst.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID": "Mapování cest není platné.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "Soubor je příliš velký.",
+  "next.refusal.TORRENT_IMPORT_INVALID": "Soubory torrentu nelze přečíst.",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "Import selhal. Podívejte se do protokolu.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "Požadavek na import není platný.",
+  "next.refusal.REAUTH_REQUIRED": "K této akci znovu potvrďte své heslo.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Právě se instaluje nebo odebírá.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Už je nainstalováno.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Není nainstalováno.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Tato verze není v nabídce.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Tato verze není v nabídce.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Datovou složku nelze číst nebo do ní zapisovat.",
   "next.postProcessing.directory": "Složka skriptů",
-  "next.postProcessing.directoryNote":
-    "čte se z vlastního souborového systému démona",
   "next.postProcessing.directoryLabel": "Složka",
-  "next.postProcessing.directoryHelp":
-    "Zde se skripty vyhledávají. Weaver je nikdy nenahrává, neupravuje ani nemaže.",
   "next.postProcessing.change": "Změnit",
   "next.postProcessing.script": "Skript",
   "next.postProcessing.timeout": "Časový limit",
@@ -1563,28 +1504,17 @@ export const nextCs: LocaleDictionary = {
   "next.postProcessing.moveUp": "Posunout nahoru",
   "next.postProcessing.moveDown": "Posunout dolů",
   "next.postProcessing.adapter": "Adaptér",
-  "next.postProcessing.discoveredEmpty":
-    "Nebyly nalezeny žádné skripty. Vložte nějaký do složky skriptů a pak obnovte stránku.",
+  "next.postProcessing.discoveredEmpty": "Nebyly nalezeny žádné skripty.",
   "next.postProcessing.problems": "Skripty, které nešlo přečíst",
   "next.postProcessing.changeDirTitle": "Změnit složku skriptů",
   "next.postProcessing.changeDirConfirm": "Změnit složku",
   "next.postProcessing.changeDirBody":
     "Všechny úlohy skriptů se vypnou, protože stejný název v nové složce nemusí být tentýž skript, který byl napojen. Vše, co je v nich uloženo, zůstane zachováno. Žádného souboru na disku se to nedotkne.",
   "next.postProcessing.events": "Skripty událostí a uchovávání výstupu",
-  "next.postProcessing.eventsNote":
-    "události fronty jednoho stahování běží jedna po druhé",
   "next.postProcessing.eventTimeout": "Výchozí časový limit události",
-  "next.postProcessing.eventTimeoutHelp":
-    "Použije se, když úloha skriptu pro frontu, prohledávání, plán nebo kanál nemá vlastní časový limit.",
   "next.postProcessing.fileEventInterval": "Interval souborových událostí",
-  "next.postProcessing.fileEventIntervalHelp":
-    "Nejkratší doba mezi souborovými událostmi jednoho stahování. 0 je neomezuje; -1 je vypne. Stahování s přímým ukládáním nemusí mít žádný archivní soubor, který by skript mohl prozkoumat.",
   "next.postProcessing.outputRuns": "Uchovaná spuštění na stahování",
-  "next.postProcessing.outputRunsHelp":
-    "Kolik nejnovějších spuštění se uchová pro každé stahování a pro každé prohledávání, plán nebo kanál.",
   "next.postProcessing.outputFailedRuns": "Uchovat neúspěšná spuštění",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Neúspěšná spuštění uchovaná nad tento počet pro každé stahování, aby selhání šlo dál zkoumat.",
   "next.postProcessing.outputLoweringDeletes":
     "Snížení této hodnoty smaže starší spuštění všech stahování hned po uložení.",
   "next.postProcessing.outputTruncatedChip": "Zkráceno",
@@ -1592,22 +1522,16 @@ export const nextCs: LocaleDictionary = {
   "next.postProcessing.kindQueue": "Fronta",
   "next.postProcessing.kindScan": "Prohledávání",
   "next.postProcessing.kindFeed": "Kanál",
+  "next.postProcessing.kindRule": "Pravidlo",
   "next.postProcessing.instances": "Úlohy",
-  "next.postProcessing.instancesNote":
-    "úlohy pro všechny kategorie běží před vlastními úlohami kategorie",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "úlohy pro všechny kategorie běží jen tehdy, když kategorie nemá žádné vlastní",
   "next.postProcessing.noInstances": "Zatím žádné úlohy.",
   "next.postProcessing.createInstance": "Přidat úlohu",
   "next.postProcessing.chooseScript": "Vyberte skript",
   "next.postProcessing.queueEvent": "Událost fronty",
   "next.postProcessing.instanceName": "Název úlohy",
-  "next.postProcessing.instanceNameHelp": "Prázdné použije název skriptu.",
   "next.postProcessing.inputs": "Vstupy",
   "next.postProcessing.noInputs": "Tato úloha nemá žádné vstupy.",
   "next.postProcessing.secret": "Tajný údaj",
-  "next.postProcessing.secretLinkHelp":
-    "Odkazuje na Nastavení · Skripty · Tajné údaje. Skript dostane hodnotu při spuštění; zde se nikdy nezobrazí.",
   "next.postProcessing.chooseSecret": "Vyberte tajný údaj",
   "next.postProcessing.noSecret": "Žádný tajný údaj",
   "next.postProcessing.createSecret": "Vytvořit nový tajný údaj…",
@@ -1625,8 +1549,6 @@ export const nextCs: LocaleDictionary = {
     "Tato úloha už má vstup s tímto názvem.",
   "next.postProcessing.runPolicy": "Jak se spouští",
   "next.postProcessing.categories": "Kategorie",
-  "next.postProcessing.categoriesHelp":
-    "Spouští se jen pro stahování v těchto kategoriích. Když žádnou nevyberete, spouští se pro všechny kategorie.",
   "next.postProcessing.everyCategory": "Všechny kategorie",
   "next.postProcessing.noCategories": "Nejsou definovány žádné kategorie",
   "next.postProcessing.runTimes": "Časy spuštění",
@@ -1634,10 +1556,6 @@ export const nextCs: LocaleDictionary = {
     "Zadejte této úloze čas spuštění, nebo zapněte spouštění při startu.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} není čas. Použijte HH:MM, nebo *:MM pro každou hodinu.",
-  "next.postProcessing.runModeHelp":
-    "Na blokující skript se čeká, než se stane cokoli dalšího. Spustit a nečekat skript spustí a nechá ho doběhnout samostatně.",
-  "next.postProcessing.timeoutHelp":
-    "0 použije výchozí hodnotu: jeden den pro skript následného zpracování, pro ostatní výchozí časový limit události. Nejdelší je 7 dní.",
   "next.postProcessing.timeoutDefault": "Výchozí",
   "next.postProcessing.enabledFor": "{{name}} zapnuto",
   "next.postProcessing.headerDrift": "Vstupy se liší od hlavičky skriptu",
@@ -1648,8 +1566,6 @@ export const nextCs: LocaleDictionary = {
     "Uložené hodnoty zůstanou zachovány, nové vstupy se přidají s výchozími hodnotami a vstupy, které hlavička už nedeklaruje, se odeberou. Spouštěč se nezmění.",
   "next.postProcessing.reapplied": "{{name}} znovu použito z hlavičky",
   "next.postProcessing.setUpFromHeader": "Vytvořit úlohy z hlavičky",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Vytvoří úlohu pro každý spouštěč deklarovaný v hlavičce skriptu, který ji ještě nemá.",
   "next.postProcessing.setUpDone.one": "Pro {{name}} vytvořena {{count}} úloha",
   "next.postProcessing.setUpDone.other":
     "Pro {{name}} vytvořeno {{count}} úloh",
@@ -1660,34 +1576,29 @@ export const nextCs: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Smazat úlohu",
   "next.postProcessing.deleteBody":
     "Úloha se odebere i se svým místem ve všech kanálech. Souboru skriptu se to nedotkne.",
-  "next.postProcessing.feedGroupNote":
-    "spouští se v kanálech, ke kterým je připojena",
+  "next.postProcessing.unconfinedChip": "Bez sandboxu",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Spouštět skripty v sandboxu",
+  "next.postProcessing.requireSandbox": "Vyžadovat sandbox",
+  "next.postProcessing.sandboxFolders": "Další složky",
   "next.postProcessing.globalScriptsRun": "Spouštění globálních skriptů",
-  "next.postProcessing.globalScriptsRunHelp":
-    "Globální skript je úloha bez vlastní kategorie a běží před vlastními úlohami kategorie. Toto určuje, zda se spustí i pro stahování, jehož kategorie má skripty.",
   "next.postProcessing.globalAlways": "Pro každé stahování",
   "next.postProcessing.globalOnlyWithout": "Jen když kategorie žádné nemá",
   "next.postProcessing.test": "Otestovat",
   "next.postProcessing.testTitle": "Test {{name}}",
-  "next.postProcessing.testNote":
-    "Úloha v uložené podobě, spuštěná jednou s vymyšlenými vstupy. Nic z toho, oč skript požádá, se nepoužije.",
   "next.postProcessing.testStarting": "Spouštění testu…",
   "next.postProcessing.testRunning": "Běží",
   "next.postProcessing.testGone": "Démon už tento testovací běh nemá.",
   "next.postProcessing.testInputs": "Simulované vstupy",
-  "next.postProcessing.testInputsNote":
-    "vymyšlené pro tento běh · vlastní vstupy úlohy jsou vynechány",
   "next.postProcessing.testArguments": "Argumenty",
   "next.postProcessing.testLog": "Protokol běhu",
   "next.postProcessing.testLogWaiting": "Skript zatím nic nevypsal.",
   "next.postProcessing.testLogEmpty": "Skript nic nevypsal.",
   "next.postProcessing.testCommands": "Oč skript požádal",
-  "next.postProcessing.testCommandsNote": "nic z toho nebylo použito",
   "next.postProcessing.testCommandsTruncated":
     "Skript požádal o víc, než je zde zobrazeno.",
   "next.postProcessing.testAgain": "Spustit znovu",
   "next.postProcessing.cancelTest": "Zrušit test",
-  "next.scriptRuns.note": "nejnovější první",
   "next.scriptRuns.finished": "Dokončeno",
   "next.scriptRuns.trigger": "Spouštěč",
   "next.scriptRuns.instance": "Úloha skriptu",
@@ -1721,24 +1632,15 @@ export const nextCs: LocaleDictionary = {
   "next.providers.connections": "Připojení",
   "next.providers.transport": "Přenos",
   "next.providers.role": "Role",
-  "next.providers.empty":
-    "Zatím žádní poskytovatelé. Přidejte jednoho a začněte stahovat.",
+  "next.providers.empty": "Zatím žádní poskytovatelé.",
   "next.providers.add": "Přidat poskytovatele",
   "next.providers.enabledAria": "{{host}} zapnut",
   "next.providers.connection": "Připojení",
   "next.providers.port": "Port",
   "next.providers.username": "Uživatelské jméno",
   "next.providers.password": "Heslo",
-  "next.providers.passwordKeep":
-    "Ponechte prázdné pro zachování uloženého hesla.",
   "next.providers.enabled": "Zapnuto",
-  "next.providers.killSwitchHelp":
-    "Uloží tohoto poskytovatele vypnutého, neotestovaného a bez povoleného odchozího provozu. Nastavte mu trasu v části Síť a pak ho zde zapněte.",
-  "next.providers.priority": "Priorita",
-  "next.providers.priorityHelp":
-    "Nižší čísla mají přednost. Poskytovatelé se stejným číslem sdílejí šířku pásma. Vyšší čísla se použijí, jen když dřívější skupiny daný článek nemohou dodat; obsazená připojení přechod na zálohu nespouštějí.",
-  "next.providers.backfillServerHelp":
-    "Doplňuje jen články, které hlavní servery nemají. Nepoužije se nikdy, když je hlavní server nedostupný nebo odmítne přihlašovací údaje.",
+  "next.providers.priority": "Priorita (nejnižší první)",
   "next.providers.retention": "Retence",
   "next.providers.days": "dní",
   "next.providers.unlimitedSpeed": "Neomezená rychlost",
@@ -1764,7 +1666,7 @@ export const nextCs: LocaleDictionary = {
   "next.providers.usedSoFar": "Zatím využito: {{size}}.",
   "next.rss.accept": "Přijmout",
   "next.rss.reject": "Odmítnout",
-  "next.rss.sizeHelp": "V bajtech. Prázdné znamená bez limitu.",
+  "next.rss.match": "Spárovat",
   "next.rss.sizeHelpValue": "V bajtech — {{size}}.",
   "next.rss.everyHours.one": "Každou hodinu.",
   "next.rss.everyHours.other": "Každých {{count}} hodin.",
@@ -1807,19 +1709,16 @@ export const nextCs: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Interval",
   "next.rss.lastPoll": "Poslední dotaz",
-  "next.rss.feedsEmpty":
-    "Žádné kanály. Přidejte kanál a Weaver bude sledovat vyhledávání indexeru.",
+  "next.rss.feedsEmpty": "Žádné kanály.",
   "next.rss.addFeed": "Přidat kanál",
   "next.rss.poll": "Dotázat",
-  "next.rss.rules": "Pravidla",
-  "next.rss.rulesNote": "použita v pořadí, platí první shoda",
+  "next.rss.rules": "Pravidla kanálu",
   "next.rss.feed": "Kanál",
   "next.rss.action": "Akce",
   "next.rss.order": "Pořadí",
   "next.rss.titleMatches": "Název odpovídá",
   "next.rss.filesInto": "Zařadí do",
-  "next.rss.rulesEmpty":
-    "Žádná pravidla. Přijme se každá položka, kterou kanál nahlásí.",
+  "next.rss.rulesEmpty": "Žádná pravidla.",
   "next.rss.addRule": "Přidat pravidlo",
   "next.rss.anything": "cokoli",
   "next.rss.recentlySeen": "Nedávno viděné",
@@ -1830,49 +1729,25 @@ export const nextCs: LocaleDictionary = {
   "next.rss.decisionColumn": "Rozhodnutí",
   "next.rss.size": "Velikost",
   "next.rss.seen": "Viděno",
-  "next.rss.seenEmpty":
-    "Zatím nic neviděno. Položky se zde objeví po prvním dotazu na kanál.",
+  "next.rss.seenEmpty": "Zatím nic neviděno.",
   "next.rss.clearHistory": "Vymazat historii",
-  "next.rss.urlHelp":
-    "Vyhledávání RSS nebo Newznab indexeru, včetně jeho klíče API.",
   "next.rss.enabled": "Zapnuto",
-  "next.rss.killSwitchHelp":
-    "Uloží tento kanál vypnutý a bez povoleného odchozího provozu. Nastavte mu trasu v části Síť a pak ho zde zapněte.",
   "next.rss.pollInterval": "Interval dotazování",
   "next.rss.defaultCategory": "Výchozí kategorie",
-  "next.rss.defaultCategoryHelp":
-    "Kam se přijatá položka zařadí, když ji žádné pravidlo nepřepíše.",
   "next.rss.feedScripts": "Skripty kanálu",
-  "next.rss.feedScriptsHelp":
-    "Úlohy kanálu, které tento kanál spouští, v tomto pořadí. Bez nich na něm žádný skript neběží.",
   "next.rss.attachScript": "Připojit úlohu kanálu",
-  "next.rss.noFeedInstances":
-    "Zatím nejsou žádné úlohy kanálu. Vytvořte je v části Skripty.",
+  "next.rss.noFeedInstances": "Zatím nejsou žádné úlohy kanálu.",
   "next.rss.defaultMetadata": "Výchozí metadata",
-  "next.rss.defaultMetadataHelp":
-    "Jeden pár klíč = hodnota na řádek, připojí se ke každé položce, kterou tento kanál zařadí.",
   "next.rss.credentials": "Přihlašovací údaje",
-  "next.rss.credentialsNote": "volitelné · ukládají se jen pro zápis",
   "next.rss.username": "Uživatelské jméno",
   "next.rss.password": "Heslo",
-  "next.rss.passwordStored": "Uloženo. Ponechte prázdné pro zachování.",
   "next.rss.forgetPassword": "Zapomenout uložené heslo",
-  "next.rss.orderHelp": "Nižší čísla se zkoušejí dříve.",
-  "next.rss.titleMatchesHelp":
-    "Regulární výraz. Prázdné odpovídá každému názvu.",
   "next.rss.feedCategories": "Kategorie kanálu",
-  "next.rss.feedCategoriesHelp":
-    "Kategorie oddělené čárkami, jak je označuje indexer. Prázdné odpovídá jakékoli.",
   "next.rss.minSize": "Minimální velikost",
   "next.rss.maxSize": "Maximální velikost",
   "next.rss.fileInto": "Zařadit do",
-  "next.rss.fileIntoHelp":
-    "Přepíše výchozí kategorii kanálu pro položky, které toto pravidlo přijme.",
   "next.rss.metadata": "Metadata",
-  "next.rss.metadataHelp":
-    "Jeden pár klíč = hodnota na řádek, připojí se k položkám, které toto pravidlo přijme.",
   "next.rss.pollAll": "Dotázat vše",
-  "next.rss.newFeed": "nový kanál",
   "next.rss.removeFeed": "Odebrat kanál",
   "next.rss.editRule": "Upravit pravidlo",
   "next.rss.rule": "Pravidlo",
@@ -1896,8 +1771,6 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Odebere se při uložení",
   "next.proxies.storedCleared":
     "Uložená hodnota se při uložení odebere. Chcete-li ji místo toho nahradit, zadejte novou.",
-  "next.proxies.typeLocked":
-    "Profil si svůj typ ponechává. Pro jiný typ přidejte nový profil.",
   "next.inspector.removeFailed": "Toto stahování se nepodařilo odebrat.",
   "next.schedules.pauseWatchFolder": "Pozastavit prohledávání sledované složky",
   "next.schedules.resumeWatchFolder": "Obnovit prohledávání sledované složky",
@@ -1930,10 +1803,7 @@ export const nextCs: LocaleDictionary = {
     "Rozdělení šířky pásma: Usenet {{usenet}} %, torrenty {{torrent}} %",
   "next.schedules.splitLifted": "Rozdělení šířky pásma: zrušeno",
   "next.schedules.profile": "Hardwarový profil",
-  "next.schedules.profileHelp":
-    "Platí až do příštího pravidla profilu. Nabízejí se jen profily, které tento počítač zvládne.",
   "next.system.kernels": "Jádra výpočtů",
-  "next.system.kernelsNote": "nejrychlejší první · zvýrazněné se používá",
   "next.system.kernelLadder":
     "Jádra výpočtů, která může tato knihovna zvolit, nejrychlejší první",
   "next.system.kernelPinned": "pevně nastaveno pomocí {{variable}}",
@@ -1974,15 +1844,12 @@ export const nextCs: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Výkon",
   "next.firstRun.stepDone": "Hotovo",
   "next.firstRun.skipSetup": "Přeskočit nastavení",
+  "next.firstRun.skip": "Přeskočit",
   "next.firstRun.back": "Zpět",
   "next.firstRun.continue": "Pokračovat",
   "next.firstRun.saving": "Ukládání…",
   "next.firstRun.provider.title": "Připojte svého poskytovatele Usenetu",
-  "next.firstRun.provider.body":
-    "Weaver stahuje z news serverů vašeho poskytovatele. Adresu serveru, port a přihlašovací údaje najdete v uvítacím e-mailu nebo na stránce účtu u poskytovatele.",
   "next.firstRun.provider.tls": "Šifrované připojení (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Nabízí ho téměř každý poskytovatel. Obvyklý port je 563 s TLS a 119 bez něj.",
   "next.providers.certFingerprint": "Otisk SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Certifikát tohoto serveru nepokrývá {{host}}. Je vydán pro {{names}}. Důvěřujte mu jen tehdy, když jste si jisti, že jde o server vašeho poskytovatele.",
@@ -2004,14 +1871,190 @@ export const nextCs: LocaleDictionary = {
   "next.firstRun.folders.saveFailed":
     "Složky se nepodařilo uložit: {{message}}",
   "next.firstRun.categories.title": "Kategorie",
-  "next.firstRun.categories.body":
-    "Kategorie dává svým stahováním vlastní složku. Aplikace, které Weaveru posílají stahování, obvykle nějakou uvádějí, například tv nebo movies.",
   "next.firstRun.categories.remove": "Odebrat {{name}}",
   "next.firstRun.categories.saveFailed":
     "Kategorii se nepodařilo uložit: {{message}}",
+  "next.firstRun.import.title": "Importovat",
+  "next.firstRun.import.limits": "Limity rychlosti",
+  "next.firstRun.import.torrentSettings": "Nastavení torrentů",
+  "next.firstRun.import.alreadyAdded": "Už přidáno",
+  "next.firstRun.import.added": "Přidáno",
+  "next.firstRun.import.notAFolder": "Není složka",
+  "next.firstRun.import.scriptNotValid": "Neplatné",
+  "next.firstRun.import.scriptAmbiguous": "Více skriptů",
+  "next.firstRun.import.pathMapFrom":
+    "Zadejte složku klienta jako úplnou cestu bez „..“.",
+  "next.firstRun.import.alreadySet": "Už nastaveno",
+  "next.firstRun.import.addScripts": "Přidat importované skripty",
+  "next.firstRun.import.skip.queueOrHistory": "Fronta a historie",
+  "next.firstRun.import.skip.ownInterface": "Webové rozhraní a API",
+  "next.firstRun.import.skip.notification": "Oznámení",
+  "next.firstRun.import.skip.noPlanField": "Žádné odpovídající nastavení",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Žádný odpovídající spouštěč skriptu",
+  "next.firstRun.import.skip.incomplete": "Neúplné položky",
+  "next.firstRun.import.skip.ignoredByClient": "Klient nepoužívá",
+  "next.firstRun.import.skip.notASetting": "Není nastavení",
+  "next.firstRun.import.skip.unknownKey": "Neznámá nastavení",
+  "next.firstRun.import.skip.unsupportedValue": "Nepodporované hodnoty",
+  "next.firstRun.import.setting.listenPort": "Port pro naslouchání",
+  "next.firstRun.import.setting.ratioLimit": "Limit poměru",
+  "next.firstRun.import.setting.seedingLimit": "Limit doby seedování (minuty)",
+  "next.firstRun.import.setting.inactiveSeedingLimit":
+    "Limit doby neaktivního seedování (minuty)",
+  "next.firstRun.import.setting.limitAction": "Akce při limitu",
+  "next.firstRun.import.setting.limitMatch": "Limity, kterých dosáhnout",
+  "next.firstRun.import.skip.externalCommand": "Externí příkazy",
+  "next.firstRun.import.skip.noWeaverSetting": "Ve Weaveru není nastavení",
+  "next.firstRun.import.refused.SERVER_NOT_VALID":
+    "Weaver nemůže použít nastavení tohoto serveru.",
+  "next.firstRun.import.refused.FOLDER_MISSING":
+    "Složka na tomto serveru není.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Cesta není složka.",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE": "Složku nelze přečíst.",
+  "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
+    "Weaver používá jednu složku skriptů a uložena byla jiná.",
+  "next.firstRun.import.refused.FOLDER_ALREADY_SET":
+    "Weaver má nastavenou jinou složku a ponechal ji.",
+  "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
+    "Weaver nemůže použít tento název kategorie.",
+  "next.firstRun.import.refused.SCRIPT_MISSING":
+    "Skript není ve složce skriptů.",
+  "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
+    "Počet skriptů s tímto názvem ve složce skriptů: {{candidates}}.",
+  "next.firstRun.import.refused.SCRIPT_NOT_VALID":
+    "Weaver nemůže použít tento skript.",
+  "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
+    "Konfigurace neuvádí, která událost fronty skript spouští.",
+  "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
+    "Úloha skriptu má jeden spouštěč a tato byla přidána s jiným.",
+  "next.firstRun.import.refused.LISTEN_PORT_PINNED":
+    "Port pro naslouchání nastavuje prostředí.",
+  "next.firstRun.import.invalid.NOT_BASE64": "Soubor nedorazil neporušený.",
+  "next.firstRun.import.invalid.NOT_UTF8": "Soubor není text v UTF-8.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "Řádek je příliš dlouhý.",
+  "next.firstRun.import.invalid.NEWER_VERSION":
+    "Soubor je z novější verze klienta.",
+  "next.firstRun.import.invalid.MALFORMED":
+    "Soubor není platný konfigurační soubor.",
+  "next.firstRun.import.invalid.SECTION_TOO_DEEP":
+    "Oddíly jsou vnořené příliš hluboko.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Název je příliš dlouhý.",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS":
+    "Soubor má příliš mnoho nastavení.",
+  "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
+    "Hodnota, která odkazuje na jiné, je příliš dlouhá.",
+  "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
+    "Soubor kategorií není platný JSON.",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
+    "Soubor má příliš mnoho serverů.",
+  "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
+    "Soubor má příliš mnoho kategorií.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
+    "Soubor má příliš mnoho skriptů.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
+    "Soubor má příliš mnoho možností skriptů.",
+  "next.firstRun.import.atLine": "Řádek {{line}}: {{reason}}",
+  "next.torrentImport.title": "Importovat",
+  "next.torrentImport.pathMap": "Mapování cest",
+  "next.torrentImport.usable": "Použitelné",
+  "next.torrentImport.notMapped": "Nenamapováno",
+  "next.torrentImport.finalNotKnown": "Cílová složka není známa",
+  "next.torrentImport.categoryUnknown": "Není ve Weaveru",
+  "next.torrentImport.noMetadata": "Žádná metadata",
+  "next.torrentImport.unfinishedNames": "Soubory k přejmenování: {{count}}",
+  "next.torrentImport.goalMet": "Cíl splněn: {{action}}",
+  "next.torrentImport.selected": "Vybráno",
+  "next.torrentImport.selectNone": "Zrušit výběr",
+  "next.torrentImport.progress": "{{done}} z {{total}}",
+  "next.torrentImport.none": "V této složce nejsou žádné soubory .fastresume",
+  "next.torrentImport.fileUnreadable":
+    "Soubor nelze přečíst. Vyberte složku znovu.",
+  "next.torrentImport.pathMapFrom":
+    "Zadejte složku qBittorrentu jako úplnou cestu bez „..“.",
+  "next.torrentImport.pathMapTo":
+    "Zadejte složku na tomto serveru jako úplnou cestu bez „..“.",
+  "next.torrentImport.invalid.NOT_BENCODE": "Soubor není z qBittorrentu.",
+  "next.torrentImport.invalid.NOT_A_DICTIONARY":
+    "Soubor neobsahuje data torrentu.",
+  "next.torrentImport.invalid.TOO_DEEP": "Soubor je vnořený příliš hluboko.",
+  "next.torrentImport.invalid.TOO_MANY":
+    "Soubor má více položek, než Weaver čte.",
+  "next.torrentImport.invalid.MISSING_KEY": "V souboru chybí hodnota.",
+  "next.torrentImport.invalid.WRONG_TYPE":
+    "Soubor má hodnotu nesprávného typu.",
+  "next.torrentImport.invalid.NOT_UTF8": "Soubor má text, který není v UTF-8.",
+  "next.torrentImport.invalid.INVALID_VALUE":
+    "Soubor má hodnotu, která není platná.",
+  "next.torrentImport.invalid.INFO_HASH_MISMATCH":
+    "Soubory .fastresume a .torrent patří různým torrentům.",
+  "next.torrentImport.refused.STILL_REMOVING":
+    "Weaver tento torrent ještě odebírá.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Jeho složku nepokrývá žádné mapování cest.",
+  "next.torrentImport.refused.FINAL_NOT_MAPPED":
+    "Jeho cílovou složku nepokrývá žádné mapování cest.",
+  "next.torrentImport.refused.FOLDER_MISSING":
+    "Jeho složka na tomto serveru není.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Jeho cesta není složka.",
+  "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
+    "Soubor má prioritu, kterou Weaver nezná.",
+  "next.torrentImport.refused.INVALID_NAME":
+    "Soubor má název, který Weaver nemůže použít.",
+  "next.torrentImport.refused.NAME_TAKEN":
+    "Soubor nelze přejmenovat: název je obsazený.",
+  "next.torrentImport.refused.LINKED_PATH":
+    "Soubor k přejmenování je v odkazované složce.",
+  "next.torrentImport.refused.SHARED_FILE":
+    "Soubor k přejmenování používá jiný torrent.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Soubor se nepodařilo přejmenovat.",
+  "next.torrentImport.refused.EXECUTABLE_FILE":
+    "Obsahuje spustitelný soubor, který nastavení odmítá.",
+  "next.torrentImport.refused.UNNAMED": "Torrent nemá název.",
+  "next.torrentImport.refused.FILES_LEAVING":
+    "Jeho soubory se odebírají s jiným torrentem.",
+  "next.torrentImport.refused.TORRENTS_DISABLED": "Torrenty jsou vypnuté.",
+  "next.torrentImport.refused.INVALID_TORRENT": "Torrent není platný.",
+  "next.torrentImport.refused.STOPPING": "Weaver se ukončuje.",
+  "next.torrentImport.refused.FAILED":
+    "Import selhal. Podívejte se do protokolu.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Přihlaste se znovu.",
+  "next.torrentImport.access.INVALID_API_KEY": "Klíč API není platný.",
+  "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
+    "Relaci prohlížeče se nepodařilo ověřit. Načtěte stránku znovu.",
+  "next.torrentImport.access.FORBIDDEN": "Je vyžadován přístup správce.",
+  "next.firstRun.import.schedule.serverOn": "Zapnout server",
+  "next.firstRun.import.schedule.serverOff": "Vypnout server",
+  "next.firstRun.import.schedule.everyHour": "Každou hodinu v :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Obnovit vše",
+  "next.firstRun.import.schedule.scanWatchFolder":
+    "Prohledat sledovanou složku",
+  "next.firstRun.import.schedule.removeFailed":
+    "Odebrat neúspěšná stahování a jejich soubory",
+  "next.firstRun.import.schedule.removeCompleted":
+    "Odebrat dokončená stahování z historie",
+  "next.firstRun.import.schedule.fetchFeeds": "Načíst kanály RSS",
+  "next.firstRun.import.schedule.noWeaverAction": "Ve Weaveru není akce",
+  "next.firstRun.import.schedule.serverNotSaved": "Server nepřidán",
+  "next.firstRun.import.schedule.scriptNotValid": "Skript není platný",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Více skriptů",
+  "next.firstRun.import.schedule.scriptMissing": "Skript chybí",
+  "next.firstRun.import.refused.NO_WEAVER_ACTION":
+    "Weaver nemá akci, která by to dělala.",
+  "next.firstRun.import.refused.SERVER_NOT_SAVED":
+    "Server není ve Weaveru uložen.",
+  "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
+    "Soubor má příliš mnoho plánů.",
+  "next.firstRun.interests.title": "Co vás zajímá?",
+  "next.firstRun.network.title": "Proxy, VPN a trasy",
+  "next.firstRun.trackers.title": "Soukromé trackery",
+  "next.firstRun.gate.now": "Nastavit teď",
+  "next.firstRun.addAnother": "Přidat další",
+  "next.firstRun.torrentImport.title": "Importovat torrenty",
+  "next.firstRun.scripts.saveFailed":
+    "Skripty se nepodařilo uložit: {{message}}",
   "next.firstRun.done.title": "Vše je připraveno",
-  "next.firstRun.done.body":
-    "Přidejte NZB a spusťte své první stahování. Vše zde můžete později změnit v Nastavení.",
   "next.firstRun.done.providers": "Poskytovatelé",
   "next.firstRun.done.noProvider":
     "Zatím žádný. Před stahováním ho přidejte v Nastavení.",
@@ -2021,13 +2064,9 @@ export const nextCs: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Výkon",
   "next.performance.profile": "Hardwarový profil",
-  "next.performance.body": "Vyberte svůj výkonnostní profil.",
   "next.performance.efficient": "Úsporný",
   "next.performance.balanced": "Vyvážený",
   "next.performance.performance": "Výkonný",
-  "next.performance.efficientBody": "Šetrný ke zdrojům.",
-  "next.performance.balancedBody": "Rovnováha mezi rychlostí a zdroji.",
-  "next.performance.performanceBody": "Stavěný na rychlost.",
   "next.performance.recommendedTag": "Doporučeno",
   "next.performance.factDecodeMemory": "{{size}} paměti pro dekódování 7z",
   "next.performance.factThreads":
@@ -2035,8 +2074,6 @@ export const nextCs: LocaleDictionary = {
   "next.performance.factDownloads": "až {{count}} stahování najednou",
   "next.performance.detected":
     "Doporučeno pro tento počítač: {{memory}} RAM, jádra: {{cores}}.",
-  "next.performance.timing":
-    "Změny platí pro příští stahování nebo rozbalování, které začne; práce, která už běží, doběhne s nastavením, se kterým začala.",
   "next.performance.notConfirmed": "Běží doporučený profil, zatím nepotvrzený.",
   "next.performance.scheduled":
     "Plán teď uplatňuje profil {{profile}}; vaše volba platí vždy, když žádné pravidlo plánu neplatí.",
@@ -2084,12 +2121,7 @@ export const nextCs: LocaleDictionary = {
   "next.schedules.trackQuota": "Měření kvóty",
   "next.schedules.trackServers": "Servery",
   "next.schedules.trackOneShot": "Jednorázové akce",
-  "next.schedules.scriptTimeHelp":
-    "Místní čas. HH:MM, nebo *:MM pro každou hodinu; více časů oddělte čárkami.",
   "next.schedules.runAtStartup": "Spustit i při startu",
-  "next.schedules.trackNote":
-    "místní čas · platí do dalšího pravidla ve skupině",
-  "next.schedules.oneShotNote": "místní čas · pokaždé se spustí jednou",
   "next.schedules.deleteFilesOf": "{{kind}}: smazat i soubory",
   "next.schedules.hourly": "Každou hodinu",
   "next.schedules.minute": "Minuta v hodině",
@@ -2101,18 +2133,6 @@ export const nextCs: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Dokončené",
   "next.schedules.pruneCancelled": "Zrušené",
   "next.schedules.deleteFiles": "Smazat i soubory",
-  "next.schedules.oneShotHelp":
-    "Spuštění zmeškaná během zastavení se přeskočí.",
-  "next.schedules.multipleTimesHelp":
-    "Volitelné, oddělené čárkami. Nahradí jediný čas výše.",
-  "next.schedules.pauseAllHelp":
-    "Pozastaví stahování, prohledávání sledované složky a RSS. Obnovení toto zadržení ukončí. Následné zpracování pokračuje.",
-  "next.schedules.postHelp":
-    "Rozběhnutá práce doběhne; nové ověřování, oprava, rozbalování, přesuny a skripty počkají do obnovení.",
-  "next.schedules.serverHelp":
-    "Uloží příznak aktivity bez testu připojení a znovu načte připojení všech serverů.",
-  "next.schedules.quotaHelp":
-    "Neměřený provoz zůstává ve statistikách, ale do limitu se nikdy nezapočítá. Nastavený limit se nemění.",
   "next.schedules.pruneWarning":
     "Pročištění dokončené historie odstraní ochranu proti duplikátům.",
   "next.schedules.pruneFilesWarning":
@@ -2121,17 +2141,11 @@ export const nextCs: LocaleDictionary = {
   "next.backup.customPath": "Vlastní cesta pro zálohy",
   "next.backup.saveStorage": "Uložit cestu úložiště",
   "next.backup.automatic": "Automatické zálohy",
-  "next.backup.retention":
-    "Uchovává tři zálohy z této verze a jednu z předchozí verze. Ruční zálohy se uchovávají až do smazání.",
   "next.backup.verifyAccountPassword":
     "Pro pokračování potvrďte heslo ke svému účtu. Jde o heslo pro přihlášení, ne o šifrovací klíč archivu.",
   "next.backup.autoEnabled": "Zapnout automatické zálohy",
   "next.backup.dailyTime": "Denní čas (místní)",
   "next.backup.autoKey": "Klíč automatických záloh",
-  "next.backup.keyPresent":
-    "Klíč je uložen. Zadáním nového klíče jej nahradíte.",
-  "next.backup.keyAbsent":
-    "Před zapnutím nastavte klíč s alespoň 8 znaky, které nejsou mezerami.",
   "next.backup.clearKey": "Vymazat klíč automatických záloh",
   "next.backup.nextRun": "Příští spuštění",
   "next.backup.notScheduled": "Nenaplánováno",
@@ -2154,6 +2168,7 @@ export const nextCs: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Uloženo",
   "next.networking.killSwitch": "Kill switch",
+  "next.networking.killSwitchNew": "Uložit vypnuté, se zapnutým kill switchem",
   "next.networking.requestFailed": "Požadavek selhal",
   "next.networking.loadFailed": "Síť se nepodařilo načíst",
   "next.networking.retry": "Zkusit znovu",
@@ -2284,8 +2299,48 @@ export const nextCs: LocaleDictionary = {
     "Proxy I2P může používat jen torrentová trasa.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
+  "next.i2p.fetch.unreachable":
+    "Odchozí trasa nedosáhla na počáteční seznam I2P.",
+  "next.i2p.fetch.notPublished": "Počáteční seznam I2P není zveřejněn.",
+  "next.i2p.fetch.status":
+    "Server počátečního seznamu I2P vrátil neočekávaný stav HTTP.",
+  "next.i2p.fetch.signature":
+    "Počáteční seznam I2P neprošel kontrolou podpisu.",
+  "next.i2p.fetch.older":
+    "Nabízený počáteční seznam I2P je starší než ten, který už tento Weaver viděl.",
+  "next.i2p.conflict.changeInProgress":
+    "Jiná změna routeru I2P se ještě provádí. Zkuste to znovu, až skončí.",
+  "next.i2p.conflict.stopping":
+    "Router I2P se vypíná. Zkuste to znovu po restartu Weaveru.",
+  "next.i2p.route.noPath":
+    "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Všechny proxy s vestavěným I2P musí být dosažitelné stejnou cestou.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Zjištění veřejného koncového bodu vyžaduje přímou cestu na povoleném výstupu.",
+  "next.i2p.route.listenPortDiffers":
+    "Na přímé cestě musí být port pro naslouchání portem veřejného koncového bodu.",
+  "next.i2p.route.endpointNotPublic":
+    "Veřejný koncový bod musí být veřejná adresa s neprivilegovaným portem.",
+  "next.i2p.route.pathDisabled":
+    "Výstup vestavěné cesty I2P nebo proxy na ní je vypnutý nebo odstraněný.",
+  "next.i2p.route.exitUnfit":
+    "Poslední proxy vestavěné cesty I2P nemůže nést veřejný koncový bod.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Profil DNS routeru I2P nemůže najít adresy proxy.",
+  "next.i2p.route.endpointMissing":
+    "Zveřejněné relé potřebuje veřejný koncový bod.",
+  "next.i2p.route.endpointStale":
+    "Veřejný koncový bod byl uložen pro jinou cestu.",
+  "next.i2p.route.familyDiffers":
+    "Rodina adres veřejného koncového bodu není rodinou relé.",
+  "next.i2p.route.firewalled": "Router za firewallem nemůže zveřejnit relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Tento Weaver nemá vestavěný router I2P.",
+    "Vestavěný směrovač I2P není na této trase dostupný.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Všechny proxy s vestavěným I2P musí používat stejný výstup, řetězec proxy a profil DNS pro spuštění.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Před přijetím zdrojů HTTPS vyberte pro směrovač I2P profil DNS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Proxy I2P nepřijímá přihlašovací údaje.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2370,6 +2425,8 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrentový test může spustit jen torrentová trasa.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrenty jsou vypnuté.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Testy rychlosti míří na clearnet a tato trasa vede jen do I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Ponechte alespoň jeden úsek funkční.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2468,14 +2525,10 @@ export const nextCs: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} připojení",
   "next.networking.flow.holding.other": "{{count}} připojení",
   "next.networking.flow.parked": "odstaveno: {{count}}",
-  "next.networking.flow.expandGroup":
-    "Otevřete skupinu výstupů a zobrazte její úseky.",
   "next.networking.flow.noLegs":
     "Přidejte server nebo kanál a zobrazte jeho trasu.",
   "next.networking.flow.waiting": "Čeká se na živý vzorek",
   "next.networking.flow.emptyTitle": "Zatím není co kreslit",
-  "next.networking.flow.emptyBody":
-    "Přidejte server nebo kanál RSS a uvidíte, kudy odcházejí jeho připojení.",
   "next.networking.flow.detailConnectionsValue":
     "otevřeno {{open}} · otevírá se {{opening}} · cíl {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Připnutí cíle",
@@ -2498,13 +2551,10 @@ export const nextCs: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "Smazat {{name}}? Trasy, které jej používají, je nutné nejprve změnit.",
   "next.networking.egress.section": "Výstup",
-  "next.networking.egress.newNote": "kudy připojení opouštějí tento počítač",
   "next.networking.egress.empty": "Zatím žádná výstupní rozhraní.",
   "next.networking.egress.name": "Název",
   "next.networking.egress.bindingColumn": "Vazba / živé adresy",
   "next.networking.egress.binding": "Vazba",
-  "next.networking.egress.bindingHelp":
-    "Svázat s pojmenovaným rozhraním, nebo s jednou zdrojovou adresou.",
   "next.networking.egress.health": "Stav",
   "next.networking.egress.limit": "Limit",
   "next.networking.egress.interface": "Rozhraní",
@@ -2545,7 +2595,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Tím se násilně zruší všechny torrenty, což může na soukromých trackerech vést k „hit and run“.",
   "next.torrents.offStopNow": "Hned zastavit veškerou torrentovou činnost",
-  "next.torrents.offStopNowNote": "Všechny torrenty se zastaví najednou.",
+  "next.torrents.offStopNowWarning": "Všechny torrenty se zastaví najednou.",
   "next.torrents.stopNow": "Zastavit hned",
   "next.torrents.finishAllForced":
     "Vynucený torrent nebo torrent bez limitu seedování seeduje až do Zastavit hned.",
@@ -2559,31 +2609,24 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Náhodný",
   "next.torrents.encryption": "Šifrování",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Hledat peery v DHT. Je-li vypnuto, nepoužívá jej žádný torrent bez ohledu na pravidlo jeho trackeru.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Vyměňovat seznamy peerů s připojenými peery. Je-li vypnuto, nepoužívá jej žádný torrent bez ohledu na pravidlo jeho trackeru.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Hledat peery v místní síti. Je-li vypnuto, nepoužívá jej žádný torrent bez ohledu na pravidlo jeho trackeru.",
   "next.torrents.offGlobally": "Globálně vypnuto",
   "next.torrents.encryptionOff": "Vypnuto",
   "next.torrents.encryptionAllowed": "Povoleno",
   "next.torrents.encryptionPreferred": "Upřednostněno",
   "next.torrents.encryptionAlways": "Vždy",
   "next.torrents.maxActiveDownloads": "Max. počet aktivních stahování",
+  "next.torrents.dontCountSlowTorrents": "Nepočítat pomalé torrenty",
+  "next.torrents.slowDownloadRate": "Pomalá rychlost stahování",
+  "next.torrents.slowInactiveTimer": "Časovač pomalého torrentu",
   "next.torrents.maxPeers": "Peerů na torrent",
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Pokročilé",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Připojovat se k protějškům WebTorrent přes trackery WebSocket.",
   "next.torrents.stunServer": "Server STUN",
-  "next.torrents.stunServerHelp":
-    "Zadejte hostitel:port nebo ponechte pole prázdné pro vypnutí STUN. Server vidí veřejnou IP adresu trasy.",
   "next.torrents.preferDownloading": "Upřednostnit při stahování",
   "next.torrents.preferSeeding": "Upřednostnit při seedování",
   "next.torrents.connectionsLimit": "Globální počet připojení",
@@ -2595,11 +2638,18 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Blokovat peery na privilegovaných portech",
   "next.torrents.connectionSpeed": "Odchozích připojení za sekundu",
+  "next.torrents.tcpSendBuffer": "Odesílací vyrovnávací paměť TCP",
   "next.torrents.multipleConnectionsPerIp": "Více připojení z jedné IP",
   "next.torrents.stopTrackerTimeout": "Časový limit pro zastavení u trackeru",
   "next.torrents.dhtBootstrapNodes": "DHT bootstrap uzly",
   "next.torrents.unpack": "Rozbalit",
   "next.torrents.unpackInherit": "Zdědit",
+  "next.torrents.contentLayout": "Rozvržení obsahu",
+  "next.torrents.layoutWeaver": "Složka Weaveru",
+  "next.torrents.layoutOriginal": "Původní",
+  "next.torrents.layoutSubfolder": "Vytvořit podsložku",
+  "next.torrents.layoutNoSubfolder": "Nevytvářet podsložku",
+  "next.torrents.incompleteDir": "Složka nedokončených",
   "next.torrents.portInvalid": "Port je číslo od 1 do 65535.",
   "next.torrents.saveFailed": "Nastavení torrentů se nepodařilo uložit.",
   "next.torrents.trackerRules": "Pravidla trackerů",
@@ -2610,18 +2660,12 @@ export const nextCs: LocaleDictionary = {
     "Torrenty z tohoto trackeru se vrátí k pravidlům seedování své kategorie, nebo ke globálním.",
   "next.torrents.trackerRuleName": "Název",
   "next.torrents.trackerRuleHosts": "Hostitelé",
-  "next.torrents.trackerRuleHostsNote":
-    "Torrent převezme toto pravidlo, když je některý z jeho trackerů na zaškrtnutém hostiteli. Změny platí hned, pro torrenty, které tu už jsou, i pro nové.",
   "next.torrents.trackerRuleHostUnder": "a každý hostitel pod ním",
   "next.torrents.trackerRuleHostOnly": "jen tento hostitel",
   "next.torrents.trackerRuleHostLocked": "nastaveno souborem trackeru {{name}}",
   "next.torrents.trackerRuleHostAdd": "Přidat",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Přidejte alespoň jednoho hostitele.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Soukromý torrent: zaškrtnut je každý tracker, který uvádí.",
-  "next.torrents.trackerRuleFilePublic":
-    "Veřejný torrent: zaškrtnut je jen jeho hlavní tracker. Zaškrtněte další, na které se má pravidlo vztahovat.",
   "next.torrents.trackerRuleHostKnown": "Známý",
   "next.torrents.trackerRuleHostCustom": "Vlastní",
   "next.torrents.trackerRuleHostFile": "Torrent soubor",
@@ -2637,8 +2681,6 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Soukromý tracker",
   "next.torrents.trackerRulePublic": "Veřejný tracker",
   "next.torrents.trackerRuleAdvanced": "Pokročilá nastavení",
-  "next.torrents.trackerRuleCovers":
-    "Platí pro každý torrent s trackerem na zaškrtnutém hostiteli, a pak pro všechny trackery a peery tohoto torrentu.",
   "next.torrents.trackerRuleEffective": "Platí: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "Z globálního nastavení seedování",
   "next.torrents.trackerRuleRouteOwn": "Upravit v Trasách",
@@ -2718,6 +2760,14 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Dotaz na peery u trackerů, v DHT a LSD",
   "next.torrents.stated.FETCH_WAITING": "Od trackerů žádní peeři",
+  "next.torrents.stated.COPY_FAILED":
+    "Zastaveno: data souboru se nepodařilo zkopírovat",
+  "next.torrents.stated.LINKED_FILES":
+    "Zastaveno: soubory sdílí s jiným torrentem",
+  "next.torrents.stated.LISTED_FILES":
+    "Zastaveno: jiný torrent má stejný soubor",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Čeká: zjišťuje se, kdo další má soubory",
   "next.torrents.routesEmpty": "Žádné trasy.",
   "next.seeding.ratioGoal": "Cílový poměr",
   "next.seeding.seedTimeGoal": "Cílová doba seedování",
@@ -2745,6 +2795,7 @@ export const nextCs: LocaleDictionary = {
   "next.categories.torrentRoute": "Vlastní síťová trasa pro torrenty",
   "next.categories.routeOwn": "Upravit v Trasách",
   "next.networking.defaultTorrent": "Výchozí torrentová",
+  "next.networking.shareDiscovery": "Hledání serverů SMB",
   "next.networking.deletedRoute": "smazaná trasa",
   "next.networking.torrentCategory": "[Kategorie] {{name}}",
   "next.networking.torrentTracker": "[Pravidlo trackeru] {{name}}",
@@ -2807,16 +2858,12 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.renamed": "Přejmenováno",
   "next.torrent.useOriginalName": "Použít původní název",
   "next.torrent.originalName": "Původní: {{name}}",
-  "next.torrent.nameHelp":
-    "Název, pod kterým se torrent zobrazuje. Soubory ani složky se nemění.",
   "next.torrent.folder": "Složka",
-  "next.torrent.folderHelp": "Vlastní složka torrentu, přejmenovaná na místě.",
   "next.torrent.folders": "Složky",
   "next.torrent.renameFolder": "Přejmenovat složku",
   "next.torrent.renameFile": "Přejmenovat {{name}}",
   "next.torrent.renameFileTitle": "Přejmenovat soubor",
   "next.torrent.path": "Cesta",
-  "next.torrent.pathHelp": "Uvnitř složky torrentu, části oddělené znakem /.",
   "next.torrent.originalPath": "Původní: {{path}}",
   "next.torrent.useOriginalPath": "Použít původní cestu",
   "next.torrent.noCategory": "Žádná",
@@ -2872,6 +2919,45 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Vypnuto",
   "next.torrent.tracker.TRACKER_ERROR": "Chyba trackeru",
   "next.torrent.tracker.UNREACHABLE": "Nedosažitelné",
+  "next.torrent.tracker.UNSUPPORTED": "Nepodporováno",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Tracker přes I2P nedosažen",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "I2P lease set trackeru nelze použít",
+  "next.torrent.trackerI2pCause.noTunnels": "Žádné tunely I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Neznámý název I2P",
+  "next.torrent.trackerI2pCause.nameInvalid": "Není název I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Relace I2P se spouští",
+  "next.torrent.trackerI2pCause.noSession": "Žádná relace I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Směrovač I2P neběží",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Směrovač I2P se nepodařilo spustit",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Směrovač I2P nemá zdroje pro bootstrap",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Zdroje bootstrapu směrovače I2P jsou neplatné",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Bootstrap směrovače I2P selhal",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Identitu směrovače I2P nelze přečíst",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Směrovač I2P nemá transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Úložiště směrovače I2P není dostupné",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Směrovač I2P je na hranici kapacity",
+  "next.torrent.trackerI2pCause.namesFull": "Tabulka názvů I2P je plná",
+  "next.torrent.trackerI2pCause.portInUse": "Port datagramů I2P je obsazen",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Nastavení relace I2P nebylo přijato",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Zdroj náhodnosti selhal",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP na této trase I2P není podporováno",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "HTTPS přes I2P není podporováno",
+  "next.torrent.trackerI2pCause.datagramTooLarge":
+    "Datagram I2P je příliš velký",
+  "next.torrent.trackerI2pCause.samUnreachable": "Most SAM je nedostupný",
+  "next.torrent.trackerI2pCause.samError": "Chyba mostu SAM",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Přidán",
   "next.torrent.addTrackers": "Přidat trackery",
@@ -2890,6 +2976,8 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.peerCount.other": "{{count}} peerů",
   "next.torrent.peerCount.few": "{{count}} peery",
   "next.torrent.ban": "Zakázat",
+  "next.torrent.addPeers": "Přidat peery",
+  "next.torrent.peerAddresses": "Adresy peerů",
   "next.torrent.peerClient": "Klient",
   "next.torrent.peerConnection": "Připojení",
   "next.torrent.priority.IGNORED": "Nestahovat",
@@ -2909,12 +2997,120 @@ export const nextCs: LocaleDictionary = {
   "next.addNzb.link": "Odkaz",
   "next.addNzb.paused": "Přidat pozastavené",
   "next.addNzb.existingDir": "Pokračovat z",
+  "next.crossSeed.matchMode": "Párování cross-seedů",
+  "next.crossSeed.match.STRICT": "Přísné",
+  "next.crossSeed.match.FLEXIBLE": "Volné",
+  "next.crossSeed.match.PARTIAL": "Částečné",
+  "next.crossSeed.addAs": "Přidat jako cross-seed",
+  "next.crossSeed.source": "Cross-seed z",
+  "next.crossSeed.origin": "Původ",
+  "next.crossSeed.linkKind": "Typ odkazu",
+  "next.crossSeed.link.CLONED": "Klon",
+  "next.crossSeed.link.HARD_LINKED": "Pevný odkaz",
+  "next.crossSeed.link.COPIED": "Kopie",
+  "next.crossSeed.link.IN_PLACE": "Na místě",
+  "next.crossSeed.count.one": "{{count}} cross-seed",
+  "next.crossSeed.count.other": "{{count}} cross-seedů",
+  "next.crossSeed.state.FETCHING": "Stahuje se",
+  "next.crossSeed.state.FETCHED": "Staženo",
+  "next.crossSeed.attempts": "Pokusy",
+  "next.crossSeed.route": "Vyhledávání cross-seedů",
+  "next.crossSeed.search": "Prohledávat indexery",
+  "next.crossSeed.indexers": "Indexery",
+  "next.crossSeed.indexer": "Indexer",
+  "next.crossSeed.announce": "Oznámení",
+  "next.crossSeed.addIndexer": "Přidat indexer",
+  "next.crossSeed.removeIndexer": "Odebrat indexer",
+  "next.crossSeed.indexersEmpty": "Žádné indexery.",
+  "next.crossSeed.removeIndexerBody": "Co se na něm hledalo, bude zapomenuto.",
+  "next.crossSeed.lastSweep": "Poslední průchod",
+  "next.crossSeed.snoozedUntil": "Pozastaveno do {{time}}",
+  "next.crossSeed.clearKey": "Odebrat uložený klíč",
+  "next.crossSeed.status.OK": "Odpovídá",
+  "next.crossSeed.status.KEY_SEALED": "Uložený klíč nelze přečíst",
+  "next.crossSeed.status.RATE_LIMITED": "Příliš mnoho požadavků",
+  "next.crossSeed.status.ROUTES_CHANGING": "Trasy se mění",
+  "next.crossSeed.status.NAME_UNRESOLVED": "Název nelze přeložit",
+  "next.crossSeed.status.ADDRESS_REFUSED": "Adresa není povolena",
+  "next.crossSeed.status.TLS_FAILED": "TLS selhalo",
+  "next.crossSeed.status.CONNECTION_FAILED": "Připojení selhalo",
+  "next.crossSeed.status.BAD_URL": "Neplatná URL",
+  "next.crossSeed.status.UNAUTHORIZED": "Klíč API odmítnut",
+  "next.crossSeed.status.TOO_LARGE": "Odpověď je příliš velká",
+  "next.crossSeed.status.NOT_TORZNAB": "Není to odpověď Torznab",
+  "next.crossSeed.status.REFUSED": "Odmítnuto indexerem",
+  "next.crossSeed.status.NO_SEARCH": "Nenabízí vyhledávání",
+  "next.crossSeed.empty": "Žádná aktivita cross-seedů.",
+  "next.crossSeed.decision.ADDED": "Přidáno",
+  "next.crossSeed.decision.ADDED_PARTLY": "Přidáno, zbytek se stáhne",
+  "next.crossSeed.decision.ADDED_WAITING": "Přidáno, čeká na obnovení",
+  "next.crossSeed.decision.ALREADY_HELD": "Už je zde",
+  "next.crossSeed.decision.NO_SIZE_ALIKE": "Žádný torrent této velikosti",
+  "next.crossSeed.decision.NOTHING_ALIKE": "Žádný torrent s takovým souborem",
+  "next.crossSeed.decision.NO_MATCH": "Soubory se neshodují",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Chybí toho příliš mnoho",
+  "next.crossSeed.decision.NOT_PROVEN": "Shoda souborů neprokázána",
+  "next.crossSeed.decision.NOT_PLACED": "Soubory nelze propojit",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Chybějící soubor sdílí část s propojeným",
+  "next.crossSeed.decision.NOT_ADMITTED": "Nepovoleno",
+  "next.crossSeed.decision.PATH_TAKEN": "Dva soubory mají stejnou cestu",
+  "next.crossSeed.decision.EXPIRED": "Nerozhodnuto včas",
+  "next.crossSeed.decision.FETCH_FAILED": "Nelze stáhnout",
+  "next.crossSeed.decision.NOT_A_TORRENT": "Není to soubor torrentu",
+  "next.crossSeed.decision.TOO_LARGE": "Soubor torrentu je příliš velký",
+  "next.crossSeed.decision.NO_SIZE": "Velikost neuvedena",
+  "next.crossSeed.torrentsOff": "Torrenty jsou vypnuté",
+  "next.crossSeed.added": "Přidáno jako cross-seed z #{{id}}",
+  "next.crossSeed.downloads": "Zbývá {{size}}, stáhne se po kontrole",
+  "next.crossSeed.waits": "Zbývá {{size}}, stáhne se po obnovení",
+  "next.crossSeed.trackersAdded.one": "{{count}} tracker přidán k #{{id}}",
+  "next.crossSeed.trackersAdded.other": "{{count}} trackerů přidáno k #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackery jiné sítě vynechané u #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Zatím neprohlédnuty všechny torrenty",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Soubory se ještě indexují",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Některý torrent nelze přečíst",
+  "next.crossSeed.reason.EXECUTABLE_FILE": "Obsahuje odmítaný typ souboru",
+  "next.crossSeed.reason.UNNAMED": "Nemá název",
+  "next.crossSeed.reason.BEING_REMOVED": "Stále se odebírá",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Jeho soubory se odebírají",
+  "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Veden pod svým druhým hashem",
+  "next.crossSeed.reason.NO_NETWORK": "Žádná síťová trasa",
+  "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Složka není povolena",
+  "next.crossSeed.reason.FILE_UNMATCHED": "Soubor nemá protějšek",
+  "next.crossSeed.reason.SAME_TORRENT": "Stejný torrent",
+  "next.crossSeed.reason.NO_FILES": "Žádné soubory k párování",
+  "next.crossSeed.reason.NOTHING_PAIRED": "Žádný soubor nemá protějšek",
+  "next.crossSeed.reason.SOURCE_UNCHECKED": "Zdroj je třeba znovu ověřit",
+  "next.crossSeed.reason.SOURCE_INCOMPLETE": "Zdroj není úplný",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Zdroj ještě není načten",
+  "next.crossSeed.reason.PIECE_MISMATCH": "Část se neshoduje",
+  "next.crossSeed.reason.FILE_HASH_MISMATCH": "Hashe souborů se liší",
+  "next.crossSeed.reason.CANNOT_PROVE": "Soubory není podle čeho ověřit",
+  "next.crossSeed.reason.SOURCE_FILE_MISSING": "Zdrojový soubor chybí",
+  "next.crossSeed.reason.SOURCE_FILE_TRUNCATED":
+    "Zdrojový soubor je příliš krátký",
+  "next.crossSeed.reason.SOURCE_FILE_OUTSIDE":
+    "Zdrojový soubor je mimo svou složku",
+  "next.crossSeed.reason.SOURCE_FILES_CLOSED":
+    "Zdrojové soubory jsou nyní uzavřené",
+  "next.crossSeed.reason.READ_STOPPED": "Weaver se ukončoval",
+  "next.crossSeed.reason.READ_FAILED": "Zdrojový soubor nelze přečíst",
+  "next.crossSeed.reason.DESTINATION_EXISTS": "Cílová složka už existuje",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Nelze zjistit, čí je cílová složka",
+  "next.crossSeed.reason.FOLDER_NOT_MADE": "Složku nelze vytvořit",
+  "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Disk neumí propojit soubory",
+  "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Zdrojový soubor se změnil",
+  "next.crossSeed.reason.PATH_NOT_USABLE": "Cestu k souboru nelze použít",
+  "next.crossSeed.reason.FILE_NOT_LINKED": "Soubor nelze propojit",
+  "next.crossSeed.count.few": "{{count}} cross-seedy",
+  "next.crossSeed.trackersAdded.few": "{{count}} trackery přidány k #{{id}}",
   "next.addNzb.chooseFile": "Vybrat soubor",
   "next.addNzb.pasteLink": "Vložit odkaz",
   "next.networking.egress.quota": "Kvóta",
   "next.networking.egress.enabled": "Zapnuto",
-  "next.networking.egress.systemHelp":
-    "Výstup System zůstává vždy zapnutý; je to vlastní směrování operačního systému.",
   "next.networking.egress.nameRequired": "Pojmenujte výstup.",
   "next.networking.egress.interfaceRequired":
     "Vyberte rozhraní, se kterým se má svázat.",
@@ -2953,18 +3149,14 @@ export const nextCs: LocaleDictionary = {
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} poolů",
   "next.networking.pools.count.few": "{{count}} pooly",
-  "next.networking.pools.note":
-    "Pooly nechají soutěžit proxy jednoho typu a pak upřednostní členy, za kterými stojí doložené doručení. WireGuard povoluje až {{count}} tunelů napříč všemi výstupními cestami a každý si rezervuje {{budget}} MiB.",
   "next.networking.pools.name": "Název",
   "next.networking.pools.type": "Typ proxy",
-  "next.networking.pools.typeHelp":
-    "Tento typ má každý člen; jeho změna členy vymaže.",
+  "next.networking.pools.typeWarning": "Jeho změna členy vymaže.",
   "next.networking.pools.members": "Členové",
   "next.networking.pools.noCandidates": "Zatím žádné proxy typu {{kind}}.",
   "next.networking.pools.state": "Stav",
   "next.networking.pools.enabled": "Zapnuto",
-  "next.networking.pools.empty":
-    "Zatím žádné pooly. Jednotlivou proxy lze v trase použít i přímo.",
+  "next.networking.pools.empty": "Zatím žádné pooly.",
   "next.networking.pools.add": "Přidat pool",
   "next.networking.pools.save": "Uložit pool",
   "next.networking.pools.section": "Pool",
@@ -2975,12 +3167,12 @@ export const nextCs: LocaleDictionary = {
   "next.networking.pools.test": "Otestovat pool",
   "next.networking.pools.testVia": "Otestovat",
   "next.networking.routes.title": "Trasy koncových bodů",
-  "next.networking.routes.note": "každý server a kanál má vlastní trasu",
   "next.networking.routes.consumer": "Koncový bod",
   "next.networking.routes.type": "Typ",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Publikování na Usenet",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "Stejná jako pro stahování",
   "next.networking.postingRoute": "{{name}} (publikování)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -2990,8 +3182,6 @@ export const nextCs: LocaleDictionary = {
   "next.networking.routes.rssFeed": "Kanál RSS",
   "next.networking.routes.editorTitle": "Trasa pro {{name}}",
   "next.networking.routes.save": "Uložit trasu",
-  "next.networking.route.intro":
-    "Rozdělte až {{count}} připojení mezi nezávislé cesty. Přenosy, které už běží, se při změně vah dokončí tam, kde jsou.",
   "next.networking.route.distribution": "Rozdělení vah úseků",
   "next.networking.route.legWeight": "Váha úseku {{position}}",
   "next.networking.route.preview":
@@ -3192,7 +3382,7 @@ export const nextCs: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Most SAM routeru I2P relaci odmítl nebo ukončil.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Tento Weaver nemá vestavěný router I2P.",
+    "Vestavěný směrovač I2P není na této trase dostupný.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy je vypnutá nebo ji nebylo možné nastavit.",
   "next.proxyFault.STREAM_FAILED": "Připojení přes proxy po otevření selhalo.",
@@ -3304,12 +3494,8 @@ export const nextCs: LocaleDictionary = {
   "next.integrity.failed": "Selhalo",
   "next.integrity.repairsPerDay": "Opraveno za den",
   "next.integrity.noRepairs": "Žádné opravy",
-  "next.integrity.noRepairsBody":
-    "Zde se zobrazí úlohy, které potřebovaly opravu.",
   "next.integrity.causes": "Selhání podle příčiny",
   "next.integrity.noFailures": "Žádná selhání",
-  "next.integrity.noFailuresBody":
-    "Zde se zobrazí neúspěšné úlohy podle příčiny.",
   "next.integrity.cause.repair": "Oprava selhala",
   "next.integrity.cause.password": "Chybné nebo chybějící heslo",
   "next.integrity.cause.disk_full": "Disk plný",
@@ -3320,8 +3506,6 @@ export const nextCs: LocaleDictionary = {
   "next.integrity.cause.other": "Jiné",
   "next.integrity.stages": "Doby fází",
   "next.integrity.noStages": "Žádné doby fází",
-  "next.integrity.noStagesBody":
-    "Doba každé fáze se zde zobrazí, jakmile proběhne úloha.",
   "next.integrity.stage": "Fáze",
   "next.integrity.runs": "Běhy",
   "next.integrity.average": "Průměr",
@@ -3340,22 +3524,16 @@ export const nextCs: LocaleDictionary = {
   "next.torrentDash.peersNote": "Seedy: {{seeds}} · Torrenty: {{torrents}}",
   "next.torrentDash.perDay": "Za den",
   "next.torrentDash.trackers": "Trackery",
-  "next.torrentDash.trackersNote":
-    "Torrent se počítá pod svým pravidlem trackeru, a pokud žádné nemá, pod každým trackerem, který uvádí",
   "next.torrentDash.tracker": "Tracker",
   "next.torrentDash.downloaded": "Staženo",
   "next.torrentDash.uploaded": "Odesláno",
   "next.torrentDash.noTracker": "Bez trackeru",
   "next.torrentDash.none": "Žádné torrenty",
-  "next.torrentDash.noneBody":
-    "Poměr, doba seedování a trackery se zde zobrazí, jakmile přidáte torrent.",
   "next.completed.since": "Od {{time}}",
   "next.completed.showAll": "Zobrazit vše",
   // VPN provider accounts
   "next.vpn.account": "Účet",
   "next.vpn.accounts": "Účty poskytovatelů",
-  "next.vpn.accountsNote":
-    "Propojte účet poskytovatele VPN a vytvářejte proxy WireGuard z jeho seznamu serverů. Seznam propojeného účtu se znovu načítá jednou denně.",
   "next.vpn.any": "Libovolné",
   "next.vpn.category": "Kategorie",
   "next.vpn.chooseAccount": "Vyberte účet",
@@ -3363,8 +3541,6 @@ export const nextCs: LocaleDictionary = {
   "next.vpn.city": "Město",
   "next.vpn.config": "Konfigurace WireGuard",
   "next.vpn.chooseConfig": "Vybrat soubor",
-  "next.vpn.configHelp":
-    "Vložte nebo vyberte jeden soubor .conf od poskytovatele. Jeho soukromý klíč a nastavení slouží všem vybraným serverům.",
   "next.vpn.configRequired": "Vložte konfiguraci WireGuard od poskytovatele.",
   "next.vpn.country": "Země",
   "next.vpn.create": "Vytvořit proxy",
@@ -3381,17 +3557,12 @@ export const nextCs: LocaleDictionary = {
   "next.vpn.fromAccount": "Z propojeného účtu",
   "next.vpn.isp": "ISP",
   "next.vpn.label": "Název",
-  "next.vpn.labelHelp": "Výchozí je název poskytovatele.",
   "next.vpn.lastRefreshed": "Naposledy obnoveno",
   "next.vpn.link": "Propojit účet",
   "next.vpn.linkAction": "Propojit",
-  "next.vpn.linkFirst":
-    "Chcete-li vytvářet proxy ze serverů poskytovatele VPN, propojte účet v části Účty poskytovatelů.",
   "next.vpn.linked": "Propojeno",
   "next.vpn.name": "Název nebo název hostitele",
   "next.vpn.needsSignIn": "Vyžaduje přihlášení",
-  "next.vpn.needsSignInHelp":
-    "Poskytovatel odmítl relaci. Jeho seznam se přestane obnovovat, dokud se znovu nepřihlásíte; jeho proxy dál fungují.",
   "next.vpn.nextPage": "Další",
   "next.vpn.noServers": "Žádný server neodpovídá.",
   "next.vpn.notListed": "Server už není v seznamu",
@@ -3414,8 +3585,6 @@ export const nextCs: LocaleDictionary = {
   "next.vpn.signIn": "Přihlášení",
   "next.vpn.signInAction": "Přihlásit se",
   "next.vpn.signInAgain": "Znovu se přihlásit",
-  "next.vpn.signInNote":
-    "Heslo a kódy se poskytovateli odešlou jednou a nikdy se neukládají.",
   "next.vpn.state": "Stav",
   "next.vpn.totp": "Dvoufázový kód",
   "next.vpn.totpNeeded":
@@ -3428,22 +3597,6 @@ export const nextCs: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "Poskytovatel žádá, abyste prokázali, že jste člověk. Otevřete stránku ověření, dokončete ověření a zkuste to znovu.",
   "next.vpn.verificationToken": "Ověřovací token",
-  "next.vpn.providerHelp.AIRVPN":
-    "Vytvořte konfiguraci WireGuard nástrojem Config Generator v AirVPN Client Area.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Použijte konfiguraci WireGuard ze svého účtu FastestVPN.",
-  "next.vpn.providerHelp.IVPN":
-    "Vytvořte konfiguraci WireGuard na stránce svého účtu IVPN.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Vytvořte konfiguraci WireGuard na stránce svého účtu Mullvad.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Použijte konfiguraci NordLynx (WireGuard) se svým soukromým klíčem. Chybějící adresa se doplní.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Vytvořte konfiguraci WireGuard ve svém účtu Proton VPN a pak se přihlaste, aby Weaver mohl číst seznam serverů.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Vytvořte konfiguraci WireGuard v části Manual setup svého účtu Surfshark.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Vytvořte konfiguraci WireGuard generátorem konfigurací Windscribe.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND": "Účet poskytovatele už neexistuje.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
     "Propojit lze nejvýše {{limit}} účtů poskytovatelů.",
@@ -3502,6 +3655,8 @@ export const nextCs: LocaleDictionary = {
     "Vyberte 1 až {{max}} různých serverů.",
   "next.posting.refusal.POSTING_DISABLED":
     "Publikování je vypnuté. Zapněte je v Nastavení.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Trackery UDP na I2P potřebují vestavěný směrovač I2P na trase, po které se tento torrent seeduje.",
 
   // Posting
   "next.nav.upload": "Odesílání",
@@ -3557,6 +3712,7 @@ export const nextCs: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Velikost části",
   "next.posting.torrent.pieces": "Části",
   "next.posting.torrent.private": "Soukromý",
+  "next.posting.torrent.i2p": "Torrent I2P",
   "next.posting.torrent.trackers": "Trackery",
   "next.posting.torrent.webSeeds": "Webové seedy",
   "next.posting.torrent.notUrl":
@@ -3657,7 +3813,7 @@ export const nextCs: LocaleDictionary = {
   "next.posting.start": "Spustit",
   "next.posting.profileName": "Název profilu",
   "next.posting.field.groups": "Diskusní skupiny",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "Odesílatel (From)",
   "next.posting.field.domain": "Doména Message-ID",
   "next.posting.field.obfuscation": "Obfuskace",
   "next.posting.field.articleBytes": "Velikost článku",
@@ -3687,6 +3843,20 @@ export const nextCs: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 a PAR3",
   "next.posting.packaging.DIRECT": "Přímo",
   "next.posting.packaging.SEVEN_Z": "Archiv 7z",
+  "next.posting.encrypt": "Šifrovat heslem",
+  "next.posting.generatePassword": "Vygenerovat heslo",
+  "next.posting.archivePassword": "Heslo archivu",
+  "next.posting.passwordInNzb": "Vložit heslo do NZB",
+  "next.posting.passwordInNzbShort": "Heslo v NZB",
+  "next.posting.showPassword": "Zobrazit heslo",
+  "next.posting.hidePassword": "Skrýt heslo",
+  "next.posting.copyPassword": "Kopírovat heslo",
+  "next.posting.refusal.EMPTY": "Zadejte heslo, nebo ho vygenerujte.",
+  "next.posting.refusal.TOO_LONG": "Heslo má více než 128 znaků.",
+  "next.posting.refusal.CONTROL_CHARACTER": "Heslo obsahuje řídicí znak.",
+  "next.posting.refusal.NEEDS_7Z": "Heslo vyžaduje balení 7z.",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "Weaver nemá uložený šifrovací klíč, takže heslo nemůže uchovat.",
   "next.posting.reset": "Obnovit výchozí",
   "next.posting.defaults": "Mé výchozí hodnoty",
   "next.posting.profiles": "Profily",
@@ -3697,11 +3867,7 @@ export const nextCs: LocaleDictionary = {
     "Smazat profil {{name}}? Již vytvořené úlohy si ponechají svá nastavení.",
   "next.providers.posting": "Publikování",
   "next.providers.postingAllowed": "Povolit publikování",
-  "next.providers.postingAllowedHelp":
-    "Úlohy publikování mohou publikovat na tento server.",
   "next.providers.postingDownloadRoute": "Použít trasu stahování",
-  "next.providers.postingDownloadRouteHelp":
-    "Když je vypnuto, publikování odchází vlastní trasou nastavenou níže.",
   "next.providers.testPosting": "Otestovat trasu publikování",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "Server měl chyby připojení; čeká se na nové připojení",
@@ -3789,4 +3955,683 @@ export const nextCs: LocaleDictionary = {
   "next.downloads.left.many": "Zbývá {{count}} stahování",
   "next.downloads.left.other": "Zbývá {{count}} stahování",
   "next.appearance.customProgress": "Vlastní",
+  "next.menu.open": "Otevřít",
+  "next.menu.copyName": "Kopírovat název",
+  "next.menu.nameCopied": "Název zkopírován",
+  "next.menu.copyFailed": "Kopírování se nezdařilo",
+  "next.menu.actionsFor": "Akce pro {{name}}",
+  "next.rules.builder.when": "Když",
+  "next.rules.builder.then": "Pak",
+  "next.rules.builder.joinAll": "Všechny podmínky",
+  "next.rules.builder.joinAny": "Kterákoli podmínka",
+  "next.rules.builder.field": "Pole",
+  "next.rules.builder.comparison": "Porovnání",
+  "next.rules.builder.value": "Hodnota",
+  "next.rules.builder.action": "Akce",
+  "next.rules.builder.addCondition": "Přidat podmínku",
+  "next.rules.builder.addAction": "Přidat akci",
+  "next.rules.section.SUBJECT": "Stahování",
+  "next.rules.section.FACTS": "Fakta",
+  "next.rules.comparison.IS_TRUE": "je pravda",
+  "next.rules.comparison.IS_FALSE": "je nepravda",
+  "next.rules.comparison.EQUALS": "je",
+  "next.rules.comparison.NOT_EQUALS": "není",
+  "next.rules.comparison.GREATER_THAN": "je více než",
+  "next.rules.comparison.GREATER_OR_EQUAL": "je alespoň",
+  "next.rules.comparison.LESS_THAN": "je méně než",
+  "next.rules.comparison.LESS_OR_EQUAL": "je nejvýše",
+  "next.rules.comparison.IS_ONE_OF": "je jedno z",
+  "next.rules.comparison.IS_NOT_ONE_OF": "není žádné z",
+  "next.rules.comparison.CONTAINS": "obsahuje",
+  "next.rules.comparison.NOT_CONTAINS": "neobsahuje",
+  "next.rules.comparison.CONTAINS_ANY": "obsahuje některé z",
+  "next.rules.comparison.CONTAINS_NONE": "neobsahuje žádné z",
+  "next.rules.comparison.IS_EMPTY": "je prázdné",
+  "next.rules.comparison.IS_NOT_EMPTY": "není prázdné",
+  "next.rules.comparison.HAS_VALUE": "má hodnotu",
+  "next.rules.comparison.HAS_NO_VALUE": "nemá hodnotu",
+  "next.rules.field.age": "Stáří",
+  "next.rules.field.runUploaded": "Odesláno od spuštění",
+  "next.rules.field.runDownloaded": "Staženo od spuštění",
+  "next.rules.field.have": "Stažená data",
+  "next.rules.field.wanted": "Velikost požadovaných souborů",
+  "next.rules.field.remaining": "Zbývá",
+  "next.rules.field.peersSeeding": "Připojené seedy",
+  "next.rules.field.peersLeeching": "Připojení leecheři",
+  "next.rules.field.swarmSeeds": "Seedy v roji",
+  "next.rules.field.swarmLeechers": "Leecheři v roji",
+  "next.rules.field.active": "Doba aktivity",
+  "next.rules.field.seedingRun": "Doba nepřetržitého seedování",
+  "next.rules.field.idle": "Doba nečinnosti",
+  "next.rules.field.completedFor": "Doba od dokončení",
+  "next.rules.field.lastSeenComplete":
+    "Doba od posledního výskytu celého torrentu",
+  "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.infohash": "Info hash",
+  "next.rules.field.originalName": "Původní název",
+  "next.rules.field.trackerHosts": "Hostitelé trackerů",
+  "next.rules.field.trackerStatus": "Stav trackeru",
+  "next.rules.field.queuePosition": "Pozice ve frontě",
+  "next.rules.field.pausedBy": "Pozastavil",
+  "next.rules.field.diskFree": "Volné místo",
+  "next.rules.field.completedFiles": "Dokončené soubory",
+  "next.rules.field.recoveryLeft": "Zbývající soubory obnovy",
+  "next.rules.field.hasPassword": "Má heslo",
+  "next.rules.field.acceptedArticles": "Přijaté články",
+  "next.rules.field.errorCode": "Kód chyby",
+  "next.rules.choice.kind.usenet_upload": "Odesílání na Usenet",
+  "next.rules.choice.kind.torrent_upload": "Odesílání torrentu",
+  "next.rules.choice.paused_by.wifi": "Wi-Fi",
+  "next.rules.choice.state.queued": "Ve frontě",
+  "next.rules.choice.state.checking": "Kontrola",
+  "next.rules.choice.state.fetching_metadata": "Načítání metadat",
+  "next.rules.choice.state.downloading": "Stahování",
+  "next.rules.choice.state.stalled": "Zaseknuto",
+  "next.rules.choice.state.needs_certificate": "Vyžaduje certifikát",
+  "next.rules.choice.state.seeding": "Seedování",
+  "next.rules.choice.state.paused": "Pozastaveno",
+  "next.rules.choice.state.files_missing": "Chybějící soubory",
+  "next.rules.choice.state.stopped": "Zastaveno",
+  "next.rules.choice.state.moving": "Přesouvání",
+  "next.rules.choice.state.processing": "Zpracovává se",
+  "next.rules.choice.state.complete": "Dokončeno",
+  "next.rules.choice.state.partial": "Částečně",
+  "next.rules.choice.state.failed": "Selhalo",
+  "next.rules.choice.state.preparing": "Příprava",
+  "next.rules.choice.state.posting": "Publikování",
+  "next.rules.choice.state.held": "Zadrženo",
+  "next.rules.choice.state.posted": "Publikováno",
+  "next.rules.choice.state.cancelled": "Zrušeno",
+  "next.rules.choice.state.created": "Vytvořeno",
+  "next.rules.choice.tracker_statuses.not_contacted": "Dosud nekontaktován",
+  "next.rules.choice.tracker_statuses.working": "Funkční",
+  "next.rules.choice.tracker_statuses.not_working": "Nefunkční",
+  "next.rules.choice.tracker_statuses.tracker_error": "Chyba trackeru",
+  "next.rules.choice.tracker_statuses.unreachable": "Nedosažitelné",
+  "next.rules.choice.tracker_statuses.disabled": "Vypnuto",
+  "next.rules.choice.tracker_statuses.unsupported": "Nepodporováno",
+  "next.rules.builder.problem.UNFINISHED": "Neúplné",
+  "next.rules.builder.problem.NOT_A_NUMBER": "Není číslo",
+  "next.rules.builder.problem.NOT_WHOLE": "Musí být celé číslo",
+  "next.rules.builder.problem.NEGATIVE": "Nesmí být záporné",
+  "next.rules.builder.problem.TOO_LARGE": "Příliš velké",
+  "next.rules.builder.problem.TOO_LONG": "Příliš dlouhé",
+  "next.rules.builder.problem.TOO_MANY": "Příliš mnoho hodnot",
+  "next.rules.builder.problem.EMPTY": "Vyžaduje hodnotu",
+  "next.rules.builder.problem.NOT_A_CHOICE": "Není mezi možnostmi",
+  "next.rules.editor.builder": "Formulář",
+  "next.rules.editor.rego": "Rego",
+  "next.rules.editor.editAsRego": "Upravit jako Rego",
+  "next.rules.builder.problem.UNREPRESENTABLE": "Obsahuje nepoužitelný znak",
+  "next.rules.builder.problem.DUPLICATE": "V rozporu s jinou akcí",
+  "next.rules.mode.label": "Režim",
+  "next.rules.mode.DISABLED": "Vypnuto",
+  "next.rules.mode.DRY_RUN": "Zkušební běh",
+  "next.rules.mode.ENABLED": "Zapnuto",
+  "next.rules.dryRunReason.EDITED": "Upraveno",
+  "next.rules.dryRunReason.RESTORED": "Obnoveno",
+  "next.rules.dryRunReason.MASS_MATCH": "Příliš mnoho shod",
+  "next.rules.list.add": "Přidat pravidlo",
+  "next.rules.list.matches": "Shody",
+  "next.rules.list.lastAction": "Poslední akce",
+  "next.rules.list.held": "Zadrženo",
+  "next.rules.list.failing": "Selhává",
+  "next.rules.enable.title": "Zapnout pravidlo",
+  "next.rules.enable.matches": "Shody",
+  "next.rules.enable.private": "Soukromé torrenty",
+  "next.rules.enable.shortOfGoal": "Pod cílem seedování",
+  "next.rules.enable.confirm": "Zapnout",
+  "next.rules.candidate.MATCHED": "Shoda",
+  "next.rules.candidate.WAITING": "Čeká",
+  "next.rules.candidate.ACTED": "Provedeno",
+  "next.rules.candidates.none": "Žádné shody",
+  "next.rules.column.download": "Stahování",
+  "next.rules.column.state": "Stav",
+  "next.rules.column.firstMatch": "První shoda",
+  "next.rules.column.due": "Termín",
+  "next.rules.column.time": "Čas",
+  "next.rules.column.rule": "Pravidlo",
+  "next.rules.column.action": "Akce",
+  "next.rules.column.result": "Výsledek",
+  "next.rules.action.ADD_TAG": "Přidat štítek",
+  "next.rules.action.REMOVE_TAG": "Odebrat štítek",
+  "next.rules.action.SET_UPLOAD_LIMIT": "Limit odesílání",
+  "next.rules.action.SET_DOWNLOAD_LIMIT": "Limit stahování",
+  "next.rules.action.PAUSE": "Pozastavit",
+  "next.rules.action.RESUME": "Pokračovat",
+  "next.rules.action.STOP_SEEDING": "Ukončit seedování",
+  "next.rules.action.RUN_SCRIPT": "Spustit skript",
+  "next.rules.action.noLimit": "Bez limitu",
+  "next.rules.result.APPLIED": "Použito",
+  "next.rules.result.NO_MATCH_AT_EXECUTION": "Již neodpovídá",
+  "next.rules.result.UNKNOWN_AT_EXECUTION": "Neznámá fakta",
+  "next.rules.result.NOT_APPLICABLE": "Nelze použít",
+  "next.rules.result.JOB_GONE": "Stahování neexistuje",
+  "next.rules.result.FAILED": "Selhalo",
+  "next.rules.actions.none": "Žádné akce",
+  "next.rules.template.tag-private": "Označit soukromé torrenty",
+  "next.rules.template.limit-upload-after-ratio":
+    "Omezit odesílání po dosažení poměru",
+  "next.rules.template.stop-idle-seeds": "Ukončit nečinné seedování",
+  "next.rules.template.pause-stalled": "Pozastavit zaseknutá stahování",
+  "next.rules.template.tag-failed-uploads": "Označit neúspěšná odesílání",
+  "next.rules.try.noMatch": "Žádná shoda",
+  "next.rules.try.held": "Čeká na fakta",
+  "next.rules.try.failed.TIME_LIMIT": "Trvalo příliš dlouho",
+  "next.rules.try.failed.RUNTIME": "Chyba pravidla",
+  "next.rules.try.failed.OUTPUT": "Neplatný výsledek",
+  "next.rules.try.failed.INPUT_TOO_LARGE": "Příliš velký vstup",
+  "next.rules.list.none": "Žádná pravidla",
+  "next.rules.tab.actions": "Protokol akcí",
+  "next.rules.tab.revisions": "Revize",
+  "next.rules.actionsPerRun": "Akcí na jeden běh",
+  "next.rules.check": "Zkontrolovat",
+  "next.rules.checked": "Nebyly nalezeny žádné chyby",
+  "next.rules.definition": "Podmínky a akce",
+  "next.rules.delete": "Smazat pravidlo",
+  "next.rules.reload": "Načíst znovu",
+  "next.rules.gone": "Toto pravidlo už neexistuje.",
+  "next.rules.outOfDate": "Tato stránka je zastaralá. Načtěte ji znovu.",
+  "next.rules.revision": "Revize",
+  "next.rules.revisionGone": "Tato revize už není uchována.",
+  "next.rules.template.blank": "Prázdné pravidlo",
+  "next.rules.try.run": "Vyzkoušet",
+  "next.rules.try.jobId": "ID stahování",
+  "next.rules.try.noSuchJob": "Takové stahování neexistuje",
+  "next.rules.health.HEALTHY": "V pořádku",
+  "next.rules.health.REFUSED": "Obsahuje chyby",
+  "next.rules.noForm.writtenAsText": "Napsáno v Rego",
+  "next.rules.noForm.unknownVersion": "Formulář z jiné verze",
+  "next.rules.noForm.unreadable": "Formulář nelze přečíst",
+  "next.rules.reason.NO_TRACKER_ANSWER": "Tracker neodpověděl",
+  "next.rules.reason.NOT_READ": "Zatím nenačteno",
+  "next.rules.outputProblem.WRONG_KIND": "Nesprávný druh hodnoty",
+  "next.rules.outputProblem.REFUSED": "Nepřijato",
+  "next.refusal.RULE_REVISION_MOVED": "Pravidlo bylo od otevření změněno.",
+  "next.refusal.RULE_MATCHES_MOVED":
+    "Počet shod se změnil z {{given}} na {{found}}.",
+  "next.refusal.RULE_REFUSED": "Pravidlo obsahuje chyby.",
+  "next.refusal.RULE_FORM_REFUSED": "Formulář obsahuje chyby.",
+  "next.refusal.RULE_FORM_TOO_LARGE": "Formulář je příliš velký.",
+  "next.refusal.RULE_TEXT_TOO_LARGE": "Text pravidla je příliš velký.",
+  "next.refusal.RULE_FIELD_UNKNOWN":
+    "Pravidlo čte pole, které tento server nemá.",
+  "next.refusal.RULE_NAME_TAKEN": "Tento název už má jiné pravidlo.",
+  "next.refusal.RULE_NAME_INVALID": "Tento název nelze použít.",
+  "next.refusal.RULE_LIMIT_REACHED": "Další pravidla nelze přidat.",
+  "next.refusal.RULE_REVISIONS_EXHAUSTED": "Pravidlo už nelze znovu uložit.",
+  "next.refusal.RULE_POSITION_INVALID": "Pravidlo tam nelze přesunout.",
+  "next.refusal.RULES_UNAVAILABLE":
+    "Pravidla nejsou na tomto serveru dostupná.",
+  "next.rules.health.FAILING": "Selhává",
+  "next.settings.panel.rules": "Pravidla",
+  "next.webhooks.title": "Webhooky",
+  "next.webhooks.deliveries": "Doručení",
+  "next.webhooks.add": "Přidat webhook",
+  "next.webhooks.edit": "Upravit webhook",
+  "next.webhooks.remove": "Odebrat webhook",
+  "next.webhooks.removeConfirm": "Odebrat {{name}}?",
+  "next.webhooks.empty": "Žádné webhooky.",
+  "next.webhooks.events": "Události",
+  "next.webhooks.eventName.JOB_ADDED": "Stahování přidáno",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "Všechny soubory staženy",
+  "next.webhooks.eventName.JOB_FINISHED": "Stahování dokončeno",
+  "next.webhooks.eventName.JOB_DELETED": "Stahování odebráno",
+  "next.webhooks.eventName.URL_COMPLETED": "Odkaz zpracován",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "Soubor stažen",
+  "next.webhooks.eventName.NZB_ADDED": "NZB přidáno",
+  "next.webhooks.eventName.NZB_NAMED": "NZB pojmenováno",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB staženo",
+  "next.webhooks.eventName.NZB_MARKED": "NZB označeno",
+  "next.webhooks.eventName.NZB_DELETED": "NZB odebráno",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent přidán",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent stažen",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent označen",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent odebrán",
+  "next.webhooks.eventName.SEEDING_FINISHED": "Seedování dokončeno",
+  "next.webhooks.eventName.SEEDING_STOPPED": "Seedování zastaveno",
+  "next.webhooks.eventName.QUOTA_NORMAL": "Kvóta: běžná rychlost",
+  "next.webhooks.eventName.QUOTA_TRICKLE": "Kvóta: snížená rychlost",
+  "next.webhooks.eventName.QUOTA_STOPPED": "Kvóta: zastaveno",
+  "next.webhooks.eventName.ROUTE_UP": "Trasa funguje",
+  "next.webhooks.eventName.ROUTE_DOWN": "Trasa nefunguje",
+  "next.webhooks.eventGroup.jobs": "Úlohy",
+  "next.webhooks.eventGroup.usenet": "Usenet",
+  "next.webhooks.eventGroup.torrents": "Torrenty",
+  "next.webhooks.eventGroup.quota": "Kvóta",
+  "next.webhooks.eventGroup.routes": "Trasy",
+  "next.webhooks.lastDelivery": "Poslední doručení",
+  "next.webhooks.method": "Metoda",
+  "next.webhooks.addressSealed": "Uloženou adresu nelze přečíst.",
+  "next.webhooks.notFound": "Tento webhook už neexistuje.",
+  "next.webhooks.body": "Tělo",
+  "next.webhooks.bodyTemplate": "Šablona",
+  "next.webhooks.contentType": "Typ obsahu",
+  "next.webhooks.contentType.JSON": "JSON",
+  "next.webhooks.contentType.FORM": "Formulář",
+  "next.webhooks.contentType.TEXT": "Prostý text",
+  "next.webhooks.headers": "Hlavičky",
+  "next.webhooks.headerName": "Název hlavičky",
+  "next.webhooks.headerValue": "Hodnota hlavičky",
+  "next.webhooks.addHeader": "Přidat hlavičku",
+  "next.webhooks.signingSecret": "Podpisový klíč",
+  "next.webhooks.generateSecret": "Vygenerovat",
+  "next.webhooks.showSecret": "Zobrazit klíč",
+  "next.webhooks.hideSecret": "Skrýt klíč",
+  "next.webhooks.copySecret": "Kopírovat klíč",
+  "next.webhooks.facts": "Fakta",
+  "next.webhooks.factList": "Seznam",
+  "next.webhooks.factSomeEvents": "Jen některé události",
+  "next.webhooks.sampleEvent": "Ukázková událost",
+  "next.webhooks.send": "Odeslat test",
+  "next.webhooks.sending": "Odesílání…",
+  "next.webhooks.sendAgain": "Odeslat znovu",
+  "next.webhooks.webhook": "Webhook",
+  "next.webhooks.event": "Událost",
+  "next.webhooks.httpStatus": "Stav HTTP",
+  "next.webhooks.noDeliveries": "Žádná doručení.",
+  "next.webhooks.outcome.WAITING_FOR_ROUTE": "Čeká na trasu",
+  "next.webhooks.outcome.RETRYING": "Zkouší se znovu",
+  "next.webhooks.outcome.DROPPED": "Zahozeno",
+  "next.webhooks.failure.HTTP_STATUS": "HTTP {{status}}",
+  "next.webhooks.failure.BAD_ADDRESS": "Neplatná adresa",
+  "next.webhooks.failure.MESSAGE_TOO_LONG": "Zpráva je příliš dlouhá",
+  "next.webhooks.failure.SECRET_SEALED": "Uložený klíč nelze přečíst",
+  "next.webhooks.failure.QUEUE_FULL": "Příliš mnoho čekajících doručení",
+  "next.webhooks.failure.EXPIRED": "Nedoručeno včas",
+  "next.webhooks.failure.INTERNAL": "Zprávu nelze zapsat",
+  "next.webhooks.template.TOO_LONG": "Šablona je delší než {{limit}} bajtů.",
+  "next.webhooks.template.TOO_MANY_TOKENS":
+    "Šablona má více než {{limit}} faktů.",
+  "next.webhooks.template.TOO_MANY_FILTERS":
+    "Tento fakt má více než {{limit}} filtrů.",
+  "next.webhooks.template.UNMATCHED_OPEN":
+    "Tato složená závorka není uzavřená.",
+  "next.webhooks.template.UNMATCHED_CLOSE":
+    "Tato složená závorka nic neuzavírá.",
+  "next.webhooks.template.EMPTY_NAME": "Chybí název faktu.",
+  "next.webhooks.template.BAD_PADDING": "Doplnění není číslo.",
+  "next.webhooks.template.PADDING_TOO_WIDE": "Doplnění je širší než {{limit}}.",
+  "next.webhooks.template.UNKNOWN_FILTER": "Neznámý filtr.",
+  "next.webhooks.template.BAD_FILTER_ARGUMENT":
+    "Hodnota pro {{filter}} není platná.",
+  "next.webhooks.template.FILTER_ARGUMENT_TOO_LARGE":
+    "{{filter}} přijímá nejvýše {{limit}}.",
+  "next.webhooks.template.JSON_LIST_NOT_LAST":
+    "json_list musí být poslední filtr.",
+  "next.webhooks.template.BAD_GUARD":
+    "Volitelná skupina potřebuje před dvojtečkou název faktu.",
+  "next.webhooks.template.NESTED_GROUP":
+    "Volitelná skupina nemůže obsahovat další.",
+  "next.webhooks.template.GROUP_ALTERNATIVE":
+    "Volitelná skupina nemůže mít alternativu.",
+  "next.webhooks.template.UNKNOWN_NAME": "Neznámý fakt: {{name}}",
+  "next.webhooks.template.PADDING_ON_LIST": "Seznam nelze doplnit na šířku.",
+  "next.webhooks.template.LIST_FILTER_ON_TEXT":
+    "{{filter}} funguje jen se seznamy.",
+  "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
+    "json_list funguje jen v JSON.",
+  "next.webhooks.header.EMPTY_NAME": "Zadejte název hlavičky.",
+  "next.webhooks.header.NAME_TOO_LONG":
+    "Název hlavičky je delší než {{limit}} bajtů.",
+  "next.webhooks.header.NAME_LINE_BREAK":
+    "Název hlavičky obsahuje zalomení řádku.",
+  "next.webhooks.header.NAME_NOT_TOKEN":
+    "Název hlavičky obsahuje nepovolený znak.",
+  "next.webhooks.header.SET_BY_SENDER": "Tuto hlavičku nastavuje Weaver.",
+  "next.webhooks.header.VALUE_TOO_LONG":
+    "Hodnota hlavičky je delší než {{limit}} bajtů.",
+  "next.webhooks.header.VALUE_LINE_BREAK":
+    "Hodnota hlavičky obsahuje zalomení řádku.",
+  "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII":
+    "Hodnota hlavičky obsahuje nepovolený znak.",
+  "next.webhooks.header.DUPLICATE": "Tato hlavička je uvedena dvakrát.",
+  "next.webhooks.header.TOO_MANY":
+    "Webhook může mít nejvýše {{limit}} hlaviček.",
+  "next.webhooks.header.VALUE_MISSING": "Zadejte hodnotu hlavičky.",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "Webhook {{webhook}} používá trasu tohoto kanálu.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Tento webhook už neexistuje.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED":
+    "Může existovat nejvýše {{limit}} webhooků.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Zadejte název.",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "Název je delší než {{limit}} znaků.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Vyberte alespoň jednu událost.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "Weaver událost {{event}} nikdy nevyvolá.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Tato trasa už neexistuje.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "Šablona není platná.",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "Zadejte platnou adresu HTTP nebo HTTPS.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Hlavička není platná.",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "Uživatelské jméno nesmí obsahovat dvojtečku ani řídicí znak.",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "Uživatelské jméno nebo heslo je delší než {{limit}} bajtů.",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "Podpisový klíč musí mít po dekódování z base64 {{minimum}} až {{maximum}} bajtů.",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "Zapište podpisový klíč v base64, s předponou whsec_ nebo bez ní.",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "Webhooky se neukládají, dokud je šifrovací klíč jen v paměti. Nastavte úložiště klíčů nebo proměnnou WEAVER_ENCRYPTION_KEY.",
+  "next.oidc.reason.unknown": "Přihlášení se nezdařilo.",
+  "next.oauth.apps": "Připojené aplikace",
+  "next.oauth.empty": "Žádné připojené aplikace.",
+  "next.oauth.host": "Hostitel",
+  "next.oauth.linked": "Propojeno",
+  "next.oauth.access": "Úroveň přístupu",
+  "next.oauth.revokeTitle": "Odvolat aplikaci",
+  "next.oauth.revokeBody": "{{name}} ztratí přístup k Weaveru.",
+  "next.oauth.allow": "Povolit",
+  "next.oauth.deny": "Zamítnout",
+  "next.oauth.unknownApp": "Tato aplikace není ve Weaveru zaregistrovaná.",
+  "next.oauth.addressMismatch":
+    "Návratová adresa aplikace není zaregistrovaná.",
+  "next.oauth.failed": "Weaver nemohl aplikaci odpovědět.",
+  "next.oidc.title": "Jednotné přihlášení",
+  "next.oidc.on": "Zapnuto",
+  "next.oidc.off": "Vypnuto",
+  "next.oidc.provider": "Poskytovatel",
+  "next.oidc.setUp": "Nastavit poskytovatele",
+  "next.oidc.edit": "Upravit poskytovatele",
+  "next.oidc.remove": "Odebrat poskytovatele",
+  "next.oidc.removeBody":
+    "Odebrat {{name}}? Všichni, kdo se přes něj přihlásili, budou odhlášeni.",
+  "next.oidc.account": "Povolený účet",
+  "next.oidc.useMyAccount": "Použít můj účet",
+  "next.oidc.callbackAddress": "Adresa zpětného volání",
+  "next.oidc.logoutAddress": "Adresa pro odhlášení od poskytovatele",
+  "next.oidc.copyAddress": "Kopírovat adresu",
+  "next.oidc.enabled": "Povolit přihlášení přes tohoto poskytovatele",
+  "next.oidc.displayName": "Název",
+  "next.oidc.issuer": "Vydavatel",
+  "next.oidc.clientId": "ID klienta",
+  "next.oidc.clientSecret": "Tajný klíč klienta",
+  "next.oidc.saved": "Uloženo",
+  "next.oidc.caCertificate": "Certifikát CA",
+  "next.oidc.caRemove": "Odebrat uložený certifikát",
+  "next.oidc.extraScopes": "Další rozsahy",
+  "next.oidc.access": "Kdo se smí přihlásit",
+  "next.oidc.requiredGroup": "Požadovaná skupina",
+  "next.oidc.groupsClaim": "Claim se skupinami",
+  "next.oidc.providerOnly": "Vypnout přihlášení heslem",
+  "next.oidc.test": "Otestovat poskytovatele",
+  "next.oidc.testing": "Testování…",
+  "next.oidc.testOk": "Poskytovatel funguje.",
+  "next.login.withProvider": "Přihlásit se přes {{name}}",
+  "next.login.passwordOff": "Přihlášení heslem je vypnuté.",
+  "next.login.code": "Jednorázový kód",
+  "next.login.recoveryCode": "Obnovovací kód",
+  "next.login.useRecovery": "Použít obnovovací kód",
+  "next.login.useCode": "Použít jednorázový kód",
+  "next.login.codeInvalid": "Tento kód není platný.",
+  "next.login.withPasskey": "Přihlásit se přístupovým klíčem",
+  "next.login.passkeyRefused": "Tento přístupový klíč nebyl přijat.",
+  "next.codes.title": "Jednorázové kódy",
+  "next.codes.turnOn": "Zapnout",
+  "next.codes.authenticator": "Ověřovací aplikace",
+  "next.codes.secret": "Tajný klíč",
+  "next.codes.qr": "QR kód",
+  "next.codes.recovery": "Obnovovací kódy",
+  "next.codes.left": "Zbývá: {{count}}",
+  "next.codes.regenerate": "Nové obnovovací kódy",
+  "next.codes.regenerateBody": "Současné obnovovací kódy přestanou fungovat.",
+  "next.codes.turnOffBody": "Přihlášení vyžaduje jen heslo.",
+  "next.passkeys.title": "Přístupové klíče",
+  "next.passkeys.empty": "Žádné přístupové klíče.",
+  "next.passkeys.add": "Přidat přístupový klíč",
+  "next.passkeys.added": "Přidáno",
+  "next.passkeys.renameTitle": "Přejmenovat přístupový klíč",
+  "next.passkeys.removeTitle": "Odebrat přístupový klíč",
+  "next.passkeys.removeBody": "{{name}} se už nebude moci použít k přihlášení.",
+  "next.passkeys.duplicate": "Tento přístupový klíč je už přidán.",
+  "next.passkeys.notUsed": "Požadavek na přístupový klíč nebyl dokončen.",
+  "next.networking.signInProvider": "Poskytovatel přihlášení",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Jednotné přihlášení je vypnuté.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Přihlášení bylo spuštěno z jiného webu.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "Platnost přihlášení vypršela. Zkuste to znovu.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Nastavení poskytovatele se během přihlášení změnilo. Zkuste to znovu.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Tento účet se nesmí přihlásit.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Tento účet není v požadované skupině.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Poskytovatel pro tento účet neposlal žádné skupiny.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Poskytovatel poslal skupiny v podobě, kterou Weaver neumí přečíst.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Poskytovatel poslal příliš mnoho skupin.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Potvrďte své heslo a zkuste to znovu.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Vaše relace skončila dřív, než byl účet propojen.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Příliš mnoho pokusů. Zkuste to později.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver nemohl přihlášení dokončit.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Zadejte název o délce nejvýše 64 znaků.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG":
+    "Některé nastavení je příliš dlouhé.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Zadejte požadovanou skupinu nebo povolený účet.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Před vypnutím hesla se přihlaste přes poskytovatele.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID": "Vydavatel není platná adresa HTTPS.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "ID klienta není platné.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Tajný klíč klienta chybí nebo není platný.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Adresa zpětného volání není platná.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Některý rozsah není platný.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claim se skupinami není platný.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Certifikát CA nelze přečíst.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Poskytovatel není dosažitelný.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Poskytovatel neodpověděl včas.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Certifikát poskytovatele není důvěryhodný.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Adresa poskytovatele není povolená.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE": "Poskytovatel není dostupný.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Poskytovatel odpověděl chybou.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Odpověď poskytovatele je příliš velká.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Odpověď poskytovatele nelze přečíst.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Dokument discovery poskytovatele není platný.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Poskytovatel uvádí jiného vydavatele.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Poskytovateli chybí funkce, kterou Weaver potřebuje.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Podpisové klíče poskytovatele nejsou platné.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN": "Poskytovatel podepsal neznámým klíčem.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Zpětné volání poskytovatele není platné.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Přihlášení nepatří tomuto prohlížeči. Zkuste to znovu.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Zpětné volání poskytovatele neuvádí vydavatele.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Zpětné volání přišlo od jiného vydavatele.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Poskytovatel přihlášení odmítl.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Poskytovatel odmítl klienta. Zkontrolujte ID a tajný klíč klienta.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Odpověď poskytovatele s tokenem není platná.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED": "Token poskytovatele nelze přečíst.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Token poskytovatele má nepodporovanou hlavičku.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Poskytovatel poslal nesprávný typ tokenu.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Token poskytovatele používá nepovolený algoritmus.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Token poskytovatele má neplatný podpis.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Token poskytovatele uvádí jiného vydavatele.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Token poskytovatele je určen jiné aplikaci.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Token poskytovatele byl vydán jiné aplikaci.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Platnost tokenu poskytovatele vypršela. Zkontrolujte oboje hodiny.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Token poskytovatele ještě neplatí. Zkontrolujte oboje hodiny.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Token poskytovatele je příliš starý. Zkontrolujte oboje hodiny.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "V tokenu poskytovatele chybí povinný claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Token poskytovatele obsahuje neplatný claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Token poskytovatele patří k jinému přihlášení. Zkuste to znovu.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Tokeny poskytovatele k sobě nepatří.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Údaje o uživateli od poskytovatele patří jinému účtu.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Údaje o uživateli od poskytovatele mají nepodporovaný formát.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver nemohl vytvořit bezpečné přihlášení.",
+  "next.settings.panel.devices": "Zařízení a aplikace",
+  "next.devices.allow": "Povolit další zařízení",
+  "next.devices.app": "Aplikace · {{access}}",
+  "next.devices.scope.read": "Čtení",
+  "next.devices.scope.control": "Ovládání",
+  "next.devices.scope.admin": "Správa",
+  "next.devices.address": "Adresa",
+  "next.devices.newCode": "Nový kód za {{time}}",
+  "next.devices.timeLeft": "Zbývající čas pro tento kód",
+  "next.devices.qr": "Párovací kód jako QR kód",
+  "next.devices.noNetwork": "Žádná síť",
+  "next.devices.failed": "Nepodařilo se to. Zkuste to znovu.",
+  "next.devices.restartFailed":
+    "Weaver se nerestartoval. Změna se projeví při příštím spuštění.",
+  "next.devices.platform.androidPhone": "Telefon s Androidem",
+  "next.devices.platform.androidTablet": "Tablet s Androidem",
+  "next.devices.platform.windows": "Počítač s Windows",
+  "next.devices.platform.linux": "Počítač s Linuxem",
+  "next.devices.platform.other": "Jiné zařízení",
+  "next.pair.code": "Kód",
+  "next.pair.submit": "Spárovat",
+  "next.pair.wrong": "Nesprávný kód",
+  "next.pair.paused": "Párování pozastaveno · {{time}}",
+  "next.pair.closed": "Na televizi není zobrazen žádný kód.",
+  "next.pair.off": "Další zařízení nejsou povolena.",
+  "next.pair.full": "Je spárováno příliš mnoho zařízení.",
+  "next.pair.failed": "Párování se nezdařilo. Zkuste to znovu.",
+  "next.devices.platform.iphone": "iPhone",
+  "next.devices.platform.ipad": "iPad",
+  "next.devices.platform.mac": "Mac",
+
+  // SMB shares
+  "next.shares.smbShare": "Sdílená složka SMB",
+  "next.shares.add": "Přidat sdílenou složku",
+  "next.shares.remove": "Odebrat sdílenou složku",
+  "next.shares.removeBody": "Odebrat {{name}}?",
+  "next.shares.empty": "Žádné sdílené složky SMB",
+  "next.shares.share": "Sdílená složka",
+  "next.shares.encryption": "Vyžadovat šifrování",
+  "next.shares.verify": "Ověřovat nahrané soubory",
+  "next.shares.domain": "Doména",
+  "next.shares.findServers": "Najít servery",
+  "next.shares.chooseShare": "Vybrat sdílenou složku",
+  "next.shares.searching": "Hledání…",
+  "next.shares.noServers": "Nenalezeny žádné servery",
+  "next.shares.noShares": "Nenalezeny žádné sdílené složky",
+  "next.shares.saved": "Uložené",
+  "next.shares.onNetwork": "V síti",
+  "next.shares.searchingMark": "Hledání",
+  "next.shares.enterAddress": "Zadat adresu",
+  "next.shares.shares": "Sdílené složky",
+  "next.shares.signedIn": "Přihlášeno",
+  "next.shares.signInRefused": "Přihlášení odmítnuto",
+  "next.shares.sendTo": "Odeslat do",
+  "next.shares.dropped": "Dalších neuvedených: {{count}}",
+  "next.shares.room": "Volno {{free}} z {{total}}",
+  "next.shares.outcome.OK": "Sdílená složka odpověděla",
+  "next.shares.outcome.ROUTE_DOWN": "Trasa je mimo provoz",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "Trasa vede přes proxy, která nemůže prohledat místní síť",
+  "next.shares.outcome.SOCKET_REFUSED": "Systém odmítl hledání přidělit soket",
+  "next.shares.outcome.SHARE_UNREACHABLE": "Server neodpovídá",
+  "next.shares.outcome.SHARE_FULL": "Sdílená složka je plná",
+  "next.shares.outcome.QUOTA_FULL": "Kvóta účtu je vyčerpaná",
+  "next.shares.outcome.SHARE_BUSY": "Sdílená složka je zaneprázdněná",
+  "next.shares.outcome.SIGN_IN_REFUSED": "Server odmítl přihlášení",
+  "next.shares.outcome.SESSION_REFUSED": "Server odmítl relaci",
+  "next.shares.outcome.ACCESS_DENIED": "Účet nesmí sdílenou složku používat",
+  "next.shares.outcome.WRITE_REFUSED": "Účet nesmí do sdílené složky zapisovat",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Server nenabízí šifrování",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Server vyžaduje šifrování, k němuž je potřeba účet",
+  "next.shares.outcome.SHARE_NOT_FOUND": "Server takovou sdílenou složku nemá",
+  "next.shares.outcome.TAMPERED": "Odpovědi serveru neprošly kontrolou podpisu",
+  "next.shares.outcome.PROTOCOL_ERROR": "Server porušil protokol SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH": "Server odepřel přístup k {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "Kategorie už do této sdílené složky neodesílá",
+  "next.shares.failure.NAME_INVALID":
+    "Sdílená složka nemůže tento název uložit",
+  "next.shares.failure.VERIFY_FAILED":
+    "Soubor ve sdílené složce se liší od souboru úlohy",
+  "next.shares.failure.LOCAL_READ":
+    "Soubor na počítači s Weaverem nelze přečíst",
+  "next.shares.failure.UNEXPECTED_STATUS": "Server odpověděl neočekávaně",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Ve sdílené složce chybí soubor nebo složka",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Tento název má ve sdílené složce jiný soubor",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Ve sdílené složce je soubor tam, kam patří složka",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Ve sdílené složce je složka tam, kam patří soubor",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Složka ve sdílené složce není prázdná",
+  "next.shares.failure.LINKS_UNSUPPORTED": "Server nepodporuje pevné odkazy",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Server nepodporuje kopírování souborů",
+  "next.shares.failure.DIFFERENT_SHARE": "Cesty jsou na různých svazcích",
+  "next.shares.failure.TOO_LARGE": "Soubor je pro server příliš velký",
+  "next.shares.failure.RESUME_REFUSED": "V nahrávání nelze pokračovat",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Uloženou pozici nahrávání nelze přečíst",
+  "next.shares.failure.IS_A_LINK":
+    "Ve sdílené složce je odkaz tam, kam patří soubor",
+  "next.shares.failure.SHORT_WRITE": "Server zapsal méně dat, než dostal",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Server nepodporuje vynucený zápis souborů na disk",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Sdílená složka nepodporuje řídké soubory",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Server nepodporuje rezervaci místa",
+  "next.refusal.NAME_TAKEN": "Tento název je už obsazený.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Zadejte název.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Zadejte server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Zadejte jen název nebo adresu serveru.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Port musí být mezi 1 a 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Zadejte sdílenou složku.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Název sdílené složky nesmí obsahovat lomítko.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Zadejte uživatelské jméno.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Sdílená složka už neexistuje.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Kategorie {{category}} odesílá své úlohy do této sdílené složky.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Heslo se nepodařilo uložit.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Uložené heslo se nepodařilo přečíst.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Složka ve sdílené složce není platná.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Vyberte uloženou sdílenou složku, nebo server, ne obojí.",
 };

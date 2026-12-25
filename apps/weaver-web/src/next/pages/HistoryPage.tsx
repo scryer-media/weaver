@@ -2,7 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useShortPhone } from "@/lib/android-layout";
-import { memo, useCallback, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useMutation, useQuery } from "urql";
 import {
@@ -17,7 +24,9 @@ import {
   normalizeGraphqlTimestamp,
   type JobProtocol,
 } from "@/lib/job-types";
+import { copyText } from "@/lib/clipboard";
 import { saveBlobAsDownload } from "@/lib/download";
+import { jobFailureText, type ShareSendFailure } from "@/lib/smb-shares";
 import { cn } from "@/lib/utils";
 import { statusToken } from "@/lib/status-tokens";
 import {
@@ -30,6 +39,7 @@ import {
 } from "../components/chrome";
 import { BulkBar, BulkButton, BulkCluster } from "../components/BulkBar";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { useContextMenu, type MenuPoint } from "../components/ContextMenu";
 import { ArchivePasswordDialog } from "../components/ArchivePassword";
 import { Pagination } from "../components/Pagination";
 import { PhonePanel, PhoneRow, PhoneSearch } from "../components/phone-panel";
@@ -75,10 +85,23 @@ import {
   formatDayLabel,
   formatElapsed,
   formatSize,
+  formatWhen,
   splitSpeed,
   startOfDay,
 } from "../data/format";
-import { WV } from "../data/palette";
+import { statusColor, WV } from "../data/palette";
+import { onTv } from "../components/tv-frame";
+import {
+  isPageIndex,
+  leaveFromRow,
+  TvEmpty,
+  TvLine,
+  TvList,
+  TvPager,
+  TvTabs,
+  useKeptState,
+  useReturnToRow,
+} from "../components/tv-page";
 import { countLabel } from "../i18n/labels";
 import { useStatusLabel } from "../data/status";
 import { jobIds, testIds } from "@/next/testids";
@@ -90,6 +113,7 @@ import {
   TagFilterBlock,
   type ProtocolFacet,
 } from "../shell/rail-blocks";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import { useTorrentsShown } from "../data/use-torrents-shown";
 import { TagChips } from "../components/Tags";
 import {
@@ -110,6 +134,11 @@ import {
   rowArchives,
   type HistoryRowOperation,
 } from "../data/history-archive";
+import {
+  historyRowMenu,
+  historySelectionMenu,
+  type HistoryMenuLabels,
+} from "../data/history-menu";
 import { useArchiveHistory } from "../data/use-archive-history";
 import { useHistoryLiveRefresh } from "../data/use-history-live-refresh";
 
@@ -148,7 +177,10 @@ const SEARCH_SETTLE_MS = 300;
 const NO_COUNTS = { all: 0, success: 0, failure: 0 };
 const NO_VOLUMES: StorageVolume[] = [];
 
-type TabId = "all" | "success" | "failure";
+const TAB_IDS = ["all", "success", "failure"] as const;
+type TabId = (typeof TAB_IDS)[number];
+const isTabId = (kept: unknown): kept is TabId =>
+  TAB_IDS.some((id) => id === kept);
 type SortId = "newest" | "largest" | "integrity";
 
 const SORT_OPTIONS: {
@@ -192,6 +224,7 @@ interface HistoryRow {
   originalTitle: string;
   status: string;
   error: string | null;
+  failure: ShareSendFailure | null;
   totalBytes: number;
   downloadedBytes: number;
   health: number;
@@ -209,6 +242,12 @@ interface HistoryRow {
 interface ConfirmTargets {
   ids: number[];
   note: string;
+}
+
+/** The entries a redownload or a reprocess waits on a password for. */
+interface RetryTargets {
+  action: "redownload" | "reprocess";
+  ids: readonly number[];
 }
 
 interface HistoryPageResponse {
@@ -291,16 +330,17 @@ export function HistoryPage() {
     "refreshHistoryCount",
   );
 
-  const [tab, setTab] = useState<TabId>("all");
+  const [tab, setTab] = useKeptState<TabId>("tab", "all", isTabId);
   const [sort, setSort] = useState<SortId>("newest");
   const [sortOpen, setSortOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useKeptState("page", 0, isPageIndex);
   const [pageSize, setPageSize] = useState<number>(50);
   const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set());
   const [facets, setFacets] = useState<ReadonlySet<string>>(NO_FACETS);
   const [tag, setTag] = useState<string | null>(null);
   const torrentsOn = useTorrentsShown();
+  const scripts = useScriptsOffered();
   const [pickedProtocol, setProtocol] = useState<ProtocolFacet>(null);
   // The protocol filter is torrent-only: while it is hidden it filters nothing.
   const protocol = torrentsOn ? pickedProtocol : null;
@@ -312,13 +352,21 @@ export function HistoryPage() {
     null,
   );
   const [archiveError, setArchiveError] = useState<string | null>(null);
-  const [retryAction, setRetryAction] = useState<
-    "redownload" | "reprocess" | null
-  >(null);
+  const [retry, setRetry] = useState<RetryTargets | null>(null);
   const [report, setReport, reportId] = useReport();
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const midnight = useStartOfToday();
+  // The TV app's lines open their job, and focus comes back to the line.
+  const tv = onTv();
+  const goTo = useNavigate();
+  const openLine = useCallback(
+    (id: number) => {
+      leaveFromRow(testIds.historyRow(id));
+      void goTo(`/jobs/${id}`);
+    },
+    [goTo],
+  );
   // `?since=<epoch seconds>` keeps only jobs finished from then on; the
   // Overview's finished-today count links here with today's midnight.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -334,7 +382,7 @@ export function HistoryPage() {
       next.delete("since");
       return next;
     });
-  }, [setSearchParams]);
+  }, [setPageIndex, setSearchParams]);
   const search = useDebouncedValue(query.trim(), SEARCH_SETTLE_MS);
   // A new search starts from its first page, once it is the search in force.
   const [searchedFor, setSearchedFor] = useState(search);
@@ -397,10 +445,12 @@ export function HistoryPage() {
         },
       },
       context: TAG_CONTEXT,
+      // The TV app draws none of its figures.
+      pause: tv,
     });
   const [{ data: systemInfo }] = useQuery<{
     systemInfo: { configuredStorage: StorageVolume[] };
-  }>({ query: STORAGE_VOLUMES_QUERY });
+  }>({ query: STORAGE_VOLUMES_QUERY, pause: tv });
 
   const [, redownloadJob] = useMutation(REDOWNLOAD_JOB_MUTATION);
   const [, reprocessJob] = useMutation(REPROCESS_JOB_MUTATION);
@@ -414,7 +464,8 @@ export function HistoryPage() {
   const pageCount = Math.max(1, Math.ceil(totalCount / pageSize));
 
   // A filter that shrinks the set can leave the page index past the end.
-  const clampedPage = Math.min(pageIndex, pageCount - 1);
+  const clampedPage =
+    page === undefined ? pageIndex : Math.min(pageIndex, pageCount - 1);
   if (clampedPage !== pageIndex) {
     setPageIndex(clampedPage);
   }
@@ -440,6 +491,7 @@ export function HistoryPage() {
     deletesActive: deletes.active,
   });
   const rows = deletes.rows;
+  useReturnToRow(tv && rows.length > 0);
   const lockedIds = useMemo(
     () =>
       new Set(
@@ -548,16 +600,18 @@ export function HistoryPage() {
     });
   };
 
-  const runOnPicked = async (
+  // The bulk actions and a row's own run this, with the picked ids or the row's.
+  const runOnEntries = async (
+    ids: readonly number[],
     kind: "requeued" | "rerun",
     run: (id: number) => Promise<{ error?: unknown }>,
   ) => {
-    const ids = [...picked];
     setBusy(true);
     const results = await Promise.all(ids.map((id) => run(id)));
     const failures = results.filter((result) => result.error).length;
     setBusy(false);
-    setPicked(new Set());
+    const ran = new Set(ids);
+    setPicked((current) => new Set([...current].filter((id) => !ran.has(id))));
     setReport(
       failures === 0
         ? countLabel(t, `next.completed.bulk.${kind}`, ids.length, {
@@ -624,34 +678,57 @@ export function HistoryPage() {
 
   const actionsBusy = busy || deletes.accepting;
 
+  const askDelete = (ids: number[], note: string) => {
+    setDeleteError(null);
+    setConfirmDelete({ ids, note });
+  };
+  const askArchive = (ids: number[], note: string) => {
+    setArchiveError(null);
+    setConfirmArchive({ ids, note });
+  };
+  const rerunScripts = (ids: readonly number[]) =>
+    void runOnEntries(ids, "rerun", (id) => rerunPostProcessing({ jobId: id }));
+
+  // What the bulk bar's buttons do, and the menu of the picked rows with them.
+  const onPicked = {
+    redownload: () => setRetry({ action: "redownload", ids: [...picked] }),
+    reprocess: () => setRetry({ action: "reprocess", ids: [...picked] }),
+    rerunScripts: () => rerunScripts([...picked]),
+    archive: () =>
+      askArchive(
+        archivableIds,
+        t("bulk.selected", { count: archivableIds.length }),
+      ),
+    delete: () =>
+      askDelete([...picked], t("bulk.selected", { count: picked.size })),
+  };
+
   // One set of actions, shown in the tab row where it fits and in its own bar where it does not.
   const retryActions = (
     <>
       <BulkButton
         icon="redownload"
         disabled={actionsBusy}
-        onClick={() => {
-          setRetryAction("redownload");
-        }}
+        onClick={onPicked.redownload}
       >
         {t("next.completed.redownload")}
       </BulkButton>
       <BulkButton
         icon="reprocess"
         disabled={actionsBusy}
-        onClick={() => setRetryAction("reprocess")}
+        onClick={onPicked.reprocess}
       >
         {t("next.job.reprocess")}
       </BulkButton>
-      <BulkButton
-        icon="postProcessing"
-        disabled={actionsBusy}
-        onClick={() => {
-          void runOnPicked("rerun", (id) => rerunPostProcessing({ jobId: id }));
-        }}
-      >
-        {t("next.completed.rerunScripts")}
-      </BulkButton>
+      {scripts ? (
+        <BulkButton
+          icon="postProcessing"
+          disabled={actionsBusy}
+          onClick={onPicked.rerunScripts}
+        >
+          {t("next.completed.rerunScripts")}
+        </BulkButton>
+      ) : null}
     </>
   );
   const bulkActions = (
@@ -662,13 +739,7 @@ export function HistoryPage() {
         tone="danger"
         testId={jobIds.historyArchive}
         disabled={actionsBusy || archivableIds.length === 0}
-        onClick={() => {
-          setArchiveError(null);
-          setConfirmArchive({
-            ids: archivableIds,
-            note: t("bulk.selected", { count: archivableIds.length }),
-          });
-        }}
+        onClick={onPicked.archive}
       >
         {t("next.historyArchive.action")}
       </BulkButton>
@@ -676,13 +747,7 @@ export function HistoryPage() {
         icon="remove"
         tone="danger"
         disabled={actionsBusy}
-        onClick={() => {
-          setDeleteError(null);
-          setConfirmDelete({
-            ids: [...picked],
-            note: t("bulk.selected", { count: picked.size }),
-          });
-        }}
+        onClick={onPicked.delete}
       >
         {t("action.delete")}
       </BulkButton>
@@ -757,6 +822,76 @@ export function HistoryPage() {
     listedIds,
     !fetching && data !== undefined && pageError === undefined,
   );
+
+  const contextMenu = useContextMenu();
+  const openRowMenu = (id: number, at: MenuPoint) => {
+    const row = rows.find((entry) => entry.id === id);
+    if (row === undefined) return;
+    const labels: HistoryMenuLabels = {
+      open: t("next.menu.open"),
+      redownload: t("next.completed.redownload"),
+      reprocess: t("next.job.reprocess"),
+      rerunScripts: t("next.completed.rerunScripts"),
+      copyName: t("next.menu.copyName"),
+      archive: t("next.historyArchive.action"),
+      delete: t("action.delete"),
+    };
+    // A picked row among others stands for all of them; any other row for itself.
+    if (picked.size > 1 && picked.has(id)) {
+      contextMenu.open({
+        at,
+        label: t("bulk.selected", { count: picked.size }),
+        heading: t("bulk.selected", { count: picked.size }),
+        entries: historySelectionMenu(
+          { archives: archivableIds.length > 0, scripts, busy: actionsBusy },
+          labels,
+          onPicked,
+        ),
+      });
+      return;
+    }
+    const name = formatJobReleaseName(row);
+    contextMenu.open({
+      at,
+      label: t("next.menu.actionsFor", { name }),
+      heading: name,
+      entries: historyRowMenu(
+        {
+          locked: lockedIds.has(id),
+          usenet: (row.protocol ?? "NZB") === "NZB",
+          archives: rowArchives(row),
+          deletes: rowDeletes(row),
+          scripts,
+          busy: actionsBusy,
+        },
+        labels,
+        {
+          open: () => (touch ? pane.open(id) : void navigate(`/jobs/${id}`)),
+          redownload: () => setRetry({ action: "redownload", ids: [id] }),
+          reprocess: () => setRetry({ action: "reprocess", ids: [id] }),
+          rerunScripts: () => rerunScripts([id]),
+          copyName: () =>
+            void copyText(name).then((taken) =>
+              setReport(
+                t(taken ? "next.menu.nameCopied" : "next.menu.copyFailed"),
+              ),
+            ),
+          archive: () => askArchive([id], name),
+          delete: () => askDelete([id], name),
+        },
+      ),
+    });
+  };
+  // The cards reach the menu through this, so they keep one handler while the
+  // rows and the ticks under it move.
+  const openRowMenuRef = useRef(openRowMenu);
+  useLayoutEffect(() => {
+    openRowMenuRef.current = openRowMenu;
+  });
+  const onCardMenu = useCallback(
+    (id: number, at: MenuPoint) => openRowMenuRef.current(id, at),
+    [],
+  );
   const tabs = [
     { id: "all" as const, label: t("history.filterAll"), count: counts.all },
     {
@@ -788,6 +923,55 @@ export function HistoryPage() {
     />
   );
 
+  if (tv) {
+    return (
+      <NextShell
+        title={t("next.nav.history")}
+        beforeContent={
+          <TvTabs
+            testId="history"
+            tabs={tabs}
+            active={tab}
+            onSelect={(next) => reset(() => setTab(next))}
+          />
+        }
+        afterContent={
+          <TvPager
+            pageIndex={clampedPage}
+            pageCount={pageCount}
+            pageSize={pageSize}
+            total={totalCount}
+            onPage={setPageIndex}
+          />
+        }
+        statusNote={report ?? undefined}
+        statusNoteId={reportId}
+      >
+        <TvList>
+          {rows.length === 0 ? (
+            <TvEmpty>
+              {/* "nothing finished yet" is written to follow a figure. */}
+              <p className="first-letter:uppercase">
+                {pageError?.message ??
+                  t(
+                    fetching
+                      ? "next.common.loading"
+                      : counts.all === 0
+                        ? "next.completed.nothingFinished"
+                        : "next.downloads.noMatchTitle",
+                  )}
+              </p>
+            </TvEmpty>
+          ) : (
+            rows.map((row) => (
+              <TvHistoryLine key={row.id} row={row} onSelect={openLine} />
+            ))
+          )}
+        </TvList>
+      </NextShell>
+    );
+  }
+
   return (
     <NextShell
       aside={
@@ -816,28 +1000,14 @@ export function HistoryPage() {
                   tone="danger"
                   disabled={actionsBusy || archivableIds.length === 0}
                   testId={jobIds.historyArchive}
-                  onClick={() => {
-                    setArchiveError(null);
-                    setConfirmArchive({
-                      ids: archivableIds,
-                      note: t("bulk.selected", {
-                        count: archivableIds.length,
-                      }),
-                    });
-                  }}
+                  onClick={onPicked.archive}
                 />
                 <PhoneIconButton
                   icon="remove"
                   label={t("action.delete")}
                   tone="danger"
                   disabled={actionsBusy}
-                  onClick={() => {
-                    setDeleteError(null);
-                    setConfirmDelete({
-                      ids: [...picked],
-                      note: t("bulk.selected", { count: picked.size }),
-                    });
-                  }}
+                  onClick={onPicked.delete}
                 />
                 <PhoneIconButton
                   icon="moreActions"
@@ -1180,11 +1350,6 @@ export function HistoryPage() {
                 ? t("next.common.loading")
                 : t("next.downloads.noMatchTitle")
             }
-            body={
-              fetching
-                ? t("next.completed.loadingBody")
-                : t("next.completed.noMatchBody")
-            }
           />
         ) : (
           days.map((day) =>
@@ -1207,6 +1372,7 @@ export function HistoryPage() {
                     locked={lockedIds.has(row.id)}
                     onPick={togglePicked}
                     onOpen={pane.open}
+                    onMenu={onCardMenu}
                   />
                 ))}
               </section>
@@ -1239,9 +1405,10 @@ export function HistoryPage() {
                       columns={COLUMNS}
                       selected={picked.has(row.id)}
                       onClick={() => navigate(`/jobs/${row.id}`)}
+                      onMenu={(at) => openRowMenu(row.id, at)}
                       title={[
                         formatJobReleaseName(row),
-                        row.error,
+                        jobFailureText(t, row),
                         archiveFailed,
                       ]
                         .filter(Boolean)
@@ -1328,13 +1495,9 @@ export function HistoryPage() {
                             danger
                             disabled={actionsBusy}
                             testId={jobIds.historyRowArchive(row.id)}
-                            onClick={() => {
-                              setArchiveError(null);
-                              setConfirmArchive({
-                                ids: [row.id],
-                                note: formatJobReleaseName(row),
-                              });
-                            }}
+                            onClick={() =>
+                              askArchive([row.id], formatJobReleaseName(row))
+                            }
                           />
                         ) : null}
                         {rowDeletes(row) ? (
@@ -1344,13 +1507,9 @@ export function HistoryPage() {
                             danger
                             disabled={actionsBusy}
                             testId={jobIds.historyRowDelete(row.id)}
-                            onClick={() => {
-                              setDeleteError(null);
-                              setConfirmDelete({
-                                ids: [row.id],
-                                note: formatJobReleaseName(row),
-                              });
-                            }}
+                            onClick={() =>
+                              askDelete([row.id], formatJobReleaseName(row))
+                            }
                           />
                         ) : null}
                       </div>
@@ -1396,21 +1555,25 @@ export function HistoryPage() {
         </Dialog>
       ) : null}
 
-      {retryAction ? (
+      {retry ? (
         <ArchivePasswordDialog
           title={t(
-            retryAction === "redownload"
+            retry.action === "redownload"
               ? "next.completed.redownload"
               : "next.job.reprocess",
           )}
           busy={actionsBusy}
-          onDismiss={() => setRetryAction(null)}
+          onDismiss={() => setRetry(null)}
           onConfirm={(password) => {
-            setRetryAction(null);
-            void runOnPicked("requeued", (id) =>
-              retryAction === "redownload"
-                ? redownloadJob({ id, password })
-                : reprocessJob({ id, password }),
+            setRetry(null);
+            // An entry handed to a delete or an archive meanwhile is left out.
+            void runOnEntries(
+              retry.ids.filter((id) => !lockedIds.has(id)),
+              "requeued",
+              (id) =>
+                retry.action === "redownload"
+                  ? redownloadJob({ id, password })
+                  : reprocessJob({ id, password }),
             );
           }}
         />
@@ -1460,9 +1623,58 @@ export function HistoryPage() {
         onConfirm={() => void archiveEntries(confirmArchive?.ids ?? [])}
         onDismiss={() => setConfirmArchive(null)}
       />
+      {contextMenu.menu}
     </NextShell>
   );
 }
+
+/** One finished job in the TV app: its name, how it ended, its size and when. */
+const TvHistoryLine = memo(function TvHistoryLine({
+  row,
+  onSelect,
+}: {
+  row: HistoryRow;
+  onSelect: (id: number) => void;
+}) {
+  const t = useTranslate();
+  const statusLabel = useStatusLabel();
+  const name = formatJobReleaseName(row);
+  const token = statusToken(row.status);
+  const operation = rowOperationKind(row.deleteOperation);
+  const pending = operation === "deleting" || operation === "archiving";
+  const label =
+    operation === "deleting"
+      ? t("next.completed.deleting")
+      : operation === "archiving"
+        ? t("next.historyArchive.pending")
+        : token === "completed"
+          ? t("next.completed.complete")
+          : token === "failed"
+            ? t("status.failed")
+            : statusLabel(row.status);
+  return (
+    <TvLine
+      testId={testIds.historyRow(row.id)}
+      className="h-15 text-[length:calc(var(--spacing)*4.5)]"
+      aria-label={`${name}, ${label}`}
+      onSelect={() => onSelect(row.id)}
+    >
+      <span className="min-w-0 flex-1 truncate text-wv-strong">{name}</span>
+      <span
+        className="w-32 flex-none truncate text-right font-semibold"
+        style={{ color: pending ? WV.idle : statusColor(row.status) }}
+      >
+        {label}
+      </span>
+      <span className="w-23 flex-none text-right text-[length:calc(var(--spacing)*3.75)] whitespace-nowrap text-wv-muted">
+        {formatSize(row.totalBytes)}
+      </span>
+      <span className="w-33 flex-none text-right text-[length:calc(var(--spacing)*3.75)] whitespace-nowrap text-wv-muted">
+        {formatWhen(millis(row.completedAt))}
+      </span>
+    </TvLine>
+  );
+});
 
 /**
  * One finished job at phone width: its name, its outcome with its size and
@@ -1481,6 +1693,7 @@ const HistoryCard = memo(function HistoryCard({
   locked,
   onPick,
   onOpen,
+  onMenu,
 }: {
   row: HistoryRow;
   picked: boolean;
@@ -1491,6 +1704,8 @@ const HistoryCard = memo(function HistoryCard({
   locked: boolean;
   onPick: (id: number) => void;
   onOpen: (id: number) => void;
+  /** A mouse's right click on the card. */
+  onMenu: (id: number, at: MenuPoint) => void;
 }) {
   const t = useTranslate();
   const statusLabel = useStatusLabel();
@@ -1499,6 +1714,7 @@ const HistoryCard = memo(function HistoryCard({
     selecting,
     onPick: locked ? noPick : onPick,
     onOpen,
+    onMenu,
   });
   const name = formatJobReleaseName(row);
   const token = statusToken(row.status);
@@ -1509,6 +1725,7 @@ const HistoryCard = memo(function HistoryCard({
     operation === "archiveFailed" && row.deleteOperation
       ? describeFailedArchive(t, row.deleteOperation)
       : null;
+  const failure = failed ? jobFailureText(t, row) : null;
   const elapsed = elapsedMs(row);
   return (
     <div
@@ -1577,14 +1794,17 @@ const HistoryCard = memo(function HistoryCard({
             {archiveFailed}
           </span>
         ) : null}
-        {failed && row.error ? (
+        {failure ? (
           <span className="line-clamp-2 text-[12.5px] leading-[18px] [overflow-wrap:anywhere] text-wv-error-text">
-            {row.error}
+            {failure}
           </span>
         ) : null}
       </div>
       <span
-        onPointerDown={(event) => event.stopPropagation()}
+        onPointerDown={(event) => {
+          // A right click here is still the card's.
+          if (event.button === 0) event.stopPropagation();
+        }}
         onClick={(event) => event.stopPropagation()}
         className={cn(
           "flex flex-none items-center justify-center",

@@ -22,6 +22,7 @@ use weaver_server_core::runtime::shutdown_steps::{
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, Pipeline, SchedulerHandle};
+use weaver_server_disk::store::Location;
 
 pub(crate) async fn run(
     config: Config,
@@ -35,6 +36,14 @@ pub(crate) async fn run(
     let started_at = std::time::Instant::now();
     #[cfg(target_os = "android")]
     crate::android_host::start();
+    // Listed before any script starts, and removed once the port is ours.
+    let left_over_script_dirs = {
+        let data_dir = PathBuf::from(&config.data_dir);
+        tokio::task::spawn_blocking(move || {
+            weaver_server_core::post_processing::confinement::left_over_temp_dirs(&data_dir)
+        })
+        .await?
+    };
     let mut security = RuntimeSecurityConfig::from_env()?;
     // Transitional, removed in 0.9.1: an install upgraded from a pre-0.9 data
     // directory stored no bind address because it never had to — the default
@@ -71,7 +80,8 @@ pub(crate) async fn run(
         || (db
             .get_setting(weaver_server_core::security::SETTING_INSTALL_GENERATION)?
             .as_deref()
-            == Some(weaver_server_core::security::AUTHENTICATED_INSTALL_GENERATION)
+            .and_then(weaver_server_core::security::InstallGeneration::from_stored)
+            == Some(weaver_server_core::security::InstallGeneration::Authenticated)
             && stored_revision.is_none()
             && stored_mode.is_none());
     security.apply_stored_access_policy_revision(
@@ -93,6 +103,13 @@ pub(crate) async fn run(
         db.get_setting(weaver_server_core::security::SETTING_MCP_ENABLED)?
             .as_deref(),
     );
+    #[cfg(target_os = "android")]
+    crate::android_host::open_device_session(&mut security);
+    security.apply_stored_other_devices(
+        db.get_setting(weaver_server_core::security::SETTING_OTHER_DEVICES)?
+            .as_deref(),
+    );
+    security.listen_for_other_devices();
     if let Some(reason) = security.bind_fallback.as_deref() {
         warn!(reason, "stored bind address could not be honored");
     }
@@ -110,19 +127,16 @@ pub(crate) async fn run(
             // eligibility before serving so later credential damage cannot
             // accidentally reopen first-run setup.
             db.delete_setting(weaver_server_core::auth::repository::SETUP_PENDING_SETTING_KEY)?;
-            db.set_setting(
-                weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY,
-                "configured",
-            )?;
+            db.mark_initial_setup_completed(chrono::Utc::now().timestamp())?;
             db.set_setting(
                 weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
-                weaver_server_core::security::AUTHENTICATED_POLICY_REVISION,
+                weaver_server_core::security::PolicyRevision::Authenticated.as_str(),
             )?;
         }
     } else {
         db.set_setting(
             weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
-            "legacy-v1",
+            weaver_server_core::security::PolicyRevision::Legacy.as_str(),
         )?;
         security.mark_security_configured();
     }
@@ -133,8 +147,8 @@ pub(crate) async fn run(
         );
     }
     let data_dir = PathBuf::from(&config.data_dir);
-    let intermediate_dir = PathBuf::from(config.intermediate_dir());
-    let complete_dir = PathBuf::from(config.complete_dir());
+    let intermediate_dir = Location::from_text(&config.intermediate_dir());
+    let complete_dir = Location::from_text(&config.complete_dir());
 
     // Normalize: ensure leading slash, strip trailing slashes.
     let base_url = format!("/{}", base_url.trim_matches('/'));
@@ -145,7 +159,7 @@ pub(crate) async fn run(
     };
 
     let (profile, late_classification) =
-        weaver_server_core::runtime::detect_startup_profile(&data_dir).await;
+        weaver_server_core::runtime::detect_startup_profile(&Location::local(&data_dir)).await;
     let wiring::RuntimeContext { profile, backlog } = wiring::build_runtime_context(profile);
     let system_profile = Arc::new(std::sync::RwLock::new(profile.clone()));
 
@@ -167,30 +181,45 @@ pub(crate) async fn run(
         db.clone(),
         weaver_server_core::post_processing::quota_events::QuotaEventDirs {
             data: data_dir.clone(),
-            intermediate: intermediate_dir.clone(),
-            complete: complete_dir.clone(),
+            intermediate: PathBuf::from(intermediate_dir.to_string()),
+            complete: PathBuf::from(complete_dir.to_string()),
         },
     );
     let proxy_db = db.clone();
     let runtime_handle = tokio::runtime::Handle::current();
     let proxy_policy = Arc::clone(&server_transfer_policy);
+    let allowance = weaver_server_core::HardwareProfile::resolve(config.hardware_profile, &profile)
+        .tuning(
+            &profile,
+            weaver_server_core::Reservations::webrtc(config.torrent.webrtc),
+        )
+        .i2p;
     let proxies = tokio::task::spawn_blocking(move || {
-        weaver_server_core::proxies::ProxyRuntime::with_quota_policy(
+        weaver_server_core::proxies::ProxyRuntime::with_limits(
             proxy_db,
             runtime_handle,
             Some(proxy_policy),
+            allowance,
         )
     })
     .await??;
     proxies.set_allow_private_network(security.rss_allow_private_network);
+    // Before anything raises an event, so that none goes by unsent.
+    let webhooks = {
+        let (db, proxies) = (db.clone(), proxies.clone());
+        tokio::task::spawn_blocking(move || {
+            weaver_server_api::webhooks::WebhookService::start(db, proxies)
+        })
+        .await??
+    };
     let route_events = proxies.network.route_health().map(|health| {
         weaver_server_core::post_processing::route_events::spawn_route_events(
             &health,
             db.clone(),
             weaver_server_core::post_processing::quota_events::QuotaEventDirs {
                 data: data_dir.clone(),
-                intermediate: intermediate_dir.clone(),
-                complete: complete_dir.clone(),
+                intermediate: PathBuf::from(intermediate_dir.to_string()),
+                complete: PathBuf::from(complete_dir.to_string()),
             },
         )
     });
@@ -309,6 +338,7 @@ pub(crate) async fn run(
     // Create and start the pipeline.
     let maintenance_complete_dir = complete_dir.clone();
     let disk_probe_dir = data_dir.clone();
+    let script_runtimes_dir = data_dir.clone();
     // Opened by the disk probe task below once the probe has run or been
     // skipped. Database maintenance and the free-space samplers wait on it,
     // so their first disk work does not land on top of the probe's.
@@ -347,7 +377,7 @@ pub(crate) async fn run(
     // Construction seeds the Queue globals. Replay must follow that seed so
     // accepted schedule intents cannot be overwritten by startup defaults.
     // Spawning installs the initial replay hold before the actor or intake starts.
-    let (schedule_task, schedules_replayed) =
+    let (mut schedule_task, schedules_replayed) =
         weaver_server_core::bandwidth::schedule::spawn_evaluator_with_services(
             handle.clone(),
             shared_schedules.clone(),
@@ -374,6 +404,11 @@ pub(crate) async fn run(
         Some(Arc::clone(&system_profile)),
     );
     let post_processing_executor = pipeline.post_processing_executor();
+    // The torrent client reads the rates it starts on once, here at the start,
+    // and moves bytes before the pipeline runs: the scheduled limit and split
+    // that apply now are in force by then. The rest of the first replay is
+    // waited for below, once the pipeline runs.
+    schedule_task.start_global_limits(&mut pipeline).await;
     // The torrent client starts with the server, on when the settings turn it
     // on, and runs on the pipeline's budget; one that cannot start leaves the
     // rest of the server running. A run without torrents builds no client:
@@ -504,10 +539,7 @@ pub(crate) async fn run(
         // `::ffff:127.0.0.1` that this host cannot bind should degrade to plain
         // loopback, which canonicalizing here would turn into a fatal start.
         Err(error) if !security.http_bind_address.is_loopback() => {
-            let fallback_addr = SocketAddr::new(
-                weaver_server_core::security::DEFAULT_HTTP_BIND_ADDRESS,
-                port,
-            );
+            let fallback_addr = SocketAddr::new(security.fallback_bind_address(), port);
             warn!(
                 %desired_addr,
                 %error,
@@ -534,6 +566,11 @@ pub(crate) async fn run(
             .into());
         }
     };
+    tokio::task::spawn_blocking(move || {
+        for directory in left_over_script_dirs {
+            weaver_server_core::post_processing::confinement::remove_temp_dir(&directory);
+        }
+    });
     // Scripts run on this host and call back on the address that was actually
     // bound. An address that means "every interface" is not one to connect
     // to, so loopback stands in for it.
@@ -541,6 +578,14 @@ pub(crate) async fn run(
         Ok(bound) => db.set_script_api_url(script_api_url(bound, &base_url)),
         Err(error) => warn!(%error, "could not read the bound address; scripts cannot call back"),
     }
+    // The toolchains scripts run on are known before any script starts.
+    let script_runtimes = {
+        let (data_dir, db, proxies) = (script_runtimes_dir, db.clone(), proxies.clone());
+        tokio::task::spawn_blocking(move || {
+            weaver_server_core::script_runtime_source::open_for_scripts(&data_dir, &db, proxies)
+        })
+        .await??
+    };
     // Scheduled scripts start only once the callback address is installed: the
     // evaluator's first tick launches startup jobs, and a job launched before
     // this point would run without its API address and token.
@@ -548,6 +593,21 @@ pub(crate) async fn run(
         db.clone(),
         shared_config.clone(),
     );
+    // The operator's rules judge the queue, the torrents and the uploads, all
+    // of which are there by now. A rule may start a script, so they too wait
+    // for the callback address.
+    let rules = weaver_server_rules_jobs::RulesServer::start(
+        db.clone(),
+        handle.clone(),
+        torrents.clone(),
+        Some(weaver_server_rules_jobs::Uploads {
+            posting: posting.clone(),
+            creator: Some(torrent_create.clone()),
+        }),
+        shared_config.clone(),
+    )?;
+    let starter_lists =
+        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     // Linked VPN provider accounts. Nothing is contacted until an account
@@ -638,6 +698,7 @@ pub(crate) async fn run(
             rss: rss.clone(),
             watch_folder: watch_folder.clone(),
             update_check: update_check.clone(),
+            starter_lists: starter_lists.clone(),
             application_upgrade: application_upgrade.clone(),
             schedules: shared_schedules.clone(),
             log_buffer: log_ring_buffer.clone(),
@@ -652,8 +713,14 @@ pub(crate) async fn run(
             torrent_availability,
             usage_recorder: Some(Arc::clone(&usage_recorder)),
             vpn_accounts: Some(vpn_accounts.clone()),
+            script_runtimes: Some(script_runtimes.clone()),
             posting: Some(posting.clone()),
             torrent_create: Some(torrent_create.clone()),
+            rules: Some(Arc::clone(rules.rules())),
+            oidc_sign_in: Some(weaver_server_core::auth::oidc_sign_in::OidcSignIn::routed(
+                proxies.clone(),
+            )),
+            webhooks: Some(Arc::new(webhooks)),
         },
         backup.clone(),
     );
@@ -682,7 +749,15 @@ pub(crate) async fn run(
         Err(error) => error!(%error, "schedule evaluator stopped before initial replay"),
     }
     let rss_task = rss.start_background_loop();
-    let update_check_task = update_check.start_background_loop();
+    // The signed I2P starter list is fetched on the update check's schedule,
+    // while a saved route uses the built-in I2P router.
+    let starter_lists_task = {
+        let proxies = proxies.clone();
+        starter_lists.start_background_loop(update_check.ticks(), move || {
+            proxies.network.i2p_route_key().is_ok()
+        })
+    };
+    let update_check_task = update_check.start_background_loop(Some(script_runtimes));
     let vpn_accounts_task = vpn_accounts.start_background_loop();
     watch_folder.reconcile_from_config().await?;
     let metrics_history_task = shutdown::spawn_metrics_history_task(handle.clone(), db.clone());
@@ -699,6 +774,7 @@ pub(crate) async fn run(
         shared_config.clone(),
         startup_disk_work.clone(),
         posting.clone(),
+        Arc::clone(rules.rules()),
     );
 
     // The UI's restart button reaches the serve loop through this handle; the
@@ -738,7 +814,20 @@ pub(crate) async fn run(
     let mut server_task = tokio::spawn(http::run_server(server_runtime, listener));
     // Start-up housekeeping nothing serving a request waits on runs once the
     // server answers.
-    let _after_boot_task = after_boot.spawn();
+    let _after_boot_task = {
+        let housekeeping = after_boot.spawn();
+        let (torrents, rss) = (torrents.clone(), rss.clone());
+        tokio::spawn(async move {
+            // A cross-seed that found nothing alike waits for the files of
+            // every torrent here to be indexed.
+            if housekeeping.await.is_ok() {
+                if let Some(torrents) = &torrents {
+                    torrents.files_indexed();
+                }
+                rss.files_indexed();
+            }
+        })
+    };
 
     // The disk measurement affects extraction admission only, so take it
     // after HTTP startup and apply the result to the live tuner without
@@ -747,7 +836,7 @@ pub(crate) async fn run(
     let _disk_probe_task = {
         let handle = handle.clone();
         let system_profile = Arc::clone(&system_profile);
-        let probe_dir = disk_probe_dir;
+        let probe_dir = Location::local(disk_probe_dir);
         // Opens the gate however this task ends, a failed probe included,
         // so nothing waits on it forever.
         let opener = weaver_server_core::runtime::StartupDiskGateOpener::new(startup_disk_work);
@@ -832,6 +921,7 @@ pub(crate) async fn run(
                 waited_shutdown_write("backup in progress", backup.shutdown()),
                 waited_shutdown_write("schedule actions", schedule_task.shutdown()),
             );
+            stop_rules(&rules).await;
             stop_posting(&posting).await;
             stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
@@ -850,6 +940,7 @@ pub(crate) async fn run(
             heartbeat_task.abort();
             maintenance_task.abort();
             update_check_task.abort();
+            starter_lists_task.abort();
             vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
@@ -877,6 +968,7 @@ pub(crate) async fn run(
             // server failing it. The torrent client stops first, before the
             // routes it rides go away. The pipeline's flag setting waits on
             // nothing, so it has no bound.
+            stop_rules(&rules).await;
             stop_posting(&posting).await;
             stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
@@ -900,6 +992,7 @@ pub(crate) async fn run(
             heartbeat_task.abort();
             maintenance_task.abort();
             update_check_task.abort();
+            starter_lists_task.abort();
             vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
@@ -932,6 +1025,7 @@ pub(crate) async fn run(
         }
     }
     update_check_task.abort();
+    starter_lists_task.abort();
     vpn_accounts_task.abort();
     auto_backup_scheduler.abort();
     bounded_shutdown_step("automatic backup scheduler", auto_backup_scheduler).await;
@@ -940,6 +1034,7 @@ pub(crate) async fn run(
         waited_shutdown_write("schedule actions", schedule_task.shutdown()),
     );
     // Before the network stops; see the HTTP shutdown arm above.
+    stop_rules(&rules).await;
     stop_posting(&posting).await;
     stop_torrent_create(&torrent_create).await;
     stop_torrents(torrents.as_ref()).await;
@@ -1002,6 +1097,11 @@ async fn stop_torrents(torrents: Option<&weaver_server_core::torrents::service::
 // A torrent job's hash stops; the job is queued again at the next start.
 async fn stop_torrent_create(service: &weaver_server_core::torrent_create::TorrentCreateService) {
     bounded_shutdown_step("torrent creation", service.shutdown()).await;
+}
+
+// The scripts rules started stop, then the pass, before what it acts on does.
+async fn stop_rules(rules: &weaver_server_rules_jobs::RulesServer) {
+    bounded_shutdown_step("rules", rules.stop()).await;
 }
 
 // The posting run stops after the article in flight, its state and staging
@@ -1071,7 +1171,10 @@ mod restore_ticket_tests {
                     paused_resume_status: None,
                     paused_resume_download_state: None,
                     paused_resume_post_state: None,
-                    working_dir: PathBuf::from(format!("restore-fixture/{}", job_id.0)),
+                    working_dir: Location::local(PathBuf::from(format!(
+                        "restore-fixture/{}",
+                        job_id.0
+                    ))),
                     restart: None,
                 },
             });
@@ -1083,11 +1186,10 @@ mod restore_ticket_tests {
             first_view.iter().map(|job| job.job_id).collect::<Vec<_>>(),
             vec![JobId(42), JobId(7)]
         );
-        assert!(
-            first_view
-                .iter()
-                .all(|job| { job.download_wait_reason.as_deref() == Some("Restoring saved job") })
-        );
+        assert!(first_view.iter().all(|job| {
+            job.download_wait_reason
+                == Some(weaver_server_core::jobs::wait_reason::WaitCode::Restoring.into())
+        }));
         handle.pause_job(JobId(42)).await.unwrap();
         handle.cancel_job(JobId(7)).await.unwrap();
         // Still listed: a cancelled job leaves the queue only once its
@@ -1148,15 +1250,17 @@ fn prepare_credentialless_legacy_migration(
     db: &Database,
     explicit_migration: bool,
 ) -> Result<(), weaver_server_core::StateError> {
-    use weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY;
-    use weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION;
+    use weaver_server_core::security::{PolicyRevision, SETTING_SECURITY_POLICY_REVISION};
 
     if explicit_migration
         && matches!(
-            db.get_setting(SETTING_SECURITY_POLICY_REVISION)?.as_deref(),
-            None | Some("legacy-v1")
+            db.get_setting(SETTING_SECURITY_POLICY_REVISION)?
+                .as_deref()
+                .map(PolicyRevision::from_stored),
+            None | Some(Some(PolicyRevision::Legacy))
         )
-        && db.get_setting(SETUP_COMPLETED_SETTING_KEY)?.is_none()
+        && db.initial_setup_completion()?
+            == weaver_server_core::auth::repository::SetupCompletion::NotCompleted
         && db.get_auth_credentials()?.is_none()
     {
         // This persists the authenticated revision and pending claim together,
@@ -1223,7 +1327,7 @@ mod migration_tests {
                             .unwrap();
                     }
                     if completed {
-                        db.set_setting(SETUP_COMPLETED_SETTING_KEY, "configured")
+                        db.set_setting(SETUP_COMPLETED_SETTING_KEY, "1700000000")
                             .unwrap();
                     }
                     prepare_credentialless_legacy_migration(&db, explicit).unwrap();

@@ -21,21 +21,22 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
+use weaver_server_disk::store::{Disk, Location};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
+use super::confinement::Confinement;
 use super::directives::{Directive, ScriptOutputEvent};
-use super::events::EventContext;
-use super::executor::{execution_refusal, strict_security_enabled};
+use super::events::{About, EventContext};
 use super::instances::InstanceTrigger;
 use super::listing::resolve_script;
 use super::model::{
     PipelineOutcome, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptName, ScriptStatus, vars,
 };
+use super::offer::{ExecutionRefusal, launch_refusal};
 use super::runner::{
-    CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
-    JobExecutionContext, MAX_SCRIPT_OUTPUT_BYTES, OutputTap, RunIdentity, RunnerError,
-    ScriptExecutionRequest, ScriptExecutionResult, adapter_contract, execute_script_tapped,
-    execute_spec_tapped,
+    CompatibilityFacts, ExecutionDisposition, ExecutionSpec, JobExecutionContext,
+    MAX_SCRIPT_OUTPUT_BYTES, OutputTap, RunIdentity, RunnerError, ScriptExecutionRequest,
+    ScriptExecutionResult, adapter_contract, execute_script_tapped, execute_spec_tapped,
 };
 use weaver_server_settings::settings::model::SharedConfig;
 
@@ -99,6 +100,7 @@ fn test_event(trigger: InstanceTrigger) -> ScriptEventLabel {
         InstanceTrigger::Scan => ScriptEventLabel::Scan,
         InstanceTrigger::Schedule => ScriptEventLabel::Scheduler(0),
         InstanceTrigger::Feed => ScriptEventLabel::Feed(0),
+        InstanceTrigger::Rule => ScriptEventLabel::Rule,
     }
 }
 
@@ -106,7 +108,7 @@ fn test_event(trigger: InstanceTrigger) -> ScriptEventLabel {
 #[derive(Debug, thiserror::Error)]
 pub enum ScriptTestError {
     #[error("{0}")]
-    Refused(&'static str),
+    Refused(ExecutionRefusal),
     #[error("the script job does not exist")]
     NotFound,
     #[error("{0}")]
@@ -128,6 +130,7 @@ pub struct ScriptTestOutcome {
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
     pub error_message: Option<String>,
+    pub confinement: Confinement,
 }
 
 // A test run as it stands.
@@ -219,7 +222,7 @@ impl TestRun {
     fn finish(&self, result: Result<ScriptExecutionResult, RunnerError>, duration: Duration) {
         {
             let mut state = self.state();
-            let (status, exit_code, error_message) = match result {
+            let (status, exit_code, error_message, confinement) = match result {
                 Ok(result) => {
                     state.output = result.output;
                     state.snapshot.log_truncated = result.output_truncated;
@@ -233,15 +236,22 @@ impl TestRun {
                         },
                         result.exit_code,
                         result.error_message,
+                        result.confinement,
                     )
                 }
-                Err(error) => (ScriptStatus::Failed, None, Some(error.to_string())),
+                Err(error) => (
+                    ScriptStatus::Failed,
+                    None,
+                    Some(error.to_string()),
+                    error.confinement(),
+                ),
             };
             state.snapshot.outcome = Some(ScriptTestOutcome {
                 status,
                 exit_code,
                 duration_ms: duration.as_millis() as u64,
                 error_message,
+                confinement,
             });
         }
         self.changed.notify_waiters();
@@ -329,8 +339,8 @@ fn prepare<D: PostprocDatabase>(
     supervisor_executable: Option<PathBuf>,
 ) -> Result<(Arc<TestRun>, Execution, tempfile::TempDir, RunRequests), ScriptTestError> {
     let settings = db.post_processing_settings().map_err(setup)?;
-    if let Some(reason) = execution_refusal(&settings, strict_security_enabled()) {
-        return Err(ScriptTestError::Refused(reason));
+    if let Some(refusal) = launch_refusal(db, &settings) {
+        return Err(ScriptTestError::Refused(refusal));
     }
     let instance = db
         .script_instance(instance_id)
@@ -340,6 +350,7 @@ fn prepare<D: PostprocDatabase>(
         .script_instance_run_inputs(&instance.id)
         .map_err(setup)?
         .ok_or(ScriptTestError::NotFound)?;
+    let mut confinement = db.confinement_policy(&settings).map_err(setup)?;
     let root = db.post_processing_script_directory().map_err(setup)?;
     let script = resolve_script(&root, &instance.script)
         .map_err(|error| ScriptTestError::Unavailable(error.to_string()))?;
@@ -348,11 +359,14 @@ fn prepare<D: PostprocDatabase>(
     let time_limit = instance.time_limit(&settings);
     let timeout_seconds = time_limit.as_secs();
 
-    std::fs::create_dir_all(&directories.data).map_err(setup)?;
+    Disk::local()
+        .create_dir_all_blocking(&Location::local(&directories.data))
+        .map_err(setup)?;
     let scratch = tempfile::Builder::new()
         .prefix("script-test-")
         .tempdir_in(&directories.data)
         .map_err(setup)?;
+    confinement.scratch_dir = Some(scratch.path().to_path_buf());
     // An instance kept to some categories is tested as a download in the
     // first of them.
     let category = instance.categories.first().cloned();
@@ -368,12 +382,7 @@ fn prepare<D: PostprocDatabase>(
     let adapter = script.manifest.adapter();
     let timeout = Some(time_limit);
     let termination_grace = Duration::from_secs(settings.termination_grace_seconds);
-    let interpreters = InterpreterConfig {
-        python: settings.python_interpreter.as_ref().map(PathBuf::from),
-        powershell: settings.powershell_interpreter.as_ref().map(PathBuf::from),
-        batch: settings.batch_interpreter.as_ref().map(PathBuf::from),
-        go: settings.go_interpreter.as_ref().map(PathBuf::from),
-    };
+    let interpreters = db.script_runtime().interpreters(&settings);
     let context = match instance.trigger {
         InstanceTrigger::PostProcessing => None,
         InstanceTrigger::Queue(event) => Some(simulated_queue_event(&job, event)),
@@ -385,6 +394,7 @@ fn prepare<D: PostprocDatabase>(
             [("NZBSP_TASKID", "0".to_string())],
         )),
         InstanceTrigger::Feed => Some(simulated_feed(&job, scratch.path()).map_err(setup)?),
+        InstanceTrigger::Rule => Some(simulated_rule(&job)),
     };
     // The made-up download the run is about, when it is about one: the same
     // id the script is handed as `WEAVER_JOB_ID`.
@@ -405,6 +415,7 @@ fn prepare<D: PostprocDatabase>(
                 timeout,
                 termination_grace,
                 interpreters,
+                confinement,
                 supervisor_executable,
             };
             let (arguments, env) = adapter_contract(&request).map_err(setup)?;
@@ -435,6 +446,7 @@ fn prepare<D: PostprocDatabase>(
                 identity,
                 facts: context.facts,
                 interpreters,
+                confinement,
                 supervisor_executable,
             };
             (Execution::Event(Box::new(spec)), inputs, Vec::new())
@@ -554,8 +566,12 @@ fn simulated_job(
     directories: &Directories,
 ) -> std::io::Result<JobExecutionContext> {
     let directory = scratch.join(TEST_JOB_NAME);
-    std::fs::create_dir(&directory)?;
-    std::fs::write(directory.join(TEST_FILE_NAME), TEST_FILE)?;
+    let disk = Disk::local();
+    disk.create_dir_blocking(&Location::local(&directory))?;
+    disk.write_blocking(
+        &Location::local(directory.join(TEST_FILE_NAME)),
+        TEST_FILE.as_ref(),
+    )?;
     let bytes = TEST_FILE.len() as u64;
     Ok(JobExecutionContext {
         job_id: TEST_JOB_ID,
@@ -630,6 +646,13 @@ fn simulated_queue_event(job: &JobExecutionContext, event: QueueEvent) -> EventC
             (vars::ROUTE_KIND, "wireguard"),
             (vars::ROUTE_NAME, "WireGuard"),
         ],
+        QueueEvent::JobFinished => &[
+            (vars::JOB_STATUS, "complete"),
+            (vars::JOB_STAGE, ""),
+            (vars::JOB_MESSAGE, ""),
+            (vars::JOB_SIZE, "0"),
+            (vars::JOB_DURATION, "60"),
+        ],
     };
     for (name, value) in reported {
         context.env.insert((*name).into(), (*value).into());
@@ -638,6 +661,14 @@ fn simulated_queue_event(job: &JobExecutionContext, event: QueueEvent) -> EventC
 }
 
 // An event with no download behind it, run in the scratch directory.
+fn simulated_rule(job: &JobExecutionContext) -> EventContext {
+    let mut context = EventContext::for_rule(job);
+    for (name, value) in [(vars::RULE_ID, "0"), (vars::RULE_NAME, "Weaver test rule")] {
+        context.env.insert(name.into(), value.into());
+    }
+    context
+}
+
 fn jobless<const N: usize>(
     job: &JobExecutionContext,
     scratch: &Path,
@@ -645,6 +676,7 @@ fn jobless<const N: usize>(
     env: [(&str, String); N],
 ) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event,
         category: job.category.clone(),
@@ -661,7 +693,7 @@ fn jobless<const N: usize>(
 
 fn simulated_scan(job: &JobExecutionContext, scratch: &Path) -> std::io::Result<EventContext> {
     let input = scratch.join("input.nzb");
-    std::fs::write(&input, TEST_NZB)?;
+    Disk::local().write_blocking(&Location::local(&input), TEST_NZB.as_ref())?;
     Ok(jobless(
         job,
         scratch,
@@ -684,7 +716,7 @@ fn simulated_scan(job: &JobExecutionContext, scratch: &Path) -> std::io::Result<
 
 fn simulated_feed(job: &JobExecutionContext, scratch: &Path) -> std::io::Result<EventContext> {
     let input = scratch.join("feed.xml");
-    std::fs::write(&input, TEST_FEED)?;
+    Disk::local().write_blocking(&Location::local(&input), TEST_FEED.as_ref())?;
     Ok(jobless(
         job,
         scratch,

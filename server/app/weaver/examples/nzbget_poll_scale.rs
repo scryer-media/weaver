@@ -54,10 +54,14 @@ fn job(id: u64) -> JobInfo {
         JobStatus::Queued
     };
     JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         job_id: JobId(id),
         protocol: Default::default(),
         job_hash: None,
         name: format!("Silver.Horizon.S05E{id:05}.1080p.BluRay.DD5.1.x264-WVR"),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -79,6 +83,8 @@ fn job(id: u64) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 60,
         completed_files: 15,

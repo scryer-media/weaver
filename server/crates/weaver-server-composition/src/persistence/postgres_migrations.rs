@@ -13,8 +13,8 @@ use crate::schema_migrations::{
     history_release_name_v87, history_retention_v89, history_search_key_v88, job_attributes_v157,
     networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125, proxy_resolver_v64,
     rss_attributes_v158, script_concurrency_v58, script_instances_v55, server_limit_v92,
-    torrent_metainfo_outputs_v140, torrent_private_v126, torrent_saved_peers_v156,
-    tracker_hosts_v105, unwanted_extensions_v56,
+    stored_forms_v200, torrent_metainfo_outputs_v140, torrent_private_v126,
+    torrent_saved_peers_v156, tracker_hosts_v105, unwanted_extensions_v56,
 };
 pub(crate) use runner::max_recorded_migration_version;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -128,6 +128,13 @@ async fn run_postgres_rust_hook(
         candidate_attributes_v160::HOOK_ID => {
             candidate_attributes_v160::move_candidate_attributes(&mut SqlConn::Postgres(tx)).await
         }
+        stored_forms_v200::HOOK_ID => {
+            stored_forms_v200::store_one_form(
+                &mut SqlConn::Postgres(tx),
+                chrono::Utc::now().timestamp(),
+            )
+            .await
+        }
         other => Err(StateError::Database(format!(
             "PostgreSQL migration hook '{other}' is not implemented"
         ))),
@@ -158,6 +165,7 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         rss_attributes_v158::HOOK_ID,
         history_attributes_v159::HOOK_ID,
         candidate_attributes_v160::HOOK_ID,
+        stored_forms_v200::HOOK_ID,
     ]
 }
 
@@ -505,6 +513,150 @@ mod tests {
         .await;
     }
 
+    // 0200: a key's scope and the setup mark take the form Weaver writes, a
+    // value already in it is kept, and a key stored without a scope is a
+    // control key.
+    #[tokio::test]
+    async fn postgres_0200_stores_one_form_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 199, |pool| async move {
+                sqlx::raw_sql(
+                    "INSERT INTO api_keys (id, name, key_hash, scope, created_at) VALUES
+                        (1, 'old', '\\x01', 'integration', 1),
+                        (2, 'read', '\\x02', 'read', 1);
+                     INSERT INTO settings (key, value)
+                        VALUES ('auth.setup_completed_v1', 'configured'),
+                               ('mcp_enabled', ' False'), ('access_mode', 'no_login ')
+                        ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            sqlx::query(
+                "INSERT INTO api_keys (id, name, key_hash, created_at) VALUES (3, 'none', $1, 1)",
+            )
+            .bind(vec![3_u8])
+            .execute(&pool)
+            .await
+            .unwrap();
+            let scopes: Vec<String> = sqlx::query_scalar("SELECT scope FROM api_keys ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(scopes, ["control", "read", "control"]);
+            let mark: String = sqlx::query_scalar(
+                "SELECT value FROM settings WHERE key = 'auth.setup_completed_v1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(mark.parse::<i64>().unwrap() > 0);
+            let forms: Vec<String> = sqlx::query_scalar(
+                "SELECT value FROM settings WHERE key IN ('access_mode', 'mcp_enabled') ORDER BY key",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(forms, ["no_login", "false"]);
+        })
+        .await;
+    }
+
+    // 0200: a tracker rule's client is one a torrent may go as.
+    #[tokio::test]
+    async fn postgres_0200_rewrites_a_rules_client_when_configured() {
+        use crate::schema_migrations::stored_forms_v200::tests::{PRESENT_CLIENTS, RULE_CLIENTS};
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 199, |pool| async move {
+                sqlx::raw_sql(RULE_CLIENTS).execute(&pool).await.unwrap();
+            })
+            .await;
+            let clients: Vec<Option<String>> =
+                sqlx::query_scalar("SELECT client FROM tracker_rules ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            let clients: Vec<_> = clients.iter().map(Option::as_deref).collect();
+            assert_eq!(clients, PRESENT_CLIENTS);
+        })
+        .await;
+    }
+
+    // 0200: each failed job is given the code of its cause.
+    #[tokio::test]
+    async fn postgres_0200_codes_each_failure_when_configured() {
+        use crate::schema_migrations::stored_forms_v200::tests::{
+            HISTORY_CAUSES, OLDER_FAILURES, QUEUE_CAUSES, assert_coded_facts,
+        };
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 199, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    OLDER_FAILURES.replace("X'00'", "'\\x00'::bytea"),
+                ))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            for (table, expected) in [
+                ("job_history", HISTORY_CAUSES.as_slice()),
+                ("active_jobs", QUEUE_CAUSES.as_slice()),
+            ] {
+                let stored: Vec<(i64, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(
+                    format!("SELECT job_id, failure_cause FROM {table} ORDER BY job_id"),
+                ))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(
+                    stored
+                        .iter()
+                        .map(|(id, code)| (*id, code.as_deref()))
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{table}"
+                );
+            }
+            let facts: String = sqlx::query_scalar(
+                "SELECT post_processing_outcome FROM active_jobs WHERE job_id = 104",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_coded_facts(&facts);
+        })
+        .await;
+    }
+
+    // 0200: why the feed gave a post up is kept as its kind and figures.
+    #[tokio::test]
+    async fn postgres_0200_rewrites_each_feed_verdict_when_configured() {
+        use crate::schema_migrations::stored_forms_v200::tests::{
+            OLDER_VERDICTS, assert_present_verdicts,
+        };
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 199, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    OLDER_VERDICTS.replace("X'00'", "'\\x00'::bytea"),
+                ))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let stored: Vec<(i64, Option<String>)> =
+                sqlx::query_as("SELECT job_id, feed_verdict FROM active_jobs ORDER BY job_id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_present_verdicts(&stored);
+        })
+        .await;
+    }
+
     // 0121: a torrent row carries its removal, NULL unless one is under
     // way, and the torrents being removed are found by a partial index.
     #[tokio::test]
@@ -610,6 +762,69 @@ mod tests {
                 partial.contains("WHERE (decision = 'waiting'::text)"),
                 "{partial}"
             );
+        })
+        .await;
+    }
+
+    // 0185: history's files are no longer looked up by path; what each entry
+    // lists stays.
+    #[tokio::test]
+    async fn postgres_0185_drops_the_lookup_of_history_files_by_path_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 184, |pool| async move {
+                let indexes = indexes_of(&pool, "job_history_files").await;
+                assert!(indexes.contains_key("idx_job_history_files_path"));
+                sqlx::query("INSERT INTO job_history_files (job_id, path) VALUES (1, '/files/a')")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            let indexes = indexes_of(&pool, "job_history_files").await;
+            assert!(!indexes.contains_key("idx_job_history_files_path"));
+            let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM job_history_files")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kept, 1);
+        })
+        .await;
+    }
+
+    // 0186: sessions kept before the sign-in provider were signed in with the
+    // password, and there is at most one provider.
+    #[tokio::test]
+    async fn postgres_0186_keeps_password_sessions_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 185, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO browser_sessions
+                        (token_hash, csrf_verifier, origin, remembered, created_at, expires_at)
+                     VALUES ('session', 'verifier', 'http://localhost', TRUE, 1, 4102444800)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kept: (String, Option<String>) =
+                sqlx::query_as("SELECT sign_in, sign_in_subject FROM browser_sessions")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(kept, ("password".to_owned(), None));
+            for (id, kept) in [(1_i64, true), (1, false), (2, false)] {
+                let saved = sqlx::query(
+                    "INSERT INTO oidc_provider
+                        (id, display_name, issuer, client_id, client_secret, extra_scopes,
+                         groups_claim, enabled, password_login_disabled)
+                     VALUES ($1, 'n', 'i', 'c', 's', '', 'groups', FALSE, FALSE)",
+                )
+                .bind(id)
+                .execute(&pool)
+                .await;
+                assert_eq!(saved.is_ok(), kept, "id {id}");
+            }
         })
         .await;
     }

@@ -7,7 +7,7 @@
 // stored: each is a function of the seed, the file, the part and its try.
 //
 // Byte form, little-endian. The plan: the magic `WPJP`, a u16 format
-// version (5), the entries named otherwise than they were read (their
+// version (8), the entries named otherwise than they were read (their
 // count, then the first few: set name as read, posted name as an option,
 // set name, each cut for display, and a byte of reasons), then the job's
 // name, folder, the root its set names are read below (a read path, empty
@@ -52,6 +52,7 @@ use crate::archive::{
 };
 use crate::delivered::{DeliveredDecodeError, DeliveredParts};
 use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits, WholeFileHashes};
+use crate::geometry::CutStyle;
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
 use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
 use crate::names::{MAX_LISTED_NAME_BYTES, MAX_LISTED_RENAMES, Rename, RenameReasons, Renames};
@@ -71,9 +72,13 @@ const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
 // root its input was picked from, and a posted name.
 // 6: the settings save the recovery percentage. An older plan reads as the
 // default; its recovery shapes are saved, so the plan posts as made.
-pub const PLAN_FORMAT_VERSION: u16 = 6;
+// 7: a 7z packaging saves whether the archive is encrypted. An older plan's
+// archive is not.
+// 8: the settings end with how the job's PAR2 files are cut into articles.
+// An older plan's are cut `Fixed`, as its articles so far were.
+pub const PLAN_FORMAT_VERSION: u16 = 8;
 // The plan formats a saved plan is read in.
-pub const PLAN_FORMATS_READ: [u16; 4] = [3, 4, 5, PLAN_FORMAT_VERSION];
+pub const PLAN_FORMATS_READ: [u16; 6] = [3, 4, 5, 6, 7, PLAN_FORMAT_VERSION];
 // Checkpoint 3: each file lists, by the server that accepted them, the
 // parts that still owe a check.
 // 4: a PAR2 set's index file saves the pin of the BLAKE3 index packet the set
@@ -212,7 +217,7 @@ fn write_empty_paths(out: &mut Writer, plan: &JobPlan, root: &Path) -> Result<()
     let mut elsewhere = Vec::new();
     for (index, (name, path)) in plan.empty_files.iter().zip(&plan.empty_paths).enumerate() {
         if root.join(name) != *path {
-            elsewhere.push((index, read_path(&plan.base, path)?));
+            elsewhere.push((index, read_path(path)?));
         }
     }
     out.u32(elsewhere.len() as u32);
@@ -236,7 +241,7 @@ fn read_empty_paths(input: &mut Reader<'_>, plan: &mut JobPlan) -> Result<(), Re
             return Err(ResumeError::Value("an empty file's read path"));
         }
         after = index + 1;
-        plan.empty_paths[index] = joined_path(&plan.base, &path)?;
+        plan.empty_paths[index] = joined_path(&path)?;
     }
     Ok(())
 }
@@ -328,9 +333,10 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
         .ok_or_else(|| ResumeError::BaseNotUtf8(plan.base.clone()))?;
     out.str(base);
     let root = plan_root(plan);
-    out.raw(&match root.strip_prefix(&plan.base) {
-        Ok(below) if below.as_os_str().is_empty() => Vec::new(),
-        _ => read_path(&plan.base, &root)?,
+    out.raw(&if root.as_os_str().is_empty() {
+        Vec::new()
+    } else {
+        read_path(&root)?
     });
     out.u32(plan.files.len() as u32);
     for file in &plan.files {
@@ -342,7 +348,7 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
         let read_from = if root.join(&file.name) == file.path {
             None
         } else {
-            Some(read_path(&plan.base, &file.path)?)
+            Some(read_path(&file.path)?)
         };
         out.option(read_from.as_ref(), |out, path| out.raw(path));
         out.u64(file.size);
@@ -378,9 +384,10 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
     write_empty_paths(out, plan, &root)
 }
 
-// The folder a plan's set names are read below, for most of its entries: the
-// first file's or empty file's path with its set name's parts taken off,
-// when that is inside the job's folder; else the folder itself. Saving it
+// The folder a plan's set names are read below, for most of its entries, as
+// a path below the job's folder: the first file's or empty file's path with
+// its set name's parts taken off, or empty, the job's folder itself, when it
+// has no more parts than its set name. Saving it
 // saves no read path for an entry read from its set name below it.
 fn plan_root(plan: &JobPlan) -> PathBuf {
     let first = plan
@@ -395,8 +402,7 @@ fn plan_root(plan: &JobPlan) -> PathBuf {
         });
     first
         .and_then(|(name, path)| path.ancestors().nth(name.split('/').count()))
-        .filter(|root| root.starts_with(&plan.base))
-        .map_or_else(|| plan.base.clone(), Path::to_path_buf)
+        .map_or_else(PathBuf::new, Path::to_path_buf)
 }
 
 // A set name's last part.
@@ -404,13 +410,12 @@ fn last_part(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
-// Where a file is read from: `path` relative to `base`, its parts joined by
-// `/`, as the platform names them.
-fn read_path(base: &Path, path: &Path) -> Result<Vec<u8>, ResumeError> {
+// Where a file is read from, below the job's folder: the parts of `path`
+// joined by `/`, as the platform names them.
+fn read_path(path: &Path) -> Result<Vec<u8>, ResumeError> {
     let outside = || ResumeError::Value("a file outside the job's folder");
-    let relative = path.strip_prefix(base).map_err(|_| outside())?;
     let mut joined = Vec::new();
-    for component in relative.components() {
+    for component in path.components() {
         let Component::Normal(part) = component else {
             return Err(outside());
         };
@@ -461,10 +466,10 @@ fn check_read_path(path: &[u8]) -> Result<(), ResumeError> {
     Ok(())
 }
 
-// `base` joined with a read path from `read_path_bytes`, each part one plain
+// The path a read path from `read_path_bytes` is, each part one plain
 // component of this platform.
-fn joined_path(base: &Path, path: &[u8]) -> Result<PathBuf, ResumeError> {
-    let mut joined = base.to_path_buf();
+fn joined_path(path: &[u8]) -> Result<PathBuf, ResumeError> {
+    let mut joined = PathBuf::new();
     for part in path.split(|byte| *byte == b'/') {
         let part = os_part(part)?;
         let mut components = Path::new(part).components();
@@ -501,14 +506,14 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
     let root = if version >= 5 {
         let len = input.u32()? as usize;
         if len == 0 {
-            base.clone()
+            PathBuf::new()
         } else {
             let path = input.take(len)?.to_vec();
             check_read_path(&path)?;
-            joined_path(&base, &path)?
+            joined_path(&path)?
         }
     } else {
-        base.clone()
+        PathBuf::new()
     };
     // Format 3 saves no read path: each file is read from its name.
     let read_paths = version >= 4;
@@ -551,7 +556,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
             read_elsewhere = true;
         }
         let path = match &read_from {
-            Some(read_from) => joined_path(&base, read_from)?,
+            Some(read_from) => joined_path(read_from)?,
             None => root.join(&name),
         };
         let size = input.u64()?;
@@ -620,7 +625,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
                     "a compressed member in a stored archive",
                 ));
             }
-            if at != coded_at(&files, &stored) {
+            if at != coded_at(&files, &stored, sevenz.encrypt) {
                 return Err(ResumeError::Value("where an archive's LZMA2 folders start"));
             }
             Some(planned_archive(
@@ -632,6 +637,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
                 },
                 stored,
                 &settings.identity.seed,
+                sevenz.encrypt,
             ))
         }
         _ => return Err(ResumeError::Value("an archive the packaging does not make")),
@@ -756,11 +762,16 @@ fn write_settings(out: &mut Writer, settings: &JobSettings) {
     out.u8(u8::from(settings.keep_staging));
     match settings.packaging {
         Packaging::Direct => out.u8(0),
-        Packaging::SevenZ(SevenZSettings { compress }) => {
+        Packaging::SevenZ(SevenZSettings { compress, encrypt }) => {
             out.u8(1);
             out.u8(u8::from(compress));
+            out.u8(u8::from(encrypt));
         }
     }
+    out.u8(match settings.par2_cut {
+        CutStyle::Fixed => 0,
+        CutStyle::Par2PacketAligned => 1,
+    });
 }
 
 fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, ResumeError> {
@@ -806,11 +817,22 @@ fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, Re
         0 => Packaging::Direct,
         1 => Packaging::SevenZ(SevenZSettings {
             compress: input.flag()?,
+            encrypt: version >= 7 && input.flag()?,
         }),
         _ => return Err(ResumeError::Value("a packaging")),
     };
+    let par2_cut = if version >= 8 {
+        match input.u8()? {
+            0 => CutStyle::Fixed,
+            1 => CutStyle::Par2PacketAligned,
+            _ => return Err(ResumeError::Value("a PAR2 article cut")),
+        }
+    } else {
+        CutStyle::Fixed
+    };
     let settings = JobSettings {
         article_bytes,
+        par2_cut,
         line_length,
         identity: IdentityPlan {
             seed,

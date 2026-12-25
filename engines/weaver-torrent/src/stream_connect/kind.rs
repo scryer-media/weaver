@@ -44,9 +44,6 @@ pub struct Names {
 /// place of asking which kind it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    /// A new connection to the peer can be opened from its address alone.
-    /// The peer index is the intended reader; nothing reads it yet.
-    pub dialable: bool,
     /// A peer connected to us from the port it listens on: uTP runs over the
     /// peer's listening UDP socket, while TCP connects from an ephemeral
     /// port.
@@ -182,7 +179,6 @@ const UTP: Row = Row {
 
 // What a link over IP is: TCP's, and uTP's but for its own.
 const IP: Capabilities = Capabilities {
-    dialable: true,
     source_port_is_listen_port: false,
     encrypted: false,
     pex_flag: 0,
@@ -194,10 +190,11 @@ const IP: Capabilities = Capabilities {
     plain_first: false,
 };
 
-// An I2P stream is reached by destination, not address. The encryption
-// policy applies to it as to TCP: libtorrent 2.0 turns MSE off only for SSL
-// sockets (src/bt_peer_connection.cpp:217-222). Where the policy leaves the
-// choice open, the plain handshake goes first.
+// An I2P stream is reached by destination, not address. The stream is
+// encrypted end to end by I2P, so a connection we make over it sends the
+// plain handshake under every policy: i2psnark speaks no MSE and bans the
+// destination whose first bytes are not the BitTorrent protocol string.
+// An encrypted handshake a peer opens with is still accepted.
 const I2P: Row = Row {
     names: Names {
         key: "i2p",
@@ -207,16 +204,17 @@ const I2P: Row = Row {
         dial_error: "I2P",
     },
     capabilities: Capabilities {
-        dialable: false,
         source_port_is_listen_port: false,
-        encrypted: false,
+        encrypted: true,
         pex_flag: 0,
         over_ip: false,
         timeout_factor: 4,
         handshake_factor: 4,
-        connect_extra: Duration::from_secs(20),
+        // The lookup may take its whole bound before the stream opens in
+        // the configured connect time.
+        connect_extra: weaver_i2p_proto::session::LOOKUP_BOUND,
         sends_yourip: false,
-        plain_first: true,
+        plain_first: false,
     },
     listen_task: "i2p_listen",
     listen_span: |parent, _addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "i2p_listen", tls),
@@ -232,7 +230,6 @@ const RTC: Row = Row {
         dial_error: "WebRTC",
     },
     capabilities: Capabilities {
-        dialable: false,
         source_port_is_listen_port: false,
         encrypted: true,
         pex_flag: 0,
@@ -415,7 +412,6 @@ mod tests {
         .collect();
         let pex_utp = crate::peer_protocol::extended::ut_pex::PEX_UTP;
         let ip = Capabilities {
-            dialable: true,
             source_port_is_listen_port: false,
             encrypted: false,
             pex_flag: 0,
@@ -427,7 +423,6 @@ mod tests {
             plain_first: false,
         };
         let hostless = Capabilities {
-            dialable: false,
             over_ip: false,
             sends_yourip: false,
             ..ip
@@ -444,8 +439,8 @@ mod tests {
                 Capabilities {
                     timeout_factor: 4,
                     handshake_factor: 4,
-                    connect_extra: Duration::from_secs(20),
-                    plain_first: true,
+                    connect_extra: weaver_i2p_proto::session::LOOKUP_BOUND,
+                    encrypted: true,
                     ..hostless
                 },
                 Capabilities {

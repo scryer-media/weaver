@@ -4,14 +4,34 @@
 
 | Item | How |
 |---|---|
-| News servers | `weaver-configure` (`references/servers.md` there) |
-| Categories | `weaver-configure` (`references/categories.md` there) |
+| News servers | first-run setup imports them, untested; else `weaver-configure` (`references/servers.md` there) |
+| Categories and their folders | first-run setup; else `weaver-configure` (`references/categories.md` there) |
+| Complete, incomplete, watched and scripts folders; speed limit | first-run setup; else the Weaver web UI |
+| Schedules (`TaskN.*`): pause and resume, speed limit, server on and off, scheduled scripts | first-run setup; else the Weaver web UI |
 | Extension scripts (post-processing, queue, scan, scheduler, feed) | this skill, one job per trigger |
 | Queue, history, downloads in progress | not imported: finish them in NZBGet or re-add them in Weaver |
-| Everything else (RSS, schedules, dupe settings) | not covered here; the Weaver web UI |
+| Everything else (RSS, dupe settings) | not covered here; the Weaver web UI |
 
-Weaver has no import path for NZBGet: not `nzbget.conf`, not its queue or
-history.
+First-run setup reads `nzbget.conf`, which the operator uploads in the web UI. A
+folder under `~/` is read under the home folder of the user Weaver runs as, a
+relative one under `MainDir`, and a category's relative folder under `DestDir`.
+A folder is saved only when it exists on the Weaver host under that path and
+Weaver's setting for it is empty: a folder that is set is kept, except Weaver's
+own first scripts folder. A category whose folder does not exist is saved
+without one. Weaver takes scripts from one folder: the first of NZBGet's
+that exists. NZBGet's queue and history are not imported.
+
+When NZBGet ran in a container, its config names the container's paths. The
+operator enters each mount under "Path mapping" on the import step: the
+container's path, and the same folder as Weaver sees it. The complete,
+incomplete, watched and scripts folders and the category folders are then
+looked for, and saved, where the mapping puts them.
+
+A task becomes a schedule that is on. A server task is saved only when that
+server is in Weaver. A script task becomes a **disabled** job with the task's
+days and times, when the script is in Weaver's scripts directory. Not imported:
+feed fetches, `Process` commands, and tasks that run when NZBGet starts. In
+Weaver, resuming downloads on a schedule also resumes the watch folder and RSS.
 
 ## Scripts
 
@@ -21,8 +41,14 @@ Weaver reads NZBGet's script header (`### NZBGET ... SCRIPT`) and v2
 and `[NZB]` commands. Most scripts run unchanged. A script with a header:
 `SetUpScriptFromHeader`.
 
-Option values set in NZBGet (`<Script>:<Option>=` lines in `nzbget.conf`) do
-not carry over by themselves: each becomes an input on the job.
+Option values set in NZBGet (`<Script>:<Option>=` lines in `nzbget.conf`) become
+inputs on the job. A script that is already in Weaver's scripts directory can be
+imported with the config: one **disabled** job under the script's file name (a package's folder name), with
+its options as inputs, passwords sealed. It has one trigger, post-processing
+when the config names none: set it to what the script's header says. A script
+that a task runs also gets a schedule job, with the task's run times when the
+schedules are imported with the scripts. Check `ListScriptJobs` before creating a second
+one.
 
 ## Inputs
 

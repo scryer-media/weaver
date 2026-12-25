@@ -27,9 +27,10 @@ async fn torrents_turn_off_and_on_while_running() {
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stopped);
     assert_eq!(
-        (view.detail.as_deref(), view.route_reason),
+        (view.detail_words().as_deref(), view.route_reason),
         (None, Some(TorrentRouteReason::TorrentsDisabled))
     );
+    assert_eq!(job_status(&view), JobStatus::Queued);
     assert!(rig.service.inner.sessions.views().await.is_empty());
     assert_eq!(
         rig.service
@@ -49,6 +50,145 @@ async fn torrents_turn_off_and_on_while_running() {
     assert_eq!(view.route_reason, None);
     assert!(view.route.is_some());
     rig.service.stop().await;
+}
+
+// `rig`'s service stopped, and one over what it kept with torrents off, its
+// stored torrents read and nothing run after the load.
+async fn restarted_off(rig: &Rig) -> TorrentService {
+    rig.service.stop().await;
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    let off = turned_off(&again);
+    *again.inner.settings.write().unwrap() = off;
+    again.turn_at_start(false).await;
+    again.open().await.unwrap();
+    assert!(!again.inner.sessions.on());
+    again
+}
+
+// What a torrent shows with torrents off: its state, why, and its row's
+// status.
+async fn shown_off(
+    service: &TorrentService,
+    job_id: JobId,
+) -> (
+    TorrentState,
+    Option<String>,
+    Option<TorrentRouteReason>,
+    JobStatus,
+) {
+    let view = service.torrent(job_id).await.unwrap();
+    let status = job_status(&view);
+    (view.state, view.detail_words(), view.route_reason, status)
+}
+
+// A restart with torrents off restores no job: from the moment it is read a
+// torrent still downloading shows that torrents are off, and its row waits
+// in the queue. It is no check, and no failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_torrent_restarted_with_torrents_off_reads_as_queued() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    let again = restarted_off(&rig).await;
+    let off = (
+        TorrentState::Stopped,
+        None,
+        Some(TorrentRouteReason::TorrentsDisabled),
+        JobStatus::Queued,
+    );
+    assert_eq!(shown_off(&again, job_id).await, off);
+    // The same once the start has run as far as it goes.
+    again.run(again.inner.sessions.on()).await;
+    assert_eq!(shown_off(&again, job_id).await, off);
+    again.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_completed_torrent_restarted_with_torrents_off_reads_as_complete() {
+    let seeded = seeded().await;
+    // Its session seeds before its completion is written, and a stop between
+    // the two leaves the completion to a start with torrents on.
+    view_once(&seeded.rig.service, seeded.job_id, |view| {
+        view.completed_at_ms.is_some()
+    })
+    .await;
+    let again = restarted_off(&seeded.rig).await;
+    assert_eq!(
+        shown_off(&again, seeded.job_id).await,
+        (
+            TorrentState::Stopped,
+            None,
+            Some(TorrentRouteReason::TorrentsDisabled),
+            JobStatus::Complete,
+        )
+    );
+    again.stop().await;
+    seeded.seeder.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_torrent_restarted_with_torrents_off_reads_as_paused() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.service.pause(job_id).await.unwrap();
+    let again = restarted_off(&rig).await;
+    assert_eq!(
+        shown_off(&again, job_id).await,
+        (TorrentState::Paused, None, None, JobStatus::Paused)
+    );
+    again.stop().await;
+}
+
+// Torrents turned on after such a restart restore its jobs: each shows that
+// it starts from what was saved until its job is back, and joins its route
+// then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn torrents_turned_on_after_a_restart_show_their_restore() {
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    let again = restarted_off(&rig).await;
+    let held = Arc::clone(&again.inner.restore_permits)
+        .acquire_many_owned(crate::torrents::service::RESTORES_AT_ONCE as u32)
+        .await
+        .unwrap();
+    let mut settings = again.settings();
+    settings.torrent.enabled = true;
+    let mut ticks = again.ticks();
+    let base = *ticks.borrow_and_update();
+    again.set_settings(settings).await;
+    let view = again.torrent(job_id).await.unwrap();
+    assert_eq!(
+        (view.state, view.route_reason, job_status(&view)),
+        (
+            TorrentState::CheckingResumeData,
+            None,
+            JobStatus::CheckingFiles
+        )
+    );
+
+    ticks.wait_for(|ticks| *ticks > base).await.unwrap();
+    drop(held);
+    again.restored().await;
+    let view = again.torrent(job_id).await.unwrap();
+    assert_ne!(view.state, TorrentState::Stopped);
+    assert_eq!(view.route_reason, None);
+    assert!(again.inner.live.lock().await[&job_id].attached.is_some());
+    again.stop().await;
 }
 
 // The settings with torrents turned off.
@@ -514,7 +654,11 @@ async fn finishing_downloads_stops_many_seeds_in_one_pass_as_one_by_one_did() {
         for job_id in &old_ids {
             landings.extend(
                 old.service
-                    .stop_torrent(live.get_mut(job_id).unwrap(), now)
+                    .stop_torrent(
+                        live.get_mut(job_id).unwrap(),
+                        KeptIntent::Intent(TorrentIntent::Stopped),
+                        now,
+                    )
                     .await,
             );
         }
@@ -588,7 +732,11 @@ async fn seeds_meeting_their_goals_stop_in_one_pass_as_one_by_one_did() {
         for job_id in &old_ids {
             landings.extend(
                 old.service
-                    .stop_torrent(live.get_mut(job_id).unwrap(), now)
+                    .stop_torrent(
+                        live.get_mut(job_id).unwrap(),
+                        KeptIntent::Intent(TorrentIntent::Stopped),
+                        now,
+                    )
                     .await,
             );
         }
@@ -818,9 +966,120 @@ async fn a_wound_down_seed_whose_goal_is_met_stays_stopped_when_torrents_are_on(
     assert_eq!(kept(forced), (TorrentIntent::Resumed, false));
 }
 
+// What the row of a torrent says a restart would read of its stop: the kept
+// state as it is stored.
+fn kept_state(rig: &Rig, job_id: JobId) -> &'static str {
+    rig.db.get_torrent(job_id).unwrap().unwrap().kept.as_str()
+}
+
+// A seed and a torrent still downloading, winding down to the seeds alone,
+// the second stopped by it.
+async fn wound_down_unfinished(clock: Arc<ManualClock>) -> (Rig, JobId, JobId) {
+    let rig = rig(clock);
+    rig.service.open().await.unwrap();
+    let seeding = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("seeding", 1))))
+        .await
+        .unwrap();
+    let downloading = rig
+        .service
+        .add_opened(AddRequest {
+            // A minute with nothing moved ends a seed.
+            policy_override: Some(SeedingPolicy {
+                ratio_goal: Leaf::Inherit,
+                inactive_goal_minutes: Leaf::Set(1),
+                ..stops_once_done().unwrap()
+            }),
+            ..request(AddSource::Metainfo(plain("downloading", 2)))
+        })
+        .await
+        .unwrap();
+    complete(&rig, seeding).await;
+    rig.service
+        .wind_down_when_off(Some(WindDown::FinishSeeding))
+        .await;
+    rig.service.set_settings(turned_off(&rig.service)).await;
+    rig.service.tick().await;
+    rig.service.restored().await;
+    assert_eq!(kept_state(&rig, downloading), "wound_down");
+    assert!(rig.service.inner.sessions.on());
+    (rig, seeding, downloading)
+}
+
+// The wind-down over, its last seed paused, and torrents off.
+async fn wind_down_ended(rig: &Rig, seeding: JobId) {
+    let mut wind_downs = rig.service.wind_downs();
+    rig.service.pause(seeding).await.unwrap();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    wind_downs
+        .wait_for(|wind_down| wind_down.is_none())
+        .await
+        .unwrap();
+    let _turning = rig.service.inner.turning.lock().await;
+    assert!(!rig.service.inner.sessions.on());
+}
+
+// A torrent a wind-down stopped short of its files goes on once torrents are
+// on: its row waits in the queue while the others wind down, with torrents
+// off, and after a restart with them off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_torrent_a_wind_down_stopped_reads_as_queued_until_it_resumes() {
+    let (rig, seeding, job_id) = wound_down_unfinished(set_clock()).await;
+    let waits = (TorrentState::Stopped, None, None, JobStatus::Queued);
+    assert_eq!(shown_off(&rig.service, job_id).await, waits);
+    wind_down_ended(&rig, seeding).await;
+    assert_eq!(shown_off(&rig.service, job_id).await, waits);
+
+    let again = restarted_off(&rig).await;
+    assert_eq!(shown_off(&again, job_id).await, waits);
+    assert_eq!(kept_state(&rig, job_id), "wound_down");
+
+    let mut on = again.settings();
+    on.torrent.enabled = true;
+    again.set_settings(on).await;
+    assert_eq!(kept_state(&rig, job_id), "resumed");
+    assert_ne!(
+        again.torrent(job_id).await.unwrap().state,
+        TorrentState::Stopped
+    );
+    again.stop().await;
+}
+
+// A seeding goal ends a seed. One read as met while torrents were off, on a
+// torrent still downloading, ends nothing: it resumes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_wound_down_torrent_resumes_past_an_inactive_goal() {
+    let clock = set_clock();
+    let (rig, seeding, job_id) = wound_down_unfinished(Arc::clone(&clock)).await;
+    wind_down_ended(&rig, seeding).await;
+    rig.service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&job_id)
+        .unwrap()
+        .counters
+        .last_activity_ms = Some(EPOCH_MS);
+    clock.shift_unix_ms(600_000);
+
+    let mut on = rig.service.settings();
+    on.torrent.enabled = true;
+    rig.service.set_settings(on).await;
+    assert_eq!(kept_state(&rig, job_id), "resumed");
+    assert_ne!(
+        rig.service.torrent(job_id).await.unwrap().state,
+        TorrentState::Stopped
+    );
+    rig.service.stop().await;
+}
+
 #[test]
 fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_default() {
     let mut record = TorrentRecord {
+        cross_seed: None,
         unpack_in_force: None,
         unpack_over: false,
         unpack_end: None,
@@ -881,6 +1140,9 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         upload_cap: None,
         complete_dir: PathBuf::from("/complete"),
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             id: 1,
             name: "tv".into(),
@@ -1075,6 +1337,9 @@ fn the_upload_cap_comes_from_the_first_level_that_sets_it() {
 #[test]
 fn a_category_by_its_id_is_the_first_of_that_id_in_the_list() {
     let category = |id: u32, name: &str| CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         id,
         name: name.to_owned(),
@@ -1118,6 +1383,9 @@ fn a_category_by_its_id_is_the_first_of_that_id_in_the_list() {
 #[test]
 fn a_torrents_route_is_its_rules_then_its_categorys_then_the_default() {
     let category = |id, torrent_route| CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         id,
         name: format!("c{id}"),

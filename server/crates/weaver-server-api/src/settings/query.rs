@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 use super::*;
 use crate::observability::with_timed_config_read;
@@ -9,6 +10,30 @@ use weaver_server_core::settings::SettingsArchivePasswordsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::repository::SettingsRepositoryQueries;
 use weaver_server_core::torrents::queries::TorrentsQueries;
+
+// What the hardware profile is worked out for.
+crate::selected_field::selected_fields! {
+    HardwareProfileField of "HardwareProfileSettings" {
+        Options => "options",
+    }
+}
+
+// What a tracker rule is read for beside its row.
+crate::selected_field::selected_fields! {
+    TrackerRuleField of "TrackerRule" {
+        HostPatterns => "hostPatterns",
+        ArchivePasswordCount => "archivePasswordCount",
+    }
+}
+
+// What a tracker rule's certificate is read for.
+crate::selected_field::selected_fields! {
+    TrackerRuleCertificateField of "TrackerRule" {
+        HasSsl => "hasSsl",
+        SslSubject => "sslSubject",
+        SslNotAfter => "sslNotAfter",
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct SettingsQuery;
@@ -73,7 +98,9 @@ impl SettingsQuery {
         let probe = system
             .profile
             .read()
-            .map_err(|_| crate::auth::graphql_error("INTERNAL", "system profile unavailable"))?
+            .map_err(|_| {
+                crate::auth::graphql_error(RefusalCode::Internal, "system profile unavailable")
+            })?
             .clone();
 
         let selected = with_timed_config_read(config, "settings.query.hardwareProfile", |cfg| {
@@ -84,7 +111,8 @@ impl SettingsQuery {
         Ok(crate::settings::types::HardwareProfileSettings::resolve(
             selected,
             &probe,
-            handle.hardware_profile_in_force(),
+            handle,
+            HardwareProfileField::Options.asked(&ctx.look_ahead()),
         ))
     }
 
@@ -119,11 +147,9 @@ impl SettingsQuery {
     ) -> Result<Vec<crate::settings::types::TrackerRule>> {
         let db = ctx.data::<Database>()?.clone();
         let selected = ctx.look_ahead();
-        let hosts = selected.field("hostPatterns").exists();
-        let certificate = ["hasSsl", "sslSubject", "sslNotAfter"]
-            .iter()
-            .any(|name| selected.field(name).exists());
-        let passwords = selected.field("archivePasswordCount").exists();
+        let hosts = TrackerRuleField::HostPatterns.asked(&selected);
+        let certificate = TrackerRuleCertificateField::any_asked(&selected);
+        let passwords = TrackerRuleField::ArchivePasswordCount.asked(&selected);
         spawn_blocking_with(
             move || {
                 let rules = db.tracker_rules_for_display(hosts, certificate, passwords)?;

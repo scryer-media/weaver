@@ -22,6 +22,39 @@ pub const fn live_of(protocol: Protocol) -> Option<LiveAmong> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_stored_status_word_no_writer_uses_shows_as_failed_and_never_as_ended() {
+        let known = StoredStatus::read("downloading".to_owned());
+        assert_eq!(known, StoredStatus::Known(ActiveStatus::Downloading));
+        assert_eq!(known.job_status(None), JobStatus::Downloading);
+
+        let unknown = StoredStatus::read("lantern".to_owned());
+        assert_eq!(unknown, StoredStatus::Unknown("lantern".to_owned()));
+        assert_eq!(unknown.ended(), None);
+        let JobStatus::Failed { error } = unknown.job_status(None) else {
+            panic!("an unknown word shows as failed");
+        };
+        assert_eq!(error.to_string(), "unknown status: lantern");
+    }
+
+    // A row with an unknown word is written over by whatever comes next, a
+    // cleared state among it.
+    #[test]
+    fn a_stored_state_word_no_writer_uses_holds_no_value() {
+        let read = |word| StoredState::read(word, RunState::parse);
+        let paused = Some(RunState::Paused);
+        assert_eq!(read(Some("paused")).known(), paused);
+        assert!(read(Some("paused")).holds(paused));
+        assert!(!read(Some("paused")).holds(None));
+        assert!(read(None).holds(None));
+        assert!(!read(None).holds(paused));
+        let unknown = read(Some("lantern"));
+        assert_eq!(unknown, StoredState::Unknown);
+        assert_eq!(unknown.known(), None);
+        assert!(!unknown.holds(None));
+        assert!(!unknown.holds(paused));
+    }
+
     fn file_with_ordinals(ordinals: &[u32]) -> FileSpec {
         FileSpec {
             filename: "file.bin".to_string(),
@@ -72,7 +105,7 @@ mod tests {
     #[test]
     fn persisted_status_parser_supports_moving() {
         assert_eq!(
-            job_status_from_persisted_str("moving", None),
+            StoredStatus::read("moving".into()).job_status(None),
             JobStatus::Moving
         );
     }
@@ -81,7 +114,7 @@ mod tests {
     fn partial_round_trips_through_its_persisted_string_and_ends_like_complete() {
         assert_eq!(JobStatus::Partial.persisted_status(), "partial");
         assert_eq!(
-            job_status_from_persisted_str("partial", None),
+            StoredStatus::read("partial".into()).job_status(None),
             JobStatus::Partial
         );
         assert_eq!(

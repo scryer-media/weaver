@@ -33,14 +33,17 @@ pub async fn finish_delivery(pipeline: &mut Pipeline, job_id: JobId) -> (PathBuf
     pipeline.handle_move_to_complete_done(done).await;
     settle_script_admissions(pipeline).await;
 
-    (dest, succeeded)
+    (dest.into_local().unwrap(), succeeded)
 }
 
 pub fn cover_with_par2(pipeline: &mut Pipeline, id: JobId) {
     let state = pipeline.jobs.get_mut(&id).unwrap();
     state.par2_bytes = state.spec.total_bytes;
 }
-pub fn reconcile_delivery(pipeline: &mut Pipeline, id: JobId) -> Result<(), String> {
+pub fn reconcile_delivery(
+    pipeline: &mut Pipeline,
+    id: JobId,
+) -> Result<(), crate::pipeline::completion::finalize::fault::Undelivered> {
     pipeline.reconcile_terminal_delivery(id)
 }
 pub fn is_reconciled(pipeline: &Pipeline, id: JobId) -> bool {
@@ -69,9 +72,13 @@ pub async fn move_without_hearing_it(
         .unwrap();
     // The job's working directory carries its ownership marker, as every
     // directory a job is added with does.
-    crate::jobs::working_dir::stamp_working_dir(&pipeline.intermediate_dir, &working_dir, job_id)
-        .await
-        .unwrap();
+    crate::jobs::working_dir::stamp_working_dir(
+        &pipeline.intermediate_dir,
+        &Location::local(&working_dir),
+        job_id,
+    )
+    .await
+    .unwrap();
     until_the_move(pipeline, job_id, working_dir).await
 }
 
@@ -130,7 +137,7 @@ pub async fn restore_into(
     let startup = crate::operations::recovery::recover_server_state(
         &restored.db,
         &temp.path().join("data"),
-        intermediate_dir,
+        &Location::local(intermediate_dir),
     )
     .await
     .unwrap();
@@ -162,7 +169,60 @@ pub fn before_first_move(pipeline: &Pipeline, hook: impl FnOnce(JobId) + Send + 
         .insert(pipeline.complete_dir.clone(), Box::new(hook));
 }
 
-pub fn before_spent_removal(pipeline: &Pipeline, hook: impl FnOnce(&[PathBuf]) + Send + 'static) {
+// The final move's listing of the job's working directory fails after
+// `after` entries, with the system's error `errno`.
+pub fn working_dir_listing_fails(
+    pipeline: &Pipeline,
+    intermediate_dir: &Path,
+    after: usize,
+    errno: i32,
+) {
+    let intermediate = Location::local(intermediate_dir);
+    before_first_move(pipeline, move |job_id| {
+        let working_dir = crate::jobs::working_dir::find_job_working_dir(&intermediate, job_id)
+            .unwrap()
+            .unwrap();
+        crate::pipeline::completion::finalize::output::SOURCE_LISTING_FAILS
+            .lock()
+            .unwrap()
+            .insert(working_dir, (after, errno));
+    });
+}
+
+// The final move's copy of each of `names` in the job's working directory
+// cannot read it.
+pub fn working_files_unreadable(
+    pipeline: &Pipeline,
+    intermediate_dir: &Path,
+    names: &'static [&'static str],
+) {
+    let intermediate = Location::local(intermediate_dir);
+    before_first_move(pipeline, move |job_id| {
+        let working_dir = crate::jobs::working_dir::find_job_working_dir(&intermediate, job_id)
+            .unwrap()
+            .unwrap();
+        crate::pipeline::completion::finalize::output::SOURCE_UNREADABLE_ONCE
+            .lock()
+            .unwrap()
+            .extend(names.iter().map(|name| working_dir.join(name)));
+    });
+}
+
+// The next copy of each of `sources` cannot read it.
+pub fn unreadable_once(sources: &[PathBuf]) {
+    crate::pipeline::completion::finalize::output::SOURCE_UNREADABLE_ONCE
+        .lock()
+        .unwrap()
+        .extend(sources.iter().map(Location::local));
+}
+
+pub fn heard_events(
+    pipeline: &Pipeline,
+) -> tokio::sync::broadcast::Receiver<weaver_server_base::events::model::PipelineEvent> {
+    pipeline.event_tx.subscribe()
+}
+
+pub fn before_spent_removal(pipeline: &Pipeline, hook: impl FnOnce(&[Location]) + Send + 'static) {
     crate::pipeline::completion::finalize::FIXTURE_SPENT_HOOKS
         .lock()
         .unwrap()
@@ -173,9 +233,10 @@ pub fn move_payload_first(pipeline: &Pipeline, intermediate_dir: &Path, destinat
     let first_moved = destination.join("payload.bin");
     let intermediate = intermediate_dir.to_path_buf();
     before_first_move(pipeline, move |job_id| {
-        let working_dir = crate::jobs::working_dir::find_job_working_dir(&intermediate, job_id)
-            .unwrap()
-            .unwrap();
+        let working_dir =
+            crate::jobs::working_dir::find_job_working_dir(&Location::local(&intermediate), job_id)
+                .unwrap()
+                .unwrap();
         std::fs::rename(working_dir.join("payload.bin"), &first_moved).unwrap();
     });
 }

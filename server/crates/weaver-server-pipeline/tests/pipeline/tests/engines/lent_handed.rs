@@ -11,7 +11,7 @@
 use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{ARTICLE, Post, Scenario, payload};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::direct_store::protected_sealed_rar4_store_set;
 use weaver_server_pipeline::pipeline::tests::direct_store::scenarios::protected_header_encrypted_store_set;
 use weaver_server_pipeline::pipeline::tests::engines::recovery_actor::{

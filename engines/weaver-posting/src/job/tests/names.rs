@@ -68,7 +68,10 @@ fn with_recovery(obfuscation: Obfuscation, recovery: Recovery) -> JobSettings {
 }
 
 fn sevenz(mut settings: JobSettings) -> JobSettings {
-    settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     settings
 }
 
@@ -233,7 +236,7 @@ fn each_rule_cleans_its_name_and_the_job_posts_with_par3() {
             .iter()
             .find(|file| file.name == set_name)
             .unwrap();
-        assert_eq!(file.path, root.0.join("set").join(raw));
+        assert_eq!(file.path, Path::new("set").join(raw));
         assert_eq!(file.posted, posted);
     }
 
@@ -298,7 +301,7 @@ fn an_empty_file_is_cleaned_for_par3() {
     write(&root.0, "set/nul", b"");
     let plan = plan_with(&root.0, with_recovery(Obfuscation::None, Recovery::Par3)).unwrap();
     assert_eq!(plan.empty_files, ["_nul"]);
-    assert_eq!(plan.empty_paths, [root.0.join("set/nul")]);
+    assert_eq!(plan.empty_paths, [Path::new("set/nul")]);
     assert_eq!(plan.renames.count, 1);
     assert_eq!(plan.renames.listed[0].to, None);
     let posted = post(&plan);
@@ -346,6 +349,31 @@ fn a_deep_path_posts_under_its_bare_name() {
     let posted = post(&plan);
     assert_eq!(posted.job.files[0].name, "set.7z");
     assert!(!posted.names(folder.as_bytes()));
+}
+
+// A payload file named as one of the job's recovery files is posted under
+// another name, and the job posts to its end: the NZB check finds no name
+// twice, and the PAR2 set verifies the file under its own name.
+#[test]
+fn a_payload_file_named_as_a_recovery_file_posts_under_another_name() {
+    let root = dir("recovery-name");
+    write(&root.0, "set/set.par2", &bytes(70_000, 1));
+    write(&root.0, "set/x.bin", &bytes(80_000, 2));
+    let plan = plan_with(&root.0, with_recovery(Obfuscation::None, Recovery::Par2)).unwrap();
+    let names: Vec<(&str, &str)> = plan
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.posted.as_str()))
+        .collect();
+    assert_eq!(names, [("set.par2", "set (2).par2"), ("x.bin", "x.bin")]);
+    assert_eq!(plan.renames.count, 1);
+    let posted = post(&plan);
+    let mut names = nzb_names(&posted.job.nzb);
+    names.sort();
+    let unique: std::collections::HashSet<&String> = names.iter().collect();
+    assert_eq!(unique.len(), names.len());
+    assert!(names.iter().any(|name| name == "set (2).par2"));
+    assert!(names.iter().any(|name| name == "set.par2"));
 }
 
 // Two files of one name in two folders are posted under two names: the

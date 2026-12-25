@@ -5,7 +5,14 @@
 // and its poller, which submit to the scheduler.
 pub use weaver_server_composition::rss::*;
 
+mod announcing;
+mod matching;
 mod poller;
+mod searching;
 pub mod service;
 
-pub use service::{RssFeedSyncReport, RssService, RssServiceError, RssSyncReport};
+pub use announcing::{AnnounceRefusal, Announced, Announcement};
+pub use searching::IndexerFault;
+pub use service::{
+    FeedUnfetched, FeedUnread, RssFeedSyncReport, RssService, RssServiceError, RssSyncReport,
+};

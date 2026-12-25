@@ -191,6 +191,7 @@ export const STAGE_ORDER = [
   "move",
   "post_process",
 ] as const;
+export type JobStage = (typeof STAGE_ORDER)[number];
 
 /** Stages in job order; a stage the web does not know goes last. */
 export function stagesInOrder(
@@ -232,14 +233,21 @@ export function trackersInOrder(
 /** How many daily rows the server keeps; older days fold into all time. */
 export const USAGE_KEPT_DAYS = 400;
 
+/** The midnight a local `YYYY-MM-DD` begins at; null for text that is no date. */
+export function dayStart(day: string): number | null {
+  const [year, month, date] = day.split("-").map(Number);
+  return year && month && date
+    ? new Date(year, month - 1, date).getTime()
+    : null;
+}
+
 /** The seconds a local date really has: an hour either way when the clocks change. */
 export function secondsInDay(day: string): number {
-  const [year, month, date] = day.split("-").map(Number);
-  if (!year || !month || !date) return 86_400;
-  const seconds =
-    (new Date(year, month - 1, date + 1).getTime() -
-      new Date(year, month - 1, date).getTime()) /
-    1000;
+  const start = dayStart(day);
+  if (start === null) return 86_400;
+  const next = new Date(start);
+  next.setDate(next.getDate() + 1);
+  const seconds = (next.getTime() - start) / 1000;
   return seconds > 0 ? seconds : 86_400;
 }
 

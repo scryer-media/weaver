@@ -56,8 +56,10 @@ pub(crate) use rate_tick::RateTick;
 mod admission;
 mod blocks;
 mod disk_jobs;
+mod ended_run;
 mod handler;
-mod i2p_pex;
+mod i2p_dht;
+pub(crate) mod i2p_pex;
 mod lifecycle;
 mod on_i2p;
 mod peer_events;
@@ -99,20 +101,20 @@ use tracing::{debug, trace, warn};
 
 use crate::{
     Error,
-    chunk_tracker::{ChunkTracker, HaveNeededSelected},
+    chunk_tracker::{ChunkTracker, HandOver, HaveNeededSelected},
     connection_slots::ConnectionSlot,
     disk::{Block, PeerDisk},
-    file_info::FileInfo,
     file_ops::FileOps,
     limits::Channel,
     peer_connection::AnswerBacklog,
+    peer_handle::Candidate,
     piece_tracker::PieceTracker,
     session_stats::{
         SessionStats,
         swarm::{self},
     },
     stream_connect::ConnectionKind,
-    type_aliases::{FileStorage, PeerHandle, PeerSourceFlag},
+    type_aliases::{PeerHandle, PeerSourceFlag, SharedStorage},
 };
 
 use self::{
@@ -265,7 +267,7 @@ pub struct TorrentStateLive {
 
     // Closed off the uTP threads: the last hold of the run may be a peer's
     // task on one.
-    pub(crate) files: DropOffShard<FileStorage>,
+    pub(crate) files: DropOffShard<SharedStorage>,
     // The read turns of the volume the files are on, asked of the storage
     // when the run begins and again when the files move: every read of the
     // files takes one of them. A connection takes its copy once, when it
@@ -451,13 +453,9 @@ enum Room {
 }
 
 impl TorrentStateLive {
-    pub(crate) fn rtc_permits(
-        &self,
-        peer: Option<crate::core::hash_id::Id20>,
-        addr: Option<std::net::SocketAddr>,
-    ) -> bool {
-        !addr.is_some_and(|a| self.peers.is_banned(a))
-            && !peer.is_some_and(|id| self.peers.has_peer_id(id))
+    /// See [`PeerStates::rtc_permits`].
+    pub(crate) fn rtc_permits(&self, candidate: Candidate) -> bool {
+        self.peers.rtc_permits(candidate)
     }
 
     fn max_request_window(&self) -> usize {
@@ -492,7 +490,7 @@ impl TorrentStateLive {
     pub(crate) fn checkpoint(&self) -> anyhow::Result<super::initializing::Checkpoint> {
         let g = self.lock_read("checkpoint");
         Ok(g.get_chunks()?
-            .checkpoint(&*self.files, self.metadata.file_infos.len()))
+            .checkpoint(&**self.files, self.metadata.file_infos.len()))
     }
 
     /// The peer the list held at `from` is held at `to` now: the records of
@@ -575,7 +573,7 @@ impl TorrentStateLive {
     pub(crate) fn file_ops(&self) -> FileOps<'_> {
         FileOps::new(
             &self.metadata,
-            &*self.files,
+            &**self.files,
             self.shared.options.disable_v1_hashes,
         )
     }
@@ -802,6 +800,10 @@ struct PeerHandler {
     // connection offers block buffers to a read only then. Bound when the
     // connection goes live, as `upload` is.
     requests: std::sync::OnceLock<Arc<AtomicBool>>,
+    // The read and the write the connection waits on, which the
+    // requester's second tick times out.
+    reads: crate::read_buf::IoWatch,
+    writes: crate::read_buf::IoWatch,
     // Semantically, we don't need a lock here, as this is only requested from
     // one future (requester + manage_peer).
     //
@@ -828,6 +830,14 @@ struct PeerHandler {
     // sender: once, at the first extended handshake that names the one the
     // connection speaks.
     pex_started: AtomicBool,
+
+    // The peer named its I2P DHT node on this connection, and we asked the
+    // node: once a connection, whatever it sends after.
+    heard_i2p_dht: AtomicBool,
+
+    // Our I2P DHT node's ports went to the peer on this connection
+    // (i2p_dht): apart from BEP 5 PORT, which an I2P link never sends.
+    sent_i2p_dht_port: AtomicBool,
 
     addr: PeerHandle,
     // The connection's number: what it does to the peer's state it does
@@ -912,28 +922,6 @@ impl Drop for PeerLifetime {
     }
 }
 
-/// The files with bytes in piece `piece`, by index. Files are in torrent
-/// order, so they are the run from the first that ends past the piece's
-/// first byte, found by halving as a torrent may have many thousands of
-/// files and this runs under the torrent's lock for every piece had, to
-/// the last that starts in the piece. An empty file inside that run holds
-/// no piece and adds nothing, but does not end it.
-fn files_in_piece<'a>(
-    file_infos: &'a [FileInfo],
-    lengths: &Lengths,
-    piece: ValidPieceIndex,
-) -> impl Iterator<Item = (usize, &'a FileInfo)> {
-    let piece_start = lengths.piece_offset(piece);
-    let piece = piece.get();
-    let first = file_infos.partition_point(|fi| fi.offset_in_torrent + fi.len <= piece_start);
-    file_infos
-        .iter()
-        .enumerate()
-        .skip(first)
-        .skip_while(move |(_, fi)| fi.piece_range.end <= piece)
-        .take_while(move |(_, fi)| fi.piece_range.start <= piece)
-}
-
 /// What became of a block handed to the disk: dropped, written, or written
 /// as its piece's last, with the piece's download time and senders and the
 /// piece's check, which owns the piece from when it left flight.
@@ -962,7 +950,27 @@ impl crate::peer_connection::ChunkReader for UploadReader {
     ) -> std::result::Result<(), (usize, anyhow::Error)> {
         self.state
             .file_ops()
-            .read_chunks(self.addr, chunks, bufs, held)
+            .read_chunks(self.addr, chunks, bufs, held)?;
+        self.state.read_right(chunks)
+    }
+}
+
+impl TorrentStateLive {
+    // The blocks just read for a peer are of pieces found right: one another
+    // writer of the files wrote over since is not sent, and ends the
+    // connection as a read that failed does.
+    fn read_right(&self, chunks: &[ChunkInfo]) -> std::result::Result<(), (usize, anyhow::Error)> {
+        let seed = &self.shared.options.seed;
+        match chunks
+            .iter()
+            .position(|chunk| !seed.unwritten(chunk.piece_index))
+        {
+            Some(at) => Err((
+                at,
+                anyhow::anyhow!("the block's piece was written over as it was read"),
+            )),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1029,7 +1037,8 @@ struct Written(Option<Arc<PeerDisk>>);
 /// the storage to write (`TorrentStorage::store_verified_piece`). The
 /// storage writes it on a thread of its own and says how the write ended
 /// with [`StoredPiece::stored`]; the piece is had only then, on the hashing
-/// thread, as it would be had the write been made there. Dropped unsaid,
+/// thread, as it would be had the write been made there, whether or not the
+/// torrent was paused meanwhile. Dropped unsaid,
 /// the piece was not written and is fetched again, as a check dropped
 /// unrun is.
 pub struct StoredPiece {
@@ -1037,6 +1046,7 @@ pub struct StoredPiece {
     // The upload epoch taken before the storage was handed the piece, which
     // its refusal is judged at (`handle_disk_error`).
     epoch: u64,
+    handed: HandOver,
 }
 
 /// How the storage's write of a passed piece ended, carried back to the
@@ -1044,6 +1054,13 @@ pub struct StoredPiece {
 pub(crate) enum Stored {
     Written(anyhow::Result<()>, u64),
     Dropped,
+}
+
+/// A passed piece back from its storage: how its write ended, and the
+/// hand-over it was made for.
+struct Returned {
+    handed: HandOver,
+    stored: Stored,
 }
 
 /// The check of a piece whose last block was written. Like the write, it
@@ -1072,7 +1089,7 @@ pub(crate) struct HashJob {
     ended: Option<tokio::sync::oneshot::Sender<()>>,
     // Set on a passed piece its storage has written or dropped: the job is
     // back on the hashing thread to act on that, not to hash.
-    stored: Option<Stored>,
+    stored: Option<Returned>,
     _run: tokio_util::task::task_tracker::TaskTrackerToken,
 }
 

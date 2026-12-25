@@ -57,6 +57,7 @@ const ko: LocaleDictionary = {
   "status.postProcessing": "후처리 중",
   "status.awaitingQueueScripts": "대기열 스크립트 대기 중",
   "status.moving": "이동 중",
+  "status.sending": "공유로 보내는 중",
   "status.complete": "완료",
   "status.failed": "실패",
   "status.paused": "일시정지",
@@ -66,6 +67,7 @@ const ko: LocaleDictionary = {
   "phase.repairing": "복구 중",
   "phase.extracting": "추출 중",
   "phase.moving": "이동 중",
+  "phase.sending": "공유로 보내는 중",
 
   // Actions
   "action.pause": "일시정지",
@@ -89,7 +91,8 @@ const ko: LocaleDictionary = {
   "upload.priorityHigh": "높음",
   "upload.removeFile": "파일 제거",
   "upload.rejected": "업로드가 서버에서 거부되었습니다.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "준비된 업로드가 만료되었습니다. 파일을 다시 추가하세요.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "송신 할당량",

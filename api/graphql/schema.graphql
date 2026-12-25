@@ -516,6 +516,28 @@ type Category {
 	The upload cap its torrents take in place of the global one.
 	"""
 	uploadCap: BpsLeaf!
+	"""
+	How its torrents' files are laid out when their add does not say;
+	null inherits the global layout.
+	"""
+	contentLayout: TorrentContentLayout
+	"""
+	The folder its torrents download in when their add names none: an
+	absolute path as it is, a relative one under the global incomplete
+	folder, and empty for a folder named for the category there; null
+	when it has none of its own.
+	"""
+	incompleteDir: String
+	"""
+	Whether its torrents download in no incomplete folder, whatever the
+	global one; it wins over a folder.
+	"""
+	incompleteOff: Boolean!
+	"""
+	Where its finished Usenet jobs are sent; null keeps them on this
+	machine.
+	"""
+	shareDest: ShareDestination
 }
 
 input CategoryInput {
@@ -529,6 +551,26 @@ input CategoryInput {
 	Left out keeps the category's cap.
 	"""
 	uploadCap: BpsLeafInput
+	"""
+	Left out keeps the category's layout; null makes it inherit.
+	"""
+	contentLayout: TorrentContentLayout
+	"""
+	An absolute path, a path under the global incomplete folder, or
+	empty for a folder named for the category there. Left out keeps the
+	category's folder; null makes it inherit.
+	"""
+	incompleteDir: String
+	"""
+	Whether its torrents download in no incomplete folder. Left out
+	keeps the category's choice; true wins over a folder.
+	"""
+	incompleteOff: Boolean
+	"""
+	Left out keeps where the category's jobs are sent; null keeps them on
+	this machine.
+	"""
+	shareDest: ShareDestinationInput
 }
 
 """
@@ -566,7 +608,8 @@ One page of the files a finished job delivered whole.
 """
 type CompletedFilesPage {
 	"""
-	The job's output folder.
+	The job's output folder; for a job sent to an SMB share, its folder
+	there.
 	"""
 	outputDir: String!
 	"""
@@ -614,6 +657,750 @@ type ConnectionResult {
 type CreateApiKeyResult {
 	key: ApiKey!
 	rawKey: String!
+}
+
+"""
+A cross-seed that was added.
+"""
+type CrossSeedAdded {
+	"""
+	Its job id.
+	"""
+	id: Int!
+	"""
+	The job id of the torrent whose files it seeds.
+	"""
+	sourceId: Int!
+	"""
+	How its files were proven to be its own.
+	"""
+	proof: CrossSeedProof!
+	"""
+	How they were made from the other torrent's.
+	"""
+	link: CrossSeedLink!
+	"""
+	What it does first.
+	"""
+	start: CrossSeedStart!
+	"""
+	How many bytes it has to download: those of every piece a file the
+	other torrent lacks has a part in.
+	"""
+	bytesLeft: Int!
+}
+
+"""
+An indexer searched for cross-seeds.
+"""
+type CrossSeedIndexer {
+	id: Int!
+	name: String!
+	"""
+	Where it is asked, without its API key.
+	"""
+	url: String!
+	"""
+	Whether it is asked with an API key.
+	"""
+	hasApiKey: Boolean!
+	enabled: Boolean!
+	"""
+	The categories a search is limited to; none for all.
+	"""
+	categories: [Int!]!
+	"""
+	Until when it is not asked anything, as it said itself; null when it
+	may be asked now.
+	"""
+	snoozedUntil: DateTime
+	"""
+	When the last daily pass over the torrents began on it; null before
+	the first.
+	"""
+	lastSweepAt: DateTime
+}
+
+"""
+An indexer to search for cross-seeds.
+"""
+input CrossSeedIndexerInput {
+	name: String!
+	"""
+	Its Torznab address, http or https, with no query: the API key is
+	given apart.
+	"""
+	url: String!
+	"""
+	Null for none; on an update, the stored one is kept when this is not
+	given.
+	"""
+	apiKey: String
+	enabled: Boolean!
+	"""
+	The categories a search is limited to; none for all.
+	"""
+	categories: [Int!]! = []
+}
+
+"""
+What an indexer was found to be when it was asked.
+"""
+enum CrossSeedIndexerStatus {
+	"""
+	It answers searches.
+	"""
+	OK
+	"""
+	Its stored API key does not open with this instance's key.
+	"""
+	KEY_SEALED
+	"""
+	It asked not to be asked anything for now, and was not.
+	"""
+	SNOOZED
+	"""
+	It said that too much was asked of it.
+	"""
+	RATE_LIMITED
+	"""
+	The cross-seed search route is closed or down.
+	"""
+	NO_ROUTE
+	"""
+	The routes are being changed.
+	"""
+	ROUTES_CHANGING
+	"""
+	Its name does not resolve.
+	"""
+	NAME_UNRESOLVED
+	"""
+	Its address is not one Weaver may ask.
+	"""
+	ADDRESS_REFUSED
+	TLS_FAILED
+	TIMED_OUT
+	CONNECTION_FAILED
+	"""
+	Its URL, or one it redirects to, cannot be asked.
+	"""
+	BAD_URL
+	"""
+	It does not take the API key.
+	"""
+	UNAUTHORIZED
+	"""
+	It answered with an HTTP error.
+	"""
+	HTTP_ERROR
+	"""
+	Its answer is over the bound of one.
+	"""
+	TOO_LARGE
+	"""
+	Its answer is not one of a Torznab indexer.
+	"""
+	NOT_TORZNAB
+	"""
+	It refused the request.
+	"""
+	REFUSED
+	"""
+	It answers no search.
+	"""
+	NO_SEARCH
+}
+
+"""
+What came of asking an indexer what it answers.
+"""
+type CrossSeedIndexerTest {
+	status: CrossSeedIndexerStatus!
+	"""
+	The HTTP status of an HTTP error.
+	"""
+	httpStatus: Int
+	"""
+	Until when it is not asked anything.
+	"""
+	snoozedUntil: DateTime
+}
+
+"""
+How a cross-seed's files were made from another torrent's.
+"""
+enum CrossSeedLink {
+	"""
+	Files of their own that share blocks until one is written.
+	"""
+	CLONED
+	"""
+	The other torrent's very files under other names.
+	"""
+	HARD_LINKED
+	"""
+	The other torrent's files, or hard links of them, once; copied since
+	by a move.
+	"""
+	COPIED
+	"""
+	The other torrent's files, where they are and as they are named.
+	"""
+	IN_PLACE
+}
+
+"""
+What asked for a torrent to be made from another's files.
+"""
+enum CrossSeedOrigin {
+	"""
+	The operator, or an app that added it.
+	"""
+	OPERATOR
+	"""
+	An RSS feed, by a rule with the `MATCH` action.
+	"""
+	FEED
+	"""
+	An indexer, by a search of it.
+	"""
+	INDEXER
+	"""
+	A program that announced a release to `POST /api/announce`.
+	"""
+	ANNOUNCE
+}
+
+"""
+One page of the cross-seeds made from a torrent's files.
+"""
+type CrossSeedPage {
+	"""
+	The page's torrents, by job id.
+	"""
+	items: [Torrent!]!
+	"""
+	The `after` of the next page; null on the last.
+	"""
+	nextCursor: String
+	"""
+	How many there are in all: counted only when selected.
+	"""
+	totalCount: Int!
+}
+
+"""
+How a cross-seed's files were proven to be its own.
+"""
+enum CrossSeedProof {
+	"""
+	Both torrents give each file the same hash.
+	"""
+	BY_ROOT
+	"""
+	Both torrents give every piece the same hash.
+	"""
+	BY_PIECE_HASHES
+	"""
+	Pieces of each file were read and checked.
+	"""
+	BY_READING
+}
+
+"""
+A cross-seed that was refused. Nothing of it is kept.
+"""
+type CrossSeedRefusal {
+	"""
+	What it was refused for.
+	"""
+	code: CrossSeedRefusalCode!
+	"""
+	Why, under that code.
+	"""
+	reason: CrossSeedRefusalReason!
+	"""
+	The torrent here the reason is about: the first one that was looked
+	at, where several were.
+	"""
+	torrentId: Int
+	"""
+	The file the reason is about, by its index in the torrent refused.
+	"""
+	file: Int
+	"""
+	The piece the reason is about, by its index in the torrent refused.
+	"""
+	piece: Int
+	"""
+	The file no torrent here has, by its index in the torrent refused.
+	"""
+	missingFile: Int
+	"""
+	How many bytes of its content `torrentId` lacks.
+	"""
+	missingBytes: Int
+	"""
+	How many bytes its content is.
+	"""
+	contentBytes: Int
+	"""
+	Whether torrents here were left unlooked at, past the most one add
+	looks at.
+	"""
+	more: Boolean!
+}
+
+"""
+What a cross-seed was refused for.
+"""
+enum CrossSeedRefusalCode {
+	"""
+	The torrent is here already, and has nothing to gain: every tracker
+	submitted is one of its own, or it is private.
+	"""
+	ALREADY_HELD
+	"""
+	Torrents are turned off.
+	"""
+	TORRENTS_OFF
+	"""
+	It is no torrent file that can be read.
+	"""
+	INVALID
+	"""
+	An ordinary add of the torrent would be refused.
+	"""
+	NOT_ADMITTED
+	"""
+	No torrent here has a file of its largest file's length.
+	"""
+	NOTHING_ALIKE
+	"""
+	None of the torrents looked at has its files, and not all of those
+	here could be looked at yet. Asked for later, it may be added.
+	"""
+	NOT_ALL_SEEN
+	"""
+	No torrent here has all its files.
+	"""
+	NO_MATCH
+	"""
+	A torrent here has files like its own, and they were not proven to
+	be them.
+	"""
+	NOT_PROVEN
+	"""
+	Its files could not be made from the other torrent's.
+	"""
+	NOT_PLACED
+}
+
+"""
+Why, under its `CrossSeedRefusalCode`.
+"""
+enum CrossSeedRefusalReason {
+	"""
+	`ALREADY_HELD`: `torrentId` is the same torrent.
+	"""
+	ALREADY_HELD
+	"""
+	`TORRENTS_OFF`: torrents are turned off in the settings.
+	"""
+	TORRENTS_OFF
+	"""
+	`INVALID`: the file could not be read as a torrent.
+	"""
+	NOT_A_TORRENT
+	"""
+	`NOT_ADMITTED`: it holds a file of a kind that is refused.
+	"""
+	EXECUTABLE_FILE
+	"""
+	`NOT_ADMITTED`: the torrent has no name.
+	"""
+	UNNAMED
+	"""
+	`NOT_ADMITTED`: the same torrent is still being removed, as
+	`torrentId`.
+	"""
+	BEING_REMOVED
+	"""
+	`NOT_ADMITTED`: files it would have are still being removed with
+	`torrentId`.
+	"""
+	FILES_BEING_REMOVED
+	"""
+	`NOT_ADMITTED`: the same torrent, by its other hash, is `torrentId`.
+	"""
+	HELD_BY_OTHER_HASH
+	"""
+	`NOT_ADMITTED`: it has no network route it can run on.
+	"""
+	NO_NETWORK
+	"""
+	`NOT_ADMITTED`: it may not be saved where it would go.
+	"""
+	FOLDER_NOT_ALLOWED
+	"""
+	`NOTHING_ALIKE`: no file here is as long as its largest.
+	"""
+	NO_FILE_ALIKE
+	"""
+	`NOT_ALL_SEEN`: the files of the torrents here are still being
+	indexed.
+	"""
+	FILES_BEING_INDEXED
+	"""
+	`NOT_ALL_SEEN`: a torrent that may have its files could not be read.
+	"""
+	TORRENT_UNREAD
+	"""
+	`NO_MATCH`: `torrentId` has no file for `file`.
+	"""
+	FILE_UNMATCHED
+	"""
+	`NO_MATCH`: `torrentId` is the same torrent.
+	"""
+	SAME_TORRENT
+	"""
+	`NO_MATCH`: it has no file to match.
+	"""
+	NO_FILES
+	"""
+	`NO_MATCH`: `torrentId` has none of its files.
+	"""
+	NOTHING_PAIRED
+	"""
+	`NO_MATCH`: `torrentId` lacks `missingBytes` of its `contentBytes`,
+	more than a partial match allows.
+	"""
+	TOO_MUCH_MISSING
+	"""
+	`NOT_PROVEN`: `torrentId` was added as complete and has not been
+	checked since. Rechecking it may let this one be added.
+	"""
+	SOURCE_UNCHECKED
+	"""
+	`NOT_PROVEN`: `torrentId` is not complete.
+	"""
+	SOURCE_INCOMPLETE
+	"""
+	`NOT_PROVEN`: `torrentId` is not brought back yet since Weaver
+	started, or could not be: resuming it may let this one be added.
+	"""
+	SOURCE_NOT_RESTORED
+	"""
+	`NOT_PROVEN`: piece `piece` does not match its hash.
+	"""
+	PIECE_MISMATCH
+	"""
+	`NOT_PROVEN`: the two torrents give `file` different hashes.
+	"""
+	FILE_HASH_MISMATCH
+	"""
+	`NOT_PROVEN`: nothing in either torrent can prove the files alike.
+	"""
+	CANNOT_PROVE
+	"""
+	`NOT_PROVEN` or `NOT_PLACED`: the file of `torrentId` matched to
+	`file` is not on the disk.
+	"""
+	SOURCE_FILE_MISSING
+	"""
+	`NOT_PROVEN`: the file matched to `file` is shorter than it should
+	be.
+	"""
+	SOURCE_FILE_TRUNCATED
+	"""
+	`NOT_PROVEN` or `NOT_PLACED`: the file matched to `file` leads
+	outside its torrent's folder.
+	"""
+	SOURCE_FILE_OUTSIDE
+	"""
+	`NOT_PROVEN` or `NOT_PLACED`: `torrentId` keeps its files closed for
+	now, as while they are moved.
+	"""
+	SOURCE_FILES_CLOSED
+	"""
+	`NOT_PROVEN`: Weaver was stopping.
+	"""
+	READ_STOPPED
+	"""
+	`NOT_PROVEN`: the file matched to `file` could not be read.
+	"""
+	READ_FAILED
+	"""
+	`NOT_PLACED`: the folder it would go in is there already.
+	"""
+	DESTINATION_EXISTS
+	"""
+	`NOT_PLACED`: the folder it would go in is there already, and which
+	torrent it is of could not be read just now.
+	"""
+	DESTINATION_UNREAD
+	"""
+	`NOT_PLACED`: the folder it would go in could not be made.
+	"""
+	FOLDER_NOT_MADE
+	"""
+	`NOT_PLACED`: the disk can make no link from where the files are to
+	where they would go.
+	"""
+	LINKS_NOT_SUPPORTED
+	"""
+	`NOT_PLACED`: the file matched to `file` changed since it was
+	matched.
+	"""
+	SOURCE_FILE_CHANGED
+	"""
+	`NOT_PLACED`: `file` has no path of its own inside the folder.
+	"""
+	PATH_NOT_USABLE
+	"""
+	`NOT_PLACED`: `file` has the same path as another of its files on the
+	disk it would go on, as names that differ in letter case can.
+	"""
+	PATH_TAKEN
+	"""
+	`NOT_PLACED`: `file` could not be linked.
+	"""
+	FILE_NOT_LINKED
+	"""
+	`NOT_PLACED`: `file`, which would be a hard link, shares a piece with
+	`missingFile`, which is not here.
+	"""
+	SHARED_PIECE
+}
+
+"""
+One item a cross-seed was asked for.
+"""
+type CrossSeedSnatch {
+	"""
+	How far the fetch of its .torrent is.
+	"""
+	state: CrossSeedSnatchState!
+	"""
+	What came of it; null until that is known.
+	"""
+	decision: CrossSeedSnatchDecision
+	"""
+	When it last moved.
+	"""
+	at: DateTime!
+	"""
+	What asked for it.
+	"""
+	origin: CrossSeedOrigin
+	"""
+	The RSS feed that asked for it; null for one no feed did.
+	"""
+	feedId: Int
+	"""
+	The indexer whose search found it; null for one none did.
+	"""
+	indexerId: Int
+	"""
+	How many times its .torrent was asked for.
+	"""
+	attempts: Int!
+}
+
+"""
+What came of an item a cross-seed was asked for.
+"""
+enum CrossSeedSnatchDecision {
+	"""
+	It was added as a cross-seed.
+	"""
+	ADDED
+	"""
+	It was added lacking a little, which it downloads once it is checked.
+	"""
+	ADDED_PARTLY
+	"""
+	It was added lacking more than it downloads unasked: it waits to be
+	resumed.
+	"""
+	ADDED_WAITING
+	"""
+	The torrent is here already.
+	"""
+	ALREADY_HELD
+	"""
+	No complete torrent here is of about the size the item says.
+	"""
+	NO_SIZE_ALIKE
+	"""
+	No torrent here has a file like its largest.
+	"""
+	NOTHING_ALIKE
+	"""
+	No torrent here has all its files.
+	"""
+	NO_MATCH
+	"""
+	One here has some of its files, and lacks too much of it.
+	"""
+	TOO_MUCH_MISSING
+	"""
+	Files were paired with its own, and not proven to be them.
+	"""
+	NOT_PROVEN
+	"""
+	Its files could not be linked.
+	"""
+	NOT_PLACED
+	"""
+	Two of its files have one path on the disk it would go on.
+	"""
+	PATH_TAKEN
+	"""
+	A file that would be linked shares a piece with one not here.
+	"""
+	SHARED_PIECE
+	"""
+	Refused as an ordinary add of it would be.
+	"""
+	NOT_ADMITTED
+	"""
+	Its .torrent could not be fetched.
+	"""
+	FETCH_FAILED
+	"""
+	What it links to is no .torrent.
+	"""
+	NOT_A_TORRENT
+	"""
+	Its .torrent is larger than one may be.
+	"""
+	TOO_LARGE
+	"""
+	The item says no size.
+	"""
+	NO_SIZE
+	"""
+	What it waited for never came while its .torrent was kept.
+	"""
+	EXPIRED
+	"""
+	One this version does not know.
+	"""
+	UNKNOWN
+}
+
+"""
+One page of the items cross-seeds were asked for.
+"""
+type CrossSeedSnatchPage {
+	"""
+	The page's items, the one that moved last first.
+	"""
+	items: [CrossSeedSnatch!]!
+	"""
+	The `after` of the next page; null on the last.
+	"""
+	nextCursor: String
+}
+
+"""
+How far the fetch of an item's .torrent is.
+"""
+enum CrossSeedSnatchState {
+	"""
+	Asked for, or about to be.
+	"""
+	FETCHING
+	"""
+	It came, and is never asked for again.
+	"""
+	FETCHED
+	"""
+	It did not come, and is asked for again after a wait.
+	"""
+	FAILED
+	"""
+	It did not come in three requests, and is not asked for again.
+	"""
+	GAVE_UP
+	"""
+	Never asked for: `decision` says why.
+	"""
+	SKIPPED
+	"""
+	One this version does not know.
+	"""
+	UNKNOWN
+}
+
+"""
+A cross-seed's metainfo: exactly one of base64 or an upload.
+"""
+input CrossSeedSourceInput @oneOf {
+	"""
+	Its metainfo file, base64.
+	"""
+	metainfoBase64: String
+	"""
+	Its metainfo file, uploaded.
+	"""
+	metainfoUpload: Upload
+}
+
+"""
+What a cross-seed that was added does first.
+"""
+enum CrossSeedStart {
+	"""
+	It lacks nothing, and seeds.
+	"""
+	SEEDS
+	"""
+	It is checked, then downloads `bytesLeft` by itself.
+	"""
+	DOWNLOADS
+	"""
+	It is checked, then waits to be resumed: `bytesLeft` is more than one
+	downloads unasked.
+	"""
+	WAITS
+}
+
+"""
+The same torrent is here, and gained trackers of the one submitted.
+"""
+type CrossSeedTrackersAdded {
+	"""
+	The job id of the torrent here.
+	"""
+	id: Int!
+	"""
+	How many trackers it gained.
+	"""
+	count: Int!
+	"""
+	How many more it did not gain, for being of another network than the
+	one it is on: a torrent stays on I2P, or off it.
+	"""
+	leftOut: Int!
+}
+
+"""
+The same torrent is here, and gained none of the trackers of the one
+submitted: it lacks some, and those are of another network than the one
+it is on. A torrent stays on I2P, or off it.
+"""
+type CrossSeedTrackersLeftOut {
+	"""
+	The job id of the torrent here.
+	"""
+	id: Int!
+	"""
+	How many trackers it did not gain.
+	"""
+	leftOut: Int!
 }
 
 enum DatabaseEngineGql {
@@ -1369,8 +2156,10 @@ enum EventKind {
 	ARCHIVE_DEMOTED
 	RECOVERY_SET_UNUSED
 	SFV_MISMATCH
+	STAGED_DELIVERY_LEFT
 	MOVE_TO_COMPLETE_STARTED
 	MOVE_TO_COMPLETE_FINISHED
+	MOVE_TO_COMPLETE_FAILED
 	SEGMENT_RETRY_SCHEDULED
 	SEGMENT_FAILED_PERMANENT
 	GLOBAL_PAUSED
@@ -1726,9 +2515,23 @@ type HistoryItem {
 	failedBytes: Int!
 	health: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	clientRequestId: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files were sent; null when they stay
+	on this machine.
+	"""
+	outputShare: OutputShare
+	"""
+	Why the job's files could not be sent to its SMB share. Null for a job
+	that failed for anything else, and for one that failed before this was
+	kept.
+	"""
+	failure: ShareSendFailure
 	createdAt: DateTime!
 	completedAt: DateTime!
 	attention: QueueAttention
@@ -1744,6 +2547,18 @@ type HistoryItem {
 	for an admin only.
 	"""
 	attributes: [Attribute!]!
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none. One
+	stored in a category that is or ends so already is reported in that.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's tags, in tag order.
 	"""
@@ -1943,6 +2758,97 @@ type HttpUploadResult {
 	failure: SpeedTestFailure
 }
 
+enum I2pBlockedReason {
+	NEEDS_SOURCES
+	INVALID_SOURCES
+	BOOTSTRAP_FAILED
+	UNREADABLE_IDENTITY
+	NO_TRANSPORT
+	STORAGE
+	RANDOM_UNAVAILABLE
+	LOCAL_RECORD
+}
+
+type I2pBootstrap {
+	sources: [String!]!
+	su3Sha256: String
+	signers: [I2pSigner!]!
+}
+
+"""
+Replace both lists together. Empty lists revoke all sources and signers.
+"""
+input I2pBootstrapInput {
+	sources: [String!]!
+	signers: [I2pSignerInput!]!
+}
+
+"""
+A signed starter list whose signature holds. Nothing in it is trusted yet.
+"""
+type I2pFetchedList {
+	"""
+	The number of the release the list was signed for.
+	"""
+	release: Int!
+	"""
+	The exact text to preview and accept.
+	"""
+	json: String!
+}
+
+type I2pListNameChange {
+	name: String!
+	change: I2pListNameChangeKind!
+}
+
+"""
+`KEPT_EDITED` and `KEPT_REMOVED` are the operator's: the list does not
+change them.
+"""
+enum I2pListNameChangeKind {
+	ADD
+	UPDATE
+	SAME
+	KEPT_EDITED
+	KEPT_REMOVED
+}
+
+type I2pListPreview {
+	version: Int!
+	"""
+	Lowercase SHA-256 over the submitted UTF-8 text.
+	"""
+	sha256: String!
+	sources: [String!]!
+	su3Sha256: String
+	signers: [I2pSignerPreview!]!
+	names: [String!]!
+	"""
+	What accepting the list would do to each of its names, in list
+	order. Read from the saved names only when selected.
+	"""
+	nameChanges: [I2pListNameChange!]!
+}
+
+enum I2pMemoryClass {
+	CONTROL
+	LINKS
+	STREAMS
+	SESSIONS
+	REASSEMBLY
+	DIRECTORY
+	RELAY
+}
+
+type I2pMemoryUsage {
+	class: I2pMemoryClass!
+	usedBytes: Int!
+	limitBytes: Int!
+	highWaterBytes: Int!
+	refusals: Int!
+}
+
 """
 I2P: which router a proxy uses.
 """
@@ -1952,10 +2858,266 @@ enum I2pMode {
 	"""
 	EXTERNAL
 	"""
-	Weaver's own router, with no host or port. Refused with
-	I2P_BUILTIN_UNAVAILABLE until Weaver has one.
+	Weaver's own router. Leave the host empty and set port to zero.
 	"""
 	BUILT_IN
+}
+
+type I2pName {
+	name: String!
+	addressBase64: String!
+}
+
+input I2pNameInput {
+	name: String!
+	"""
+	Complete destination in I2P Base64.
+	"""
+	addressBase64: String!
+}
+
+type I2pNamesPage {
+	items: [I2pName!]!
+	more: Boolean!
+}
+
+type I2pProfileLimits {
+	memoryMib: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxAddresses: Int!
+	workers: Int!
+}
+
+enum I2pReachability {
+	AUTO
+	PUBLISHED
+	FIREWALLED
+}
+
+type I2pRelay {
+	family: I2pRelayFamily!
+	sharePercent: Int!
+	maxTunnels: Int!
+	stopAfterMs: Int!
+}
+
+enum I2pRelayFamily {
+	IPV4
+	IPV6
+}
+
+input I2pRelayInput {
+	family: I2pRelayFamily!
+	sharePercent: Int! = 80
+	maxTunnels: Int! = 1000
+	stopAfterMs: Int! = 600000
+}
+
+type I2pRouterCounters {
+	memoryMib: Int!
+	workers: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxDestinations: Int!
+	knownRouters: Int!
+	"""
+	Known routers whose records are within the network's age limit.
+	"""
+	currentRouters: Int!
+	tcpLinks: Int!
+	udpLinks: Int!
+	sentBytes: Int!
+	acceptedBytes: Int!
+	discardedBytes: Int!
+	udpResends: Int!
+	droppedMessages: Int!
+	maintenanceWakeups: Int!
+	relayedTunnels: Int!
+	relayAccepted: Int!
+	relayRefused: Int!
+	relayDropped: Int!
+	relayReceivedBytes: Int!
+	relaySentBytes: Int!
+	streamsQueuedBytes: Int!
+	streamsReceivedBytes: Int!
+	directoryQueuedBytes: Int!
+	directoryReceivedBytes: Int!
+	buildQueuedBytes: Int!
+	buildReceivedBytes: Int!
+	pathSelectionMisses: Int!
+	buildsAttempted: Int!
+	buildsSuccessful: Int!
+	buildsTimedOut: Int!
+	buildsRejected: Int!
+	buildErrors: Int!
+	consecutiveBuildFailures: Int!
+	pendingBuilds: Int!
+	inboundTunnels: Int!
+	outboundTunnels: Int!
+	bootstrapSuccesses: Int!
+	bootstrapFailures: Int!
+	sourceFailures: Int!
+	routersImported: Int!
+	singleSourceImports: Int!
+	"""
+	The bytes the router holds charged now, across every class.
+	"""
+	memoryUsedBytes: Int!
+	memory: [I2pMemoryUsage!]!
+}
+
+type I2pRouterSettings {
+	profile: I2pProfileLimits!
+	maxMemoryMib: Int!
+	autoMemory: Boolean!
+	autoTcp: Boolean!
+	autoUdp: Boolean!
+	autoAddresses: Boolean!
+	inheritInbound: Boolean!
+	inheritOutbound: Boolean!
+	inboundKib: Int
+	outboundKib: Int
+	memoryMib: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxAddresses: Int!
+	socketCeiling: Int!
+	ipv4: Boolean!
+	ipv6: Boolean!
+	listenPort: Int
+	"""
+	Only the endpoint explicitly configured by the operator.
+	"""
+	publicEndpoint: String
+	reachability: I2pReachability!
+	relay: I2pRelay
+	dnsProfileId: Int
+}
+
+"""
+Omitted fields keep their saved values. Disable inheritance to apply
+the explicit rate for that direction. A null rate means unlimited.
+"""
+input I2pRouterSettingsInput {
+	inheritInbound: Boolean
+	inheritOutbound: Boolean
+	inboundKib: Int
+	outboundKib: Int
+	"""
+	Null restores this limit to the current hardware profile.
+	"""
+	memoryMib: Int
+	tcpMaxLinks: Int
+	udpMaxLinks: Int
+	maxAddresses: Int
+	ipv4: Boolean
+	ipv6: Boolean
+	"""
+	Null restores automatic port selection.
+	"""
+	listenPort: Int
+	"""
+	An IP and port, bound to the saved path only on explicit input.
+	"""
+	publicEndpoint: String
+	reachability: I2pReachability
+	"""
+	Enabling relay permits third-party traffic and publishes the
+	configured endpoint. Null disables relay.
+	"""
+	relay: I2pRelayInput
+	dnsProfileId: Int
+}
+
+type I2pRouterStatus {
+	state: I2pState!
+	reason: I2pBlockedReason
+	supported: Boolean!
+	"""
+	True while the last change is still applying: the work after its
+	save, or the route refresh it owes. A change that failed ends with
+	`state` BLOCKED and its `reason`.
+	"""
+	changePending: Boolean!
+	outboundOnly: Boolean
+	sourceIssues: [I2pSourceIssue!]!
+	"""
+	Absent when no router generation is running.
+	"""
+	counters: I2pRouterCounters
+}
+
+type I2pSigner {
+	name: String!
+	"""
+	RSA-4096 modulus in standard padded Base64.
+	"""
+	modulusBase64: String!
+	addedAt: Int!
+}
+
+input I2pSignerInput {
+	name: String!
+	"""
+	RSA-4096 public modulus in standard padded Base64.
+	"""
+	modulusBase64: String!
+}
+
+type I2pSignerPreview {
+	name: String!
+	"""
+	SHA-256 of the 512-byte public RSA modulus.
+	"""
+	fingerprintSha256: String!
+}
+
+type I2pSourceIssue {
+	"""
+	One-based position in the accepted list.
+	"""
+	position: Int!
+	reason: I2pSourceIssueReason!
+}
+
+enum I2pSourceIssueReason {
+	UNKNOWN_SOURCE
+	ROUTE_DOWN
+	NAME
+	NO_SUCH_NAME
+	NO_ADDRESS
+	LOOKUP_TIMED_OUT
+	NOT_VALIDATED
+	ADDRESS_REFUSED
+	ADDRESS_FAMILY
+	CONNECT
+	CERTIFICATE
+	STATUS
+	REDIRECTED
+	TOO_LARGE
+	READ
+	EXPIRED
+	STALE
+	WRONG_SIGNER
+	INVALID_ENVELOPE
+	INVALID_ARCHIVE
+	LIMIT
+	EMPTY
+	DUPLICATE
+}
+
+enum I2pState {
+	OFF
+	IDLE
+	BOOTSTRAPPING
+	CONNECTING
+	BUILDING
+	READY
+	DEGRADED
+	ROUTE_DOWN
+	BLOCKED
+	STOPPING
 }
 
 """
@@ -2036,9 +3198,29 @@ type Job {
 	failedBytes: Int!
 	health: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	outputDir: String
+	"""
+	Where on an SMB share the job's files were sent; null when they stay
+	on this machine.
+	"""
+	outputShare: OutputShare
 	createdAt: Float
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none. One
+	stored in a category that is or ends so already is reported in that.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's metadata. An RSS job's item link and id are in it for an
 	admin only.
@@ -2125,6 +3307,9 @@ type JobOutputFile {
 One page of a job's output files, and the totals of all of them.
 """
 type JobOutputResult {
+	"""
+	The job's folder; for a job sent to an SMB share, its folder there.
+	"""
 	outputDir: String!
 	"""
 	The bytes of every file, not only of this page.
@@ -2139,6 +3324,11 @@ type JobOutputResult {
 	files.
 	"""
 	archived: Boolean!
+	"""
+	True when the files are the ones the job sent to an SMB share; an
+	archive leaves them there.
+	"""
+	onShare: Boolean!
 	"""
 	The `after` that asks for the next page; null on the last page.
 	"""
@@ -2180,6 +3370,7 @@ enum JobStatusGql {
 	QUEUED_EXTRACT
 	EXTRACTING
 	MOVING
+	SENDING
 	QUEUED_POST_PROCESSING
 	POST_PROCESSING
 	COMPLETE
@@ -2680,6 +3871,24 @@ type MutationRoot {
 	deleteProxyProfile(id: Int!): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
+	"""
+	Download and authenticate the signed starter list through the outbound
+	route. Nothing is accepted until the operator previews and confirms
+	these exact bytes. A list older than one verified before is refused.
+	"""
+	fetchI2pList: I2pFetchedList!
+	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
+	replaceI2pBootstrap(input: I2pBootstrapInput!): Boolean!
+	"""
+	Replace trusted sources and signers and update the listed names.
+	The digest must match the preview exactly. Other names are kept.
+	"""
+	acceptI2pList(json: String!, sha256: String!, trusted: Boolean!): Boolean!
+	setI2pName(input: I2pNameInput!): Boolean!
+	removeI2pName(name: String!): Boolean!
+	clearI2pHistory: Boolean!
+	clearI2pRouters: Boolean!
+	resetI2pIdentity: Boolean!
 	startSpeedTest(input: SpeedTestInput!): SpeedTestRun!
 	cancelSpeedTest(id: Int!): Boolean!
 	"""
@@ -2734,6 +3943,95 @@ type MutationRoot {
 	Revoke every durable browser session after a recent password check.
 	"""
 	signOutAll: Boolean!
+	"""
+	Save the sign-in provider. An enabled provider, and one whose address,
+	client or certificates changed, has to answer first; the refusal names
+	the failing step in its `code` and `step`.
+	"""
+	saveOidcProvider(input: OidcProviderInput!): OidcSettings!
+	"""
+	Ask a sign-in provider for its discovery document and keys without
+	saving anything.
+	"""
+	testOidcProvider(input: OidcProviderInput!): OidcProviderTest!
+	"""
+	Remove a linked app's access. Its tokens stop working at once. False
+	when there was no such link.
+	"""
+	revokeOauthApp(grantId: Int!): Boolean!
+	"""
+	Allow other devices to use the server the Android app runs, or refuse
+	them. Refusing applies at once; the server listens for them, or stops,
+	at the next start. Paired devices are kept either way.
+	"""
+	setOtherDevices(enabled: Boolean!): OtherDevices!
+	"""
+	Remove a paired device. Its access ends at once. False when there was
+	no such device.
+	"""
+	removePairedDevice(id: Int!): Boolean!
+	"""
+	Show a pairing code: the one that still works, or a new one. Only the
+	app that runs Weaver may ask, and only while other devices are allowed.
+	"""
+	openPairing: PairingState!
+	"""
+	Discard the pairing code on show.
+	"""
+	closePairing: Boolean!
+	"""
+	Remove the sign-in provider and end every session it signed in. False
+	when there was none.
+	"""
+	deleteOidcProvider: Boolean!
+	"""
+	The path, under the base URL, that signs this browser in with the
+	provider and makes that account the only one that may sign in.
+	"""
+	startOidcSubjectLink: String!
+	"""
+	Make a one-time code secret that waits for `confirmOneTimeCodes`.
+	Sign-in stays as it is until then, and a second start replaces the
+	first.
+	"""
+	startOneTimeCodes: OneTimeCodeEnrolment!
+	"""
+	Turn one-time codes on with a code of the started secret. Returns the
+	recovery codes, which cannot be shown again.
+	"""
+	confirmOneTimeCodes(code: String!): [String!]!
+	"""
+	Replace every recovery code. Returns the new ones, which cannot be
+	shown again.
+	"""
+	regenerateRecoveryCodes: [String!]!
+	"""
+	Turn one-time codes off and delete the secret and the recovery codes.
+	False when there was nothing to delete.
+	"""
+	turnOffOneTimeCodes: Boolean!
+	"""
+	Start adding a passkey for the host of the page that asks.
+	"""
+	startPasskeyRegistration: PasskeyRegistration!
+	"""
+	Add the passkey the browser's authenticator made.
+	"""
+	finishPasskeyRegistration(		ceremony: String!,
+		"""
+		The browser's public key credential, bytes in base64url.
+		"""
+		credential: JSON!,		name: String!
+	): Passkey!
+	"""
+	Give a passkey another name.
+	"""
+	renamePasskey(id: Int!, name: String!): Passkey!
+	"""
+	Remove a passkey. Sessions it signed in go on. False when there was no
+	such passkey.
+	"""
+	removePasskey(id: Int!): Boolean!
 	previewRssFeed(id: Int!): [RssSeenItem!]!
 	"""
 	Add a new RSS feed.
@@ -2918,6 +4216,37 @@ type MutationRoot {
 	Makes one WireGuard proxy per chosen server of the account.
 	"""
 	createProxiesFromVpnServers(accountId: Int!, endpoints: [String!]!): [ProxyProfile!]!
+	"""
+	Save a new SMB share.
+	"""
+	addSmbShare(input: SmbShareInput!): SmbShare!
+	"""
+	Change a saved SMB share. A password left out keeps the saved one.
+	"""
+	updateSmbShare(id: Int!, input: SmbShareInput!): SmbShare!
+	"""
+	Delete a saved SMB share and its route. Refused while a category
+	sends its jobs there.
+	"""
+	deleteSmbShare(id: Int!): Boolean!
+	"""
+	Sign in to a saved SMB share over its route, ask how much room it has,
+	and write and remove a small file in each folder a category sends its
+	jobs to, or in its root when none does.
+	"""
+	testSmbShare(id: Int!): SmbShareTestResult!
+	"""
+	Search the local network for SMB servers, for 4 seconds, on the route
+	saved for the search. Answers at once with the search it started, or
+	with the one already running.
+	"""
+	findSmbServers: SmbServerSearch!
+	"""
+	Sign in to a server and list its shares. A saved share's server is
+	reached on that share's route, any other on the route of the search
+	for servers. The password given is not stored.
+	"""
+	smbHostShares(input: SmbHostSharesInput!): SmbHostSharesResult!
 	updateBackupSettings(customBackupPath: String): BackupSettings!
 	updateAutoBackupSettings(input: AutoBackupSettingsInput!): AutoBackupSettings!
 	deleteBackup(filename: String!): Boolean!
@@ -3319,6 +4648,15 @@ type MutationRoot {
 	"""
 	submitTorrent(input: SubmitTorrentInput!): SubmitTorrentResult!
 	"""
+	Add a torrent as a cross-seed: seeded from links to the files of a
+	torrent already here, once they are proven to be its own, in that
+	torrent's category. One that is here already, and is not private,
+	gains the trackers it does not list yet instead. One that cannot be
+	is answered as a refusal with its code and reason, and nothing of it
+	is kept. An uploaded metainfo file is bounded as `submit` bounds one.
+	"""
+	submitCrossSeed(input: SubmitCrossSeedInput!): SubmitCrossSeedResult!
+	"""
 	Remove the torrent, and its files when `deleteFiles`; return its id.
 	Never refused for a seeding goal still to meet.
 	"""
@@ -3329,6 +4667,8 @@ type MutationRoot {
 	setTorrentForced(id: Int!, forced: Boolean!): Torrent!
 	"""
 	Move the torrent's directory under `path`; it goes on from there.
+	One still downloading in its incomplete folder goes on there, and
+	moves under `path` once complete.
 	A key that only controls may name only a path under the default
 	save folder or a category's folder.
 	"""
@@ -3343,7 +4683,8 @@ type MutationRoot {
 	Rename the file at `index` to `path` under the torrent's folder,
 	its parts joined by `/`, on disk when it is there. Refused with
 	`INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
-	`LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+	`LINKED_PATH`, `SHARED_FILE` when another torrent has the file on
+	disk too, or `RENAME_FAILED`, and nothing changes.
 	"""
 	renameTorrentFile(id: Int!, index: Int!, path: String!): Torrent!
 	"""
@@ -3389,6 +4730,13 @@ type MutationRoot {
 	"""
 	banTorrentPeer(id: Int!, address: String!): Torrent!
 	"""
+	Hand `peers`, each an IP socket address (an IPv6 one in brackets), to
+	the running torrent, which dials them on its route. Returns how many
+	it took: none while it does not run. A private torrent, a host name,
+	or more than 100 peers is refused.
+	"""
+	addTorrentPeers(id: Int!, peers: [String!]!): Int!
+	"""
 	Set both of the torrent's own limits in bytes per second, in force on
 	its peers at once. As `setBandwidth`: null or left out is no limit, 0
 	lets nothing through, and a value past the largest stored one is
@@ -3396,8 +4744,8 @@ type MutationRoot {
 	"""
 	setTorrentRateLimits(id: Int!, uploadBps: Int, downloadBps: Int): Torrent!
 	"""
-	Add `urls` as one tier after the torrent's last; the ones it lists
-	already are left out.
+	Add `urls` as one tier after the torrent's last. One it lists already
+	stays where it is and counts as yours, so it may be at any address.
 	"""
 	addTorrentTrackers(id: Int!, urls: [String!]!): Torrent!
 	"""
@@ -3409,9 +4757,10 @@ type MutationRoot {
 	"""
 	removeTorrentTrackers(id: Int!, urls: [String!]!): Torrent!
 	"""
-	Add `urls` to the torrent's web seeds; the ones it lists already are
-	left out. Each is percent-decoded and must parse with an http,
-	https or ftp scheme, else nothing is added (INVALID_INPUT).
+	Add `urls` to the torrent's web seeds. One it lists already stays
+	where it is and counts as yours, so it may be at any address. Each is
+	percent-decoded and must parse with an http, https or ftp scheme,
+	else nothing is added (INVALID_INPUT).
 	"""
 	addTorrentWebSeeds(id: Int!, urls: [String!]!): Torrent!
 	"""
@@ -3469,6 +4818,75 @@ type MutationRoot {
 	unit. Never refused for a seeding goal still to meet.
 	"""
 	removeTorrents(ids: [Int!]!, deleteFiles: Boolean! = false): QueueBatchResult!
+	"""
+	Add an indexer to search for cross-seeds. It is searched once the
+	`crossSeedSearch` setting is on.
+	"""
+	addCrossSeedIndexer(input: CrossSeedIndexerInput!): CrossSeedIndexer!
+	"""
+	Change an indexer. One given another URL or API key is asked anew
+	what it answers, and is no longer snoozed.
+	"""
+	updateCrossSeedIndexer(id: Int!, input: CrossSeedIndexerInput!): CrossSeedIndexer!
+	"""
+	Delete an indexer, with what was asked of it. The cross-seeds it
+	found stay.
+	"""
+	deleteCrossSeedIndexer(id: Int!): Boolean!
+	"""
+	Ask an indexer what it answers, on the cross-seed search route. One
+	that asked not to be asked anything for now is not asked.
+	"""
+	testCrossSeedIndexer(id: Int!): CrossSeedIndexerTest!
+	"""
+	Download and install a toolchain, and return at once. Without a line
+	it is the newest stable version.
+	"""
+	installScriptRuntime(runtime: ScriptRuntimeName!, line: ScriptRuntimeLineInput): [ScriptRuntime!]!
+	"""
+	Install a version the last check reported beside the one in use, and
+	return at once. Scripts that start once it is installed use it.
+	"""
+	upgradeScriptRuntime(runtime: ScriptRuntimeName!, version: String!): [ScriptRuntime!]!
+	"""
+	Choose whether Weaver installs a later patch of the installed line by
+	itself. A later line is only ever reported.
+	"""
+	setScriptRuntimeAutoUpdate(runtime: ScriptRuntimeName!, enabled: Boolean!): [ScriptRuntime!]!
+	"""
+	Ask which versions there are, and return at once: of `runtime`,
+	installed or not, or without it of every installed toolchain.
+	"""
+	checkScriptRuntimes(runtime: ScriptRuntimeName): [ScriptRuntime!]!
+	"""
+	Take an installed toolchain out of use at once. Its files are deleted
+	when Weaver next starts, so a script running on it can finish.
+	"""
+	removeScriptRuntime(runtime: ScriptRuntimeName!): [ScriptRuntime!]!
+	"""
+	Add a webhook: at most 100 are kept.
+	"""
+	addWebhook(input: WebhookInput!): WebhookRow!
+	"""
+	Save a webhook. What it is still owed is sent as it now is, and
+	dropped when it is turned off.
+	"""
+	updateWebhook(id: Int!, input: WebhookInput!): WebhookRow!
+	"""
+	Turn a webhook on or off. One that is turned off is no longer owed
+	what it was not sent yet.
+	"""
+	setWebhookEnabled(id: Int!, enabled: Boolean!): WebhookRow!
+	"""
+	Remove a webhook, with what it is owed and the record of what it was
+	sent.
+	"""
+	removeWebhook(id: Int!): Boolean!
+	"""
+	Send a webhook a sample of `event` now, whether or not it is on, and
+	say how that went. It is tried once and not recorded.
+	"""
+	testWebhook(id: Int!, event: ScriptQueueEvent!): WebhookTestResult!
 }
 
 type NamedId {
@@ -3575,10 +4993,14 @@ enum NetworkConsumerKind {
 	SERVER
 	RSS
 	OUTBOUND
+	CROSS_SEED_SEARCH
 	TORRENT_DEFAULT
 	TORRENT_CATEGORY
 	TORRENT_TRACKER
 	SERVER_POSTING
+	SIGN_IN
+	SHARE
+	SHARE_DISCOVERY
 }
 
 """
@@ -3668,11 +5090,228 @@ type Networking {
 	bandwidthSplit: BandwidthSplitState!
 }
 
+"""
+A registered app that asks to be linked.
+"""
+type OauthClient {
+	"""
+	The name the app registered.
+	"""
+	name: String!
+}
+
+"""
+An app linked with OAuth.
+"""
+type OauthConnectedApp {
+	grantId: Int!
+	"""
+	The name the app registered.
+	"""
+	clientName: String!
+	"""
+	The host the app is answered at.
+	"""
+	redirectHost: String!
+	scope: ApiKeyScope!
+	"""
+	When the app was linked, in milliseconds since 1970.
+	"""
+	linkedAt: Float!
+	"""
+	When the app last renewed its access, in milliseconds since 1970.
+	"""
+	lastUsedAt: Float!
+}
+
+"""
+The sign-in provider to save or test.
+"""
+input OidcProviderInput {
+	displayName: String!
+	issuer: String!
+	clientId: String!
+	"""
+	Leave out to keep the saved one.
+	"""
+	clientSecret: String
+	extraScopes: [String!]! = []
+	groupsClaim: String! = "groups"
+	requiredGroup: String
+	allowedSubject: String
+	"""
+	PEM certificates. Leave out to keep the saved ones; null removes them.
+	"""
+	caCertificate: String
+	enabled: Boolean!
+	passwordLoginDisabled: Boolean! = false
+}
+
+"""
+The saved sign-in provider. Its client secret is never returned.
+"""
+type OidcProviderSettings {
+	displayName: String!
+	issuer: String!
+	clientId: String!
+	hasClientSecret: Boolean!
+	"""
+	Scopes asked for besides `openid profile email`, and `groups` where the
+	provider lists it.
+	"""
+	extraScopes: [String!]!
+	"""
+	The claim that lists the account's groups.
+	"""
+	groupsClaim: String!
+	"""
+	A group the account must be in to sign in.
+	"""
+	requiredGroup: String
+	"""
+	The only account (`sub`) that may sign in.
+	"""
+	allowedSubject: String
+	"""
+	Whether the provider's certificate is checked against an extra
+	certificate authority as well.
+	"""
+	hasCaCertificate: Boolean!
+	enabled: Boolean!
+	"""
+	Whether the provider is the only way to sign in.
+	"""
+	passwordLoginDisabled: Boolean!
+}
+
+"""
+What a check of the sign-in provider stopped at.
+"""
+enum OidcProviderStep {
+	"""
+	A setting is missing or not usable.
+	"""
+	SETTINGS
+	"""
+	The provider did not answer.
+	"""
+	UNREACHABLE
+	"""
+	The provider did not answer in time.
+	"""
+	TIMEOUT
+	"""
+	The provider's certificate was refused.
+	"""
+	TLS
+	"""
+	The provider's address is private and those are not allowed.
+	"""
+	ADDRESS_REFUSED
+	"""
+	The discovery document was not usable.
+	"""
+	DISCOVERY
+	"""
+	The discovery document names another issuer.
+	"""
+	ISSUER_MISMATCH
+	"""
+	The signing keys were not usable.
+	"""
+	KEYS
+}
+
+"""
+The answer to a check of the sign-in provider.
+"""
+type OidcProviderTest {
+	ok: Boolean!
+	"""
+	Where the check stopped; null when it passed.
+	"""
+	step: OidcProviderStep
+	"""
+	The reason's stable code; null when the check passed.
+	"""
+	code: String
+	message: String
+}
+
+"""
+Signing in with an OpenID Connect provider.
+"""
+type OidcSettings {
+	"""
+	The saved provider; null when there is none.
+	"""
+	provider: OidcProviderSettings
+}
+
+"""
+What an authenticator app takes to make one-time codes. Shown once.
+"""
+type OneTimeCodeEnrolment {
+	"""
+	The `otpauth` address a QR code carries.
+	"""
+	authenticatorUrl: String!
+	"""
+	The same secret in base32, to type.
+	"""
+	secret: String!
+}
+
+"""
+One-time codes at password sign-in.
+"""
+type OneTimeCodeStatus {
+	"""
+	When they were turned on, in milliseconds since 1970. Null while off.
+	"""
+	enabledAt: Float
+	"""
+	Recovery codes not used yet.
+	"""
+	recoveryCodesLeft: Int!
+}
+
 enum OperatingSystemGql {
 	LINUX
 	MACOS
 	WINDOWS
 	UNKNOWN
+}
+
+"""
+Whether other devices may use this server, and the ones paired with it.
+"""
+type OtherDevices {
+	enabled: Boolean!
+	"""
+	The paired devices, newest first: at most 32.
+	"""
+	devices: [PairedDevice!]!
+}
+
+"""
+Where on an SMB share a job's files were sent.
+"""
+type OutputShare {
+	shareId: Int!
+	host: String!
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	"""
+	The job's folder on the share, "/"-separated.
+	"""
+	path: String!
+	"""
+	The server's port. Null for a job that was sent before Weaver kept it.
+	"""
+	port: Int
 }
 
 type P2pRung {
@@ -3699,6 +5338,91 @@ type P2pTestResult {
 	rungs: [P2pRung!]!
 	mappedPort: Int
 	exposure: TorrentExposure
+}
+
+"""
+A device paired with the Android app that runs this server.
+"""
+type PairedDevice {
+	id: Int!
+	platform: PairedDevicePlatform!
+	"""
+	When the device was paired, in milliseconds since 1970.
+	"""
+	pairedAt: Float!
+	"""
+	When the device last used Weaver, to about ten minutes, in
+	milliseconds since 1970.
+	"""
+	lastSeenAt: Float!
+}
+
+"""
+What kind of device is paired.
+"""
+enum PairedDevicePlatform {
+	ANDROID_PHONE
+	ANDROID_TABLET
+	IPHONE
+	IPAD
+	MAC
+	WINDOWS
+	LINUX
+	OTHER
+}
+
+"""
+The pairing code on show, or how long pairing stays paused.
+"""
+type PairingState {
+	"""
+	Six characters. Null while pairing is paused.
+	"""
+	code: String
+	"""
+	When the code stops working, in milliseconds since 1970.
+	"""
+	expiresAt: Float
+	"""
+	When pairing starts again after too many wrong codes, in milliseconds
+	since 1970.
+	"""
+	pausedUntil: Float
+}
+
+"""
+A passkey that signs in on one host.
+"""
+type Passkey {
+	id: Int!
+	name: String!
+	"""
+	The host it signs in on.
+	"""
+	host: String!
+	"""
+	When it was added, in milliseconds since 1970.
+	"""
+	addedAt: Float!
+	"""
+	When it last signed in, in milliseconds since 1970.
+	"""
+	lastUsedAt: Float
+}
+
+"""
+A passkey that waits for the browser's authenticator.
+"""
+type PasskeyRegistration {
+	"""
+	Sent back with the authenticator's answer, within five minutes.
+	"""
+	ceremony: String!
+	"""
+	The browser's `navigator.credentials.create` options, bytes in
+	base64url.
+	"""
+	options: JSON!
 }
 
 type PathOverride {
@@ -3878,6 +5602,19 @@ input PostingJobInput {
 	and the job waits for one of its servers.
 	"""
 	servers: [Int!]
+	"""
+	The password its 7z archive is encrypted with, file names included.
+	At most 128 characters, none a control character. Refused with
+	`POSTING_PASSWORD_INVALID` (reason `EMPTY`, `TOO_LONG`,
+	`CONTROL_CHARACTER`, or `NEEDS_7Z` when the job posts its files as
+	they are).
+	"""
+	archivePassword: String
+	"""
+	The NZB's head carries the archive password. Read only with
+	`archivePassword`.
+	"""
+	passwordInNzb: Boolean! = true
 }
 
 """
@@ -4520,9 +6257,8 @@ input ProxyProfileInput {
 	"""
 	i2p: I2pTunnelsInput
 	"""
-	I2P only: which router the proxy uses. Omitted keeps the saved mode;
-	a new proxy is EXTERNAL. BUILT_IN is refused with
-	I2P_BUILTIN_UNAVAILABLE.
+	Which router the I2P proxy uses. Omit to keep the saved mode.
+	A new proxy defaults to EXTERNAL.
 	"""
 	i2pMode: I2pMode
 	username: String
@@ -4567,6 +6303,27 @@ type QueryRoot {
 	networkRoutes: [NetworkRoute!]!
 	networkFlow: NetworkFlow!
 	proxyProfiles: [ProxyProfile!]!
+	i2pRouterSettings: I2pRouterSettings!
+	i2pRouterStatus: I2pRouterStatus!
+	i2pBootstrap: I2pBootstrap!
+	i2pNames(after: String, limit: Int! = 32): I2pNamesPage!
+	"""
+	The starter list built into this release: the reseed hosts and SU3
+	signers i2pd ships. No host is contacted and nothing is trusted until
+	the operator previews and accepts these exact bytes.
+	"""
+	proposedI2pList: String!
+	"""
+	The newest signed starter list downloaded and authenticated since
+	Weaver started, if any. No host is contacted and nothing is trusted
+	until the operator previews and accepts these exact bytes.
+	"""
+	i2pSignedList: I2pFetchedList
+	"""
+	Inspect a locally supplied JSON list. No host is contacted and no
+	changes are saved. The operator must verify the source of the list.
+	"""
+	previewI2pList(json: String!): I2pListPreview!
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!
@@ -4577,6 +6334,54 @@ type QueryRoot {
 	trusted network) is `ADMIN`. Read from the request, never the database.
 	"""
 	callerScope: ApiKeyScope!
+	"""
+	The sign-in provider's settings.
+	"""
+	oidcSettings: OidcSettings!
+	"""
+	Whether password sign-in asks for a one-time code.
+	"""
+	oneTimeCodeStatus: OneTimeCodeStatus!
+	"""
+	The passkeys that sign in, newest first.
+	"""
+	passkeys(
+		"""
+		Passkeys per page: 50 when absent, at most 200.
+		"""
+		limit: Int,
+		"""
+		Passkeys to skip.
+		"""
+		offset: Int
+	): [Passkey!]!
+	"""
+	Whether the page that asks can add a passkey: passkeys need `https` on
+	a host name, or `localhost`.
+	"""
+	passkeysAvailable: Boolean!
+	"""
+	The apps linked with OAuth, newest first.
+	"""
+	oauthConnectedApps(
+		"""
+		Apps per page: 50 when absent, at most 200.
+		"""
+		limit: Int,
+		"""
+		Apps to skip.
+		"""
+		offset: Int
+	): [OauthConnectedApp!]!
+	"""
+	Whether other devices may use this server, and the ones paired with it.
+	"""
+	otherDevices: OtherDevices!
+	"""
+	The registered app that asks to be linked. Refused unless
+	`redirectUri` is one the app registered.
+	"""
+	oauthClient(clientId: String!, redirectUri: String!): OauthClient!
 	"""
 	Admin-facing auth status moved to query semantics.
 	"""
@@ -4719,7 +6524,9 @@ type QueryRoot {
 	duplicateSnapshot(id: Int!): DuplicateIdentitySnapshotInfo
 	"""
 	List one page of the files in a job's output directory, in file name
-	order, with the totals of all of them. Once the entry was archived,
+	order, with the totals of all of them. A job sent to an SMB share
+	lists what it put there, in path order, and `outputDir` is its folder
+	on the share, as `//host/share/path`. Once the entry was archived,
 	the list is the record kept of its files and `archived` is true.
 	"""
 	jobOutputFiles(		jobId: Int!,
@@ -4740,11 +6547,13 @@ type QueryRoot {
 	torrent lists, from its own file list, the files it wanted and has
 	whole and what its unpacking placed beside them, under the folder its
 	files are in, in the order the torrent lists them; its cursor is a
-	place in that list. Null while the job has not finished or is not
-	known, for a partial job whose history does not record which files
-	it left not whole, and for a torrent whose history does not record
-	its files. Once the entry was archived, or its folder is gone, the
-	page is empty.
+	place in that list. A job sent to an SMB share lists what it put
+	there, under its folder on the share, by the rules for its outcome.
+	Null while the job has not finished or is not known, for a partial
+	job whose history does not record which files it left not whole, and
+	for a torrent whose history does not record its files. Once the entry
+	was archived, or its folder on this machine is gone, the page is
+	empty.
 	"""
 	completedFiles(		jobId: Int!,
 		"""
@@ -4965,7 +6774,7 @@ type QueryRoot {
 	diskUsage: [DiskUsage!]!
 	"""
 	One torrent by its job id; null when there is none. Its files, peer
-	connections and unpacked files are read here only.
+	connections, cross-seeds and unpacked files are read here only.
 	"""
 	torrent(id: Int!): Torrent
 	"""
@@ -4979,14 +6788,71 @@ type QueryRoot {
 	"""
 	torrentRoutes: [TorrentRoute!]!
 	"""
+	The items cross-seeds were asked for on Weaver's own account, such as
+	those an RSS rule with the `MATCH` action took, the one that moved
+	last first: the `first` after the cursor `after`, 100 when not given
+	and at most 500, with the `after` of the next page, null on the last.
+	An item's link, id and title are not kept, so none is shown.
+	"""
+	crossSeedSnatches(first: Int, after: String): CrossSeedSnatchPage!
+	"""
 	Every torrent, or a category's, in the order they were added: the
 	`first` after the offset cursor `after`, 100 when not given and at
 	most 500, with the `after` of the next page, null on the last. One
 	torrent past the page is read to know whether there is a next;
-	nothing is counted. A torrent's files, peer connections and unpacked
-	files are read on `torrent(id)`, and asking for them here is refused.
+	nothing is counted. A torrent's files, peer connections,
+	cross-seeds and unpacked files are read on `torrent(id)`, and asking
+	for them here is refused.
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
+	"""
+	Every indexer searched for cross-seeds: at most 100.
+	"""
+	crossSeedIndexers: [CrossSeedIndexer!]!
+	"""
+	The webhooks, in the order they were added; at most 100 a page.
+	"""
+	webhooks(limit: Int! = 50, after: Int): WebhookPage!
+	"""
+	One webhook, as it is edited; null when it is gone.
+	"""
+	webhook(id: Int!): Webhook
+	"""
+	The name of every webhook: at most 100.
+	"""
+	webhookNames: [WebhookName!]!
+	"""
+	What a webhook is owed and was sent, latest first; at most 100 a
+	page. The latest 200 that ended are kept.
+	"""
+	webhookDeliveries(webhookId: Int!, limit: Int! = 25, before: Int): WebhookDeliveryPage!
+	"""
+	The events a webhook may be sent for, and what each says.
+	"""
+	webhookEventFacts: [WebhookEventFacts!]!
+	"""
+	The saved routes a webhook may be sent on.
+	"""
+	webhookRoutes: [WebhookRouteChoice!]!
+	"""
+	Fill a template from an event's sample, the one a test sends. A fact
+	none of `events` has is unknown.
+	"""
+	previewWebhookTemplate(field: WebhookTemplateField!, template: String!, contentType: WebhookContentType!, events: [ScriptQueueEvent!]!, sample: ScriptQueueEvent!): WebhookPreview!
+	"""
+	A fresh `signingSecret`: `whsec_` and 32 bytes from the system's
+	randomness in base64. Nothing is kept.
+	"""
+	newWebhookSecret: String!
+	"""
+	A fresh archive password: 32 letters and digits from the system's
+	randomness. Nothing is kept.
+	"""
+	newArchivePassword: String!
+	"""
+	Whether the creator can offer I2P without exposing proxy settings.
+	"""
+	i2pTorrentAvailable: Boolean!
 	"""
 	Upload jobs, newest first, or those of one status, one kind, or
 	both: the `first`
@@ -5054,11 +6920,29 @@ type QueryRoot {
 	The proxies made from an account's servers, or from any account's.
 	"""
 	vpnProxyLinks(accountId: Int): [VpnProxyLink!]!
+	"""
+	The Python and Go toolchains Weaver can install for scripts, and what
+	the last check found. Contacts nobody.
+	"""
+	scriptRuntimes: [ScriptRuntime!]!
+	"""
+	Every saved SMB share, by id.
+	"""
+	smbShares: [SmbShare!]!
+	"""
+	The search for SMB servers that is running, or the last one while
+	what it found is kept.
+	"""
+	smbServerSearch: SmbServerSearch!
 }
 
 type QueueAttention {
 	code: String!
 	message: String!
+	"""
+	The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
+	"""
+	lostBytes: Int
 }
 
 """
@@ -5117,6 +7001,20 @@ type QueueCommandResult {
 	message: String
 	item: QueueItem
 	globalState: GlobalQueueState
+}
+
+"""
+Which part of its delivery a finished job is in.
+"""
+enum QueueDeliveryStage {
+	"""
+	Its files are moved to the complete folder.
+	"""
+	MOVING
+	"""
+	Its files are sent to an SMB share, or wait for the share.
+	"""
+	SENDING
 }
 
 """
@@ -5208,6 +7106,12 @@ type QueueItem {
 	outcome: JobOutcome
 	downloadState: QueueDownloadState!
 	postState: QueuePostState!
+	"""
+	Whether a `FINALIZING` job is moved to the complete folder or sent to
+	an SMB share, `SENDING` too while the share keeps it waiting
+	(`waitReason`); null in every other state.
+	"""
+	deliveryStage: QueueDeliveryStage
 	waitReason: QueueWaitReason
 	downloadWaitReason: String
 	downloadRetryAtEpochMs: Float
@@ -5256,9 +7160,22 @@ type QueueItem {
 	"""
 	remainingParCount: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	clientRequestId: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files are being sent; null until the
+	send has made its folder there.
+	"""
+	outputShare: OutputShare
+	"""
+	Why the job's files could not be sent to its SMB share; null while
+	they have not failed to be.
+	"""
+	failure: ShareSendFailure
 	createdAt: DateTime!
 	attention: QueueAttention
 	"""
@@ -5279,6 +7196,18 @@ type QueueItem {
 	for an admin only.
 	"""
 	attributes: [Attribute!]!
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none. One
+	stored in a category that is or ends so already is reported in that.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's tags, in tag order.
 	"""
@@ -5385,6 +7314,7 @@ enum QueuePhase {
 	REPAIRING
 	EXTRACTING
 	MOVING
+	SENDING
 }
 
 type QueuePhaseProgress {
@@ -5509,6 +7439,9 @@ enum QueueWaitReason {
 	POST_PROCESSING_CAPACITY
 	DISK_SPACE
 	DISK_TOO_SMALL
+	SHARE_UNREACHABLE
+	SHARE_FULL
+	SHARE_BUSY
 }
 
 type QuotaDirectionUsage {
@@ -5723,6 +7656,7 @@ type RssRule {
 enum RssRuleActionGql {
 	ACCEPT
 	REJECT
+	MATCH
 }
 
 input RssRuleInput {
@@ -6247,6 +8181,7 @@ enum ScriptQueueEvent {
 	JOB_DOWNLOADED
 	JOB_DELETED
 	ROUTE_UP
+	JOB_FINISHED
 }
 
 type ScriptResultGql {
@@ -6393,6 +8328,192 @@ type ScriptRunPage {
 type ScriptRunStatusCount {
 	status: ScriptStatusGql!
 	count: Int!
+}
+
+type ScriptRuntime {
+	runtime: ScriptRuntimeName!
+	state: ScriptRuntimeState!
+	"""
+	The version scripts run on, during an install or upgrade too.
+	"""
+	version: String
+	"""
+	Where the line of `version` stands. Null without one.
+	"""
+	lineState: ScriptRuntimeLineState
+	"""
+	Bytes downloaded, while installing.
+	"""
+	received: Int
+	"""
+	Bytes to download, while installing, once known.
+	"""
+	total: Int
+	"""
+	Why the last install or upgrade failed.
+	"""
+	error: ScriptRuntimeError
+	"""
+	Whether Weaver installs a later patch of the installed line by itself.
+	"""
+	autoUpdate: Boolean!
+	"""
+	The newest version of the installed line, when newer than the installed one.
+	"""
+	availableSafe: String
+	"""
+	The newest version of a later line, which may break scripts. Only ever
+	installed when asked for.
+	"""
+	availableUnsafe: String
+	"""
+	The lines the last check found, newest first. Empty until a check.
+	"""
+	offered: [ScriptRuntimeOffer!]!
+	"""
+	Whether a check runs now.
+	"""
+	checking: Boolean!
+	"""
+	When the last check ended.
+	"""
+	checkedAt: DateTime
+	"""
+	Why the last check failed. What an earlier one found still stands.
+	"""
+	checkError: ScriptRuntimeError
+}
+
+type ScriptRuntimeError {
+	code: ScriptRuntimeErrorCode!
+	message: String!
+}
+
+"""
+Why an install or a check failed.
+"""
+enum ScriptRuntimeErrorCode {
+	"""
+	The request did not get through on the default outbound route.
+	"""
+	ROUTE_FAILED
+	"""
+	The download host answered with an HTTP error.
+	"""
+	HTTP_STATUS
+	"""
+	The answer was larger than Weaver takes.
+	"""
+	TOO_LARGE
+	"""
+	The transfer broke off.
+	"""
+	BROKEN_OFF
+	"""
+	The transfer stood still.
+	"""
+	STALLED
+	"""
+	The version listing is not in a form Weaver reads.
+	"""
+	LISTING_UNREADABLE
+	"""
+	The version listing has no stable version for this machine.
+	"""
+	NO_RELEASE
+	"""
+	The version listing has no version of the line asked for.
+	"""
+	LINE_NOT_LISTED
+	"""
+	The archive is not of the length it should be.
+	"""
+	LENGTH_MISMATCH
+	"""
+	The archive does not match its published SHA-256.
+	"""
+	HASH_MISMATCH
+	"""
+	The archive holds something that is not unpacked.
+	"""
+	ARCHIVE_UNSAFE
+	"""
+	The archive could not be read.
+	"""
+	ARCHIVE_UNREADABLE
+	"""
+	The data folder could not be written.
+	"""
+	DISK_FAILED
+}
+
+"""
+A `major.minor` line of versions.
+"""
+type ScriptRuntimeLine {
+	major: Int!
+	minor: Int!
+}
+
+"""
+A `major.minor` line of versions.
+"""
+input ScriptRuntimeLineInput {
+	major: Int!
+	minor: Int!
+}
+
+"""
+Where the line of the installed version stands with its publisher.
+"""
+enum ScriptRuntimeLineState {
+	"""
+	No listing has been read since Weaver started.
+	"""
+	UNCHECKED
+	"""
+	The line still gets versions.
+	"""
+	LISTED
+	"""
+	The publisher no longer lists the line, so it gets no safe update.
+	"""
+	NO_LONGER_LISTED
+}
+
+enum ScriptRuntimeName {
+	PYTHON
+	GO
+}
+
+"""
+A line that can be installed.
+"""
+type ScriptRuntimeOffer {
+	line: ScriptRuntimeLine!
+	"""
+	Its newest version.
+	"""
+	version: String!
+}
+
+enum ScriptRuntimeState {
+	"""
+	Weaver installs toolchains on Linux only.
+	"""
+	UNSUPPORTED
+	"""
+	There is no build for this machine.
+	"""
+	UNAVAILABLE
+	NOT_INSTALLED
+	INSTALLING
+	INSTALLED
+	"""
+	The last install or upgrade failed. A toolchain installed before it
+	is still in use, and `version` names it.
+	"""
+	FAILED
 }
 
 enum ScriptStatusGql {
@@ -7020,6 +9141,414 @@ enum SettingLevel {
 	GLOBAL
 }
 
+"""
+A folder on a saved SMB share.
+"""
+type ShareDestination {
+	shareId: Int!
+	"""
+	Relative to the share and "/"-separated; empty is the share's root.
+	"""
+	folder: String!
+}
+
+input ShareDestinationInput {
+	shareId: Int!
+	"""
+	Relative to the share and "/"-separated; empty is the share's root.
+	"""
+	folder: String! = ""
+}
+
+"""
+Why a job's send to its SMB share failed.
+"""
+type ShareSendFailure {
+	code: ShareSendFailureCode!
+	"""
+	The file or folder it was about; null for a cause that is about none.
+	Relative to the share for an answer of the server's, and to the job's
+	folder for NAME_INVALID, VERIFY_FAILED and LOCAL_READ.
+	"""
+	file: String
+}
+
+"""
+Why a job's files could not be sent to its SMB share.
+"""
+enum ShareSendFailureCode {
+	"""
+	The user name or password was refused, or none is saved.
+	"""
+	SIGN_IN_REFUSED
+	"""
+	The server accepted the account, or does not say, and refused the session.
+	"""
+	SESSION_REFUSED
+	ACCESS_DENIED
+	"""
+	Encryption is required and the server does not offer it.
+	"""
+	ENCRYPTION_UNAVAILABLE
+	"""
+	The server requires encryption, which a session without an account cannot
+	have.
+	"""
+	ENCRYPTION_REQUIRED
+	"""
+	The server has no share of that name.
+	"""
+	SHARE_NOT_FOUND
+	"""
+	The share was deleted, or the job's category no longer names it.
+	"""
+	SHARE_GONE
+	"""
+	The share cannot hold the name.
+	"""
+	NAME_INVALID
+	"""
+	A reply failed its integrity check.
+	"""
+	TAMPERED
+	"""
+	The file on the share differs from the job's.
+	"""
+	VERIFY_FAILED
+	"""
+	A file of the job could not be read on this machine.
+	"""
+	LOCAL_READ
+	"""
+	The server answered with a status that has no meaning here.
+	"""
+	UNEXPECTED_STATUS
+	"""
+	The server sent a reply that cannot be read.
+	"""
+	MALFORMED_REPLY
+	"""
+	A folder or file is missing on the share.
+	"""
+	MISSING_ON_SHARE
+	"""
+	Another file on the share has the name.
+	"""
+	ALREADY_EXISTS
+	"""
+	A file on the share is where a folder goes.
+	"""
+	NOT_A_DIRECTORY
+	"""
+	A folder on the share is where a file goes.
+	"""
+	IS_A_DIRECTORY
+	"""
+	A folder on the share is not empty.
+	"""
+	DIRECTORY_NOT_EMPTY
+	"""
+	The server does not support hard links.
+	"""
+	LINKS_UNSUPPORTED
+	"""
+	The server does not support copying on the server.
+	"""
+	COPY_UNSUPPORTED
+	"""
+	The two paths are on different volumes.
+	"""
+	DIFFERENT_SHARE
+	"""
+	The file is over the size the server takes.
+	"""
+	TOO_LARGE
+	"""
+	The upload cannot be resumed.
+	"""
+	RESUME_REFUSED
+	"""
+	The saved checkpoint cannot be read.
+	"""
+	CHECKPOINT_UNREADABLE
+	"""
+	A link on the share is where a file goes.
+	"""
+	IS_A_LINK
+	"""
+	The server wrote less than it was sent.
+	"""
+	SHORT_WRITE
+	"""
+	The server does not support flushing a file.
+	"""
+	FLUSH_UNSUPPORTED
+	"""
+	The share does not support sparse files.
+	"""
+	SPARSE_UNSUPPORTED
+	"""
+	The server does not support reserving room for a file.
+	"""
+	RESERVE_UNSUPPORTED
+}
+
+"""
+The server to list the shares of: a saved share's, with the account saved
+for it, or one that is not saved, with the account given.
+"""
+input SmbHostSharesInput {
+	"""
+	A saved share. No other field goes with it.
+	"""
+	shareId: Int
+	host: String
+	"""
+	445 when left out.
+	"""
+	port: Int
+	username: String
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String
+	password: String
+}
+
+"""
+The shares a server has.
+"""
+type SmbHostSharesResult {
+	outcome: SmbShareTestOutcome!
+	"""
+	The names of the server's disk shares, hidden ones left out; at most
+	1000. Empty unless the outcome is OK.
+	"""
+	shares: [String!]!
+}
+
+"""
+A server that answered a search. What it says of itself is not proven.
+"""
+type SmbServerFound {
+	"""
+	Names the server within its search.
+	"""
+	id: Int!
+	addresses: [String!]!
+	port: Int!
+	name: String
+	workgroup: String
+	domain: String
+	via: [SmbServerFoundVia!]!
+}
+
+"""
+How a server answered.
+"""
+enum SmbServerFoundVia {
+	MDNS
+	WS_DISCOVERY
+}
+
+"""
+The search for SMB servers on the local network. What it found is kept in
+memory for 10 minutes.
+"""
+type SmbServerSearch {
+	state: SmbServerSearchState!
+	"""
+	Null until the search is done.
+	"""
+	outcome: SmbServerSearchOutcome
+	"""
+	In the order they first answered.
+	"""
+	servers: [SmbServerFound!]!
+	"""
+	Answers of servers past the most a search holds.
+	"""
+	dropped: Int!
+}
+
+"""
+What a finished search for SMB servers came to.
+"""
+enum SmbServerSearchOutcome {
+	"""
+	The search asked and listened. It may have found nothing.
+	"""
+	OK
+	"""
+	The route of the search is down.
+	"""
+	ROUTE_DOWN
+	"""
+	The route of the search leaves through a proxy, which reaches no
+	server by asking the local network.
+	"""
+	ROUTE_CANNOT_DISCOVER
+	"""
+	The system opened no socket for the search, or let none send.
+	"""
+	SOCKET_REFUSED
+}
+
+"""
+Where the search for SMB servers stands.
+"""
+enum SmbServerSearchState {
+	"""
+	No search was made, or what it found is no longer kept.
+	"""
+	IDLE
+	RUNNING
+	DONE
+}
+
+"""
+A saved SMB share. Its password is never answered, only whether there is
+one.
+"""
+type SmbShare {
+	id: Int!
+	name: String!
+	host: String!
+	port: Int!
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	username: String!
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String!
+	hasPassword: Boolean!
+	"""
+	Whether a connection the server does not encrypt is refused.
+	"""
+	requireEncryption: Boolean!
+	"""
+	Whether every file sent is read back and compared before its local
+	copy goes; otherwise only its size is compared.
+	"""
+	verifyUploads: Boolean!
+}
+
+"""
+An SMB share to save. On an update, an optional field left out keeps what
+is saved.
+"""
+input SmbShareInput {
+	name: String!
+	host: String!
+	"""
+	445 for a new share when left out.
+	"""
+	port: Int
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	username: String!
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String
+	password: String
+	"""
+	Refuse a connection the server does not encrypt. Off for a new share
+	when left out.
+	"""
+	requireEncryption: Boolean
+	"""
+	Read every file sent back and compare it before its local copy goes.
+	On for a new share when left out.
+	"""
+	verifyUploads: Boolean
+}
+
+"""
+What a test of an SMB share came to.
+"""
+enum SmbShareTestOutcome {
+	"""
+	Signed in, the share answered how much room it has, and it took a file.
+	"""
+	OK
+	"""
+	The route the share is reached on is down.
+	"""
+	ROUTE_DOWN
+	"""
+	The server does not answer.
+	"""
+	SHARE_UNREACHABLE
+	"""
+	The share answered that it is full.
+	"""
+	SHARE_FULL
+	"""
+	The account's quota on the share is used up.
+	"""
+	QUOTA_FULL
+	SHARE_BUSY
+	"""
+	The user name or password was refused, or none is saved.
+	"""
+	SIGN_IN_REFUSED
+	"""
+	The server refused the session: it accepted the account, or does not say.
+	"""
+	SESSION_REFUSED
+	ACCESS_DENIED
+	"""
+	The account may use the share and not write in a folder a category sends
+	its jobs to.
+	"""
+	WRITE_REFUSED
+	"""
+	Encryption is required and the server does not offer it.
+	"""
+	ENCRYPTION_UNAVAILABLE
+	"""
+	The server requires encryption, which a session without an account cannot
+	have.
+	"""
+	ENCRYPTION_REQUIRED
+	"""
+	The server has no share of that name.
+	"""
+	SHARE_NOT_FOUND
+	"""
+	A reply failed its integrity check.
+	"""
+	TAMPERED
+	"""
+	The server's answer has no meaning here.
+	"""
+	PROTOCOL_ERROR
+}
+
+type SmbShareTestResult {
+	outcome: SmbShareTestOutcome!
+	"""
+	The room the account has on the share; null unless the outcome is OK.
+	"""
+	freeBytes: Int
+	"""
+	The size of the share; null unless the outcome is OK.
+	"""
+	totalBytes: Int
+	"""
+	The folder the account may not write in, one of those the categories
+	send to, relative to the share and `/`-separated, and empty for the
+	share's root; null unless the outcome is WRITE_REFUSED.
+	"""
+	folder: String
+}
+
 type SpeedTestFailure {
 	code: SpeedTestFailureCode!
 	message: String!
@@ -7219,6 +9748,43 @@ enum SubmissionStatus {
 	IDEMPOTENT_REPLAY
 	IDEMPOTENCY_CONFLICT
 	FORCE_ACCEPTED
+}
+
+"""
+A torrent to add as a cross-seed.
+"""
+input SubmitCrossSeedInput {
+	"""
+	Where it comes from.
+	"""
+	source: CrossSeedSourceInput!
+	"""
+	How its files are matched to those of a torrent here; absent is as
+	`TorrentSettings.crossSeedMatch` says.
+	"""
+	matchMode: TorrentCrossSeedMatch
+}
+
+"""
+What an add of a cross-seed answers: exactly one of the four.
+"""
+type SubmitCrossSeedResult {
+	"""
+	The cross-seed, when it was added.
+	"""
+	added: CrossSeedAdded
+	"""
+	The torrent already here, when it gained trackers instead.
+	"""
+	trackersAdded: CrossSeedTrackersAdded
+	"""
+	The torrent already here, when every tracker it lacks was left out.
+	"""
+	trackersLeftOut: CrossSeedTrackersLeftOut
+	"""
+	Why it was not, when it was refused.
+	"""
+	refusal: CrossSeedRefusal
 }
 
 """
@@ -7476,10 +10042,11 @@ type SubscriptionRoot {
 	Each torrent's row is read as the service last published it: no
 	files, and a change in the fields that move with the clock alone is
 	told with the next other change. A torrent's files, trackers, peer
-	connections and unpacked files are read on `torrent(id)`, its magnet
-	link and web seeds on `torrent(id)` or a list, and asking for them here is refused. The torrents are followed only once the stored
-	torrents are all read at start: asked before, it is an error with
-	code `TORRENTS_LOADING`.
+	connections, cross-seeds and unpacked files are read on
+	`torrent(id)`, its magnet link, web seeds and `crossSeedOf` on
+	`torrent(id)` or a list, and asking for them here is refused. The
+	torrents are followed only once the stored torrents are all read at
+	start: asked before, it is an error with code `TORRENTS_LOADING`.
 	"""
 	torrentRowUpdates(ids: [Int!]!): TorrentChanges!
 	"""
@@ -7878,7 +10445,8 @@ type Torrent {
 	"""
 	rootFolder: String
 	"""
-	The folder that holds the torrent's output.
+	The folder that holds the torrent's output, or the one it moves under
+	once complete while it is elsewhere.
 	"""
 	savePath: String
 	"""
@@ -7946,6 +10514,16 @@ type Torrent {
 	"""
 	trackers: [TorrentTracker!]!
 	"""
+	What asked for it to be made from another torrent's files; null for
+	a torrent that is not a cross-seed.
+	"""
+	crossSeedOrigin: CrossSeedOrigin
+	"""
+	How its files were made from the other torrent's; null for a torrent
+	that is not a cross-seed.
+	"""
+	crossSeedLink: CrossSeedLink
+	"""
 	Its magnet link, as qBittorrent's Copy > Magnet link writes it: its
 	hashes, its name, its size once its metadata is known, each tracker
 	by tier and each BEP 19 web seed. Tracker URLs are written for an
@@ -7966,6 +10544,19 @@ type Torrent {
 	under `torrentRowUpdates`.
 	"""
 	webSeeds: [String!]!
+	"""
+	The job id of the torrent whose files it was made from; null for one
+	that is not a cross-seed, and once that torrent is gone. Read only
+	when selected; the torrents of one list share one load. Refused
+	under `torrentRowUpdates`.
+	"""
+	crossSeedOf: Int
+	"""
+	The cross-seeds made from its files, by job id: the `first` after
+	the cursor `after`, 100 when not given and at most 500. Read on
+	`torrent(id)` and `torrentUpdates(id)` only.
+	"""
+	crossSeeds(first: Int, after: String): CrossSeedPage!
 	"""
 	The seeding goal still to meet; absent once it is met and for a
 	torrent with no goal.
@@ -8025,6 +10616,25 @@ enum TorrentClient {
 }
 
 """
+How a torrent's files are laid out in the folder they go to.
+"""
+enum TorrentContentLayout {
+	"""
+	As the torrent lists them: a single file sits alone, several sit in
+	the torrent's folder.
+	"""
+	ORIGINAL
+	"""
+	In a folder of the torrent's own, however it lists them.
+	"""
+	SUBFOLDER
+	"""
+	Without the torrent's folder.
+	"""
+	NO_SUBFOLDER
+}
+
+"""
 Which hashes a made torrent carries.
 """
 enum TorrentCreateFormat {
@@ -8058,6 +10668,25 @@ type TorrentCreatePlan {
 	totalBytes: Int!
 	pieceLength: Int!
 	pieceCount: Int!
+}
+
+"""
+How the files of a torrent are matched to those of one held here.
+"""
+enum TorrentCrossSeedMatch {
+	"""
+	Every file has a partner of its size at its own path.
+	"""
+	STRICT
+	"""
+	Files may be named and laid out otherwise.
+	"""
+	FLEXIBLE
+	"""
+	As `FLEXIBLE`, and up to 2 percent of the content may be missing: it
+	is downloaded.
+	"""
+	PARTIAL
 }
 
 """
@@ -8277,6 +10906,11 @@ input TorrentJobInput {
 	Seed it where its source lies once made; true when not given.
 	"""
 	startSeeding: Boolean
+	"""
+	Require I2P trackers only, over HTTP or UDP (UDP on the built-in
+	I2P router), with no web seeds.
+	"""
+	i2pOnly: Boolean! = false
 	"""
 	Tracker tiers, in order: at most 256 URLs in all.
 	"""
@@ -8503,6 +11137,10 @@ enum TorrentPeerSource {
 	The peer connected to us.
 	"""
 	INCOMING
+	"""
+	The operator, by hand.
+	"""
+	OPERATOR
 }
 
 """
@@ -8971,6 +11609,11 @@ type TorrentSettings {
 	"""
 	unchokeSlotsLimit: Int
 	connectionSpeed: Int!
+	"""
+	The send buffer each peer's TCP socket asks its host for, in bytes;
+	0 leaves the socket as the host makes it.
+	"""
+	tcpSendBufferBytes: Int!
 	allowMultipleConnectionsPerIp: Boolean!
 	"""
 	Whether peers are reached and taken over TCP: listened on and
@@ -9037,6 +11680,42 @@ type TorrentSettings {
 	Absent, one is chosen at random and kept.
 	"""
 	sslPort: Int
+	"""
+	How an added torrent's files are laid out when neither the add nor
+	its category says. Null puts each torrent in a folder Weaver makes
+	for it.
+	"""
+	contentLayout: TorrentContentLayout
+	"""
+	The folder an added torrent downloads in when neither the add nor
+	its category names one, each in a folder of its own, moved where it
+	goes once complete. Null downloads where it goes.
+	"""
+	incompleteDir: String
+	"""
+	Whether a torrent left slow takes no download slot: it runs on, and
+	the next queued one starts.
+	"""
+	dontCountSlowTorrents: Boolean!
+	"""
+	The download rate, in KiB/s, a running torrent stays under to be
+	slow.
+	"""
+	slowDownloadRateKib: Int!
+	"""
+	How long, in seconds, it stays under that rate before it is slow.
+	"""
+	slowInactiveSecs: Int!
+	"""
+	How the files of a torrent made from one held here are matched to
+	that one's, when what asks for it does not say.
+	"""
+	crossSeedMatch: TorrentCrossSeedMatch!
+	"""
+	Whether the indexers are searched for cross-seeds of the torrents held
+	here.
+	"""
+	crossSeedSearch: Boolean!
 }
 
 input TorrentSettingsInput {
@@ -9061,6 +11740,11 @@ input TorrentSettingsInput {
 	"""
 	unchokeSlotsLimit: Int
 	connectionSpeed: Int
+	"""
+	The send buffer each peer's TCP socket asks its host for, in bytes;
+	0 leaves the socket as the host makes it.
+	"""
+	tcpSendBufferBytes: Int
 	allowMultipleConnectionsPerIp: Boolean
 	"""
 	TCP and uTP may not both be off. The preferences are kept as set
@@ -9093,6 +11777,25 @@ input TorrentSettingsInput {
 	Null leaves the port to be chosen at random and kept.
 	"""
 	sslPort: Int
+	"""
+	Null puts each torrent in a folder Weaver makes for it.
+	"""
+	contentLayout: TorrentContentLayout
+	"""
+	An absolute path; null or empty for none.
+	"""
+	incompleteDir: String
+	dontCountSlowTorrents: Boolean
+	"""
+	KiB/s.
+	"""
+	slowDownloadRateKib: Int
+	"""
+	Seconds.
+	"""
+	slowInactiveSecs: Int
+	crossSeedMatch: TorrentCrossSeedMatch
+	crossSeedSearch: Boolean
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.
@@ -9222,6 +11925,28 @@ enum TorrentStateReason {
 	Fetching its metadata, with no peers named that may serve it.
 	"""
 	FETCH_WAITING
+	"""
+	Stopped, as the bytes of a file it wants could not be copied to that
+	file. `stateDetail` says why.
+	"""
+	COPY_FAILED
+	"""
+	Stopped, as its files are another torrent's too, which it never
+	writes: one no longer matches it, or a piece would have to be
+	written. `stateDetail` says which.
+	"""
+	LINKED_FILES
+	"""
+	Stopped, as another torrent has a file this one has to write, with
+	what may be other content: nothing is written to it. `stateDetail`
+	names the other torrent.
+	"""
+	LISTED_FILES
+	"""
+	Writing nothing until it is known whether another torrent has its
+	files: it fetches nothing and keeps seeding.
+	"""
+	LISTERS_UNKNOWN
 }
 
 input TorrentTestInput {
@@ -9297,6 +12022,122 @@ type TorrentTracker {
 	its scheme, host and port to one that only reads.
 	"""
 	url: String!
+	"""
+	Why its last announce failed, when the torrent's I2P router
+	answered the failure; null for any other outcome.
+	"""
+	i2pCause: TorrentTrackerI2pCause
+}
+
+"""
+Why the last announce to a tracker on I2P failed, as the torrent's I2P
+router answered it: one value per thing to do about it.
+"""
+enum TorrentTrackerI2pCause {
+	"""
+	The tracker was not found on I2P, or did not answer: it is offline,
+	or not yet published.
+	"""
+	TRACKER_UNREACHED
+	"""
+	The tracker's lease set is of a type, or has keys, the router does
+	not use, or failed verification.
+	"""
+	TRACKER_INCOMPATIBLE
+	"""
+	The router has no tunnels to look the tracker up through.
+	"""
+	NO_TUNNELS
+	"""
+	The router knows no destination by the tracker's name.
+	"""
+	NAME_UNKNOWN
+	"""
+	The tracker's host is not an I2P name.
+	"""
+	NAME_INVALID
+	"""
+	The route's I2P session is still opening.
+	"""
+	SESSION_STARTING
+	"""
+	No I2P session is up on the route.
+	"""
+	NO_SESSION
+	"""
+	The I2P router is not running, stopped, or is stopping.
+	"""
+	ROUTER_STOPPED
+	"""
+	The I2P router failed to start, or to take new settings.
+	"""
+	ROUTER_FAILED
+	"""
+	The I2P router cannot start: it has no bootstrap sources.
+	"""
+	ROUTER_NEEDS_SOURCES
+	"""
+	The I2P router cannot start: its bootstrap sources are invalid.
+	"""
+	ROUTER_INVALID_SOURCES
+	"""
+	The I2P router cannot start: bootstrapping failed.
+	"""
+	ROUTER_BOOTSTRAP_FAILED
+	"""
+	The I2P router cannot start: its identity cannot be read.
+	"""
+	ROUTER_UNREADABLE_IDENTITY
+	"""
+	The I2P router cannot start: it has no transport to use.
+	"""
+	ROUTER_NO_TRANSPORT
+	"""
+	The I2P router cannot start: its storage is unavailable.
+	"""
+	ROUTER_STORAGE
+	"""
+	The I2P router has no room for another stream, lookup, garlic
+	session or peer record.
+	"""
+	ROUTER_FULL
+	"""
+	The I2P router's name table is full.
+	"""
+	NAMES_FULL
+	"""
+	The datagram port the tracker's requests use is bound already.
+	"""
+	PORT_IN_USE
+	"""
+	The I2P router does not take the session's settings.
+	"""
+	SESSION_SETTINGS
+	"""
+	The random source failed.
+	"""
+	RANDOM_UNAVAILABLE
+	"""
+	The route's I2P router does not do UDP to a tracker.
+	"""
+	UDP_UNSUPPORTED
+	"""
+	HTTPS to a tracker on I2P is not supported.
+	"""
+	HTTPS_UNSUPPORTED
+	"""
+	A request was past the largest datagram the session sends.
+	"""
+	DATAGRAM_TOO_LARGE
+	"""
+	The external router's SAM bridge could not be reached, or its
+	connection failed.
+	"""
+	SAM_UNREACHABLE
+	"""
+	The external router's SAM bridge refused, or broke its protocol.
+	"""
+	SAM_ERROR
 }
 
 """
@@ -9355,6 +12196,12 @@ enum TorrentTrackerStatus {
 	It is not announced to.
 	"""
 	DISABLED
+	"""
+	It is listed and never announced to: the torrent's route speaks no
+	protocol for its URL, such as HTTPS to a tracker on I2P, or UDP to
+	one over an external I2P router.
+	"""
+	UNSUPPORTED
 }
 
 """
@@ -9873,6 +12720,14 @@ type UploadJob {
 	"""
 	servers: [Int!]!
 	"""
+	Its 7z archive is encrypted with a password.
+	"""
+	hasArchivePassword: Boolean!
+	"""
+	Its NZB carries the archive password; null when it has none.
+	"""
+	passwordInNzb: Boolean
+	"""
 	Its progress while a run is under way for it; null otherwise.
 	"""
 	progress: PostingProgress
@@ -9880,6 +12735,11 @@ type UploadJob {
 	A torrent job's options and what it made; null for a usenet job.
 	"""
 	torrent: UploadTorrent
+	"""
+	The password its 7z archive is encrypted with; null when it has none,
+	and in a page of jobs: read the job on its own. An Admin key only.
+	"""
+	archivePassword: String
 	"""
 	Its tags, in tag order.
 	"""
@@ -10581,6 +13441,421 @@ enum WebProgressStage {
 	EXTRACTING
 	COMPLETED
 	FAILED
+}
+
+"""
+A webhook, as it is edited.
+"""
+type Webhook {
+	id: Int!
+	name: String!
+	enabled: Boolean!
+	events: [ScriptQueueEvent!]!
+	method: WebhookMethod!
+	"""
+	Where it is sent: a template. Null when what is stored does not open
+	with this instance's key.
+	"""
+	address: String
+	route: WebhookRoute!
+	"""
+	What the body template writes. The default message is JSON.
+	"""
+	contentType: WebhookContentType!
+	"""
+	Null sends the default message.
+	"""
+	bodyTemplate: String
+	headers: [WebhookHeader!]!
+	"""
+	The HTTP Basic user name.
+	"""
+	username: String
+	hasPassword: Boolean!
+	"""
+	Whether each message is signed.
+	"""
+	hasSigningSecret: Boolean!
+}
+
+"""
+What a webhook's body template writes.
+"""
+enum WebhookContentType {
+	JSON
+	FORM
+	TEXT
+}
+
+"""
+One event a webhook is owed or was sent.
+"""
+type WebhookDelivery {
+	"""
+	Changes once when the delivery ends.
+	"""
+	id: Int!
+	"""
+	When it was raised, and once it ended when that was, in milliseconds
+	since 1970.
+	"""
+	at: Int!
+	event: ScriptQueueEvent!
+	outcome: WebhookOutcome!
+	cause: WebhookFailure
+	httpStatus: Int
+	attempts: Int!
+	"""
+	How long the last try took; null where nothing was tried.
+	"""
+	durationMs: Int
+}
+
+"""
+A page of what a webhook is owed and was sent, latest first.
+"""
+type WebhookDeliveryPage {
+	deliveries: [WebhookDelivery!]!
+	"""
+	What to pass as `before` for the next page; null on the last.
+	"""
+	nextBefore: Int
+}
+
+"""
+An event a webhook may be sent for, and what it says.
+"""
+type WebhookEventFacts {
+	event: ScriptQueueEvent!
+	facts: [WebhookFact!]!
+}
+
+"""
+Something an event says, by the name a template asks for it with.
+"""
+type WebhookFact {
+	name: String!
+	kind: WebhookFactKind!
+}
+
+enum WebhookFactKind {
+	TEXT
+	LIST
+}
+
+"""
+Why a webhook was not delivered.
+"""
+enum WebhookFailure {
+	"""
+	The receiver answered with a status other than a 2xx.
+	"""
+	HTTP_STATUS
+	"""
+	The webhook's route is closed or down.
+	"""
+	NO_ROUTE
+	"""
+	The routes are being changed.
+	"""
+	ROUTES_CHANGING
+	NAME_UNRESOLVED
+	"""
+	The address is not one Weaver may ask.
+	"""
+	ADDRESS_REFUSED
+	TLS_FAILED
+	TIMED_OUT
+	CONNECTION_FAILED
+	"""
+	The address, with the event's facts in it, is not one.
+	"""
+	BAD_ADDRESS
+	"""
+	The address or the body, with the event's facts in it, is too long.
+	"""
+	MESSAGE_TOO_LONG
+	"""
+	A stored secret does not open with this instance's key.
+	"""
+	SECRET_SEALED
+	"""
+	Too much was owed to the webhook already.
+	"""
+	QUEUE_FULL
+	"""
+	It was owed for longer than a delivery is kept trying.
+	"""
+	EXPIRED
+	"""
+	The message could not be written.
+	"""
+	INTERNAL
+}
+
+"""
+A header a webhook adds.
+"""
+type WebhookHeader {
+	name: String!
+	hasValue: Boolean!
+}
+
+"""
+A header a webhook is to add.
+"""
+input WebhookHeaderInput {
+	name: String!
+	"""
+	Plain text, not blank. Left out, the value stored under that name is kept.
+	"""
+	value: String
+}
+
+"""
+A webhook as it is saved.
+"""
+input WebhookInput {
+	name: String!
+	enabled: Boolean!
+	events: [ScriptQueueEvent!]!
+	method: WebhookMethod!
+	"""
+	An http or https address: a template past its host and port.
+	"""
+	address: String!
+	route: WebhookRouteInput!
+	"""
+	What the body template writes. The default message is JSON.
+	"""
+	contentType: WebhookContentType!
+	"""
+	Null sends the default message.
+	"""
+	bodyTemplate: String
+	"""
+	All of them: a stored one that is not here is removed.
+	"""
+	headers: [WebhookHeaderInput!]! = []
+	"""
+	The HTTP Basic user name.
+	"""
+	username: String
+	"""
+	The HTTP Basic password. Left out, the stored one is kept; null
+	removes it.
+	"""
+	password: String
+	"""
+	What each message is signed with, by the Standard Webhooks
+	convention: a key of 16 to 512 bytes in base64, padded or not, with
+	or without `whsec_` ahead of it. Left out, the stored one is kept;
+	null removes it.
+	"""
+	signingSecret: String
+}
+
+"""
+What a webhook was last sent, and how that went.
+"""
+type WebhookLastDelivery {
+	outcome: WebhookOutcome!
+	httpStatus: Int
+	"""
+	In milliseconds since 1970.
+	"""
+	at: Int!
+}
+
+"""
+How a webhook's request is made. A GET sends no body.
+"""
+enum WebhookMethod {
+	POST
+	PUT
+	GET
+}
+
+type WebhookName {
+	id: Int!
+	name: String!
+}
+
+"""
+Where a delivery stands.
+"""
+enum WebhookOutcome {
+	"""
+	Not sent yet.
+	"""
+	WAITING
+	"""
+	Its route could not carry it; it is sent once the route can.
+	"""
+	WAITING_FOR_ROUTE
+	"""
+	A try failed and another is due.
+	"""
+	RETRYING
+	DELIVERED
+	FAILED
+	"""
+	Too much was owed to the webhook already, so it was not sent.
+	"""
+	DROPPED
+}
+
+"""
+A page of webhooks, in the order they were added.
+"""
+type WebhookPage {
+	webhooks: [WebhookRow!]!
+	"""
+	What to pass as `after` for the next page; null on the last.
+	"""
+	nextAfter: Int
+}
+
+"""
+A template with an event's sample in it, or what is wrong with it: one
+of the two.
+"""
+type WebhookPreview {
+	text: String
+	problem: WebhookTemplateProblem
+}
+
+"""
+The saved route a webhook is sent on. While it is down nothing is sent,
+and no other route is taken.
+"""
+type WebhookRoute {
+	kind: WebhookRouteKind!
+	"""
+	The feed, for the route of one.
+	"""
+	feedId: Int
+}
+
+"""
+A route a webhook may be sent on.
+"""
+type WebhookRouteChoice {
+	kind: WebhookRouteKind!
+	feedId: Int
+	"""
+	The feed's name, for the route of one.
+	"""
+	feedName: String
+}
+
+"""
+The saved route a webhook is to be sent on.
+"""
+input WebhookRouteInput {
+	kind: WebhookRouteKind!
+	"""
+	The feed, for the route of one.
+	"""
+	feedId: Int
+}
+
+"""
+The saved route a webhook is sent on.
+"""
+enum WebhookRouteKind {
+	"""
+	The one Weaver's own requests take.
+	"""
+	OUTBOUND
+	"""
+	The one searches for cross-seeds take.
+	"""
+	CROSS_SEED_SEARCH
+	"""
+	One RSS feed's.
+	"""
+	RSS_FEED
+}
+
+"""
+A webhook, as a list shows it.
+"""
+type WebhookRow {
+	id: Int!
+	name: String!
+	enabled: Boolean!
+	"""
+	The scheme, host and port it is sent to.
+	"""
+	destination: String!
+	events: [ScriptQueueEvent!]!
+	"""
+	Null for one that was sent nothing yet.
+	"""
+	lastDelivery: WebhookLastDelivery
+}
+
+"""
+The two parts of a webhook that are templates.
+"""
+enum WebhookTemplateField {
+	ADDRESS
+	BODY
+}
+
+"""
+What is wrong with a template.
+"""
+type WebhookTemplateProblem {
+	code: WebhookTemplateProblemCode!
+	"""
+	Where, in bytes of its UTF-8; null for the template as a whole.
+	"""
+	offset: Int
+	limit: Int
+	filter: String
+	name: String
+}
+
+enum WebhookTemplateProblemCode {
+	TOO_LONG
+	TOO_MANY_TOKENS
+	TOO_MANY_FILTERS
+	UNMATCHED_OPEN
+	UNMATCHED_CLOSE
+	EMPTY_NAME
+	BAD_PADDING
+	PADDING_TOO_WIDE
+	UNKNOWN_FILTER
+	BAD_FILTER_ARGUMENT
+	FILTER_ARGUMENT_TOO_LARGE
+	JSON_LIST_NOT_LAST
+	BAD_GUARD
+	NESTED_GROUP
+	GROUP_ALTERNATIVE
+	UNKNOWN_NAME
+	PADDING_ON_LIST
+	LIST_FILTER_ON_TEXT
+	JSON_LIST_OUTSIDE_JSON
+}
+
+enum WebhookTestOutcome {
+	DELIVERED
+	FAILED
+}
+
+"""
+How a test went.
+"""
+type WebhookTestResult {
+	outcome: WebhookTestOutcome!
+	"""
+	Null when it was delivered.
+	"""
+	cause: WebhookFailure
+	httpStatus: Int
+	durationMs: Int!
 }
 
 """

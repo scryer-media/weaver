@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::executor::{PostProcessingExecutor, execution_refusal};
+use super::executor::PostProcessingExecutor;
 use super::instances::{
     InstanceInputDraft, InstanceTrigger, ScriptInstance, ScriptInstanceDraft, ScriptInstanceError,
 };
@@ -9,6 +9,7 @@ use super::model::{
     GlobalScriptsRun, OptionValue, PostProcessingSettings, PostProcessingSummary, QueueEvent,
     ScriptAdapter, ScriptEventLabel, ScriptName, ScriptResult, ScriptStatus,
 };
+use super::offer::{ExecutionRefusal, ScriptOffer, execution_refusal};
 use super::secrets::SecretError;
 use super::settings::normalize_script_directory;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
@@ -67,21 +68,33 @@ fn refused(db: &Database, draft: ScriptInstanceDraft) -> &'static str {
 fn execution_is_refused_while_disabled_and_under_strict_security() {
     let mut settings = PostProcessingSettings::default();
     assert_eq!(
-        execution_refusal(&settings, false),
-        Some("post-processing script execution is disabled")
+        execution_refusal(ScriptOffer::Offered, &settings, false),
+        Some(ExecutionRefusal::Disabled)
     );
     settings.execution_enabled = true;
-    assert_eq!(execution_refusal(&settings, false), None);
+    assert_eq!(
+        execution_refusal(ScriptOffer::Offered, &settings, false),
+        None
+    );
     // Strict security refuses even when the operator turned execution on, and
     // does so at run time rather than as a startup time bomb.
     assert_eq!(
-        execution_refusal(&settings, true),
-        Some("WEAVER_STRICT_SECURITY=1 refuses post-processing script execution")
+        execution_refusal(ScriptOffer::Offered, &settings, true),
+        Some(ExecutionRefusal::StrictSecurity)
     );
     settings.execution_enabled = false;
     assert_eq!(
-        execution_refusal(&settings, true),
-        Some("WEAVER_STRICT_SECURITY=1 refuses post-processing script execution")
+        execution_refusal(ScriptOffer::Offered, &settings, true),
+        Some(ExecutionRefusal::StrictSecurity)
+    );
+    // What an operator reads of each.
+    assert_eq!(
+        ExecutionRefusal::Disabled.to_string(),
+        "post-processing script execution is disabled"
+    );
+    assert_eq!(
+        ExecutionRefusal::StrictSecurity.to_string(),
+        "WEAVER_STRICT_SECURITY=1 refuses post-processing script execution"
     );
 }
 
@@ -851,6 +864,7 @@ fn an_instance_that_could_not_run_as_written_is_refused() {
         InstanceTrigger::Scan,
         InstanceTrigger::Schedule,
         InstanceTrigger::Feed,
+        InstanceTrigger::Rule,
     ] {
         assert_eq!(
             refused(&db, draft("a.sh", trigger).category("movies")),
@@ -1126,6 +1140,7 @@ fn job_results_and_summary_are_stored_on_the_job_and_read_back() {
         output_truncated: false,
         error_message: Some("exited 3".into()),
         finished_at_epoch_ms: 1_000,
+        confinement: Default::default(),
     }];
     // No row for the job yet, so the write is a no-op rather than an error.
     db.save_job_post_processing_results(7, PostProcessingSummary::Warning, &results)
@@ -1146,11 +1161,14 @@ async fn a_waited_script_that_cannot_start_is_listed_among_the_jobs_runs() {
     })
     .unwrap();
     db.insert_job_history(&crate::JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 51,
         job_hash: None,
         name: "unstarted".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -1230,14 +1248,14 @@ fn interrupted_job(
         nzb_hash: [job_id as u8; 32],
         nzb_path: "fixture.nzb".into(),
         nzb_zstd: Vec::new(),
-        output_dir: "fixture".into(),
+        output_dir: weaver_server_disk::store::Location::local("fixture"),
         created_at: 1,
         category: None,
         metadata: Vec::new(),
-        status: "post_processing",
-        download_state: "complete",
-        post_state: "post_processing",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::PostProcessing,
+        download_state: crate::jobs::model::DownloadState::Complete,
+        post_state: crate::jobs::model::PostState::PostProcessing,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -1281,6 +1299,7 @@ fn finished(instance: &ScriptInstance) -> ScriptResult {
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 1_000,
+        confinement: Default::default(),
     }
 }
 
@@ -1430,6 +1449,7 @@ fn exit_95_leaves_the_previous_script_status_unchanged() {
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 1_000,
+        confinement: Default::default(),
     };
     let skipped = result(ScriptStatus::Skipped, 95);
     let failed = result(ScriptStatus::Failed, 94);

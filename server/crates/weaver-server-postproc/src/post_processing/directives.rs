@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::model::ScriptEventLabel;
+use weaver_server_db::persistence::error::ScriptStoreFault;
+use weaver_server_history::history::event_kind::EventKind;
 
 pub const MAX_PARAMETER_NAME_BYTES: usize = 256;
 
@@ -60,6 +62,9 @@ impl Directive {
                 Self::Directory(_) | Self::FinalDirectory(_) | Self::MarkBad
             ),
             ScriptEventLabel::Scheduler(_) | ScriptEventLabel::Feed(_) => false,
+            // Every command a queue event may issue changes the job, and a
+            // rule's run leaves the job it is for as it is.
+            ScriptEventLabel::Rule => false,
         }
     }
 
@@ -132,13 +137,13 @@ pub enum ScriptLogLevel {
 }
 
 impl ScriptLogLevel {
-    pub fn event_kind(self) -> &'static str {
+    pub fn event_kind(self) -> EventKind {
         match self {
-            Self::Error => "ScriptError",
-            Self::Warning => "ScriptWarning",
-            Self::Info => "ScriptOutput",
-            Self::Detail => "ScriptDetail",
-            Self::Debug => "ScriptDebug",
+            Self::Error => EventKind::ScriptError,
+            Self::Warning => EventKind::ScriptWarning,
+            Self::Info => EventKind::ScriptOutput,
+            Self::Detail => EventKind::ScriptDetail,
+            Self::Debug => EventKind::ScriptDebug,
         }
     }
 }
@@ -158,12 +163,12 @@ pub fn valid_parameter_name(name: &str) -> bool {
 
 pub fn validate_parameter_size<'a>(
     parameters: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Result<(), String> {
+) -> Result<(), ScriptStoreFault> {
     let mut bytes = 0usize;
     for (count, (name, value)) in parameters.into_iter().enumerate() {
         bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
         if count >= 4096 || bytes > 1024 * 1024 {
-            return Err("script parameters exceed the 4096-entry or 1 MiB limit".into());
+            return Err(ScriptStoreFault::ParametersTooLarge);
         }
     }
     Ok(())
@@ -279,24 +284,45 @@ mod tests {
     #[test]
     fn directives_follow_each_kinds_contract() {
         let cases = [
-            ("NZBPR_token=value", [true, true, true, true, false, false]),
+            (
+                "NZBPR_token=value",
+                [true, true, true, true, false, false, false],
+            ),
             (
                 "DIRECTORY=/complete",
-                [true, false, true, false, false, false],
+                [true, false, true, false, false, false, false],
             ),
             (
                 "FINALDIR=/complete",
-                [true, false, false, false, false, false],
+                [true, false, false, false, false, false, false],
             ),
-            ("MARK=BAD", [true, true, true, false, false, false]),
-            ("NZBNAME=name", [false, false, false, true, false, false]),
-            ("CATEGORY=tv", [false, false, false, true, false, false]),
-            ("PRIORITY=50", [false, false, false, true, false, false]),
-            ("TOP=1", [false, false, false, true, false, false]),
-            ("PAUSED=0", [false, false, false, true, false, false]),
-            ("DUPEKEY=key", [false, false, false, true, false, false]),
-            ("DUPESCORE=-1", [false, false, false, true, false, false]),
-            ("DUPEMODE=force", [false, false, false, true, false, false]),
+            ("MARK=BAD", [true, true, true, false, false, false, false]),
+            (
+                "NZBNAME=name",
+                [false, false, false, true, false, false, false],
+            ),
+            (
+                "CATEGORY=tv",
+                [false, false, false, true, false, false, false],
+            ),
+            (
+                "PRIORITY=50",
+                [false, false, false, true, false, false, false],
+            ),
+            ("TOP=1", [false, false, false, true, false, false, false]),
+            ("PAUSED=0", [false, false, false, true, false, false, false]),
+            (
+                "DUPEKEY=key",
+                [false, false, false, true, false, false, false],
+            ),
+            (
+                "DUPESCORE=-1",
+                [false, false, false, true, false, false, false],
+            ),
+            (
+                "DUPEMODE=force",
+                [false, false, false, true, false, false, false],
+            ),
         ];
         let events = [
             ScriptEventLabel::PostProcessing,
@@ -305,6 +331,7 @@ mod tests {
             ScriptEventLabel::Scan,
             ScriptEventLabel::Scheduler(0),
             ScriptEventLabel::Feed(1),
+            ScriptEventLabel::Rule,
         ];
         for (command, allowed) in cases {
             for (event, expected) in events.iter().zip(allowed) {

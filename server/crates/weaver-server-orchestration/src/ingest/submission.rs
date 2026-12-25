@@ -19,8 +19,8 @@ use weaver_server_base::security::RuntimeSecurityConfig;
 
 use super::persisted_nzb;
 use crate::ingest::{
-    SubmissionOptions, SubmitNzbError, append_original_title_metadata, derive_release_name,
-    nzb_password_candidates, strip_nzb_source_suffix,
+    NzbFetchFault, SubmissionOptions, SubmitNzbError, append_original_title_metadata,
+    derive_release_name, nzb_password_candidates, strip_nzb_source_suffix,
 };
 use crate::jobs::{
     DuplicateAction, DuplicateAdmission, DuplicateAdmissionRequest, DuplicateBackfillEntry,
@@ -862,7 +862,7 @@ pub async fn fetch_nzb_from_url(
     url: &str,
 ) -> Result<FetchedNzb, SubmitNzbError> {
     let limits = RuntimeSecurityConfig::from_env_or_default_for_tests();
-    let url = reqwest::Url::parse(url).map_err(|error| SubmitNzbError::Fetch(error.to_string()))?;
+    let url = reqwest::Url::parse(url).map_err(NzbFetchFault::Url)?;
     let options = crate::proxies::FetchOptions {
         label: "NZB",
         timeout: std::time::Duration::from_secs(60),
@@ -879,9 +879,9 @@ pub async fn fetch_nzb_from_url(
         |request, _, _| request,
     )
     .await
-    .map_err(|failure| SubmitNzbError::Fetch(failure.message))?;
+    .map_err(|failure| NzbFetchFault::Transport(Box::new(failure)))?;
     if !response.status().is_success() {
-        return Err(SubmitNzbError::Fetch(format!("HTTP {}", response.status())));
+        return Err(NzbFetchFault::Status(response.status()).into());
     }
     let filename = extract_filename_from_response(&response, response.url().as_str());
     // Only the response that carries the NZB speaks for its passwords; a
@@ -889,9 +889,9 @@ pub async fn fetch_nzb_from_url(
     let header_passwords = crate::ingest::dnzb_header_passwords(response.headers());
     let bytes = crate::proxies::read_body(response, limits.nzb_decompressed_limit_bytes)
         .await
-        .map_err(SubmitNzbError::Fetch)?;
+        .map_err(|error| NzbFetchFault::Body(Box::new(error)))?;
     if bytes.is_empty() {
-        return Err(SubmitNzbError::Fetch("empty response body".into()));
+        return Err(NzbFetchFault::Empty.into());
     }
     // Submission runs Scan scripts before parsing these fetched bytes.
     Ok(FetchedNzb {

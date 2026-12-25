@@ -13,6 +13,8 @@ query ScriptJobResults($jobId: Int!) {
     exitCode
     durationMs
     errorMessage
+    confinement
+    unconfinedCause
     outputTail
     outputTruncated
     finishedAtEpochMs

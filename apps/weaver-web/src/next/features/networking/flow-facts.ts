@@ -15,7 +15,11 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID, type FlowDnsProfile } from "@/lib/dns";
 import {
   closedPath,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
+  SHARE_CONSUMER_PREFIX,
+  SHARE_DISCOVERY_CONSUMER,
   type ConsumerKind,
   type Egress,
   type LegFlow,
@@ -96,11 +100,17 @@ export const canCheck = (leg: LegFlow, publicLookup: boolean) =>
 
 /**
  * Whether a consumer's legs hold connections open to download over, as a
- * server's do. A feed or Default outbound opens one only for a moment, so its
- * legs show no count, speed or plan of connections.
+ * server's do. A feed, the sign-in provider, a share, a search or Default
+ * outbound opens one only for a moment, so its legs show no count, speed or
+ * plan of connections.
  */
 export const sustained = (consumer: string) =>
-  consumer !== OUTBOUND_CONSUMER && !consumer.startsWith("rss:");
+  consumer !== OUTBOUND_CONSUMER &&
+  consumer !== SIGN_IN_CONSUMER &&
+  consumer !== CROSS_SEED_SEARCH_CONSUMER &&
+  consumer !== SHARE_DISCOVERY_CONSUMER &&
+  !consumer.startsWith(SHARE_CONSUMER_PREFIX) &&
+  !consumer.startsWith("rss:");
 
 /**
  * The legs in their routes' order, each route's legs together and in their own order, and the
@@ -221,8 +231,8 @@ export function hopState(
   return position < failingAt ? "UP" : "UNREACHED";
 }
 
-/** What a consumer carries: HTTP (Default outbound, the feeds), Usenet (the servers), Usenet posting (a server's posting) or torrents. */
-export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "TORRENT";
+/** What a consumer carries: HTTP (Default outbound, the feeds, the sign-in provider, the search for cross-seeds), Usenet (the servers), Usenet posting (a server's posting), SMB (the shares, the search for them) or torrents. */
+export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "SMB" | "TORRENT";
 
 export function consumerType(kind: ConsumerKind): ConsumerType {
   switch (kind) {
@@ -232,7 +242,12 @@ export function consumerType(kind: ConsumerKind): ConsumerType {
       return "POSTING";
     case "RSS":
     case "OUTBOUND":
+    case "SIGN_IN":
+    case "CROSS_SEED_SEARCH":
       return "HTTP";
+    case "SHARE":
+    case "SHARE_DISCOVERY":
+      return "SMB";
     case "TORRENT_DEFAULT":
     case "TORRENT_CATEGORY":
     case "TORRENT_TRACKER":
@@ -245,6 +260,7 @@ export const TYPE_KEYS: Record<ConsumerType, string> = {
   HTTP: "next.networking.routes.typeHttp",
   USENET: "next.networking.routes.typeUsenet",
   POSTING: "next.networking.routes.typePosting",
+  SMB: "next.networking.routes.typeSmb",
   TORRENT: "next.networking.routes.typeTorrent",
 };
 
@@ -569,13 +585,19 @@ export function rungSteps(
   });
 }
 
-/** The icon of the box a route ends at: peers for torrents, a server, or a feed. */
+/** The icon of the box a route ends at: peers for torrents, a server, a share, or a feed. */
 export function endpointIcon(kind: ConsumerKind): IconName {
-  return consumerType(kind) === "TORRENT"
-    ? "downloads"
-    : kind === "SERVER" || kind === "SERVER_POSTING"
-      ? "providers"
-      : "rss";
+  switch (consumerType(kind)) {
+    case "TORRENT":
+      return "downloads";
+    case "USENET":
+    case "POSTING":
+      return "providers";
+    case "SMB":
+      return "shares";
+    case "HTTP":
+      return kind === "SIGN_IN" ? "security" : "rss";
+  }
 }
 
 /** The names a way's boxes go by: a proxy's own, or its number; a pool's, or the word for one. */

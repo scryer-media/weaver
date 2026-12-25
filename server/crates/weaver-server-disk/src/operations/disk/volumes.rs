@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The volumes the disk owner knows: one `Volume` per device id, found from
-// a path.
+// The volumes the disk owner knows: one `Volume` per disk (`DiskId`), found
+// from a path.
 //
 // Asking after a path's volume never looks at a disk. A path asked after
 // before answers from memory, and so does one under a root or a path whose
@@ -14,14 +14,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tracing::warn;
 
 use super::volume::Volume;
-use super::{StorageCapacity, lock_paths, nearest_device};
+use super::{DiskId, Place, StorageCapacity, lock_paths, nearest_device};
+use crate::store::Location;
 
 // Paths remembered at once. A job asks after its own directories, so the
 // count follows the jobs that ran. One more path than this drops the path
@@ -55,17 +55,17 @@ pub(super) struct Volumes {
 
 #[derive(Default)]
 struct Known {
-    by_path: HashMap<PathBuf, Remembered>,
+    by_path: HashMap<Location, Remembered>,
     // Counts asks, so the path asked after longest ago is told apart.
     asks: u64,
     // The configured folders a delivery can land under besides the roots,
-    // each category's, as last told, and the device each was read on:
+    // each category's, as last told, and the disk each was read on:
     // `None` until its read returns, and when it could not be read. A
     // folder may be a mount of its own inside a root, so nothing under it
     // is answered from a directory above it.
-    folders: HashMap<PathBuf, Option<u64>>,
-    told: Vec<PathBuf>,
-    by_device: HashMap<u64, Arc<Volume>>,
+    folders: HashMap<Location, Option<DiskId>>,
+    told: Vec<Location>,
+    by_device: HashMap<DiskId, Arc<Volume>>,
     // Volumes of paths the OS gave no device for, by label.
     unnumbered: HashMap<String, Arc<Volume>>,
     // Moves whenever a path may be answered another volume than before: a
@@ -86,9 +86,9 @@ struct Remembered {
 // The paths waiting for the reader thread, and whether it runs.
 #[derive(Default)]
 struct Unread {
-    paths: HashSet<PathBuf>,
+    paths: HashSet<Location>,
     // The path the reader thread is reading now.
-    reading: Option<PathBuf>,
+    reading: Option<Location>,
     running: bool,
 }
 
@@ -98,7 +98,7 @@ impl StorageCapacity {
     // is queued to be read off this thread, and is known from then on;
     // until it is, the answer is the volume of an unknown device at the
     // path's root, which takes writes and has no measured rate.
-    pub fn volume(&self, path: &Path) -> Arc<Volume> {
+    pub fn volume(&self, path: &Location) -> Arc<Volume> {
         if let Some(volume) = self.known_volume(path) {
             return volume;
         }
@@ -109,7 +109,7 @@ impl StorageCapacity {
     // The volume `path` lies on, read on this thread when memory does not
     // cover it. For a thread that may wait on a disk; never for the
     // pipeline loop or the async runtime.
-    pub fn read_volume(&self, path: &Path) -> Arc<Volume> {
+    pub fn read_volume(&self, path: &Location) -> Arc<Volume> {
         self.known_volume(path)
             .unwrap_or_else(|| self.volumes.read(path))
     }
@@ -119,7 +119,7 @@ impl StorageCapacity {
     // and that device's volume is known. Never a disk call.
     // A path whose device could not be read is read again, off this thread,
     // by the first ask `UNREAD_RETRY` after the last read.
-    pub(crate) fn known_volume(&self, path: &Path) -> Option<Arc<Volume>> {
+    pub(crate) fn known_volume(&self, path: &Location) -> Option<Arc<Volume>> {
         let recalled = self.volumes.lock().recall(path);
         if let Some((volume, retry)) = recalled {
             if retry {
@@ -150,18 +150,18 @@ impl StorageCapacity {
     // a disk call: a folder not told before has its device read off this
     // thread, and until that returns nothing under it is answered from a
     // directory above it. Telling the same folders again does nothing.
-    pub fn set_folders(&self, folders: &[PathBuf]) {
-        let unread: Vec<PathBuf> = {
+    pub fn set_folders(&self, folders: &[Location]) {
+        let unread: Vec<Location> = {
             let mut known = self.volumes.lock();
             if known.told == folders {
                 return;
             }
-            let mut next: HashMap<PathBuf, Option<u64>> = HashMap::with_capacity(folders.len());
+            let mut next: HashMap<Location, Option<DiskId>> = HashMap::with_capacity(folders.len());
             let mut unread = Vec::new();
             for folder in folders {
                 match known.folders.get(folder) {
                     Some(device) => {
-                        next.insert(folder.clone(), *device);
+                        next.insert(folder.clone(), device.clone());
                     }
                     None if !next.contains_key(folder) => {
                         next.insert(folder.clone(), None);
@@ -172,7 +172,7 @@ impl StorageCapacity {
             }
             // What was remembered under a folder that came or went was
             // answered by another rule: it is asked anew.
-            let changed: Vec<PathBuf> = known
+            let changed: Vec<Location> = known
                 .folders
                 .keys()
                 .filter(|folder| !next.contains_key(*folder))
@@ -181,7 +181,7 @@ impl StorageCapacity {
                 .collect();
             known
                 .by_path
-                .retain(|path, _| !changed.iter().any(|folder| path.starts_with(folder)));
+                .retain(|path, _| !changed.iter().any(|folder| path.lies_in(folder)));
             known.folders = next;
             known.told = folders.to_vec();
             known.generation += 1;
@@ -199,34 +199,35 @@ impl StorageCapacity {
         }
     }
 
-    // The device the owner already holds for `path` or the nearest
-    // directory above it that it has read, without a disk call. A root or
+    // The disk the owner already holds for `path` or the nearest directory
+    // above it that it has read, without a disk call. A root or
     // a configured folder on the way up answers for everything under it,
     // and answers nothing while its own device is not read: it may be a
     // mount of its own, so the directory above it does not speak for it.
-    fn held_device(&self, path: &Path) -> Option<Option<u64>> {
+    fn held_device(&self, path: &Location) -> Option<Option<DiskId>> {
+        let path = path.view();
         let folder = {
             let known = self.volumes.lock();
             match known.folders.is_empty() {
                 true => None,
                 false => path
                     .ancestors()
-                    .find_map(|at| known.folders.get(at).map(|device| (at, *device))),
+                    .find_map(|at| known.folders.get(at.key()).map(|disk| (at, disk.clone()))),
             }
         };
         let cache = lock_paths(&self.paths);
         for at in path.ancestors() {
-            if let Some((_, device)) = folder.filter(|(folder, _)| *folder == at) {
-                return Some(device);
+            if let Some((_, disk)) = folder.as_ref().filter(|(folder, _)| *folder == at) {
+                return Some(disk.clone());
             }
             if let Some(device) = self.root_device_at(at) {
                 return Some(device);
             }
             let looked = cache
                 .entries
-                .get(at)
+                .get(at.key())
                 .and_then(|entry| entry.device.as_ref())
-                .map(|look| look.device)
+                .map(|look| look.device.as_ref().map(|place| place.disk.clone()))
                 .filter(Option::is_some);
             if looked.is_some() {
                 return looked;
@@ -240,7 +241,7 @@ impl Known {
     // The volume remembered for `path`, which is asked after now, and
     // whether its device, which could not be read, is due to be read again.
     // A path whose device is known reads no clock.
-    fn recall(&mut self, path: &Path) -> Option<(Arc<Volume>, bool)> {
+    fn recall(&mut self, path: &Location) -> Option<(Arc<Volume>, bool)> {
         self.asks += 1;
         let asked = self.asks;
         let remembered = self.by_path.get_mut(path)?;
@@ -258,11 +259,11 @@ impl Known {
 
     // Remember `path`'s volume. Past the cap the one path asked after
     // longest ago is dropped for it, and no other.
-    fn remember(&mut self, path: &Path, volume: &Arc<Volume>) {
+    fn remember(&mut self, path: &Location, volume: &Arc<Volume>) {
         self.asks += 1;
         let asked = self.asks;
-        if let Some(device) = self.folders.get_mut(path) {
-            *device = volume.device;
+        if let Some(disk) = self.folders.get_mut(path) {
+            disk.clone_from(&volume.disk);
         }
         if self
             .by_path
@@ -282,14 +283,11 @@ impl Known {
             self.by_path.remove(&oldest);
         }
         self.by_path.insert(
-            path.to_path_buf(),
+            path.clone(),
             Remembered {
                 volume: Arc::clone(volume),
                 asked,
-                retry_at: volume
-                    .device
-                    .is_none()
-                    .then(|| Instant::now() + UNREAD_RETRY),
+                retry_at: volume.disk.is_none().then(|| Instant::now() + UNREAD_RETRY),
             },
         );
     }
@@ -309,41 +307,49 @@ impl Volumes {
         self.unread.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    // Make the volume of `device` known, which a thread of the owner's just
+    // Make the volume of `place` known, which a thread of the owner's just
     // read at `path`. A device that could not be read makes nothing known.
     // May look at the disk for the volume's name.
-    pub(super) fn seen(&self, device: Option<u64>, path: &Path) {
-        if device.is_some() {
-            self.named(device, path);
+    pub(super) fn seen(&self, place: Option<&Place>, path: &Location) {
+        if place.is_some() {
+            self.named(place, path);
         }
     }
 
     // Read the volume `path` lies on, on this thread.
-    fn read(&self, path: &Path) -> Arc<Volume> {
-        self.named(nearest_device(path), path)
+    fn read(&self, path: &Location) -> Arc<Volume> {
+        self.named(nearest_device(path).as_ref(), path)
     }
 
-    // The volume of `device`, which was read at `path`, named the first
-    // time it is seen. The name is read from the disk, so it is read before
-    // the lock is taken; another caller that named the volume first keeps
-    // its own.
-    fn named(&self, device: Option<u64>, path: &Path) -> Arc<Volume> {
-        if let Some(device) = device {
+    // The volume of the disk `place` is on, which was read at `path`, named
+    // the first time it is seen. The name is read from the disk, so it is
+    // read before the lock is taken; another caller that named the volume
+    // first keeps its own.
+    fn named(&self, place: Option<&Place>, path: &Location) -> Arc<Volume> {
+        if let Some(place) = place {
             let mut known = self.lock();
-            if let Some(volume) = known.by_device.get(&device).map(Arc::clone) {
+            if let Some(volume) = known.by_device.get(&place.disk).map(Arc::clone) {
                 known.remember(path, &volume);
                 return volume;
             }
         }
-        let label = label(path);
-        let share = super::host_share::host_share(path);
+        let mount = path.local_path().and_then(super::host_share::mount_of);
+        let share = mount.as_ref().and_then(|mount| mount.share);
+        // A Mac disk behind a Docker Desktop share is shown by its mount:
+        // every such mount reads one device, so the climb to where the
+        // device changes would show two Mac disks by one folder.
+        let label = match (place.map(|place| &place.disk), mount) {
+            (Some(DiskId::Mac(_)), Some(mount)) => mount.point.display().to_string(),
+            _ => label(path),
+        };
+        let names = super::name_rules(path);
         let mut known = self.lock();
-        let volume = match device {
-            Some(device) => Arc::clone(
+        let volume = match place {
+            Some(place) => Arc::clone(
                 known
                     .by_device
-                    .entry(device)
-                    .or_insert_with(|| Arc::new(Volume::new(Some(device), label))),
+                    .entry(place.disk.clone())
+                    .or_insert_with(|| Arc::new(Volume::of(Some(place), label))),
             ),
             None => Arc::clone(
                 known
@@ -353,6 +359,7 @@ impl Volumes {
             ),
         };
         volume.found_on(share);
+        volume.takes_names(names);
         known.remember(path, &volume);
         volume
     }
@@ -360,31 +367,36 @@ impl Volumes {
     // The volume answered for a path not read yet: the one of an unknown
     // device at the path's root. Not remembered for the path, so the path
     // answers its own volume once it is read.
-    fn unread_volume(&self, path: &Path) -> Arc<Volume> {
+    fn unread_volume(&self, path: &Location) -> Arc<Volume> {
         let label = super::volume_label::unread_label(path);
-        Arc::clone(
+        let volume = Arc::clone(
             self.lock()
                 .unnumbered
                 .entry(label.clone())
                 .or_insert_with(|| Arc::new(Volume::new(None, label))),
-        )
+        );
+        // A share's rules are known without a look.
+        if path.share_key().is_some() {
+            volume.takes_names(super::NameRules::Windows);
+        }
+        volume
     }
 
     // Have `path` read off this thread. The reader thread is started when
     // it does not run, and ends when nothing is left to read; a path
     // already waiting or being read is not queued again. When the thread cannot be
     // started the path stays queued, and the next ask tries again.
-    fn read_later(volumes: &Arc<Self>, path: &Path) {
+    fn read_later(volumes: &Arc<Self>, path: &Location) {
         {
             let mut unread = volumes.unread();
-            if unread.reading.as_deref() == Some(path) {
+            if unread.reading.as_ref() == Some(path) {
                 return;
             }
             if !unread.paths.contains(path) {
                 if unread.paths.len() >= UNREAD_PATHS {
                     return;
                 }
-                unread.paths.insert(path.to_path_buf());
+                unread.paths.insert(path.clone());
             }
             if unread.running {
                 return;
@@ -457,7 +469,7 @@ impl Volumes {
     // Wait until `folder` is among the folders told, nothing waits to be
     // read and the reader thread has ended.
     #[cfg(feature = "test-support")]
-    pub(super) fn wait_folder_read(&self, folder: &Path) {
+    pub(super) fn wait_folder_read(&self, folder: &Location) {
         let mut unread = self.unread();
         while unread.running
             || !unread.paths.is_empty()
@@ -483,7 +495,7 @@ impl Volumes {
     }
 }
 
-fn label(path: &Path) -> String {
+fn label(path: &Location) -> String {
     super::volume_label::volume_label(path)
 }
 
@@ -493,6 +505,8 @@ mod tests {
     use std::time::Duration;
 
     use super::super::{DISK_LOOKS, DiskSpace, StorageRoot};
+    use std::path::Path;
+
     use super::*;
     use crate::runtime::fs::test_devices;
 
@@ -502,9 +516,9 @@ mod tests {
     fn owner(dir: &Path) -> StorageCapacity {
         let storage = StorageCapacity::with_probe(
             [
-                dir.join("data"),
-                dir.join("intermediate"),
-                dir.join("complete"),
+                Location::local(dir.join("data")),
+                Location::local(dir.join("intermediate")),
+                Location::local(dir.join("complete")),
             ],
             NEVER,
             Arc::new(|_| {
@@ -544,7 +558,7 @@ mod tests {
         let storage = owner(dir.path());
         let before = looks();
 
-        let meanwhile = storage.volume(&asked);
+        let meanwhile = storage.volume(&Location::local(&asked));
 
         assert_eq!(meanwhile.device, None);
         assert!(
@@ -556,17 +570,26 @@ mod tests {
         assert_eq!(entered.blocking_recv().as_deref(), Some(asked.as_path()));
         // Asked again meanwhile: the same answer, and the path is not
         // queued a second time.
-        assert!(Arc::ptr_eq(&storage.volume(&asked), &meanwhile));
+        assert!(Arc::ptr_eq(
+            &storage.volume(&Location::local(&asked)),
+            &meanwhile
+        ));
         assert!(storage.volumes.unread().paths.is_empty());
-        assert!(storage.known_volume(&asked).is_none());
+        assert!(storage.known_volume(&Location::local(&asked)).is_none());
         drop(release);
         storage.volumes.wait_read();
 
         assert_eq!(looks(), before + 1, "one look, the reader thread's");
-        let read = storage.volume(&asked);
+        let read = storage.volume(&Location::local(&asked));
         assert_eq!(read.device, Some(77));
-        assert!(Arc::ptr_eq(&storage.volume(&asked), &read));
-        assert!(Arc::ptr_eq(&storage.read_volume(&asked), &read));
+        assert!(Arc::ptr_eq(
+            &storage.volume(&Location::local(&asked)),
+            &read
+        ));
+        assert!(Arc::ptr_eq(
+            &storage.read_volume(&Location::local(&asked)),
+            &read
+        ));
         assert_eq!(looks(), before + 1, "known from memory from then on");
         assert!(entered.try_recv().is_err(), "read once");
         assert!(!reading(&storage));
@@ -584,8 +607,12 @@ mod tests {
         let storage = owner(dir.path());
         let before = looks();
 
-        let working = storage.volume(&dir.path().join("intermediate").join("job-1"));
-        let output = storage.volume(&dir.path().join("complete").join("movies").join("job-1"));
+        let working = storage.volume(&Location::local(
+            dir.path().join("intermediate").join("job-1"),
+        ));
+        let output = storage.volume(&Location::local(
+            dir.path().join("complete").join("movies").join("job-1"),
+        ));
 
         assert_eq!((working.device, output.device), (Some(5), Some(6)));
         assert_eq!(looks(), before, "no look");
@@ -600,11 +627,15 @@ mod tests {
     async fn a_look_at_a_destinations_device_makes_its_volume_known() {
         let dir = tempfile::tempdir().unwrap();
         let intermediate = dir.path().join("intermediate");
-        let shows = PathBuf::from("/volumes-known-by-a-look/shows");
+        let shows = Location::local("/volumes-known-by-a-look/shows");
         test_devices::assign(&intermediate, 5);
         test_devices::assign(&shows, 9);
         let storage = owner(dir.path());
-        assert!(!storage.same_filesystem(&intermediate, &shows).await);
+        assert!(
+            !storage
+                .same_filesystem(&Location::local(&intermediate), &shows)
+                .await
+        );
         // The look reads on after it tells the device: it is waited for
         // before the looks are counted.
         storage.looks_returned().await;
@@ -628,13 +659,19 @@ mod tests {
         let storage = owner(dir.path());
         let before = looks();
 
-        let read = storage.read_volume(&asked);
+        let read = storage.read_volume(&Location::local(&asked));
 
         assert_eq!(read.device, Some(12));
         assert_eq!(looks(), before + 1);
         assert!(!reading(&storage));
-        assert!(Arc::ptr_eq(&storage.volume(&asked), &read));
-        assert!(Arc::ptr_eq(&storage.read_volume(&asked), &read));
+        assert!(Arc::ptr_eq(
+            &storage.volume(&Location::local(&asked)),
+            &read
+        ));
+        assert!(Arc::ptr_eq(
+            &storage.read_volume(&Location::local(&asked)),
+            &read
+        ));
         assert_eq!(looks(), before + 1, "known from memory from then on");
     }
 
@@ -652,21 +689,23 @@ mod tests {
         let storage = owner(dir.path());
         let job = shows.join("job-1");
         // Not told of yet, the folder is a directory of the root's.
-        assert_eq!(storage.volume(&job).device, Some(6));
+        assert_eq!(storage.volume(&Location::local(&job)).device, Some(6));
         let (release, mut entered) = test_devices::hold(&shows);
         let before = looks();
 
-        storage.set_folders(std::slice::from_ref(&shows));
+        storage.set_folders(std::slice::from_ref(&Location::local(&shows)));
 
         // The folder's read is out on the reader thread. Until it returns
         // the job's directory under it has no known device, and the root's
         // is not handed out for it.
         assert_eq!(entered.blocking_recv().as_deref(), Some(shows.as_path()));
-        assert!(storage.known_volume(&job).is_none());
-        assert!(storage.known_volume(&shows).is_none());
+        assert!(storage.known_volume(&Location::local(&job)).is_none());
+        assert!(storage.known_volume(&Location::local(&shows)).is_none());
         // A directory of the root's beside the folder is still the root's.
         assert_eq!(
-            storage.volume(&complete.join("films").join("job-2")).device,
+            storage
+                .volume(&Location::local(complete.join("films").join("job-2")))
+                .device,
             Some(6)
         );
         drop(release);
@@ -674,18 +713,24 @@ mod tests {
         let after = looks();
         assert!(after > before);
 
-        let read = storage.volume(&job);
+        let read = storage.volume(&Location::local(&job));
         assert_eq!(read.device, Some(8));
-        assert!(Arc::ptr_eq(&storage.volume(&shows.join("job-3")), &read));
-        assert!(Arc::ptr_eq(&storage.read_volume(&job), &read));
+        assert!(Arc::ptr_eq(
+            &storage.volume(&Location::local(shows.join("job-3"))),
+            &read
+        ));
+        assert!(Arc::ptr_eq(
+            &storage.read_volume(&Location::local(&job)),
+            &read
+        ));
         // Told the same folders again: nothing is read again.
-        storage.set_folders(std::slice::from_ref(&shows));
+        storage.set_folders(std::slice::from_ref(&Location::local(&shows)));
         assert!(!reading(&storage));
         assert_eq!(looks(), after, "from memory from then on");
 
         // The folder is a category's no longer: it is the root's again.
         storage.set_folders(&[]);
-        assert_eq!(storage.volume(&job).device, Some(6));
+        assert_eq!(storage.volume(&Location::local(&job)).device, Some(6));
     }
 
     // A root whose own device is not read answers nothing for what lies
@@ -699,12 +744,19 @@ mod tests {
         let inner = data.join("intermediate");
         test_devices::assign(&inner, 4);
         let (release, mut entered) = test_devices::hold(&inner);
-        storage.retarget(StorageRoot::Intermediate, inner.clone());
+        storage.retarget(StorageRoot::Intermediate, Location::local(inner.clone()));
         assert_eq!(entered.blocking_recv().as_deref(), Some(inner.as_path()));
-        assert!(storage.known_volume(&inner.join("job-1")).is_none());
+        assert!(
+            storage
+                .known_volume(&Location::local(inner.join("job-1")))
+                .is_none()
+        );
         drop(release);
         storage.reread_roots();
-        assert_eq!(storage.volume(&inner.join("job-1")).device, Some(4));
+        assert_eq!(
+            storage.volume(&Location::local(inner.join("job-1"))).device,
+            Some(4)
+        );
     }
 
     // Past the cap one path is dropped for each new one, the one asked
@@ -718,18 +770,18 @@ mod tests {
         test_devices::assign(&live, 12);
         test_devices::assign(&dir.path().join("intermediate"), 5);
         let storage = owner(dir.path());
-        let read = storage.read_volume(&live);
+        let read = storage.read_volume(&Location::local(&live));
         let before = looks();
         let under = |index: usize| dir.path().join("intermediate").join(format!("job-{index}"));
 
         for index in 0..REMEMBERED_PATHS - 1 {
-            storage.volume(&under(index));
+            storage.volume(&Location::local(under(index)));
         }
         assert_eq!(storage.volumes.lock().by_path.len(), REMEMBERED_PATHS);
         // Asked after again, the path is no longer the oldest.
-        assert!(Arc::ptr_eq(&storage.volume(&live), &read));
+        assert!(Arc::ptr_eq(&storage.volume(&Location::local(&live)), &read));
         for index in REMEMBERED_PATHS..REMEMBERED_PATHS + 8 {
-            storage.volume(&under(index));
+            storage.volume(&Location::local(under(index)));
         }
 
         let known = storage.volumes.lock();
@@ -738,11 +790,18 @@ mod tests {
             REMEMBERED_PATHS,
             "one out for each one in"
         );
-        assert!(known.by_path.contains_key(&live));
-        assert!(!known.by_path.contains_key(&under(0)), "the oldest went");
-        assert!(known.by_path.contains_key(&under(REMEMBERED_PATHS - 2)));
+        assert!(known.by_path.contains_key(&Location::local(&live)));
+        assert!(
+            !known.by_path.contains_key(&Location::local(under(0))),
+            "the oldest went"
+        );
+        assert!(
+            known
+                .by_path
+                .contains_key(&Location::local(under(REMEMBERED_PATHS - 2)))
+        );
         drop(known);
-        assert!(Arc::ptr_eq(&storage.volume(&live), &read));
+        assert!(Arc::ptr_eq(&storage.volume(&Location::local(&live)), &read));
         assert_eq!(looks(), before, "nothing was read again");
         assert!(!reading(&storage));
     }
@@ -760,8 +819,10 @@ mod tests {
         test_devices::assign(&intermediate, 6);
         test_devices::assign(&shows, 8);
         let storage = owner(dir.path());
-        let roots = [intermediate.as_path(), complete.as_path()];
-        let root_volume = storage.volume(&complete);
+        let (intermediate_at, complete_at) =
+            (Location::local(&intermediate), Location::local(&complete));
+        let roots = [&intermediate_at, &complete_at];
+        let root_volume = storage.volume(&Location::local(&complete));
         root_volume.write_rate.store(400_000_000, Ordering::Relaxed);
         assert_eq!(storage.slowest_write_mbps(&roots, &[]), 400.0);
         let generation = storage.volumes.generation();
@@ -778,10 +839,10 @@ mod tests {
             "no path was looked up again"
         );
 
-        let folders = [shows.clone()];
+        let folders = [Location::local(&shows)];
         storage.set_folders(&folders);
         storage.volumes.wait_read();
-        let shows_volume = storage.volume(&shows);
+        let shows_volume = storage.volume(&Location::local(&shows));
         assert_eq!(shows_volume.device, Some(8));
         shows_volume.write_rate.store(90_000_000, Ordering::Relaxed);
         assert_eq!(
@@ -798,6 +859,105 @@ mod tests {
         );
     }
 
+    // Behind a Docker Desktop share several Mac disks read one device, and
+    // one Mac disk can read two. Each Mac disk is a volume of its own, with
+    // its own lane, limits and rate; the folders of one Mac disk share one.
+    #[test]
+    fn a_volume_is_a_mac_disk_behind_a_docker_desktop_share() {
+        use super::super::MacDisk;
+
+        let dir = tempfile::tempdir().unwrap();
+        let shares = tempfile::tempdir().unwrap();
+        let on = |name: &str, device: u64, disk: MacDisk| {
+            let path = shares.path().join(name);
+            test_devices::assign_place(
+                &path,
+                Place {
+                    disk: DiskId::Mac(disk),
+                    device: Some(device),
+                    mount: None,
+                },
+            );
+            path
+        };
+        let staging = on("staging", 44, MacDisk::Volume("diska".into()));
+        let other = on("other", 44, MacDisk::Volume("diskb".into()));
+        let config = on("config", 49, MacDisk::Main);
+        let library = on("library", 46, MacDisk::Main);
+        let storage = owner(dir.path());
+
+        let staging_volume = storage.read_volume(&Location::local(staging.join("job")));
+        let other_volume = storage.read_volume(&Location::local(other.join("job")));
+        assert!(!Arc::ptr_eq(&staging_volume, &other_volume));
+        assert_eq!(
+            staging_volume.disk,
+            Some(DiskId::Mac(MacDisk::Volume("diska".into())))
+        );
+        assert_eq!(
+            (staging_volume.device, other_volume.device),
+            (Some(44), Some(44))
+        );
+        // Each has its own rate and limits.
+        staging_volume
+            .write_rate
+            .store(400_000_000, Ordering::Relaxed);
+        assert_eq!(other_volume.write_rate.load(Ordering::Relaxed), 0);
+        staging_volume.set_buffer_limits(1 << 20, 2 << 20);
+        assert_eq!(other_volume.buffer_limits(), (u64::MAX, u64::MAX));
+
+        let config_volume = storage.read_volume(&Location::local(config.join("db")));
+        assert!(Arc::ptr_eq(
+            &storage.read_volume(&Location::local(library.join("a"))),
+            &config_volume
+        ));
+        assert_eq!(config_volume.disk, Some(DiskId::Mac(MacDisk::Main)));
+        let on_mac_disks = storage
+            .volumes()
+            .iter()
+            .filter(|volume| matches!(volume.disk, Some(DiskId::Mac(_))))
+            .count();
+        assert_eq!(on_mac_disks, 3);
+    }
+
+    // Off a Docker Desktop share a volume is a device, as it always was:
+    // over seeded paths and devices, two paths share a volume exactly when
+    // they read one device.
+    #[test]
+    fn off_a_share_paths_share_a_volume_exactly_when_they_share_a_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let paths: Vec<(Location, u64)> = (0..40)
+            .map(|index| {
+                let path = elsewhere.path().join(format!("path-{index}"));
+                let device = 8_100 + next(5);
+                test_devices::assign(&path, device);
+                (Location::local(path), device)
+            })
+            .collect();
+        let storage = owner(dir.path());
+
+        let volumes: Vec<Arc<Volume>> = paths
+            .iter()
+            .map(|(path, _)| storage.read_volume(&path.join("job")))
+            .collect();
+        for ((_, device), volume) in paths.iter().zip(&volumes) {
+            assert_eq!(volume.disk, Some(DiskId::Device(*device)));
+            assert_eq!(volume.device, Some(*device));
+        }
+        for (first, (_, first_device)) in volumes.iter().zip(&paths) {
+            for (second, (_, second_device)) in volumes.iter().zip(&paths) {
+                assert_eq!(Arc::ptr_eq(first, second), first_device == second_device);
+            }
+        }
+    }
+
     // A path whose device could not be read keeps that answer for a while,
     // read no more meanwhile; the first ask after it has the path read
     // again, and the device read then is known from then on.
@@ -807,7 +967,7 @@ mod tests {
         let storage = owner(dir.path());
         // No ancestor of a relative path that does not exist is a
         // directory: its device cannot be read.
-        let asked = PathBuf::from("weaver-volumes-test-unreadable").join("job");
+        let asked = Location::local("weaver-volumes-test-unreadable").join("job");
         storage.volume(&asked);
         storage.volumes.wait_read();
         let failed = storage.volume(&asked);
@@ -852,10 +1012,11 @@ mod tests {
         test_devices::assign(&asked, 62);
         let storage = owner(dir.path());
         storage
-            .volume(&intermediate)
+            .volume(&Location::local(&intermediate))
             .write_rate
             .store(400_000_000, Ordering::Relaxed);
-        let roots = [intermediate.as_path(), asked.as_path()];
+        let (intermediate_at, asked_at) = (Location::local(&intermediate), Location::local(&asked));
+        let roots = [&intermediate_at, &asked_at];
         // The queue of paths to read is full.
         {
             let mut unread = storage.volumes.unread();
@@ -863,11 +1024,17 @@ mod tests {
             for index in 0..UNREAD_PATHS {
                 unread
                     .paths
-                    .insert(dir.path().join(format!("queued-{index}")));
+                    .insert(Location::local(dir.path().join(format!("queued-{index}"))));
             }
         }
         assert_eq!(storage.slowest_write_mbps(&roots, &[]), 400.0);
-        assert!(!storage.volumes.unread().paths.contains(&asked));
+        assert!(
+            !storage
+                .volumes
+                .unread()
+                .paths
+                .contains(&Location::local(&asked))
+        );
         {
             let mut unread = storage.volumes.unread();
             unread.paths.clear();
@@ -880,7 +1047,7 @@ mod tests {
         storage.volumes.age_retries();
         assert_eq!(storage.slowest_write_mbps(&roots, &[]), 400.0);
         storage.volumes.wait_read();
-        let read = storage.volume(&asked);
+        let read = storage.volume(&Location::local(&asked));
         assert_eq!(read.device, Some(62));
         read.write_rate.store(50_000_000, Ordering::Relaxed);
 

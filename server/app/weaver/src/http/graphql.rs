@@ -16,6 +16,8 @@ use weaver_server_core::security::HttpAuthority;
 use weaver_server_api::WeaverSchema;
 use weaver_server_core::auth::CallerScope;
 
+use weaver_server_api::refusal_code::RefusalCode;
+
 const WEBSOCKET_AUTH_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The most subscriptions one GraphQL socket may hold live at once. A
@@ -257,7 +259,13 @@ impl WebSocketAuthorization {
                 }
                 headers
             }
-            WebSocketCredential::ApiKey(headers) => headers,
+            WebSocketCredential::ApiKey(headers) => {
+                if let Some(caller) = super::auth::resolve_access_token(request_auth, headers).await
+                {
+                    return Ok(caller);
+                }
+                headers
+            }
         };
         super::auth::resolve_caller(
             &request_auth.db,
@@ -281,6 +289,7 @@ impl WebSocketAuthorization {
                 headers: headers.clone(),
             },
         );
+        data.insert(browser_origin(headers));
         data
     }
 }
@@ -315,106 +324,6 @@ fn connection_init_api_key(
         (Some(key), _) | (_, Some(key)) => Ok(Some(key)),
         (None, None) => Ok(None),
     }
-}
-
-// Stable codes the GraphQL endpoint sends as `code` beside `error` when it
-// refuses a request before the schema runs. Machine clients match the code,
-// never the sentence or the HTTP status alone. A released code is API: the
-// sentence may be reworded, but a code is never renamed, reused or
-// repurposed.
-pub(super) mod refusal {
-    // 401: an API key was presented (`Authorization: Bearer` or `X-API-Key`)
-    // and refused: malformed, conflicting between the two headers, unknown,
-    // or revoked.
-    pub(in crate::http) const INVALID_API_KEY: &str = "INVALID_API_KEY";
-    // 401: no API key was presented and no login or browser session the
-    // endpoint accepts came with the request.
-    pub(in crate::http) const AUTHENTICATION_REQUIRED: &str = "AUTHENTICATION_REQUIRED";
-    // 403: a browser session came with the request but failed its origin or
-    // CSRF binding.
-    pub(in crate::http) const BROWSER_VERIFICATION_REQUIRED: &str = "BROWSER_VERIFICATION_REQUIRED";
-    // 403: the caller is known, and its scope does not allow the request.
-    // Sent by the `/api` handlers; the same code GraphQL's scope guards
-    // put in `extensions.code`.
-    pub(in crate::http) const FORBIDDEN: &str = "FORBIDDEN";
-    // 413: an authenticated request's body is larger than the endpoint takes,
-    // by its declared length or by the bytes that arrived.
-    pub(in crate::http) const REQUEST_TOO_LARGE: &str = "REQUEST_TOO_LARGE";
-
-    // The MCP endpoint's codes. The first six are HTTP refusals sent as
-    // `code` beside `error`, before rmcp sees the request.
-    //
-    // 403: the endpoint is turned off, by the stored switch or by
-    // `WEAVER_MCP_ENABLED`. Sent before any other check.
-    pub(in crate::http) const MCP_DISABLED: &str = "MCP_DISABLED";
-    // 403: the request came from a browser page on an origin the GraphQL
-    // socket would refuse.
-    pub(in crate::http) const MCP_ORIGIN_NOT_ALLOWED: &str = "MCP_ORIGIN_NOT_ALLOWED";
-    // 401: no API key came with the request; a browser session or local
-    // access is not one.
-    pub(in crate::http) const MCP_API_KEY_REQUIRED: &str = "MCP_API_KEY_REQUIRED";
-    // 401: an API key was presented and refused.
-    pub(in crate::http) const MCP_API_KEY_INVALID: &str = "MCP_API_KEY_INVALID";
-    // 413: the body is larger than the endpoint takes.
-    pub(in crate::http) const MCP_REQUEST_TOO_LARGE: &str = "MCP_REQUEST_TOO_LARGE";
-    // 400: the body could not be read.
-    pub(in crate::http) const MCP_REQUEST_BODY_UNREADABLE: &str = "MCP_REQUEST_BODY_UNREADABLE";
-    // The rest are a tool error's `reason`, or a JSON-RPC error's
-    // `data.reason`. A tool name that is not served.
-    pub(in crate::http) const MCP_TOOL_UNKNOWN: &str = "MCP_TOOL_UNKNOWN";
-    // A tool argument that is missing, the wrong type or not taken.
-    pub(in crate::http) const MCP_ARGUMENTS_INVALID: &str = "MCP_ARGUMENTS_INVALID";
-    // A GraphQL error that carries no code of its own.
-    pub(in crate::http) const MCP_GRAPHQL_ERROR: &str = "MCP_GRAPHQL_ERROR";
-    // A run tool's result past its byte cap.
-    pub(in crate::http) const MCP_RESULT_TOO_LARGE: &str = "MCP_RESULT_TOO_LARGE";
-    // A confirmation token presented for a call other than its own.
-    pub(in crate::http) const MCP_CONFIRMATION_MISMATCH: &str = "MCP_CONFIRMATION_MISMATCH";
-    // A confirmation token that is unknown, expired or spent.
-    pub(in crate::http) const MCP_CONFIRMATION_UNKNOWN: &str = "MCP_CONFIRMATION_UNKNOWN";
-    // A query sent to the mutation tool, or the reverse.
-    pub(in crate::http) const MCP_OPERATION_KIND_MISMATCH: &str = "MCP_OPERATION_KIND_MISMATCH";
-    // No catalog operation has the name, or none in the named skill.
-    pub(in crate::http) const MCP_OPERATION_UNKNOWN: &str = "MCP_OPERATION_UNKNOWN";
-    // The name has differing texts in several skills and none was named.
-    pub(in crate::http) const MCP_OPERATION_AMBIGUOUS: &str = "MCP_OPERATION_AMBIGUOUS";
-    // No served operation is in the named skill.
-    pub(in crate::http) const MCP_SKILL_UNKNOWN: &str = "MCP_SKILL_UNKNOWN";
-    // The served schema could not be read.
-    pub(in crate::http) const MCP_SCHEMA_UNREADABLE: &str = "MCP_SCHEMA_UNREADABLE";
-    // A diagnostics tool called with a scope below ADMIN.
-    pub(in crate::http) const MCP_ADMIN_REQUIRED: &str = "MCP_ADMIN_REQUIRED";
-    // A log search pattern that is too long, not a regular expression, or
-    // too large once compiled.
-    pub(in crate::http) const MCP_LOG_PATTERN_INVALID: &str = "MCP_LOG_PATTERN_INVALID";
-
-    #[cfg(test)]
-    pub(in crate::http) const ALL: &[&str] = &[
-        INVALID_API_KEY,
-        AUTHENTICATION_REQUIRED,
-        BROWSER_VERIFICATION_REQUIRED,
-        FORBIDDEN,
-        REQUEST_TOO_LARGE,
-        MCP_DISABLED,
-        MCP_ORIGIN_NOT_ALLOWED,
-        MCP_API_KEY_REQUIRED,
-        MCP_API_KEY_INVALID,
-        MCP_REQUEST_TOO_LARGE,
-        MCP_REQUEST_BODY_UNREADABLE,
-        MCP_TOOL_UNKNOWN,
-        MCP_ARGUMENTS_INVALID,
-        MCP_GRAPHQL_ERROR,
-        MCP_RESULT_TOO_LARGE,
-        MCP_CONFIRMATION_MISMATCH,
-        MCP_CONFIRMATION_UNKNOWN,
-        MCP_OPERATION_KIND_MISMATCH,
-        MCP_OPERATION_UNKNOWN,
-        MCP_OPERATION_AMBIGUOUS,
-        MCP_SKILL_UNKNOWN,
-        MCP_SCHEMA_UNREADABLE,
-        MCP_ADMIN_REQUIRED,
-        MCP_LOG_PATTERN_INVALID,
-    ];
 }
 
 // Room in a request body for the JSON or multipart framing around its largest
@@ -460,7 +369,7 @@ async fn read_request(
     let too_large = || {
         super::coded_error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
-            refusal::REQUEST_TOO_LARGE,
+            RefusalCode::RequestTooLarge,
             &format!("request body exceeds {limit} bytes"),
         )
     };
@@ -524,7 +433,11 @@ pub(super) async fn graphql_handler(
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     let (parts, body) = req.into_parts();
     let headers = parts.headers;
-    let resolved = match super::auth::resolve_script_run(&request_auth.db, &headers).await {
+    let machine = match super::auth::resolve_script_run(&request_auth.db, &headers).await {
+        Some(resolved) => Some(resolved),
+        None => super::auth::resolve_access_token(&request_auth, &headers).await,
+    };
+    let resolved = match machine {
         Some(resolved) => resolved,
         None => super::auth::resolve_caller(
             &request_auth.db,
@@ -542,6 +455,7 @@ pub(super) async fn graphql_handler(
         resolved.identity,
         weaver_server_api::auth::CallerIdentity::ApiKey(_)
             | weaver_server_api::auth::CallerIdentity::ScriptRun(_)
+            | weaver_server_api::auth::CallerIdentity::OauthGrant(_)
     ) {
         super::auth::validate_browser_csrf(&request_auth.db, &request_auth.security, &headers)
             .await
@@ -549,10 +463,18 @@ pub(super) async fn graphql_handler(
     }
     let mut request = read_request(&headers, body, body_limit(&request_auth.security)).await?;
     request = request
+        .data(browser_origin(&headers))
         .data(resolved.scope)
         .data(resolved.identity)
         .data(weaver_server_api::auth::types::NetworkRequestSecurityContext { peer, headers });
     Ok(schema.execute(request).await.into())
+}
+
+// The page a request comes from, which is where a passkey is made.
+fn browser_origin(headers: &HeaderMap) -> weaver_server_api::auth::types::BrowserOrigin {
+    weaver_server_api::auth::types::BrowserOrigin(
+        super::auth::canonical_browser_origin(headers).ok(),
+    )
 }
 
 // Whether the page that opened this socket is this application.
@@ -929,6 +851,7 @@ mod tests {
             api_key_cache: ApiKeyCache::default(),
             session_token: super::super::SessionToken(Arc::new("process-token".into())),
             security: Arc::new(security),
+            oauth: Default::default(),
         }
     }
 
@@ -942,6 +865,7 @@ mod tests {
             created_at: epoch_seconds(),
             expires_at,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         }
     }
 
@@ -972,6 +896,57 @@ mod tests {
             !authorization.remains_active(&request_auth, peer).await,
             "the live transport check must close an existing subscription after revocation"
         );
+    }
+
+    // A socket a paired device opened ends when the device is removed, and when
+    // the app stops allowing other devices.
+    #[tokio::test]
+    async fn an_open_paired_device_subscription_loses_access_with_the_device() {
+        use weaver_server_core::auth::{DevicePlatform, PairedDeviceQueries, hash_api_key};
+        use weaver_server_core::security::DeviceSession;
+
+        let db = Database::open_in_memory().unwrap();
+        let mut security = RuntimeSecurityConfig::default();
+        security.device_session = DeviceSession::Open {
+            verifier: hash_to_hex("the app's own token"),
+        };
+        security.apply_stored_access_policy_revision(None, None, false);
+        security.apply_stored_other_devices(Some("true"));
+        let token = "a-paired-devices-token";
+        let id = db
+            .insert_paired_device(
+                &hash_api_key(token),
+                DevicePlatform::Iphone,
+                epoch_seconds(),
+            )
+            .unwrap()
+            .unwrap();
+        let request_auth = request_auth(db.clone(), security.clone());
+        let peer = Some("192.0.2.7:49152".parse().unwrap());
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "192.0.2.1:9090".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://192.0.2.1:9090".parse().unwrap());
+        headers.insert(
+            header::COOKIE,
+            format!("weaver_paired={token}").parse().unwrap(),
+        );
+        let csrf = super::super::auth::paired_csrf_token(token);
+        let authorization = WebSocketAuthorization::from_connection_init(
+            &request_auth,
+            peer,
+            &headers,
+            &serde_json::json!({ "csrf": csrf }),
+        )
+        .await
+        .unwrap();
+        assert!(authorization.remains_active(&request_auth, peer).await);
+
+        security.apply_stored_other_devices(Some("false"));
+        assert!(!authorization.remains_active(&request_auth, peer).await);
+        security.apply_stored_other_devices(Some("true"));
+        assert!(authorization.remains_active(&request_auth, peer).await);
+        db.delete_paired_device(id).unwrap();
+        assert!(!authorization.remains_active(&request_auth, peer).await);
     }
 
     #[tokio::test]

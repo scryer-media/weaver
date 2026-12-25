@@ -3,8 +3,9 @@
 
 import type { ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
-import { Dialog } from "./Dialog";
-import { DangerButton, PrimaryButton, SecondaryButton } from "./controls";
+import { intoView } from "@/lib/into-view";
+import { Dialog, DismissButton } from "./Dialog";
+import { DangerButton, PrimaryButton } from "./controls";
 import { SectionHeader } from "./chrome";
 import {
   FieldRows,
@@ -28,13 +29,48 @@ export interface EditorSection {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   fields: FieldSpec[];
   /** Rows under `fields` that slide open as one while `open`, such as the rest of a form behind a first choice. */
   folded?: { open: boolean; fields: FieldSpec[] };
   /** Anything that is not a field, drawn the section's full width under its fields. */
   body?: ReactNode;
+}
+
+/** An editor's sections: a heading each, over its rows. */
+export function EditorSections({
+  sections,
+}: {
+  sections: readonly EditorSection[];
+}) {
+  return (
+    <>
+      {sections.map((section) => (
+        <div
+          key={section.id}
+          data-testid={testIds.section(section.id)}
+          className="flex flex-none flex-col"
+        >
+          <SectionHeader
+            label={section.title}
+            tag={section.tag}
+            note={section.note}
+            sticky={false}
+          />
+          {section.fields.length === 0 && !section.folded ? null : (
+            <div className="wv-touch-card flex flex-col">
+              <FieldRows fields={section.fields} />
+              {section.folded ? (
+                <Fold open={section.folded.open}>
+                  <FieldRows fields={section.folded.fields} />
+                </Fold>
+              ) : null}
+            </div>
+          )}
+          {section.body}
+        </div>
+      ))}
+    </>
+  );
 }
 
 export function RecordEditor({
@@ -89,6 +125,7 @@ export function RecordEditor({
       width={width}
       overlay={overlay}
       onDismiss={onDismiss}
+      form="watched"
       testId={testId}
       footer={
         <>
@@ -104,9 +141,9 @@ export function RecordEditor({
             </DangerButton>
           )}
           {extraActions}
-          <SecondaryButton onClick={onDismiss} testId={testIds.editorCancel}>
+          <DismissButton onClick={onDismiss} testId={testIds.editorCancel}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             onClick={onSave}
             disabled={busy || saveDisabled}
@@ -117,40 +154,11 @@ export function RecordEditor({
         </>
       }
     >
-      {sections.map((section) => (
-        <div
-          key={section.id}
-          data-testid={testIds.section(section.id)}
-          className="flex flex-none flex-col"
-        >
-          <SectionHeader
-            label={section.title}
-            tag={section.tag}
-            note={
-              section.noteIsHelp ? (
-                <span className="wv-touch:hidden">{section.note}</span>
-              ) : (
-                section.note
-              )
-            }
-            sticky={false}
-          />
-          {section.fields.length === 0 && !section.folded ? null : (
-            <div className="wv-touch-card flex flex-col">
-              <FieldRows fields={section.fields} />
-              {section.folded ? (
-                <Fold open={section.folded.open}>
-                  <FieldRows fields={section.folded.fields} />
-                </Fold>
-              ) : null}
-            </div>
-          )}
-          {section.body}
-        </div>
-      ))}
+      <EditorSections sections={sections} />
       {children}
       {error ? (
         <div
+          ref={intoView}
           data-testid={testIds.editorError}
           data-problem={errorCode ?? undefined}
           className="flex-none border-t border-wv-hairline px-4 sm:px-6 py-4 text-[12.5px] leading-[1.5] text-wv-error-text"

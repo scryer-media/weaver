@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Synthetic network-77 RouterInfos, each in a one-member DEFLATE archive.
+//! OpenSSL signed the test records with Ed25519 and their SU3 envelopes
+//! with an ephemeral RSA-4096 key. Only public data is retained.
+
+pub(super) const MODULUS: &str = concat!(
+    "nyWccXyiyAjn2zUWl1Tc0kh/MgNgSgIcA6xEqluNoGatfboQOk/9sklpeyLVaQrdB37CG0o+ZwMWQO73",
+    "SSpsAz4lJb3qAUEZqdEA4TyjQb8UhOTd4nqzx3BlVtOnhwbjVxoZPo7ds4fQIaXcy//l5VwsL2yy3I8j",
+    "aWP5Xxh+hxJcZmR5Qrg3Z6tcKVpS6eCVaYD3xEGnMzH5MWgLE0iVG9yN1G/1hhIAtkXM8rwhrOkoSmLW",
+    "25W5LIUNZqmRubPc8T/NmABD9kJWWmwz5FgrpAKGccR5aPzv01W5C35ijUmYLMGAytTirqaP1bMQV5GZ",
+    "QoODP0LWJMXU/plL5BdYcb9GXTMknG55DjkbCDCrPeNOqi4j0pGFRPBqWRXGFLerROYXcpXwqtxsWW2Z",
+    "4CmEssa9tUd8A9q83/BTQNBUu+ssdoi5YSBkoTVBysEJVJJWLhdNIiqJ6lXvTbzVoFrosvuHkziHldfl",
+    "bK7IcJMISaYLQ0Kp9uhwjwApIhLe6f/ecicuAGGXAsF+KRzRGKGgp9v4goS8VHS9irp3YSw/dpirF75V",
+    "IeOgNa1i1R0jUp3CVOZQ3dAu1vwZwXGdNNWmPgoYQgnG4BB+FW0TVWa2tydeInxsc4OFLGj9ub7Q2BAh",
+    "giFr28u4anVcDM+SgEZx6po8cWRcjSxrTI4Log8fJTk=",
+);
+
+pub(super) const FIRST: &str = concat!(
+    "STJQc3UzAAAABgIAABAABwAAAAAAAAG0AAAAAwAAAAAAAAAAAAAAADE3NDU1ODI3MDIAAAAAAABmaXh0",
+    "dXJlUEsDBBQAAAAIAABgmVqxrval3AAAABcCAAA7AAAAcm91dGVySW5mby1PM0xSaGN4TXZ1T0tkd34x",
+    "OC10ME0ydlc2aXhpdk1kME5ZcGw5LTVLdElJPS5kYXS777awQ/FB3k2u03q26QdMV3RU6JxqFkid57FH",
+    "OkdDpb6AcRRQBJzuJE29waBz67f7WsNXbNJyts+ZvSq9ex82/Srbyby50ZKVgYWBHYgZGKflXLPdwMjF",
+    "AAWsfiHOAUYMbIxltoxG1gwMuizJiQXFtkwRadaseaklnim2TObm1nxF+aUlqUV6ZalFxZn5ebZsBnqW",
+    "euaG1i9CI3neVb+9GxHqEZHCY5ZX/1othj9/fk3Y8d7T/++4KzL/v/mNab+KDTvvpmMCmbp6y65dlj32",
+    "pF75489Ij4Z3DIwAUEsBAhQDFAAAAAgAAGCZWrGu9qXcAAAAFwIAADsAAAAAAAAAAAAAAIABAAAAAHJv",
+    "dXRlckluZm8tTzNMUmhjeE12dU9LZHd+MTgtdDBNMnZXNml4aXZNZDBOWXBsOS01S3RJST0uZGF0UEsF",
+    "BgAAAAABAAEAaQAAADUBAAAAAIlj4ahsTMEY/62tK//vXln4K5IP7q8MJ6smOJQAcZrJCIMVmLNGIWLU",
+    "hGICN9Jziy/WmrvTdXBUH7jgPD0iCn+GyPpLkGKMBXIflpfurNrVuwABnFL4j8CySQdtoQ6bqTItOrAy",
+    "S15YftCbvhUE9+mJTjwK0iQ8bEFR07owiOFz8pmVrgsAgZ5jEMtft+qnMi5xWgK4dMmjacXqZ0rVLQz/",
+    "98qn3fn0svEMiwOASBNlMCz06nscVOTDp5isSYEdhiO+AKuQGxaRvu0T78SkfEY0KkvSENcd5Zko8eqa",
+    "dIRZE1QEd2BzikzHH/dI8xVzM5EfuzIoq3rjEsv70oAGAUVSmtDAJela8q5nJ+d2HI1dPsyTeYar+8/A",
+    "GvLm9zYx0bPVKVbo6c/SpevLOBd+Lk58lmvAjTGQvN0znq7BvHc5DBEIQzKoui4TBkpOahd9MFBhpENG",
+    "iIKC35EeqwAR/pJa83KF8XUee5rkjVv6m0zxBXHyN8eW/hNlasFMT3Lm1zraM0jwV0JbshbN7FkNduKj",
+    "cCC332BBxZavAjJ2iA6P8dKL2B1CUREp7nlJ+X6dJXWUBxmZWmldjxkewS4euZCI/Cg8J8PYypKKaZNe",
+    "zmMqJyDvurID1TtiANtTVdhuGpeQN2bv3oXJp+VfRa5FbxchE6raA9yJkaFHBJ2nC7Il",
+);
+
+pub(super) const SECOND: &str = concat!(
+    "STJQc3UzAAAABgIAABAABwAAAAAAAAG2AAAAAwAAAAAAAAAAAAAAADE3NDU1ODI3MDIAAAAAAABmaXh0",
+    "dXJlUEsDBBQAAAAIAABgmVqwdKrh3gAAABcCAAA7AAAAcm91dGVySW5mby1vNmtTSTlHYTVYZVhvOUwx",
+    "T0h6VFA2eFlWSkctbDRpVUotSkFCTzVBS0hJPS5kYXTT2xPDwfW9WMjJccmDPe/Y/300jl3XLH912j/P",
+    "M/KKe5cbMo0CisC5yStPX+QRba/R/f64tWgtn8QOwTBF2dL/WlcrDilnfohkZWBhYAdiBsZpOddsNzBy",
+    "MUABq1+Ic4ARAxtjmS2jkTUDgy5LcmJBsS1TRJo1a15qiWeKLZO5uTVfUX5pSWqRXllqUXFmfp4tm4Ge",
+    "pZ65ofXfjrUSWdYTjbhZO991eMh/POdk/PPV/Ki35rJd10R1lF+/ui9yznK1oJBHfPkt01VN1TYTD7w/",
+    "Kmaz+V73x3l9Lz7zAwBQSwECFAMUAAAACAAAYJlasHSq4d4AAAAXAgAAOwAAAAAAAAAAAAAAgAEAAAAA",
+    "cm91dGVySW5mby1vNmtTSTlHYTVYZVhvOUwxT0h6VFA2eFlWSkctbDRpVUotSkFCTzVBS0hJPS5kYXRQ",
+    "SwUGAAAAAAEAAQBpAAAANwEAAAAAJ5pZpVNUP6RiGLx6hfwOkINvplt2wjidusFpenHAY0ajiMMk8XI7",
+    "m/2Yg9URfBOfeEebU9k4flVV4773XQvSX44T3z8Fn1O6bGCSvuG05ULnwvOd8np+C7hT+8kqSXle+GxB",
+    "drgUPhPoYs0PD+NQQguShlnbvlkTBe/bpVYPMX6K3d31tu51Fe+tpgFplJxNML8Hvrvqtze536FUOnNu",
+    "HXp3WI/dVYdot+psJNQ/PFU2AsclFONAvCxGMEak4jHI6uNfZ07nUvYWeTPfb0cTZdYCaxp0JRAkRV3E",
+    "pnOuKdsaABppMB9039UFWtIM/bWVv2ONufOK9gBJb8R/zgY7h5TKvVs0k2eYFY6q30L1fGAfqckq2AfG",
+    "CzXTvE8+lr5J0kdrXBDrNBwKKWTChJ6V1NjxTxheZAGGZNaeOvoWPUNvUqbx9Owek3gq2Yd1UCFYBuOh",
+    "7AT0lLlTTS9IVdu0nkK1NRaw/yNw61xHo8o+kBDxkMhgHreG0GBtO3YY1K8ED5UVOFNsAfRXlzafjhlq",
+    "9cc3MtwaqDpZBu6waA1EjGqyAcJ+nLN2L67a8aAym5PiPT9QGfdjLl2m+YPDqow2L10L5Bx/MVINA8K0",
+    "hIKhee/UxT4/tEl68XN5ZWEyqPLKoLaFACI2UngTi6+iucQYefHdnQT7x4dwi36oggFoZyE=",
+);

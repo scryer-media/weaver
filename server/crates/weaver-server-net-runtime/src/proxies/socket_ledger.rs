@@ -19,17 +19,131 @@
 // room, its leg warns with what usenet is held to, and torrent TCP peers take
 // what the split gives torrents, and connect over uTP past it.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
+use weaver_i2p_router::RouteKey;
+
+use super::network_runtime::router::RouteFault;
 use weaver_tunnel::pipe::{
     Purpose, SIDES, SocketBudget, SocketDivider, datagram_bytes, listener_bytes, overhead_bytes,
     socket_buffers, stream_bytes,
 };
 
 use super::{
-    Consumer, Failover, LegPath, ProxyKind, ProxyPool, ProxyProfile, Route, Rung,
+    Consumer, Failover, LegPath, ProxyKind, ProxyPool, ProxyProfile, Route, Rung, TunnelOverBudget,
     WIREGUARD_INSTANCE_BYTES,
 };
+
+// A built-in router also has a socket count, even on a direct path with
+// no tunnel byte budget. Rebuilding the route must not reset its count
+// while previous opens are draining. The underlying WireGuard session
+// still charges each of its own sockets in bytes, once, as usual.
+#[derive(Clone, Default)]
+pub(crate) struct RouterSocketLedger(Arc<Mutex<HashMap<RouteKey, u32>>>);
+
+#[derive(Clone)]
+pub(crate) struct RouterAccount {
+    ledger: RouterSocketLedger,
+    key: RouteKey,
+    ceiling: u32,
+}
+
+impl RouterSocketLedger {
+    pub(crate) fn account(&self, key: RouteKey, ceiling: u32) -> RouterAccount {
+        RouterAccount {
+            ledger: self.clone(),
+            key,
+            ceiling,
+        }
+    }
+}
+
+impl RouterAccount {
+    pub(crate) fn take(&self) -> Result<RouterSocket, RouteFault> {
+        self.take_many(1)
+    }
+
+    pub(crate) fn take_many(&self, count: u32) -> Result<RouterSocket, RouteFault> {
+        let mut routes = self.ledger.0.lock().expect("router socket ledger");
+        let held = routes.get(&self.key).copied().unwrap_or(0);
+        if count > self.ceiling.saturating_sub(held) {
+            return Err(RouteFault::Ledger);
+        }
+        routes.insert(self.key, held + count);
+        Ok(RouterSocket(self.clone(), count))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> u32 {
+        self.ledger
+            .0
+            .lock()
+            .unwrap()
+            .get(&self.key)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+#[must_use]
+pub(crate) struct RouterSocket(RouterAccount, u32);
+
+impl Drop for RouterSocket {
+    fn drop(&mut self) {
+        let account = &self.0;
+        let mut routes = account.ledger.0.lock().expect("router socket ledger");
+        let held = routes.get_mut(&account.key).expect("charged router socket");
+        *held -= self.1;
+        if *held == 0 {
+            routes.remove(&account.key);
+        }
+    }
+}
+
+// The most host sockets one search for SMB servers holds at once.
+const SEARCH_SOCKETS: u32 = 32;
+
+// The host sockets the search for SMB servers holds. A rebuilt route keeps
+// the count, as its sockets may still be closing.
+#[derive(Clone, Default)]
+pub struct SearchSocketLedger(Arc<Mutex<SearchSocketCount>>);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchSocketCount {
+    pub open: u32,
+    // How many were ever charged.
+    pub opened: u64,
+}
+
+impl SearchSocketLedger {
+    // The charge for one more socket, or none once the search holds all it
+    // may.
+    pub fn take(&self) -> Option<SearchSocket> {
+        let mut count = self.0.lock().expect("search socket ledger");
+        if count.open >= SEARCH_SOCKETS {
+            return None;
+        }
+        count.open += 1;
+        count.opened += 1;
+        Some(SearchSocket(self.clone()))
+    }
+
+    pub fn count(&self) -> SearchSocketCount {
+        *self.0.lock().expect("search socket ledger")
+    }
+}
+
+#[must_use]
+pub struct SearchSocket(SearchSocketLedger);
+
+impl Drop for SearchSocket {
+    fn drop(&mut self) {
+        self.0.0.lock().expect("search socket ledger").open -= 1;
+    }
+}
 
 // The tunnel's own TCP sockets kept for name lookups and probes.
 pub const SOCKET_CORE_BASE: usize = 8;
@@ -181,19 +295,17 @@ impl TunnelSockets {
     }
 
     // What a leg over the tunnel says while usenet asks more of it than it
-    // holds: the totals, and what usenet is held to as its sockets open.
-    pub fn over_budget_warning(&self) -> String {
-        const MIB: u64 = 1024 * 1024;
-        format!(
-            "Usenet servers ask {} connections of WireGuard proxy {} on egress {}, {} MiB, and the tunnel keeps {} MiB for itself, over the {} MiB it holds; usenet is held to {}.",
-            self.nntp,
-            self.proxy,
-            self.egress,
-            self.nntp_bytes().div_ceil(MIB),
-            self.kept().div_ceil(MIB),
-            WIREGUARD_INSTANCE_BYTES / MIB,
-            self.nntp_held(),
-        )
+    // holds.
+    pub fn over_budget_warning(&self) -> TunnelOverBudget {
+        TunnelOverBudget {
+            egress: self.egress,
+            proxy: self.proxy,
+            connections: self.nntp,
+            asked_bytes: self.nntp_bytes(),
+            kept_bytes: self.kept(),
+            held_bytes: WIREGUARD_INSTANCE_BYTES,
+            held_connections: self.nntp_held(),
+        }
     }
 }
 
@@ -300,7 +412,12 @@ pub fn socket_ledger(
                                 *asks.entry((key, *id)).or_default() += usize::from(ask);
                             }
                         }
-                        Consumer::Rss(_) | Consumer::Outbound => {}
+                        Consumer::Rss(_)
+                        | Consumer::Outbound
+                        | Consumer::SignIn
+                        | Consumer::CrossSeedSearch
+                        | Consumer::Share(_)
+                        | Consumer::ShareDiscovery => {}
                     }
                 }
             }

@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::disk_room::{PlaceBatch, StartHold};
-use super::intake::{Parsed, Resolving, parse};
+use super::cause::{RestoreHeld, Sealed, Secret};
+use super::disk_room::{OwedLanding, PlaceBatch, StartHold};
+use super::fault::Shared;
+use super::file_work::Working;
+use super::intake::{AddError, Parsed, Resolving, parse};
 use super::live::Live;
 use super::retire::{held_key, held_of, held_tops};
 use super::settings::TorrentSettings;
 use super::tick::Leveling;
 use super::{
-    Asked, Load, PeerTerms, RESTORES_AT_ONCE, Restores, Signal, TorrentService, certificate_of,
-    fetch_levels, files_dir, files_dir_of, held_by, identity_of, ignored_of, in_table_order,
-    locked, placed, queued, ratelimits_of, ssl_identity, state_error, tracker_tiers,
+    Asked, FailCause, Load, PeerTerms, RESTORES_AT_ONCE, Restores, Signal, StateFault,
+    TorrentService, certificate_of, fetch_levels, files_dir, files_dir_of, held_by, identity_of,
+    ignored_of, in_table_order, locked, placed, queued, ratelimits_of, ssl_identity, state_error,
+    tracker_tiers,
 };
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -22,7 +26,6 @@ use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use tokio::sync::watch;
 
-use crate::LoadError;
 use crate::jobs::JobId;
 use crate::jobs::model::{ArchivePasswordCandidate, ArchivePasswordSource};
 use crate::pipeline::graph::job::Storage;
@@ -35,6 +38,7 @@ use crate::settings::model::{TrackerCertificate, TrackerRule};
 use crate::torrents::files::Files;
 use crate::torrents::intake::{Holds, Intake, Room};
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::model::{CrossSeed, LinkKind, WritePolicy};
 use crate::torrents::naming::TorrentNames;
 use crate::torrents::queries::RestoredTorrent;
 use crate::torrents::saved_peers::PeersSaved;
@@ -42,23 +46,25 @@ use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan, TrackerAddress};
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::storage::{PieceStorageFactory, Pieces};
 use crate::torrents::store::{Kept, Replayed, TorrentStore};
-use crate::torrents::tee::{Parts, Plan, Reading, Tee};
+use crate::torrents::tee::{Parts, Plan, Reading, Tee, UnpackRefusal, Unrestored};
 use crate::torrents::{
     FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TorrentRecord, TrackerEntry,
 };
+use crate::{LoadError, StateError};
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_base::runtime::panic_trap::JobScope;
+use weaver_server_disk::store::Location;
+use weaver_server_torrent_store::torrents::listed::{ListersUnknown, listed_by_others};
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, BF, Checkpoint, Identity, ManagedTorrent,
-    ResumePeers, Session, TorrentTotals,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, BF, Checkpoint, Identity, Leave,
+    ManagedTorrent, ResumePeers, Session, TorrentTotals,
 };
 
 // The one place a torrent's archive passwords are chosen: the passwords of
@@ -104,9 +110,11 @@ pub struct Attached {
 }
 
 impl Attached {
-    pub(super) async fn leave(self, moving: bool) {
-        if moving {
-            self.handle.hand_over();
+    // Leaves its session: to go on in another from where it stood at
+    // `moving`, unless it was stopped since, or for good when there is none.
+    pub(super) async fn leave(&self, moving: Option<Leave>) {
+        if let Some(leave) = moving {
+            self.handle.hand_over(leave);
         }
         let id = TorrentIdOrHash::Id(self.handle.id());
         if let Err(error) = self.session.delete(id, false).await {
@@ -206,7 +214,7 @@ pub(super) struct Join {
 
 impl TorrentService {
     // Everything but the tick, every stored torrent read before it ends.
-    pub async fn open(&self) -> Result<(), String> {
+    pub async fn open(&self) -> Result<(), StateFault> {
         let through = self.begin().await?;
         self.load(through).await?;
         self.after_load().await;
@@ -217,7 +225,7 @@ impl TorrentService {
     // the jobs and the settings, the tracker rules, and the last job a
     // torrent row has, by the table's key, which is as far as the load
     // reads. From here the stored torrents are being read.
-    pub(super) async fn begin(&self) -> Result<Option<JobId>, String> {
+    pub(super) async fn begin(&self) -> Result<Option<JobId>, StateFault> {
         if let Some(task) = self.inner.env.hear_alone() {
             *locked(&self.inner.hearing) = Some(task);
         }
@@ -239,7 +247,7 @@ impl TorrentService {
 
     // The stored torrents read, with no task of a start begun.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn restore(&self) -> Result<(), String> {
+    pub async fn restore(&self) -> Result<(), StateFault> {
         self.load_rules().await?;
         let through = self
             .db(|db| db.last_torrent_job())
@@ -258,6 +266,7 @@ impl TorrentService {
             self.resume_wound_down().await;
         }
         self.retry_retiring().await;
+        self.land_owed().await;
     }
 
     // The archive passwords a graph built for `torrent` now takes. One
@@ -275,8 +284,7 @@ impl TorrentService {
     pub async fn global_passwords(&self) -> Arc<[ArchivePasswordCandidate]> {
         self.db(|db| Ok(db.global_archive_password_candidates()))
             .await
-            .map_err(|error| error.to_string())
-            .and_then(|read| read.map_err(|error| error.to_string()))
+            .and_then(|read| read.map_err(StateError::from))
             .unwrap_or_else(|error| {
                 tracing::warn!(error = %error, "could not load global archive passwords");
                 Vec::new()
@@ -287,17 +295,14 @@ impl TorrentService {
     // The tee's job's storage, in its own directory `work`.
     fn storage(
         &self,
-        work: PathBuf,
+        work: Location,
         layout: &PieceLayout,
         plan: &Plan,
         passwords: Vec<ArchivePasswordCandidate>,
     ) -> Storage {
         let db = self.inner.db.clone();
-        let policy: limits::PolicyRead = Arc::new(move || {
-            db.post_processing_settings()
-                .map(Arc::new)
-                .map_err(state_error)
-        });
+        let policy: limits::PolicyRead =
+            Arc::new(move || db.post_processing_settings().map(Arc::new));
         let env = &self.inner.env;
         Storage {
             working_dir: work,
@@ -357,6 +362,8 @@ impl TorrentService {
             kept,
             stamps: boot_stamps,
             renamed,
+            policy,
+            in_place,
         } = made;
         // One policy for both of a restore's database reads, the pieces it
         // kept and the tee's checkpoint: one the database fails to give
@@ -368,7 +375,7 @@ impl TorrentService {
                 self.inner
                     .db
                     .torrent_pieces(job_id)
-                    .map_err(|error| hold(error.to_string()))
+                    .map_err(|error| hold(RestoreFault::Store(error)))
             },
             Ok,
         ) {
@@ -390,7 +397,7 @@ impl TorrentService {
                 .inner
                 .db
                 .torrent_file_stamps(job_id)
-                .map_err(|error| hold(error.to_string()))
+                .map_err(|error| hold(RestoreFault::Store(error)))
             {
                 Ok(stamps) => stamps,
                 Err(Ok(wait)) => return Err(Unmade::Waits(wait)),
@@ -404,7 +411,7 @@ impl TorrentService {
         };
         let writes = self.inner.env.disk.writes(job_id.0, &files);
         let files = Files::new(&layout, &renamed, files)
-            .map_err(|error| Unmade::Fails(error.to_string()))?;
+            .map_err(|error| Unmade::Fails(UnmadeFault::Files(error)))?;
         let mut notes = Vec::new();
         // Pieces too large for the resident budget are written block by
         // block and read back to the tee from disk: chosen here as the
@@ -422,11 +429,35 @@ impl TorrentService {
             }
             None => None,
         };
-        let store = TorrentStore::new(layout, files, kept.as_ref(), tee, writes)
+        let db = self.inner.db.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let asked = Arc::clone(&self.inner.holds.seams.listers_asked);
+        let store = match TorrentStore::new(layout, files, kept.as_ref(), tee, writes)
+            .under(policy)
+            .among(
+                job_id,
+                &self.inner.neighbours,
+                in_place,
+                Box::new(move |dir, files| {
+                    #[cfg(any(test, feature = "test-support"))]
+                    asked.fetch_add(1, Ordering::AcqRel);
+                    listed_by_others(&db, job_id, dir, files)
+                }),
+            )
             .with_side(side, &ignored)
-            .map_err(|error| {
-                Unmade::Fails(format!("could not open the torrent's side store: {error}"))
-            })?;
+        {
+            Ok(store) => store,
+            // Not known yet who else lists the files a copy out of the side
+            // store goes to: the restore waits for that.
+            Err(error) if ListersUnknown::is_io(&error) => match hold(RestoreFault::Listers(error))
+            {
+                Ok(wait) => return Err(Unmade::Waits(wait)),
+                Err(error) => return Err(Unmade::Fails(UnmadeFault::Held(error))),
+            },
+            Err(error) => {
+                return Err(Unmade::Fails(UnmadeFault::SideStore(error)));
+            }
+        };
         store.set_stamps(stamps);
         if let Some(reason) = store.side_reset() {
             tracing::warn!(
@@ -454,7 +485,7 @@ impl TorrentService {
             if let Some(error) = replayed.unread {
                 notes.push(Note::Dropped {
                     pieces: replayed.dropped,
-                    error: error.to_string(),
+                    error,
                 });
             }
             // A run that will not start is kept as the tee's refusal.
@@ -492,11 +523,11 @@ impl TorrentService {
         let work = self.unpacking_dir(job_id);
         let (rows, mut fresh) = match self.inner.db.load_graph_checkpoint(job_id) {
             Ok(rows) => (rows, None),
-            Err(LoadError::Read(error)) => match hold(error.to_string()) {
+            Err(LoadError::Read(error)) => match hold(RestoreFault::Store(error)) {
                 Ok(wait) => return Err(Unmade::Waits(wait)),
                 Err(error) => (None, Some(Note::Unread(error))),
             },
-            Err(error) => (None, Some(Note::Unread(error.to_string()))),
+            Err(LoadError::Rows(error)) => (None, Some(Note::Unread(RestoreFault::Rows(error)))),
         };
         let env = &self.inner.env;
         let parts = || Parts {
@@ -523,31 +554,32 @@ impl TorrentService {
         let storage = || self.storage(work.clone(), layout, &plan, passwords.clone());
         // The directory is claimed the job's before anything reads or writes
         // in it; one another job's marker holds is never taken.
-        let claimed = crate::jobs::working_dir::claim_named_working_dir(&env.work, &work, job_id);
+        let (root, own) = (env.work.clone(), work.clone());
+        let claimed = crate::jobs::working_dir::claim_named_working_dir(&root, &own, job_id);
         if let (Some(rows), Ok(_)) = (rows, &claimed) {
             match Tee::restore(parts(), storage(), rows) {
                 Ok(tee) => return Ok((tee, None)),
                 // A rebuild that failed writing or stepping is held, as a
                 // usenet job's is: only a checkpoint this build cannot read
                 // starts fresh.
-                Err(error) if !error.not_this_builds() => match hold(error.to_string()) {
-                    Ok(wait) => return Err(Unmade::Waits(wait)),
-                    Err(error) => fresh = Some(Note::Unrestored(error)),
-                },
-                Err(error) => fresh = Some(Note::Unrestored(error.to_string())),
+                Err(error) if !error.not_this_builds() => {
+                    match hold(RestoreFault::Rebuild(error)) {
+                        Ok(wait) => return Err(Unmade::Waits(wait)),
+                        Err(error) => fresh = Some(Note::Unrestored(error)),
+                    }
+                }
+                Err(error) => fresh = Some(Note::Unrestored(RestoreFault::Rebuild(error))),
             }
         }
         let tee = Tee::fresh(parts(), storage());
         // Nothing the job wrote before is its now: its directory goes
         // through the owner that proved it the job's, and is claimed again.
         let cleared = claimed.and_then(|_| {
-            crate::jobs::working_dir::remove_job_working_dir(&env.work, &work, job_id)?;
-            crate::jobs::working_dir::claim_named_working_dir(&env.work, &work, job_id)
+            crate::jobs::working_dir::remove_job_working_dir(&root, &own, job_id)?;
+            crate::jobs::working_dir::claim_named_working_dir(&root, &own, job_id)
         });
         if let Err(error) = cleared {
-            tee.refuse(format!(
-                "could not claim the torrent's unpacking directory: {error}"
-            ));
+            tee.refuse(UnpackRefusal::WorkDir(error.into()));
         }
         Ok((tee, fresh))
     }
@@ -585,6 +617,8 @@ impl TorrentService {
             kept: None,
             stamps: None,
             renamed: Arc::clone(renamed),
+            policy: WritePolicy::of(record.cross_seed.as_ref()),
+            in_place: placed_in_place(record.cross_seed.as_ref()).is_some(),
         })
     }
 
@@ -605,6 +639,8 @@ impl TorrentService {
         let env = &self.inner.env;
         let store = store.shared();
         let signal = Arc::clone(&self.inner.signal);
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = Arc::clone(&self.inner.holds.seams);
         // With disks to read, the pieces book on the disk the torrent's
         // folder lies on. A store handed again over the same folder keeps
         // the disk found for it; any other is looked up now, when the
@@ -623,10 +659,23 @@ impl TorrentService {
                 None => Room::aimed(Arc::clone(&env.limits), dir.clone()),
             },
         };
+        let room = Arc::new(room);
+        store.books_on(&room);
         let intake = Arc::new(Intake::new(
             Arc::clone(&store) as Arc<dyn Pieces>,
             room,
-            Box::new(move |heard| signal.heard(job_id, heard)),
+            Box::new(move |heard| {
+                #[cfg(any(test, feature = "test-support"))]
+                let counted = matches!(heard, crate::torrents::intake::Heard::Changed);
+                signal.heard(job_id, heard);
+                #[cfg(any(test, feature = "test-support"))]
+                if counted {
+                    let meets = super::locked(&seams.piece_counted_meets).take();
+                    if let Some(meets) = meets {
+                        meets();
+                    }
+                }
+            }),
         ));
         if env.capacity.is_some() && !torrent.complete() && intake.room().place().is_none() {
             self.look_for_place_in(torrent.record.job_id, &intake, dir, batch);
@@ -637,6 +686,7 @@ impl TorrentService {
         }
         torrent.store = Some(store);
         torrent.intake = Some(intake);
+        self.inner.raise_ready(job_id);
     }
 
     // Where a torrent's bytes in memory are counted: the accountant every
@@ -665,7 +715,7 @@ impl TorrentService {
         torrent: &mut Live,
         parsed: &Parsed,
         left_out: &[usize],
-    ) -> Result<bool, String> {
+    ) -> Result<bool, GiveError> {
         let made = self
             .metainfo_made(
                 &torrent.record,
@@ -718,7 +768,7 @@ impl TorrentService {
             {
                 return MetainfoMade {
                     described: None,
-                    store: Err(state_error(error)),
+                    store: Err(GiveError::Levels(error)),
                 };
             }
         }
@@ -755,7 +805,11 @@ impl TorrentService {
 
     // The torrent of `give_metainfo` given what `metainfo_made` made of
     // it: true when its store holds every file it wants.
-    pub(super) fn give_made(&self, torrent: &mut Live, made: MetainfoMade) -> Result<bool, String> {
+    pub(super) fn give_made(
+        &self,
+        torrent: &mut Live,
+        made: MetainfoMade,
+    ) -> Result<bool, GiveError> {
         if let Some(described) = made.described {
             described.give(torrent);
         }
@@ -774,7 +828,7 @@ impl TorrentService {
         job_id: JobId,
         made: Making,
         levels: &[FilePriority],
-    ) -> Result<Option<(TorrentStore, bool, bool)>, String> {
+    ) -> Result<Option<(TorrentStore, bool, bool)>, GiveError> {
         // Off the runtime, as a restore makes it: it reads the database and
         // the files. One that panics fails the torrent.
         let making = {
@@ -783,21 +837,13 @@ impl TorrentService {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     service.store::<!>(job_id, made, Err)
                 }))
-                .unwrap_or_else(|_| {
-                    Err(Unmade::Fails(
-                        "making the torrent's store panicked".to_string(),
-                    ))
-                })
+                .map_err(|_| GiveError::StorePanicked)
             })
         };
-        let (store, notes) =
-            making
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|unmade| match unmade {
-                    Unmade::Fails(error) => error,
-                    Unmade::Waits(never) => never,
-                })?;
+        let (store, notes) = making.await??.map_err(|unmade| match unmade {
+            Unmade::Fails(error) => GiveError::Store(error),
+            Unmade::Waits(never) => never,
+        })?;
         for note in &notes {
             note.say(job_id);
         }
@@ -1046,7 +1092,7 @@ impl TorrentService {
                 let store = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     service.store(job_id, made, Ok)
                 }))
-                .unwrap_or_else(|_| Err(Unmade::Fails("the restore panicked".to_string())));
+                .unwrap_or_else(|_| Err(Unmade::Fails(UnmadeFault::Panicked)));
                 (guard, store)
             })
         };
@@ -1071,19 +1117,20 @@ impl TorrentService {
                 // error until a restore reads it.
                 let mut live = self.inner.live.lock().await;
                 if let Some(torrent) = live.get_mut(&job_id) {
-                    let why = format!("its restore is held: {error}");
+                    let why = Shared::from(error);
                     // It still waits for its job: the next tick tries again.
                     self.inner.restore_wanted.store(true, Ordering::Release);
-                    if torrent.restore_held.replace(why).is_none() {
-                        tracing::warn!(job_id = job_id.0, error = %error, "a torrent's restore is held; it is tried again");
+                    let held = RestoreHeld::Waits(why.clone());
+                    if torrent.restore_held.replace(held).is_none() {
+                        tracing::warn!(job_id = job_id.0, error = %why, "a torrent's restore is held; it is tried again");
                     } else {
-                        tracing::debug!(job_id = job_id.0, error = %error, "a torrent's restore is still held");
+                        tracing::debug!(job_id = job_id.0, error = %why, "a torrent's restore is still held");
                     }
                 }
                 return false;
             }
-            Err(Unmade::Fails(error)) => {
-                self.fail(job_id, error).await;
+            Err(Unmade::Fails(fault)) => {
+                self.fail(job_id, FailCause::Unmade(fault)).await;
                 return false;
             }
         };
@@ -1120,8 +1167,8 @@ impl TorrentService {
                 (false, None)
             }
         };
-        if let Some((store, asked)) = copy {
-            self.start_copy(job_id, store, asked).await;
+        if let Some((store, asked, work)) = copy {
+            self.start_copy(job_id, store, asked, work).await;
         }
         started
     }
@@ -1133,10 +1180,13 @@ impl TorrentService {
     async fn catch_up_levels(
         &self,
         torrent: &mut Live,
-    ) -> Option<(Arc<TorrentStore>, Vec<FilePriority>)> {
+    ) -> Option<(Arc<TorrentStore>, Vec<FilePriority>, Working)> {
         let store = torrent.store.as_ref()?;
         let ignored = ignored_of(&torrent.levels);
         if store.needs_copy(&ignored) {
+            // Refused once the service stops: the next start's store copies
+            // them out as it is made.
+            let work = self.inner.file_work.begin().ok()?;
             let asked: Vec<FilePriority> = torrent
                 .levels
                 .iter()
@@ -1155,7 +1205,7 @@ impl TorrentService {
                 next: None,
                 reopened: None,
             });
-            return Some((Arc::clone(store), asked));
+            return Some((Arc::clone(store), asked, work));
         }
         // Nothing to copy: only which files are set aside changes, in
         // memory. It waits on the torrent's reads and writes under way, so
@@ -1186,9 +1236,9 @@ impl TorrentService {
                 tracing::warn!(job_id = job_id.0, error = %error, "could not keep a crashed torrent's pause");
             }
             torrent.settle(self.inner.clock.unix_ms());
-            torrent.record.kept = KeptIntent::Intent(TorrentIntent::Paused);
+            torrent.keep_intent(KeptIntent::Intent(TorrentIntent::Paused));
         }
-        torrent.restore_held = Some(why);
+        torrent.restore_held = Some(RestoreHeld::Crashed(why));
         true
     }
 
@@ -1197,18 +1247,44 @@ impl TorrentService {
     // moved in the session it ran in before.
     // Returns the route whose session did not open for it, and why.
     pub async fn attach(&self, job_id: JobId) -> Option<(RouteKey, Held)> {
-        let joining = self.joining(job_id, false).await?;
-        let session = match self.open_session(&joining.plan, &joining.identity).await {
-            Ok(session) => session,
-            Err(error) => {
-                let held = held_by(error);
-                self.held(job_id, Some(joining.plan.key.clone()), held.clone())
-                    .await;
-                return Some((joining.plan.key, held));
+        let (plan, identity) = self.route_for(job_id).await?;
+        self.open_and_join(job_id, plan, identity).await
+    }
+
+    // Open outside the torrent's gate. If a tracker edit selected another
+    // route meanwhile, only that route may see the new list.
+    async fn open_and_join(
+        &self,
+        job_id: JobId,
+        mut plan: RoutePlan,
+        mut identity: Identity,
+    ) -> Option<(RouteKey, Held)> {
+        loop {
+            // The end of work a stop waits for opens no session after it
+            // closed them.
+            if self
+                .inner
+                .stopping
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return None;
             }
-        };
-        self.join(job_id, joining, session).await;
-        None
+            let session = match self.open_session(&plan, &identity).await {
+                Ok(session) => session,
+                Err(error) => {
+                    let current = self.route_for(job_id).await?;
+                    if current.0.key != plan.key {
+                        (plan, identity) = current;
+                        continue;
+                    }
+                    let held = held_by(error);
+                    self.held(job_id, Some(plan.key.clone()), held.clone())
+                        .await;
+                    return Some((plan.key, held));
+                }
+            };
+            (plan, identity) = self.join(job_id, session).await?;
+        }
     }
 
     // `attach`, answered at once: a torrent whose route's session runs
@@ -1231,7 +1307,7 @@ impl TorrentService {
         else {
             return;
         };
-        let Some((plan, identity)) = self.route_for(job_id).await else {
+        let Some((mut plan, mut identity)) = self.route_for(job_id).await else {
             return;
         };
         if attaching {
@@ -1239,15 +1315,15 @@ impl TorrentService {
         }
         if let Some(session) = self.inner.sessions.running_session(&plan).await {
             self.inner.sessions.read_attached(&plan.key).await;
-            if let Some(joining) = self.joining(job_id, false).await {
-                self.join(job_id, joining, session).await;
-            }
-            return;
+            let Some(current) = self.join(job_id, session).await else {
+                return;
+            };
+            (plan, identity) = current;
         }
         // A route its plan holds down builds nothing, so it says why at
         // once.
         if plan.down.is_some() {
-            self.attach(job_id).await;
+            self.open_and_join(job_id, plan, identity).await;
             return;
         }
         let service = self.clone();
@@ -1261,38 +1337,24 @@ impl TorrentService {
         // The task takes this lock before it touches the torrent, so the
         // handle is the torrent's before the task lets it go.
         let task = tokio::spawn(async move {
-            let (mut plan, mut identity) = (plan, identity);
-            loop {
-                let session = match service.open_session(&plan, &identity).await {
-                    Ok(session) => session,
-                    Err(error) => {
-                        service.held(job_id, Some(plan.key), held_by(error)).await;
-                        break;
-                    }
-                };
-                let Some(joining) = service.joining(job_id, false).await else {
-                    break;
-                };
-                if joining.plan.key == plan.key {
-                    service.join(job_id, joining, session).await;
-                    break;
-                }
-                // Its route changed while that one opened: it waits for the
-                // one it runs on now, and keeps what it read for the join.
-                if let Some(torrent) = service.inner.live.lock().await.get_mut(&job_id)
-                    && torrent.verified_at_boot.is_none()
-                {
-                    torrent.verified_at_boot = joining.verified;
-                }
-                (plan, identity) = (joining.plan, joining.identity);
-            }
+            service.open_and_join(job_id, plan, identity).await;
             if let Some(torrent) = service.inner.live.lock().await.get_mut(&job_id) {
-                torrent.attaching = None;
+                Self::finish_attach(torrent);
             }
             service.publish_job(job_id).await;
             service.inner.attaches.send_modify(|ended| *ended += 1);
         });
         torrent.attaching = Some(task.abort_handle());
+    }
+
+    // A move can start a replacement open as soon as the handle lands.
+    // Cleanup for the previous open must leave that task alone.
+    fn finish_attach(torrent: &mut Live) {
+        if let Some(owner) = &torrent.attaching
+            && Some(owner.id()) == tokio::task::try_id()
+        {
+            torrent.attaching = None;
+        }
     }
 
     // The route a torrent that may join a session runs on, and who opens
@@ -1306,6 +1368,7 @@ impl TorrentService {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id)?;
             if torrent.attached.is_some()
+                || torrent.sealed.is_some()
                 || matches!(torrent.resolving, Some(Resolving::Adding))
                 || torrent.files_missing
                 || torrent.record.metainfo.is_none()
@@ -1404,10 +1467,18 @@ impl TorrentService {
             operator_web_seeds,
         ) = {
             let mut live = self.inner.live.lock().await;
+            // The torrent this one was made in place of asks again who has
+            // its files, and so tells this one what it writes to them.
+            if let Some(source) = in_place_of(live.get(&job_id)?)
+                && let Some(store) = live.get(&source).and_then(|source| source.store.as_ref())
+            {
+                store.listers_anew();
+            }
             let torrent = live.get_mut(&job_id)?;
             // One whose files are missing joins no session: it would claim
             // pieces it cannot read and write where its files are not.
             if torrent.attached.is_some()
+                || torrent.sealed.is_some()
                 || torrent.files_missing
                 || (!by_add && matches!(torrent.resolving, Some(Resolving::Adding)))
             {
@@ -1421,6 +1492,12 @@ impl TorrentService {
             ) else {
                 return None;
             };
+            let checkpoint = store.initial_checkpoint(placed(&torrent.record));
+            // One stored complete whose pieces nothing vouches for is judged
+            // once its session's check of its files ends, as when Weaver
+            // stopped before the first check of an import had ended.
+            torrent.check_owed |=
+                checkpoint.is_none() && torrent.complete() && !torrent.record.seed_mode;
             let rule = torrent.rule(&rules);
             let ratelimits =
                 ratelimits_of(&torrent.record, settings.upload_cap(&torrent.record, rule));
@@ -1429,14 +1506,10 @@ impl TorrentService {
                 bytes,
                 layout,
                 intake,
-                torrent.record.storage_dir.clone().unwrap_or_default(),
+                files_dir_of(&torrent.record).to_string(),
                 self.held_back(&settings, &rules, torrent, now),
                 ratelimits,
-                (
-                    store.initial_checkpoint(placed(&torrent.record)),
-                    torrent.record.seed_mode,
-                    store,
-                ),
+                (checkpoint, torrent.record.seed_mode, store),
                 identity_of(rule, &torrent.identity),
                 torrent.seen,
                 PeerTerms::of(&settings, rule),
@@ -1482,37 +1555,41 @@ impl TorrentService {
         })
     }
 
-    // Put a torrent in `session`, its route's, with what `joining` read of
-    // it.
-    async fn join(&self, job_id: JobId, joining: Joining, session: Arc<Session>) {
+    // Return a replacement plan only if this session no longer fits.
+    async fn join(&self, job_id: JobId, session: Arc<Session>) -> Option<(RoutePlan, Identity)> {
         // The session takes it only while it is still here: a remove made
         // while the route's session opened has deleted its files, and the
         // session would make them again. A remove made from here on waits
         // until the session has it, then takes it out.
-        let Some(gate) = self
+        let gate = self
             .inner
             .live
             .lock()
             .await
             .get(&job_id)
-            .map(|torrent| Arc::clone(&torrent.gate))
-        else {
-            return;
-        };
+            .map(|torrent| Arc::clone(&torrent.gate))?;
         let _taking = gate.lock().await;
-        // One join of a torrent at a time holds its gate, so a torrent
-        // another join put in a session while this one waited is left
-        // there: nothing of it reaches a second session, on this route or
-        // another, and no tracker hears it start twice.
-        if self
-            .inner
-            .live
-            .lock()
-            .await
-            .get(&job_id)
-            .is_none_or(|torrent| torrent.attached.is_some())
+        // Read the trackers, sticky mark, rule and identity together while
+        // edits wait. Another join that already took it leaves nothing to do.
+        let joining = self.joining(job_id, false).await?;
+        if joining.plan.down.is_some()
+            || !self
+                .inner
+                .sessions
+                .running_on(&joining.plan.key)
+                .await
+                .is_some_and(|current| Arc::ptr_eq(&current, &session))
         {
-            return;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id)?;
+            if torrent.verified_at_boot.is_none() {
+                torrent.verified_at_boot = joining.verified;
+            }
+            if let Some(reason) = joining.plan.down {
+                torrent.held = Some(Held::RouteDown(reason));
+                return None;
+            }
+            return Some((joining.plan, joining.identity));
         }
         // Its trackers and web seeds name by its route's profile, and follow
         // it to another route on the same session.
@@ -1530,6 +1607,7 @@ impl TorrentService {
             .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
             .await;
         self.joined(job_id, added, join).await;
+        None
     }
 
     // What `joining` gives a torrent's add in `session`, and what the step
@@ -1616,6 +1694,7 @@ impl TorrentService {
         let (have, seed_mode, store) = have;
         apply_initial_have(&mut options, have);
         options.seed_mode = seed_mode;
+        options.rewritten = store.rewritten();
         // The pieces that passed their check in seed mode before are passed
         // again (libtorrent restores `verified_pieces` on a seed-mode add).
         // Lost, they are checked again as a peer asks for them.
@@ -1676,12 +1755,11 @@ impl TorrentService {
         let handle = match added.map(AddTorrentResponse::into_handle) {
             Ok(Some(handle)) => handle,
             Ok(None) => {
-                self.fail(job_id, "the session did not take the torrent".into())
-                    .await;
+                self.fail(job_id, FailCause::NotTaken).await;
                 return;
             }
             Err(error) => {
-                self.fail(job_id, format!("{error:#}")).await;
+                self.fail(job_id, FailCause::Session(error.into())).await;
                 return;
             }
         };
@@ -1779,10 +1857,15 @@ impl TorrentService {
                         service.publish_job(job_id).await;
                     }));
                 }
-                // A recheck made while it was in no session is judged once
-                // this session's check of its files ends.
+                // A recheck made while it was in no session, or a check its
+                // store needs (`joining`), is judged once this session's
+                // check of its files ends.
                 if std::mem::take(&mut torrent.check_owed) {
-                    self.rejudge_after_check(torrent, &session, &handle);
+                    self.rejudge_after_check(torrent, &session, &handle, OwedLanding::Lands);
+                }
+                // Its first check says whether it starts by itself.
+                if torrent.record.kept == KeptIntent::AwaitingCheck {
+                    self.start_after_check(job_id, &session, &handle);
                 }
                 torrent.attached = Some(Attached {
                     session,
@@ -1793,6 +1876,7 @@ impl TorrentService {
                     names,
                     scope,
                 });
+                Self::finish_attach(torrent);
                 torrent.route.set(Some(plan.key), &self.inner.route_loads);
                 torrent.held = None;
                 torrent.run_error = None;
@@ -1857,6 +1941,23 @@ impl TorrentService {
         let Some(torrent) = live.get_mut(&job_id) else {
             return plan;
         };
+        let (plan, pin) = self.pinned_live(torrent, plan);
+        if torrent.record.pool_member != pin {
+            let _step = torrent.unlocked.begin();
+            drop(live);
+            self.save_route_pins(vec![(job_id, pin)], Vec::new()).await;
+        }
+        plan
+    }
+
+    // The plan `torrent` runs on, placed as `pinned` places it, and the pin
+    // it takes. A pin that differs from its own is the caller's to save,
+    // with the live list unlocked (`save_route_pins`).
+    pub(super) fn pinned_live(
+        &self,
+        torrent: &mut Live,
+        plan: RoutePlan,
+    ) -> (RoutePlan, Option<u32>) {
         // Counted among the others: not on the route it reads as now.
         let own = torrent.route.key();
         let (plan, pin) = plan.place(own, torrent.record.pool_member, |key| {
@@ -1872,12 +1973,7 @@ impl TorrentService {
                 .route
                 .set(Some(plan.key.clone()), &self.inner.route_loads);
         }
-        if torrent.record.pool_member != pin {
-            let _step = torrent.unlocked.begin();
-            drop(live);
-            self.save_route_pins(vec![(job_id, pin)], Vec::new()).await;
-        }
-        plan
+        (plan, pin)
     }
 
     // The caller holds the affected jobs' turns, never the live list.
@@ -1924,6 +2020,66 @@ impl TorrentService {
         }
     }
 
+    // The new rule is known, but its trackers have not reached the engine.
+    // Give them only to the session and naming their rule selects. A move
+    // returns true so the caller can reattach after releasing the live lock.
+    pub(super) async fn refresh_attached_trackers(&self, torrent: &mut Live) -> bool {
+        if !torrent.record.i2p {
+            return false;
+        }
+        let settings = self.settings();
+        let rules = self.rules();
+        let rule = torrent.rule(&rules);
+        let Some(attached) = torrent.attached.as_mut() else {
+            return false;
+        };
+        let scope = settings.scope(torrent.record.category_id, rule);
+        let terms = PeerTerms::of(&settings, rule);
+        if attached.terms == terms
+            && (!attached.handle.is_ssl()
+                || attached.ssl.as_ref() == rule.and_then(|r| r.ssl.as_ref()))
+        {
+            if attached.scope == scope {
+                return false;
+            }
+            // Two scopes can share an exit but name through different DNS
+            // profiles. Follow the new profile before replacing the list.
+            let (plan, _) = self.inner.sessions.routes().plan(scope).place(
+                torrent.route.key(),
+                torrent.record.pool_member,
+                |key| self.inner.route_loads.of(key),
+            );
+            if plan.down.is_none() && torrent.route.key() == Some(&plan.key) {
+                let naming = self
+                    .inner
+                    .sessions
+                    .scope_naming(&plan, &attached.session)
+                    .await;
+                attached.names.follow(naming);
+                attached.scope = scope;
+                return false;
+            }
+        }
+        // Keep the ledger and peers for the normal batched save. A tracker
+        // batch must not enqueue a separate write for each session it moves.
+        let moving = attached.terms.client == terms.client;
+        self.leave_for_tracker_edit(torrent, moving).await;
+        true
+    }
+
+    pub(super) async fn leave_for_tracker_edit(&self, torrent: &mut Live, moving: bool) {
+        if let Some(peers) = torrent
+            .attached
+            .as_ref()
+            .and_then(|a| a.handle.resume_peers())
+        {
+            torrent.resume = peers;
+        }
+        torrent.settle(self.inner.clock.unix_ms());
+        self.leave_session(torrent, moving).await;
+        torrent.held = None;
+    }
+
     // Take a torrent out of its session, its checkpoint written first when
     // it is behind the job, and what changed in its ledger and peers taken
     // before the session lets it go. Its tee stays with it, and writes its
@@ -1966,26 +2122,37 @@ impl TorrentService {
             (true, true) => self.queue_resume_behind(torrent, now),
             (true, false) => self.queue_resume(torrent, now, true),
         };
-        // A move takes its I2P mark with it: the session it joins reads the
-        // mark from its row, saved here if its session marked it since.
-        if moving
+        // Carry a session-only mark into the next attachment even when
+        // saving it fails. Tracker edits also preserve it in their write.
+        if !for_good
             && !torrent.record.i2p
             && torrent
                 .attached
                 .as_ref()
                 .is_some_and(|attached| attached.handle.is_i2p())
         {
-            match self.db(move |db| db.mark_torrents_i2p(&[job_id])).await {
-                Ok(()) => torrent.record.i2p = true,
-                Err(error) => {
-                    tracing::warn!(error = %error, "a torrent's I2P mark was not saved");
-                }
+            torrent.record.i2p = true;
+            if let Err(error) = self.db(move |db| db.mark_torrents_i2p(&[job_id])).await {
+                tracing::warn!(error = %error, "a torrent's I2P mark was not saved");
             }
         }
-        if let Some(attached) = torrent.attached.take() {
-            attached.leave(moving).await;
-        }
+        self.leave_session(torrent, moving).await;
         let _ = self.landed(landing).await;
+    }
+
+    // These sessions keep no engine persistence. Removing the handle with
+    // its files retained does not wait on the database or the next route.
+    async fn leave_session(&self, torrent: &mut Live, moving: bool) {
+        if let Some(attached) = torrent.attached.take() {
+            let moving = moving.then(|| torrent.identity.leaving());
+            attached.leave(moving).await;
+            self.look_once_left(torrent);
+        }
+        // One out of its session while its route is down is no longer going
+        // on: its next run is a start.
+        if !moving {
+            torrent.identity.starts_anew();
+        }
         torrent.engine = Engine::Absent;
         torrent.run_error = None;
         self.end_disk_room(torrent);
@@ -2096,7 +2263,7 @@ impl TorrentService {
     // once, when the last page is in. A page the database fails to give
     // leaves the load where it stands, with why: the torrents read so far
     // stay, and the tick reads that page again ([`Self::resume_load`]).
-    pub(super) async fn load(&self, through: Option<JobId>) -> Result<(), String> {
+    pub(super) async fn load(&self, through: Option<JobId>) -> Result<(), StateFault> {
         match self.load_pages(through).await {
             Ok(()) => {
                 self.end_load().await;
@@ -2106,7 +2273,10 @@ impl TorrentService {
                 // Said once for each reason, not once for each try.
                 let news = {
                     let mut marks = locked(&self.inner.load_marks);
-                    let news = marks.fault.as_deref() != Some(error.as_str());
+                    let news = marks
+                        .fault
+                        .as_ref()
+                        .is_none_or(|said| said.to_string() != error.to_string());
                     marks.fault = Some(error.clone());
                     news
                 };
@@ -2217,7 +2387,7 @@ impl TorrentService {
         self.place_last(added).await;
     }
 
-    async fn load_pages(&self, through: Option<JobId>) -> Result<(), String> {
+    async fn load_pages(&self, through: Option<JobId>) -> Result<(), StateFault> {
         let Some(through) = through else {
             return Ok(());
         };
@@ -2232,7 +2402,7 @@ impl TorrentService {
                     |left| left.checked_sub(1),
                 );
                 if fails == Ok(1) {
-                    return Err("a test failed the read of this page".into());
+                    return Err(StateFault::PageRefused);
                 }
             }
             let after = locked(&self.inner.load_marks).after;
@@ -2244,7 +2414,7 @@ impl TorrentService {
             let sized =
                 tokio::task::spawn_blocking(move || db.torrent_page_sizes(after, through, rows))
                     .await
-                    .map_err(|error| format!("the read of the stored torrents ended: {error}"))?
+                    .map_err(|error| StateFault::LoadEnded(error.into()))?
                     .map_err(state_error)?;
             let Some(&(last, _)) = sized.last() else {
                 return Ok(());
@@ -2342,7 +2512,7 @@ impl TorrentService {
     // torrent read by one asker however many ask. One another asker is
     // reading is waited for, that torrent's read alone, and read here only
     // if that read did not bring it.
-    async fn bring(&self, mut wanted: Vec<(JobId, u64)>) -> Result<(), String> {
+    async fn bring(&self, mut wanted: Vec<(JobId, u64)>) -> Result<(), StateFault> {
         loop {
             {
                 let live = self.inner.live.lock().await;
@@ -2407,7 +2577,7 @@ impl TorrentService {
     // the page when they fail. One torrent's part that does not read is
     // said, and that torrent goes on without it: its pieces and seed-mode
     // pieces are then read again, each by the one it is for.
-    pub async fn read_page(&self, jobs: Vec<JobId>) -> Result<Page, String> {
+    pub async fn read_page(&self, jobs: Vec<JobId>) -> Result<Page, StateFault> {
         let service = self.clone();
         tokio::task::spawn_blocking(move || {
             let rows = service
@@ -2433,7 +2603,7 @@ impl TorrentService {
             Ok(page)
         })
         .await
-        .map_err(|error| format!("the read of the stored torrents ended: {error}"))?
+        .map_err(|error| StateFault::LoadEnded(error.into()))?
     }
 
     // One stored torrent as it joins the live ones, and what follows.
@@ -2472,7 +2642,10 @@ impl TorrentService {
         torrent.restored_unjudged = true;
         let (listed, unopened) = match row.trackers {
             Ok(listed) => (listed, None),
-            Err(error) => (Vec::new(), Some(format!("a tracker URL: {error}"))),
+            Err(error) => (
+                Vec::new(),
+                Some(Sealed::Unopened(Secret::TrackerUrl, error)),
+            ),
         };
         torrent.trackers = in_table_order(listed);
         torrent.rule_id = self.rule_id(torrent.trackers.iter());
@@ -2483,7 +2656,7 @@ impl TorrentService {
                 torrent.pending_web_seeds = pending;
                 unopened
             }
-            Err(error) => unopened.or(Some(format!("a web seed URL: {error}"))),
+            Err(error) => unopened.or(Some(Sealed::Unopened(Secret::WebSeedUrl, error))),
         };
         torrent.operator_web_seeds = Arc::from(row.operator_web_seeds);
         // A torrent whose stored secrets do not decrypt with the
@@ -2491,12 +2664,11 @@ impl TorrentService {
         // from what it lacks, nor fetched again, nor failed.
         if let Some(why) = row
             .sealed
-            .map(|error| format!("its metainfo: {error}"))
+            .map(|error| Sealed::Unopened(Secret::Metainfo, error))
             .or(unopened)
         {
-            let why = format!("its stored secrets do not decrypt: {why}");
             tracing::warn!(job_id = job_id.0, error = %why, "a torrent is held");
-            torrent.restore_held = Some(why.clone());
+            torrent.restore_held = Some(RestoreHeld::Sealed(why.clone()));
             torrent.sealed = Some(why);
             return Read {
                 torrent,
@@ -2550,7 +2722,7 @@ impl TorrentService {
             }
             Some(Err(error)) => Read {
                 torrent,
-                then: Then::Fails(error.to_string()),
+                then: Then::Fails(error),
                 unheld: None,
                 unpack: None,
             },
@@ -2607,6 +2779,9 @@ impl TorrentService {
                 self.inner
                     .next_queue_position
                     .fetch_max(read.torrent.record.queue_position + 1, Ordering::Relaxed);
+                // Read under the live lock, which `run` takes once the
+                // sessions have turned: a torrent joins as they stand.
+                read.torrent.held = self.inner.sessions.off().map(Held::RouteDown);
                 self.inner.presence.send_if_modified(|presence| {
                     let was = *presence;
                     presence.note(&read.torrent);
@@ -2630,7 +2805,7 @@ impl TorrentService {
         for (job_id, then) in then {
             match then {
                 Then::Stands => {}
-                Then::Fails(error) => self.fail(job_id, error).await,
+                Then::Fails(error) => self.fail(job_id, FailCause::Refused(error)).await,
                 Then::Resolves => self.resolve(job_id).await,
             }
         }
@@ -2736,7 +2911,7 @@ impl TorrentService {
                 .held_rows(&jobs)?
                 .into_iter()
                 .filter_map(|(job_id, was)| {
-                    let now = held_key(Path::new(&was)).to_string_lossy().into_owned();
+                    let now = held_key(&Location::from_text(&was)).to_string();
                     (now != was).then_some((job_id, was, now))
                 })
                 .collect();
@@ -2872,24 +3047,55 @@ fn adopt_placed(
 // and one whose checkpoint the database did not give waits to be tried
 // again.
 pub enum Unmade<W> {
-    Fails(String),
+    Fails(UnmadeFault),
     Waits(W),
+}
+
+// Why a torrent's store could not be made, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum UnmadeFault {
+    // Its files could not be laid out under its folder.
+    #[error("{0}")]
+    Files(std::io::Error),
+    // What a restore waits on, met by a torrent that has nothing to wait for.
+    #[error("{0}")]
+    Held(RestoreFault),
+    #[error("could not open the torrent's side store: {0}")]
+    SideStore(std::io::Error),
+    #[error("the restore panicked")]
+    Panicked,
+}
+
+// What a restore met short of its checkpoint, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreFault {
+    // The database did not give a read.
+    #[error("{0}")]
+    Store(StateError),
+    // The rows are not ones this build takes.
+    #[error("{0}")]
+    Rows(StateError),
+    // Who else lists its files is not known yet.
+    #[error("{0}")]
+    Listers(std::io::Error),
+    #[error("{0}")]
+    Rebuild(Unrestored),
 }
 
 // What a store makes of a database read that failed, or of a checkpoint
 // whose rebuild failed writing or stepping: a restore waits on it (`Ok`),
 // as a usenet job's restore is held; a torrent given its metainfo now has
 // nothing saved to wait for (`Err`, with `W` uninhabited), and goes on.
-type Hold<W> = fn(String) -> Result<W, String>;
+type Hold<W> = fn(RestoreFault) -> Result<W, RestoreFault>;
 
 // What a torrent's store made of what it found: why its tee starts fresh
 // though it had a checkpoint, and the pieces its files no longer gave.
 // Said where the restore is awaited, so the line goes where the caller's
 // lines go.
 pub enum Note {
-    Unread(String),
-    Unrestored(String),
-    Dropped { pieces: u32, error: String },
+    Unread(RestoreFault),
+    Unrestored(RestoreFault),
+    Dropped { pieces: u32, error: std::io::Error },
     Missing { pieces: u32 },
     Absent { pieces: u32 },
 }
@@ -3013,7 +3219,7 @@ struct Read {
 enum Then {
     Stands,
     // Its metainfo does not parse: it fails.
-    Fails(String),
+    Fails(AddError),
     // A magnet with no metainfo yet: it is fetched.
     Resolves,
 }
@@ -3022,7 +3228,7 @@ enum Then {
 // its layout, whether it unpacks into a tee, and the archive passwords the
 // tee takes.
 struct Making {
-    files: PathBuf,
+    files: Location,
     layout: Arc<PieceLayout>,
     tee: bool,
     passwords: Vec<ArchivePasswordCandidate>,
@@ -3030,7 +3236,7 @@ struct Making {
     // as their seed-mode check passes.
     seeded: bool,
     // Its side store, and the files set aside in it.
-    side: PathBuf,
+    side: Location,
     ignored: Vec<bool>,
     // The pieces it kept as the boot read them; none to read its row.
     kept: Option<Option<Kept>>,
@@ -3038,6 +3244,20 @@ struct Making {
     stamps: Option<Vec<(u32, i64)>>,
     // The names its renamed files go by.
     renamed: Arc<crate::torrents::model::Renamed>,
+    // Whether its files may be written.
+    policy: WritePolicy,
+    // Made in place of another torrent's files, which that one may write.
+    in_place: bool,
+}
+
+// The record of a torrent made in place of another one's files.
+fn placed_in_place(placed: Option<&CrossSeed>) -> Option<&CrossSeed> {
+    placed.filter(|placed| placed.link == Some(LinkKind::InPlace))
+}
+
+// The torrent whose files `torrent` was made in place of.
+fn in_place_of(torrent: &Live) -> Option<JobId> {
+    placed_in_place(torrent.record.cross_seed.as_ref())?.source
 }
 
 // What a torrent's metainfo says of it, for `give` to set on it at once.
@@ -3073,5 +3293,21 @@ impl Described {
 // when it has no store to make.
 pub(super) struct MetainfoMade {
     described: Option<Described>,
-    store: Result<Option<(TorrentStore, bool, bool)>, String>,
+    store: Result<Option<(TorrentStore, bool, bool)>, GiveError>,
+}
+
+// Why a torrent could not be given its metainfo, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum GiveError {
+    // The levels of the files left out were not written.
+    #[error(transparent)]
+    Levels(StateError),
+    // The task that makes the store did not finish.
+    #[error(transparent)]
+    MakerStopped(#[from] tokio::task::JoinError),
+    #[error("making the torrent's store panicked")]
+    StorePanicked,
+    // The store could not be made.
+    #[error("{0}")]
+    Store(UnmadeFault),
 }

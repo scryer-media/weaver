@@ -11,7 +11,7 @@ use crate::post_processing::database::PostprocDatabase;
 
 use crate::post_processing::admission_persistence::JobsPersistenceInternalQueries;
 use crate::post_processing::callbacks::PostProcessingCallbacksQueries;
-use crate::post_processing::effects::PostProcessingEffectsQueries;
+use crate::post_processing::effects::{DirectiveRefused, PostProcessingEffectsQueries};
 use crate::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+use weaver_server_history::history::event_kind::EventKind;
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use tokio::sync::{oneshot, watch};
@@ -32,15 +33,13 @@ use super::model::{
     PostProcessingResume, PostProcessingSummary, ScriptAdapter, ScriptEventLabel, ScriptResult,
     ScriptStatus, StartedScript, merge_post_processing_summary,
 };
+use super::offer::{ExecutionRefusal, ScriptOffer, launch_refusal};
 use super::run_metrics::{self, RunKind};
 use super::runner::{
     ExecutionDisposition, InterpreterConfig, JobExecutionContext, NzbgetScriptStatus, RunIdentity,
     ScriptExecutionRequest, execute_script_observed,
 };
 use weaver_server_db::persistence::StateError;
-
-pub const SCRIPT_EVENT_KIND: &str = "PostProcessingScript";
-pub const SCRIPT_OUTPUT_EVENT_KIND: &str = "PostProcessingScriptOutput";
 
 type CancellationRegistry = Arc<Mutex<HashMap<u64, watch::Sender<bool>>>>;
 
@@ -140,6 +139,8 @@ pub enum PostProcessingExecutorError {
 pub struct JobPostProcessingReport {
     pub summary: PostProcessingSummary,
     pub results: Vec<ScriptResult>,
+    // Why the pass started nothing, when scripts may not run.
+    pub refused: Option<ExecutionRefusal>,
 }
 
 // The scripts root and the instances captured when a job enters
@@ -307,7 +308,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         category: Option<&str>,
     ) -> Result<Option<PostProcessingJobAdmission>, StateError> {
         let (settings, script_directory) = db.post_processing_script_admission()?;
-        if !settings.execution_enabled {
+        if !may_run(db, &settings) {
             return Ok(None);
         }
         Ok(Some(PostProcessingJobAdmission {
@@ -317,7 +318,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
     }
 
     pub fn execution_enabled(&self) -> Result<bool, StateError> {
-        Ok(self.db.post_processing_settings()?.execution_enabled)
+        Ok(may_run(&self.db, &self.db.post_processing_settings()?))
     }
 
     // Run `scripts` for one job, sequentially, each on its own slot from the
@@ -442,6 +443,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                 return Ok(JobPostProcessingReport {
                     summary,
                     results: vec![],
+                    refused: None,
                 });
             }
             let summary = merge_post_processing_summary(carried_summary, summary);
@@ -450,15 +452,29 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             Ok(JobPostProcessingReport {
                 summary,
                 results: carried.clone(),
+                refused: None,
             })
         };
 
         let settings = self.db.post_processing_settings()?;
-        if let Some(reason) = execution_refusal(&settings, strict_security_enabled()) {
-            tracing::info!(job_id, reason, "post-processing did not run");
+        if let Some(refusal) = launch_refusal(&self.db, &settings) {
+            tracing::info!(job_id, reason = %refusal, "post-processing did not run");
             run_metrics::record_refusal(RunKind::PostProcessing);
-            self.record_job_event(job_id, SCRIPT_EVENT_KIND, reason);
-            return ended_early(PostProcessingSummary::NotRun);
+            match refusal {
+                // A setting stopped it, which the job's timeline says.
+                ExecutionRefusal::StrictSecurity | ExecutionRefusal::Disabled => {
+                    self.record_job_event(
+                        job_id,
+                        EventKind::PostProcessingScript,
+                        &refusal.to_string(),
+                    );
+                }
+                ExecutionRefusal::NotOfferedOnPlatform => {}
+            }
+            return Ok(JobPostProcessingReport {
+                refused: Some(refusal),
+                ..ended_early(PostProcessingSummary::NotRun)?
+            });
         }
         let entries = admission
             .scripts
@@ -536,12 +552,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             let _ = started.send(());
         }
 
-        let interpreters = InterpreterConfig {
-            python: settings.python_interpreter.clone().map(PathBuf::from),
-            powershell: settings.powershell_interpreter.clone().map(PathBuf::from),
-            batch: settings.batch_interpreter.clone().map(PathBuf::from),
-            go: settings.go_interpreter.clone().map(PathBuf::from),
-        };
+        let interpreters = self.db.script_runtime().interpreters(&settings);
         let termination_grace = Duration::from_secs(settings.termination_grace_seconds.max(1));
 
         let run_started = Instant::now();
@@ -648,7 +659,11 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             duration_ms = run_started.elapsed().as_millis() as u64,
             "post-processing for job finished"
         );
-        Ok(JobPostProcessingReport { summary, results })
+        Ok(JobPostProcessingReport {
+            summary,
+            results,
+            refused: None,
+        })
     }
 
     // A slot in the shared script pool, or `None` when the job was
@@ -801,6 +816,19 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         {
             return not_started(failed_result(entry, adapter, started, error.to_string()));
         }
+        let db = self.db.clone();
+        let (settings, confinement) = match tokio::task::spawn_blocking(move || {
+            db.confinement_policy(&settings)
+                .map(|policy| (settings, policy))
+        })
+        .await
+        .unwrap_or_else(|error| Err(StateError::Database(error.to_string())))
+        {
+            Ok(read) => read,
+            Err(error) => {
+                return not_started(failed_result(entry, adapter, started, error.to_string()));
+            }
+        };
         let timeout = entry.time_limit(&settings);
         // The run is live, and its token good, until this is dropped when the
         // attempt is over.
@@ -820,6 +848,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             timeout: Some(timeout),
             termination_grace,
             interpreters: interpreters.clone(),
+            confinement,
             supervisor_executable: self.supervisor_executable.clone(),
         };
         let (sender, receiver) = tokio::sync::mpsc::channel(64);
@@ -852,6 +881,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                     output_truncated: result.output_truncated,
                     error_message: result.error_message,
                     finished_at_epoch_ms: now_epoch_ms(),
+                    confinement: result.confinement,
                 };
                 Attempt::Ran(
                     match super::output::retain_output(
@@ -872,7 +902,10 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                     },
                 )
             }
-            Err(error) => not_started(failed_result(entry, adapter, started, error.to_string())),
+            Err(error) => not_started(ScriptResult {
+                confinement: error.confinement(),
+                ..failed_result(entry, adapter, started, error.to_string())
+            }),
         }
     }
 
@@ -889,7 +922,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         if let Some(error) = result.error_message.as_deref() {
             message.push_str(&format!(": {error}"));
         }
-        self.record_job_event(job_id, SCRIPT_EVENT_KIND, &message);
+        self.record_job_event(job_id, EventKind::PostProcessingScript, &message);
     }
 
     // Take what the script prints and what it asks for through the API until
@@ -900,7 +933,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         mut receiver: tokio::sync::mpsc::Receiver<super::directives::ScriptOutputEvent>,
         requests: &mut super::callbacks::RunRequests,
     ) {
-        use super::callbacks::{RunAction, RunRequest};
+        use super::callbacks::{RequestRefused, RunAction, RunRequest};
         use super::directives::{ScriptLogLevel, ScriptOutputEvent};
         let mut buffer = String::new();
         let mut severity = ScriptLogLevel::Debug;
@@ -925,7 +958,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                 request = requests.next() => {
                     let RunRequest { action, reply } = request;
                     let outcome = match action {
-                        RunAction::Command(directive) => self.apply_to_job(context, directive).await,
+                        RunAction::Command(directive) => self.apply_to_job(context, directive).await.map_err(RequestRefused::from),
                         RunAction::Log { level, text } => requests.log(&text).map(|text| {
                             severity = severity.max(level);
                             super::events::append_log(&mut buffer, &format!("{level:?}: {text}"));
@@ -953,20 +986,18 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         &self,
         context: &mut JobExecutionContext,
         directive: super::directives::Directive,
-    ) -> Result<(), String> {
+    ) -> Result<(), DirectiveRefused> {
         let db = self.db.clone();
         let mut next_context = context.clone();
         *context = tokio::task::spawn_blocking(move || {
             super::effects::apply_job_directive(&db, &mut next_context, directive)?;
-            Ok::<_, String>(next_context)
+            Ok::<_, DirectiveRefused>(next_context)
         })
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(std::convert::identity)?;
+        .await??;
         Ok(())
     }
 
-    fn record_job_event(&self, job_id: u64, kind: &str, message: &str) {
+    fn record_job_event(&self, job_id: u64, kind: EventKind, message: &str) {
         if let Err(error) = self
             .db
             .insert_job_event(job_id, now_epoch_ms(), kind, message, None)
@@ -1034,16 +1065,13 @@ impl StartedLog {
     }
 }
 
-pub fn execution_refusal(
-    settings: &super::model::PostProcessingSettings,
-    strict_security: bool,
-) -> Option<&'static str> {
-    if strict_security {
-        // Refused at run time on purpose: a startup refusal would be a time bomb
-        // for an operator who set the variable long after enabling scripts.
-        return Some("WEAVER_STRICT_SECURITY=1 refuses post-processing script execution");
+// Whether a job's scripts are worth admitting: scripts are offered and turned
+// on. Strict security is left to the run, which says so on the job.
+fn may_run<D: PostprocDatabase>(db: &D, settings: &super::model::PostProcessingSettings) -> bool {
+    match db.script_runtime().offer() {
+        ScriptOffer::Offered => settings.execution_enabled,
+        ScriptOffer::NotOfferedOnPlatform => false,
     }
-    (!settings.execution_enabled).then_some("post-processing script execution is disabled")
 }
 
 pub fn strict_security_enabled() -> bool {
@@ -1076,6 +1104,7 @@ fn unavailable_result(
         output_truncated: false,
         error_message: Some(error.to_string()),
         finished_at_epoch_ms: now_epoch_ms(),
+        confinement: Default::default(),
     }
 }
 
@@ -1100,6 +1129,7 @@ fn failed_result(
         output_truncated: false,
         error_message: Some(message),
         finished_at_epoch_ms: now_epoch_ms(),
+        confinement: Default::default(),
     }
 }
 

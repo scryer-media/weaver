@@ -8,9 +8,12 @@ mod admission;
 mod cancels;
 mod discovery;
 mod disk_jobs;
+mod ended_run;
+mod i2p_dht;
 mod i2p_links;
 mod i2p_pex;
 mod lifecycle;
+mod link_polls;
 mod mapped_endpoint_tests;
 mod mapped_filter_tests;
 mod on_i2p;
@@ -314,6 +317,8 @@ impl Harness {
             sent_dht_port: AtomicBool::new(false),
             let_go_in_upload_mode: AtomicU64::new(0),
             pex_started: AtomicBool::new(false),
+            heard_i2p_dht: AtomicBool::new(false),
+            sent_i2p_dht_port: AtomicBool::new(false),
             flow_control: Mutex::new(PeerFlowControl::new(self.live.max_request_window())),
             state: self.live.clone(),
             tx,
@@ -324,6 +329,8 @@ impl Harness {
             disk: Default::default(),
             upload: upload.map_or_else(Default::default, Into::into),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
         }
@@ -721,6 +728,10 @@ impl HeldUdp {
 }
 
 impl crate::network::SocketFactory for HeldUdp {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,

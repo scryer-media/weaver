@@ -11,7 +11,22 @@ export const nextJa: LocaleDictionary = {
   "next.nav.systemInfo": "システム情報",
   "next.nav.monitoring": "モニタリング",
   "next.nav.logs": "ログ",
+  "next.nav.crossSeeds": "クロスシード",
   "next.nav.analyzer": "アナライザー",
+  "next.nav.linkDevice": "デバイスをリンク",
+  "next.settings.browserSetup": "ブラウザーで設定",
+  "next.job.details": "詳細",
+  "next.job.took": "所要時間",
+  "next.job.damaged": "破損",
+  "next.job.location": "場所",
+  "next.job.missingArticles": "不足している記事",
+  "next.job.damagedBlocks": "破損ブロック",
+  "next.job.recoveryBlocks": "リカバリーブロック",
+  "next.torrent.trackersAndPeers": "トラッカーとピア",
+  "next.devices.renew": "新しいコード",
+  "next.devices.linked": "リンク済みデバイス",
+  "next.protocol.nzbTag": "NZB",
+  "next.protocol.torrentTag": "TOR",
   "next.nav.thisDevice": "このデバイス",
   "next.shell.closeNavigation": "ナビゲーションを閉じる",
   "next.shell.openNavigation": "ナビゲーションを開く",
@@ -19,6 +34,7 @@ export const nextJa: LocaleDictionary = {
   "next.shell.signOutFailed": "ログアウトに失敗しました",
   "next.shell.reconnectingPolling": "再接続中 — ポーリング中",
   "next.shell.reconnecting": "再接続中",
+  "next.shell.tooManyTabs": "開いているタブが多すぎます",
   "next.shell.connected": "接続済み",
   "next.shell.updateAvailable": "アップデートがあります",
   "next.shell.updateVersion": "v{{version}} が公開されました",
@@ -120,8 +136,6 @@ export const nextJa: LocaleDictionary = {
   "next.storage.noneConfigured": "ストレージが設定されていません",
   "next.storage.caveat.dockerDesktop":
     "Docker Desktop の共有: Mac のメインディスクの値の可能性",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Docker Desktop の VirtioFS ファイル共有は、共有フォルダーがどのディスクにあっても Mac のメインディスクの値を返します。この数値はこのフォルダーのものではない可能性があります。Docker Desktop のファイル共有を gRPC FUSE に切り替えるか、Docker Desktop の外で Weaver を実行すると、実際のディスクの値が返されます。",
   "next.waterfall.extractedFiles": "展開されたファイル ({{count}})",
   "next.chart.loading": "{{title}} を読み込み中",
   "next.common.timeLeft": "残り時間",
@@ -138,6 +152,7 @@ export const nextJa: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "修復の {{percent}}",
   "next.status.percentOf.EXTRACTING": "展開の {{percent}}",
   "next.status.percentOf.MOVING": "移動の {{percent}}",
+  "next.status.percentOf.SENDING": "共有への送信の {{percent}}",
   "next.status.wait.propagation_delay": "伝播待ち",
   "next.downloads.search": "ダウンロードを検索",
   "next.downloads.resumeAll": "Weaver を再開",
@@ -164,15 +179,8 @@ export const nextJa: LocaleDictionary = {
   "next.downloads.selectAllMatching": "{{count}} 件すべて選択",
   "next.downloads.selectionChanged": "選択内容が変わりました",
   "next.downloads.shown": "{{total}} 件中 {{shown}} 件のダウンロードを表示",
-  "next.downloads.loadingBody": "キューを取得しています。",
   "next.downloads.emptyTitle": "アクティブなダウンロードはありません",
-  "next.downloads.emptyBody":
-    "NZB または Torrent を追加するか、このリストのどこかにドロップしてください。",
-  "next.downloads.emptyBodyNzb":
-    "NZB を追加するか、このリストのどこかにドロップしてください。",
   "next.downloads.noMatchTitle": "この表示に一致するものはありません",
-  "next.downloads.noMatchBody":
-    "検索をクリアするか、別のフィルターを選んでください。",
   "next.downloads.selectGroup": "「{{group}}」のダウンロードをすべて選択",
   "next.downloads.dropHint":
     "ドロップしてこれらの NZB または Torrent ファイルを追加",
@@ -219,8 +227,7 @@ export const nextJa: LocaleDictionary = {
   "next.inspector.rate": "速度",
   "next.inspector.seedingTime": "シード時間",
   "next.inspector.destination": "保存先",
-  "next.inspector.noFiles":
-    "まだ何も書き込まれていません — ダウンロードが保存先に届くとファイルが表示されます。",
+  "next.inspector.noFiles": "まだ何も書き込まれていません。",
   "next.inspector.topOfQueue": "キューの先頭へ",
   "next.inspector.stopScripts": "スクリプトを停止",
   "next.inspector.removeDownload": "ダウンロードを削除",
@@ -441,9 +448,6 @@ export const nextJa: LocaleDictionary = {
   "next.completed.done": "完了時刻",
   "next.completed.freeOn": "{{volume}} の空き {{size}}",
   "next.completed.freeAcross": "{{count}} ボリュームの空き {{size}}",
-  "next.completed.loadingBody": "履歴ページを取得しています。",
-  "next.completed.noMatchBody":
-    "フィルターをクリアするか、別の結果を選んでください。",
   "next.completed.items.one": "{{count}} 件",
   "next.completed.items.other": "{{count}} 件",
   "next.completed.dayTotal": "{{size}} 完了",
@@ -453,10 +457,7 @@ export const nextJa: LocaleDictionary = {
     "「削除（ファイルは残す）」は項目を削除し、ファイルはディスクに残します。「削除」はダウンロードしたファイルも削除します。どちらもバックグラウンドで実行され、完了するまで項目はロックされたままここに表示されます。",
   "next.job.title": "ジョブ",
   "next.job.missingTitle": "ジョブが見つかりません",
-  "next.job.missingBody":
-    "履歴から削除されたか、リンクが weaver にない ID を指しています。",
   "next.job.backToHistory": "履歴に戻る",
-  "next.job.loadingBody": "このジョブの状態を取得しています。",
   "next.job.outcomeFailed": "失敗 — 不完全、何も移動していません",
   "next.job.outcomePartial":
     "一部完了 — 一部のみ配信、完全なファイルを移動済み",
@@ -512,6 +513,7 @@ export const nextJa: LocaleDictionary = {
   "next.job.while.REPAIRING": "修復中",
   "next.job.while.EXTRACTING": "展開中",
   "next.job.while.MOVING": "移動中",
+  "next.job.while.SENDING": "共有への送信中",
   "next.job.thisPhase": "このフェーズ",
   "next.job.overDownloading": "ダウンロード時間 {{span}}",
   "next.job.recovery": "リカバリ",
@@ -519,13 +521,10 @@ export const nextJa: LocaleDictionary = {
   "next.job.noSetPosted": "リカバリセットの投稿なし",
   "next.job.ofFetched": "{{size}} 中を取得",
   "next.job.setSkipped": "par2 セットをスキップ",
-  "next.job.noStages":
-    "まだ開始したステージはありません — ジョブが処理され始めるとパイプラインが表示されます。",
+  "next.job.noStages": "まだ開始したステージはありません。",
   "next.job.nothingWritten": "まだ何も書き込まれていません",
   "next.job.fileCount.one": "{{count}} ファイル",
   "next.job.fileCount.other": "{{count}} ファイル",
-  "next.job.filesAppear":
-    "ジョブが保存先に届くと、ここにファイルが表示されます。",
   "next.job.copyPathTitle": "フルパスをコピー",
   "next.job.downloadNzb": "NZB をダウンロード",
   "next.job.nzbSaved": "{{name}} の NZB を保存しました",
@@ -540,8 +539,6 @@ export const nextJa: LocaleDictionary = {
     "ブラウザーがクリップボードをブロックしました。代わりに「JSON をダウンロード」を使ってください。",
   "next.support.saved": "サポートレポートを保存しました。",
   "next.support.failed": "サポートレポートを作成できませんでした。",
-  "next.analyzer.note": "キューに追加せずに NZB または Torrent を調べます",
-  "next.analyzer.noteNzb": "キューに追加せずに NZB を調べます",
   "next.analyzer.source": "NZB、Torrent、マグネットリンク",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -555,10 +552,6 @@ export const nextJa: LocaleDictionary = {
   "next.analyzer.magnetFailed": "マグネットリンクを分析できませんでした。",
   "next.analyzer.tooLarge": "ファイルが {{size}} を超えています。",
   "next.analyzer.emptyTitle": "まだ何も分析していません",
-  "next.analyzer.emptyBody":
-    "レポートには名前、パス、グループ、メッセージ ID、パスキーを含めずに構成、トラッカー、警告が表示されるため、公開の場に貼り付けても安全です。",
-  "next.analyzer.emptyBodyNzb":
-    "レポートには名前、パス、グループ、メッセージ ID を含めずに構成と警告が表示されるため、公開の場に貼り付けても安全です。",
   "next.analyzer.report": "レポート",
   "next.job.download": "ダウンロード",
   "next.job.downloadFileTitle": "{{name}} をダウンロード",
@@ -594,8 +587,7 @@ export const nextJa: LocaleDictionary = {
   "next.job.originalTitle": "元の NZB タイトル",
   "next.job.originalTorrentName": "元の Torrent 名",
   "next.job.providersUsed": "使用したプロバイダー",
-  "next.job.providersEmpty":
-    "このジョブでは記録されていません — まだ何も届いていないか、weaver がプロバイダー別に集計する前に完了しました。",
+  "next.job.providersEmpty": "このジョブでは記録されていません。",
   "next.job.serverId": "サーバー {{id}}",
   "next.job.articles.one": "{{count}} 件の記事",
   "next.job.articles.other": "{{count}} 件の記事",
@@ -615,7 +607,6 @@ export const nextJa: LocaleDictionary = {
     "weaver はこのリリースを既知のものの重複として認識しなくなります。同じリリースを今後取得すると新規として扱われます。",
   "next.common.yes": "はい",
   "next.common.no": "いいえ",
-  "next.monitoring.note": "パイプラインの負荷、プロバイダー、失敗",
   "next.monitoring.range": "期間",
   "next.monitoring.series.downloaded": "ダウンロード済み",
   "next.monitoring.series.committed": "書き込み済み",
@@ -645,21 +636,14 @@ export const nextJa: LocaleDictionary = {
   "next.monitoring.writeQueue": "書き込みキュー",
   "next.monitoring.buffered": "{{unit}} をバッファ中",
   "next.monitoring.sampled": "5 秒ごとに取得 · {{window}} 期間",
-  "next.monitoring.throughputNote":
-    "毎秒バイト数、ダウンロードと書き込みの比較",
   "next.monitoring.segments": "記事",
-  "next.monitoring.segmentsNote": "毎秒のダウンロード、デコード、再試行",
   "next.monitoring.depths": "キューの深さ",
-  "next.monitoring.depthsNote": "ダウンロード、デコード、書き込みの滞留",
-  "next.monitoring.providersNote": "接続負荷、往復時間、失敗",
-  "next.monitoring.noProviders":
-    "プロバイダーが設定されていません — 設定 → プロバイダー で追加してください。",
+  "next.monitoring.noProviders": "プロバイダーが設定されていません。",
   "next.monitoring.roundTrip": "往復時間",
   "next.monitoring.pinnedAddress": "新規接続の接続先アドレス",
   "next.monitoring.failuresSinceStart": "起動以降の失敗",
   "next.monitoring.connectionShare": "アクティブ接続に占める割合",
   "next.monitoring.failures": "失敗",
-  "next.monitoring.failuresNote": "カウンターから算出、起動以降",
   "next.monitoring.usedPercent": "{{size}} 使用 · {{percent}}%",
   "next.monitoring.allowance": "割り当て {{size}}",
   "next.logs.buffered.one": "ライブ表示 · {{count}} 行をバッファ中",
@@ -669,13 +653,11 @@ export const nextJa: LocaleDictionary = {
   "next.logs.resumeTail": "追従を再開",
   "next.logs.pauseTail": "追従を一時停止",
   "next.logs.all": "すべて",
-  "next.logs.pausedNote": "一時停止中 — 自由にスクロール",
+  "next.logs.pausedNote": "一時停止中",
   "next.logs.following": "新しい行を追従中",
   "next.logs.disconnected": "追従が切断されました",
   "next.logs.shown": "{{total}} 行中 {{shown}} 行を表示",
-  "next.logs.loadingBody": "最近のログ行を取得しています。",
   "next.logs.noMatch": "このフィルターに一致する行はありません",
-  "next.logs.noMatchBody": "検索をクリアするか、別のレベルを選んでください。",
   "next.logs.filter.label": "ログレベル",
   "next.logs.filter.preset.default": "既定",
   "next.logs.filter.preset.download": "ダウンロードのデバッグ",
@@ -686,7 +668,6 @@ export const nextJa: LocaleDictionary = {
   "next.logs.filter.apply": "適用",
   "next.logs.filter.note": "再起動まで",
   "next.logs.filter.failed": "ログレベルを変更できませんでした: {{error}}",
-  "next.system.note": "ランタイム、ハードウェア、ストレージ",
   "next.system.usedOf": "{{total}} 中 {{used}}",
   "next.system.copyFailed": "クリップボードにコピーできませんでした。",
   "next.system.copied": "コピーしました",
@@ -695,7 +676,6 @@ export const nextJa: LocaleDictionary = {
   "next.system.downloadDiagnostics": "診断情報をダウンロード",
   "next.system.collectedAt": "{{time}} に取得",
   "next.system.unavailable": "システム情報を取得できません",
-  "next.system.loadingBody": "デーモンの実行情報を読み取っています。",
   "next.system.software": "ソフトウェア",
   "next.system.softwareNote": "v{{version}} · 稼働 {{uptime}}",
   "next.system.version": "バージョン",
@@ -703,7 +683,6 @@ export const nextJa: LocaleDictionary = {
   "next.system.operatingSystem": "OS",
   "next.system.database": "データベース",
   "next.system.compute": "演算",
-  "next.system.computeNote": "デコーダーと CPU",
   "next.system.decoderTier": "デコーダー階層",
   "next.system.simd": "検出された SIMD",
   "next.system.noneDetected": "検出なし",
@@ -712,19 +691,16 @@ export const nextJa: LocaleDictionary = {
   "next.system.cpuQuota": "コンテナーの CPU 割り当て",
   "next.system.notLimited": "制限なし",
   "next.system.memory": "メモリ",
-  "next.system.memoryNote": "ホストとコンテナー",
   "next.system.totalMemory": "総メモリ",
   "next.system.availableAtStartup": "起動時の空き",
   "next.system.containerLimit": "コンテナーの上限",
   "next.system.effectiveLimit": "実効上限",
   "next.system.articleCache": "使用中の記事キャッシュ",
   "next.system.primaryStorage": "プライマリストレージ",
-  "next.system.primaryStorageNote": "起動時に計測",
   "next.system.filesystem": "ファイルシステム",
   "next.system.storageClass": "ストレージ種別",
   "next.system.randomRead": "ランダム読み取りベンチマーク",
   "next.system.volumes": "ボリューム",
-  "next.system.volumesNote": "ページ読み込み時の書き込み速度",
   "next.system.volumeNotMeasured": "未計測",
   "next.system.volumeTakes": "上限 {{rate}}",
   "next.system.volumeWriting": "書き込み中 {{rate}}",
@@ -733,13 +709,11 @@ export const nextJa: LocaleDictionary = {
   "next.system.volumeBufferedOf": "バッファ {{size}} / {{limit}}",
   "next.system.noVolumes": "まだ何も書き込まれていません。",
   "next.system.configuredStorage": "設定済みストレージ",
-  "next.system.configuredStorageNote":
-    "エクスポートしたレポートではパスを伏せます",
   "next.system.noStorage": "保存場所はまだ設定されていません。",
   "next.system.storageFallback": "ストレージ",
   "next.settings.panel.general": "一般",
   "next.settings.panel.servers": "プロバイダー",
-  "next.settings.panel.serversNote": "優先順に試行",
+  "next.settings.panel.shares": "SMB共有",
   "next.settings.panel.security": "セキュリティ",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "カテゴリ",
@@ -750,18 +724,10 @@ export const nextJa: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "ジョブ",
   "next.settings.panel.secrets": "シークレット",
   "next.secrets.secret": "シークレット",
-  "next.secrets.note":
-    "値は名前を付けて暗号化して保存され、二度と表示されません。スクリプトの入力は名前でシークレットを参照するため、ここで変更すると参照しているすべてのジョブに反映されます。",
   "next.secrets.name": "名前",
-  "next.secrets.nameHelp":
-    "スクリプトの入力がこのシークレットを選ぶときの名前です。大文字と小文字を区別せず一意です。",
   "next.secrets.nameInvalid":
     "シークレットには 128 バイト以内の名前を付けてください。",
   "next.secrets.value": "値",
-  "next.secrets.valueHelp":
-    "暗号化して保存されます。保存後は二度と表示されません。",
-  "next.secrets.valueKeepHelp":
-    "空欄のままにすると保存済みの値が維持されます。新しい値を入力すると置き換えます。",
   "next.secrets.valueSaved": "保存済み · 空欄で維持",
   "next.secrets.valueRequired": "保存する値を入力してください。",
   "next.secrets.usedBy": "使用元",
@@ -778,7 +744,7 @@ export const nextJa: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "実行履歴",
   "next.settings.panel.watchFolder": "監視フォルダー",
   "next.settings.panel.torrents": "Torrent",
-  "next.settings.panel.torrentsNote": "シードと接続",
+  "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "バックアップ",
   "next.settings.beta": "ベータ",
   "next.settings.unsaved": "未保存の変更",
@@ -788,44 +754,27 @@ export const nextJa: LocaleDictionary = {
   "next.settings.searchOpenPanel": "{{panel}} を開く",
   "next.settings.searchOpenNow": "表示中",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "すべての設定パネルを検索しています。",
   "next.settings.revert": "元に戻す",
+  "next.settings.discard": "破棄",
+  "next.settings.keepEditing": "編集を続ける",
   "next.settings.saveChanges": "変更を保存",
   "next.settings.saved": "保存しました",
   "next.settings.saveFailed": "これらの設定を保存できませんでした。",
   "next.settings.noPanel": "その設定パネルはありません",
-  "next.settings.noPanelBody": "ナビゲーションの設定一覧から選んでください。",
-  "next.settings.loadingBody": "設定を取得しています。",
   "next.settings.nothingHere": "ここで設定する項目はありません",
   "next.settings.noMatch": "「{{search}}」に一致する設定はありません",
-  "next.settings.nothingHereBody": "このパネルにはまだ設定がありません。",
-  "next.settings.noMatchBody":
-    "別の語句を試すか、検索をクリアしてこのページを表示してください。",
   "next.settings.nothingConfigured": "まだ何も設定されていません。",
   "next.general.duplicateAction.accept": "受け入れる",
   "next.general.duplicateAction.warn": "警告",
   "next.general.duplicateAction.pause": "一時停止",
   "next.general.duplicateAction.block": "ブロック",
   "next.general.duplicate.strictActive": "同じリリース(既存)",
-  "next.general.duplicate.strictActiveHelp":
-    "ダウンロード中、または正常に完了した同一の NZB。",
   "next.general.duplicate.strictFailed": "同じリリース(以前に失敗)",
-  "next.general.duplicate.strictFailedHelp":
-    "以前の試行が失敗またはキャンセルされた同一の NZB。",
   "next.general.duplicate.layoutActive": "同じ記事構成(既存)",
-  "next.general.duplicate.layoutActiveHelp":
-    "実行中または完了したジョブと同じ記事を投稿している別の NZB。",
   "next.general.duplicate.layoutFailed": "同じ記事構成(以前に失敗)",
-  "next.general.duplicate.layoutFailedHelp":
-    "失敗した試行と同じ記事を投稿している別の NZB。",
   "next.general.duplicate.articleSet": "重複する記事セット",
-  "next.general.duplicate.articleSetHelp":
-    "weaver が既に見たものとの部分的な重複。",
   "next.general.duplicate.normalizedName": "同じ正規化名",
-  "next.general.duplicate.normalizedNameHelp":
-    "大文字小文字、空白、タグを除くと名前が一致するリリース。",
   "next.general.language": "言語",
-  "next.general.languageHelp": "このブラウザーにのみ適用されます。",
   "next.shell.theme": "テーマ",
   "next.shell.docs": "ドキュメント",
   "next.shell.social": "コミュニティ",
@@ -863,8 +812,6 @@ export const nextJa: LocaleDictionary = {
   "next.general.interface": "インターフェース",
   "next.general.updates": "アップデート",
   "next.general.checkForUpdates": "アップデートを確認",
-  "next.general.checkForUpdatesHelp":
-    "Weaver は 6 時間ごとに新しいリリースを確認します。",
   "next.general.checkNow": "今すぐ確認",
   "next.general.defaultApp": ".nzb ファイルの既定のアプリ",
   "next.general.defaultAppTorrents":
@@ -880,13 +827,14 @@ export const nextJa: LocaleDictionary = {
   "next.general.attempts": "回",
   "next.general.propagationDelay": "伝播待ち時間",
   "next.general.maxConcurrentNzbs": "最大同時 NZB 数",
-  "next.general.maxConcurrentNzbsHelp":
-    "開始から修復、展開、最終完了までの Usenet NZB 数を制限します。すべてのプロバイダーで共有されます。",
   "next.status.wait.nzb_slot": "NZB の空き枠を待機中",
   "next.status.wait.disk_space": "ディスク容量不足",
   "next.status.wait.disk_space_need":
     "ディスク容量不足: {{need}} 必要、空き {{free}}",
   "next.status.wait.disk_space_unread": "ディスクの計測待ち: {{need}} 必要",
+  "next.status.wait.share_unreachable": "共有を待機中",
+  "next.status.wait.share_full": "共有の空き容量がありません",
+  "next.status.wait.share_busy": "共有が使用中です",
   "next.status.wait.disk_too_small": "ディスクが小さすぎます",
   "next.status.wait.disk_too_small_need":
     "ディスクが小さすぎます: {{need}} 必要、容量 {{most}}",
@@ -912,18 +860,12 @@ export const nextJa: LocaleDictionary = {
     "ディスクに書き込み中: {{volume}} に書き込む残り {{left}}",
   "next.attention.slowDisk": "保存先ディスクが低速です: {{rate}} で書き込み中",
   "next.attention.slowDiskUnmeasured": "保存先ディスクが低速です",
-  "next.general.propagationDelayHelp":
-    "すべての記事がサーバーに届くよう、新しい NZB の開始をこの時間だけ保留します。",
   "next.general.seconds": "秒",
   "next.general.srrdb": "SRRDB リリース検索",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "難読化されたアーカイブメンバーについて、CRC32 チェックサムだけを公開 SRRDB インデックスに送り、リリース名を復元します。",
   "next.general.unacceptableExtensions": "許可しない拡張子",
-  "next.general.unacceptableExtensionsHelp":
-    "カンマ区切り。これらのいずれかを含む完了済みダウンロードの扱いは、下の処理で決まります。",
   "next.general.unwantedExtensionAction": "許可しない拡張子の処理",
-  "next.general.unwantedExtensionActionHelp":
-    "一覧にあるファイルはアーカイブとして開かれません。「ジョブを失敗にする」はダウンロードを拒否し、「不要なファイルだけ削除」はそのファイルを削除して残りを一部完了として届けます。",
   "next.general.unwantedExtensionAction.fail": "ジョブを失敗にする",
   "next.general.unwantedExtensionAction.delete": "不要なファイルだけ削除",
   "next.archivePasswords.title": "アーカイブのパスワード",
@@ -935,23 +877,14 @@ export const nextJa: LocaleDictionary = {
   "next.archivePasswords.file": "パスワードファイル",
   "next.archivePasswords.password": "アーカイブのパスワード",
   "next.general.storage": "ストレージ",
-  "next.general.dataDirHelp":
-    "サービスの起動時に決まります。データベースと既定のフォルダーはここにあります。",
   "next.general.workingDir": "作業ディレクトリ",
-  "next.general.workingDirHelp":
-    "後処理の前にダウンロードを組み立てる場所。空欄ならデータディレクトリを使います。",
   "next.general.completeDir": "完了ディレクトリ",
-  "next.general.completeDirHelp":
-    "保存先を指定していないカテゴリには、この中にフォルダーが作られます。",
   "next.general.cleanup": "展開後に後片付け",
-  "next.general.cleanupHelp":
-    "リリースの展開に成功したら、アーカイブと修復ファイルを削除します。",
   "next.general.deleteFailedJobFiles":
     "メンテナンス時に失敗したジョブの不完全なファイルを削除",
   "next.general.historyRetentionDays": "履歴の保持期間（日）",
-  "next.general.historyRetentionDaysHelp":
-    "これより古いエントリは履歴から消えます。ファイルはディスクに残ります。0 にすると履歴を無期限に保持します。",
   "next.general.days": "日",
+  "next.general.forever": "無期限",
   "next.historyArchive.action": "アーカイブ",
   "next.historyArchive.title": "アーカイブ",
   "next.historyArchive.body":
@@ -979,8 +912,6 @@ export const nextJa: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "失敗",
   "next.historyArchive.outcome.NOT_FINISHED": "未完了",
   "next.general.duplicates": "重複",
-  "next.general.duplicatesNote":
-    "新しい NZB が weaver の既知のものと一致したときの動作",
   "next.weekday.mon": "月曜日",
   "next.weekday.tue": "火曜日",
   "next.weekday.wed": "水曜日",
@@ -1017,38 +948,26 @@ export const nextJa: LocaleDictionary = {
   "next.schedules.days": "曜日",
   "next.schedules.action": "動作",
   "next.schedules.label": "ラベル",
-  "next.schedules.empty":
-    "スケジュールはまだありません。Weaver は処理があればいつでもダウンロードします。",
+  "next.schedules.empty": "スケジュールはまだありません。",
   "next.schedules.add": "スケジュールを追加",
   "next.schedules.enabledAria": "{{time}} のスケジュールを有効化",
   "next.schedules.schedule": "スケジュール",
   "next.schedules.remove": "スケジュールを削除",
   "next.schedules.when": "いつ",
-  "next.schedules.daysHelp": "どの曜日も選ばなければ毎日実行します。",
   "next.schedules.whatHappens": "実行内容",
-  "next.schedules.speedLimitHelp": "メビバイト毎秒。",
-  "next.schedules.labelHelp":
-    "任意。表に表示され、2 つのエントリーを 1 つの時間帯として読めるようにします。",
   "next.schedules.labelPlaceholder": "オフピーク開始",
   "next.schedules.enabled": "有効",
   "next.schedules.removeBody":
     "キューは現在の状態のままで、ほかには何も変わりません。",
   "next.categories.nameRequired": "カテゴリには名前が必要です。",
-  "next.categories.note": "保存先が空欄なら完了フォルダー",
   "next.categories.name": "名前",
   "next.categories.destination": "保存先",
   "next.categories.aliases": "別名",
-  "next.categories.empty": "カテゴリはまだありません。下で追加してください。",
+  "next.categories.empty": "カテゴリはまだありません。",
   "next.categories.add": "カテゴリを追加",
   "next.categories.category": "カテゴリ",
   "next.categories.remove": "カテゴリを削除",
-  "next.categories.nameHelp":
-    "キュー、サイドバー、インデクサーでのこのカテゴリの呼び名。",
-  "next.categories.destinationHelp": "空欄にすると {{path}} を使います。",
-  "next.categories.completedFolder": "完了フォルダー",
   "next.categories.namePlaceholder": "<名前>",
-  "next.categories.aliasesHelp":
-    "インデクサーがこの名前の代わりに送る可能性のある名前(カンマ区切り)。",
   "next.categories.removeBody":
     "すでに {{name}} に振り分けられたダウンロードはフォルダーをそのまま保ち、新しいものは完了フォルダーに保存されます。",
   "next.watchFolder.polling": "ポーリング",
@@ -1057,18 +976,10 @@ export const nextJa: LocaleDictionary = {
     "監視をオンにする前にフォルダーを選んでください。",
   "next.watchFolder.saveFailed": "監視フォルダーを保存できませんでした。",
   "next.watchFolder.watching": "監視",
-  "next.watchFolder.watchingHelp":
-    "リアルタイムはファイルシステムのイベントを使い、ポーリングは一定間隔でフォルダーを読み直します。ネットワーク共有には通常ポーリングが必要です。",
   "next.watchFolder.folder": "フォルダー",
-  "next.watchFolder.folderHelp":
-    "ここに置いた .nzb はすべてキューに追加され、別の場所へ移されます。",
   "next.watchFolder.pollInterval": "ポーリング間隔",
   "next.watchFolder.settleTime": "安定待ち時間",
-  "next.watchFolder.settleTimeHelp":
-    "書きかけの NZB をキューに入れないよう、ファイルの変更が止まってから読み込むまでこの時間待ちます。",
   "next.watchFolder.categoryFromSubfolder": "サブフォルダーからカテゴリを設定",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "`watch/tv` 内のファイルは `tv` カテゴリでキューに追加されます。",
   "next.watchFolder.pauseScanning": "スキャンを一時停止",
   "next.watchFolder.lastScan": "前回のスキャン",
   "next.watchFolder.lastScanNote": "{{found}} 件中 {{queued}} 件をキューに追加",
@@ -1106,18 +1017,14 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.type": "種類",
   "next.proxies.endpoint": "エンドポイント",
   "next.proxies.host": "ホスト",
-  "next.proxies.endpointHelp":
-    "`Endpoint = host:port` の行をそのまま貼り付けても使えます。",
   "next.proxies.port": "ポート",
   "next.proxies.timeout": "タイムアウト",
   "next.proxies.enabled": "有効",
-  "next.proxies.storedKeep": "保存済み。空欄のままにすると保持します。",
   "next.proxies.optional": "任意。",
   "next.proxies.privateKey": "秘密鍵",
   "next.proxies.peerPublicKey": "ピアの公開鍵",
   "next.proxies.presharedKey": "事前共有鍵",
   "next.proxies.addresses": "インターフェースアドレス",
-  "next.proxies.addressesHelp": "1 行に 1 つ(例: 10.6.0.2/32)。",
   "next.dns.needsServer": "DNS サーバーを 1 つ以上追加してください。",
   "next.proxies.resolvedBy": "解決するもの",
   "next.dns.who": "応答するもの",
@@ -1134,8 +1041,6 @@ export const nextJa: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC オフ",
   "next.dns.trust.VALIDATE": "DNSSEC オン",
   "next.dns.tooMany": "DNS サーバーは {{count}} 個までです。",
-  "next.dns.orderHelp":
-    "サーバーは上から順に問い合わせます。最大 {{count}} 個です。",
   "next.dns.badAddress":
     "DNS サーバー {{number}} には IP アドレスが必要です。ポートは通常と異なる場合だけ付けます。",
   "next.dns.badUrl":
@@ -1145,20 +1050,10 @@ export const nextJa: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS サーバー {{number}} の TLS 名は有効なホスト名ではありません。",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "保存された DNS サーバーリストとプロファイルです。プロキシ名プロファイルは、アドレスが名前のプロキシを見つけるもので、プロキシのエディターで選びます。各ルートはエディターで選んだ 1 つのルートプロファイルに従います。変更は次の名前解決から適用されます。",
   "next.dns.who.SYSTEM": "システム",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "ホスト",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "このプロキシはホストが名前解決します。チェーン内では、それを運ぶプロキシが解決します。",
   "next.dns.profiles.hostName": "ホスト",
-  "next.dns.whoHelp.SYSTEM":
-    "ホスト自身のリゾルバーが、ほかのプログラムと同じように応答します。",
-  "next.dns.whoHelp.PROXY":
-    "SOCKS5・HTTP・SSH プロキシには名前をそのまま渡します。WireGuard プロキシでは、その DNS サーバーにトンネル経由で問い合わせます。",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver が保存済みリストのサーバーに順番に問い合わせます。",
   "next.dns.list": "サーバーリスト",
   "next.dns.listChoose": "リストを選択",
   "next.dns.listNew": "新しいリスト",
@@ -1166,11 +1061,7 @@ export const nextJa: LocaleDictionary = {
   "next.dns.transit": "経路",
   "next.dns.transit.EGRESS": "出口経由",
   "next.dns.transit.PROXY": "プロキシ経由",
-  "next.dns.transitHelp":
-    "プロキシ経由では、レッグで有効なプロキシの最後のホップを通して問い合わせます。プロキシのないレッグや段は出口から問い合わせます。",
   "next.dns.systemFallback": "プロキシのないレッグではシステムに問い合わせる",
-  "next.dns.systemFallbackHelp":
-    "オフ：直接のレッグや直接のフォールバックがあるルートは、このプロファイルを使えません。",
   "next.dns.systemFallbackOn": "プロキシを使わない所ではシステム",
   "next.dns.routeNeedsWireGuard":
     "ここで検証できるのは WireGuard プロキシの応答だけなので、このルートのすべてのレッグは WireGuard プロキシで終わる必要があり、直接のレッグや直接へのフォールバックは使えません。",
@@ -1215,8 +1106,6 @@ export const nextJa: LocaleDictionary = {
     "DNS プロファイル {{name}} を削除しますか？ルートが従っているプロファイルは削除できません。",
   "next.dns.profiles.nameRequired": "プロファイルに名前を付けてください。",
   "next.dns.profiles.builtIn": "組み込み",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver が保存済みリストのサーバーに、出口から順番に問い合わせます。",
   "next.dns.nameProfiles.deleteBody":
     "DNS プロファイル {{name}} を削除しますか？プロキシが使用中のプロファイルは削除できません。",
   "next.dns.nameProfiles.add": "プロキシ名プロファイルを追加",
@@ -1239,24 +1128,79 @@ export const nextJa: LocaleDictionary = {
   "next.dns.test.ownWire": "この行のプロトコル",
   "next.dns.test.signaturesValidated": "署名を検証済み",
   "next.proxies.tunnelDns": "DNS サーバー",
-  "next.proxies.tunnelDnsHelp":
-    "トンネル自身の DNS サーバーです。1 行に 1 つの IP アドレスを入力します。ルートの DNS プロファイルでプロキシが応答するときに使われます。",
   "next.proxies.tunnelDnsBad":
     "トンネルの DNS サーバーは IP アドレスで指定してください。",
   "next.proxies.dnsProfileNumber": "DNS プロファイル #{{id}}",
   "next.proxies.dnsProfileDetail": "{{name}} で検索",
-  "next.proxies.dnsProfileHelp":
-    "このプロキシのアドレスが名前のとき、その解決に使います。",
   "next.proxies.dnsProfile": "このプロキシの検索方法",
-  "next.proxies.mtuHelp": "空欄なら {{value}} を使います。",
   "next.proxies.keepalive": "キープアライブ",
-  "next.proxies.keepaliveHelp":
-    "空欄なら {{seconds}} 秒を使います。0 でオフになります。",
   "next.proxies.natpmp": "NAT-PMP ポート転送",
   "next.proxies.forwardedPort": "転送ポート",
   "next.proxies.i2pMode": "ルーター",
   "next.proxies.i2pModeExternal": "外部",
   "next.proxies.i2pModeBuiltIn": "内蔵",
+  "next.i2p.shared": "共有 I2P ルーター",
+  "next.i2p.list": "I2P 初期リスト",
+  "next.i2p.outboundOnly": "送信のみ",
+  "next.i2p.issue.unknownSource": "このソースは受け入れられなくなりました",
+  "next.i2p.issue.routeDown": "ルートを利用できません",
+  "next.i2p.issue.name": "名前解決に失敗しました",
+  "next.i2p.issue.noSuchName": "名前が存在しません",
+  "next.i2p.issue.noAddress": "名前にアドレスがありません",
+  "next.i2p.issue.lookupTimedOut": "名前解決がタイムアウトしました",
+  "next.i2p.issue.notValidated": "名前の DNSSEC 検証に失敗しました",
+  "next.i2p.issue.addressRefused": "アドレスが拒否されました",
+  "next.i2p.issue.addressFamily": "有効な IP ファミリーのアドレスがありません",
+  "next.i2p.issue.connect": "接続できませんでした",
+  "next.i2p.issue.certificate": "TLS 証明書が拒否されました",
+  "next.i2p.issue.status": "予期しない HTTP ステータス",
+  "next.i2p.issue.redirected": "リダイレクトが拒否されました",
+  "next.i2p.issue.tooLarge": "ファイルが 512 KiB を超えています",
+  "next.i2p.issue.read": "ファイルを読み取れませんでした",
+  "next.i2p.issue.expired": "SU3 ファイルの有効期限が切れています",
+  "next.i2p.issue.stale": "ルーター記録が古すぎます",
+  "next.i2p.issue.wrongSigner": "SU3 の署名者は信頼されていません",
+  "next.i2p.issue.invalidEnvelope": "SU3 ファイルまたは署名が無効です",
+  "next.i2p.issue.invalidArchive": "reseed アーカイブが無効です",
+  "next.i2p.issue.limit":
+    "アーカイブがサイズまたはレコード数の上限を超えています",
+  "next.i2p.issue.empty": "使用できるルーターレコードがありません",
+  "next.i2p.issue.duplicate": "新しいルーターレコードがありません",
+  "next.i2p.fetchList": "GitHub から署名済みリストを取得",
+  "next.i2p.proposedList": "内蔵の初期リストを使う",
+  "next.i2p.editSources": "HTTPS ソースを編集するかローカル SU3 ファイルを使用",
+  "next.i2p.httpsLines": "HTTPS ソース（1 行に 1 URL）",
+  "next.i2p.dnsHelp":
+    "インポート前に、プロキシとルーターで同じカスタム DNS プロファイルを保存してください。",
+  "next.i2p.signers": "信頼する署名者",
+  "next.i2p.names": "ローカル I2P 名",
+  "next.i2p.nameAdd": "追加",
+  "next.i2p.nameUpdate": "更新",
+  "next.i2p.nameSame": "変更なし",
+  "next.i2p.nameKeptEdited": "編集を保持",
+  "next.i2p.nameKeptRemoved": "削除を保持",
+  "next.i2p.trust":
+    "このファイルを独自に確認しました。すべての取得元と署名者を置き換え、記載された名前を更新します。",
+  "next.i2p.invalid":
+    "1 MiB 以下の有効な UTF-8 JSON リストを選択してください。",
+  "next.i2p.revoke": "取得元と署名者をすべて削除",
+  "next.i2p.routers": "既知のルーター",
+  "next.i2p.sockets": "保存済みソケット上限",
+  "next.i2p.addresses": "I2P アドレス",
+  "next.i2p.reachability": "到達性",
+  "next.i2p.published": "公開",
+  "next.i2p.firewalled": "ファイアウォール内",
+  "next.i2p.endpoint": "公開 IP とポート",
+  "next.i2p.rebind": "現在の経路に再度関連付ける",
+  "next.i2p.relay": "中継",
+  "next.i2p.drain": "停止時の猶予時間",
+  "next.i2p.clearRouters": "既知のルーターを消去",
+  "next.i2p.clearHistory": "ルーター履歴を消去",
+  "next.i2p.resetIdentity": "識別情報とポートをリセット",
+  "next.i2p.status": "状態",
+  "next.i2p.resources": "制限とリソース",
+  "next.i2p.network": "アドレスと到達性",
+  "next.i2p.maintenance": "メンテナンス",
   "next.proxies.i2pTunnels": "I2P トンネル",
   "next.proxies.i2pInboundQuantity": "受信トンネル数",
   "next.proxies.i2pOutboundQuantity": "送信トンネル数",
@@ -1266,14 +1210,12 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "送信ホップ数のばらつき",
   "next.proxies.username": "ユーザー名",
   "next.proxies.password": "パスワード",
-  "next.proxies.sshKeyHelp": "Ed25519 または ML-DSA (ssh-mldsa44-ed25519) 鍵。",
   "next.proxies.passphrase": "鍵のパスフレーズ",
   "next.proxies.connection": "接続",
   "next.proxies.tunnel": "トンネル",
   "next.proxies.credentials": "認証情報",
-  "next.proxies.secretsNote": "シークレットは書き込み専用で保存されます",
   "next.proxies.lastTest": "前回のテスト",
-  "next.proxies.empty": "プロキシはありません。プロバイダーは直接接続します。",
+  "next.proxies.empty": "プロキシはありません。",
   "next.proxies.add": "プロキシを追加",
   "next.proxies.testVia": "テスト",
   "next.proxies.proxy": "プロキシ",
@@ -1315,22 +1257,16 @@ export const nextJa: LocaleDictionary = {
   "next.security.keyNameRequired": "鍵を使うものの名前を付けてください。",
   "next.security.keyCreateFailed": "鍵を作成できませんでした。",
   "next.security.listenAddress": "待ち受けアドレス",
-  "next.security.listenHelp":
-    "Weaver は既定で 127.0.0.1 で応答し、このマシンからしかアクセスできません。すべてのインターフェースで待ち受けるには 0.0.0.0 を使います。次回の再起動で有効になります。",
   "next.security.listenPinnedHelp":
     "weaver の環境変数 {{variable}} で固定されています。デプロイ側で変更してください。",
   "next.security.listenPlaceholder": "{{address}}(既定)",
   "next.security.browserAccess": "ブラウザーからのアクセス",
   "next.security.accessPinnedHelp":
     "weaver の環境変数 {{variable}} で管理されています。",
-  "next.security.accessHelp":
-    "サインインせずに Web インターフェースを使える範囲。",
   "next.security.trustedNetworks": "信頼済みネットワーク",
-  "next.security.trustedNetworksHelp":
-    "1 行に 1 つの CIDR。この範囲内のブラウザーはサインインを省略します。",
+  "next.security.trustedNetworksWarning":
+    "この範囲内のブラウザーはサインインを省略します。",
   "next.security.mcpEnabled": "MCP サーバーを許可",
-  "next.security.mcpEnabledHelp":
-    "API キーを持つエージェントが /mcp でオペレーター スキルの操作を実行できるようにします。",
   "next.security.signIn": "サインイン",
   "next.security.signedInAs": "{{name}} としてサインイン中",
   "next.security.notConfigured": "未設定",
@@ -1342,13 +1278,11 @@ export const nextJa: LocaleDictionary = {
   "next.security.setUpLogin": "ログインを設定",
   "next.security.networkAccess": "ネットワークアクセス",
   "next.security.apiKeys": "API キー",
-  "next.security.keysNote": "作成時に一度だけ表示されます",
   "next.security.name": "名前",
   "next.security.scope": "スコープ",
   "next.security.created": "作成日時",
   "next.security.lastUsed": "最終使用",
-  "next.security.keysEmpty":
-    "API キーはありません。Sonarr、Radarr、NZBGet 互換インターフェースにはそれぞれ 1 つ必要です。",
+  "next.security.keysEmpty": "API キーはありません。",
   "next.security.addKey": "API キーを追加",
   "next.security.never": "なし",
   "next.security.revoke": "取り消す",
@@ -1362,13 +1296,12 @@ export const nextJa: LocaleDictionary = {
   "next.security.repeatPassword": "パスワードの確認",
   "next.security.currentPassword": "現在のパスワード",
   "next.security.newPassword": "新しいパスワード",
+  "next.security.newPasswordWarning":
+    "パスワードを変更するとすべてのセッションがサインアウトされます。",
   "next.security.repeatNewPassword": "新しいパスワードの確認",
   "next.security.newKey": "新しい API キー",
-  "next.security.newKeyNote": "表示されるのは一度だけです",
   "next.security.createKey": "鍵を作成",
   "next.security.key": "鍵",
-  "next.security.scopeHelp":
-    "読み取りはキューを参照、操作は処理の追加と削除、管理は設定の変更ができます。",
   "next.security.keyCreated": "API キーを作成しました",
   "next.security.copied": "コピーしました",
   "next.security.copyFailed":
@@ -1388,7 +1321,6 @@ export const nextJa: LocaleDictionary = {
     "{{name}} をまだ使っているものは、すぐに動作しなくなります。",
   "next.security.thisKey": "この鍵",
   "next.security.checkTitle": "パスワードの確認",
-  "next.security.checkNote": "15分ごとに1回確認します",
   "next.security.checkCancel": "キャンセル",
   "next.security.checkContinue": "続行",
   "next.security.checking": "確認中…",
@@ -1397,8 +1329,6 @@ export const nextJa: LocaleDictionary = {
   "next.security.checkFailed": "パスワードが正しくありません。",
   "next.security.checkUnreachable":
     "パスワードを確認するためにWeaverに接続できませんでした。",
-  "next.security.passwordHelp":
-    "パスワードを変更するとすべてのセッションがサインアウトされます。",
   "next.security.signOutEverywhere": "すべての場所でサインアウト",
   "next.security.signOutEverywhereTitle": "すべてのブラウザをサインアウト",
   "next.security.signOutEverywhereBody":
@@ -1409,19 +1339,11 @@ export const nextJa: LocaleDictionary = {
   "next.security.listenPending":
     "Weaverはまだこのアドレスで待ち受けています。保存したアドレスは次回の再起動で適用されます。",
   "next.security.rememberedNetworks": "ログイン記憶を許可するネットワーク",
-  "next.security.rememberedNetworksHelp":
-    "この範囲のブラウザはサインイン時に「ログイン状態を保持」を使えます。1行に1つのCIDR。空欄ならすべてのクライアントを許可します。",
   "next.security.trustedProxies": "信頼するプロキシ",
-  "next.security.trustedProxiesHelp":
-    "転送ヘッダーはこれらのアドレスまたはCIDRからのみ信頼されます。自分のデプロイで運用するプロキシだけを指定してください。",
   "next.security.thisBrowser": "このブラウザ",
-  "next.security.connectionHelp":
-    "接続のピアアドレスと、そこからweaverが判定したクライアントアドレス。",
   "next.security.headersIgnored": "転送ヘッダーは無視されました。",
   "next.security.unknown": "不明",
   "next.security.draft": "下書き",
-  "next.security.draftHelp":
-    "未保存の変更の解決結果。入力中にweaverが確認します。",
   "next.security.draftResolves":
     "{{networks}}からのログイン記憶、信頼するプロキシ: {{proxies}}。",
   "next.security.anyClient": "すべてのクライアント",
@@ -1455,36 +1377,26 @@ export const nextJa: LocaleDictionary = {
     "履歴から {{count}} 件のダウンロードを復元しました",
   "next.backup.restored.other":
     "履歴から {{count}} 件のダウンロードを復元しました",
-  "next.backup.theDataDirectory": "データディレクトリ",
   "next.backup.archive": "アーカイブ",
-  "next.backup.archiveHelp":
-    "このマシンまたは別のマシンでバックアップが作成した .enc ファイル。",
   "next.backup.noFile": "ファイル未選択",
   "next.backup.chooseFile": "ファイルを選択",
   "next.backup.password": "パスワード",
-  "next.backup.dataDirHelp":
-    "復元したデータベースと状態をこのマシンのどこに書き込むか。",
+  "next.backup.passwordWarning":
+    "アーカイブはこのパスワードで暗号化されます。Weaver では復旧できません。",
   "next.backup.intermediateDir": "中間ディレクトリ",
-  "next.backup.blankUses": "空欄なら {{path}} を使います。",
   "next.backup.readTheArchive": "アーカイブを確認",
-  "next.backup.readTheArchiveHelp":
-    "Weaver はアーカイブを検査し、復元で何が起きるかを実行前に報告します。",
   "next.backup.checking": "確認中…",
   "next.backup.restoreAvailable": "復元可能",
   "next.backup.restoreUnavailable": "復元不可",
   "next.backup.readArchive": "アーカイブを読み込む",
   "next.backup.restore": "復元",
-  "next.backup.restoreHelp":
+  "next.backup.restoreWarning":
     "このマシンの設定、プロバイダー、カテゴリ、履歴をアーカイブの内容で置き換えます。",
   "next.backup.restoreFromArchive": "アーカイブから復元",
-  "next.backup.exportNote": "設定、プロバイダー、カテゴリ、スケジュール、履歴",
-  "next.backup.passwordHelp":
-    "アーカイブはこのパスワードで暗号化されます。Weaver では復旧できません。",
   "next.backup.confirmPassword": "パスワードの確認",
   "next.backup.stagedRestore": "準備済みの復元",
   "next.backup.waitingRestart": "再起動待ち",
   "next.backup.lastAttemptFailed": "前回の試行は失敗しました",
-  "next.backup.restoreNote": "サービスの次回起動時に適用",
   "next.backup.holds": "このアーカイブの内容",
   "next.backup.keyIncompatibleNote": "鍵に互換性がありません",
   "next.backup.taken": "作成日時",
@@ -1516,21 +1428,55 @@ export const nextJa: LocaleDictionary = {
   "next.postProcessing.execution": "実行",
   "next.postProcessing.strictOn": "厳格なセキュリティが有効",
   "next.postProcessing.runScripts": "スクリプトを実行",
-  "next.postProcessing.runScriptsHelp":
-    "オフの場合、weaver はスクリプトを検出しますが実行はしません。",
   "next.postProcessing.concurrency": "同時実行スクリプト数",
-  "next.postProcessing.concurrencyHelp":
-    "すべてのダウンロードとイベントを通じて、同時に実行できるスクリプトの数。1 つのダウンロードのスクリプトはこれまでどおり順番に実行されます。",
   "next.postProcessing.grace": "終了猶予",
   "next.postProcessing.interpreters": "インタープリター",
-  "next.postProcessing.interpretersNote":
-    "空欄ならデーモンの PATH にあるものを使用",
+  "next.scriptRuntime.autoUpdate": "自動更新",
+  "next.scriptRuntime.lineDropped": "{{line}} の提供は終了しました",
+  "next.scriptRuntime.upgrade": "{{version}} にアップグレード",
+  "next.scriptRuntime.error.unreachable":
+    "ダウンロード元に接続できませんでした。",
+  "next.scriptRuntime.error.hostError": "ダウンロード元がエラーを返しました。",
+  "next.scriptRuntime.error.tooLarge":
+    "ダウンロードが Weaver の上限を超えています。",
+  "next.scriptRuntime.error.brokenOff": "ダウンロードが途切れました。",
+  "next.scriptRuntime.error.stalled": "ダウンロードが止まりました。",
+  "next.scriptRuntime.error.listing": "バージョン一覧を読み取れませんでした。",
+  "next.scriptRuntime.error.noRelease":
+    "このマシン用のバージョンはありません。",
+  "next.scriptRuntime.error.notOffered": "そのバージョンは提供されていません。",
+  "next.scriptRuntime.error.mismatch":
+    "ダウンロードが公開ファイルと一致しません。",
+  "next.scriptRuntime.error.archive":
+    "ダウンロードしたアーカイブは使用できません。",
+  "next.scriptRuntime.error.disk":
+    "データディレクトリを読み書きできませんでした。",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "ファイルが 4 MiB を超えています。",
+  "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
+    "SABnzbd、NZBGet、qBittorrent の設定ファイルではありません。",
+  "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
+    "この設定ファイルは別のクライアントのものです。",
+  "next.refusal.CLIENT_CONFIG_INVALID": "設定ファイルを読み取れません。",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID": "パスマッピングが無効です。",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "ファイルが大きすぎます。",
+  "next.refusal.TORRENT_IMPORT_INVALID": "Torrent のファイルを読み取れません。",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "インポートに失敗しました。ログを確認してください。",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST":
+    "インポートのリクエストが無効です。",
+  "next.refusal.REAUTH_REQUIRED": "この操作にはパスワードの再確認が必要です。",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "インストール中または削除中です。",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED":
+    "すでにインストールされています。",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "インストールされていません。",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "そのバージョンは提供されていません。",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "そのバージョンは提供されていません。",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "データディレクトリを読み書きできませんでした。",
   "next.postProcessing.directory": "スクリプトディレクトリ",
-  "next.postProcessing.directoryNote":
-    "デーモン自身のファイルシステムから読み込み",
   "next.postProcessing.directoryLabel": "ディレクトリ",
-  "next.postProcessing.directoryHelp":
-    "スクリプトはここで検出されます。Weaver がアップロード、編集、削除することはありません。",
   "next.postProcessing.change": "変更",
   "next.postProcessing.script": "スクリプト",
   "next.postProcessing.timeout": "タイムアウト",
@@ -1542,28 +1488,17 @@ export const nextJa: LocaleDictionary = {
   "next.postProcessing.moveUp": "上へ移動",
   "next.postProcessing.moveDown": "下へ移動",
   "next.postProcessing.adapter": "アダプター",
-  "next.postProcessing.discoveredEmpty":
-    "スクリプトが見つかりません。スクリプトディレクトリに置いてから更新してください。",
+  "next.postProcessing.discoveredEmpty": "スクリプトが見つかりません。",
   "next.postProcessing.problems": "読み込めなかったスクリプト",
   "next.postProcessing.changeDirTitle": "スクリプトディレクトリを変更",
   "next.postProcessing.changeDirConfirm": "ディレクトリを変更",
   "next.postProcessing.changeDirBody":
     "新しいディレクトリにある同じ名前のファイルが、割り当て済みのスクリプトと同じとは限らないため、すべてのスクリプトジョブがオフになります。保存された内容はすべて残ります。ディスク上のファイルには手を加えません。",
   "next.postProcessing.events": "イベントスクリプトと出力の保持",
-  "next.postProcessing.eventsNote":
-    "1 つのダウンロードのキューイベントは一度に一つずつ実行",
   "next.postProcessing.eventTimeout": "イベントの既定タイムアウト",
-  "next.postProcessing.eventTimeoutHelp":
-    "キュー、スキャン、スケジュール、フィードのスクリプトジョブに独自のタイムアウトがない場合に使われます。",
   "next.postProcessing.fileEventInterval": "ファイルイベントの間隔",
-  "next.postProcessing.fileEventIntervalHelp":
-    "一つのダウンロードでファイルイベントを送る最小間隔。0 は制限なし、-1 は無効です。ダイレクトストアのダウンロードには、スクリプトが調べられるアーカイブファイルがない場合があります。",
   "next.postProcessing.outputRuns": "ダウンロードごとの保持実行数",
-  "next.postProcessing.outputRunsHelp":
-    "各ダウンロード、および各スキャン、スケジュール、フィードごとに保持する最新の実行数です。",
   "next.postProcessing.outputFailedRuns": "失敗した実行を保持",
-  "next.postProcessing.outputFailedRunsHelp":
-    "ダウンロードごとに、その数を超えて保持される失敗した実行数です。失敗をあとから確認できます。",
   "next.postProcessing.outputLoweringDeletes":
     "この値を下げると、保存した時点ですべてのダウンロードの古い実行が削除されます。",
   "next.postProcessing.outputTruncatedChip": "切り詰め",
@@ -1571,23 +1506,16 @@ export const nextJa: LocaleDictionary = {
   "next.postProcessing.kindQueue": "キュー",
   "next.postProcessing.kindScan": "スキャン",
   "next.postProcessing.kindFeed": "フィード",
+  "next.postProcessing.kindRule": "ルール",
   "next.postProcessing.instances": "ジョブ",
-  "next.postProcessing.instancesNote":
-    "全カテゴリ向けのジョブは、カテゴリ固有のものより先に実行されます",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "全カテゴリ向けのジョブは、カテゴリに固有のものがない場合にだけ実行されます",
   "next.postProcessing.noInstances": "ジョブはまだありません。",
   "next.postProcessing.createInstance": "ジョブを追加",
   "next.postProcessing.chooseScript": "スクリプトを選択",
   "next.postProcessing.queueEvent": "キューイベント",
   "next.postProcessing.instanceName": "ジョブ名",
-  "next.postProcessing.instanceNameHelp":
-    "空欄の場合はスクリプト名が使われます。",
   "next.postProcessing.inputs": "入力",
   "next.postProcessing.noInputs": "このジョブには入力がありません。",
   "next.postProcessing.secret": "シークレット",
-  "next.postProcessing.secretLinkHelp":
-    "設定 · スクリプト · シークレットから参照します。スクリプトの実行時に値が渡されますが、ここに表示されることはありません。",
   "next.postProcessing.chooseSecret": "シークレットを選択",
   "next.postProcessing.noSecret": "シークレットなし",
   "next.postProcessing.createSecret": "新しいシークレットを作成…",
@@ -1605,8 +1533,6 @@ export const nextJa: LocaleDictionary = {
     "このジョブには同じ名前の入力がすでにあります。",
   "next.postProcessing.runPolicy": "実行のしかた",
   "next.postProcessing.categories": "カテゴリ",
-  "next.postProcessing.categoriesHelp":
-    "これらのカテゴリのダウンロードに対してだけ実行されます。何も選ばなければ、すべてのカテゴリで実行されます。",
   "next.postProcessing.everyCategory": "すべてのカテゴリ",
   "next.postProcessing.noCategories": "カテゴリが定義されていません",
   "next.postProcessing.runTimes": "実行時刻",
@@ -1614,10 +1540,6 @@ export const nextJa: LocaleDictionary = {
     "このジョブの実行時刻を指定するか、起動時の実行をオンにしてください。",
   "next.postProcessing.runTimeInvalid":
     "{{time}} は時刻ではありません。HH:MM、または毎時の *:MM を使用してください。",
-  "next.postProcessing.runModeHelp":
-    "ブロッキングでは、終了を待ってから先へ進みます。完了を待たない場合は、開始したまま終了を待ちません。",
-  "next.postProcessing.timeoutHelp":
-    "0 は既定値を使います。後処理スクリプトは 1 日、それ以外はイベントの既定タイムアウトです。最長は 7 日です。",
   "next.postProcessing.timeoutDefault": "既定",
   "next.postProcessing.enabledFor": "{{name}} を有効化",
   "next.postProcessing.headerDrift": "入力がスクリプトのヘッダーと一致しません",
@@ -1628,8 +1550,6 @@ export const nextJa: LocaleDictionary = {
     "保存済みの値は維持され、新しい入力は既定値で追加され、ヘッダーが宣言しなくなった入力は削除されます。トリガーは変わりません。",
   "next.postProcessing.reapplied": "{{name}} をヘッダーから再適用しました",
   "next.postProcessing.setUpFromHeader": "ヘッダーからジョブをセットアップ",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "スクリプトのヘッダーが宣言しているトリガーのうち、まだジョブがないものそれぞれにジョブを作成します。",
   "next.postProcessing.setUpDone.one":
     "{{name}} のジョブを {{count}} 件作成しました",
   "next.postProcessing.setUpDone.other":
@@ -1640,35 +1560,31 @@ export const nextJa: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "ジョブを削除",
   "next.postProcessing.deleteBody":
     "ジョブは削除され、フィードへの割り当てもすべて削除されます。スクリプトファイルには手を加えません。",
-  "next.postProcessing.feedGroupNote": "割り当てられたフィードで実行",
+  "next.postProcessing.unconfinedChip": "サンドボックスなし",
+  "next.postProcessing.sandbox": "サンドボックス",
+  "next.postProcessing.sandboxScripts": "スクリプトをサンドボックスで実行",
+  "next.postProcessing.requireSandbox": "サンドボックスを必須にする",
+  "next.postProcessing.sandboxFolders": "追加フォルダー",
   "next.postProcessing.globalScriptsRun": "グローバルスクリプトの実行",
-  "next.postProcessing.globalScriptsRunHelp":
-    "グローバルスクリプトとは、固有のカテゴリを持たないジョブで、カテゴリのスクリプトより先に実行されます。カテゴリにスクリプトがあるダウンロードでも実行するかどうかをここで決めます。",
   "next.postProcessing.globalAlways": "すべてのダウンロードで",
   "next.postProcessing.globalOnlyWithout": "カテゴリにスクリプトがない場合のみ",
   "next.postProcessing.test": "テスト",
   "next.postProcessing.testTitle": "{{name}} をテスト",
-  "next.postProcessing.testNote":
-    "保存されているとおりのジョブを、作り物の入力で一度だけ実行します。スクリプトが要求したことは何も適用されません。",
   "next.postProcessing.testStarting": "テストを開始しています…",
   "next.postProcessing.testRunning": "実行中",
   "next.postProcessing.testGone":
     "デーモンはこのテスト実行をもう保持していません。",
   "next.postProcessing.testInputs": "シミュレートした入力",
-  "next.postProcessing.testInputsNote":
-    "この実行のために作ったもの · ジョブ自身の入力は含みません",
   "next.postProcessing.testArguments": "引数",
   "next.postProcessing.testLog": "実行ログ",
   "next.postProcessing.testLogWaiting":
     "スクリプトはまだ何も出力していません。",
   "next.postProcessing.testLogEmpty": "スクリプトは何も出力しませんでした。",
   "next.postProcessing.testCommands": "スクリプトが要求したこと",
-  "next.postProcessing.testCommandsNote": "いずれも適用されていません",
   "next.postProcessing.testCommandsTruncated":
     "スクリプトはここに表示されている以上のことを要求しました。",
   "next.postProcessing.testAgain": "もう一度実行",
   "next.postProcessing.cancelTest": "テストをキャンセル",
-  "next.scriptRuns.note": "新しい順",
   "next.scriptRuns.finished": "終了日時",
   "next.scriptRuns.trigger": "トリガー",
   "next.scriptRuns.instance": "スクリプトジョブ",
@@ -1703,24 +1619,15 @@ export const nextJa: LocaleDictionary = {
   "next.providers.connections": "接続数",
   "next.providers.transport": "通信方式",
   "next.providers.role": "役割",
-  "next.providers.empty":
-    "プロバイダーはまだありません。追加するとダウンロードを開始できます。",
+  "next.providers.empty": "プロバイダーはまだありません。",
   "next.providers.add": "プロバイダーを追加",
   "next.providers.enabledAria": "{{host}} 有効",
   "next.providers.connection": "接続",
   "next.providers.port": "ポート",
   "next.providers.username": "ユーザー名",
   "next.providers.password": "パスワード",
-  "next.providers.passwordKeep":
-    "保存済みのパスワードを使う場合は空欄のままにします。",
   "next.providers.enabled": "有効",
-  "next.providers.killSwitchHelp":
-    "このプロバイダーを無効のまま、接続テストなしで、外に出る経路のない状態で保存します。ネットワークでルートを設定してから、ここで有効にしてください。",
-  "next.providers.priority": "優先度",
-  "next.providers.priorityHelp":
-    "小さい数値が優先され、同じ数値のプロバイダーは帯域を共有します。上位グループがその記事を提供できない場合にのみ下位グループを使用します。接続が使用中でも下位には切り替わりません。",
-  "next.providers.backfillServerHelp":
-    "メインサーバーにない記事の補完にのみ使われます。メインサーバーが停止しているときや認証情報を拒否したときには使われません。",
+  "next.providers.priority": "優先度（小さい順）",
   "next.providers.retention": "保持期間",
   "next.providers.days": "日",
   "next.providers.unlimitedSpeed": "速度無制限",
@@ -1746,7 +1653,7 @@ export const nextJa: LocaleDictionary = {
   "next.providers.usedSoFar": "これまでの使用量: {{size}}。",
   "next.rss.accept": "受け入れ",
   "next.rss.reject": "拒否",
-  "next.rss.sizeHelp": "バイト単位。空欄は無制限です。",
+  "next.rss.match": "照合",
   "next.rss.sizeHelpValue": "バイト単位 — {{size}}。",
   "next.rss.everyHours.one": "1 時間ごと。",
   "next.rss.everyHours.other": "{{count}} 時間ごと。",
@@ -1782,19 +1689,16 @@ export const nextJa: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "間隔",
   "next.rss.lastPoll": "最終取得",
-  "next.rss.feedsEmpty":
-    "フィードがありません。追加すると weaver がインデクサーの検索を監視します。",
+  "next.rss.feedsEmpty": "フィードがありません。",
   "next.rss.addFeed": "フィードを追加",
   "next.rss.poll": "取得",
-  "next.rss.rules": "ルール",
-  "next.rss.rulesNote": "順に適用、最初に一致したものが優先",
+  "next.rss.rules": "フィードのルール",
   "next.rss.feed": "フィード",
   "next.rss.action": "動作",
   "next.rss.order": "順序",
   "next.rss.titleMatches": "タイトル一致",
   "next.rss.filesInto": "振り分け先",
-  "next.rss.rulesEmpty":
-    "ルールがありません。フィードが報告するアイテムはすべて受け入れられます。",
+  "next.rss.rulesEmpty": "ルールがありません。",
   "next.rss.addRule": "ルールを追加",
   "next.rss.anything": "すべて",
   "next.rss.recentlySeen": "最近確認したアイテム",
@@ -1804,47 +1708,25 @@ export const nextJa: LocaleDictionary = {
   "next.rss.decisionColumn": "判定",
   "next.rss.size": "サイズ",
   "next.rss.seen": "確認日時",
-  "next.rss.seenEmpty":
-    "まだ何もありません。フィードを取得するとここにアイテムが表示されます。",
+  "next.rss.seenEmpty": "まだ何もありません。",
   "next.rss.clearHistory": "履歴を消去",
-  "next.rss.urlHelp": "インデクサーの RSS または Newznab 検索 (API キー付き)。",
   "next.rss.enabled": "有効",
-  "next.rss.killSwitchHelp":
-    "このフィードを無効のまま、外に出る経路のない状態で保存します。ネットワークでルートを設定してから、ここで有効にしてください。",
   "next.rss.pollInterval": "取得間隔",
   "next.rss.defaultCategory": "既定のカテゴリ",
-  "next.rss.defaultCategoryHelp":
-    "ルールで上書きされない場合に、受け入れたアイテムを振り分けるカテゴリ。",
   "next.rss.feedScripts": "フィードスクリプト",
-  "next.rss.feedScriptsHelp":
-    "このフィードが実行するフィードジョブを、この順序で並べます。何もなければ、このフィードではスクリプトは実行されません。",
   "next.rss.attachScript": "フィードジョブを割り当て",
-  "next.rss.noFeedInstances":
-    "フィードジョブはまだありません。「スクリプト」で作成してください。",
+  "next.rss.noFeedInstances": "フィードジョブはまだありません。",
   "next.rss.defaultMetadata": "既定のメタデータ",
-  "next.rss.defaultMetadataHelp":
-    "1 行に 1 つの キー = 値。このフィードがキューに追加するすべてのアイテムに付加されます。",
   "next.rss.credentials": "認証情報",
-  "next.rss.credentialsNote": "任意 · 書き込み専用で保存",
   "next.rss.username": "ユーザー名",
   "next.rss.password": "パスワード",
-  "next.rss.passwordStored": "保存済み。そのまま使う場合は空欄にします。",
   "next.rss.forgetPassword": "保存済みのパスワードを削除",
-  "next.rss.orderHelp": "小さい数値から先に試します。",
-  "next.rss.titleMatchesHelp": "正規表現。空欄はすべてのタイトルに一致します。",
   "next.rss.feedCategories": "フィードのカテゴリ",
-  "next.rss.feedCategoriesHelp":
-    "インデクサーが付けるカテゴリをカンマ区切りで。空欄はすべてに一致します。",
   "next.rss.minSize": "最小サイズ",
   "next.rss.maxSize": "最大サイズ",
   "next.rss.fileInto": "振り分け先",
-  "next.rss.fileIntoHelp":
-    "このルールが受け入れたアイテムについて、フィードの既定カテゴリを上書きします。",
   "next.rss.metadata": "メタデータ",
-  "next.rss.metadataHelp":
-    "1 行に 1 つの キー = 値。このルールが受け入れたアイテムに付加されます。",
   "next.rss.pollAll": "すべて取得",
-  "next.rss.newFeed": "新しいフィード",
   "next.rss.removeFeed": "フィードを削除",
   "next.rss.editRule": "ルールを編集",
   "next.rss.rule": "ルール",
@@ -1867,8 +1749,6 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "保存時に削除されます",
   "next.proxies.storedCleared":
     "保存すると保存済みの値は削除されます。置き換える場合は新しい値を入力してください。",
-  "next.proxies.typeLocked":
-    "プロファイルの種類は変更できません。別の種類を使うには新しいプロファイルを追加してください。",
   "next.inspector.removeFailed": "このダウンロードを削除できませんでした。",
   "next.schedules.pauseWatchFolder": "監視フォルダーのスキャンを一時停止",
   "next.schedules.resumeWatchFolder": "監視フォルダーのスキャンを再開",
@@ -1901,10 +1781,7 @@ export const nextJa: LocaleDictionary = {
     "帯域の配分: Usenet {{usenet}}%、Torrent {{torrent}}%",
   "next.schedules.splitLifted": "帯域の配分: 解除",
   "next.schedules.profile": "ハードウェアプロファイル",
-  "next.schedules.profileHelp":
-    "次のプロファイルルールまで適用されます。このマシンで実行できるプロファイルだけが表示されます。",
   "next.system.kernels": "カーネル",
-  "next.system.kernelsNote": "高速な順 · 強調表示が使用中",
   "next.system.kernelLadder": "このライブラリが選択できるカーネル（高速な順）",
   "next.system.kernelPinned": "{{variable}} で固定",
   "next.system.kernel.yencDecode": "yEnc デコード",
@@ -1944,15 +1821,12 @@ export const nextJa: LocaleDictionary = {
   "next.firstRun.stepPerformance": "パフォーマンス",
   "next.firstRun.stepDone": "完了",
   "next.firstRun.skipSetup": "セットアップをスキップ",
+  "next.firstRun.skip": "スキップ",
   "next.firstRun.back": "戻る",
   "next.firstRun.continue": "続行",
   "next.firstRun.saving": "保存中…",
   "next.firstRun.provider.title": "Usenet プロバイダーに接続",
-  "next.firstRun.provider.body":
-    "Weaver はプロバイダーのニュースサーバーからダウンロードします。サーバーアドレス、ポート、ログイン情報は、プロバイダーの案内メールまたはアカウントページに記載されています。",
   "next.firstRun.provider.tls": "暗号化接続 (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "ほぼすべてのプロバイダーが対応しています。通常のポートは TLS ありで 563、なしで 119 です。",
   "next.providers.certFingerprint":
     "SHA-256 フィンガープリント: {{fingerprint}}",
   "next.providers.certIssuedFor":
@@ -1975,14 +1849,195 @@ export const nextJa: LocaleDictionary = {
   "next.firstRun.folders.saveFailed":
     "フォルダーを保存できませんでした: {{message}}",
   "next.firstRun.categories.title": "カテゴリ",
-  "next.firstRun.categories.body":
-    "カテゴリを使うと、そのダウンロード専用のフォルダーが用意されます。Weaver にダウンロードを送るアプリは、通常 tv や movies などのカテゴリを指定します。",
   "next.firstRun.categories.remove": "{{name}} を削除",
   "next.firstRun.categories.saveFailed":
     "カテゴリを保存できませんでした: {{message}}",
+  "next.firstRun.import.title": "インポート",
+  "next.firstRun.import.limits": "速度制限",
+  "next.firstRun.import.torrentSettings": "Torrent の設定",
+  "next.firstRun.import.alreadyAdded": "追加済み",
+  "next.firstRun.import.added": "追加しました",
+  "next.firstRun.import.notAFolder": "フォルダーではありません",
+  "next.firstRun.import.scriptNotValid": "無効",
+  "next.firstRun.import.scriptAmbiguous": "複数のスクリプト",
+  "next.firstRun.import.pathMapFrom":
+    "クライアントのフォルダーを「..」を含まない完全なパスで入力してください。",
+  "next.firstRun.import.alreadySet": "設定済み",
+  "next.firstRun.import.addScripts": "インポートしたスクリプトを追加",
+  "next.firstRun.import.skip.queueOrHistory": "キューと履歴",
+  "next.firstRun.import.skip.ownInterface": "Web インターフェースと API",
+  "next.firstRun.import.skip.notification": "通知",
+  "next.firstRun.import.skip.noPlanField": "対応する設定なし",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "対応するスクリプトトリガーなし",
+  "next.firstRun.import.skip.incomplete": "不完全な項目",
+  "next.firstRun.import.skip.ignoredByClient": "クライアントで未使用",
+  "next.firstRun.import.skip.notASetting": "設定ではありません",
+  "next.firstRun.import.skip.unknownKey": "不明な設定",
+  "next.firstRun.import.skip.unsupportedValue": "対応していない値",
+  "next.firstRun.import.setting.listenPort": "待受ポート",
+  "next.firstRun.import.setting.ratioLimit": "共有比の上限",
+  "next.firstRun.import.setting.seedingLimit": "シード時間の上限(分)",
+  "next.firstRun.import.setting.inactiveSeedingLimit":
+    "非稼働シード時間の上限(分)",
+  "next.firstRun.import.setting.limitAction": "上限到達時の動作",
+  "next.firstRun.import.setting.limitMatch": "到達すべき上限",
+  "next.firstRun.import.skip.externalCommand": "外部コマンド",
+  "next.firstRun.import.skip.noWeaverSetting": "Weaver に設定なし",
+  "next.firstRun.import.refused.SERVER_NOT_VALID":
+    "Weaver はこのサーバーの設定を使用できません。",
+  "next.firstRun.import.refused.FOLDER_MISSING":
+    "フォルダーがこのサーバーにありません。",
+  "next.firstRun.import.refused.NOT_A_FOLDER":
+    "パスがフォルダーではありません。",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE":
+    "フォルダーを読み取れません。",
+  "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
+    "Weaver が使うスクリプトフォルダーは 1 つだけで、別のフォルダーが保存されました。",
+  "next.firstRun.import.refused.FOLDER_ALREADY_SET":
+    "Weaver には別のフォルダーが設定されており、それを維持しました。",
+  "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
+    "Weaver はこのカテゴリ名を使用できません。",
+  "next.firstRun.import.refused.SCRIPT_MISSING":
+    "スクリプトがスクリプトフォルダーにありません。",
+  "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
+    "スクリプトフォルダーにこの名前のスクリプトが {{candidates}} 個あります。",
+  "next.firstRun.import.refused.SCRIPT_NOT_VALID":
+    "Weaver はこのスクリプトを使用できません。",
+  "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
+    "どのキューイベントでスクリプトを実行するかが設定に書かれていません。",
+  "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
+    "スクリプトジョブのトリガーは 1 つだけで、このジョブは別のトリガーで追加されました。",
+  "next.firstRun.import.refused.LISTEN_PORT_PINNED":
+    "待受ポートは環境で設定されています。",
+  "next.firstRun.import.invalid.NOT_BASE64":
+    "ファイルが正しく届きませんでした。",
+  "next.firstRun.import.invalid.NOT_UTF8":
+    "ファイルが UTF-8 テキストではありません。",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "長すぎる行があります。",
+  "next.firstRun.import.invalid.NEWER_VERSION":
+    "ファイルはクライアントの新しいバージョンのものです。",
+  "next.firstRun.import.invalid.MALFORMED":
+    "有効な設定ファイルではありません。",
+  "next.firstRun.import.invalid.SECTION_TOO_DEEP":
+    "セクションの入れ子が深すぎます。",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "長すぎる名前があります。",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS": "ファイルの設定が多すぎます。",
+  "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
+    "ほかの値を参照する値が長くなりすぎます。",
+  "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
+    "カテゴリファイルが有効な JSON ではありません。",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
+    "ファイルのサーバーが多すぎます。",
+  "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
+    "ファイルのカテゴリが多すぎます。",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
+    "ファイルのスクリプトが多すぎます。",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
+    "ファイルのスクリプトオプションが多すぎます。",
+  "next.firstRun.import.atLine": "{{line}} 行目: {{reason}}",
+  "next.torrentImport.title": "インポート",
+  "next.torrentImport.pathMap": "パスマッピング",
+  "next.torrentImport.usable": "使用可能",
+  "next.torrentImport.notMapped": "マッピングなし",
+  "next.torrentImport.finalNotKnown": "最終フォルダー不明",
+  "next.torrentImport.categoryUnknown": "Weaver にありません",
+  "next.torrentImport.noMetadata": "メタデータなし",
+  "next.torrentImport.unfinishedNames": "名前を変更するファイル: {{count}}",
+  "next.torrentImport.goalMet": "目標達成: {{action}}",
+  "next.torrentImport.selected": "選択中",
+  "next.torrentImport.selectNone": "選択を解除",
+  "next.torrentImport.progress": "{{done}} / {{total}}",
+  "next.torrentImport.none":
+    "このフォルダーに .fastresume ファイルはありません",
+  "next.torrentImport.fileUnreadable":
+    "ファイルを読み取れません。フォルダーを選び直してください。",
+  "next.torrentImport.pathMapFrom":
+    "qBittorrent のフォルダーを「..」を含まない完全なパスで入力してください。",
+  "next.torrentImport.pathMapTo":
+    "このサーバー上のフォルダーを「..」を含まない完全なパスで入力してください。",
+  "next.torrentImport.invalid.NOT_BENCODE":
+    "qBittorrent のファイルではありません。",
+  "next.torrentImport.invalid.NOT_A_DICTIONARY":
+    "ファイルに Torrent のデータがありません。",
+  "next.torrentImport.invalid.TOO_DEEP": "ファイルの入れ子が深すぎます。",
+  "next.torrentImport.invalid.TOO_MANY":
+    "ファイルの項目数が Weaver の読み取れる数を超えています。",
+  "next.torrentImport.invalid.MISSING_KEY": "ファイルに足りない値があります。",
+  "next.torrentImport.invalid.WRONG_TYPE": "ファイルに型の誤った値があります。",
+  "next.torrentImport.invalid.NOT_UTF8":
+    "ファイルに UTF-8 ではないテキストがあります。",
+  "next.torrentImport.invalid.INVALID_VALUE": "ファイルに無効な値があります。",
+  "next.torrentImport.invalid.INFO_HASH_MISMATCH":
+    ".fastresume ファイルと .torrent ファイルが別々の Torrent のものです。",
+  "next.torrentImport.refused.STILL_REMOVING":
+    "Weaver はまだこの Torrent を削除しています。",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "フォルダーに対応するパスマッピングがありません。",
+  "next.torrentImport.refused.FINAL_NOT_MAPPED":
+    "最終フォルダーに対応するパスマッピングがありません。",
+  "next.torrentImport.refused.FOLDER_MISSING":
+    "フォルダーがこのサーバーにありません。",
+  "next.torrentImport.refused.NOT_A_FOLDER": "パスがフォルダーではありません。",
+  "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
+    "Weaver が認識できない優先度のファイルがあります。",
+  "next.torrentImport.refused.INVALID_NAME":
+    "Weaver が使用できない名前のファイルがあります。",
+  "next.torrentImport.refused.NAME_TAKEN":
+    "ファイルの名前を変更できません: その名前は使われています。",
+  "next.torrentImport.refused.LINKED_PATH":
+    "名前を変更するファイルがリンクされたフォルダーにあります。",
+  "next.torrentImport.refused.SHARED_FILE":
+    "名前を変更するファイルを別の Torrent が使用しています。",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "ファイルの名前を変更できませんでした。",
+  "next.torrentImport.refused.EXECUTABLE_FILE":
+    "設定で拒否されている実行可能ファイルが含まれています。",
+  "next.torrentImport.refused.UNNAMED": "Torrent に名前がありません。",
+  "next.torrentImport.refused.FILES_LEAVING":
+    "ファイルは別の Torrent とともに削除中です。",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "Torrent はオフになっています。",
+  "next.torrentImport.refused.INVALID_TORRENT": "Torrent が無効です。",
+  "next.torrentImport.refused.STOPPING": "Weaver は停止中です。",
+  "next.torrentImport.refused.FAILED":
+    "インポートに失敗しました。ログを確認してください。",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED":
+    "再度サインインしてください。",
+  "next.torrentImport.access.INVALID_API_KEY": "API キーが無効です。",
+  "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
+    "ブラウザーのセッションを確認できませんでした。ページを再読み込みしてください。",
+  "next.torrentImport.access.FORBIDDEN": "管理者権限が必要です。",
+  "next.firstRun.import.schedule.serverOn": "サーバーをオンにする",
+  "next.firstRun.import.schedule.serverOff": "サーバーをオフにする",
+  "next.firstRun.import.schedule.everyHour": "毎時 :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "すべて再開",
+  "next.firstRun.import.schedule.scanWatchFolder": "監視フォルダーをスキャン",
+  "next.firstRun.import.schedule.removeFailed":
+    "失敗したダウンロードとそのファイルを削除",
+  "next.firstRun.import.schedule.removeCompleted":
+    "完了したダウンロードを履歴から削除",
+  "next.firstRun.import.schedule.fetchFeeds": "RSS フィードを取得",
+  "next.firstRun.import.schedule.noWeaverAction": "Weaver に該当する操作なし",
+  "next.firstRun.import.schedule.serverNotSaved": "サーバー未追加",
+  "next.firstRun.import.schedule.scriptNotValid": "スクリプトが無効",
+  "next.firstRun.import.schedule.scriptAmbiguous": "複数のスクリプト",
+  "next.firstRun.import.schedule.scriptMissing": "スクリプトがありません",
+  "next.firstRun.import.refused.NO_WEAVER_ACTION":
+    "Weaver にはこれを行う操作がありません。",
+  "next.firstRun.import.refused.SERVER_NOT_SAVED":
+    "サーバーが Weaver に保存されていません。",
+  "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
+    "ファイルのスケジュールが多すぎます。",
+  "next.firstRun.interests.title": "何に興味がありますか?",
+  "next.firstRun.network.title": "プロキシ、VPN、ルート",
+  "next.firstRun.trackers.title": "プライベートトラッカー",
+  "next.firstRun.gate.now": "今すぐ設定",
+  "next.firstRun.addAnother": "さらに追加",
+  "next.firstRun.torrentImport.title": "Torrent をインポート",
+  "next.firstRun.scripts.saveFailed":
+    "スクリプトを保存できませんでした: {{message}}",
   "next.firstRun.done.title": "準備が整いました",
-  "next.firstRun.done.body":
-    "NZB を追加すると最初のダウンロードが始まります。ここでの設定は後から設定画面で変更できます。",
   "next.firstRun.done.providers": "プロバイダー",
   "next.firstRun.done.noProvider":
     "まだありません。ダウンロードする前に設定で追加してください。",
@@ -1992,17 +2047,9 @@ export const nextJa: LocaleDictionary = {
     "セットアップを完了できませんでした: {{message}}",
   "next.performance.title": "パフォーマンス",
   "next.performance.profile": "ハードウェアプロファイル",
-  "next.performance.body":
-    "Weaver がこのマシンをどれだけ使ってよいかを選びます。このマシンで実行できないプロファイルは表示されません。",
   "next.performance.efficient": "省リソース",
   "next.performance.balanced": "バランス",
   "next.performance.performance": "パフォーマンス",
-  "next.performance.efficientBody":
-    "最小のフットプリント。小型ボードや、他の作業と共有するマシン向けです。",
-  "next.performance.balancedBody":
-    "デスクトップや家庭用サーバーでの標準的な選択です。",
-  "next.performance.performanceBody":
-    "最も広い上限。メモリとコアに余裕のある大型マシン向けです。",
   "next.performance.recommendedTag": "推奨",
   "next.performance.factDecodeMemory": "7z デコードメモリ {{size}}",
   "next.performance.factThreads":
@@ -2010,8 +2057,6 @@ export const nextJa: LocaleDictionary = {
   "next.performance.factDownloads": "同時ダウンロード最大 {{count}} 件",
   "next.performance.detected":
     "このマシンへの推奨: RAM {{memory}}、{{cores}} コア。",
-  "next.performance.timing":
-    "変更は次に始まるダウンロードや展開から適用されます。実行中の処理は開始時の設定のまま完了します。",
   "next.performance.notConfirmed": "推奨プロファイルで動作中です（未確認）。",
   "next.performance.scheduled":
     "スケジュールにより現在 {{profile}} プロファイルが適用されています。スケジュールルールが適用されていないときは、選択したプロファイルが使われます。",
@@ -2060,11 +2105,7 @@ export const nextJa: LocaleDictionary = {
   "next.schedules.trackQuota": "使用量の計測",
   "next.schedules.trackServers": "サーバー",
   "next.schedules.trackOneShot": "単発アクション",
-  "next.schedules.scriptTimeHelp":
-    "現地時刻。HH:MM、または毎時を表す *:MM。複数指定はカンマで区切ります。",
   "next.schedules.runAtStartup": "起動時にも実行",
-  "next.schedules.trackNote": "現地時刻 · グループ内の次のルールまで有効",
-  "next.schedules.oneShotNote": "現地時刻 · その都度一度だけ実行",
   "next.schedules.deleteFilesOf": "{{kind}}: ファイルも削除",
   "next.schedules.hourly": "毎時",
   "next.schedules.minute": "毎時の実行分",
@@ -2076,17 +2117,6 @@ export const nextJa: LocaleDictionary = {
   "next.schedules.pruneCompleted": "完了",
   "next.schedules.pruneCancelled": "キャンセル",
   "next.schedules.deleteFiles": "ファイルも削除",
-  "next.schedules.oneShotHelp": "停止中の実行はスキップします。",
-  "next.schedules.multipleTimesHelp":
-    "任意。カンマ区切り。上の単一時刻を置き換えます。",
-  "next.schedules.pauseAllHelp":
-    "ダウンロード、フォルダースキャン、RSS を停止します。再開で解除されます。後処理は続行します。",
-  "next.schedules.postHelp":
-    "実行中の作業は完了し、新しい検証、修復、展開、移動、スクリプトは再開まで待機します。",
-  "next.schedules.serverHelp":
-    "接続テストなしで有効状態を保存し、全サーバーの接続を再読み込みします。",
-  "next.schedules.quotaHelp":
-    "計測対象外の通信量は統計に残りますが、上限には計上されません。設定済みの上限は変わりません。",
   "next.schedules.pruneWarning": "完了履歴の削除は重複防止も解除します。",
   "next.schedules.pruneFilesWarning":
     "完了ファイルの削除は出力フォルダーも削除します。",
@@ -2094,17 +2124,11 @@ export const nextJa: LocaleDictionary = {
   "next.backup.customPath": "カスタム保存パス",
   "next.backup.saveStorage": "保存パスを保存",
   "next.backup.automatic": "自動バックアップ",
-  "next.backup.retention":
-    "現在のバージョンを3件、前のバージョンを1件保持します。手動バックアップは削除するまで保持されます。",
   "next.backup.verifyAccountPassword":
     "続行するにはアカウントのパスワードを確認してください。アーカイブの暗号化キーではなく、ログイン用のパスワードです。",
   "next.backup.autoEnabled": "自動バックアップを有効化",
   "next.backup.dailyTime": "毎日の時刻（現地時間）",
   "next.backup.autoKey": "自動バックアップキー",
-  "next.backup.keyPresent":
-    "キーは保存済みです。変更する場合は新しいキーを入力してください。",
-  "next.backup.keyAbsent":
-    "有効化する前に空白以外で8文字以上のキーを設定してください。",
   "next.backup.clearKey": "自動バックアップキーを削除",
   "next.backup.nextRun": "次回実行",
   "next.backup.notScheduled": "予定なし",
@@ -2128,6 +2152,7 @@ export const nextJa: LocaleDictionary = {
   // Networking
   "next.networking.saved": "保存しました",
   "next.networking.killSwitch": "キルスイッチ",
+  "next.networking.killSwitchNew": "キルスイッチをオンにして、無効のまま保存",
   "next.networking.requestFailed": "リクエストに失敗しました",
   "next.networking.loadFailed": "ネットワーク設定を読み込めませんでした",
   "next.networking.retry": "再試行",
@@ -2264,8 +2289,48 @@ export const nextJa: LocaleDictionary = {
     "I2P プロキシを使えるのは Torrent 経路だけです。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
+  "next.i2p.fetch.unreachable":
+    "送信ルートから I2P 初期リストに到達できませんでした。",
+  "next.i2p.fetch.notPublished": "I2P 初期リストは公開されていません。",
+  "next.i2p.fetch.status":
+    "I2P 初期リストのホストが予期しない HTTP ステータスを返しました。",
+  "next.i2p.fetch.signature": "I2P 初期リストの署名検証に失敗しました。",
+  "next.i2p.fetch.older":
+    "提供された I2P 初期リストは、この Weaver がすでに確認したものより古いものです。",
+  "next.i2p.conflict.changeInProgress":
+    "別の I2P ルーターの変更をまだ適用中です。完了してからもう一度お試しください。",
+  "next.i2p.conflict.stopping":
+    "I2P ルーターを停止しています。Weaver の再起動後にもう一度お試しください。",
+  "next.i2p.route.noPath":
+    "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",
+  "next.i2p.route.pathsDiffer":
+    "内蔵 I2P を使うすべてのプロキシには、同じ経路で到達する必要があります。",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "公開エンドポイントを見つけるには、有効な出口上の直接経路が必要です。",
+  "next.i2p.route.listenPortDiffers":
+    "直接経路では、待ち受けポートを公開エンドポイントのポートにする必要があります。",
+  "next.i2p.route.endpointNotPublic":
+    "公開エンドポイントは、特権ポート以外のポートを持つ公開アドレスにしてください。",
+  "next.i2p.route.pathDisabled":
+    "内蔵 I2P 経路の出口、またはその経路上のプロキシが無効か削除されています。",
+  "next.i2p.route.exitUnfit":
+    "内蔵 I2P 経路の最後のプロキシでは公開エンドポイントを運べません。",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P ルーターの DNS プロファイルでプロキシのアドレスを見つけられません。",
+  "next.i2p.route.endpointMissing":
+    "公開するリレーには公開エンドポイントが必要です。",
+  "next.i2p.route.endpointStale":
+    "公開エンドポイントは別の経路用に保存されています。",
+  "next.i2p.route.familyDiffers":
+    "公開エンドポイントのアドレスファミリーがリレーのものと異なります。",
+  "next.i2p.route.firewalled":
+    "ファイアウォール内のルーターはリレーを公開できません。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "この Weaver には内蔵の I2P ルーターがありません。",
+    "この経路では内蔵 I2P ルーターを利用できません。",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "内蔵 I2P を使うすべてのプロキシで、出口、プロキシチェーン、起動時の DNS プロファイルを統一してください。",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS ソースを受け入れる前に、I2P ルーターの DNS プロファイルを選択してください。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P プロキシは認証情報を受け付けません。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2353,6 +2418,8 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrent テストを実行できるのは Torrent のルートだけです。",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrent はオフです。",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "速度テストはクリアネットに接続しますが、このルートは I2P にしか届きません。",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "少なくとも 1 つのレグを有効にしてください。",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2450,14 +2517,10 @@ export const nextJa: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} 接続",
   "next.networking.flow.holding.other": "{{count}} 接続",
   "next.networking.flow.parked": "{{count}} 保留",
-  "next.networking.flow.expandGroup":
-    "レッグを見るには送信グループを開いてください。",
   "next.networking.flow.noLegs":
     "ルートを見るにはサーバーかフィードを追加してください。",
   "next.networking.flow.waiting": "ライブ計測を待っています",
   "next.networking.flow.emptyTitle": "まだ表示するものがありません",
-  "next.networking.flow.emptyBody":
-    "接続の出口を見るにはサーバーか RSS フィードを追加してください。",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} 接続中 · {{opening}} 接続処理中 · 目標 {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "宛先の固定",
@@ -2479,13 +2542,10 @@ export const nextJa: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "{{name}} を削除しますか？使用しているルートを先に変更する必要があります。",
   "next.networking.egress.section": "送信",
-  "next.networking.egress.newNote": "接続がこのマシンを出る場所",
   "next.networking.egress.empty": "送信インターフェースはまだありません。",
   "next.networking.egress.name": "名前",
   "next.networking.egress.bindingColumn": "バインド / 現在のアドレス",
   "next.networking.egress.binding": "バインド",
-  "next.networking.egress.bindingHelp":
-    "名前付きインターフェースか、1つの送信元アドレスにバインドします。",
   "next.networking.egress.health": "状態",
   "next.networking.egress.limit": "上限",
   "next.networking.egress.interface": "インターフェース",
@@ -2528,7 +2588,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.offForceBody":
     "すべての Torrent が強制的にキャンセルされ、プライベートトラッカーでヒットアンドランになる可能性があります。",
   "next.torrents.offStopNow": "すべての Torrent 処理を今すぐ停止",
-  "next.torrents.offStopNowNote": "すべての Torrent がすぐに停止します。",
+  "next.torrents.offStopNowWarning": "すべての Torrent がすぐに停止します。",
   "next.torrents.stopNow": "今すぐ停止",
   "next.torrents.finishAllForced":
     "強制中の Torrent、またはシード上限のない Torrent は「今すぐ停止」までシードを続けます。",
@@ -2542,31 +2602,24 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.sslPortRandom": "ランダム",
   "next.torrents.encryption": "暗号化",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "DHT ネットワーク上のピアを探します。オフの場合、トラッカールールに関係なくどの Torrent も使いません。",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "接続中のピアとピア一覧を交換します。オフの場合、トラッカールールに関係なくどの Torrent も使いません。",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "ローカルネットワーク内のピアを探します。オフの場合、トラッカールールに関係なくどの Torrent も使いません。",
   "next.torrents.offGlobally": "全体でオフ",
   "next.torrents.encryptionOff": "オフ",
   "next.torrents.encryptionAllowed": "許可",
   "next.torrents.encryptionPreferred": "優先",
   "next.torrents.encryptionAlways": "常に",
   "next.torrents.maxActiveDownloads": "最大稼働ダウンロード数",
+  "next.torrents.dontCountSlowTorrents": "低速なトレントを数えない",
+  "next.torrents.slowDownloadRate": "低速ダウンロード速度",
+  "next.torrents.slowInactiveTimer": "低速トレントのタイマー",
   "next.torrents.maxPeers": "Torrent あたりのピア数",
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "詳細",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "WebSocket トラッカーを介して WebTorrent ピアに接続します。",
   "next.torrents.stunServer": "STUN サーバー",
-  "next.torrents.stunServerHelp":
-    "ホスト:ポートを入力します。空欄にすると STUN が無効になります。サーバーにはこの経路の公開 IP アドレスが伝わります。",
   "next.torrents.preferDownloading": "ダウンロード中に優先",
   "next.torrents.preferSeeding": "シード中に優先",
   "next.torrents.connectionsLimit": "全体の最大接続数",
@@ -2578,11 +2631,18 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "特権ポートでのピアへの接続を許可しない",
   "next.torrents.connectionSpeed": "1 秒あたりの外部接続数",
+  "next.torrents.tcpSendBuffer": "TCP 送信バッファー",
   "next.torrents.multipleConnectionsPerIp": "IP ごとの複数接続",
   "next.torrents.stopTrackerTimeout": "停止トラッカーのタイムアウト",
   "next.torrents.dhtBootstrapNodes": "DHT ブートストラップノード",
   "next.torrents.unpack": "展開",
   "next.torrents.unpackInherit": "継承",
+  "next.torrents.contentLayout": "コンテンツのレイアウト",
+  "next.torrents.layoutWeaver": "Weaver のフォルダー",
+  "next.torrents.layoutOriginal": "オリジナル",
+  "next.torrents.layoutSubfolder": "サブフォルダーを作成",
+  "next.torrents.layoutNoSubfolder": "サブフォルダーを作成しない",
+  "next.torrents.incompleteDir": "未完了フォルダー",
   "next.torrents.portInvalid": "ポートは 1〜65535 です。",
   "next.torrents.saveFailed": "Torrent 設定を保存できませんでした。",
   "next.torrents.trackerRules": "トラッカールール",
@@ -2593,18 +2653,12 @@ export const nextJa: LocaleDictionary = {
     "このトラッカーの Torrent は、カテゴリまたはグローバルのシード設定に戻ります。",
   "next.torrents.trackerRuleName": "名前",
   "next.torrents.trackerRuleHosts": "ホスト",
-  "next.torrents.trackerRuleHostsNote":
-    "トラッカーのいずれかがチェックしたホストにある Torrent がこのルールに従います。変更は既存の Torrent にも新しい Torrent にもすぐに適用されます。",
   "next.torrents.trackerRuleHostUnder": "およびその配下のすべてのホスト",
   "next.torrents.trackerRuleHostOnly": "このホストのみ",
   "next.torrents.trackerRuleHostLocked": "{{name}} のトラッカーファイルで設定",
   "next.torrents.trackerRuleHostAdd": "追加",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "ホストを 1 つ以上追加してください。",
-  "next.torrents.trackerRuleFilePrivate":
-    "プライベート Torrent: 記載のトラッカーはすべてチェックされます。",
-  "next.torrents.trackerRuleFilePublic":
-    "公開 Torrent: メイントラッカーのみチェックされます。ルールに含める他のトラッカーもチェックしてください。",
   "next.torrents.trackerRuleHostKnown": "既知",
   "next.torrents.trackerRuleHostCustom": "カスタム",
   "next.torrents.trackerRuleHostFile": "Torrent ファイル",
@@ -2620,8 +2674,6 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "プライベートトラッカー",
   "next.torrents.trackerRulePublic": "パブリックトラッカー",
   "next.torrents.trackerRuleAdvanced": "詳細設定",
-  "next.torrents.trackerRuleCovers":
-    "チェックしたホストにトラッカーがある Torrent に適用され、その Torrent のすべてのトラッカーとピアにも適用されます。",
   "next.torrents.trackerRuleEffective": "実効値: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "全体のシード設定から",
   "next.torrents.trackerRuleRouteOwn": "ルートで編集",
@@ -2702,6 +2754,13 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "トラッカー、DHT、LSD にピアを問い合わせ中",
   "next.torrents.stated.FETCH_WAITING": "トラッカーからピアなし",
+  "next.torrents.stated.COPY_FAILED":
+    "停止: ファイルのデータをコピーできませんでした",
+  "next.torrents.stated.LINKED_FILES": "停止: 他のトレントとファイルを共有",
+  "next.torrents.stated.LISTED_FILES":
+    "停止: 他のトレントに同じファイルがあります",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "待機中: 他のトレントにファイルがあるか確認しています",
   "next.torrents.routesEmpty": "ルートはありません。",
   "next.seeding.ratioGoal": "共有比の目標",
   "next.seeding.seedTimeGoal": "シード時間の目標",
@@ -2729,6 +2788,7 @@ export const nextJa: LocaleDictionary = {
   "next.categories.torrentRoute": "独自の Torrent ネットワークルート",
   "next.categories.routeOwn": "ルートで編集",
   "next.networking.defaultTorrent": "既定の Torrent",
+  "next.networking.shareDiscovery": "SMBサーバー検索",
   "next.networking.deletedRoute": "削除されたルート",
   "next.networking.torrentCategory": "[カテゴリ] {{name}}",
   "next.networking.torrentTracker": "[トラッカールール] {{name}}",
@@ -2792,17 +2852,12 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.renamed": "名前を変更しました",
   "next.torrent.useOriginalName": "元の名前を使う",
   "next.torrent.originalName": "元の名前: {{name}}",
-  "next.torrent.nameHelp":
-    "Torrent の表示名です。ファイルやフォルダーは変わりません。",
   "next.torrent.folder": "フォルダー",
-  "next.torrent.folderHelp":
-    "Torrent 自身のフォルダーを、その場で名前変更します。",
   "next.torrent.folders": "フォルダー",
   "next.torrent.renameFolder": "フォルダー名を変更",
   "next.torrent.renameFile": "{{name}} の名前を変更",
   "next.torrent.renameFileTitle": "ファイル名を変更",
   "next.torrent.path": "パス",
-  "next.torrent.pathHelp": "Torrent のフォルダー内のパス。区切りは / です。",
   "next.torrent.originalPath": "元のパス: {{path}}",
   "next.torrent.useOriginalPath": "元のパスを使う",
   "next.torrent.noCategory": "なし",
@@ -2857,6 +2912,47 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "無効",
   "next.torrent.tracker.TRACKER_ERROR": "トラッカーエラー",
   "next.torrent.tracker.UNREACHABLE": "到達不能",
+  "next.torrent.tracker.UNSUPPORTED": "非対応",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "I2P でトラッカーに到達できません",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "トラッカーの I2P リースセットを使用できません",
+  "next.torrent.trackerI2pCause.noTunnels": "I2P トンネルがありません",
+  "next.torrent.trackerI2pCause.nameUnknown": "不明な I2P 名",
+  "next.torrent.trackerI2pCause.nameInvalid": "I2P 名ではありません",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P セッションを開始中",
+  "next.torrent.trackerI2pCause.noSession": "I2P セッションがありません",
+  "next.torrent.trackerI2pCause.routerStopped":
+    "I2P ルーターが動作していません",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P ルーターを起動できませんでした",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P ルーターにブートストラップ元がありません",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P ルーターのブートストラップ元が無効です",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P ルーターのブートストラップに失敗しました",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P ルーターの ID を読み取れません",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P ルーターにトランスポートがありません",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P ルーターのストレージを利用できません",
+  "next.torrent.trackerI2pCause.routerFull": "I2P ルーターが上限に達しています",
+  "next.torrent.trackerI2pCause.namesFull": "I2P 名前テーブルが満杯です",
+  "next.torrent.trackerI2pCause.portInUse":
+    "I2P データグラムポートが使用中です",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P セッション設定が受け入れられません",
+  "next.torrent.trackerI2pCause.randomUnavailable": "乱数源に失敗しました",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "この I2P ルートでは UDP に対応していません",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "I2P では HTTPS に対応していません",
+  "next.torrent.trackerI2pCause.datagramTooLarge":
+    "I2P データグラムが大きすぎます",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM ブリッジに到達できません",
+  "next.torrent.trackerI2pCause.samError": "SAM ブリッジのエラー",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "追加",
   "next.torrent.addTrackers": "トラッカーを追加",
@@ -2874,6 +2970,8 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} 件のピア",
   "next.torrent.peerCount.other": "{{count}} 件のピア",
   "next.torrent.ban": "禁止",
+  "next.torrent.addPeers": "ピアを追加",
+  "next.torrent.peerAddresses": "ピアのアドレス",
   "next.torrent.peerClient": "クライアント",
   "next.torrent.peerConnection": "接続",
   "next.torrent.priority.IGNORED": "ダウンロードしない",
@@ -2893,12 +2991,124 @@ export const nextJa: LocaleDictionary = {
   "next.addNzb.link": "リンク",
   "next.addNzb.paused": "一時停止で追加",
   "next.addNzb.existingDir": "再開元フォルダ",
+  "next.crossSeed.matchMode": "クロスシードの照合",
+  "next.crossSeed.match.STRICT": "厳密",
+  "next.crossSeed.match.FLEXIBLE": "柔軟",
+  "next.crossSeed.match.PARTIAL": "部分一致",
+  "next.crossSeed.addAs": "クロスシードとして追加",
+  "next.crossSeed.source": "クロスシード元",
+  "next.crossSeed.origin": "要求元",
+  "next.crossSeed.linkKind": "リンクの種類",
+  "next.crossSeed.link.CLONED": "クローン",
+  "next.crossSeed.link.HARD_LINKED": "ハードリンク",
+  "next.crossSeed.link.COPIED": "コピー",
+  "next.crossSeed.link.IN_PLACE": "元の場所のまま",
+  "next.crossSeed.count.one": "{{count}} 件のクロスシード",
+  "next.crossSeed.count.other": "{{count}} 件のクロスシード",
+  "next.crossSeed.state.FETCHING": "取得中",
+  "next.crossSeed.state.FETCHED": "取得済み",
+  "next.crossSeed.attempts": "試行回数",
+  "next.crossSeed.route": "クロスシードの検索",
+  "next.crossSeed.search": "インデクサーを検索",
+  "next.crossSeed.indexers": "インデクサー",
+  "next.crossSeed.indexer": "インデクサー",
+  "next.crossSeed.announce": "アナウンス",
+  "next.crossSeed.addIndexer": "インデクサーを追加",
+  "next.crossSeed.removeIndexer": "インデクサーを削除",
+  "next.crossSeed.indexersEmpty": "インデクサーはありません。",
+  "next.crossSeed.removeIndexerBody": "検索した記録も削除されます。",
+  "next.crossSeed.lastSweep": "最終巡回",
+  "next.crossSeed.snoozedUntil": "{{time}} まで一時停止",
+  "next.crossSeed.clearKey": "保存済みのキーを削除",
+  "next.crossSeed.status.OK": "応答あり",
+  "next.crossSeed.status.KEY_SEALED": "保存済みのキーを読み取れません",
+  "next.crossSeed.status.RATE_LIMITED": "リクエストが多すぎます",
+  "next.crossSeed.status.ROUTES_CHANGING": "ルートを変更中",
+  "next.crossSeed.status.NAME_UNRESOLVED": "名前を解決できません",
+  "next.crossSeed.status.ADDRESS_REFUSED": "許可されていないアドレス",
+  "next.crossSeed.status.TLS_FAILED": "TLS に失敗",
+  "next.crossSeed.status.CONNECTION_FAILED": "接続に失敗",
+  "next.crossSeed.status.BAD_URL": "URL が無効",
+  "next.crossSeed.status.UNAUTHORIZED": "API キーが拒否されました",
+  "next.crossSeed.status.TOO_LARGE": "応答が大きすぎます",
+  "next.crossSeed.status.NOT_TORZNAB": "Torznab の応答ではありません",
+  "next.crossSeed.status.REFUSED": "インデクサーが拒否しました",
+  "next.crossSeed.status.NO_SEARCH": "検索に対応していません",
+  "next.crossSeed.empty": "クロスシードの記録はありません。",
+  "next.crossSeed.decision.ADDED": "追加済み",
+  "next.crossSeed.decision.ADDED_PARTLY": "追加済み、残りをダウンロード",
+  "next.crossSeed.decision.ADDED_WAITING": "追加済み、再開待ち",
+  "next.crossSeed.decision.ALREADY_HELD": "すでにあります",
+  "next.crossSeed.decision.NO_SIZE_ALIKE": "同じサイズのトレントなし",
+  "next.crossSeed.decision.NOTHING_ALIKE": "該当ファイルを持つトレントなし",
+  "next.crossSeed.decision.NO_MATCH": "ファイルが一致しません",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "不足が多すぎます",
+  "next.crossSeed.decision.NOT_PROVEN": "ファイルの一致を証明できません",
+  "next.crossSeed.decision.NOT_PLACED": "ファイルをリンクできません",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "不足ファイルがリンク済みファイルとピースを共有しています",
+  "next.crossSeed.decision.NOT_ADMITTED": "許可されていません",
+  "next.crossSeed.decision.PATH_TAKEN": "2 つのファイルのパスが同じです",
+  "next.crossSeed.decision.EXPIRED": "期限内に決まりませんでした",
+  "next.crossSeed.decision.FETCH_FAILED": "取得できません",
+  "next.crossSeed.decision.NOT_A_TORRENT": "トレントファイルではありません",
+  "next.crossSeed.decision.TOO_LARGE": "トレントファイルが大きすぎます",
+  "next.crossSeed.decision.NO_SIZE": "サイズの記載なし",
+  "next.crossSeed.torrentsOff": "トレントは無効です",
+  "next.crossSeed.added": "#{{id}} のクロスシードとして追加しました",
+  "next.crossSeed.downloads": "残り {{size}}、チェック後にダウンロード",
+  "next.crossSeed.waits": "残り {{size}}、再開するとダウンロード",
+  "next.crossSeed.trackersAdded.one":
+    "#{{id}} に {{count}} 件のトラッカーを追加しました",
+  "next.crossSeed.trackersAdded.other":
+    "#{{id}} に {{count}} 件のトラッカーを追加しました",
+  "next.crossSeed.trackersLeftOut":
+    "#{{id}} に追加しなかった別ネットワークのトラッカー: {{count}}",
+  "next.crossSeed.notAllSeen": "まだすべてのトレントを確認していません",
+  "next.crossSeed.reason.FILES_BEING_INDEXED":
+    "ファイルをまだ索引付けしています",
+  "next.crossSeed.reason.TORRENT_UNREAD": "読み取れないトレントがあります",
+  "next.crossSeed.reason.EXECUTABLE_FILE": "拒否対象のファイル形式を含みます",
+  "next.crossSeed.reason.UNNAMED": "名前がありません",
+  "next.crossSeed.reason.BEING_REMOVED": "まだ削除中です",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "ファイルを削除中です",
+  "next.crossSeed.reason.HELD_BY_OTHER_HASH": "別のハッシュですでにあります",
+  "next.crossSeed.reason.NO_NETWORK": "ネットワークルートなし",
+  "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "許可されていないフォルダー",
+  "next.crossSeed.reason.FILE_UNMATCHED": "対応するファイルがありません",
+  "next.crossSeed.reason.SAME_TORRENT": "同じトレントです",
+  "next.crossSeed.reason.NO_FILES": "照合するファイルなし",
+  "next.crossSeed.reason.NOTHING_PAIRED": "対応するファイルが一つもありません",
+  "next.crossSeed.reason.SOURCE_UNCHECKED":
+    "元のトレントの再チェックが必要です",
+  "next.crossSeed.reason.SOURCE_INCOMPLETE": "元のトレントが未完了です",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED":
+    "元のトレントがまだ読み込まれていません",
+  "next.crossSeed.reason.PIECE_MISMATCH": "ピースが一致しません",
+  "next.crossSeed.reason.FILE_HASH_MISMATCH": "ファイルのハッシュが異なります",
+  "next.crossSeed.reason.CANNOT_PROVE": "ファイルを証明する手段がありません",
+  "next.crossSeed.reason.SOURCE_FILE_MISSING": "元のファイルがありません",
+  "next.crossSeed.reason.SOURCE_FILE_TRUNCATED": "元のファイルが短すぎます",
+  "next.crossSeed.reason.SOURCE_FILE_OUTSIDE":
+    "元のファイルがフォルダー外にあります",
+  "next.crossSeed.reason.SOURCE_FILES_CLOSED":
+    "元のファイルは現在閉じられています",
+  "next.crossSeed.reason.READ_STOPPED": "Weaver が停止中でした",
+  "next.crossSeed.reason.READ_FAILED": "元のファイルを読み取れません",
+  "next.crossSeed.reason.DESTINATION_EXISTS":
+    "保存先フォルダーがすでにあります",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "保存先フォルダーの所有元を読み取れません",
+  "next.crossSeed.reason.FOLDER_NOT_MADE": "フォルダーを作成できません",
+  "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
+    "このディスクではリンクできません",
+  "next.crossSeed.reason.SOURCE_FILE_CHANGED": "元のファイルが変更されました",
+  "next.crossSeed.reason.PATH_NOT_USABLE": "ファイルのパスを使用できません",
+  "next.crossSeed.reason.FILE_NOT_LINKED": "リンクできないファイルがあります",
   "next.addNzb.chooseFile": "ファイルを選択",
   "next.addNzb.pasteLink": "リンクを貼り付け",
   "next.networking.egress.quota": "容量",
   "next.networking.egress.enabled": "有効",
-  "next.networking.egress.systemHelp":
-    "システムの送信は常に有効です。OS 自身のルーティングです。",
   "next.networking.egress.nameRequired": "送信に名前を付けてください。",
   "next.networking.egress.interfaceRequired":
     "バインドするインターフェースを選んでください。",
@@ -2936,18 +3146,14 @@ export const nextJa: LocaleDictionary = {
   "next.networking.pools.title": "プロキシプール",
   "next.networking.pools.count.one": "{{count}} プール",
   "next.networking.pools.count.other": "{{count}} プール",
-  "next.networking.pools.note":
-    "プールは同じ種類のプロキシを競わせ、配信実績のあるメンバーを優先します。WireGuard はすべての送信経路で最大 {{count}} 本のトンネルを使え、1 本ごとに {{budget}} MiB を確保します。",
   "next.networking.pools.name": "名前",
   "next.networking.pools.type": "プロキシの種類",
-  "next.networking.pools.typeHelp":
-    "メンバーはすべてこの種類です。変更するとメンバーは外れます。",
+  "next.networking.pools.typeWarning": "変更するとメンバーは外れます。",
   "next.networking.pools.members": "メンバー",
   "next.networking.pools.noCandidates": "{{kind}} プロキシはまだありません。",
   "next.networking.pools.state": "状態",
   "next.networking.pools.enabled": "有効",
-  "next.networking.pools.empty":
-    "プールはまだありません。単独のプロキシをルートで直接使うこともできます。",
+  "next.networking.pools.empty": "プールはまだありません。",
   "next.networking.pools.add": "プールを追加",
   "next.networking.pools.save": "プールを保存",
   "next.networking.pools.section": "プール",
@@ -2958,13 +3164,12 @@ export const nextJa: LocaleDictionary = {
   "next.networking.pools.test": "プールをテスト",
   "next.networking.pools.testVia": "テスト",
   "next.networking.routes.title": "利用先ごとのルート",
-  "next.networking.routes.note":
-    "サーバーとフィードはそれぞれ独自のルートを持ちます",
   "next.networking.routes.consumer": "利用先",
   "next.networking.routes.type": "種類",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Usenet 投稿",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "ダウンロードと同じ",
   "next.networking.postingRoute": "{{name}}（投稿）",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -2974,8 +3179,6 @@ export const nextJa: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS フィード",
   "next.networking.routes.editorTitle": "{{name}} のルート",
   "next.networking.routes.save": "ルートを保存",
-  "next.networking.route.intro":
-    "最大 {{count}} 本の接続を独立した経路に分けます。重みを変えても、実行中の転送はその経路で完了します。",
   "next.networking.route.distribution": "レッグごとの重み配分",
   "next.networking.route.legWeight": "レッグ {{position}} の重み",
   "next.networking.route.preview":
@@ -3181,7 +3384,7 @@ export const nextJa: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P ルーターの SAM ブリッジがセッションを拒否または終了しました。",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "この Weaver には内蔵の I2P ルーターがありません。",
+    "この経路では内蔵 I2P ルーターを利用できません。",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "プロキシが無効か、設定できませんでした。",
   "next.proxyFault.STREAM_FAILED":
@@ -3292,12 +3495,8 @@ export const nextJa: LocaleDictionary = {
   "next.integrity.failed": "失敗",
   "next.integrity.repairsPerDay": "1日あたりの修復",
   "next.integrity.noRepairs": "修復なし",
-  "next.integrity.noRepairsBody":
-    "修復が必要だったジョブがここに表示されます。",
   "next.integrity.causes": "原因別の失敗",
   "next.integrity.noFailures": "失敗なし",
-  "next.integrity.noFailuresBody":
-    "失敗したジョブが原因別にここに表示されます。",
   "next.integrity.cause.repair": "修復に失敗",
   "next.integrity.cause.password": "パスワードが違うか未設定",
   "next.integrity.cause.disk_full": "ディスクがいっぱい",
@@ -3308,8 +3507,6 @@ export const nextJa: LocaleDictionary = {
   "next.integrity.cause.other": "その他",
   "next.integrity.stages": "段階ごとの時間",
   "next.integrity.noStages": "段階の時間なし",
-  "next.integrity.noStagesBody":
-    "ジョブが実行されると各段階の時間がここに表示されます。",
   "next.integrity.stage": "段階",
   "next.integrity.runs": "回数",
   "next.integrity.average": "平均",
@@ -3328,22 +3525,16 @@ export const nextJa: LocaleDictionary = {
   "next.torrentDash.peersNote": "シード: {{seeds}} · Torrent: {{torrents}}",
   "next.torrentDash.perDay": "1日ごと",
   "next.torrentDash.trackers": "トラッカー",
-  "next.torrentDash.trackersNote":
-    "Torrent はトラッカールールに、ルールがなければ記載された各トラッカーに数えられます",
   "next.torrentDash.tracker": "トラッカー",
   "next.torrentDash.downloaded": "ダウンロード",
   "next.torrentDash.uploaded": "アップロード",
   "next.torrentDash.noTracker": "トラッカーなし",
   "next.torrentDash.none": "Torrent なし",
-  "next.torrentDash.noneBody":
-    "Torrent を追加すると共有比、シード時間、トラッカーがここに表示されます。",
   "next.completed.since": "{{time}} 以降",
   "next.completed.showAll": "すべて表示",
   // VPN provider accounts
   "next.vpn.account": "アカウント",
   "next.vpn.accounts": "プロバイダーアカウント",
-  "next.vpn.accountsNote":
-    "VPN プロバイダーのアカウントを連携すると、そのサーバー一覧から WireGuard プロキシを作成できます。連携中のアカウントの一覧は 1 日 1 回読み直されます。",
   "next.vpn.any": "すべて",
   "next.vpn.category": "カテゴリ",
   "next.vpn.chooseAccount": "アカウントを選択",
@@ -3351,8 +3542,6 @@ export const nextJa: LocaleDictionary = {
   "next.vpn.city": "都市",
   "next.vpn.config": "WireGuard 設定",
   "next.vpn.chooseConfig": "ファイルを選択",
-  "next.vpn.configHelp":
-    "プロバイダーの .conf ファイルを 1 つ貼り付けるか選択してください。その秘密鍵と設定が、選んだすべてのサーバーに使われます。",
   "next.vpn.configRequired":
     "プロバイダーの WireGuard 設定を貼り付けてください。",
   "next.vpn.country": "国",
@@ -3371,17 +3560,12 @@ export const nextJa: LocaleDictionary = {
   "next.vpn.fromAccount": "連携アカウントから",
   "next.vpn.isp": "ISP",
   "next.vpn.label": "名前",
-  "next.vpn.labelHelp": "既定はプロバイダー名です。",
   "next.vpn.lastRefreshed": "最終更新",
   "next.vpn.link": "アカウントを連携",
   "next.vpn.linkAction": "連携",
-  "next.vpn.linkFirst":
-    "VPN プロバイダーのサーバーからプロキシを作成するには、プロバイダーアカウントでアカウントを連携してください。",
   "next.vpn.linked": "連携中",
   "next.vpn.name": "名前またはホスト名",
   "next.vpn.needsSignIn": "サインインが必要",
-  "next.vpn.needsSignInHelp":
-    "プロバイダーがセッションを拒否しました。再度サインインするまで一覧は更新されませんが、プロキシは引き続き動作します。",
   "next.vpn.nextPage": "次へ",
   "next.vpn.noServers": "一致するサーバーはありません。",
   "next.vpn.notListed": "サーバーは一覧にありません",
@@ -3404,8 +3588,6 @@ export const nextJa: LocaleDictionary = {
   "next.vpn.signIn": "サインイン",
   "next.vpn.signInAction": "サインイン",
   "next.vpn.signInAgain": "再度サインイン",
-  "next.vpn.signInNote":
-    "パスワードとコードはプロバイダーに一度だけ送信され、保存されません。",
   "next.vpn.state": "状態",
   "next.vpn.totp": "2 要素コード",
   "next.vpn.totpNeeded":
@@ -3418,22 +3600,6 @@ export const nextJa: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "プロバイダーが人間であることの確認を求めています。確認ページを開いて完了してから再試行してください。",
   "next.vpn.verificationToken": "確認トークン",
-  "next.vpn.providerHelp.AIRVPN":
-    "AirVPN Client Area の Config Generator で WireGuard 設定を生成してください。",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "FastestVPN アカウントの WireGuard 設定を使ってください。",
-  "next.vpn.providerHelp.IVPN":
-    "IVPN のアカウントページで WireGuard 設定を生成してください。",
-  "next.vpn.providerHelp.MULLVAD":
-    "Mullvad のアカウントページで WireGuard 設定を生成してください。",
-  "next.vpn.providerHelp.NORDVPN":
-    "秘密鍵を含む NordLynx(WireGuard)設定を使ってください。アドレスがない場合は補われます。",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Proton VPN アカウントで WireGuard 設定を作成し、Weaver がサーバー一覧を読めるようにサインインしてください。",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Surfshark アカウントの手動セットアップで WireGuard 設定を生成してください。",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Windscribe の設定ジェネレーターで WireGuard 設定を生成してください。",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND":
     "このプロバイダーアカウントはもう存在しません。",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
@@ -3496,6 +3662,8 @@ export const nextJa: LocaleDictionary = {
     "異なるサーバーを 1〜{{max}} 件選んでください。",
   "next.posting.refusal.POSTING_DISABLED":
     "投稿はオフです。設定でオンにしてください。",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P 上の UDP トラッカーには、このトレントをシードするルートに内蔵 I2P ルーターが必要です。",
 
   // Posting
   "next.nav.upload": "アップロード",
@@ -3551,6 +3719,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "ピースサイズ",
   "next.posting.torrent.pieces": "ピース",
   "next.posting.torrent.private": "プライベート",
+  "next.posting.torrent.i2p": "I2P トレント",
   "next.posting.torrent.trackers": "トラッカー",
   "next.posting.torrent.webSeeds": "ウェブシード",
   "next.posting.torrent.notUrl":
@@ -3675,7 +3844,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.start": "開始",
   "next.posting.profileName": "プロファイル名",
   "next.posting.field.groups": "ニュースグループ",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "差出人 (From)",
   "next.posting.field.domain": "Message-ID のドメイン",
   "next.posting.field.obfuscation": "難読化",
   "next.posting.field.articleBytes": "記事サイズ",
@@ -3703,6 +3872,21 @@ export const nextJa: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 と PAR3",
   "next.posting.packaging.DIRECT": "そのまま",
   "next.posting.packaging.SEVEN_Z": "7z アーカイブ",
+  "next.posting.encrypt": "パスワードで暗号化",
+  "next.posting.generatePassword": "パスワードを生成",
+  "next.posting.archivePassword": "アーカイブのパスワード",
+  "next.posting.passwordInNzb": "パスワードを NZB に含める",
+  "next.posting.passwordInNzbShort": "NZB 内のパスワード",
+  "next.posting.showPassword": "パスワードを表示",
+  "next.posting.hidePassword": "パスワードを隠す",
+  "next.posting.copyPassword": "パスワードをコピー",
+  "next.posting.refusal.EMPTY": "パスワードを入力するか、生成してください。",
+  "next.posting.refusal.TOO_LONG": "パスワードが 128 文字を超えています。",
+  "next.posting.refusal.CONTROL_CHARACTER":
+    "パスワードに制御文字が含まれています。",
+  "next.posting.refusal.NEEDS_7Z": "パスワードには 7z パッケージが必要です。",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "保存された暗号化キーがないため、Weaver はパスワードを保持できません。",
   "next.posting.field.packaging": "パッケージ",
   "next.posting.field.compress": "圧縮",
   "next.posting.planArchive": "アーカイブ",
@@ -3759,11 +3943,7 @@ export const nextJa: LocaleDictionary = {
     "プロファイル {{name}} を削除しますか？作成済みのジョブの設定は変わりません。",
   "next.providers.posting": "投稿",
   "next.providers.postingAllowed": "投稿を許可",
-  "next.providers.postingAllowedHelp":
-    "投稿ジョブがこのサーバーに投稿できます。",
   "next.providers.postingDownloadRoute": "ダウンロードのルートを使う",
-  "next.providers.postingDownloadRouteHelp":
-    "オフにすると、投稿は下で設定する専用のルートで送られます。",
   "next.providers.testPosting": "投稿ルートをテスト",
   "next.nav.more": "その他",
   "next.shell.mainNavigation": "メインナビゲーション",
@@ -3772,4 +3952,689 @@ export const nextJa: LocaleDictionary = {
   "next.downloads.left.one": "残り {{count}} 件のダウンロード",
   "next.downloads.left.other": "残り {{count}} 件のダウンロード",
   "next.appearance.customProgress": "カスタム",
+  "next.menu.open": "開く",
+  "next.menu.copyName": "名前をコピー",
+  "next.menu.nameCopied": "名前をコピーしました",
+  "next.menu.copyFailed": "コピーできませんでした",
+  "next.menu.actionsFor": "{{name}} の操作",
+  "next.rules.builder.when": "条件",
+  "next.rules.builder.then": "実行",
+  "next.rules.builder.joinAll": "すべての条件",
+  "next.rules.builder.joinAny": "いずれかの条件",
+  "next.rules.builder.field": "項目",
+  "next.rules.builder.comparison": "比較",
+  "next.rules.builder.value": "値",
+  "next.rules.builder.action": "動作",
+  "next.rules.builder.addCondition": "条件を追加",
+  "next.rules.builder.addAction": "動作を追加",
+  "next.rules.section.SUBJECT": "ダウンロード",
+  "next.rules.section.FACTS": "ファクト",
+  "next.rules.comparison.IS_TRUE": "真である",
+  "next.rules.comparison.IS_FALSE": "偽である",
+  "next.rules.comparison.EQUALS": "等しい",
+  "next.rules.comparison.NOT_EQUALS": "等しくない",
+  "next.rules.comparison.GREATER_THAN": "より大きい",
+  "next.rules.comparison.GREATER_OR_EQUAL": "以上",
+  "next.rules.comparison.LESS_THAN": "より小さい",
+  "next.rules.comparison.LESS_OR_EQUAL": "以下",
+  "next.rules.comparison.IS_ONE_OF": "いずれかである",
+  "next.rules.comparison.IS_NOT_ONE_OF": "いずれでもない",
+  "next.rules.comparison.CONTAINS": "含む",
+  "next.rules.comparison.NOT_CONTAINS": "含まない",
+  "next.rules.comparison.CONTAINS_ANY": "いずれかを含む",
+  "next.rules.comparison.CONTAINS_NONE": "いずれも含まない",
+  "next.rules.comparison.IS_EMPTY": "空である",
+  "next.rules.comparison.IS_NOT_EMPTY": "空でない",
+  "next.rules.comparison.HAS_VALUE": "値がある",
+  "next.rules.comparison.HAS_NO_VALUE": "値がない",
+  "next.rules.field.age": "経過時間",
+  "next.rules.field.runUploaded": "今回の起動後のアップロード",
+  "next.rules.field.runDownloaded": "今回の起動後のダウンロード",
+  "next.rules.field.have": "保有データ",
+  "next.rules.field.wanted": "対象ファイルのサイズ",
+  "next.rules.field.remaining": "残り",
+  "next.rules.field.peersSeeding": "接続中のシード",
+  "next.rules.field.peersLeeching": "接続中のリーチャー",
+  "next.rules.field.swarmSeeds": "スウォームのシード",
+  "next.rules.field.swarmLeechers": "スウォームのリーチャー",
+  "next.rules.field.active": "稼働時間",
+  "next.rules.field.seedingRun": "連続シード時間",
+  "next.rules.field.idle": "待機時間",
+  "next.rules.field.completedFor": "完了からの時間",
+  "next.rules.field.lastSeenComplete": "最後に完全な状態を確認してからの時間",
+  "next.rules.field.crossSeed": "クロスシード",
+  "next.rules.field.infohash": "インフォハッシュ",
+  "next.rules.field.originalName": "元の名前",
+  "next.rules.field.trackerHosts": "トラッカーのホスト",
+  "next.rules.field.trackerStatus": "トラッカーの状態",
+  "next.rules.field.queuePosition": "キューの位置",
+  "next.rules.field.pausedBy": "一時停止の要因",
+  "next.rules.field.diskFree": "空き容量",
+  "next.rules.field.completedFiles": "完了したファイル",
+  "next.rules.field.recoveryLeft": "残りのリカバリファイル",
+  "next.rules.field.hasPassword": "パスワードあり",
+  "next.rules.field.acceptedArticles": "受理された記事",
+  "next.rules.field.errorCode": "エラーコード",
+  "next.rules.choice.kind.usenet_upload": "Usenet アップロード",
+  "next.rules.choice.kind.torrent_upload": "Torrent アップロード",
+  "next.rules.choice.paused_by.wifi": "Wi-Fi",
+  "next.rules.choice.state.queued": "待機中",
+  "next.rules.choice.state.checking": "確認中",
+  "next.rules.choice.state.fetching_metadata": "メタデータを取得中",
+  "next.rules.choice.state.downloading": "ダウンロード中",
+  "next.rules.choice.state.stalled": "停滞中",
+  "next.rules.choice.state.needs_certificate": "証明書が必要",
+  "next.rules.choice.state.seeding": "シード中",
+  "next.rules.choice.state.paused": "一時停止",
+  "next.rules.choice.state.files_missing": "ファイルがありません",
+  "next.rules.choice.state.stopped": "停止",
+  "next.rules.choice.state.moving": "移動中",
+  "next.rules.choice.state.processing": "処理中",
+  "next.rules.choice.state.complete": "完了",
+  "next.rules.choice.state.partial": "一部完了",
+  "next.rules.choice.state.failed": "失敗",
+  "next.rules.choice.state.preparing": "準備中",
+  "next.rules.choice.state.posting": "投稿中",
+  "next.rules.choice.state.held": "保留",
+  "next.rules.choice.state.posted": "投稿済み",
+  "next.rules.choice.state.cancelled": "キャンセル",
+  "next.rules.choice.state.created": "作成済み",
+  "next.rules.choice.tracker_statuses.not_contacted": "未コンタクト",
+  "next.rules.choice.tracker_statuses.working": "稼働中",
+  "next.rules.choice.tracker_statuses.not_working": "未稼働",
+  "next.rules.choice.tracker_statuses.tracker_error": "トラッカーエラー",
+  "next.rules.choice.tracker_statuses.unreachable": "到達不能",
+  "next.rules.choice.tracker_statuses.disabled": "無効",
+  "next.rules.choice.tracker_statuses.unsupported": "非対応",
+  "next.rules.builder.problem.UNFINISHED": "未完成",
+  "next.rules.builder.problem.NOT_A_NUMBER": "数値ではありません",
+  "next.rules.builder.problem.NOT_WHOLE": "整数にしてください",
+  "next.rules.builder.problem.NEGATIVE": "負の値にはできません",
+  "next.rules.builder.problem.TOO_LARGE": "大きすぎます",
+  "next.rules.builder.problem.TOO_LONG": "長すぎます",
+  "next.rules.builder.problem.TOO_MANY": "値が多すぎます",
+  "next.rules.builder.problem.EMPTY": "値が必要です",
+  "next.rules.builder.problem.NOT_A_CHOICE": "選択肢にありません",
+  "next.rules.editor.builder": "フォーム",
+  "next.rules.editor.rego": "Rego",
+  "next.rules.editor.editAsRego": "Rego として編集",
+  "next.rules.builder.problem.UNREPRESENTABLE":
+    "使用できない文字が含まれています",
+  "next.rules.builder.problem.DUPLICATE": "別の操作と競合しています",
+  "next.rules.mode.label": "モード",
+  "next.rules.mode.DISABLED": "オフ",
+  "next.rules.mode.DRY_RUN": "試行",
+  "next.rules.mode.ENABLED": "オン",
+  "next.rules.dryRunReason.EDITED": "編集済み",
+  "next.rules.dryRunReason.RESTORED": "復元済み",
+  "next.rules.dryRunReason.MASS_MATCH": "一致が多すぎます",
+  "next.rules.list.add": "ルールを追加",
+  "next.rules.list.matches": "一致",
+  "next.rules.list.lastAction": "最後の動作",
+  "next.rules.list.held": "保留",
+  "next.rules.list.failing": "失敗中",
+  "next.rules.enable.title": "ルールをオンにする",
+  "next.rules.enable.matches": "一致",
+  "next.rules.enable.private": "プライベート torrent",
+  "next.rules.enable.shortOfGoal": "シード目標に未達",
+  "next.rules.enable.confirm": "オンにする",
+  "next.rules.candidate.MATCHED": "一致",
+  "next.rules.candidate.WAITING": "待機中",
+  "next.rules.candidate.ACTED": "実行済み",
+  "next.rules.candidates.none": "一致なし",
+  "next.rules.column.download": "ダウンロード",
+  "next.rules.column.state": "状態",
+  "next.rules.column.firstMatch": "最初の一致",
+  "next.rules.column.due": "予定",
+  "next.rules.column.time": "時刻",
+  "next.rules.column.rule": "ルール",
+  "next.rules.column.action": "動作",
+  "next.rules.column.result": "結果",
+  "next.rules.action.ADD_TAG": "タグを追加",
+  "next.rules.action.REMOVE_TAG": "タグを削除",
+  "next.rules.action.SET_UPLOAD_LIMIT": "アップロード制限",
+  "next.rules.action.SET_DOWNLOAD_LIMIT": "ダウンロード制限",
+  "next.rules.action.PAUSE": "一時停止",
+  "next.rules.action.RESUME": "再開",
+  "next.rules.action.STOP_SEEDING": "シードを停止",
+  "next.rules.action.RUN_SCRIPT": "スクリプトを実行",
+  "next.rules.action.noLimit": "制限なし",
+  "next.rules.result.APPLIED": "適用済み",
+  "next.rules.result.NO_MATCH_AT_EXECUTION": "一致しなくなりました",
+  "next.rules.result.UNKNOWN_AT_EXECUTION": "ファクト不明",
+  "next.rules.result.NOT_APPLICABLE": "対象外",
+  "next.rules.result.JOB_GONE": "ダウンロードがありません",
+  "next.rules.result.FAILED": "失敗",
+  "next.rules.actions.none": "動作なし",
+  "next.rules.template.tag-private": "プライベート torrent にタグを付ける",
+  "next.rules.template.limit-upload-after-ratio":
+    "比率到達後にアップロードを制限",
+  "next.rules.template.stop-idle-seeds": "アイドル中のシードを停止",
+  "next.rules.template.pause-stalled": "停滞したダウンロードを一時停止",
+  "next.rules.template.tag-failed-uploads":
+    "失敗したアップロードにタグを付ける",
+  "next.rules.try.noMatch": "一致なし",
+  "next.rules.try.held": "ファクト待ち",
+  "next.rules.try.failed.TIME_LIMIT": "時間超過",
+  "next.rules.try.failed.RUNTIME": "ルールエラー",
+  "next.rules.try.failed.OUTPUT": "無効な結果",
+  "next.rules.try.failed.INPUT_TOO_LARGE": "入力が大きすぎます",
+  "next.rules.list.none": "ルールなし",
+  "next.rules.tab.actions": "動作ログ",
+  "next.rules.tab.revisions": "リビジョン",
+  "next.rules.actionsPerRun": "1 回の実行あたりの動作数",
+  "next.rules.check": "確認",
+  "next.rules.checked": "エラーはありません",
+  "next.rules.definition": "条件と動作",
+  "next.rules.delete": "ルールを削除",
+  "next.rules.reload": "再読み込み",
+  "next.rules.gone": "このルールはもう存在しません。",
+  "next.rules.outOfDate":
+    "このページは古くなっています。再読み込みしてください。",
+  "next.rules.revision": "リビジョン",
+  "next.rules.revisionGone": "このリビジョンはもう保存されていません。",
+  "next.rules.template.blank": "空のルール",
+  "next.rules.try.run": "試す",
+  "next.rules.try.jobId": "ダウンロード ID",
+  "next.rules.try.noSuchJob": "該当するダウンロードはありません",
+  "next.rules.health.HEALTHY": "正常",
+  "next.rules.health.REFUSED": "エラーあり",
+  "next.rules.noForm.writtenAsText": "Rego で記述",
+  "next.rules.noForm.unknownVersion": "別バージョンのフォーム",
+  "next.rules.noForm.unreadable": "フォームを読み取れません",
+  "next.rules.reason.NO_TRACKER_ANSWER": "トラッカーの応答なし",
+  "next.rules.reason.NOT_READ": "まだ読み取っていません",
+  "next.rules.outputProblem.WRONG_KIND": "値の種類が違います",
+  "next.rules.outputProblem.REFUSED": "受け付けられません",
+  "next.refusal.RULE_REVISION_MOVED": "ルールは開いた後に変更されました。",
+  "next.refusal.RULE_MATCHES_MOVED":
+    "一致の数が {{given}} から {{found}} に変わりました。",
+  "next.refusal.RULE_REFUSED": "ルールにエラーがあります。",
+  "next.refusal.RULE_FORM_REFUSED": "フォームにエラーがあります。",
+  "next.refusal.RULE_FORM_TOO_LARGE": "フォームが大きすぎます。",
+  "next.refusal.RULE_TEXT_TOO_LARGE": "ルールのテキストが大きすぎます。",
+  "next.refusal.RULE_FIELD_UNKNOWN":
+    "ルールはこのサーバーにないフィールドを読み取ります。",
+  "next.refusal.RULE_NAME_TAKEN": "同じ名前のルールがあります。",
+  "next.refusal.RULE_NAME_INVALID": "この名前は使えません。",
+  "next.refusal.RULE_LIMIT_REACHED": "これ以上ルールを追加できません。",
+  "next.refusal.RULE_REVISIONS_EXHAUSTED": "このルールはもう保存できません。",
+  "next.refusal.RULE_POSITION_INVALID": "ルールをそこへ移動できません。",
+  "next.refusal.RULES_UNAVAILABLE": "このサーバーではルールを利用できません。",
+  "next.rules.health.FAILING": "失敗中",
+  "next.settings.panel.rules": "ルール",
+  "next.webhooks.title": "Webhook",
+  "next.webhooks.deliveries": "配信",
+  "next.webhooks.add": "Webhook を追加",
+  "next.webhooks.edit": "Webhook を編集",
+  "next.webhooks.remove": "Webhook を削除",
+  "next.webhooks.removeConfirm": "{{name}}を削除しますか?",
+  "next.webhooks.empty": "Webhook はありません。",
+  "next.webhooks.events": "イベント",
+  "next.webhooks.eventName.JOB_ADDED": "ダウンロードを追加",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "全ファイルをダウンロード済み",
+  "next.webhooks.eventName.JOB_FINISHED": "ダウンロード終了",
+  "next.webhooks.eventName.JOB_DELETED": "ダウンロードを削除",
+  "next.webhooks.eventName.URL_COMPLETED": "リンクを処理済み",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "ファイルをダウンロード済み",
+  "next.webhooks.eventName.NZB_ADDED": "NZB を追加",
+  "next.webhooks.eventName.NZB_NAMED": "NZB に名前を設定",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB をダウンロード済み",
+  "next.webhooks.eventName.NZB_MARKED": "NZB をマーク",
+  "next.webhooks.eventName.NZB_DELETED": "NZB を削除",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent を追加",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent をダウンロード済み",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent をマーク",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent を削除",
+  "next.webhooks.eventName.SEEDING_FINISHED": "シード終了",
+  "next.webhooks.eventName.SEEDING_STOPPED": "シード停止",
+  "next.webhooks.eventName.QUOTA_NORMAL": "容量: 通常速度",
+  "next.webhooks.eventName.QUOTA_TRICKLE": "容量: 低速",
+  "next.webhooks.eventName.QUOTA_STOPPED": "容量: 停止",
+  "next.webhooks.eventName.ROUTE_UP": "ルート復旧",
+  "next.webhooks.eventName.ROUTE_DOWN": "ルート停止",
+  "next.webhooks.eventGroup.jobs": "ジョブ",
+  "next.webhooks.eventGroup.usenet": "Usenet",
+  "next.webhooks.eventGroup.torrents": "Torrent",
+  "next.webhooks.eventGroup.quota": "容量",
+  "next.webhooks.eventGroup.routes": "ルート",
+  "next.webhooks.lastDelivery": "前回の配信",
+  "next.webhooks.method": "メソッド",
+  "next.webhooks.addressSealed": "保存済みのアドレスを読み取れません。",
+  "next.webhooks.notFound": "この Webhook はもう存在しません。",
+  "next.webhooks.body": "本文",
+  "next.webhooks.bodyTemplate": "テンプレート",
+  "next.webhooks.contentType": "コンテンツタイプ",
+  "next.webhooks.contentType.JSON": "JSON",
+  "next.webhooks.contentType.FORM": "フォーム",
+  "next.webhooks.contentType.TEXT": "プレーンテキスト",
+  "next.webhooks.headers": "ヘッダー",
+  "next.webhooks.headerName": "ヘッダー名",
+  "next.webhooks.headerValue": "ヘッダー値",
+  "next.webhooks.addHeader": "ヘッダーを追加",
+  "next.webhooks.signingSecret": "署名シークレット",
+  "next.webhooks.generateSecret": "生成",
+  "next.webhooks.showSecret": "シークレットを表示",
+  "next.webhooks.hideSecret": "シークレットを隠す",
+  "next.webhooks.copySecret": "シークレットをコピー",
+  "next.webhooks.facts": "ファクト",
+  "next.webhooks.factList": "リスト",
+  "next.webhooks.factSomeEvents": "一部のイベント",
+  "next.webhooks.sampleEvent": "サンプルイベント",
+  "next.webhooks.send": "テストを送信",
+  "next.webhooks.sending": "送信中…",
+  "next.webhooks.sendAgain": "もう一度送信",
+  "next.webhooks.webhook": "Webhook",
+  "next.webhooks.event": "イベント",
+  "next.webhooks.httpStatus": "HTTP ステータス",
+  "next.webhooks.noDeliveries": "配信はありません。",
+  "next.webhooks.outcome.WAITING_FOR_ROUTE": "ルート待ち",
+  "next.webhooks.outcome.RETRYING": "再試行中",
+  "next.webhooks.outcome.DROPPED": "破棄",
+  "next.webhooks.failure.HTTP_STATUS": "HTTP {{status}}",
+  "next.webhooks.failure.BAD_ADDRESS": "アドレスが無効",
+  "next.webhooks.failure.MESSAGE_TOO_LONG": "メッセージが長すぎます",
+  "next.webhooks.failure.SECRET_SEALED":
+    "保存済みのシークレットを読み取れません",
+  "next.webhooks.failure.QUEUE_FULL": "待機中の配信が多すぎます",
+  "next.webhooks.failure.EXPIRED": "時間内に配信されませんでした",
+  "next.webhooks.failure.INTERNAL": "メッセージを作成できませんでした",
+  "next.webhooks.template.TOO_LONG":
+    "テンプレートが {{limit}} バイトを超えています。",
+  "next.webhooks.template.TOO_MANY_TOKENS":
+    "テンプレートのファクトが {{limit}} 個を超えています。",
+  "next.webhooks.template.TOO_MANY_FILTERS":
+    "このファクトのフィルターが {{limit}} 個を超えています。",
+  "next.webhooks.template.UNMATCHED_OPEN": "この波かっこは閉じられていません。",
+  "next.webhooks.template.UNMATCHED_CLOSE":
+    "この波かっこに対応する開始がありません。",
+  "next.webhooks.template.EMPTY_NAME": "ファクト名がありません。",
+  "next.webhooks.template.BAD_PADDING": "パディングが数値ではありません。",
+  "next.webhooks.template.PADDING_TOO_WIDE":
+    "パディングの幅が {{limit}} を超えています。",
+  "next.webhooks.template.UNKNOWN_FILTER": "不明なフィルターです。",
+  "next.webhooks.template.BAD_FILTER_ARGUMENT": "{{filter}} の値が無効です。",
+  "next.webhooks.template.FILTER_ARGUMENT_TOO_LARGE":
+    "{{filter}} は最大 {{limit}} です。",
+  "next.webhooks.template.JSON_LIST_NOT_LAST":
+    "json_list は最後のフィルターにしてください。",
+  "next.webhooks.template.BAD_GUARD":
+    "オプションのグループには、コロンの前にファクト名が必要です。",
+  "next.webhooks.template.NESTED_GROUP":
+    "オプションのグループに別のグループを入れることはできません。",
+  "next.webhooks.template.GROUP_ALTERNATIVE":
+    "オプションのグループに代替を指定することはできません。",
+  "next.webhooks.template.UNKNOWN_NAME": "不明なファクト: {{name}}",
+  "next.webhooks.template.PADDING_ON_LIST":
+    "リストにはパディングを指定できません。",
+  "next.webhooks.template.LIST_FILTER_ON_TEXT":
+    "{{filter}} はリストにのみ使えます。",
+  "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
+    "json_list は JSON でのみ使えます。",
+  "next.webhooks.header.EMPTY_NAME": "ヘッダー名を入力してください。",
+  "next.webhooks.header.NAME_TOO_LONG":
+    "ヘッダー名が {{limit}} バイトを超えています。",
+  "next.webhooks.header.NAME_LINE_BREAK": "ヘッダー名に改行が含まれています。",
+  "next.webhooks.header.NAME_NOT_TOKEN":
+    "ヘッダー名に使用できない文字が含まれています。",
+  "next.webhooks.header.SET_BY_SENDER": "このヘッダーは Weaver が設定します。",
+  "next.webhooks.header.VALUE_TOO_LONG":
+    "ヘッダー値が {{limit}} バイトを超えています。",
+  "next.webhooks.header.VALUE_LINE_BREAK": "ヘッダー値に改行が含まれています。",
+  "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII":
+    "ヘッダー値に使用できない文字が含まれています。",
+  "next.webhooks.header.DUPLICATE": "このヘッダーは重複しています。",
+  "next.webhooks.header.TOO_MANY":
+    "Webhook のヘッダーは最大 {{limit}} 個です。",
+  "next.webhooks.header.VALUE_MISSING": "ヘッダー値を入力してください。",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "Webhook {{webhook}} がこのフィードのルートを使用しています。",
+  "next.refusal.WEBHOOK_NOT_FOUND": "この Webhook はもう存在しません。",
+  "next.refusal.WEBHOOK_LIMIT_REACHED": "Webhook は最大 {{limit}} 個です。",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "名前を入力してください。",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "名前が {{limit}} 文字を超えています。",
+  "next.refusal.WEBHOOK_NO_EVENTS": "イベントを 1 つ以上選択してください。",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "Weaver で {{event}} が発生することはありません。",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "このルートはもう存在しません。",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "テンプレートが無効です。",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "有効な HTTP または HTTPS アドレスを入力してください。",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "無効なヘッダーがあります。",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "ユーザー名にコロンや制御文字は使えません。",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "ユーザー名またはパスワードが {{limit}} バイトを超えています。",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "署名シークレットは base64 をデコードした状態で {{minimum}}〜{{maximum}} バイトにしてください。",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "署名シークレットは base64 で入力してください。先頭の whsec_ はあってもなくてもかまいません。",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "暗号化キーがメモリ内にしかない間、Webhook は保存されません。鍵ストアを設定するか、WEAVER_ENCRYPTION_KEY を設定してください。",
+  "next.oidc.reason.unknown": "サインインに失敗しました。",
+  "next.oauth.apps": "接続済みアプリ",
+  "next.oauth.empty": "接続済みアプリはありません。",
+  "next.oauth.host": "ホスト",
+  "next.oauth.linked": "リンク日時",
+  "next.oauth.access": "アクセスレベル",
+  "next.oauth.revokeTitle": "アプリを取り消す",
+  "next.oauth.revokeBody": "{{name}} は Weaver にアクセスできなくなります。",
+  "next.oauth.allow": "許可",
+  "next.oauth.deny": "拒否",
+  "next.oauth.unknownApp": "このアプリは Weaver に登録されていません。",
+  "next.oauth.addressMismatch": "アプリの戻り先アドレスが登録されていません。",
+  "next.oauth.failed": "Weaver はアプリに応答できませんでした。",
+  "next.oidc.title": "シングルサインオン",
+  "next.oidc.on": "オン",
+  "next.oidc.off": "オフ",
+  "next.oidc.provider": "プロバイダー",
+  "next.oidc.setUp": "プロバイダーを設定",
+  "next.oidc.edit": "プロバイダーを編集",
+  "next.oidc.remove": "プロバイダーを削除",
+  "next.oidc.removeBody":
+    "{{name}} を削除しますか？これでサインインした全員がサインアウトされます。",
+  "next.oidc.account": "許可するアカウント",
+  "next.oidc.useMyAccount": "自分のアカウントを使用",
+  "next.oidc.callbackAddress": "コールバックアドレス",
+  "next.oidc.logoutAddress": "プロバイダーからのログアウト用アドレス",
+  "next.oidc.copyAddress": "アドレスをコピー",
+  "next.oidc.enabled": "このプロバイダーでのサインインを許可",
+  "next.oidc.displayName": "名前",
+  "next.oidc.issuer": "発行者",
+  "next.oidc.clientId": "クライアント ID",
+  "next.oidc.clientSecret": "クライアントシークレット",
+  "next.oidc.saved": "保存しました",
+  "next.oidc.caCertificate": "CA 証明書",
+  "next.oidc.caRemove": "保存済みの証明書を削除",
+  "next.oidc.extraScopes": "追加のスコープ",
+  "next.oidc.access": "サインインできる人",
+  "next.oidc.requiredGroup": "必須グループ",
+  "next.oidc.groupsClaim": "グループのクレーム",
+  "next.oidc.providerOnly": "パスワードでのサインインをオフにする",
+  "next.oidc.test": "プロバイダーをテスト",
+  "next.oidc.testing": "テスト中…",
+  "next.oidc.testOk": "プロバイダーは正常に動作しています。",
+  "next.login.withProvider": "{{name}} でサインイン",
+  "next.login.passwordOff": "パスワードでのサインインはオフになっています。",
+  "next.login.code": "ワンタイムコード",
+  "next.login.recoveryCode": "リカバリーコード",
+  "next.login.useRecovery": "リカバリーコードを使用",
+  "next.login.useCode": "ワンタイムコードを使用",
+  "next.login.codeInvalid": "このコードは無効です。",
+  "next.login.withPasskey": "パスキーでサインイン",
+  "next.login.passkeyRefused": "このパスキーは受け付けられませんでした。",
+  "next.codes.title": "ワンタイムコード",
+  "next.codes.turnOn": "オンにする",
+  "next.codes.authenticator": "認証アプリ",
+  "next.codes.secret": "シークレットキー",
+  "next.codes.qr": "QRコード",
+  "next.codes.recovery": "リカバリーコード",
+  "next.codes.left": "残り {{count}} 個",
+  "next.codes.regenerate": "新しいリカバリーコード",
+  "next.codes.regenerateBody": "現在のリカバリーコードは使えなくなります。",
+  "next.codes.turnOffBody": "サインインではパスワードだけを求めます。",
+  "next.passkeys.title": "パスキー",
+  "next.passkeys.empty": "パスキーはありません。",
+  "next.passkeys.add": "パスキーを追加",
+  "next.passkeys.added": "追加日",
+  "next.passkeys.renameTitle": "パスキーの名前を変更",
+  "next.passkeys.removeTitle": "パスキーを削除",
+  "next.passkeys.removeBody": "{{name}} ではサインインできなくなります。",
+  "next.passkeys.duplicate": "このパスキーは追加済みです。",
+  "next.passkeys.notUsed": "パスキーの操作が完了しませんでした。",
+  "next.networking.signInProvider": "サインインプロバイダー",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "シングルサインオンはオフになっています。",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "サインインが別のサイトから開始されました。",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "サインインの有効期限が切れました。もう一度お試しください。",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "サインイン中にプロバイダーの設定が変更されました。もう一度お試しください。",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "このアカウントではサインインできません。",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "このアカウントは必須グループに入っていません。",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "プロバイダーからこのアカウントのグループが送られてきませんでした。",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "プロバイダーから送られたグループの形式を Weaver が読み取れません。",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "プロバイダーから送られたグループが多すぎます。",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "パスワードを確認してから、もう一度お試しください。",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "アカウントをリンクする前にセッションが終了しました。",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "試行回数が多すぎます。後でもう一度お試しください。",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Weaver がサインインを完了できませんでした。",
+  "next.oidc.reason.OIDC_NAME_INVALID": "64 文字以内の名前を入力してください。",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "長すぎる設定があります。",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "必須グループか許可するアカウントを入力してください。",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "パスワードをオフにする前に、プロバイダーでサインインしてください。",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "発行者が有効な HTTPS アドレスではありません。",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "クライアント ID が無効です。",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "クライアントシークレットがないか、無効です。",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "コールバックアドレスが無効です。",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "無効なスコープがあります。",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "グループのクレームが無効です。",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA 証明書を読み取れません。",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "プロバイダーに接続できません。",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "プロバイダーが時間内に応答しませんでした。",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "プロバイダーの証明書が信頼されていません。",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "プロバイダーのアドレスは許可されていません。",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "プロバイダーを利用できません。",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "プロバイダーがエラーを返しました。",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "プロバイダーの応答が大きすぎます。",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "プロバイダーの応答を読み取れません。",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "プロバイダーのディスカバリー文書が無効です。",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "プロバイダーが別の発行者を示しています。",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Weaver に必要な機能がプロバイダーにありません。",
+  "next.oidc.reason.OIDC_JWKS_INVALID": "プロバイダーの署名鍵が無効です。",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN": "プロバイダーが不明な鍵で署名しました。",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "プロバイダーからのコールバックが無効です。",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "このサインインはこのブラウザーのものではありません。もう一度お試しください。",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "プロバイダーからのコールバックに発行者が示されていません。",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "コールバックが別の発行者から届きました。",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "プロバイダーがサインインを拒否しました。",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "プロバイダーがクライアントを拒否しました。クライアント ID とシークレットを確認してください。",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "プロバイダーのトークン応答が無効です。",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "プロバイダーのトークンを読み取れません。",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "プロバイダーのトークンに未対応のヘッダーがあります。",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "プロバイダーから誤った種類のトークンが送られました。",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "プロバイダーのトークンが許可されていないアルゴリズムを使用しています。",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "プロバイダーのトークンの署名が無効です。",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "プロバイダーのトークンが別の発行者を示しています。",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "プロバイダーのトークンは別のアプリケーション宛てです。",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "プロバイダーのトークンは別のアプリケーションに発行されたものです。",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "プロバイダーのトークンの有効期限が切れています。両方の時計を確認してください。",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "プロバイダーのトークンはまだ有効ではありません。両方の時計を確認してください。",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "プロバイダーのトークンが古すぎます。両方の時計を確認してください。",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "プロバイダーのトークンに必須のクレームがありません。",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "プロバイダーのトークンに無効なクレームがあります。",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "プロバイダーのトークンは別のサインインのものです。もう一度お試しください。",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "プロバイダーのトークン同士が一致しません。",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "プロバイダーのユーザー情報は別のアカウントのものです。",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "プロバイダーのユーザー情報は未対応の形式です。",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver が安全なサインインを作成できませんでした。",
+  "next.settings.panel.devices": "デバイスとアプリ",
+  "next.devices.allow": "他のデバイスを許可",
+  "next.devices.app": "アプリ · {{access}}",
+  "next.devices.scope.read": "読み取り",
+  "next.devices.scope.control": "操作",
+  "next.devices.scope.admin": "管理",
+  "next.devices.address": "アドレス",
+  "next.devices.newCode": "新しいコードまで {{time}}",
+  "next.devices.timeLeft": "このコードの残り時間",
+  "next.devices.qr": "ペアリングコードの QR コード",
+  "next.devices.noNetwork": "ネットワークなし",
+  "next.devices.failed": "うまくいきませんでした。もう一度お試しください。",
+  "next.devices.restartFailed":
+    "Weaver が再起動しませんでした。変更は次回の起動時に適用されます。",
+  "next.devices.platform.androidPhone": "Android スマートフォン",
+  "next.devices.platform.androidTablet": "Android タブレット",
+  "next.devices.platform.windows": "Windows PC",
+  "next.devices.platform.linux": "Linux PC",
+  "next.devices.platform.other": "その他のデバイス",
+  "next.pair.code": "コード",
+  "next.pair.submit": "ペアリング",
+  "next.pair.wrong": "コードが違います",
+  "next.pair.paused": "ペアリング一時停止中 · {{time}}",
+  "next.pair.closed": "テレビにコードが表示されていません。",
+  "next.pair.off": "他のデバイスは許可されていません。",
+  "next.pair.full": "ペアリング済みのデバイスが多すぎます。",
+  "next.pair.failed": "ペアリングに失敗しました。もう一度お試しください。",
+  "next.devices.platform.iphone": "iPhone",
+  "next.devices.platform.ipad": "iPad",
+  "next.devices.platform.mac": "Mac",
+
+  // SMB shares
+  "next.shares.smbShare": "SMB共有",
+  "next.shares.add": "共有を追加",
+  "next.shares.remove": "共有を削除",
+  "next.shares.removeBody": "{{name}}を削除しますか?",
+  "next.shares.empty": "SMB共有はありません",
+  "next.shares.share": "共有",
+  "next.shares.encryption": "暗号化を必須にする",
+  "next.shares.verify": "アップロードを検証",
+  "next.shares.domain": "ドメイン",
+  "next.shares.findServers": "サーバーを検索",
+  "next.shares.chooseShare": "共有を選択",
+  "next.shares.searching": "検索中…",
+  "next.shares.noServers": "サーバーが見つかりません",
+  "next.shares.noShares": "共有が見つかりません",
+  "next.shares.saved": "保存済み",
+  "next.shares.onNetwork": "ネットワーク上",
+  "next.shares.searchingMark": "検索中",
+  "next.shares.enterAddress": "アドレスを入力",
+  "next.shares.shares": "共有",
+  "next.shares.signedIn": "サインイン済み",
+  "next.shares.signInRefused": "サインインが拒否されました",
+  "next.shares.sendTo": "送信先",
+  "next.shares.dropped": "ほか{{count}}件は未表示",
+  "next.shares.room": "{{total}}中{{free}}空き",
+  "next.shares.outcome.OK": "共有が応答しました",
+  "next.shares.outcome.ROUTE_DOWN": "ルートが停止しています",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "ルートがプロキシを経由するため、ローカルネットワークを検索できません",
+  "next.shares.outcome.SOCKET_REFUSED":
+    "システムが検索用のソケットを拒否しました",
+  "next.shares.outcome.SHARE_UNREACHABLE": "サーバーが応答しません",
+  "next.shares.outcome.SHARE_FULL": "共有がいっぱいです",
+  "next.shares.outcome.QUOTA_FULL": "アカウントの割り当て容量がいっぱいです",
+  "next.shares.outcome.SHARE_BUSY": "共有がビジーです",
+  "next.shares.outcome.SIGN_IN_REFUSED": "サーバーがサインインを拒否しました",
+  "next.shares.outcome.SESSION_REFUSED": "サーバーがセッションを拒否しました",
+  "next.shares.outcome.ACCESS_DENIED": "このアカウントは共有を使用できません",
+  "next.shares.outcome.WRITE_REFUSED": "このアカウントは共有に書き込めません",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
+    "サーバーが暗号化に対応していません",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "サーバーが暗号化を要求しており、それにはアカウントが必要です",
+  "next.shares.outcome.SHARE_NOT_FOUND": "サーバーにその共有はありません",
+  "next.shares.outcome.TAMPERED": "サーバーの応答が署名の検証に失敗しました",
+  "next.shares.outcome.PROTOCOL_ERROR": "サーバーがSMBプロトコルに違反しました",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "サーバーが {{path}} へのアクセスを拒否しました",
+  "next.shares.failure.SHARE_GONE":
+    "カテゴリの送信先がこの共有ではなくなりました",
+  "next.shares.failure.NAME_INVALID": "共有ではこの名前を使用できません",
+  "next.shares.failure.VERIFY_FAILED":
+    "共有上のファイルがジョブのファイルと異なります",
+  "next.shares.failure.LOCAL_READ":
+    "Weaverのマシンでファイルを読み取れませんでした",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "サーバーが予期しない応答を返しました",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "共有にファイルまたはフォルダーがありません",
+  "next.shares.failure.ALREADY_EXISTS":
+    "共有に同じ名前の別のファイルがあります",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "共有でフォルダーを置く場所にファイルがあります",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "共有でファイルを置く場所にフォルダーがあります",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "共有のフォルダーが空ではありません",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "サーバーがハードリンクに対応していません",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "サーバーがファイルのコピーに対応していません",
+  "next.shares.failure.DIFFERENT_SHARE": "パスが別々のボリュームにあります",
+  "next.shares.failure.TOO_LARGE": "ファイルがサーバーの上限を超えています",
+  "next.shares.failure.RESUME_REFUSED": "アップロードを再開できません",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "保存されたアップロード位置を読み取れません",
+  "next.shares.failure.IS_A_LINK": "共有でファイルを置く場所にリンクがあります",
+  "next.shares.failure.SHORT_WRITE":
+    "サーバーが書き込んだ量が送信量より少なくなっています",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "サーバーがファイルのフラッシュに対応していません",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "共有がスパースファイルに対応していません",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "サーバーが領域の予約に対応していません",
+  "next.refusal.NAME_TAKEN": "この名前はすでに使われています。",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "名前を入力してください。",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "サーバーを入力してください。",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "サーバーは名前またはアドレスだけを入力してください。",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "ポートは1～65535で指定してください。",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "共有を入力してください。",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "共有の名前にスラッシュは使えません。",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "ユーザー名を入力してください。",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "この共有はもう存在しません。",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "カテゴリ「{{category}}」がこの共有にジョブを送信しています。",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "パスワードを保存できませんでした。",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "保存されたパスワードを読み取れませんでした。",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "共有上のフォルダーが無効です。",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "保存済みの共有とサーバーのどちらか一方を選んでください。",
 };

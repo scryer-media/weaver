@@ -7,7 +7,7 @@ use super::*;
 use crate::history::queries::HistoryQueries;
 use crate::{PostState, RunState};
 
-pub const PROPAGATION_WAIT_REASON: &str = crate::jobs::handle::PROPAGATION_WAIT_REASON;
+pub const PROPAGATION_WAIT_REASON: &str = crate::jobs::wait_reason::WaitCode::Propagation.as_str();
 
 impl DispatchFixture {
     pub async fn with_roots(temp: &TempDir) -> (Self, PathBuf, PathBuf) {
@@ -20,10 +20,12 @@ impl DispatchFixture {
             .complete_dir
             .join(".weaver-staging")
             .join(id.0.to_string())
+            .into_local()
+            .unwrap()
     }
 
     pub fn make_job_staging_dir(dir: &Path, id: JobId) -> std::io::Result<()> {
-        crate::jobs::working_dir::make_job_staging_dir(dir, id)
+        crate::jobs::working_dir::make_job_staging_dir(&Location::local(dir), id)
     }
 
     pub fn insert_history_with_nzb(&self, row: &crate::JobHistoryRow, nzb: &[u8]) {

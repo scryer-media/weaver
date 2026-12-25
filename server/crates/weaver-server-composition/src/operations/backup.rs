@@ -3,6 +3,7 @@
 
 use crate::jobs::queries::JobsQueries;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 
 use sqlx::postgres::{PgPool, PgRow};
@@ -19,6 +20,7 @@ use crate::schema_migrations::history_attributes_v159;
 use crate::schema_migrations::history_search_key_v88::{
     HistoryAttributesAt, fill_history_search_columns,
 };
+use crate::schema_migrations::stored_forms_v200;
 
 pub mod archive;
 pub mod automatic;
@@ -78,6 +80,7 @@ const LEGACY_V1_CLEAR_IMPORT_TABLES: &[&str] = &[
     "categories",
     "server_download_usage",
     "servers",
+    "smb_shares",
     "settings",
 ];
 
@@ -532,6 +535,12 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
         HistoryAttributesAt::AttributeRows,
     )
     .await?;
+    // Such an archive can carry the values migration 200 rewrites.
+    stored_forms_v200::store_one_form(
+        &mut SqlConn::Postgres(&mut tx),
+        chrono::Utc::now().timestamp(),
+    )
+    .await?;
 
     for (table, column) in [
         ("api_keys", "id"),
@@ -729,7 +738,7 @@ impl OperationsBackupQueries for SqlDatabase {
                     move || async move {
                         SqlRuntime::run_serialized_sqlite_connection(
                             &datastore,
-                            "export_stable_state_vacuum_into",
+                            WriteLabel::ExportStableStateVacuumInto,
                             move |mut conn| {
                                 let snapshot_path_str = snapshot_path_str.clone();
                                 async move {
@@ -783,7 +792,7 @@ impl OperationsBackupQueries for SqlDatabase {
         self.run_sql_blocking_local(move || async move {
             SqlRuntime::run_serialized_sqlite_connection(
                 &datastore,
-                "import_stable_state",
+                WriteLabel::ImportStableState,
                 move |mut conn| {
                     let src_path = src_path.clone();
                     async move {
@@ -1099,6 +1108,12 @@ impl OperationsBackupQueries for SqlDatabase {
                             fill_history_search_columns(
                                 &mut SqlConn::Sqlite(&mut tx),
                                 HistoryAttributesAt::AttributeRows,
+                            )
+                            .await?;
+                            // Such an archive can carry the values migration 200 rewrites.
+                            stored_forms_v200::store_one_form(
+                                &mut SqlConn::Sqlite(&mut tx),
+                                chrono::Utc::now().timestamp(),
                             )
                             .await?;
 

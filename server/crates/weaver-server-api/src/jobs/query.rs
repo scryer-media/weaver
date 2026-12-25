@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::PathBuf;
-use weaver_server_core::history::queries::HistoryQueries;
+use weaver_server_core::history::queries::{HistoryQueries, SentFileAt, SentFiles};
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
+use weaver_server_core::jobs::share_send::OutputShare;
+use weaver_server_core::shares::DEFAULT_SMB_PORT;
 
 use super::*;
 use crate::jobs::paging::{PageRead, PageWants, read_row};
@@ -15,7 +16,11 @@ use crate::jobs::types::{
     DuplicateIdentitySnapshotInfo, DuplicateSummaryInfo, PreparedQueueFilter,
     load_duplicate_summaries_chunked, queue_item_from_job,
 };
-use crate::observability::{join_error, spawn_blocking_with, state_error, with_timed_config_read};
+use crate::observability::{
+    request_read, spawn_blocking_with, state_error, unanswered_error, with_timed_config_read,
+};
+use crate::refusal_code::RefusalCode;
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 // The most rows `queueItems` and `jobs` return when the caller names a size.
 const QUEUE_LIST_MAX_FIRST: usize = 10_000;
@@ -46,7 +51,7 @@ impl JobsQuery {
         after: Option<String>,
     ) -> Result<Vec<QueueItem>> {
         let offset = decode_offset_cursor(after.as_deref())
-            .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
+            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
         // A caller that names no size gets every matching row, as it always
         // has; one that does is held to the largest page.
         let limit = first.map_or(usize::MAX, |first| {
@@ -63,16 +68,16 @@ impl JobsQuery {
         .iter()
         .map(queue_item_from_job)
         .collect();
-        if ctx.look_ahead().field("diskWrite").exists() {
+        if QueueItemField::DiskWrite.asked(&ctx.look_ahead()) {
             crate::jobs::types::attach_disk_writes(
                 ctx.data::<weaver_server_core::SharedPipelineState>()?,
                 &mut items,
             );
         }
-        if ctx.look_ahead().field("duplicateSummary").exists() {
+        if QueueItemField::DuplicateSummary.asked(&ctx.look_ahead()) {
             attach_duplicate_summaries(ctx.data::<Database>()?.clone(), &mut items).await?;
         }
-        if ctx.look_ahead().field("torrent").exists() {
+        if QueueItemField::Torrent.asked(&ctx.look_ahead()) {
             crate::torrents::QueueTorrentRows::share(&mut items);
         }
         Ok(items)
@@ -90,7 +95,7 @@ impl JobsQuery {
             &mut DuplicateSummaryCache::default(),
         )
         .await?;
-        if ctx.look_ahead().field("items").field("torrent").exists() {
+        if items_ask(ctx, QueueItemField::Torrent) {
             crate::torrents::QueueTorrentRows::share(&mut page.items);
         }
         Ok(page)
@@ -138,21 +143,16 @@ impl JobsQuery {
         .iter()
         .map(queue_item_from_job)
         .collect();
-        if ctx.look_ahead().field("items").field("diskWrite").exists() {
+        if items_ask(ctx, QueueItemField::DiskWrite) {
             crate::jobs::types::attach_disk_writes(
                 ctx.data::<weaver_server_core::SharedPipelineState>()?,
                 &mut items,
             );
         }
-        if ctx
-            .look_ahead()
-            .field("items")
-            .field("duplicateSummary")
-            .exists()
-        {
+        if items_ask(ctx, QueueItemField::DuplicateSummary) {
             attach_duplicate_summaries(ctx.data::<Database>()?.clone(), &mut items).await?;
         }
-        if ctx.look_ahead().field("items").field("torrent").exists() {
+        if items_ask(ctx, QueueItemField::Torrent) {
             crate::torrents::QueueTorrentRows::share(&mut items);
         }
         let metrics = handle.get_metrics();
@@ -324,7 +324,9 @@ impl JobsQuery {
         )))
     }
     /// List one page of the files in a job's output directory, in file name
-    /// order, with the totals of all of them. Once the entry was archived,
+    /// order, with the totals of all of them. A job sent to an SMB share
+    /// lists what it put there, in path order, and `outputDir` is its folder
+    /// on the share, as `//host/share/path`. Once the entry was archived,
     /// the list is the record kept of its files and `archived` is true.
     async fn job_output_files(
         &self,
@@ -334,16 +336,20 @@ impl JobsQuery {
         #[graphql(desc = "The `nextCursor` of the page before.")] after: Option<String>,
     ) -> Result<Option<JobOutputResult>> {
         let cursor = decode_output_files_cursor(after.as_deref())
-            .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
+            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
         let offset = cursor.offset;
         let limit = first
             .unwrap_or(JOB_OUTPUT_FILES_DEFAULT_FIRST)
             .min(JOB_OUTPUT_FILES_MAX_FIRST) as usize;
         let id = weaver_server_core::jobs::ids::JobId(job_id);
         // A job in the queue lists its live directory; a finished one reads
-        // what its history entry says of its files.
+        // what its history entry says of its files. A torrent lists its own
+        // files in either: its folder may hold others' too.
         let state = ctx.data::<weaver_server_core::SharedPipelineState>()?;
         let output_dir = if let Some(info) = read_row(state, id) {
+            if info.protocol == weaver_server_core::Protocol::Torrent {
+                return live_torrent_output_files(ctx, id, &cursor, limit).await;
+            }
             info.output_dir
         } else {
             let db = ctx.data::<Database>()?.clone();
@@ -357,7 +363,13 @@ impl JobsQuery {
             .await?;
             match entry {
                 Some(entry) if entry.archived_at.is_some() => {
-                    let Some(output_dir) = entry.output_dir else {
+                    let on_share = entry.output_share.is_some();
+                    let Some(output_dir) = entry
+                        .output_share
+                        .as_ref()
+                        .map(share_location)
+                        .or(entry.output_dir)
+                    else {
                         return Ok(None);
                     };
                     let total_count = entry.archived_file_count.unwrap_or(0);
@@ -382,6 +394,7 @@ impl JobsQuery {
                         total_bytes: entry.archived_file_bytes.unwrap_or(0),
                         total_count,
                         archived: true,
+                        on_share,
                         next_cursor,
                         source: JobOutputSource::Archived {
                             job_id,
@@ -390,9 +403,23 @@ impl JobsQuery {
                         },
                     }));
                 }
-                Some(entry) => entry.output_dir,
+                Some(entry) if entry.protocol == weaver_server_core::Protocol::Torrent => {
+                    return history_torrent_output_files(ctx, job_id, &cursor, limit).await;
+                }
+                Some(entry) => {
+                    if let Some(share) = &entry.output_share
+                        && let Some(page) =
+                            sent_output_files(ctx, job_id, share, &cursor, limit).await?
+                    {
+                        return Ok(Some(page));
+                    }
+                    entry.output_dir
+                }
                 // Not yet written to history: what the pipeline holds.
                 None => match ctx.data::<SchedulerHandle>()?.get_job(id) {
+                    Ok(info) if info.protocol == weaver_server_core::Protocol::Torrent => {
+                        return live_torrent_output_files(ctx, id, &cursor, limit).await;
+                    }
                     Ok(info) => info.output_dir,
                     Err(weaver_server_core::SchedulerError::JobNotFound(_)) => None,
                     Err(e) => return Err(crate::observability::scheduler_error(e)),
@@ -403,11 +430,11 @@ impl JobsQuery {
             return Ok(None);
         };
 
-        let dir_path = PathBuf::from(&output_dir);
-        let result =
-            tokio::task::spawn_blocking(move || list_output_files(&dir_path, &cursor, limit))
-                .await
-                .map_err(join_error)??;
+        let dir_path = Location::from_text(&output_dir);
+        let result = request_read(ctx, dir_path.clone(), move || {
+            list_output_files(&dir_path, &cursor, limit)
+        })
+        .await??;
         Ok(Some(result))
     }
     /// One page of the files a finished job delivered whole, in path order:
@@ -417,11 +444,13 @@ impl JobsQuery {
     /// torrent lists, from its own file list, the files it wanted and has
     /// whole and what its unpacking placed beside them, under the folder its
     /// files are in, in the order the torrent lists them; its cursor is a
-    /// place in that list. Null while the job has not finished or is not
-    /// known, for a partial job whose history does not record which files
-    /// it left not whole, and for a torrent whose history does not record
-    /// its files. Once the entry was archived, or its folder is gone, the
-    /// page is empty.
+    /// place in that list. A job sent to an SMB share lists what it put
+    /// there, under its folder on the share, by the rules for its outcome.
+    /// Null while the job has not finished or is not known, for a partial
+    /// job whose history does not record which files it left not whole, and
+    /// for a torrent whose history does not record its files. Once the entry
+    /// was archived, or its folder on this machine is gone, the page is
+    /// empty.
     #[graphql(guard = "ReadGuard")]
     async fn completed_files(
         &self,
@@ -449,9 +478,7 @@ impl JobsQuery {
         else {
             return Ok(None);
         };
-        let Some(outcome) = JobOutcome::of_history(&entry.status) else {
-            return Ok(None);
-        };
+        let outcome = JobOutcome::of_history(entry.status);
         let Some(output_dir) = entry.output_dir else {
             return Ok(None);
         };
@@ -465,8 +492,15 @@ impl JobsQuery {
         }
         if entry.protocol == weaver_server_core::Protocol::Torrent {
             let db = ctx.data::<Database>()?.clone();
-            return history_torrent_completed_files(db, job_id, outcome, after.as_deref(), limit)
-                .await;
+            return history_torrent_completed_files(
+                ctx,
+                db,
+                job_id,
+                outcome,
+                after.as_deref(),
+                limit,
+            )
+            .await;
         }
         // A partial job archived without the list, or before it was kept,
         // cannot tell its whole files from the rest.
@@ -481,9 +515,31 @@ impl JobsQuery {
                 return Ok(None);
             }
         }
+        if let Some(share) = &entry.output_share {
+            let db = ctx.data::<Database>()?.clone();
+            let listed = spawn_blocking_with(
+                move || db.list_sent_files(job_id, SentFiles::All, 0, 1),
+                state_error,
+            )
+            .await?;
+            // One sent before its files were listed is read as a job whose
+            // files stayed here.
+            if !listed.is_empty() {
+                let from = completed_from(after.as_deref())?;
+                let db = ctx.data::<Database>()?.clone();
+                let rows = spawn_blocking_with(
+                    move || {
+                        db.list_sent_files(job_id, SentFiles::Whole, from, limit.saturating_add(1))
+                    },
+                    state_error,
+                )
+                .await?;
+                return Ok(Some(sent_completed_files(share, outcome, rows, limit)));
+            }
+        }
         let db = ctx.data::<Database>()?.clone();
-        let root = PathBuf::from(&output_dir);
-        let page = tokio::task::spawn_blocking(move || {
+        let root = Location::from_text(&output_dir);
+        let page = request_read(ctx, root.clone(), move || {
             weaver_server_core::history::completed_files::completed_files_page(
                 &root,
                 after.as_deref(),
@@ -494,28 +550,22 @@ impl JobsQuery {
                 },
             )
         })
-        .await
-        .map_err(join_error)?
-        .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
+        .await?
+        .map_err(|e| {
+            graphql_error(
+                RefusalCode::Internal,
+                format!("failed to read directory: {e}"),
+            )
+        })?;
         let next_cursor = page
             .more
             .then(|| page.files.last().map(|file| file.rel_path.clone()))
             .flatten();
-        let root = PathBuf::from(&output_dir);
+        let root = Location::from_text(&output_dir);
         let files = page
             .files
             .into_iter()
-            .map(|file| {
-                let path = root.join(&file.rel_path);
-                CompletedFile {
-                    name: path
-                        .file_name()
-                        .map_or_default(|name| name.to_string_lossy().into_owned()),
-                    path: path.to_string_lossy().into_owned(),
-                    relative_path: file.rel_path,
-                    size_bytes: file.size_bytes,
-                }
-            })
+            .map(|file| completed_file(&root, file.rel_path, file.size_bytes))
             .collect();
         Ok(Some(CompletedFilesPage {
             output_dir,
@@ -526,29 +576,125 @@ impl JobsQuery {
     }
 }
 
-// Where a torrent's page of completed files starts: its files are listed in
-// a fixed order, and its cursor is the place in that list of the last file
-// of the page before.
-fn torrent_completed_from(after: Option<&str>) -> Result<u64> {
+// Where a page of completed files starts in the kept list of a torrent's files,
+// or of a sent job's: the list has a fixed order, and its cursor is the place
+// in it of the last file of the page before.
+fn completed_from(after: Option<&str>) -> Result<u64> {
     match after {
         None => Ok(0),
         Some(text) => text
             .parse::<u64>()
             .map(|at| at.saturating_add(1))
             .map_err(|_| {
-                graphql_error("INVALID_INPUT", "after is not a cursor of this job's files")
+                graphql_error(
+                    RefusalCode::InvalidInput,
+                    "after is not a cursor of this job's files",
+                )
             }),
     }
 }
 
-// One completed file of a torrent's, at `rel` under `root`.
-fn torrent_completed_file(root: &std::path::Path, rel: String, size_bytes: u64) -> CompletedFile {
+// Where on a share a job's files are, as one path: the server with its port
+// where that is not the usual one, the share, and the job's folder.
+fn share_location(share: &OutputShare) -> String {
+    let host = match share.port {
+        Some(port) if port != DEFAULT_SMB_PORT => {
+            if share.host.contains(':') {
+                format!("[{}]:{port}", share.host)
+            } else {
+                format!("{}:{port}", share.host)
+            }
+        }
+        Some(_) | None => share.host.clone(),
+    };
+    let mut location = format!("//{host}/{}", share.share);
+    if !share.path.is_empty() {
+        location.push('/');
+        location.push_str(&share.path);
+    }
+    location
+}
+
+// The last part of a "/"-separated path.
+fn last_name(rel: &str) -> String {
+    rel.rsplit('/').next().unwrap_or_default().to_owned()
+}
+
+// The page of what a job put on its share, without a look at the share: `None`
+// when nothing is listed for the job.
+async fn sent_output_files(
+    ctx: &Context<'_>,
+    job_id: u64,
+    share: &OutputShare,
+    cursor: &OutputFilesCursor,
+    limit: usize,
+) -> Result<Option<JobOutputResult>> {
+    let db = ctx.data::<Database>()?.clone();
+    let Some(totals) =
+        spawn_blocking_with(move || db.sent_file_totals(job_id), state_error).await?
+    else {
+        return Ok(None);
+    };
+    if cursor.after.is_some() {
+        return Err(graphql_error(
+            RefusalCode::CursorInvalid,
+            "cursor is not a place in this job's list; list it again from the start",
+        ));
+    }
+    Ok(Some(JobOutputResult {
+        output_dir: share_location(share),
+        total_bytes: totals.bytes,
+        total_count: totals.count,
+        archived: false,
+        on_share: true,
+        next_cursor: next_output_cursor(cursor.offset, limit, totals.count),
+        source: JobOutputSource::Sent {
+            job_id,
+            offset: cursor.offset as u64,
+            limit,
+        },
+    }))
+}
+
+// The page of a sent job's whole files. One row past the page says that
+// another follows it.
+fn sent_completed_files(
+    share: &OutputShare,
+    outcome: JobOutcome,
+    mut rows: Vec<SentFileAt>,
+    limit: usize,
+) -> CompletedFilesPage {
+    let output_dir = share_location(share);
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let next_cursor = more
+        .then(|| rows.last().map(|row| row.at.to_string()))
+        .flatten();
+    let files = rows
+        .into_iter()
+        .map(|SentFileAt { file, .. }| CompletedFile {
+            name: last_name(&file.rel_path),
+            path: format!("{output_dir}/{}", file.rel_path),
+            relative_path: file.rel_path,
+            size_bytes: file.size_bytes,
+        })
+        .collect();
+    CompletedFilesPage {
+        output_dir,
+        outcome,
+        files,
+        next_cursor,
+    }
+}
+
+// One completed file, at `rel` under `root`.
+fn completed_file(root: &Location, rel: String, size_bytes: u64) -> CompletedFile {
     let path = root.join(&rel);
     CompletedFile {
         name: path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned()),
-        path: path.to_string_lossy().into_owned(),
+        path: path.to_string(),
         relative_path: rel,
         size_bytes,
     }
@@ -563,7 +709,7 @@ async fn live_torrent_completed_files(
     after: Option<&str>,
     limit: usize,
 ) -> Result<Option<CompletedFilesPage>> {
-    let from = torrent_completed_from(after)?;
+    let from = completed_from(after)?;
     let Some(service) = ctx.data_opt::<weaver_server_core::torrents::service::TorrentService>()
     else {
         return Ok(None);
@@ -573,15 +719,19 @@ async fn live_torrent_completed_files(
         Ok(None) | Err(weaver_server_core::torrents::service::ActionError::NotFound(_)) => {
             return Ok(None);
         }
-        Err(error) => return Err(graphql_error("INTERNAL", error.to_string())),
+        Err(weaver_server_core::torrents::service::ActionError::Unanswered(unanswered)) => {
+            return Err(unanswered_error(unanswered));
+        }
+        Err(error) => return Err(graphql_error(RefusalCode::Internal, error.to_string())),
     };
+    let root = Location::from_text(&page.root.to_string_lossy());
     let files = page
         .files
         .into_iter()
-        .map(|(_, rel, size)| torrent_completed_file(&page.root, rel, size))
+        .map(|(_, rel, size)| completed_file(&root, rel, size))
         .collect();
     Ok(Some(CompletedFilesPage {
-        output_dir: page.root.to_string_lossy().into_owned(),
+        output_dir: root.to_string(),
         outcome: JobOutcome::Complete,
         files,
         next_cursor: page.next.map(|at| at.to_string()),
@@ -592,13 +742,14 @@ async fn live_torrent_completed_files(
 // on disk off the runtime and left out once it is gone: null when the entry
 // came without the list.
 async fn history_torrent_completed_files(
+    ctx: &Context<'_>,
     db: Database,
     job_id: u64,
     outcome: JobOutcome,
     after: Option<&str>,
     limit: usize,
 ) -> Result<Option<CompletedFilesPage>> {
-    let from = torrent_completed_from(after)?;
+    let from = completed_from(after)?;
     let Some(listed) = spawn_blocking_with(
         move || db.history_completed_files_page(job_id, from, limit.saturating_add(1)),
         state_error,
@@ -613,18 +764,18 @@ async fn history_torrent_completed_files(
     let next_cursor = more
         .then(|| rows.last().map(|(at, _)| at.to_string()))
         .flatten();
-    let root = PathBuf::from(&listed.root);
-    let files = tokio::task::spawn_blocking(move || {
+    let root = Location::from_text(&listed.root);
+    let disk = Disk::local();
+    let files = request_read(ctx, root.clone(), move || {
         rows.into_iter()
             .filter_map(|(_, rel)| {
-                let meta = std::fs::symlink_metadata(root.join(&rel)).ok()?;
-                meta.is_file()
-                    .then(|| torrent_completed_file(&root, rel, meta.len()))
+                let stat = disk.stat_entry_blocking(&root.join(&rel)).ok()?;
+                stat.is_plain_file()
+                    .then(|| completed_file(&root, rel, stat.len))
             })
             .collect()
     })
-    .await
-    .map_err(join_error)?;
+    .await?;
     Ok(Some(CompletedFilesPage {
         output_dir: listed.root,
         outcome,
@@ -632,6 +783,173 @@ async fn history_torrent_completed_files(
         next_cursor,
     }))
 }
+
+// Where a page of a torrent's output files starts, by its place in the
+// torrent's own list. A cursor that names a file on disk is none of these.
+fn torrent_output_from(cursor: &OutputFilesCursor) -> Result<u64> {
+    if cursor.after.is_some() {
+        return Err(graphql_error(
+            RefusalCode::CursorInvalid,
+            "cursor is not a place in this torrent's list; list it again from the start",
+        ));
+    }
+    Ok(cursor.offset as u64)
+}
+
+// The page of a torrent's output files that ends at place `last`, when
+// another follows it.
+fn torrent_output_page(
+    root: &Location,
+    files: Vec<(String, u64)>,
+    (total_count, total_bytes): (u64, u64),
+    last: Option<u64>,
+) -> JobOutputResult {
+    let files = files
+        .into_iter()
+        .map(|(rel, size_bytes)| {
+            let file = completed_file(root, rel, size_bytes);
+            JobOutputFile {
+                name: file.name,
+                path: file.path,
+                size_bytes: file.size_bytes,
+            }
+        })
+        .collect();
+    JobOutputResult {
+        output_dir: root.to_string(),
+        total_bytes,
+        total_count,
+        archived: false,
+        on_share: false,
+        next_cursor: last.map(|at| {
+            encode_output_files_cursor(&OutputFilesCursor {
+                offset: usize::try_from(at.saturating_add(1)).unwrap_or(usize::MAX),
+                after: None,
+            })
+        }),
+        source: JobOutputSource::Disk(files),
+    }
+}
+
+// What a job's output is totalled for.
+crate::selected_field::selected_fields! {
+    JobOutputTotalsField of "JobOutputResult" {
+        TotalCount => "totalCount",
+        TotalBytes => "totalBytes",
+    }
+}
+
+fn wants_output_totals(ctx: &Context<'_>) -> bool {
+    JobOutputTotalsField::any_asked(&ctx.look_ahead())
+}
+
+// A torrent in the queue's output files, from its own file list: those it
+// has whole so far, then what its unpacking placed. No folder is read: the
+// one its files are in may hold others'. Null when the torrent is not there
+// or has no folder yet.
+async fn live_torrent_output_files(
+    ctx: &Context<'_>,
+    id: weaver_server_core::jobs::ids::JobId,
+    cursor: &OutputFilesCursor,
+    limit: usize,
+) -> Result<Option<JobOutputResult>> {
+    use weaver_server_core::torrents::service::{ActionError, TorrentService};
+    let from = torrent_output_from(cursor)?;
+    let Some(service) = ctx.data_opt::<TorrentService>() else {
+        return Ok(None);
+    };
+    let read = async {
+        let page = service.output_files(id, from, limit).await?;
+        let totals = if wants_output_totals(ctx) {
+            service.output_totals(id).await?
+        } else {
+            (0, 0)
+        };
+        Ok::<_, ActionError>((page, totals))
+    };
+    let (page, totals) = match read.await {
+        Ok(read) => read,
+        Err(ActionError::NotFound(_)) => return Ok(None),
+        Err(ActionError::Unanswered(why)) => return Err(unanswered_error(why)),
+        Err(error) => return Err(graphql_error(RefusalCode::Internal, error.to_string())),
+    };
+    if page.root.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let files = page
+        .files
+        .into_iter()
+        .map(|(_, rel, size)| (rel, size))
+        .collect();
+    let last = page.next.filter(|_| limit > 0);
+    let root = Location::from_text(&page.root.to_string_lossy());
+    Ok(Some(torrent_output_page(&root, files, totals, last)))
+}
+
+// A finished torrent's output files, from its history entry's list, each
+// looked at on disk and left out once it is gone: null when the entry came
+// without the list. The totals read the list a chunk at a time, and only
+// when they are asked for.
+async fn history_torrent_output_files(
+    ctx: &Context<'_>,
+    job_id: u64,
+    cursor: &OutputFilesCursor,
+    limit: usize,
+) -> Result<Option<JobOutputResult>> {
+    let from = torrent_output_from(cursor)?;
+    let totals = wants_output_totals(ctx);
+    let db = ctx.data::<Database>()?.clone();
+    let Some(mut listed) = spawn_blocking_with(
+        {
+            let db = db.clone();
+            move || db.history_completed_files_page(job_id, from, limit.saturating_add(1))
+        },
+        state_error,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let more = listed.files.len() > limit;
+    listed.files.truncate(limit);
+    let last = listed.files.last().map(|(at, _)| *at).filter(|_| more);
+    let root = Location::from_text(&listed.root);
+    let folder = root.clone();
+    let (files, counted) = request_read(ctx, root.clone(), move || {
+        let disk = Disk::local();
+        let length = |rel: &str| {
+            let stat = disk.stat_entry_blocking(&folder.join(rel)).ok()?;
+            stat.is_plain_file().then_some(stat.len)
+        };
+        let files = listed
+            .files
+            .into_iter()
+            .filter_map(|(_, rel)| length(&rel).map(|size| (rel, size)))
+            .collect();
+        let (mut count, mut bytes) = (0u64, 0u64);
+        let mut at = totals.then_some(0);
+        while let Some(start) = at {
+            let chunk = db
+                .history_completed_files_page(job_id, start, OUTPUT_TOTALS_CHUNK)?
+                .map_or_default(|listed| listed.files);
+            for size in chunk.iter().filter_map(|(_, rel)| length(rel)) {
+                count += 1;
+                bytes = bytes.saturating_add(size);
+            }
+            at = chunk
+                .last()
+                .filter(|_| chunk.len() == OUTPUT_TOTALS_CHUNK)
+                .map(|(last, _)| last.saturating_add(1));
+        }
+        Ok::<_, weaver_server_core::StateError>((files, (count, bytes)))
+    })
+    .await?
+    .map_err(state_error)?;
+    Ok(Some(torrent_output_page(&root, files, counted, last)))
+}
+
+// The rows of a finished torrent's list its totals read at a time.
+const OUTPUT_TOTALS_CHUNK: usize = 5000;
 
 // The page `jobOutputFiles` returns when the caller names no size, and the
 // largest it returns when one does.
@@ -655,10 +973,32 @@ fn next_output_cursor(offset: usize, limit: usize, total: u64) -> Option<String>
 
 #[async_graphql::ComplexObject]
 impl JobOutputResult {
-    /// This page of the files, in file name order.
+    /// This page of the files, in file name order; in path order for a job
+    /// sent to an SMB share.
     async fn files(&self, ctx: &Context<'_>) -> Result<Vec<JobOutputFile>> {
         match &self.source {
             JobOutputSource::Disk(files) => Ok(files.clone()),
+            JobOutputSource::Sent {
+                job_id,
+                offset,
+                limit,
+            } => {
+                let db = ctx.data::<Database>()?.clone();
+                let (job_id, offset, limit) = (*job_id, *offset, *limit);
+                let rows = spawn_blocking_with(
+                    move || db.list_sent_files(job_id, SentFiles::All, offset, limit),
+                    state_error,
+                )
+                .await?;
+                Ok(rows
+                    .into_iter()
+                    .map(|SentFileAt { file, .. }| JobOutputFile {
+                        name: last_name(&file.rel_path),
+                        path: format!("{}/{}", self.output_dir, file.rel_path),
+                        size_bytes: file.size_bytes,
+                    })
+                    .collect())
+            }
             JobOutputSource::Archived {
                 job_id,
                 offset,
@@ -671,7 +1011,7 @@ impl JobOutputResult {
                     state_error,
                 )
                 .await?;
-                let root = PathBuf::from(&self.output_dir);
+                let root = Location::from_text(&self.output_dir);
                 Ok(rows
                     .into_iter()
                     .map(|(rel_path, size_bytes)| {
@@ -680,7 +1020,7 @@ impl JobOutputResult {
                             name: path
                                 .file_name()
                                 .map_or_default(|name| name.to_string_lossy().into_owned()),
-                            path: path.to_string_lossy().into_owned(),
+                            path: path.to_string(),
                             size_bytes,
                         }
                     })
@@ -698,25 +1038,40 @@ impl JobOutputResult {
 // skipped, as the record an archive keeps skips them, so the list reads the
 // same before and after an archive.
 fn list_output_files(
-    dir: &std::path::Path,
+    dir: &Location,
     cursor: &OutputFilesCursor,
     limit: usize,
 ) -> Result<JobOutputResult> {
     let offset = cursor.offset;
     if cursor.after.is_none() && offset > 0 {
         return Err(graphql_error(
-            "CURSOR_INVALID",
+            RefusalCode::CursorInvalid,
             "cursor does not name a file of this folder; list it again from the start",
         ));
     }
-    let output_dir = dir.to_string_lossy().into_owned();
+    let output_dir = dir.to_string();
 
-    if !dir.is_dir() {
+    let unread = |error: &dyn std::fmt::Display| {
+        graphql_error(
+            RefusalCode::Internal,
+            format!("failed to read directory: {error}"),
+        )
+    };
+    let there = match Disk::local().stat_blocking(dir) {
+        Ok(found) => found.is_folder(),
+        // A folder on a share that cannot be reached is not an empty one.
+        Err(error) if matches!(error.cause(), Cause::Offline | Cause::Unsupported) => {
+            return Err(unread(&error));
+        }
+        Err(_) => false,
+    };
+    if !there {
         return Ok(JobOutputResult {
             output_dir,
             total_bytes: 0,
             total_count: 0,
             archived: false,
+            on_share: false,
             next_cursor: None,
             source: JobOutputSource::Disk(Vec::new()),
         });
@@ -727,7 +1082,7 @@ fn list_output_files(
         cursor.after.as_ref(),
         limit,
     )
-    .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
+    .map_err(|error| unread(&error))?;
     // A next page exists when the walk found a file after this page's last,
     // whatever moved before it since the first page.
     let listing = page.listing;
@@ -742,7 +1097,7 @@ fn list_output_files(
         .files
         .into_iter()
         .map(|file| JobOutputFile {
-            path: dir.join(&file.rel_path).to_string_lossy().into_owned(),
+            path: dir.join(&file.rel_path).to_string(),
             name: file.name,
             size_bytes: file.size_bytes,
         })
@@ -753,9 +1108,39 @@ fn list_output_files(
         total_bytes: listing.total_bytes,
         total_count: listing.total_count,
         archived: false,
+        on_share: false,
         next_cursor,
         source: JobOutputSource::Disk(files),
     })
+}
+
+// What a queue item is read for beside its own row.
+crate::selected_field::selected_fields! {
+    QueueItemField of "QueueItem" {
+        DiskWrite => "diskWrite",
+        DuplicateSummary => "duplicateSummary",
+        Torrent => "torrent",
+    }
+}
+
+// What a queue page plans its rows for.
+crate::selected_field::selected_fields! {
+    QueuePageField of "QueuePage" {
+        Items => "items",
+        EtaThrough => "etaThrough",
+    }
+}
+
+// What a queue snapshot is read for.
+crate::selected_field::selected_fields! {
+    QueueSnapshotField of "QueueSnapshot" {
+        Items => "items",
+    }
+}
+
+// Whether a queue snapshot's items are asked for `field`.
+pub(crate) fn items_ask(ctx: &Context<'_>, field: QueueItemField) -> bool {
+    field.asked(&QueueSnapshotField::Items.within(&ctx.look_ahead()))
 }
 
 /// What a page request selects beyond the counts: a selection that names no
@@ -763,8 +1148,8 @@ fn list_output_files(
 pub(crate) fn page_wants(ctx: &Context<'_>) -> PageWants {
     let fields = ctx.look_ahead();
     PageWants {
-        rows: fields.field("items").exists() || fields.field("etaThrough").exists(),
-        disk_write: fields.field("items").field("diskWrite").exists(),
+        rows: QueuePageField::any_asked(&fields),
+        disk_write: QueueItemField::DiskWrite.asked(&QueuePageField::Items.within(&fields)),
     }
 }
 

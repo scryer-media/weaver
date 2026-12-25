@@ -355,6 +355,10 @@ impl Forwarding {
 }
 
 impl crate::network::SocketFactory for Forwarding {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -407,7 +411,8 @@ impl crate::network::SocketFactory for Forwarding {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_set_announce_port_is_told_over_a_port_the_transport_forwards() -> anyhow::Result<()>
 {
-    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport, Unmapped};
+    use weaver_tunnel::pipe::PortMapFault;
     setup_test_logging();
     const FORWARDED: u16 = 50002;
     const CONFIGURED: u16 = 6881;
@@ -470,7 +475,7 @@ async fn test_a_set_announce_port_is_told_over_a_port_the_transport_forwards() -
         local_port: 0,
         external_port: None,
         external_ip: None,
-        error: Some("the gateway did not answer NAT-PMP".into()),
+        error: Some(Unmapped::Tunnel(PortMapFault::NoAnswer)),
     })?;
     let report = forwarded.recv().await.context("no failure report")?;
     assert_eq!(report.external_port, None);
@@ -487,17 +492,18 @@ async fn test_a_set_announce_port_is_told_over_a_port_the_transport_forwards() -
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_failed_renewal_that_keeps_its_port_brings_no_early_announce() -> anyhow::Result<()>
 {
-    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport, Unmapped};
+    use weaver_tunnel::pipe::PortMapFault;
     setup_test_logging();
     const FORWARDED: u16 = 50002;
     const MOVED: u16 = 50003;
-    let report = |port: u16, error: Option<&str>| PortMapped {
+    let report = |port: u16, error: Option<Unmapped>| PortMapped {
         transport: PortmapTransport::NatPmp,
         protocol: PortmapProtocol::Tcp,
         local_port: port,
         external_port: Some(port),
         external_ip: Some(Ipv4Addr::new(198, 51, 100, 7).into()),
-        error: error.map(str::to_owned),
+        error,
     };
     let (reports, received) = tokio::sync::mpsc::unbounded_channel();
     let (forward, mut forwarded) = tokio::sync::mpsc::unbounded_channel();
@@ -546,7 +552,7 @@ async fn test_a_failed_renewal_that_keeps_its_port_brings_no_early_announce() ->
     told.borrow_and_update();
     reports.send(report(
         FORWARDED,
-        Some("the gateway did not answer NAT-PMP"),
+        Some(Unmapped::Tunnel(PortMapFault::NoAnswer)),
     ))?;
     let heard = forwarded.recv().await.context("no failure report")?;
     assert_eq!(heard.external_port, Some(FORWARDED));
@@ -4123,12 +4129,23 @@ async fn add_running(
     torrent: bytes::Bytes,
     url: &str,
 ) -> anyhow::Result<crate::torrent_state::ManagedTorrentHandle> {
+    add_running_as(session, torrent, url, false).await
+}
+
+/// The same, taken as complete on the word of the add when `seed_mode`.
+async fn add_running_as(
+    session: &std::sync::Arc<Session>,
+    torrent: bytes::Bytes,
+    url: &str,
+    seed_mode: bool,
+) -> anyhow::Result<crate::torrent_state::ManagedTorrentHandle> {
     let handle = session
         .add_torrent(
             AddTorrent::from_bytes(torrent),
             Some(AddTorrentOptions {
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 tracker_tiers: Some(named(vec![vec![url]])),
+                seed_mode,
                 ..Default::default()
             }),
         )
@@ -4189,6 +4206,60 @@ async fn test_a_private_torrent_asks_neither_the_dht_nor_local_discovery() -> an
     let public_tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let public_url = format!("http://{}/announce", public_tracker.local_addr()?);
     let _public = add_running(&session, public.torrent.clone(), &public_url).await?;
+    assert_eq!(looked(&session, public_hash), [Tracker, Dht, Lsd]);
+    next_get_peers(&node, public_hash).await?;
+    next_lsd_announce(&mut sent, public_hash).await?;
+    assert!(lsd.registered(public_hash));
+
+    assert_eq!(looked(&session, private_hash), [Tracker]);
+    assert!(!lsd.registered(private_hash));
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// The same for torrents added as complete, whose pieces are checked as they
+// are asked for: the private one asks its trackers alone, and the public one
+// is handed all three.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_private_torrent_added_as_a_seed_asks_neither_the_dht_nor_local_discovery()
+-> anyhow::Result<()> {
+    use crate::type_aliases::PeerSourceFlag::{Dht, Lsd, Tracker};
+    setup_test_logging();
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_private_seed_no_dht_lsd_out")?;
+    // The announce port set, or local discovery has none to announce.
+    let (session, mut sent) = dht_and_lsd_session_on(
+        &out,
+        &node,
+        Some(ListenerOptions {
+            mode: ListenerMode::TcpOnly,
+            listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+            announce_port: Some(6881),
+            ..Default::default()
+        }),
+    )
+    .await?;
+    let lsd = session.lsd.clone().context("no LSD")?;
+
+    let mut private = TestTorrent::new("test_private_seed_no_dht_lsd", 4096, 1024).await?;
+    private.torrent = made_private(&private.torrent)?;
+    let private_hash = info_hash_of(&private.torrent)?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let handle = add_running_as(&session, private.torrent.clone(), &url, true).await?;
+    assert!(handle.is_private());
+    assert!(handle.seed_mode());
+    assert_eq!(looked(&session, private_hash), [Tracker]);
+    let (conn, _) = read_announce_query(&tracker).await?;
+    respond(conn, REFUSED).await?;
+    assert!(!asked_for_peers_by_now(&session, &node, private_hash).await?);
+    assert!(!lsd.registered(private_hash));
+
+    let public = TestTorrent::new("test_public_seed_dht_lsd", 4096, 1024).await?;
+    let public_hash = info_hash_of(&public.torrent)?;
+    let public_tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let public_url = format!("http://{}/announce", public_tracker.local_addr()?);
+    let _public = add_running_as(&session, public.torrent.clone(), &public_url, true).await?;
     assert_eq!(looked(&session, public_hash), [Tracker, Dht, Lsd]);
     next_get_peers(&node, public_hash).await?;
     next_lsd_announce(&mut sent, public_hash).await?;
@@ -4687,6 +4758,199 @@ async fn test_a_completed_answered_before_a_pause_is_not_sent_again() -> anyhow:
     Ok(())
 }
 
+/// A torrent that became a seed while an announce to one of its two
+/// trackers was out, neither yet told `completed`.
+struct SeedWhileWaiting {
+    t: TestTorrent,
+    _seeder: std::sync::Arc<Session>,
+    session: std::sync::Arc<Session>,
+    handle: crate::torrent_state::ManagedTorrentHandle,
+    /// The tracker that waits, its URL, and the announce it has not answered.
+    tracker: TcpListener,
+    url: url::Url,
+    waiting: TcpStream,
+    /// The other tracker, and its `completed`, not answered: hearing it is
+    /// how a test knows the run took in that the torrent is a seed.
+    other: TcpListener,
+    completed: TcpStream,
+}
+
+async fn run_to_seed_while_waiting(name: &str, out: &TempDir) -> anyhow::Result<SeedWhileWaiting> {
+    const PIECE_LENGTH: u32 = 1024;
+    let t = TestTorrent::new(name, 10 * PIECE_LENGTH as usize, PIECE_LENGTH).await?;
+    let (seeder, seeder_addr) = t.seed().await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = |l: &TcpListener| -> anyhow::Result<String> {
+        Ok(format!("http://{}/announce", l.local_addr()?))
+    };
+    let (tracker_url, other_url) = (url(&tracker)?, url(&other)?);
+    let session = Session::new_with_opts(out.path().into(), held_answer_session_opts()?).await?;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                tracker_tiers: Some(named(vec![vec![&tracker_url], vec![&other_url]])),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    for listener in [&tracker, &other] {
+        let (conn, query) = read_announce_query(listener).await?;
+        assert_eq!(param(&query, "event"), Some("started"));
+        respond(conn, ANSWER).await?;
+    }
+    handle
+        .tracker_status()
+        .context("a live run has a table")?
+        .subscribe()
+        .wait_for(|rows| rows.iter().all(|row| !row.in_flight && row.last.is_some()))
+        .await?;
+    let tracker_url = url::Url::parse(&tracker_url)?;
+    handle.force_reannounce(Duration::ZERO, Some(&tracker_url), true);
+    let (waiting, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), None);
+
+    handle
+        .live()
+        .context("not live")?
+        .add_peer(seeder_addr, crate::type_aliases::PeerSourceFlag::Tracker);
+    let (completed, query) = read_announce_query(&other).await?;
+    assert_eq!(param(&query, "event"), Some("completed"));
+    Ok(SeedWhileWaiting {
+        t,
+        _seeder: seeder,
+        session,
+        handle,
+        tracker,
+        url: tracker_url,
+        waiting,
+        other,
+        completed,
+    })
+}
+
+// Ruled by the operator, 2026-12-22: a tracker whose announce was out as the
+// torrent became a seed hears `completed` straight after it answers. This
+// departs from libtorrent 2.1.2, which leaves it an interval away
+// (tracker_list.cpp:181, torrent.cpp:3892). The interval here is 1,800 s, and
+// nothing forces the announce. It is sent once.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_tracker_answering_after_the_torrent_completed_hears_completed_at_once()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let out = TempDir::with_prefix("test_completed_after_answer_out")?;
+    let s = run_to_seed_while_waiting("test_completed_after_answer", &out).await?;
+    respond(s.waiting, ANSWER).await?;
+    let (conn, query) = read_announce_query(&s.tracker).await?;
+    assert_eq!(param(&query, "event"), Some("completed"));
+    assert_eq!(param(&query, "left"), Some("0"));
+    respond(conn, ANSWER).await?;
+    respond(s.completed, ANSWER).await?;
+    s.handle
+        .tracker_status()
+        .context("a live run has a table")?
+        .subscribe()
+        .wait_for(|rows| rows.iter().all(|row| !row.in_flight))
+        .await?;
+
+    // The next each tracker hears is the pause's `stopped`: no second
+    // `completed` went before it.
+    s.session.pause(&s.handle).await?;
+    for listener in [&s.tracker, &s.other] {
+        let (conn, query) = read_announce_query(listener).await?;
+        assert_eq!(param(&query, "event"), Some("stopped"));
+        respond(conn, ANSWER).await?;
+    }
+    Ok(())
+}
+
+// The announce that was out as the torrent became a seed is refused: the
+// tracker is left to its backoff, and still owed the `completed`, which goes
+// after the `started` of a run resumed from a pause and of one on the session
+// a route move takes the torrent to.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_tracker_refusing_after_the_torrent_completed_is_left_to_its_backoff()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let out = TempDir::with_prefix("test_completed_after_refusal_out")?;
+    let s = run_to_seed_while_waiting("test_completed_after_refusal", &out).await?;
+    let refused = std::time::SystemTime::now();
+    respond(s.waiting, REFUSED).await?;
+    respond(s.completed, REFUSED).await?;
+    let status = s
+        .handle
+        .tracker_status()
+        .context("a live run has a table")?;
+    let mut rows = status.subscribe();
+    let rows = rows
+        .wait_for(|rows| {
+            rows.iter()
+                .all(|row| !row.in_flight && row.last.as_ref().is_some_and(|l| l.result.is_err()))
+        })
+        .await?
+        .clone();
+    // A refusal that names no interval holds the retry off for 1,800 s.
+    for row in rows {
+        assert_eq!(row.fails, 1);
+        let next = row.next_announce.context("a failed tracker is retried")?;
+        assert!(next > refused + Duration::from_secs(1000), "{next:?}");
+    }
+
+    s.session.pause(&s.handle).await?;
+    for listener in [&s.tracker, &s.other] {
+        let (conn, query) = read_announce_query(listener).await?;
+        assert_eq!(param(&query, "event"), Some("stopped"));
+        respond(conn, ANSWER).await?;
+    }
+    s.session.unpause(&s.handle).await?;
+    let (conn, query) = read_announce_query(&s.tracker).await?;
+    assert_eq!(param(&query, "event"), Some("started"));
+    respond(conn, ANSWER).await?;
+    announce_ended(&s.handle, |l| l.result.is_ok()).await?;
+    s.handle
+        .force_reannounce(Duration::ZERO, Some(&s.url), true);
+    let (conn, query) = read_announce_query(&s.tracker).await?;
+    assert_eq!(param(&query, "event"), Some("completed"));
+    respond(conn, REFUSED).await?;
+    announce_ended(&s.handle, |l| l.result.is_err()).await?;
+
+    let identity = s.handle.shared().identity();
+    s.session
+        .delete(crate::api::TorrentIdOrHash::Id(s.handle.id()), false)
+        .await?;
+    let (conn, query) = read_announce_query(&s.tracker).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    respond(conn, ANSWER).await?;
+    let session = Session::new_with_opts(s.t.dir.path().into(), tracker_session_opts()?).await?;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(s.t.torrent.clone()),
+            Some(AddTorrentOptions {
+                output_folder: Some(s.t.dir.path().to_str().context("utf-8 path")?.to_owned()),
+                overwrite: true,
+                trackers: Some(vec![s.url.to_string()]),
+                identity: Some(identity),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    let (conn, query) = read_announce_query(&s.tracker).await?;
+    assert_eq!(param(&query, "event"), Some("started"));
+    respond(conn, ANSWER).await?;
+    announce_ended(&handle, |l| l.result.is_ok()).await?;
+    handle.force_reannounce(Duration::ZERO, None, true);
+    let (conn, query) = read_announce_query(&s.tracker).await?;
+    assert_eq!(param(&query, "event"), Some("completed"));
+    respond(conn, ANSWER).await?;
+    Ok(())
+}
+
 // A torrent taken from one session and added to another under the same
 // identity, as a category or route move does, still owes the `completed` no
 // tracker accepted; one added under a new identity, as after a restart, is
@@ -4942,7 +5206,7 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
     let identity = handle.shared().identity();
     let totals = handle.totals();
     assert_eq!(totals.downloaded_bytes, 2 * FILE as u64);
-    handle.hand_over();
+    handle.hand_over(identity.announcing.leaving());
     session
         .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
         .await?;
@@ -4961,6 +5225,8 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
         .await?
         .into_handle()
         .context("expected a handle")?;
+    // The tracker's interval goes on too, so what comes first is asked for.
+    moved.force_reannounce(Duration::ZERO, None, true);
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), None);
     assert_eq!(param(&query, "downloaded"), Some(file.as_str()));
@@ -4997,6 +5263,10 @@ struct DualStackClients {
 }
 
 impl crate::core::net::HttpClients for DualStackClients {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         target: Option<crate::core::net::HttpTarget<'_>>,
@@ -5161,7 +5431,7 @@ async fn test_a_family_whose_started_was_refused_is_sent_started_again_and_no_st
     // The move sends neither family `stopped`.
     let identity = handle.shared().identity();
     let totals = handle.totals();
-    handle.hand_over();
+    handle.hand_over(identity.announcing.leaving());
     session
         .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
         .await?;
@@ -5179,6 +5449,7 @@ async fn test_a_family_whose_started_was_refused_is_sent_started_again_and_no_st
         .await?
         .into_handle()
         .context("expected a handle")?;
+    moved.force_reannounce(Duration::ZERO, None, true);
     assert_eq!(next_event(&mut heard4).await?, None);
     assert_eq!(next_event(&mut heard6).await?.as_deref(), Some("started"));
     announce_ended(&moved, |l| l.result.is_ok()).await?;

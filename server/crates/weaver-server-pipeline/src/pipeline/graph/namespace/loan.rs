@@ -19,8 +19,6 @@ pub mod rewalk;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -28,7 +26,7 @@ use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use bytes::Bytes;
 use weaver_graph::holds::Location;
-use weaver_graph::recovery::{MemberAccess, RepairDiagnostic, RepairOutcome, SharedRead};
+use weaver_graph::recovery::{Aside, MemberAccess, RepairDiagnostic, RepairOutcome, SharedRead};
 use weaver_graph::{
     ByteRange, Coverage, MemberId, NodeId, Object, Placement, Posting, Provenance, Tree,
     VolumeIndex,
@@ -36,10 +34,14 @@ use weaver_graph::{
 
 use weaver_server_disk::operations::disk::reader::{Reading, TurnStop};
 use weaver_server_disk::operations::disk::volume::Volume;
+use weaver_server_disk::store::{
+    CacheHint, Cause, Disk, DiskFile, HintAnswer, Location as Place, OpenMode,
+};
 
 use super::super::envelope::Shelf;
 use super::super::hardware::Shutdown;
 use super::super::leaf::{Leaf, LeafError, read_exact_at};
+use super::super::limits::Device;
 use super::{ALL, NamespaceWriter, READ_BACK, SetState, Source, held_volume, index, read_member};
 
 // A set's repair, ready to run anywhere.
@@ -79,7 +81,7 @@ struct Input {
     read: Coverage,
     held_basis: Vec<(ByteRange, u64)>,
     // The member's file, at the path and revision the repair found it.
-    leaf: Option<(PathBuf, (u64, u64))>,
+    leaf: Option<(Place, (u64, u64))>,
 }
 
 // The held revisions of a member within `range`, as `Holds::revisions`
@@ -168,7 +170,7 @@ impl Loan {
     pub fn run(mut self, budget: weaver_graph::Budget, shutdown: &Shutdown) -> Returned {
         let (_running, running) = Running::enter();
         self.access.begin(shutdown);
-        let given = !self.access.stopped();
+        let given = !self.access.look();
         let outcome = self
             .object
             .recovery_mut()
@@ -176,16 +178,13 @@ impl Loan {
             .map(|recovery| recovery.repair(&mut self.access, budget));
         self.access.let_go();
         self.access.report_end(running);
-        let stopped = self.access.stopped();
+        let stopped = self.access.look();
         let gone = stopped
             && self.access.gone.get()
             && !self.access.stop.raised()
             && !shutdown.started()
             && !self.access.unwritten;
         let access = self.access;
-        if let Some(dir) = &access.scratch {
-            super::remove_scratch(dir);
-        }
         let mut usage = access.usage.into_inner();
         let inputs = access
             .members
@@ -199,7 +198,7 @@ impl Loan {
                     bound: taken.bound,
                     read: usage.members.remove(&(node, member))?,
                     held_basis: taken.held_basis,
-                    leaf: taken.path.zip(taken.revision),
+                    leaf: taken.at.zip(taken.revision),
                 })
             })
             .collect();
@@ -231,7 +230,7 @@ impl Loan {
 pub struct Taken {
     coverage: Coverage,
     length: Option<u64>,
-    path: Option<PathBuf>,
+    at: Option<Place>,
     revision: Option<(u64, u64)>,
     scratch_revision: Option<(u64, u64)>,
     held_basis: Vec<(ByteRange, u64)>,
@@ -239,21 +238,36 @@ pub struct Taken {
     held: Vec<(ByteRange, Location)>,
     // Its spill file, for the bytes held past the budgets, and the revision
     // that file stood at when lent.
-    spill: Option<File>,
+    spill: Option<DiskFile>,
     // The spill file to open once the loan's thread has waited for it.
-    spill_later: Option<PathBuf>,
+    spill_later: Option<Place>,
     spill_revision: Option<(u64, u64)>,
     bound: Option<(NodeId, VolumeIndex)>,
     // The volume the member's file lies on.
     volume: Option<Arc<Volume>>,
 }
 
+impl Taken {
+    // Whether its file holds every byte of `range`: the coverage tiles it,
+    // and none of it is still held.
+    fn has_in_file(&self, range: ByteRange) -> bool {
+        let from = self
+            .held
+            .partition_point(|(held, _)| held.end <= range.start);
+        let held = self
+            .held
+            .get(from)
+            .is_some_and(|(held, _)| held.start < range.end);
+        !held && self.coverage.covered(range)
+    }
+}
+
 #[cfg(feature = "pipeline-test-fixtures")]
 impl Taken {
-    // A member lent in its file at `path`, of `length`, its bytes arrived
+    // A member lent in its file at `at`, of `length`, its bytes arrived
     // where `coverage` says, and `held` still held for it.
     pub fn in_file(
-        path: PathBuf,
+        at: Place,
         length: u64,
         coverage: Coverage,
         held: Vec<(ByteRange, Location)>,
@@ -261,7 +275,7 @@ impl Taken {
         Self {
             coverage,
             length: Some(length),
-            path: Some(path),
+            at: Some(at),
             revision: None,
             scratch_revision: None,
             held_basis: Vec::new(),
@@ -312,16 +326,41 @@ impl Lent {
     }
 
     // The pipeline began shutting down, or the job's working directory was
-    // released: the repair reads and writes nothing more.
+    // found gone (`look`): the repair reads and writes nothing more.
     pub fn stopped(&self) -> bool {
-        if self.stop.raised() || self.shutdown.started() || self.unwritten {
-            return true;
+        self.stop.raised() || self.shutdown.started() || self.unwritten || self.gone.get()
+    }
+
+    // As `stopped`, with a look at the job's working directory. A file held
+    // open reads on once its directory went, so the look is made as the
+    // loan begins, when the disk refuses it something, and as it ends:
+    // nothing read of a directory that went stands.
+    fn look(&self) -> bool {
+        if !self.stopped() {
+            let there = Disk::local()
+                .stat_blocking(&self.internal)
+                .is_ok_and(|look| look.is_folder());
+            self.gone.set(!there);
         }
-        let gone = !self.internal.is_dir();
-        if gone {
-            self.gone.set(true);
+        self.stopped()
+    }
+
+    // The output refused a write because the working directory went: the
+    // repair is stopped, and the refusal is not one of its own.
+    fn look_at_refusal(&mut self) {
+        if self.repaired.failed.is_some() && self.look() && self.gone.get() {
+            self.repaired.forgive();
         }
-        gone
+    }
+
+    // The folder the output lies in, made where it is not there: its parent,
+    // the job's working directory, is never made here.
+    fn make_internal(&self) -> Result<(), LeafError> {
+        match Disk::local().create_dir_blocking(&self.internal) {
+            Ok(()) => Ok(()),
+            Err(error) if error.cause() == Cause::Exists => Ok(()),
+            Err(error) => Err(LeafError::on(&self.internal, Device::Working)(error)),
+        }
     }
 
     // The loan's thread begins: it waits for what was still queued for the
@@ -351,14 +390,14 @@ impl Lent {
             return;
         }
         let began = on.then(Instant::now);
-        for (node, path) in std::mem::take(&mut self.scratch_later) {
-            if let Ok(file) = File::open(path) {
+        for (node, at) in std::mem::take(&mut self.scratch_later) {
+            if let Some(file) = opened(&at) {
                 self.held_scratch.insert(node, file);
             }
         }
         for taken in self.members.values_mut() {
-            if let Some(path) = taken.spill_later.take() {
-                taken.spill = File::open(path).ok();
+            if let Some(at) = taken.spill_later.take() {
+                taken.spill = opened(&at);
             }
         }
         if let Some(began) = began {
@@ -385,20 +424,20 @@ pub struct Lent {
     pub scratch_read: Option<RefCell<Vec<(NodeId, MemberId, ByteRange)>>>,
     // Each namespace's scratch file, opened when lent for a member that
     // holds bytes there.
-    pub held_scratch: BTreeMap<NodeId, File>,
+    pub held_scratch: BTreeMap<NodeId, DiskFile>,
     // Everything the job had submitted for its files when the loan was
     // made, when some of it had yet to return, and the scratch files to
     // open once it has. The loan waits for it on its own thread as it
     // begins, never the loop: the files then lie as the loop said them.
     pub settled: Option<crate::pipeline::graph::disk::JobBarrier>,
-    pub scratch_later: BTreeMap<NodeId, PathBuf>,
+    pub scratch_later: BTreeMap<NodeId, Place>,
     // What the loan waited for did not all reach the disk: it reads and
     // writes nothing, as one stopped.
     pub unwritten: bool,
-    // The directory the repair's scratch and output lie in, made when the
-    // repair is lent. The repair never makes it again: once it is gone, the
+    // The directory the repair's output lies in, made when the repair is
+    // lent. The repair never makes it again: once it is gone, the
     // job's working directory was released under the repair.
-    pub internal: PathBuf,
+    pub internal: Place,
     // The working directory was found gone while the loan read.
     pub gone: std::cell::Cell<bool>,
     pub members: BTreeMap<(NodeId, MemberId), Taken>,
@@ -413,7 +452,7 @@ pub struct Lent {
     pub window: Option<ByteRange>,
     // The last file read, kept open: a repair reads a member slice after
     // slice.
-    pub open: RefCell<Option<((NodeId, MemberId), File)>>,
+    pub open: RefCell<Option<((NodeId, MemberId), DiskFile)>>,
     pub reads: u64,
     // Reads made through the handles `shared` gave out, from any thread,
     // counted into `reads` as the repair ends.
@@ -421,16 +460,15 @@ pub struct Lent {
     pub repaired: Repaired,
     pub found: Vec<(MemberId, ByteRange)>,
     pub diagnostics: Vec<RepairDiagnostic>,
-    pub scratch: Option<PathBuf>,
     // The pipeline's shutdown: once it starts, no read is answered.
     pub shutdown: Shutdown,
     // The members the disk has no room for the repair to rebuild.
     pub withheld: BTreeSet<MemberId>,
     // The members another set ruled clean as they stand.
     pub vouched: BTreeSet<MemberId>,
-    // The volume of the job's working directory, where its scratch and
-    // spill files lie, and the read turn the loan holds (`Reading`): every
-    // read of a file is made in a turn of the file's volume.
+    // The volume of the job's working directory, where its spill files lie,
+    // and the read turn the loan holds (`Reading`): every read of a file is
+    // made in a turn of the file's volume.
     pub working: Option<Arc<Volume>>,
     pub reading: RefCell<Reading>,
     // Raised when the job stops the loan (`Loans::request_stop`): a wait for
@@ -490,13 +528,13 @@ impl Default for Timing {
 
 impl Timing {
     // The timing of the file the member is, the one read last at hand.
-    fn file(&mut self, at: (NodeId, MemberId), path: &std::path::Path) -> &mut FileTiming {
+    fn file(&mut self, at: (NodeId, MemberId), place: &Place) -> &mut FileTiming {
         let index = match self.current {
             Some((held, index)) if held == at => index,
             _ => {
                 let files = &mut self.files;
                 let index = *self.file_at.entry(at).or_insert_with(|| {
-                    files.push(FileTiming::named(path));
+                    files.push(FileTiming::named(place));
                     files.len() - 1
                 });
                 self.current = Some((at, index));
@@ -518,9 +556,9 @@ struct FileTiming {
 }
 
 impl FileTiming {
-    fn named(path: &std::path::Path) -> Self {
+    fn named(place: &Place) -> Self {
         Self {
-            name: path
+            name: place
                 .file_name()
                 .map_or_default(|name| name.to_string_lossy().into_owned()),
             opens: 0,
@@ -625,6 +663,19 @@ fn ms(duration: Duration) -> f64 {
 // The files the line names, the slowest first: no more than this many.
 const FILES_SAID: usize = 8;
 
+// The file at `at` to read, where it opens.
+fn opened(at: &Place) -> Option<DiskFile> {
+    Disk::local().open_blocking(at, OpenMode::Read).ok()
+}
+
+// Ask the system to read `range` of `file` ahead: whether it took it.
+fn will_need(file: &DiskFile, offset: u64, len: u64) -> bool {
+    matches!(
+        file.hint(CacheHint::WillNeed, offset, len),
+        Ok(HintAnswer::Taken)
+    )
+}
+
 // What a read the loan was stopped before gives.
 fn stopped_read() -> std::io::Result<()> {
     Err(std::io::Error::new(
@@ -665,24 +716,26 @@ impl Lent {
 
 // What a repair rewrote: runs of members in the order written, each one's
 // bytes on the repair's output file, so a repair never holds what it
-// rebuilt in memory however much that is. The file lies beside the
-// repair's scratch directory, whose names are the object's own, and goes
-// once the namespace has applied the runs, or turned them away. A write
-// the file refuses fails the repair: nothing it rebuilt is applied.
+// rebuilt in memory however much that is. A region an object set aside is on
+// the same file, and is no run until it is kept. The file goes once the
+// namespace has applied the runs, or turned them away, and with it every
+// region not kept. A write the file refuses fails the repair: nothing it
+// rebuilt is applied.
 pub struct Repaired {
     // The member, where in it the run goes, and where on the output it is.
     runs: Vec<(MemberId, u64, ByteRange)>,
     pub output: Leaf,
-    // How far the output file reaches: the next run is written there.
+    // How far the output file is spoken for, by runs and by the regions set
+    // aside: the next of either starts there.
     written: u64,
     // The first write the output refused. Nothing is written after it.
     failed: Option<LeafError>,
-    // What the repair said it writes in all, here and in its scratch
-    // directory, when it runs.
+    // What the repair said it writes in all, here and into its members,
+    // when it runs.
     writes: u64,
     // What a repair that failed for want of room needs free to run again:
     // all it said it writes, since it is run again from its start with its
-    // output and its scratch directory gone. Never what it had written.
+    // output gone. Never what it had written.
     gave_back: u64,
 }
 
@@ -696,11 +749,7 @@ impl std::fmt::Debug for Repaired {
 }
 
 impl Repaired {
-    fn new(
-        working_dir: &std::path::Path,
-        namespace: NodeId,
-        set: NodeId,
-    ) -> Result<Self, LeafError> {
+    fn new(working_at: &Place, namespace: NodeId, set: NodeId) -> Result<Self, LeafError> {
         let name = format!(
             "{}/graph-recovery-{}-{}.repaired",
             weaver_graph::names::INTERNAL_DIR,
@@ -709,7 +758,7 @@ impl Repaired {
         );
         Ok(Self {
             runs: Vec::new(),
-            output: Leaf::at(working_dir, &name),
+            output: Leaf::at(working_at, &name),
             written: 0,
             failed: None,
             writes: 0,
@@ -726,13 +775,11 @@ impl Repaired {
     // tree has uncovered it all, so a whole member said again is never in
     // memory at once. Each request gets its own file: one the replay
     // raises while an earlier one is being said again is staged apart.
-    pub fn again(working_dir: &std::path::Path, node: NodeId) -> Result<Self, LeafError> {
-        let internal = working_dir.join(weaver_graph::names::INTERNAL_DIR);
-        std::fs::create_dir_all(&internal).map_err(|source| LeafError::Io {
-            device: crate::pipeline::graph::limits::Device::Working,
-            path: internal.clone(),
-            source,
-        })?;
+    pub fn again(working_at: &Place, node: NodeId) -> Result<Self, LeafError> {
+        let internal = working_at.join(weaver_graph::names::INTERNAL_DIR);
+        Disk::local()
+            .create_dir_all_blocking(&internal)
+            .map_err(LeafError::on(&internal, Device::Working))?;
         static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!(
@@ -742,7 +789,7 @@ impl Repaired {
         );
         Ok(Self {
             runs: Vec::new(),
-            output: Leaf::at(working_dir, &name),
+            output: Leaf::at(working_at, &name),
             written: 0,
             failed: None,
             writes: 0,
@@ -758,47 +805,87 @@ impl Repaired {
             start: self.written,
             end: self.written + bytes.len() as u64,
         };
-        let written = self.output.create_within().and_then(|()| {
-            self.output
-                .write(LoopSite::Repair, at.start, bytes, None, false)
-        });
+        if self.put(at.start, bytes) {
+            self.written = at.end;
+            self.runs.push((member, offset, at));
+        }
+    }
+
+    // Write `bytes` at `at` on the output: whether they are there.
+    fn put(&mut self, at: u64, bytes: &[u8]) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let written = self
+            .output
+            .create_within()
+            .and_then(|()| self.output.write(LoopSite::Repair, at, bytes, None, false));
         match written {
-            Ok(()) => {
-                self.written = at.end;
-                self.runs.push((member, offset, at));
-            }
+            Ok(()) => true,
             // Nothing staged is applied once a write is refused, so what
             // the output holds goes now, not when the return is heard. A
             // file that will not go is tried again then.
             Err(error) => {
                 self.output.release_handle();
-                let _ = std::fs::remove_file(self.output.path());
+                let _ = Disk::local().remove_file_blocking(self.output.location());
                 self.gave_back = self.writes;
                 self.failed = Some(error);
+                false
             }
         }
     }
 
-    // The repair's scratch directory, which lies beside the output on the
-    // working disk, refused a write for want of room. The repair failed with
-    // it as it does when the output refuses one: nothing staged is applied.
-    pub fn refuse(&mut self, path: &std::path::Path, source: std::io::Error) {
-        if self.failed.is_some() {
-            return;
+    // Room for `length` bytes on the output, which are no member's until
+    // they are kept (`MemberAccess::set_aside`). Nothing is written for it.
+    pub fn set_aside(&mut self, length: u64) -> Option<Aside> {
+        let end = self.written.checked_add(length)?;
+        let region = ByteRange::new(self.written, end);
+        self.written = end;
+        Some(Aside::over(region))
+    }
+
+    pub fn write_aside(&mut self, aside: &Aside, offset: u64, bytes: &[u8]) -> bool {
+        offset
+            .checked_add(bytes.len() as u64)
+            .and_then(|end| aside.within(ByteRange::new(offset, end)))
+            .is_some_and(|at| self.put(at.start, bytes))
+    }
+
+    pub fn read_aside(&self, aside: &Aside, range: ByteRange, into: &mut Vec<u8>) -> bool {
+        let Some(at) = aside.within(range).filter(|_| self.failed.is_none()) else {
+            return false;
+        };
+        let start = into.len();
+        let read = self
+            .output
+            .read(LoopSite::Repair, at.start, index(at.len()), into)
+            .is_ok();
+        if !read {
+            into.truncate(start);
         }
-        self.gave_back = self.writes;
-        self.output.release_handle();
-        let _ = std::fs::remove_file(self.output.path());
-        self.failed = Some(LeafError::Io {
-            device: crate::pipeline::graph::limits::Device::Working,
-            path: path.to_path_buf(),
-            source,
-        });
+        read
+    }
+
+    // The region's first `length` bytes, at most all of it, are the member's
+    // from its start: one run, over the bytes where they lie.
+    pub fn keep_aside(&mut self, aside: Aside, member: MemberId, length: u64) {
+        let region = aside.range();
+        let run = ByteRange::at(region.start, region.len().min(length));
+        if !run.is_empty() {
+            self.runs.push((member, 0, run));
+        }
     }
 
     // The write the output refused, if one did: the repair failed with it.
     pub fn failed(&mut self) -> Option<LeafError> {
         self.failed.take()
+    }
+
+    // The write the output refused is no failure of the repair's: the
+    // directory it lies in went, and the repair was stopped by that.
+    fn forgive(&mut self) {
+        self.failed = None;
+        self.gave_back = 0;
     }
 
     // What a repair that failed needs free to run again; nothing when it
@@ -854,7 +941,10 @@ impl Repaired {
     // As `remove`, for a staging nothing may have been written to: a
     // request whose ranges read back nothing has no file.
     pub(crate) fn discard(self) -> Result<(), LeafError> {
-        if !self.output.path().exists() {
+        if !Disk::local()
+            .exists_blocking(self.output.location())
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         self.output.remove()
@@ -884,7 +974,7 @@ impl NamespaceWriter {
             settled: self.unsettled(),
             scratch_later: BTreeMap::new(),
             unwritten: false,
-            internal: self.working_dir.join(weaver_graph::names::INTERNAL_DIR),
+            internal: self.working_at.join(weaver_graph::names::INTERNAL_DIR),
             gone: std::cell::Cell::new(false),
             members: BTreeMap::new(),
             homes: BTreeMap::new(),
@@ -896,10 +986,9 @@ impl NamespaceWriter {
             open: RefCell::new(None),
             reads: 0,
             shared_reads: Arc::default(),
-            repaired: Repaired::new(&self.working_dir, namespace, set)?,
+            repaired: Repaired::new(&self.working_at, namespace, set)?,
             found: Vec::new(),
             diagnostics: Vec::new(),
-            scratch: None,
             shutdown: Shutdown::default(),
             withheld: BTreeSet::new(),
             vouched: BTreeSet::new(),
@@ -935,16 +1024,7 @@ impl NamespaceWriter {
             }
         }
         let state = self.state(tree, namespace, set);
-        match std::fs::create_dir(&access.internal) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-                return Err(LeafError::Io {
-                    device: crate::pipeline::graph::limits::Device::Working,
-                    path: access.internal,
-                    source: error,
-                });
-            }
-            _ => {}
-        }
+        access.make_internal()?;
         let Some(object) = tree.lend(set) else {
             return Ok(None);
         };
@@ -984,11 +1064,11 @@ impl NamespaceWriter {
                     });
                     held != clipped(&input.held_basis, range)
                         || !same_runs(&record.coverage, &input.coverage, range)
-                        || input.leaf.as_ref().is_some_and(|(path, seen)| {
+                        || input.leaf.as_ref().is_some_and(|(at, seen)| {
                             files
                                 .and_then(|files| files.leaves.get(&input.member))
                                 .is_none_or(|leaf| {
-                                    leaf.path() != path
+                                    leaf.location() != at
                                         || leaf.changed_since(
                                             *seen,
                                             range.start,
@@ -1067,8 +1147,8 @@ impl NamespaceWriter {
                     && let Some(leaf) = files.scratch.as_ref()
                 {
                     if access.settled.is_some() {
-                        access.scratch_later.insert(node, leaf.path().to_path_buf());
-                    } else if let Ok(file) = File::open(leaf.path()) {
+                        access.scratch_later.insert(node, leaf.location().clone());
+                    } else if let Some(file) = opened(leaf.location()) {
                         access.held_scratch.insert(node, file);
                     }
                 }
@@ -1084,9 +1164,9 @@ impl NamespaceWriter {
             Taken {
                 coverage: record.coverage.clone(),
                 length: record.length,
-                path: files
+                at: files
                     .and_then(|files| files.leaves.get(&member))
-                    .map(|leaf| leaf.path().to_path_buf()),
+                    .map(|leaf| leaf.location().clone()),
                 revision: files
                     .and_then(|files| files.leaves.get(&member))
                     .map(Leaf::revision),
@@ -1106,11 +1186,11 @@ impl NamespaceWriter {
                 spill: files
                     .and_then(|files| files.spills.get(&member))
                     .filter(|_| access.settled.is_none())
-                    .and_then(|leaf| File::open(leaf.path()).ok()),
+                    .and_then(|leaf| opened(leaf.location())),
                 spill_later: files
                     .and_then(|files| files.spills.get(&member))
                     .filter(|_| access.settled.is_some())
-                    .map(|leaf| leaf.path().to_path_buf()),
+                    .map(|leaf| leaf.location().clone()),
                 bound,
                 volume: files
                     .and_then(|files| files.leaves.get(&member))
@@ -1175,9 +1255,9 @@ impl Lent {
     fn read_file(
         &self,
         at: (NodeId, MemberId),
-        path: &std::path::Path,
+        place: &Place,
         range: ByteRange,
-        into: &mut Vec<u8>,
+        into: &mut [u8],
     ) -> bool {
         let volume = self
             .members
@@ -1186,32 +1266,32 @@ impl Lent {
         self.in_turn(
             volume,
             || false,
-            || self.read_file_here(at, path, range, into),
+            || self.read_file_here(at, place, range, into),
         )
     }
 
     fn read_file_here(
         &self,
         at: (NodeId, MemberId),
-        path: &std::path::Path,
+        place: &Place,
         range: ByteRange,
-        into: &mut Vec<u8>,
+        into: &mut [u8],
     ) -> bool {
         let mut open = self.open.borrow_mut();
         let mut timing = self.timing.borrow_mut();
         let on = timing.on;
         if open.as_ref().is_none_or(|(held, _)| *held != at) {
             let began = on.then(Instant::now);
-            let opened = File::open(path);
+            let file = opened(place);
             if let Some(began) = began {
                 let took = began.elapsed();
                 timing.asked.opens += 1;
                 timing.asked.open += took;
-                let file = timing.file(at, path);
+                let file = timing.file(at, place);
                 file.opens += 1;
                 file.open += took;
             }
-            let Ok(file) = opened else {
+            let Some(file) = file else {
                 *open = None;
                 return false;
             };
@@ -1220,20 +1300,46 @@ impl Lent {
         let Some((_, file)) = open.as_ref() else {
             return false;
         };
-        let start = into.len();
-        into.resize(start + index(range.len()), 0);
         let began = on.then(Instant::now);
-        let read = read_exact_at(file, range.start, &mut into[start..]).is_ok();
+        let read = read_exact_at(file, range.start, into).is_ok();
         if let Some(began) = began {
-            let file = timing.file(at, path);
+            let file = timing.file(at, place);
             file.reads += 1;
             file.bytes += range.len();
             file.read += began.elapsed();
         }
-        if !read {
-            into.truncate(start);
-        }
         read
+    }
+
+    // The member a range of the set's volume lies in, and where in it.
+    fn volume_in_member(
+        &self,
+        volume: VolumeIndex,
+        range: ByteRange,
+    ) -> Option<((NodeId, MemberId), ByteRange)> {
+        let at = *self.volumes.get(&volume)?;
+        let within = self
+            .in_member(self.set, range)
+            .filter(|within| within.len() == range.len())?;
+        Some((at, within))
+    }
+
+    // The range of a member read whole from its own file, straight into
+    // `into`; `None` where any of it lies elsewhere.
+    fn read_whole(
+        &self,
+        at: (NodeId, MemberId),
+        range: ByteRange,
+        into: &mut [u8],
+    ) -> Option<bool> {
+        let at = self.member_home(at);
+        let taken = self.members.get(&at)?;
+        let place = taken.at.as_ref()?;
+        if taken.bound.is_some() || !taken.has_in_file(range) {
+            return None;
+        }
+        self.note(at, Some(range));
+        Some(self.read_file(at, place, range, into))
     }
 
     // A read of bytes held on scratch or spilled, for the timing line.
@@ -1404,21 +1510,23 @@ impl Source for Lent {
         let Some(taken) = self.members.get(&(node, member)) else {
             return range.is_empty();
         };
-        let Some(path) = &taken.path else {
+        let Some(place) = &taken.at else {
             return range.is_empty();
         };
         // The file is read where the lent coverage tiles the range with runs
         // of any provenance, lost included: a lost run does not stop it.
         // What is held for the member is not in its file, whatever length
         // the file has: the hold gives those bytes, never the file.
-        let from = taken
-            .held
-            .partition_point(|(held, _)| held.end <= range.start);
-        let held = taken
-            .held
-            .get(from)
-            .is_some_and(|(held, _)| held.start < range.end);
-        taken.coverage.covered(range) && !held && self.read_file((node, member), path, range, into)
+        if !taken.has_in_file(range) {
+            return false;
+        }
+        let start = into.len();
+        into.resize(start + index(range.len()), 0);
+        let read = self.read_file((node, member), place, range, &mut into[start..]);
+        if !read {
+            into.truncate(start);
+        }
+        read
     }
 
     fn held(&self, node: NodeId, member: MemberId, range: ByteRange) -> Vec<(ByteRange, Location)> {
@@ -1550,7 +1658,7 @@ impl LentRanges {
 // volume. Once the loan is stopped, or the pipeline shuts down, it reads
 // nothing more.
 struct SharedFile {
-    file: File,
+    file: DiskFile,
     ranges: LentRanges,
     volume: Option<Arc<Volume>>,
     stop: Arc<TurnStop>,
@@ -1580,9 +1688,7 @@ impl SharedRead for SharedFile {
 
     fn advise(&self, offset: u64, len: u64) -> bool {
         let wanted = ByteRange::new(offset, offset.saturating_add(len));
-        self.ranges.covers(wanted)
-            && !self.stop.raised()
-            && weaver_server_disk::runtime::file_cache::advise_will_need(&self.file, offset, len)
+        self.ranges.covers(wanted) && !self.stop.raised() && will_need(&self.file, offset, len)
     }
 }
 
@@ -1602,9 +1708,29 @@ impl MemberAccess for Lent {
         let read = read_member(self, self.namespace, member, range, into);
         self.asked_read(began, range.len());
         if !read {
+            self.look();
             into.truncate(start);
         }
         read
+    }
+
+    fn read_straight(
+        &mut self,
+        member: MemberId,
+        range: ByteRange,
+        into: &mut [u8],
+    ) -> Option<bool> {
+        if self.stopped() {
+            return Some(false);
+        }
+        let began = self.timing.get_mut().on.then(Instant::now);
+        let read = self.read_whole((self.namespace, member), range, into)?;
+        self.reads += 1;
+        self.asked_read(began, range.len());
+        if !read {
+            self.look();
+        }
+        Some(read)
     }
 
     fn write_repaired(&mut self, member: MemberId, offset: u64, bytes: &[u8]) {
@@ -1613,11 +1739,35 @@ impl MemberAccess for Lent {
         }
         let began = self.timing.get_mut().on.then(Instant::now);
         self.repaired.write(member, offset, bytes);
-        if let Some(began) = began {
-            let asked = &mut self.timing.get_mut().asked;
-            asked.writes += 1;
-            asked.write_bytes += bytes.len() as u64;
-            asked.write += began.elapsed();
+        self.look_at_refusal();
+        self.asked_write(began, bytes.len() as u64);
+    }
+
+    fn set_aside(&mut self, length: u64) -> Option<Aside> {
+        if self.stopped() {
+            return None;
+        }
+        self.repaired.set_aside(length)
+    }
+
+    fn write_aside(&mut self, aside: &Aside, offset: u64, bytes: &[u8]) -> bool {
+        if self.stopped() {
+            return false;
+        }
+        let began = self.timing.get_mut().on.then(Instant::now);
+        let written = self.repaired.write_aside(aside, offset, bytes);
+        self.look_at_refusal();
+        self.asked_write(began, bytes.len() as u64);
+        written
+    }
+
+    fn read_aside(&mut self, aside: &Aside, range: ByteRange, into: &mut Vec<u8>) -> bool {
+        !self.stopped() && self.repaired.read_aside(aside, range, into)
+    }
+
+    fn keep_aside(&mut self, aside: Aside, member: MemberId, length: u64) {
+        if !self.stopped() {
+            self.repaired.keep_aside(aside, member, length);
         }
     }
 
@@ -1644,13 +1794,7 @@ impl MemberAccess for Lent {
         let open = self.open.borrow();
         open.as_ref()
             .filter(|(held, _)| *held == at)
-            .is_some_and(|(_, file)| {
-                weaver_server_disk::runtime::file_cache::advise_will_need(
-                    file,
-                    range.start,
-                    range.len(),
-                )
-            })
+            .is_some_and(|(_, file)| will_need(file, range.start, range.len()))
     }
 
     fn withheld(&self, member: MemberId) -> bool {
@@ -1689,21 +1833,12 @@ impl MemberAccess for Lent {
         }
         let taken = self.members.get(&at)?;
         let reachable = taken.bound.is_none()
-            && taken.path.is_some()
-            && ranges.iter().all(|range| {
-                let from = taken
-                    .held
-                    .partition_point(|(held, _)| held.end <= range.start);
-                let held = taken
-                    .held
-                    .get(from)
-                    .is_some_and(|(held, _)| held.start < range.end);
-                !held && taken.coverage.covered(*range)
-            });
+            && taken.at.is_some()
+            && ranges.iter().all(|range| taken.has_in_file(*range));
         if !reachable {
             return None;
         }
-        let file = File::open(taken.path.as_ref()?).ok()?;
+        let file = opened(taken.at.as_ref()?)?;
         let volume = taken.volume.clone();
         for range in ranges {
             self.note(at, Some(*range));
@@ -1719,34 +1854,6 @@ impl MemberAccess for Lent {
         }))
     }
 
-    // Under the directory finalize never delivers, one per recovery object
-    // and namespace, so two repairs never share one.
-    fn scratch(&mut self) -> Option<PathBuf> {
-        let dir = self.internal.join(format!(
-            "graph-recovery-{}-{}",
-            self.namespace.0, self.set.0
-        ));
-        super::remove_scratch(&dir);
-        if let Err(error) = std::fs::create_dir(&dir) {
-            self.scratch_failed(error);
-            return None;
-        }
-        self.scratch = Some(dir.clone());
-        Some(dir)
-    }
-
-    // Only a disk with no room is the namespace's to wait on. Any other
-    // failure stays the object's, which rules the set as it did before.
-    fn scratch_failed(&mut self, error: std::io::Error) {
-        if crate::operations::is_out_of_space(&error) {
-            let dir = self
-                .scratch
-                .clone()
-                .unwrap_or_else(|| self.internal.clone());
-            self.repaired.refuse(&dir, error);
-        }
-    }
-
     fn will_write(&mut self, bytes: u64) {
         self.repaired.will_write(bytes);
     }
@@ -1758,13 +1865,7 @@ impl MemberAccess for Lent {
         if self.stopped() {
             return false;
         }
-        let Some(&(parent, member)) = self.volumes.get(&volume) else {
-            return false;
-        };
-        let Some(within) = self
-            .in_member(self.set, range)
-            .filter(|within| within.len() == range.len())
-        else {
+        let Some(((parent, member), within)) = self.volume_in_member(volume, range) else {
             return false;
         };
         let start = into.len();
@@ -1772,9 +1873,42 @@ impl MemberAccess for Lent {
         let read = read_member(self, parent, member, within, into);
         self.asked_read(began, within.len());
         if !read {
+            self.look();
             into.truncate(start);
         }
         read
+    }
+
+    fn read_volume_straight(
+        &mut self,
+        volume: VolumeIndex,
+        range: ByteRange,
+        into: &mut [u8],
+    ) -> Option<bool> {
+        if self.stopped() {
+            return Some(false);
+        }
+        let (at, within) = self.volume_in_member(volume, range)?;
+        let began = self.timing.get_mut().on.then(Instant::now);
+        let read = self.read_whole(at, within, into)?;
+        self.asked_read(began, within.len());
+        if !read {
+            self.look();
+        }
+        Some(read)
+    }
+
+    fn volume_damaged(&self, volume: VolumeIndex, range: ByteRange) -> bool {
+        let Some(&at) = self.volumes.get(&volume) else {
+            return false;
+        };
+        let Some(within) = self.in_member(self.set, range) else {
+            return false;
+        };
+        self.note(at, Some(within));
+        self.members
+            .get(&at)
+            .is_some_and(|taken| taken.coverage.damaged(within))
     }
 }
 
@@ -1788,6 +1922,16 @@ impl Lent {
         asked.reads += 1;
         asked.read_bytes += len;
         asked.read += began.elapsed();
+    }
+
+    fn asked_write(&mut self, began: Option<Instant>, len: u64) {
+        let Some(began) = began else {
+            return;
+        };
+        let asked = &mut self.timing.get_mut().asked;
+        asked.writes += 1;
+        asked.write_bytes += len;
+        asked.write += began.elapsed();
     }
 }
 

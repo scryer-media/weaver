@@ -3,6 +3,7 @@
 
 use super::*;
 use weaver_server_core::JobStatus;
+use weaver_server_core::jobs::feed_verdict::FeedStop;
 use weaver_server_core::jobs::ids::JobId;
 
 fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
@@ -85,6 +86,12 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
             weaver_server_core::RunState::Active,
             None,
         ),
+        JobStatus::Sending => (
+            weaver_server_core::DownloadState::Complete,
+            weaver_server_core::PostState::Sending,
+            weaver_server_core::RunState::Active,
+            None,
+        ),
         JobStatus::QueuedPostProcessing => (
             weaver_server_core::DownloadState::Complete,
             weaver_server_core::PostState::QueuedPostProcessing,
@@ -107,7 +114,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
             weaver_server_core::DownloadState::Failed,
             weaver_server_core::PostState::Failed,
             weaver_server_core::RunState::Active,
-            Some(error.clone()),
+            Some(error.to_string()),
         ),
         JobStatus::Paused => (
             weaver_server_core::DownloadState::Downloading,
@@ -117,6 +124,9 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         ),
     };
     weaver_server_core::JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(42),
         job_hash: None,
@@ -135,6 +145,8 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -154,6 +166,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         ]
         .into(),
         output_dir: Some("/tmp/out".to_string()),
+        failure_cause: None,
         error,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -169,15 +182,43 @@ fn propagation_hold_projects_into_the_queue_item_with_a_deadline() {
     let mut info = base_job(JobStatus::Downloading);
     info.download_state = weaver_server_core::DownloadState::Queued;
     info.download_wait_reason =
-        Some(weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON.to_string());
+        Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into());
     info.download_retry_at_epoch_ms = Some(1_800_000_000_000.0);
     let item = queue_item_from_job(&info);
     assert_eq!(item.state, QueueItemState::Queued);
-    assert_eq!(item.download_wait_reason, info.download_wait_reason);
+    assert_eq!(
+        item.download_wait_reason,
+        info.download_wait_reason.as_ref().map(ToString::to_string)
+    );
     assert_eq!(
         item.download_retry_at_epoch_ms,
         info.download_retry_at_epoch_ms
     );
+}
+
+// A job waiting for a download slot is queued, whatever its download lane
+// says and for the download counters too.
+#[test]
+fn a_job_waiting_for_a_download_slot_is_queued() {
+    for lane in [
+        weaver_server_core::DownloadState::Queued,
+        weaver_server_core::DownloadState::Downloading,
+    ] {
+        let mut info = base_job(JobStatus::Downloading);
+        info.download_state = lane;
+        info.download_wait_reason = None;
+        assert_eq!(
+            queue_item_state_from_job_info_for_download_accounting(&info),
+            QueueItemState::Downloading
+        );
+        info.download_wait_reason =
+            Some(weaver_server_core::jobs::wait_reason::WaitCode::NzbSlot.into());
+        assert_eq!(queue_item_from_job(&info).state, QueueItemState::Queued);
+        assert_eq!(
+            queue_item_state_from_job_info_for_download_accounting(&info),
+            QueueItemState::Queued
+        );
+    }
 }
 
 #[test]
@@ -201,10 +242,13 @@ fn a_job_waiting_for_disk_space_says_so_in_any_phase() {
     for status in [JobStatus::Downloading, JobStatus::QueuedExtract] {
         let mut info = base_job(status);
         info.download_wait_reason =
-            Some(weaver_server_core::jobs::handle::DISK_SPACE_WAIT_REASON.to_string());
+            Some(weaver_server_core::jobs::wait_reason::WaitCode::DiskSpace.into());
         let item = queue_item_from_job(&info);
         assert_eq!(item.wait_reason, Some(QueueWaitReason::DiskSpace));
-        assert_eq!(item.download_wait_reason, info.download_wait_reason);
+        assert_eq!(
+            item.download_wait_reason,
+            info.download_wait_reason.as_ref().map(ToString::to_string)
+        );
     }
 }
 
@@ -449,7 +493,7 @@ fn synthetic_download_flags_never_override_terminal_or_post_processing_states() 
         (JobStatus::Paused, QueueItemState::Paused),
         (
             JobStatus::Failed {
-                error: "failed".to_string(),
+                error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("failed"),
             },
             QueueItemState::Failed,
         ),
@@ -458,6 +502,7 @@ fn synthetic_download_flags_never_override_terminal_or_post_processing_states() 
         (JobStatus::Repairing, QueueItemState::Repairing),
         (JobStatus::Extracting, QueueItemState::Extracting),
         (JobStatus::Moving, QueueItemState::Finalizing),
+        (JobStatus::Sending, QueueItemState::Finalizing),
         (JobStatus::PostProcessing, QueueItemState::PostProcessing),
     ] {
         let mut job = base_job(status);
@@ -497,6 +542,7 @@ fn queue_item_keeps_the_delivery_tail_primary_over_a_stale_download_projection()
     // must name the work it is actually doing, matching its progress bar.
     for (status, expected) in [
         (JobStatus::Moving, QueueItemState::Finalizing),
+        (JobStatus::Sending, QueueItemState::Finalizing),
         (JobStatus::PostProcessing, QueueItemState::PostProcessing),
     ] {
         let mut job = base_job(status);
@@ -585,13 +631,113 @@ fn job_status_gql_maps_checking_to_verifying() {
 
 #[test]
 fn queue_item_surfaces_unhealthy_attention() {
+    let stops = [
+        FeedStop::Health {
+            health: 700,
+            critical: 850,
+            sampled: None,
+        },
+        FeedStop::FirstArticles {
+            missing: 10,
+            total: 12,
+        },
+    ];
+    for stop in stops {
+        for state in [
+            weaver_server_core::DownloadState::Downloading,
+            weaver_server_core::DownloadState::Queued,
+        ] {
+            let mut job = base_job(JobStatus::Downloading);
+            job.download_state = state;
+            job.failed_bytes = 1234;
+            job.health = 700;
+            job.feed_stop = Some(stop.clone());
+            let item = queue_item_from_job(&job);
+            let attention = item.attention.expect("attention should exist");
+            assert_eq!(attention.code, AttentionCode::UnhealthyArticles);
+            assert_eq!(
+                attention.message,
+                "1234 bytes are currently missing or unhealthy for this item"
+            );
+            assert_eq!(attention.lost_bytes, Some(1234));
+        }
+    }
+}
+
+// What recovery may still cover asks nothing of the operator, waiting or
+// downloading: the item's failed bytes and health already say it.
+#[test]
+fn a_loss_recovery_can_cover_raises_no_attention() {
+    for state in [
+        weaver_server_core::DownloadState::Downloading,
+        weaver_server_core::DownloadState::Queued,
+    ] {
+        let mut job = base_job(JobStatus::Downloading);
+        job.download_state = state;
+        job.failed_bytes = 100;
+        for (health, critical) in [(900, None), (900, Some(850)), (850, Some(850))] {
+            job.health = health;
+            job.critical_health = critical;
+            let item = queue_item_from_job(&job);
+            assert_eq!(item.attention, None, "{health} {critical:?}");
+            assert_eq!(item.failed_bytes, 100);
+        }
+    }
+}
+
+// A loss past what recovery covers asks for attention though the feed never
+// gave the post up.
+#[test]
+fn a_loss_past_recovery_raises_attention_with_no_stop() {
     let mut job = base_job(JobStatus::Downloading);
-    job.failed_bytes = 1234;
-    job.health = 875;
-    let item = queue_item_from_job(&job);
-    let attention = item.attention.expect("attention should exist");
-    assert_eq!(attention.code, "UNHEALTHY_ARTICLES");
-    assert!(attention.message.contains("1234"));
+    job.failed_bytes = 151;
+    job.health = 849;
+    job.critical_health = Some(850);
+    let attention = queue_item_from_job(&job).attention.expect("attention");
+    assert_eq!(attention.code, AttentionCode::UnhealthyArticles);
+    assert_eq!(attention.lost_bytes, Some(151));
+}
+
+// The code is typed inside the server and answers with the released word.
+#[tokio::test]
+async fn attention_answers_its_released_codes() {
+    struct Query(QueueAttention);
+    #[async_graphql::Object]
+    impl Query {
+        async fn attention(&self) -> &QueueAttention {
+            &self.0
+        }
+    }
+    for (code, word) in [
+        (AttentionCode::JobFailed, "JOB_FAILED"),
+        (AttentionCode::Attention, "ATTENTION"),
+        (AttentionCode::Cancelled, "CANCELLED"),
+        (AttentionCode::WaitingForVolumes, "WAITING_FOR_VOLUMES"),
+        (AttentionCode::AwaitingRepair, "AWAITING_REPAIR"),
+        (AttentionCode::UnhealthyArticles, "UNHEALTHY_ARTICLES"),
+    ] {
+        let schema = async_graphql::Schema::new(
+            Query(QueueAttention {
+                code,
+                message: "words".to_string(),
+                lost_bytes: None,
+            }),
+            async_graphql::EmptyMutation,
+            async_graphql::EmptySubscription,
+        );
+        let answer = schema
+            .execute("{ attention { code message lostBytes } }")
+            .await
+            .into_result()
+            .unwrap();
+        assert_eq!(
+            answer.data.into_json().unwrap(),
+            serde_json::json!({
+                "attention": { "code": word, "message": "words", "lostBytes": null }
+            })
+        );
+        assert_eq!(serde_json::to_value(code).unwrap(), word);
+    }
 }
 
 #[test]
@@ -613,7 +759,7 @@ fn queue_item_exposes_waiting_post_state_attention() {
     assert_eq!(item.state, QueueItemState::Downloading);
     assert_eq!(item.post_state, QueuePostState::WaitingForVolumes);
     let attention = item.attention.expect("attention should exist");
-    assert_eq!(attention.code, "WAITING_FOR_VOLUMES");
+    assert_eq!(attention.code, AttentionCode::WaitingForVolumes);
 }
 
 #[test]
@@ -727,7 +873,8 @@ fn queue_item_held_by_the_global_pause_is_paused_and_counted() {
 fn queue_item_waiting_for_lanes_is_queued_with_the_dispatcher_wait_reason() {
     let mut waiting = base_job(JobStatus::Downloading);
     waiting.download_state = weaver_server_core::DownloadState::Queued;
-    waiting.download_wait_reason = Some("checkpoint".to_owned());
+    waiting.download_wait_reason =
+        Some(weaver_server_core::jobs::wait_reason::WaitCode::Checkpoint.into());
 
     let item = queue_item_from_job(&waiting);
     assert_eq!(item.state, QueueItemState::Queued);
@@ -737,7 +884,8 @@ fn queue_item_waiting_for_lanes_is_queued_with_the_dispatcher_wait_reason() {
         queue_item_state_from_job_info_for_download_accounting(&waiting),
         QueueItemState::Downloading
     );
-    waiting.download_wait_reason = Some("propagation_delay".to_owned());
+    waiting.download_wait_reason =
+        Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into());
     assert_eq!(
         queue_item_state_from_job_info_for_download_accounting(&waiting),
         QueueItemState::Queued
@@ -772,4 +920,110 @@ async fn queue_pause_then_resume_return_the_state_the_queue_holds() {
         "{:?}",
         resumed.state
     );
+}
+
+#[test]
+fn a_queue_item_says_why_its_send_failed() {
+    use weaver_server_core::jobs::share_send::{ShareSendFailure, ShareSendFailureCode};
+
+    let mut job = base_job(JobStatus::Failed {
+        error: weaver_server_core::jobs::job_failure::JobFailure::share_send_failed(
+            "could not send",
+        ),
+    });
+    assert_eq!(queue_item_from_job(&job).failure, None);
+    let mut codes = std::collections::HashSet::new();
+    for code in ShareSendFailureCode::ALL {
+        job.failure = Some(ShareSendFailure {
+            code: *code,
+            file: Some("a/b.mkv".to_string()),
+        });
+        let failure = queue_item_from_job(&job).failure.expect("it failed");
+        assert_eq!(failure.file.as_deref(), Some("a/b.mkv"));
+        codes.insert(failure.code);
+        // A listing copies the queue's row, and says the same.
+        let queue = weaver_server_core::pipeline::queue::Queue::new(vec![job.clone()]);
+        let listed = queue.read(|inner| {
+            let row = inner.jobs.first().unwrap();
+            queue_item_from_job(&row.view(&inner.globals).list_info())
+        });
+        assert_eq!(listed.failure, Some(failure));
+    }
+    assert_eq!(codes.len(), ShareSendFailureCode::ALL.len());
+}
+
+#[test]
+fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
+    use weaver_server_core::jobs::share_send::{OutputShare, SendWait};
+
+    let mut job = base_job(JobStatus::Sending);
+    let item = queue_item_from_job(&job);
+    assert_eq!(item.state, QueueItemState::Finalizing);
+    assert_eq!(item.post_state, QueuePostState::Finalizing);
+    assert_eq!(item.delivery_stage, Some(QueueDeliveryStage::Sending));
+    assert_eq!(item.wait_reason, None);
+    assert_eq!(item.output_share, None);
+    assert_eq!(Job::from(&job).status, JobStatusGql::Sending);
+
+    job.output_share = Some(OutputShare {
+        share_id: 3,
+        host: "nas.home".to_string(),
+        port: Some(445),
+        share: "media".to_string(),
+        path: "tv/Sample".to_string(),
+    });
+    for (wait, reason) in [
+        (
+            SendWait::ShareUnreachable,
+            QueueWaitReason::ShareUnreachable,
+        ),
+        (SendWait::RouteDown, QueueWaitReason::ShareUnreachable),
+        (SendWait::ShareFull, QueueWaitReason::ShareFull),
+        (SendWait::QuotaFull, QueueWaitReason::ShareFull),
+        (SendWait::ShareBusy, QueueWaitReason::ShareBusy),
+    ] {
+        job.send_wait = Some(wait);
+        let item = queue_item_from_job(&job);
+        assert_eq!(item.state, QueueItemState::Finalizing);
+        assert_eq!(item.delivery_stage, Some(QueueDeliveryStage::Sending));
+        assert_eq!(item.wait_reason, Some(reason));
+        assert_eq!(item.output_share.as_ref().unwrap().path, "tv/Sample");
+        assert_eq!(item.download_wait_reason, None);
+        // A listing copies the queue's row, and says the same.
+        let queue = weaver_server_core::pipeline::queue::Queue::new(vec![job.clone()]);
+        let listed = queue.read(|inner| {
+            let row = inner.jobs.first().unwrap();
+            queue_item_from_job(&row.view(&inner.globals).list_info())
+        });
+        assert_eq!(listed.state, item.state);
+        assert_eq!(listed.delivery_stage, item.delivery_stage);
+        assert_eq!(listed.wait_reason, item.wait_reason);
+        assert_eq!(listed.output_share, item.output_share);
+    }
+}
+
+// A move to the complete folder is the other half of `FINALIZING`, and no
+// other state has a delivery stage, one that ended or a paused send included.
+#[test]
+fn only_a_job_being_delivered_has_a_delivery_stage() {
+    let moving = queue_item_from_job(&base_job(JobStatus::Moving));
+    assert_eq!(moving.state, QueueItemState::Finalizing);
+    assert_eq!(moving.delivery_stage, Some(QueueDeliveryStage::Moving));
+    for status in [
+        JobStatus::Queued,
+        JobStatus::Downloading,
+        JobStatus::Extracting,
+        JobStatus::PostProcessing,
+        JobStatus::Complete,
+        JobStatus::Paused,
+        JobStatus::Seeding,
+    ] {
+        let item = queue_item_from_job(&base_job(status));
+        assert_eq!(item.delivery_stage, None, "{:?}", item.state);
+    }
+    let mut paused = base_job(JobStatus::Sending);
+    paused.run_state = weaver_server_core::RunState::Paused;
+    let item = queue_item_from_job(&paused);
+    assert_eq!(item.state, QueueItemState::Paused);
+    assert_eq!(item.delivery_stage, None);
 }

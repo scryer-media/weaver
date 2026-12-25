@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -218,7 +219,8 @@ async fn a_tracker_rules_privacy_terms_reach_its_torrents() {
         handle.discovery(),
         weaver_torrent::Discovery {
             dht: false,
-            lsd: false
+            lsd: false,
+            i2p_dht: false,
         }
     );
     assert!(!handle.speaks_pex());
@@ -334,7 +336,8 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
         handle.discovery(),
         Discovery {
             dht: false,
-            lsd: true
+            lsd: true,
+            i2p_dht: false,
         }
     );
     assert!(!handle.speaks_pex());
@@ -361,7 +364,8 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
         again.discovery(),
         Discovery {
             dht: true,
-            lsd: false
+            lsd: false,
+            i2p_dht: true,
         }
     );
     assert!(again.speaks_pex());
@@ -799,7 +803,7 @@ fn refuse_level_writes(db: &Database, on: bool) {
     };
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "refuse_level_writes_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[]).await?;
                 Ok(())
@@ -955,15 +959,7 @@ async fn a_reopen_with_a_copy_that_cannot_be_stored_changes_nothing() {
         .unwrap();
     // a.bin is whole: piece 0, and piece 1, which is a's last 512 bytes and
     // b's first 512, kept in the side store.
-    for piece in [0u32, 1] {
-        let at = piece as usize * 1024;
-        Pieces::verified(
-            &*store,
-            piece,
-            &bytes::Bytes::copy_from_slice(&bytes[at..at + 1024]),
-        )
-        .unwrap();
-    }
+    paused_has(&rig.service, job_id, &bytes, &[0, 1]).await;
     let mut settles = rig.service.inner.settled.subscribe();
     rig.service.inner.signal.look(job_id);
     settles
@@ -1040,6 +1036,241 @@ async fn a_reopen_with_a_copy_that_cannot_be_stored_changes_nothing() {
     rig.service.stop().await;
 }
 
+// What stands for a copy out of the side store that failed: its reason, by
+// its key, and its row's status.
+async fn copy_failure_of(
+    service: &TorrentService,
+    job_id: JobId,
+) -> (
+    TorrentState,
+    Option<&'static str>,
+    Option<TorrentRouteReason>,
+    crate::jobs::JobStatus,
+) {
+    let view = service.torrent(job_id).await.unwrap();
+    let status = crate::torrents::service::views::job_status(&view);
+    (
+        view.state,
+        view.stated.map(crate::torrents::status::Stated::key),
+        view.route_reason,
+        status,
+    )
+}
+
+// A copy out of the side store that fails stops the torrent for a fault, and
+// says so, complete or not, until it is resumed, whether or not the daemon
+// was started again since.
+async fn a_failed_copy_is_a_failure(completed: bool) {
+    use FilePriority::*;
+    const WORDS: &str = "could not copy a file's bytes out of the side store";
+    let rig = rig(set_clock() as Arc<dyn Clock>);
+    rig.service.open().await.unwrap();
+    let bytes: Vec<u8> = (0..3584u32).map(|at| (at * 7 % 251) as u8).collect();
+    let meta = metainfo(
+        "side",
+        &[
+            ("side/a.bin", &bytes[..1536]),
+            ("side/b.bin", &bytes[1536..]),
+        ],
+        1024,
+        false,
+    );
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(meta))
+        })
+        .await
+        .unwrap();
+    rig.service
+        .set_file_priorities(job_id, &[(1, Ignored)])
+        .await
+        .unwrap();
+    let store = rig.service.inner.live.lock().await[&job_id]
+        .store
+        .clone()
+        .unwrap();
+    // Piece 1 is a's last 512 bytes and b's first 512, which the side store
+    // keeps.
+    let pieces: &[u32] = if completed { &[0, 1] } else { &[1] };
+    first_pieces_had(&rig, job_id, &bytes, pieces, completed).await;
+    assert_eq!(store.side_pieces(), [1]);
+
+    // A folder where b.bin goes: its bytes cannot be copied there.
+    let b = store.files().path(1).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    rig.service
+        .set_file_priorities(job_id, &[(1, Normal)])
+        .await
+        .unwrap();
+    let task = rig
+        .service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&job_id)
+        .unwrap()
+        .leveling
+        .as_mut()
+        .and_then(|leveling| leveling.task.take());
+    if let Some(task) = task {
+        task.await.unwrap();
+    }
+    let row = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(row.completed_at_ms.is_some(), completed);
+    assert_eq!(
+        (row.intent(), row.kept.as_str()),
+        (TorrentIntent::Stopped, "copy_failed")
+    );
+    let (state, stated, route_reason, status) = copy_failure_of(&rig.service, job_id).await;
+    assert_eq!(
+        (state, stated, route_reason),
+        (TorrentState::Stopped, Some("copy_failed"), None)
+    );
+    // The error it failed with goes with it while it is held.
+    match status {
+        crate::jobs::JobStatus::Failed { error } => {
+            assert_eq!(
+                error.code(),
+                crate::jobs::job_failure::JobFailureCode::DiskError
+            );
+            assert!(
+                error.to_string().starts_with(&format!("{WORDS}: ")),
+                "{error}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
+    rig.service.stop().await;
+    std::fs::remove_dir(&b).unwrap();
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    // Its session has checked it: it reads as it was kept, not as starting.
+    handle_of(&again, job_id)
+        .await
+        .wait_until_initialized()
+        .await
+        .unwrap();
+    assert_eq!(
+        copy_failure_of(&again, job_id).await,
+        (
+            TorrentState::Stopped,
+            Some("copy_failed"),
+            None,
+            crate::jobs::JobStatus::Failed {
+                error: crate::jobs::job_failure::JobFailure::disk_error(WORDS)
+            }
+        )
+    );
+
+    again.resume(job_id).await.unwrap();
+    assert_eq!(
+        rig.db.get_torrent(job_id).unwrap().unwrap().kept.as_str(),
+        "resumed"
+    );
+    let (state, stated, _, status) = copy_failure_of(&again, job_id).await;
+    assert_ne!(state, TorrentState::Stopped);
+    assert_eq!(stated, None);
+    assert!(
+        !matches!(status, crate::jobs::JobStatus::Failed { .. }),
+        "{status:?}"
+    );
+    again.stop().await;
+}
+
+// `pieces` had by a paused torrent, and, when they are all it wants, its
+// completion settled.
+async fn first_pieces_had(rig: &Rig, job_id: JobId, bytes: &[u8], pieces: &[u32], completes: bool) {
+    paused_has(&rig.service, job_id, bytes, pieces).await;
+    if !completes {
+        return;
+    }
+    let mut settles = rig.service.inner.settled.subscribe();
+    rig.service.inner.signal.look(job_id);
+    settles
+        .wait_for(|_| {
+            rig.db
+                .get_torrent(job_id)
+                .unwrap()
+                .unwrap()
+                .completed_at_ms
+                .is_some()
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_copy_out_of_the_side_store_is_a_failure_that_says_so() {
+    a_failed_copy_is_a_failure(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_copy_out_of_a_complete_torrents_side_store_is_a_failure_that_says_so() {
+    a_failed_copy_is_a_failure(true).await;
+}
+
+// A seed the operator stopped, then asked for a file it had set aside, is
+// stopped with more to fetch and nothing wrong: it reads as paused, before
+// and after a restart, and downloads the file once resumed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_seed_that_wants_a_file_again_reads_as_paused() {
+    use crate::jobs::JobStatus;
+    use FilePriority::*;
+    let rig = rig(set_clock() as Arc<dyn Clock>);
+    let (job_id, _, b) = complete_with_one_aside(&rig).await;
+    rig.service
+        .set_intent(job_id, TorrentIntent::Stopped)
+        .await
+        .unwrap();
+    let (state, status, ..) = shown_of(&rig, job_id).await;
+    assert_eq!(
+        (state, status),
+        (TorrentState::Stopped, JobStatus::Complete)
+    );
+
+    rig.service
+        .set_file_priorities(job_id, &[(1, Normal)])
+        .await
+        .unwrap();
+    let (state, status, completed, _) = shown_of(&rig, job_id).await;
+    assert_eq!(
+        (state, status, completed),
+        (TorrentState::Stopped, JobStatus::Paused, None)
+    );
+
+    rig.service.stop().await;
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    // Its session has checked it: it reads as it was kept, not as starting.
+    handle_of(&again, job_id)
+        .await
+        .wait_until_initialized()
+        .await
+        .unwrap();
+    let view = again.torrent(job_id).await.unwrap();
+    assert_eq!(
+        (
+            view.state,
+            crate::torrents::service::views::job_status(&view)
+        ),
+        (TorrentState::Stopped, JobStatus::Paused)
+    );
+
+    again.resume(job_id).await.unwrap();
+    again.tick().await;
+    again.restored().await;
+    assert_ne!(
+        again.torrent(job_id).await.unwrap().state,
+        TorrentState::Stopped
+    );
+    completes_again(&again, &rig.db, job_id, &b).await;
+    again.stop().await;
+}
+
 // A paused torrent of two files that share no piece, complete with its
 // second set aside, and a second torrent added after it: the first, the
 // second, and the second file's bytes.
@@ -1088,6 +1319,15 @@ async fn two_with_one_aside(rig: &Rig) -> (JobId, Vec<u8>) {
     (job_id, bytes)
 }
 
+// `pieces` had by a torrent that joined its session paused, in its store and
+// its session. Its check runs to its end, as one paused while it checks does
+// not, and is waited for first.
+async fn paused_has(service: &TorrentService, job_id: JobId, whole: &[u8], pieces: &[u32]) {
+    let handle = handle_of(service, job_id).await;
+    let _ = handle.wait_until_initialized().await;
+    fetch_pieces(service, job_id, whole, Some(pieces), |_| {}).await;
+}
+
 // The first file's pieces of `two_with_one_aside`'s torrent had, and its
 // settle told: waits until its row is as `done` asks.
 async fn first_file_had(
@@ -1096,19 +1336,7 @@ async fn first_file_had(
     bytes: &[u8],
     done: impl Fn(&crate::torrents::model::TorrentRecord) -> bool,
 ) {
-    let store = rig.service.inner.live.lock().await[&job_id]
-        .store
-        .clone()
-        .unwrap();
-    for piece in [0u32, 1] {
-        let at = piece as usize * 1024;
-        Pieces::verified(
-            &*store,
-            piece,
-            &bytes::Bytes::copy_from_slice(&bytes[at..at + 1024]),
-        )
-        .unwrap();
-    }
+    paused_has(&rig.service, job_id, bytes, &[0, 1]).await;
     let mut settles = rig.service.inner.settled.subscribe();
     rig.service.inner.signal.look(job_id);
     settles
@@ -1137,19 +1365,9 @@ async fn place_of(
 // The second file's pieces arrive in the restored torrent's store, and it
 // completes again.
 async fn completes_again(service: &TorrentService, db: &Database, job_id: JobId, b: &[u8]) {
-    let store = service.inner.live.lock().await[&job_id]
-        .store
-        .clone()
-        .unwrap();
-    for piece in [2u32, 3] {
-        let at = (piece as usize - 2) * 1024;
-        Pieces::verified(
-            &*store,
-            piece,
-            &bytes::Bytes::copy_from_slice(&b[at..at + 1024]),
-        )
-        .unwrap();
-    }
+    // The first file's half is not written again.
+    let whole = [&[0; 2048][..], b].concat();
+    paused_has(service, job_id, &whole, &[2, 3]).await;
     let mut settles = service.inner.settled.subscribe();
     service.inner.signal.look(job_id);
     // The settle that wrote the completion is over, with what it raises
@@ -1365,7 +1583,7 @@ fn refuse_complete_level_writes(db: &Database, on: bool) {
     };
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "refuse_complete_level_writes_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[]).await?;
                 Ok(())

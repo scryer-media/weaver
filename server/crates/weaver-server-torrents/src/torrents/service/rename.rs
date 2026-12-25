@@ -6,37 +6,65 @@
 // (qBittorrent `TorrentImpl::setName`, `renameFile`, `renameFolder`;
 // libtorrent `torrent_handle::rename_file`).
 
+use super::cause::{ForbiddenCause, InvalidCause};
 use super::moves::Moving;
 use super::retire::{held_of, held_tops};
-use super::{ActionError, TorrentService, state_error};
+use super::{ActionError, StateFault, TorrentService, state_error};
 use crate::jobs::JobId;
+use crate::torrents::file_paths::PathsWritten;
 use crate::torrents::files::valid_name;
 use crate::torrents::layout::PieceLayout;
-use crate::torrents::model::{Adopted, Renamed};
+use crate::torrents::model::Renamed;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
-use crate::torrents::rename::{Done, RenameCode, RenameRefusal};
+use crate::torrents::protected::Protected;
+use crate::torrents::rename::{Done, RenameCause};
+use crate::torrents::shared::shared_paths;
 use crate::torrents::store::TorrentStore;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::operations::disk::name_rules;
+use weaver_server_disk::store::{Disk, Location};
+use weaver_server_torrent_store::torrents::metainfo::takes_name;
 
 // `path` as a name is kept and shown: its parts joined by `/`.
-fn slashed(path: &Path) -> String {
+pub(super) fn slashed(path: &Path) -> String {
     path.components()
         .map(|part| part.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
 }
 
-fn refused(code: RenameCode, message: impl Into<String>) -> ActionError {
-    ActionError::Rename(RenameRefusal::new(code, message))
+fn refused(cause: RenameCause) -> ActionError {
+    ActionError::Rename(cause.into())
 }
 
 // A path an operator names, a file's or a folder's as the file list shows
 // it: refused when it is no name the torrent could have.
 fn named(path: &str) -> Result<PathBuf, ActionError> {
-    valid_name(path).map_err(|error| refused(RenameCode::InvalidName, error.to_string()))
+    valid_name(path).map_err(|fault| refused(RenameCause::Name(fault)))
+}
+
+// Refuses a name the filesystem of `folder` would not keep as the operator
+// wrote it, as one that is no name is, but for a part that a file of `names`
+// goes by already. Reads the filesystem: run off the runtime.
+fn kept_as_given(
+    folder: &Location,
+    names: &[Option<PathBuf>],
+    name: &str,
+) -> Result<(), ActionError> {
+    let rules = name_rules(folder);
+    let held = |part: &str| {
+        let mut parts = names.iter().flatten().flat_map(|name| name.components());
+        parts.any(|there| there.as_os_str() == part)
+    };
+    if name
+        .split('/')
+        .all(|part| takes_name(rules, part) || held(part))
+    {
+        return Ok(());
+    }
+    Err(refused(RenameCause::NotKept(name.to_owned())))
 }
 
 // What a rename of a torrent's files works on, taken under its lock.
@@ -65,7 +93,7 @@ impl TorrentService {
     pub async fn show_torrent_as(&self, job_id: JobId, name: &str) -> Result<(), ActionError> {
         let name = name.trim().to_owned();
         if name.is_empty() {
-            return Err(refused(RenameCode::InvalidName, "Incorrect torrent name"));
+            return Err(refused(RenameCause::NoName));
         }
         {
             self.ensure(&[job_id]).await;
@@ -97,15 +125,10 @@ impl TorrentService {
         named(path)?;
         let file = usize::try_from(index).unwrap_or(usize::MAX);
         let path = path.to_owned();
-        self.rename_files(job_id, move |names| match names.get(file) {
-            None => Err(refused(
-                RenameCode::NoSuchPath,
-                format!("No such file: '{index}'."),
-            )),
-            Some(None) => Err(refused(
-                RenameCode::PaddingFile,
-                format!("the torrent's file {index} is padding and cannot be renamed"),
-            )),
+        let given = path.clone();
+        self.rename_files(job_id, Some(given), move |names| match names.get(file) {
+            None => Err(refused(RenameCause::NoSuchFile(index))),
+            Some(None) => Err(refused(RenameCause::Padding(file))),
             Some(Some(_)) => Ok(vec![(file, path)]),
         })
         .await
@@ -124,7 +147,8 @@ impl TorrentService {
         let old = named(from)?;
         let new = named(to)?;
         let (from, to) = (from.to_owned(), to.to_owned());
-        self.rename_files(job_id, move |names| {
+        let given = to.clone();
+        self.rename_files(job_id, Some(given), move |names| {
             let mut changes = Vec::new();
             for (file, name) in names.iter().enumerate() {
                 let Some(name) = name else {
@@ -133,10 +157,7 @@ impl TorrentService {
                 // Compared as the names are written, case and all, so a
                 // rename that changes only case is one.
                 if name.starts_with(&new) && name != &new {
-                    return Err(refused(
-                        RenameCode::NameTaken,
-                        format!("The folder already exists: '{to}'."),
-                    ));
+                    return Err(refused(RenameCause::FolderExists(to)));
                 }
                 if let Ok(under) = name.strip_prefix(&old)
                     && name != &old
@@ -145,10 +166,7 @@ impl TorrentService {
                 }
             }
             if changes.is_empty() {
-                return Err(refused(
-                    RenameCode::NoSuchPath,
-                    format!("No such folder: '{from}'."),
-                ));
+                return Err(refused(RenameCause::NoSuchFolder(from)));
             }
             Ok(changes)
         })
@@ -169,10 +187,7 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         let given = named(name)?;
         if given.components().count() != 1 {
-            return Err(refused(
-                RenameCode::InvalidName,
-                format!("the name {name:?} is not valid: a folder's name is one part"),
-            ));
+            return Err(refused(RenameCause::FolderParts(name.to_owned())));
         }
         self.restore_job(job_id).await;
         let parent = self
@@ -185,35 +200,67 @@ impl TorrentService {
                     .as_deref()
                     .is_some_and(PieceLayout::is_single_file);
                 if one_file || torrent.record.files_dir.is_some() {
-                    return Err(refused(
-                        RenameCode::NoRootFolder,
-                        "the torrent's files have no folder of their own",
-                    ));
+                    return Err(refused(RenameCause::NoRootFolder));
                 }
                 Ok(torrent
                     .record
                     .storage_dir
                     .as_deref()
-                    .and_then(|dir| Path::new(dir).parent())
-                    .map(Path::to_path_buf))
+                    .and_then(|dir| Location::from_text(dir).parent()))
             })
             .await?;
         let Some(parent) = parent else {
-            return Err(ActionError::Invalid(
-                "the torrent has no files to move yet".to_owned(),
-            ));
+            return Err(ActionError::Invalid(InvalidCause::NoFilesToMove));
         };
-        if !self.may_place(caller, &parent) {
-            return Err(ActionError::Forbidden(
-                super::intake::OUTSIDE_SAVE_FOLDERS.to_owned(),
-            ));
+        let parent = parent.to_string();
+        if !self.may_place(caller, Path::new(&parent)) {
+            return Err(ActionError::Forbidden(ForbiddenCause::OutsideSaveFolders));
         }
-        self.rename_storage(
-            job_id,
-            parent.to_string_lossy().into_owned(),
-            name.to_owned(),
-        )
+        let at = Location::from_text(&parent);
+        let (folder, given) = (at.clone(), name.to_owned());
+        tokio::task::spawn_blocking(move || kept_as_given(&folder, &[], &given))
+            .await
+            .map_err(|error| ActionError::State(StateFault::RenameEnded(error.into())))??;
+        self.root_unshared(job_id, &at, name).await?;
+        self.rename_storage(job_id, parent, name.to_owned()).await
+    }
+
+    // Refused when a rename of the torrent's own folder, in `parent`, to
+    // `name` would take a file on disk from another torrent that has it
+    // too, or may have.
+    async fn root_unshared(
+        &self,
+        job_id: JobId,
+        parent: &Location,
+        name: &str,
+    ) -> Result<(), ActionError> {
+        let store = self
+            .with_torrent(job_id, |torrent| Ok(torrent.store.clone()))
+            .await?;
+        let Some(store) = store.filter(|store| store.files().dir() != parent.join(name)) else {
+            return Ok(());
+        };
+        let db = self.inner.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let outputs = db
+                .torrent_outputs(job_id)
+                .map_err(|error| ActionError::State(state_error(error)))?;
+            let dir = store.files().dir();
+            let names = store.files().names();
+            let there: Vec<Location> = names
+                .iter()
+                .flatten()
+                .map(|name| dir.join(name))
+                .chain(outputs.iter().map(|output| dir.join(output)))
+                .filter(|path| Disk::local().stat_entry_blocking(path).is_ok())
+                .collect();
+            crate::torrents::rename::unshared(&dir, &there, |dir, files| {
+                shared_paths(&db, job_id, dir, files)
+            })
+            .map_err(ActionError::Rename)
+        })
         .await
+        .map_err(|error| ActionError::State(StateFault::RenameEnded(error.into())))?
     }
 
     // The files `changes` picks from the names they go by now renamed,
@@ -221,8 +268,10 @@ impl TorrentService {
     // for each at once): refused while the torrent is moving or being
     // removed, or has no files yet, as a move is; and refused on the first
     // name that is no name, is padding's, or is taken by another file,
-    // folder, what unpacking placed, or something on disk. A file on disk
-    // is renamed there; one not there yet is written under its new name
+    // folder, what unpacking placed, or something on disk; on `given`, the
+    // name the operator wrote, where the files' folder does not keep it as
+    // written; and on a file on disk that another torrent has too. A file on
+    // disk is renamed there; one not there yet is written under its new name
     // when its pieces come. The names, what the torrent holds, and the
     // folders found where the files went (kept on removal, as what was
     // there before) are written in one go before any read or write goes
@@ -232,6 +281,7 @@ impl TorrentService {
     async fn rename_files(
         &self,
         job_id: JobId,
+        given: Option<String>,
         changes: impl FnOnce(&[Option<PathBuf>]) -> Result<Vec<(usize, String)>, ActionError>
         + Send
         + 'static,
@@ -240,16 +290,18 @@ impl TorrentService {
         // a client that goes away drops it, cannot leave the torrent shown
         // moving or its names half taken. Once begun, it ends there, as a
         // move does (`move_storage_owing`).
+        let work = self.inner.file_work.begin()?;
         let service = self.clone();
-        tokio::spawn(async move { service.rename_files_now(job_id, changes).await })
+        work.run(async move { service.rename_files_now(job_id, given, changes).await })
             .await
-            .map_err(|error| ActionError::State(format!("the rename did not finish: {error}")))?
+            .map_err(|error| ActionError::State(StateFault::RenameEnded(error.into())))?
     }
 
     // `rename_files`, on a task of its own.
-    async fn rename_files_now(
+    pub(super) async fn rename_files_now(
         &self,
         job_id: JobId,
+        given: Option<String>,
         changes: impl FnOnce(&[Option<PathBuf>]) -> Result<Vec<(usize, String)>, ActionError>,
     ) -> Result<(), ActionError> {
         // Its files are its job's: a job still waiting for the tick is
@@ -258,19 +310,13 @@ impl TorrentService {
         let renaming = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() {
-                    return Err(ActionError::Invalid(
-                        "the torrent is already moving".to_owned(),
-                    ));
+                    return Err(ActionError::Moving);
                 }
                 if torrent.removing {
-                    return Err(ActionError::Invalid(
-                        "the torrent is being removed".to_owned(),
-                    ));
+                    return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
                 }
                 let Some(store) = torrent.store.clone() else {
-                    return Err(ActionError::Invalid(
-                        "the torrent has no files to rename yet".to_owned(),
-                    ));
+                    return Err(ActionError::Invalid(InvalidCause::NoFilesToRename));
                 };
                 let names = store.files().names();
                 torrent.settle(self.inner.clock.unix_ms());
@@ -283,8 +329,10 @@ impl TorrentService {
                 })
             })
             .await?;
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.renaming.wait().await;
         let renamed = match changes(&renaming.names) {
-            Ok(changes) => self.rename_on_disk(job_id, renaming, changes).await,
+            Ok(changes) => self.rename_on_disk(job_id, renaming, given, changes).await,
             Err(error) => Err(error),
         };
         let renamed = match renamed {
@@ -316,9 +364,10 @@ impl TorrentService {
         &self,
         job_id: JobId,
         renaming: Renaming,
+        given: Option<String>,
         changes: Vec<(usize, String)>,
     ) -> Result<Vec<(u32, Option<String>)>, ActionError> {
-        let db = self.inner.db.clone();
+        let (db, roots) = (self.inner.db.clone(), self.roots());
         tokio::task::spawn_blocking(move || {
             let Renaming {
                 store,
@@ -326,31 +375,11 @@ impl TorrentService {
                 files_dir,
                 ..
             } = renaming;
-            let unread = |error: crate::StateError| {
-                refused(
-                    RenameCode::RenameFailed,
-                    format!("what the torrent holds could not be read ({error})"),
-                )
-            };
+            if let Some(given) = given {
+                kept_as_given(&store.files().dir(), &store.files().names(), &given)?;
+            }
+            let unread = |error: crate::StateError| refused(RenameCause::HeldUnread(error.into()));
             let outputs = db.torrent_outputs(job_id).map_err(unread)?;
-            let adopted = db.torrent_adopted(job_id).map_err(unread)?;
-            let dir = store.files().dir();
-            // What was there before stays; where that is not known, every
-            // folder a file leaves does.
-            let kept: HashSet<PathBuf> = match &adopted {
-                Some(adopted) => adopted.dirs.iter().map(|folder| dir.join(folder)).collect(),
-                None => store
-                    .files()
-                    .names()
-                    .iter()
-                    .flatten()
-                    .flat_map(|name| {
-                        name.ancestors()
-                            .map(|folder| dir.join(folder))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect(),
-            };
             let originals: Vec<Option<PathBuf>> = store.files().originals().to_vec();
             let mut rows = Vec::new();
             let record = |done: &Done<'_>| {
@@ -363,9 +392,6 @@ impl TorrentService {
                         Some((index, (Some(name) != original).then(|| slashed(name))))
                     })
                     .collect();
-                let adopted = adopted
-                    .as_ref()
-                    .map(|adopted| with_found(adopted, done.found_dirs));
                 let names: Vec<String> = done
                     .names
                     .iter()
@@ -374,32 +400,33 @@ impl TorrentService {
                     .collect();
                 let tops = held_tops(names.iter().chain(&outputs).map(String::as_str));
                 let held = held_of(storage_dir.as_deref(), files_dir.as_deref(), tops.as_ref());
-                db.record_torrent_rename(job_id, &rows, adopted.as_ref(), &held)
-                    .map_err(|error| format!("the new names could not be recorded ({error})"))
+                match db.record_torrent_rename(job_id, &rows, &held) {
+                    Ok(PathsWritten::Written) => Ok(()),
+                    Ok(PathsWritten::NoTorrent) => Err(RenameCause::NoRow.into()),
+                    Ok(PathsWritten::Leaving(_)) => Err(RenameCause::LeavingWithFiles.into()),
+                    Err(error) => Err(RenameCause::Unrecorded(error.into()).into()),
+                }
+            };
+            let folders = {
+                let (dir, names) = (store.files().dir(), store.files().names());
+                let emptied = changes
+                    .iter()
+                    .filter_map(|(file, _)| names.get(*file)?.as_ref())
+                    .filter_map(|name| dir.join(name).parent());
+                Protected::read(&db, roots.as_ref(), &[job_id], emptied)
             };
             store
-                .rename(&changes, &outputs, &kept, record)
+                .rename(
+                    &changes,
+                    &outputs,
+                    |dir, files| shared_paths(&db, job_id, dir, files),
+                    &folders,
+                    record,
+                )
                 .map_err(ActionError::Rename)?;
             Ok(rows)
         })
         .await
-        .map_err(|error| ActionError::State(format!("the rename did not finish: {error}")))?
-    }
-}
-
-// What was there before the torrent, with the folders a rename found on
-// the way to a new name.
-fn with_found(adopted: &Adopted, found: &[PathBuf]) -> Adopted {
-    let mut dirs = adopted.dirs.clone();
-    let mut held: HashSet<&str> = adopted.dirs.iter().map(String::as_str).collect();
-    let found: Vec<String> = found.iter().map(|folder| slashed(folder)).collect();
-    for folder in &found {
-        if held.insert(folder) {
-            dirs.push(folder.clone());
-        }
-    }
-    Adopted {
-        dirs,
-        ..adopted.clone()
+        .map_err(|error| ActionError::State(StateFault::RenameEnded(error.into())))?
     }
 }

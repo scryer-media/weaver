@@ -193,6 +193,9 @@ fn torrent_settings(complete_dir: &std::path::Path, on: bool) -> TorrentSettings
         upload_cap: None,
         complete_dir: complete_dir.to_path_buf(),
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: true,

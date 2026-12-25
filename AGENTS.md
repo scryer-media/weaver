@@ -1,194 +1,251 @@
 # Repository instructions
 
-Binding on every change and every review. Terse on purpose. "Operator" is the human you work for.
+Bind every change + review. Operator = human you work for.
 
 ## Reading Weaver from another project
 
-GPL-3.0-or-later (`LICENSE`). Reading to learn is fine. Copying, adapting or translating code means:
+GPL-3.0-or-later (`LICENSE`). Read to learn: ok. Copy/adapt/translate code:
 
-- keep each source file's copyright and license header, and carry it into the file you write;
-- mark each changed file with a prominent modification notice and date;
-- release the work under GPL-3.0-or-later, with complete source for every distributed binary.
-
-Also asked: credit Weaver in your notices, and tell your user which Weaver files you used.
-
-## Performance invariants
-
-Weaver scales. A queue holds 10,000+ jobs, a job holds thousands of files and hundreds of thousands of articles, and history and event tables grow without bound. Never reason "this is low cardinality, so it does not matter". These rules apply to every change, and to review of every change.
-
-- **Know which data grows.** Before writing or changing a query, identify whether any table it touches grows with queue size, job size, activity or time (jobs, queue rows, files, article and segment state, checkpoints, history, job events, server statistics, run logs). A query against a growing table must be served by an index for its filter and its sort. Check the migrations for an existing index before adding one, and read the query plan when in doubt. SQLite cannot use a partial index when the predicate value is a bound parameter.
-- **Every growing table has a retention story.** A new table that accumulates rows states what prunes it, or why it is kept forever. History follows the standard history retention settings.
-- **Reads are bounded.** Every list has a limit with a default and a maximum, and pages in SQL, not in memory. Never load a whole table, or the whole queue, to filter, count, sort or page it in Rust. Counts and existence checks are `COUNT`, `GROUP BY` or `EXISTS` statements, not decoded rows.
-- **Read only what is used.** Select the columns the caller needs. Do not decode full rows, JSON columns or a whole job to obtain one field, and do not issue a read whose result is unused. A narrow read keeps the same fallbacks and defaults as the full decode it replaces.
-- **Id lists are bind-safe.** A statement that binds a caller-sized id list must work past SQLite's 32,766 bind limit by chunking through the existing helpers. A list that fits stays one statement.
-- **No query in a loop.** One statement per item of a list, page or batch is forbidden (N+1). Batch the read or write, or join. This includes existence checks, per-job lookups and per-row writes.
-- **No quadratic work.** Do not nest a scan of one collection inside a loop over another, clone a large collection per item, or linearly search the queue inside a loop. Use the existing position and id indexes, or build a map or set once. Any loop whose cost is the product of two sizes that both grow is a defect.
-- **Per-job memory is bounded.** A queued job outside the queue window is a lean row, not installed state. Nothing may allocate or keep per-job engine state at add or at start-up for a job that is not in the window.
-- **Per-article work is constant.** Work done for each fetched or decoded article must not walk the queue, the job's files or its other articles, and must not publish a full job report.
-- **HTTP is never coupled to the pipeline.** A request handler (API, facade or web) does not wait on the pipeline actor, and the pipeline does no work inline on a request's behalf. Use the queue that is already in place: reads come from the queue's shared rows or the database, and changes are posted to the queue for the pipeline to apply on its own turn. Do not add a new channel, lock or call path between the two.
-- **Resolvers do only the requested work.** A GraphQL resolver performs backend work only for fields the query selects. Totals, counts, nested lists and derived values are computed on demand, never eagerly for every request. Sibling fields share one load per request.
-- **The web asks only for what it shows.** Each front-end call selects exactly the fields its use case renders, and fetches one page, not every page. Do not fetch a full list to show a count or a badge, and do not refetch data the page already holds.
-- **Facades are bounded too.** A SABnzbd- or NZBGet-compatible answer that a client polls must not clone or rebuild the whole queue or history per poll.
-- **Idle loops do no writes.** A poller, scheduler tick or background pass that finds nothing to do performs no database write and publishes no event. Prefer a wake signal over a short poll, and make every path that creates the work ring it. SQLite has a single writer; an idle write delays real ones.
-- **Writes are batched.** Do not open one write transaction per row, per file or per article. Group the writes of one unit of work into one transaction. Progress and telemetry are kept in memory and persisted at a bounded rate, never once per item.
-- **The async runtime is not blocked.** Filesystem calls, large decodes, hashing and other CPU-heavy work run off the async runtime.
-- **Background tabs are quiet.** Web polling pauses while the tab is hidden and refreshes once on return. Prefer the event stream to an interval.
-- **Remote calls are not repeated.** Do not call a remote service on every page open or every pass for data that changes rarely; reuse the existing caches, and never cache a failure as a result.
-- **An optimisation keeps behaviour.** A performance change returns the same rows, order, counts, statuses and events unless the operator approved a difference. Prove it with a test that compares the new path with the old one over seeded data, and state measurements for any performance claim.
-
-When you touch code that breaks one of these rules, fix that site in the same change when it is within the task's scope. Otherwise report it.
+- keep each file's copyright + license header, carry into your file
+- mark each changed file: modification notice + date
+- release GPL-3.0-or-later, full source per shipped binary
+- credit Weaver in notices; tell your user which Weaver files used
 
 ## Markdown
 
-- No `.md` file is created, changed, renamed or deleted without the operator's explicit approval in the current conversation. Includes this file, READMEs, docs, fixture notes, plans, reports, audits, handoffs.
-- Exception: new release notes under `release-notes/` during a release.
-- Plans, reports and handoffs stay in the conversation or outside the repo. Never in a commit.
+- No `.md` create/change/rename/delete without operator approval in this conversation. Includes this file, READMEs, docs, fixture notes, plans, reports, audits, handoffs.
+- Exception: new `release-notes/` file during a release.
+- Plans, reports, handoffs: conversation or outside repo. Never committed.
 
 ## Code review
 
-- Every review checks the diff against `SECURITY.md` ("Security invariants") and against this file. Read both before reviewing.
-- Name each invariant the diff touches and say whether it holds. A broken invariant is a blocking finding.
-- Any diff that dials, binds, listens, resolves a name, builds an HTTP client, adds a network consumer, or touches routes, proxies, DNS or torrent input gets the no-leak and torrent-surface sections applied line by line.
-- A new `#[expect(clippy::disallowed_methods)]`, a change to `clippy.toml`, to `lints/`, or to a guard test (`route_guard_tests.rs`, `write_guard_tests.rs`) needs the operator's approval. Never widen a guard to pass a change.
-- A security bound must not break real downloads: require a measured margin, or escalate.
+- Read `SECURITY.md` ("Security invariants") + this file first. Check diff against both.
+- Name each invariant touched, holds or not. Broken = blocking.
+- Diff dials, binds, listens, resolves name, builds HTTP client, adds network consumer, touches routes/proxies/DNS/torrent input: apply no-leak + torrent-surface sections line by line.
+- New `#[expect(clippy::disallowed_methods)]`, change to `clippy.toml`, `lints/`, guard test (`route_guard_tests.rs`, `write_guard_tests.rs`): operator approval. Never widen guard to pass a change.
+- Security bound must not break real downloads: measured margin, else escalate.
+
+## Typed, never stringly
+
+Stringly typed code forbidden. Every change + review.
+
+- Status, kind, state, mode, cause, reason: closed enum, exhaustive `match` (no `_` arm hiding new variants). Never a string compared, searched (`contains`, `starts_with`), parsed, or switched on.
+- Errors: enum variant per cause, typed across every seam + crate. No cause in `io::Error::other(text)`, `detail: String`, `anyhow` text, or `to_string()` before the edge. Operator text derived from the type, at the edge only.
+- Codes (error codes, wire reply codes, API codes, stored states): one enum, one conversion each way, unknown value handled. No bare literal at a use site.
+- Decide on variant/`code`, never message text.
+- Third-party type with text only: convert to enum once at the boundary; typed from there in.
+- New variant: compiler finds every use. Design for that.
+- Typed end to end: DB column, store, domain, GraphQL enum, web type. One conversion per edge (stored value, wire value), unknown handled. No `String` carrying an enum between.
+- Violation in code you write = defect. Touched + in scope: fix same change. Blocking in review.
+- **Legacy is a finding.** Stringly code already in the tree is debt paid down over time. Report every site you meet, touched or not, in scope or not: `file:line`, what is stringly, the typed form it should take. Report at handoff and in review as non-blocking findings. Do not judge size or worth. Do not fix out of scope unasked.
 
 ## Security (summary; `SECURITY.md` is the rule)
 
-- The app does what the operator configured, with no surprise leaks. Every connection, datagram, listener and name lookup leaves on its saved route.
-- Only the routing layer dials, binds, resolves or builds HTTP clients. Use `proxies::routed_fetch`, `proxies::with_routed_client` or the leg's dialer.
-- Fail closed: a down or disabled proxy stalls its consumer. No fallback to the host address unless the route saves one.
-- Names resolve where the route says, and are dialled where they were resolved. No name reaches the host resolver otherwise.
-- Torrent files, trackers, peers, DHT and web seeds are attacker input: bound before parsing, write only inside the torrent's location, delete only listed files, seed only verified data, redact credentials for every caller below the scope `SECURITY.md` names.
-- Operator scripts are the operator's own code. Weaver is self-hosted for one operator: what a script does, prints or is handed (a tracker URL included) is theirs to manage, and is not a leak or a finding.
+- App does what operator configured, no surprise leaks. Every connection, datagram, listener, name lookup leaves on saved route.
+- Only routing layer dials, binds, resolves, builds HTTP clients. Use `proxies::routed_fetch`, `proxies::with_routed_client`, or leg's dialer.
+- Fail closed: proxy down/disabled -> consumer stalls. No host-address fallback unless route saves one.
+- Names resolve where route says, dialled where resolved. Else no name to host resolver.
+- Random bytes: workspace `getrandom`, fixtures too. `getrandom::fill` at OS boundary. Deterministic tests: injected randomness. OS source fails -> fail closed. Never AWS-LC or weaker generator. Scope: first-party draws only. Randomness inside a library call (ML-KEM, signing): library's, leave as is, not a finding.
+- Torrent files, trackers, peers, DHT, web seeds = attacker input: bound before parse, write only inside torrent location, delete only listed files, seed only verified data, redact credentials for callers below scope `SECURITY.md` names.
+- Operator scripts = operator's code. What script does, prints, is handed (tracker URL too) is theirs: not leak, not finding.
+
+## Access (summary; `SECURITY.md` "Access" is the rule)
+
+- One operator. Sign-in, sessions, API keys with scope (READ, CONTROL, ADMIN): one path, no second check, parser, hash routine or scope test elsewhere.
+- Every entry point guarded (resolver, mutation, subscription, REST, facade, socket, `/mcp` tool), default deny, guard declared beside definition.
+- Scopes closed enum. Web hides, server decides. Credentials hashed, shown once, revocable. Changes audited. Fail closed. Tests: allowed + denied.
+- Ways in = closed set: password (+ one-time code), passkey, saved provider, API key, linked app token, paired device token. New one -> `SECURITY.md` change.
+- Local admin always exists; provider linked after setup, never the only way in.
+- Provider: one, secret sealed, return checked (state, nonce, issuer). No token, code, claim in any browser address.
+- Linked apps: code + challenge only, rotating refresh token, reuse refused, stored hashed. Consent page never yields API key.
+- Passkey ceremony: in memory, bounded, short-lived, taken once. No answer reveals a login or passkey exists.
+- Paired device: access until removed. Other devices off -> same refusal on every route they could use.
+- Every guessable secret: failure limit, bounded memory. Android app: no sign-in path.
 
 ## Private trackers
 
-A private tracker bans an account for a client that leaks a torrent, reports wrong numbers or looks unlike the client it claims to be. A mistake here costs the operator an account, not a download. These rules apply to every change under `engines/weaver-torrent` and `torrents/` in the server, and to review of every such change.
+Tracker bans account for leak, wrong numbers, or client unlike its claim. Cost = account. Scope: every change + review under `engines/weaver-torrent`, server `torrents/`.
 
-- **libtorrent is the reference for correct behaviour.** Events, counters, intervals, handshake and extensions follow libtorrent 2.1, because that is what trackers are built against. A difference from it needs the operator's ruling, with both behaviours stated from source.
-- **Weaver is its own client.** The goal is for trackers to accept Weaver under its own name. The qBittorrent announce shape exists only until they do: it lives in one place that can be updated or deleted in one edit, and nothing outside it may depend on it. "It looks like qBittorrent" is never a reason for a behaviour; "it is correct, and a tracker can rely on it" is.
-- **A private torrent uses its trackers only.** No DHT, no peer exchange, no local discovery, in either direction, and no peer from any other source. Its metadata is never served to a peer. This holds before the metadata is known: a magnet asks its trackers first and never announces itself to the DHT. An exported magnet link carries no trackers. A magnet's peers from the DHT, local discovery or peer exchange stay until a tracker answers, then leave; that is the rule, not a leak.
-- **Events are exact.**
-  - `started` goes to a tracker until that tracker answers one.
-  - `completed` goes once, only for a torrent that became a seed in a run that began short of one, and counts as sent only when a tracker answers it. One still owed is sent after a pause or a route move. It is not kept across a restart.
-  - A torrent added, rechecked or restarted complete never sends `completed`.
-  - `stopped` goes only to a tracker that answered a `started`, on pause, remove and shutdown, and for a WebSocket tracker also on a route move, and the stop waits for it within its bound.
-- **Counters are exact.**
-  - `uploaded`, `downloaded`, corrupt and redundant bytes count from each start, as libtorrent's do: the `started` after a pause, resume or restart reports zero. A route move is not a start; the counters run on across it.
-  - Only bytes that moved are reported. Never report a byte twice, an estimate, or a byte of a piece that was not sent.
-  - What the operator sees and what the ratio and seeding goals read are the totals since the add. They are separate from what an announce reports.
-- **No announce storms.** Honour the tracker's interval and minimum interval, the 300 second floor (60 seconds for a WebSocket tracker) and the failure backoff. Weaver does not scrape trackers.
-- **Identity is stable and whole.** A torrent keeps one peer id and one tracker key from add to remove within a run of the process. While the qBittorrent shape exists, an announce made under it (query order, escaping, headers, user agent, key, peer id prefix) matches a captured qBittorrent announce exactly, and changing any part needs that test updated from a new capture. An announce under Weaver's own name follows the specifications.
-- **One route.** A torrent's announces and peer connections leave on its saved route and no other.
-- **Passkeys do not leak.** A tracker URL appears in no log, error, debug output, event, metric or diagnostics bundle except as scheme, host and port. `SECURITY.md` says which keys may read it.
-- **Seed only verified data.** Super-seed only a torrent the operator turned it on for, and only while it holds every piece.
-- **Every rule has a test** that reads the announces or packets a tracker or peer would receive. A change to tracker-visible behaviour comes with one.
-- **Never test against a real private tracker** unless the operator names it for that task.
+- Reference = libtorrent 2.1 (trackers built against it): events, counters, intervals, handshake, extensions. Difference -> operator ruling, both behaviours from source.
+- Weaver = own client; goal: trackers accept its name. qBittorrent announce shape temporary: one place, one-edit update/delete, nothing outside depends on it. "Looks like qBittorrent" never a reason; "correct, tracker can rely on it" is.
+- Private torrent: its trackers only. No DHT, PEX, local discovery, either direction; no peer from other source. Metadata never served to peer. Holds before metadata known: magnet asks trackers first, never announces to DHT. Exported magnet: no trackers. Magnet's peers from DHT, local discovery or PEX stay until a tracker answers, then leave; the rule, not a leak.
+- Events:
+  - `started` to a tracker until that tracker answers one.
+  - `completed` once, only if torrent became seed in run that began short of one. Sent = tracker answered. Owed one sent after pause or route move. Not kept across restart.
+  - Added/rechecked/restarted complete: never `completed`.
+  - `stopped` only to tracker that answered `started`; on pause, remove, shutdown, and for a WebSocket tracker also on route move; stop waits for it within bound.
+- Counters:
+  - `uploaded`, `downloaded`, corrupt, redundant count from each start (as libtorrent): `started` after pause/resume/restart = zero. Route move != start; counters run on.
+  - Report only bytes moved. Never twice, never estimate, never byte of unsent piece.
+  - Operator view, ratio, seeding goals = totals since add. Separate from announce values.
+- No announce storms: honour interval, min interval, 300 s floor (60 s for a WebSocket tracker), failure backoff. No scrape.
+- Identity: one peer id + one tracker key per torrent, add to remove, per process run. Under qBittorrent shape: query order, escaping, headers, user agent, key, peer id prefix match captured qBittorrent announce exactly; any change -> test updated from new capture. Under Weaver name: follow specs.
+- One route: announces + peer connections on torrent's saved route only.
+- Passkeys: tracker URL in no log, error, debug output, event, metric, diagnostics bundle; scheme+host+port only. `SECURITY.md` names keys that may read it.
+- Seed only verified data. Super-seed only if operator enabled it + torrent holds every piece.
+- Every rule has test reading announces/packets tracker or peer receives. Tracker-visible change ships with one.
+- Never test against real private tracker unless operator names it for that task.
 
-When you find code that breaks one of these rules, report it as a blocking finding even when it is outside the task.
+Violation found: blocking finding, even outside task.
 
 ## Performance
 
-Weaver scales: 10,000+ queued jobs, thousands of files and hundreds of thousands of articles per job, unbounded history and events. "Low cardinality, does not matter" is never a reason.
+Scale target: 10,000 active torrents at once (BitTorrent, WebTorrent, I2P together) and 10,000 queued NZBs; thousands of files, hundreds of thousands of articles per job; history + events unbounded. Design and test for that. "Low cardinality" never a reason. Every change + review.
 
-- **Know which data grows** with queue size, job size, activity or time: jobs, queue rows, files, article and segment state, checkpoints, history, job events, server statistics, run logs, torrents, peers, trackers.
-- **Reads are bounded.** Every list has a limit (default and maximum) and pages in SQL. Never load a table or the queue to filter, count, sort or page in Rust. Counts and existence are `COUNT`, `GROUP BY`, `EXISTS`.
-- **Read only what is used.** Select needed columns. No full-row, JSON or whole-job decode for one field. No read whose result is unused. A narrow read keeps the fallbacks and defaults of the decode it replaces.
-- **Id lists are bind-safe.** Past SQLite's 32,766 binds, chunk through the existing helpers. A list that fits stays one statement.
-- **No query in a loop** (N+1): no per-item read, existence check or write. Batch or join.
-- **No quadratic work.** No scan nested in a loop over a second growing collection, no large clone per item, no linear queue search in a loop. Use the position and id indexes, or build a map once.
-- **Per-job memory is bounded.** A job outside the queue window is a lean row. No per-job engine state at add or start-up for it.
-- **Per-article work is constant.** It never walks the queue, the job's files or its other articles, and never publishes a full job report.
-- **HTTP is never coupled to the pipeline.** A handler (API, facade, web) does not wait on the pipeline actor, and the pipeline does no work inline for a request. Reads come from the queue's shared rows or the database; changes are posted to the existing queue. No new channel, lock or call path between the two.
-- **Resolvers do only requested work.** Backend work only for selected fields. Totals, counts, nested lists and derived values on demand. Sibling fields share one load per request.
-- **The web asks only for what it shows.** Exact fields, one page. No full list for a count or badge. No refetch of held data.
-- **Facades are bounded.** A polled SABnzbd-, NZBGet- or qBittorrent-compatible answer never clones or rebuilds the whole queue, history or torrent list.
-- **Idle loops do no writes** and publish no event. Prefer a wake signal to a short poll; every path that creates the work rings it. SQLite has one writer.
-- **Writes are batched.** One transaction per unit of work, not per row, file or article. Progress and telemetry live in memory and persist at a bounded rate.
-- **The async runtime is not blocked.** Filesystem calls, large decodes, hashing and CPU-heavy work run off it.
-- **Background tabs are quiet.** Polling pauses while hidden, refreshes once on return. Prefer the event stream.
-- **Remote calls are not repeated** for rarely changing data. Reuse the caches. Never cache a failure as a result.
-- **An optimisation keeps behaviour:** same rows, order, counts, statuses and events unless the operator approved a difference. Prove it with a test comparing new and old paths over seeded data. State measurements for any performance claim.
+- Growing data (queue size, job size, activity, time): jobs, queue rows, files, article + segment state, checkpoints, history, job events, server statistics, run logs, torrents, peers, trackers.
+- Reads bounded: every list has limit (default + max), pages in SQL. Every resolver whose result can grow is paginated, same way as rest of schema, whatever size expected today. Never load table/queue to filter, count, sort, page in Rust. Count/existence = `COUNT`, `GROUP BY`, `EXISTS`, not decoded rows.
+- Read only what is used: needed columns. No full-row/JSON/whole-job decode for one field. No unused read. Narrow read keeps fallbacks + defaults of decode it replaces.
+- Id lists bind-safe: past SQLite 32,766 binds, chunk via existing helpers. Fits -> one statement.
+- No query in loop (N+1): no per-item read, existence check, write. Batch or join.
+- No quadratic work: no scan nested in loop over second growing collection, no large clone per item, no linear queue search in loop. Use position + id indexes or build map once. Cost = product of two growing sizes -> defect.
+- Data structures match the use: map/set for lookup, sorted structure for range + order, bitset for small closed set, queue for queue. No list scanned for membership. State growth of each collection added.
+- Per-job memory bounded: job outside queue window = lean row. No per-job engine state at add or start-up.
+- Per-article work constant: never walks queue, job's files, other articles; never publishes full job report.
+- HTTP not coupled to pipeline: handler (API, facade, web) never waits on pipeline actor; pipeline does no inline work for request. Reads: queue's shared rows or DB. Changes: post to existing queue, applied on pipeline's turn. No new channel, lock, call path between them.
+- Resolvers: backend work only for selected fields. Totals, counts, nested lists, derived values on demand. Sibling fields share one load per request.
+- Web: exact fields shown, one page. No full list for count/badge. No refetch of held data.
+- Facades: polled SABnzbd/NZBGet/qBittorrent answer never clones or rebuilds whole queue, history, torrent list.
+- Idle loops: no write, no event. Wake signal over short poll; every path creating work rings it. SQLite = one writer.
+- Writes batched: one transaction per unit of work, not per row/file/article. Progress + telemetry in memory, persisted at bounded rate.
+- Async runtime never blocked: filesystem, large decode, hashing, CPU-heavy work off it.
+- No blocking that can deadlock: nothing blocks main thread or async worker; no lock held across await; no sync wait on work needing same runtime or lock.
+- Background tabs: polling pauses hidden, one refresh on return. Prefer event stream.
+- Remote calls not repeated per page open/pass for rarely changing data. Reuse caches. Never cache failure as result.
+- Optimisation keeps behaviour: same rows, order, counts, statuses, events unless operator approved. Prove: test comparing new vs old path on seeded data. Perf claim -> measurements.
 
-Fix a violation you touch when it is in scope. Otherwise report it.
+Violation touched + in scope: fix same change. Else report.
 
 ## Data storage
 
-- **Every table is keyed.** A declared primary key on every table; a natural or composite key where one exists, so duplicates cannot be written. No heap of unkeyed rows.
-- **Every lookup is indexed.** Each `WHERE`, `JOIN`, `ORDER BY` and foreign-key column of a query on a growing table is served by an index. Check existing migrations before adding one; read the query plan when unsure. SQLite cannot use a partial index when the predicate value is a bound parameter. Drop an index nothing uses.
-- **Every growing table has a retention story:** what prunes it, or why it is kept forever. History follows the history retention settings. Pruning is batched and indexed.
-- **Store only what a restart needs.** Identity, source, location, operator intent, settings, and the checkpoint of what is held. Never rates, counters, statuses or anything recomputed on start. State what recovery loses without each new column.
-- **Blobs.**
-  - A blob is opaque: nothing filters, sorts, joins or counts on its contents. A value that is queried gets its own column and index.
-  - Keep blobs out of rows that lists read. Put them in their own table keyed by the owner's id, fetched one at a time by key and only when used. No `SELECT *` on a table with a blob.
-  - Bound every blob's size at write, and reject past the bound. A payload that can reach megabytes lives in its own keyed table or in a file (the row holds path, length and hash), and no list or scan reads it. Bulk data (piece data, article bodies, logs) is never a database blob. Existing exception, not a pattern: `active_jobs.nzb_zstd` and `job_history.nzb_zstd` sit in the job row and are read by job id at activation only; no list selects them, and no new blob joins a list-read row.
-  - Never rewrite a large blob to change a small part of it. Progress that changes often is rows or a compact bitmap written at a bounded rate.
-  - A blob has a version or format tag, and a decode failure is handled, not a panic.
-  - JSON columns follow the same rules: not a place to hide queryable fields or unbounded lists.
-- **Writes take the writer gate** (`StoreDatastore::write_exec()`; reads use `read_exec()`); `clippy.toml` and `write_guard_tests.rs` enforce it.
-- **Schema changes are migrations:** forward-only, safe on a 10,000-job database without a long write lock, and they backfill in batches. A migration never loads a table into memory. Both SQLite and Postgres stay supported.
-- **Secrets at rest are encrypted** with the instance key and never logged. Deleting an owner deletes its rows and files.
+- Every table: declared primary key; natural/composite key where one exists (no duplicate writes). No unkeyed heap.
+- Every lookup indexed: each `WHERE`, `JOIN`, `ORDER BY`, foreign-key column on growing table, filter + sort. Check migrations before adding. Unsure -> read query plan. SQLite can't use partial index when predicate value is bound parameter. Drop unused index.
+- Every growing table: retention stated (what prunes, or why forever). History follows history retention settings. Pruning batched + indexed.
+- Store only what restart needs: identity, source, location, operator intent, settings, checkpoint of what is held. Never rates, counters, statuses, anything recomputed on start. Per new column: state what recovery loses without it.
+- Blobs:
+  - Opaque: no filter, sort, join, count on contents. Queried value -> own column + index.
+  - Not in rows lists read. Own table keyed by owner id, fetched one by key, only when used. No `SELECT *` on blob table.
+  - Size bounded at write, reject past bound. Megabyte-capable payload: own keyed table or file (row holds path, length, hash); no list/scan reads it. Bulk data (piece data, article bodies, logs) never DB blob. Existing exception, not pattern: `active_jobs.nzb_zstd`, `job_history.nzb_zstd` in job row, read by job id at activation only; no list selects them; no new blob in list-read row.
+  - No large-blob rewrite for small change. Frequent progress = rows or compact bitmap at bounded rate.
+  - Version/format tag. Decode failure handled, no panic.
+  - JSON columns: same rules, and must earn keep: demonstrable value over columns/rows, stated in the change. No hidden queryable fields, no enums, no unbounded lists.
+- Writes take writer gate (`StoreDatastore::write_exec()`; reads `read_exec()`); enforced by `clippy.toml` + `write_guard_tests.rs`.
+- No read inside write transaction, except freshness check on value being updated. Gather inputs first.
+- Schema change = migration: forward-only, safe on 10,000-job DB without long write lock, batched backfill, never loads table into memory. SQLite + Postgres both supported.
+- Online migration shows status: one that runs while the instance waits (start-up or blocking, not background backfill) reports what it is doing + how far, where the user sees it. No silent wait.
+- Secrets at rest: encrypted with instance key, never logged. Delete owner -> delete its rows + files.
+
+## Architecture
+
+- Clean architecture: engines + domain logic independent of transport, storage, UI. Dependencies point inward.
+- Seams earn keep: trait where two implementations exist or are coming, where boundary needs test double, where dependency must stay swappable. Trait-based, object-oriented where it adds value. No interface with one caller and no second use in sight.
+- DRY, one canonical path: reuse existing helper. New functionality -> one canonical path. New requirement extends existing canonical path, never a parallel one. Two paths for one job -> report.
+- GraphQL additions match schema conventions: naming, nullability, input + payload shapes, enums, coded errors, pagination. Read neighbouring types first.
+
+## Reliability
+
+- No panics in product code: no `unwrap`, `expect`, `panic!`, unchecked index, unchecked arithmetic on external values outside tests. Error returned typed; never swallowed, never logged-and-dropped.
+- Every remote call has timeout. Retries bounded, backoff + jitter, idempotent operations only.
+- Concurrency owned + bounded: every channel/queue has bound + backpressure answer. Every spawned task has owner that cancels it on shutdown; no detached task. State cancel-safety for anything raced in `select!`.
+- Crash safe: multi-step operation survives kill at any point; resumes or rolls back on restart. File = temp name, sync, rename.
+- Memory follows use: never pre-allocate because a limit allows it. No table, buffer, pool, arena or channel sized to a cap, a setting or a budget up front. A structure starts small, grows as the feature is used, and gives memory back to the host when use falls. A limit is a ceiling, not a reservation. An idle or unused feature costs near nothing at any configured size. State what does not shrink and why.
+- Memory bounded: stream, not buffer. Every cache has size bound + eviction. No collection sized by external input.
+- Untrusted input bounded before parse: NZB, article headers, archives, PAR2, indexer + provider responses (torrent input: see Security).
+- Time: store UTC; durations by monotonic clock; clock injected.
+- Bug fix carries regression test that fails before the fix.
+
+## Paths
+
+- Handle non-UTF-8 names, case-insensitive filesystems, Unicode normalization, symlinks, long paths, cross-device moves.
+- Never follow a path out of its managed root. Resolve + check before acting.
+- Compare paths as the filesystem does, not as strings.
+
+## Compatibility and dependencies
+
+- Released API kept: GraphQL fields, enum values, codes, facade answers + their meanings. Deprecate, never remove or repurpose. Never break what Scryer's client uses.
+- New dependency earns place: stated reason, licence checked, maintained.
+- `unsafe`: written safety argument at the block.
+
+## Web
+
+- Every view: loading, empty, error states.
+- Accessible: keyboard reachable, labelled, sufficient contrast.
+- Design-system components only.
+- No explanatory helper text on screens: data, labels, actions.
+
+## Logging
+
+- No PII in logs, errors, events, metrics, diagnostics: no names, emails, addresses, account ids, tokens, credentials, bodies carrying them. Identities and tracker URLs: see Security + Private trackers.
+- Log volume bounded: no line per item in hot loop (article, piece, packet, peer); repeated lines throttled. New background work ships with metrics.
 
 ## Job status: Partial
 
-Partial only when at least one truly usable file was delivered: a complete end file the user can open, on disk, after every unpack. Nothing usable is Failed.
+Partial = at least one truly usable file delivered: complete end file user can open, on disk, after every unpack. None usable = Failed.
 
-- Not usable: an archive volume that arrived whole, a split part, a recovery file (PAR2, PAR3, `.rev`), an SFV, any member that exists to make something else.
-- One `.mkv` in a five-volume RAR, one volume lost, nothing rebuilds it: Failed. Two files in the archive and one unpacked whole: Partial.
+- Not usable: archive volume arrived whole, split part, recovery file (PAR2, PAR3, `.rev`), SFV, any member that exists to make something else.
+- One `.mkv` in five-volume RAR, one volume lost, no rebuild: Failed. Two files in archive, one unpacked whole: Partial.
 - No recovery, three plain files, one lost an article: Partial (two usable).
-- Derive status from delivered usable outputs, never from "some members, volumes or articles arrived".
+- Derive from delivered usable outputs. Never from "some members/volumes/articles arrived".
 
 ## Archive matrix and extended campaigns
 
-- Matrix = every test under `archive_schedules::`, `sevenz_store::schedules::`, `repair::par2::tests::schedules::`, `direct_store::tests::par2_schedules::`, `par2_completion::schedules::`. The default nextest profile (`.config/nextest.toml`) excludes those modules whole. A regression test that must run on every pull request lives outside them.
-- Extended campaigns = `archive_schedules::extended`, `sevenz_store::schedules::extended`. Separate from the matrix and far larger.
-- Run either locally only on the operator's explicit request for that one. "Test", "validate", "fix" or "finish" is not a request; a matrix request does not cover extended.
-- Matrix: `cargo nextest run -p weaver-server-pipeline --features archive-matrix --profile archive-matrix --run-ignored all --no-fail-fast`. Extended: `cargo nextest run -p weaver-server-pipeline --features archive-matrix --profile archive-matrix-extended --run-ignored all --no-fail-fast`. The `archive-matrix` feature alone builds the matrix targets (`archive_matrix_*`) and their harness; to re-run one family, add `--test archive_matrix_<family>`.
-- The exclusion lives only in the default profile. CI test steps run plain `cargo nextest run` with no `-E` filter. No step, script or alias widens the default suite. No `--ignore-default-filter`.
-- CI runs both only from the manually dispatched `archive-matrix-extended` workflow, sharded across Linux partitions. Never on pull requests, pushes or release tags.
-- Campaign profiles flag a test at five minutes and end it at an hour; that only catches a hang. Keep each ignored campaign test to a few minutes on an idle runner by adding shards.
+- Matrix = every test under `archive_schedules::`, `sevenz_store::schedules::`, `repair::par2::tests::schedules::`, `direct_store::tests::par2_schedules::`, `par2_completion::schedules::`. Default nextest profile (`.config/nextest.toml`) excludes those modules whole. Regression test needed on every PR lives outside them.
+- Extended = `archive_schedules::extended`, `sevenz_store::schedules::extended`. Separate from matrix, far larger.
+- Run locally only on operator's explicit request for that one. "Test", "validate", "fix", "finish" != request. Matrix request != extended.
+- Matrix: `cargo nextest run -p weaver-server-pipeline --features archive-matrix --profile archive-matrix --run-ignored all --no-fail-fast`. Extended: `cargo nextest run -p weaver-server-pipeline --features archive-matrix --profile archive-matrix-extended --run-ignored all --no-fail-fast`. `archive-matrix` feature alone builds matrix targets (`archive_matrix_*`) + harness; one family: add `--test archive_matrix_<family>`.
+- Exclusion only in default profile. CI test steps: plain `cargo nextest run`, no `-E`. No step, script, alias widens default suite. No `--ignore-default-filter`.
+- CI runs both only from manually dispatched `archive-matrix-extended` workflow, sharded across Linux partitions. Never on PRs, pushes, release tags.
+- Campaign profiles: flag at 5 min, end at 1 h (hang catch only). Keep each ignored campaign test to few minutes on idle runner: add shards.
 
 ## Test determinism
 
-Same result on a slow, loaded, shared runner as on an idle workstation. A test that depends on speed, load, core count or scheduling order is broken.
+Same result on slow, loaded, shared runner as idle workstation. Depends on speed, load, core count, scheduling order = broken.
 
-- Wait for the condition asserted (state, event, row, message). Never for elapsed time. No fixed sleeps.
-- Assume no order between concurrent operations unless the code under test guarantees it. Control background workers, pollers, schedulers and timers.
-- Control time: paused or mocked clock, injected intervals, explicit triggers.
-- Tie each wait to the item under test: its id, sequence number, or a watermark taken before the action.
-- No deadlines or timeouts in tests, no upper bound on elapsed time. The runner bounds tests (`.config/nextest.toml`: flag at a minute, end at an hour).
-- Never fix a flake with a longer timeout, a sleep or a retry. Remove the race. If nothing observable exists to wait on, report the gap.
+- Wait for asserted condition (state, event, row, message). Never elapsed time. No fixed sleeps.
+- No assumed order between concurrent operations unless code under test guarantees it. Control background workers, pollers, schedulers, timers.
+- Control time: paused/mocked clock, injected intervals, explicit triggers.
+- Tie each wait to item under test: id, sequence number, or watermark taken before action.
+- No deadlines/timeouts in tests, no elapsed upper bound. Runner bounds tests (`.config/nextest.toml`: flag 1 min, end 1 h).
+- Flake: never longer timeout, sleep, retry. Remove race. Nothing observable to wait on -> report gap.
 
 ## Local dependency patches
 
-- A `[patch]` section, or a `path` or `git` dependency on a crate outside this repository, may be used on a development branch to prove a change against a crate that is not published yet.
-- It is forbidden in a release. No release branch, release commit or tag carries one: the crate is published first, the dependency is pinned to the published version, and the patch and its `Cargo.lock` entries are removed.
-- A change that adds one says so in its commit message and names the crate version it waits for.
+- `[patch]`, or `path`/`git` dependency on crate outside repo: dev branch only, to prove change against unpublished crate.
+- Forbidden in release branch, release commit, tag: publish crate, pin published version, remove patch + its `Cargo.lock` entries.
+- Change adding one: say so in commit message, name crate version awaited.
+
+## aws-lc-sys follows aws-lc-rs
+
+- `aws-lc-rs` is the crypto library. A direct `aws-lc-sys` dependency is only for a raw call `aws-lc-rs` does not expose; prefer the `aws-lc-rs` API when one exists.
+- The direct `aws-lc-sys` version is exactly the one the workspace's `aws-lc-rs` requires. Bump both in one change, never one alone.
+- `Cargo.lock` holds one `aws-lc-sys`. A second version is a blocking finding.
+- No `aws-lc-sys` feature that `aws-lc-rs` does not turn on (`all-bindings`, `bindgen`): several shipped targets have no prebuilt full bindings and would need bindgen. A raw function outside the default bindings is declared locally under the pinned version's symbol prefix.
+- The release link compiles aws-lc to bitcode through `AWS_LC_SYS_CFLAGS` (`xtask/src/cross_lto.rs`). A raw call adds no C, no build script and no flag of its own.
+- Each raw call: one small wrapper, its own `#[allow(unsafe_code)]` and SAFETY note, tested against a second implementation or published vectors.
 
 ## Web formatting
 
-- Everything under `apps/weaver-web` is formatted with Prettier. Run `npm run format` there before committing a web change.
-- `npm run format:check` runs in CI and in the release script. A failure blocks.
-- Never widen `.prettierignore` or add `prettier-ignore` comments to pass a change. A generated or byte-exact file is the only reason for an entry.
+- `apps/weaver-web`: Prettier. `npm run format` there before committing web change.
+- `npm run format:check` in CI + release script. Failure blocks.
+- Never widen `.prettierignore` or add `prettier-ignore` to pass a change. Only generated or byte-exact file gets entry.
 
 ## Playwright e2e specs
 
-- Before changing anything under `e2e/playwright-weaver`, read `.agents/skills/e2e-playwright/SKILL.md`. It is binding: durable ids, waits tied to the item, no sleeps or timeouts, isolated fixtures, assertions on product behaviour.
-- `npm run audit:selector-quality` (in `npm run audit`) enforces the locator rules. Fix the spec; never widen the audit.
+- Before any change under `e2e/playwright-weaver`: read `.agents/skills/e2e-playwright/SKILL.md`. Binding: durable ids, waits tied to item, no sleeps/timeouts, isolated fixtures, assert product behaviour.
+- `npm run audit:selector-quality` (in `npm run audit`) enforces locator rules. Fix spec; never widen audit.
 
 ## Agents helping an operator
 
-- An agent reaches Weaver through `POST /mcp` with an API key. The key's scope (READ, CONTROL, ADMIN) is the agent's scope; the endpoint adds none.
-- The tool set is closed: `whoami`, `list_operations`, `describe_operation`, `run_query`, `run_mutation`, `read_diagnostics_section`, `search_service_logs`.
-- Everything an agent reads or changes is a skill operation run against the schema `/graphql` serves, under the same guards. No field, resolver, route or error code exists only for agents.
-- The two diagnostics tools are ADMIN only and return what the diagnostics bundle returns, through its collectors and its sanitizer. No second redaction path.
-- A mutation is applied only after the operator has seen its confirmation summary and the call is repeated with its `confirm_token`.
-- An agent decides on an error's `code` and `reason`, never its message.
-- The operator can turn the endpoint off (Settings > Security, or `WEAVER_MCP_ENABLED`). Off answers `MCP_DISABLED` before any other check.
+- Agent reaches Weaver via `POST /mcp` + API key. Key scope (READ, CONTROL, ADMIN) = agent scope; endpoint adds none.
+- Closed tool set: `whoami`, `list_operations`, `describe_operation`, `run_query`, `run_mutation`, `read_diagnostics_section`, `search_service_logs`.
+- All agent reads/changes = skill operation against schema `/graphql` serves, same guards. No agent-only field, resolver, route, error code.
+- Two diagnostics tools: ADMIN only; return diagnostics bundle content via its collectors + sanitizer. No second redaction path.
+- Mutation applied only after operator saw confirmation summary + call repeated with `confirm_token`.
+- Agent decides on error `code` + `reason`, never message.
+- Operator can disable endpoint (Settings > Security, or `WEAVER_MCP_ENABLED`). Off -> `MCP_DISABLED` before any other check.
 
 ## Operator skills stay current
 
-- Every `skills/*/operations/*.graphql` file is embedded in the binary and must validate against the served schema (`http::mcp::operation_contract`). A schema change that breaks an operation fixes it in the same change.
-- A change to behaviour a skill describes (a code, a default, a label, a refusal) updates that skill in the same change.
-- One named query or mutation per file. Its first comment line is its purpose, at most 100 characters.
-- Skill text states only what the landed source does, and names no model, agent product or AI company.
+- Every `skills/*/operations/*.graphql` embedded in binary, must validate against served schema (`http::mcp::operation_contract`). Schema change breaking an operation fixes it same change.
+- Behaviour a skill describes changes (code, default, label, refusal): update skill same change.
+- One named query/mutation per file. First comment line = purpose, max 100 chars.
+- Skill text: only what landed source does. No model, agent product, AI company named.

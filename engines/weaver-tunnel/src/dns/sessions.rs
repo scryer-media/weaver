@@ -46,7 +46,8 @@ impl DnsSessions {
     #[cfg(test)]
     pub(super) fn of(wires: Wires, dnssec: Dnssec) -> Self {
         Self {
-            roots: None,
+            // Its own roots, so its lookups never await the built-in build.
+            roots: Some(TrustRoots::own()),
             wires: OnceLock::from(wires),
             kept: Kept::default(),
             dnssec,

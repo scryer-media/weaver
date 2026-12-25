@@ -18,11 +18,11 @@ use super::harness::{
     run_holding,
 };
 use super::sevenz_fixtures::delivered;
-use crate::jobs::model::JobStatus;
 use sevenz_turbo::encoder_options::{DeltaOptions, Lzma2Options};
 use sevenz_turbo::{
     ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, SourceReader,
 };
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::restart_row;
 
 type Files = Vec<(&'static str, Vec<u8>)>;
@@ -534,7 +534,8 @@ async fn a_coded_folder_no_decode_pool_holds_with_no_usable_stored_member_fails_
         panic!("{:?}", graph.status);
     };
     assert!(
-        error.starts_with("lantern.7z needs ") && error.contains(" of decode memory, "),
+        error.to_string().starts_with("lantern.7z needs ")
+            && error.to_string().contains(" of decode memory, "),
         "{error}"
     );
     assert_shelf_gone(&graph);
@@ -561,8 +562,8 @@ async fn a_mixed_7z_whose_stored_folders_need_a_password_never_given_reports_the
         let graph = run(&Scenario::new(vec![Post::plain("lantern.7z", archive)])).await;
         let delivery = &graph.graph().delivery;
         assert_eq!(
-            graph.failure_kind,
-            Some(crate::history::HistoryFailureKind::Password),
+            graph.failure_cause,
+            Some(crate::jobs::job_failure::JobFailureCode::PasswordRequired),
             "{encrypt_header}: {:?}",
             graph.failure
         );
@@ -576,7 +577,7 @@ async fn a_mixed_7z_whose_stored_folders_need_a_password_never_given_reports_the
         }
         if encrypt_header {
             assert!(
-                matches!(&graph.status, Some(JobStatus::Failed { error }) if error.contains("needs a password")),
+                matches!(&graph.status, Some(JobStatus::Failed { error }) if error.to_string().contains("needs a password")),
                 "{:?}",
                 graph.status
             );
@@ -1010,7 +1011,7 @@ mod aes_coded {
     use weaver_graph::Why;
 
     use super::*;
-    use crate::history::HistoryFailureKind;
+    use crate::jobs::job_failure::JobFailureCode;
 
     fn sealed(coded: Vec<EncoderConfiguration>, encrypt_header: bool) -> (Vec<u8>, Files) {
         mixed_under(MKV, copy(), under_aes(coded), encrypt_header)
@@ -1097,7 +1098,7 @@ mod aes_coded {
             "{:?}",
             graph.failure
         );
-        assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Password));
+        assert_eq!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
         assert_eq!(
             graph.graph().delivery.withheld,
             vec![("lantern.7z".to_owned(), Why::EncryptedHeader)]
@@ -1354,7 +1355,7 @@ mod aes_coded {
             "{:?}",
             graph.failure
         );
-        assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Password));
+        assert_eq!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
         for (name, bytes) in [&files[0], &files[3]] {
             assert!(graph.files.get(&delivered(name)) == Some(bytes), "{name}");
         }
@@ -1377,7 +1378,7 @@ mod aes_coded {
             "{:?}",
             graph.failure
         );
-        assert_ne!(graph.failure_kind, Some(HistoryFailureKind::Password));
+        assert_ne!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
         for (name, bytes) in [&files[0], &files[3]] {
             assert!(graph.files.get(&delivered(name)) == Some(bytes), "{name}");
         }
@@ -2119,7 +2120,7 @@ mod split {
 // it, it is taken as the password.
 mod damaged_as_posted {
     use super::*;
-    use crate::history::HistoryFailureKind;
+    use crate::jobs::job_failure::JobFailureCode;
 
     const WRONG: &str = "ember-wrong-guess";
 
@@ -2204,16 +2205,16 @@ mod damaged_as_posted {
         match sealed {
             Sealed::Plain | Sealed::Both => {
                 assert_eq!(
-                    graph.failure_kind,
-                    Some(HistoryFailureKind::Unpack),
+                    graph.failure_cause,
+                    Some(JobFailureCode::ArchiveUnreadable),
                     "{label}"
                 );
                 assert_demoted(&graph, "unrepairable");
             }
             Sealed::Coded => {
                 assert_eq!(
-                    graph.failure_kind,
-                    Some(HistoryFailureKind::Password),
+                    graph.failure_cause,
+                    Some(JobFailureCode::PasswordRequired),
                     "{label}"
                 );
                 assert_demoted(&graph, "encrypted_header");
@@ -2417,7 +2418,7 @@ mod coded_apart {
 // words a failed job gives for the same reason; a complete one says nothing.
 mod shortfall_text {
     use super::*;
-    use crate::history::HistoryFailureKind;
+    use crate::jobs::job_failure::JobFailureCode;
 
     fn partial(graph: &Outcome, said: &str) {
         assert_eq!(
@@ -2437,7 +2438,7 @@ mod shortfall_text {
             "delivered in part; damaged: lantern.7z; \
              2 files not made: lantern.7z has damage that could not be repaired",
         );
-        assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Unpack));
+        assert_eq!(graph.failure_cause, Some(JobFailureCode::FilesDamaged));
     }
 
     #[tokio::test]
@@ -2449,7 +2450,7 @@ mod shortfall_text {
             "WEAVER_PASSWORD_REQUIRED: delivered in part; withheld: lantern.7z; \
              2 files not made: lantern.7z needs a password and none was given",
         );
-        assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Password));
+        assert_eq!(graph.failure_cause, Some(JobFailureCode::PasswordRequired));
     }
 
     #[tokio::test]
@@ -2469,7 +2470,7 @@ mod shortfall_text {
     // a password is refused only at quiet, the job's end, so no restart
     // falls between.
     async fn same_after_a_restart(scenario: Scenario) {
-        use weaver_server_pipeline::pipeline::graph::status::shortfall_message;
+        use weaver_server_pipeline::pipeline::graph::status::Shortfall;
         use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::run_restarted_after_refusal;
         let whole = run(&scenario).await;
         assert_eq!(
@@ -2482,7 +2483,7 @@ mod shortfall_text {
         assert_eq!(restarted.restarts, 1, "taken down between refusal and end");
         assert_eq!(restarted.status, whole.status);
         assert_eq!(
-            shortfall_message(&restarted.graph.delivery, None),
+            Shortfall::of(&restarted.graph.delivery, None).map(|why| why.to_string()),
             whole.history_error
         );
         assert_eq!(

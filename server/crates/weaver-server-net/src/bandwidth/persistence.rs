@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRuntime};
 
@@ -75,7 +76,7 @@ impl BandwidthPersistenceInternalQueries for Database {
                 SqlEngine::Sqlite => {
                     SqlRuntime::run_in_transaction(
                         &datastore,
-                        "add_bandwidth_usage_minutes",
+                        WriteLabel::AddBandwidthUsageMinutes,
                         |tx| {
                             let entries = entries.clone();
                             Box::pin(async move {
@@ -121,8 +122,8 @@ impl BandwidthPersistenceInternalQueries for Database {
                     .await
                     .map(|_| ());
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "add_bandwidth_usage_minutes",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::AddBandwidthUsageMinutes.as_str(),
                         started.elapsed(),
                     );
                     result

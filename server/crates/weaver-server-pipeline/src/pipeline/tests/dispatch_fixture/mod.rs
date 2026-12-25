@@ -84,6 +84,10 @@ impl DispatchFixture {
         self.0.jobs.get_mut(&id).unwrap()
     }
 
+    pub fn pipeline_mut(&mut self) -> &mut Pipeline {
+        &mut self.0
+    }
+
     pub fn dispatch(&mut self) {
         self.0.dispatch_downloads();
     }

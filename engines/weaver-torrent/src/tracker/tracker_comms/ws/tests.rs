@@ -78,6 +78,7 @@ async fn websocket_uses_weaver_even_when_the_http_profile_is_qbittorrent() {
     url.set_scheme("ws").unwrap();
     let token = CancellationToken::new();
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -268,7 +269,7 @@ fn tracker_privacy_classifies_refusals_without_copying_text() {
             panic!("missing correlated refusal")
         };
         assert_eq!(error.to_string(), public);
-        assert!(error.failure);
+        assert!(error.reason.is_failure());
         assert_eq!(error.retry_interval, Duration::from_secs(360));
     }
 }
@@ -360,6 +361,7 @@ async fn move_tracker(case: Move) {
     let refuse_offer = Arc::new(Mutex::new(None));
     let route = || {
         TrackerProtocols::new(TrackerNet {
+            i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
             timeouts: Default::default(),
             http_clients: crate::test_support::loopback(),
             reachable: reach_all(),
@@ -463,7 +465,7 @@ async fn move_tracker(case: Move) {
             .unwrap();
         table_once(&old.status, &mut old.peers, |r| {
             let Some(last) = &r[0].last else { return false };
-            let reason = &last.result.as_ref().unwrap_err().message;
+            let reason = last.result.as_ref().unwrap_err().message();
             assert_eq!(reason, "Tracker authorization failed");
             true
         })
@@ -610,8 +612,12 @@ async fn move_tracker(case: Move) {
         assert!(sent["peer_id"].as_str().unwrap().starts_with("-WV"));
         assert!(sent.get("key").is_none() && sent.get("corrupt").is_none());
     }
-    let handed = old.status.hand_over().unwrap();
-    id.announcing.hand_over(Default::default(), handed);
+    let leave = id.announcing.leaving();
+    let from = Default::default();
+    assert!(
+        old.status
+            .hand_over(&id.announcing, leave, id.peer_id, from)
+    );
     drop(old);
     if case == Move::Withheld {
         first.send(Message::Ping(Default::default())).await.unwrap();
@@ -651,6 +657,9 @@ async fn move_tracker(case: Move) {
         manual(next_stats),
         StoppedAnnounces::default(),
     );
+    // Asked for: it would wait for the tracker's `min interval`.
+    assert!(futures::poll!(new.peers.next()).is_pending());
+    new.status.reannounce(Duration::ZERO, None, true);
     // Let the new run choose its event before the old reply is available.
     assert!(futures::poll!(new.peers.next()).is_pending());
     if matches!(
@@ -748,6 +757,7 @@ async fn events(disconnect: bool, stop_early: bool) {
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -898,6 +908,7 @@ async fn an_answer_to_no_waiting_offer_is_dropped_before_its_description_is_read
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -1013,6 +1024,7 @@ async fn repeated_losses(close_frame: bool) {
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -1144,6 +1156,7 @@ async fn a_socket_ended_by_the_last_stop_is_not_a_loss() {
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let start = async |hash: u8| {
         let protocols = TrackerProtocols::new(TrackerNet {
+            i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
             timeouts: Default::default(),
             http_clients: crate::test_support::loopback(),
             reachable: reach_all(),
@@ -1667,6 +1680,7 @@ async fn local_reference_tracker_lifecycle() {
     let clients = crate::test_support::loopback();
     let route = || {
         TrackerProtocols::new(TrackerNet {
+            i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
             timeouts: Default::default(),
             http_clients: clients.clone(),
             reachable: reach_all(),
@@ -1721,10 +1735,16 @@ async fn local_reference_tracker_lifecycle() {
     let shared = accepted(&mut moving).await;
     let (mut sibling, sibling_stats) = start(old, 66, &identity());
     assert!(Arc::ptr_eq(&shared, &accepted(&mut sibling).await));
-    let handed = moving.status.hand_over().unwrap();
-    id.announcing.hand_over(Default::default(), handed);
+    let leave = id.announcing.leaving();
+    let from = Default::default();
+    assert!(
+        moving
+            .status
+            .hand_over(&id.announcing, leave, id.peer_id, from)
+    );
     drop(moving);
     let (mut moved, stats) = start(route(), 65, &id);
+    moved.status.reannounce(Duration::ZERO, None, true);
     let new = accepted(&mut moved).await;
     assert!(!Arc::ptr_eq(&shared, &new));
     assert!(!shared.closed.is_cancelled());

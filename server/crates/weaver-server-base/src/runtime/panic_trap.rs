@@ -217,10 +217,24 @@ pub struct Mark {
     path: PathBuf,
 }
 
+// A panic that ended the daemon, with the message it was raised with. Worded
+// as the entry of the job it parked says it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("crashed the daemon: {message}")]
+pub struct Crash {
+    pub message: String,
+}
+
 impl Mark {
+    pub fn crash(&self) -> Crash {
+        Crash {
+            message: self.message.clone(),
+        }
+    }
+
     // What the job's queue entry says while it stands parked.
     pub fn reason(&self) -> String {
-        format!("crashed the daemon: {}", self.message)
+        self.crash().to_string()
     }
 
     // Removes the marker: what it asked for is done.

@@ -8,11 +8,14 @@ use weaver_server_core::{CLIENT_REQUEST_ID_ATTRIBUTE_KEY, JobHistoryRow};
 #[test]
 fn history_item_roundtrips_attributes_and_client_request_id() {
     let row = JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 77,
         job_hash: None,
         name: "History Test".to_string(),
-        status: "failed".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Failed,
+        failure_cause: None,
         error_message: Some("extract failed".to_string()),
         total_bytes: 2_000,
         downloaded_bytes: 1_500,
@@ -43,19 +46,60 @@ fn history_item_roundtrips_attributes_and_client_request_id() {
     assert_eq!(item.attributes.len(), 1);
     assert_eq!(item.attributes[0].key, "source");
     assert_eq!(item.attributes[0].value, "rss");
-    assert_eq!(item.attention.unwrap().code, "JOB_FAILED");
+    assert_eq!(item.attention.unwrap().code, AttentionCode::JobFailed);
     assert_eq!(item.created_at.timestamp(), 1_700_000_000);
     assert_eq!(item.completed_at.timestamp(), 1_700_000_100);
+}
+
+// An ended job's progress is of the bytes it was out to bring: recovery it
+// never had to fetch is not a part it fell short by.
+#[test]
+fn an_ended_jobs_progress_leaves_out_recovery_it_did_not_fetch() {
+    let row = |downloaded, recovery, fetched| JobHistoryRow {
+        failure: None,
+        output_share: None,
+        protocol: weaver_server_core::Protocol::Nzb,
+        job_id: 79,
+        job_hash: None,
+        name: "History Test".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Failed,
+        failure_cause: None,
+        error_message: Some("extract failed".to_string()),
+        total_bytes: 2_000,
+        downloaded_bytes: downloaded,
+        optional_recovery_bytes: recovery,
+        optional_recovery_downloaded_bytes: fetched,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_dir: None,
+        nzb_path: None,
+        created_at: 1_700_000_000,
+        completed_at: 1_700_000_100,
+        metadata: Default::default(),
+        server_attribution: None,
+        archived_at: None,
+    };
+    let percent = |downloaded, recovery, fetched| {
+        history_item_from_row(&row(downloaded, recovery, fetched), None).progress_percent
+    };
+    assert_eq!(percent(1_500, 500, 0), 100.0);
+    assert_eq!(percent(1_200, 500, 100), 75.0);
+    assert_eq!(percent(1_500, 0, 0), 75.0);
+    assert_eq!(percent(0, 2_000, 0), 0.0);
 }
 
 #[test]
 fn history_item_builds_for_a_name_that_is_not_media() {
     let row = JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 78,
         job_hash: None,
         name: "ubuntu-24.04.2-live-server-amd64".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -81,11 +125,14 @@ fn history_item_builds_for_a_name_that_is_not_media() {
 #[test]
 fn history_filter_supports_exact_attribute_matches() {
     let row = JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 88,
         job_hash: None,
         name: "History Match".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -131,11 +178,14 @@ fn history_item_has_password_for_a_submitted_or_validated_password() {
         SUBMITTED_PASSWORD_ATTRIBUTE_KEY, VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
     };
     let row = |metadata: Vec<(String, String)>| JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 79,
         job_hash: None,
         name: "Password History".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -172,11 +222,14 @@ fn history_item_has_password_for_a_submitted_or_validated_password() {
 #[tokio::test]
 async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
     let row = JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id: 79,
         job_hash: None,
         protocol: weaver_server_core::Protocol::Nzb,
         name: "Posted Names".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -236,11 +289,15 @@ async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
 // did not fail does not.
 #[tokio::test]
 async fn history_item_says_whether_it_failed_for_memory() {
-    let row = |status: &str, error: Option<&str>, marked: bool| JobHistoryRow {
+    use weaver_server_core::jobs::model::HistoryStatus;
+    let row = |status: HistoryStatus, error: Option<&str>, marked: bool| JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id: 80,
         job_hash: None,
         name: "Wide".to_string(),
-        status: status.to_string(),
+        status,
+        failure_cause: None,
         error_message: error.map(str::to_string),
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -278,25 +335,25 @@ async fn history_item_says_whether_it_failed_for_memory() {
 
     for (status, error, marked, expected) in [
         (
-            "failed",
+            HistoryStatus::Failed,
             Some("lantern.7z needs 4.0 GiB of decode memory, 512.0 MiB allowed"),
             true,
             true,
         ),
         (
-            "failed",
+            HistoryStatus::Failed,
             Some("lantern.7z needs 4.0 GiB of decode memory, 512.0 MiB allowed"),
             false,
             false,
         ),
         (
-            "failed",
+            HistoryStatus::Failed,
             Some("lantern.mkv.zst needs 2.0 TiB of decode memory, this machine has 8.0 GiB"),
             false,
             false,
         ),
-        ("failed", Some("extract failed"), false, false),
-        ("complete", None, true, false),
+        (HistoryStatus::Failed, Some("extract failed"), false, false),
+        (HistoryStatus::Complete, None, true, false),
     ] {
         let schema = async_graphql::Schema::new(
             Query(history_item_from_row(&row(status, error, marked), None)),
@@ -308,7 +365,7 @@ async fn history_item_says_whether_it_failed_for_memory() {
         assert_eq!(
             response.data.into_json().unwrap(),
             serde_json::json!({ "item": { "failedForMemory": expected } }),
-            "{status} {error:?} {marked}"
+            "{status:?} {error:?} {marked}"
         );
     }
 }
@@ -321,17 +378,20 @@ async fn history_item_says_whether_it_failed_for_memory() {
 async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
     use crate::jobs::types::{HideRssLinks, Job, QueueItem, queue_item_from_job};
     use weaver_server_core::auth::CallerScope;
-    use weaver_server_core::persistence::encryption::{EncryptionKey, encrypt_value};
+    use weaver_server_core::persistence::encryption::{EncryptionKey, seal_value};
 
     const LINK: &str = "https://tracker.invalid/dl/1?passkey=f00d";
     let key = EncryptionKey::generate();
     let mut db = weaver_server_core::Database::open_in_memory().unwrap();
     db.set_encryption_key(key.clone());
     let row = JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id: 81,
         job_hash: None,
         name: "Linked".to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -346,8 +406,8 @@ async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
         completed_at: 1_700_000_100,
         metadata: [
             ("rss.feed_name", "feed".to_string()),
-            ("rss.item_id", encrypt_value(&key, LINK).unwrap()),
-            ("rss.item_url", encrypt_value(&key, LINK).unwrap()),
+            ("rss.item_id", seal_value(&key, LINK).unwrap()),
+            ("rss.item_url", seal_value(&key, LINK).unwrap()),
         ]
         .map(|(key, value)| (key.to_string(), value))
         .into(),
@@ -437,10 +497,13 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
     use crate::jobs::types::{Job, QueueItem, queue_item_from_job};
     const SAID: &str = "delivered in part; damaged: foo_dr.txt";
     let row = JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id: 82,
         job_hash: None,
         name: "Lantern".to_string(),
-        status: "partial".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Partial,
+        failure_cause: None,
         error_message: Some(SAID.to_string()),
         total_bytes: 2_000,
         downloaded_bytes: 2_000,
@@ -505,4 +568,94 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
         response.data.into_json().unwrap(),
         serde_json::json!({ "history": { "state": "FAILED" }, "job": { "status": "FAILED" } })
     );
+}
+
+// `category` is what an app that watches one is told; `storedCategory` is
+// where the job is, and what a filter goes by. They differ for a cross-seed
+// Weaver made on its own, and for no other.
+#[tokio::test]
+async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
+    use crate::jobs::types::{Job, QueueItem, matches_queue_filter, queue_item_from_job};
+    struct Query(HistoryItem, QueueItem, Job);
+    #[async_graphql::Object]
+    impl Query {
+        async fn history(&self) -> HistoryItem {
+            self.0.clone()
+        }
+        async fn queue(&self) -> QueueItem {
+            self.1.clone()
+        }
+        async fn job(&self) -> Job {
+            self.2.clone()
+        }
+    }
+    for (category, automatic, reported) in [
+        (Some("tv"), true, Some("tv.cross-seed")),
+        (None, true, Some("cross-seed")),
+        (Some("cross-seed"), true, Some("cross-seed")),
+        (Some("tv.cross-seed"), true, Some("tv.cross-seed")),
+        (Some("tv"), false, Some("tv")),
+        (None, false, None),
+    ] {
+        let mut metadata = Vec::new();
+        weaver_server_core::history::attributes::record_set_apart(&mut metadata, automatic);
+        let row = JobHistoryRow {
+            job_id: 83,
+            job_hash: None,
+            name: "Lantern".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
+            error_message: None,
+            total_bytes: 2_000,
+            downloaded_bytes: 2_000,
+            optional_recovery_bytes: 0,
+            optional_recovery_downloaded_bytes: 0,
+            failed_bytes: 10,
+            health: 995,
+            category: category.map(str::to_string),
+            output_dir: None,
+            nzb_path: None,
+            created_at: 1_700_000_000,
+            completed_at: 1_700_000_100,
+            metadata: metadata.into(),
+            server_attribution: None,
+            protocol: weaver_server_core::Protocol::Torrent,
+            archived_at: None,
+            output_share: None,
+            failure: None,
+        };
+        let info = crate::history::query::job_info_from_history_row(&row);
+        let (history, queue) = (
+            history_item_from_row(&row, None),
+            queue_item_from_job(&info),
+        );
+        let in_tv = QueueFilterInput {
+            category: Some("tv".into()),
+            ..Default::default()
+        };
+        let stored_in_tv = category == Some("tv");
+        assert_eq!(matches_queue_filter(&queue, Some(&in_tv)), stored_in_tv);
+        assert_eq!(matches_history_filter(&history, Some(&in_tv)), stored_in_tv);
+        let schema = async_graphql::Schema::new(
+            Query(history, queue, Job::from(&info)),
+            async_graphql::EmptyMutation,
+            async_graphql::EmptySubscription,
+        );
+        let response = schema
+            .execute(
+                "{ history { ...H } queue { ...Q } job { ...J } } \
+                 fragment H on HistoryItem { category storedCategory automaticCrossSeed } \
+                 fragment Q on QueueItem { category storedCategory automaticCrossSeed } \
+                 fragment J on Job { category storedCategory automaticCrossSeed }",
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let told = serde_json::json!({
+            "category": reported, "storedCategory": category, "automaticCrossSeed": automatic,
+        });
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            serde_json::json!({ "history": told, "queue": told, "job": told })
+        );
+    }
 }

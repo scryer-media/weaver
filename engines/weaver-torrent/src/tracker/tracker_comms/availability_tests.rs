@@ -41,6 +41,7 @@ fn ws() -> Url {
 
 async fn task(access: crate::rtc::Access, token: &CancellationToken) -> TrackerTask {
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -71,7 +72,7 @@ fn untouched(status: &TrackerStatus, why: crate::rtc::Unavailable) {
     let rows = status.announces();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    assert_eq!(row.not_used, Some(why));
+    assert_eq!(row.unannounced, Some(Unannounced::Rtc(why)));
     assert!(!row.in_flight);
     assert_eq!(row.fails, 0);
     assert!(row.last.is_none());
@@ -95,7 +96,7 @@ async fn a_plaintext_websocket_tracker_is_used() {
     let task = task(Ok(Arc::new(NoUdp::default())), &token).await;
     let url = Url::parse("ws://tracker.invalid/announce").unwrap();
     task.status.replace(op(vec![vec![url.clone()]]));
-    assert!(task.status.announces()[0].not_used.is_none());
+    assert!(task.status.announces()[0].unannounced.is_none());
     token.cancel();
 }
 
@@ -132,7 +133,10 @@ async fn disabled_websocket_trackers_are_visible_but_never_scheduled() {
 async fn a_route_move_retires_the_old_websocket_without_reporting_webrtc_disabled() {
     let token = CancellationToken::new();
     let task = task(Ok(Arc::new(NoUdp::default())), &token).await;
-    assert!(task.status.hand_over().is_some());
+    let announcing = crate::Announcing::default();
+    let leave = announcing.leaving();
+    let status = &task.status;
+    assert!(status.hand_over(&announcing, leave, Id20::default(), Default::default()));
     untouched(&task.status, crate::rtc::Unavailable::Moved);
     token.cancel();
 }
@@ -177,7 +181,7 @@ async fn restricted(i2p: bool) {
             AddTorrent::from_bytes(bytes),
             Some(AddTorrentOptions {
                 i2p,
-                tracker_tiers: Some(op(vec![vec![ws()]])),
+                tracker_tiers: Some(op(vec![vec![ws()]]).tiers),
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 ..Default::default()
             }),
@@ -200,10 +204,10 @@ async fn restricted(i2p: bool) {
             .await
             .unwrap();
         let row = &current[0];
-        assert!(row.not_used.is_none());
+        assert!(row.unannounced.is_none());
         let reason = row.last.as_ref().unwrap().result.as_ref().unwrap_err();
         assert_eq!(reason.kind, AnnounceErrorKind::Skipped);
-        assert!(reason.message.contains("UDP"));
+        assert!(reason.message().contains("UDP"));
         assert_eq!(row.fails, 0);
         assert!(row.next_announce.is_none());
         assert!(

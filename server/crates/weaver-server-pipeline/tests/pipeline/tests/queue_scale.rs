@@ -7,11 +7,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 use weaver_server_composition::operations::recover_server_state;
 use weaver_server_composition::{JobId, JobSpec, JobStatus, MessageIds, QueueMoveTarget, RunState};
 use weaver_server_pipeline::history::queries::HistoryQueries;
-use weaver_server_pipeline::jobs::model::FileSummary;
+use weaver_server_pipeline::jobs::model::{ActiveStatus, FileSummary, StoredStatus};
 use weaver_server_pipeline::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
 use weaver_server_pipeline::jobs::{
@@ -222,7 +223,7 @@ async fn a_position_write_that_does_not_commit_is_written_by_the_next_reorder() 
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -553,7 +554,7 @@ async fn restarted_long_queue_with(temp: &tempfile::TempDir, unoutlined: bool) -
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -662,10 +663,10 @@ async fn a_restart_reads_each_jobs_file_rows_when_it_installs_it() {
     database(&pipeline)
         .set_active_job_runtime(
             DOWNLOADING,
-            "downloading",
-            Some("downloading"),
-            Some("idle"),
-            Some("active"),
+            weaver_server_pipeline::jobs::model::ActiveStatus::Downloading,
+            Some(weaver_server_pipeline::jobs::model::DownloadState::Downloading),
+            Some(weaver_server_pipeline::jobs::model::PostState::Idle),
+            Some(weaver_server_pipeline::jobs::model::RunState::Active),
             None,
             None,
             None,
@@ -681,7 +682,7 @@ async fn a_restart_reads_each_jobs_file_rows_when_it_installs_it() {
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -744,10 +745,10 @@ async fn a_failed_file_row_read_blocks_the_job_and_resume_reads_again() {
     database(&pipeline)
         .set_active_job_runtime(
             DOWNLOADING,
-            "downloading",
-            Some("downloading"),
-            Some("idle"),
-            Some("active"),
+            weaver_server_pipeline::jobs::model::ActiveStatus::Downloading,
+            Some(weaver_server_pipeline::jobs::model::DownloadState::Downloading),
+            Some(weaver_server_pipeline::jobs::model::PostState::Idle),
+            Some(weaver_server_pipeline::jobs::model::RunState::Active),
             None,
             None,
             None,
@@ -774,7 +775,7 @@ async fn a_failed_file_row_read_blocks_the_job_and_resume_reads_again() {
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -795,7 +796,10 @@ async fn a_failed_file_row_read_blocks_the_job_and_resume_reads_again() {
         Some(&JobStatus::Paused)
     );
     let stored = database(&pipeline).load_active_job_rows().unwrap();
-    assert_eq!(stored[&DOWNLOADING].status, "paused");
+    assert_eq!(
+        stored[&DOWNLOADING].status,
+        StoredStatus::Known(ActiveStatus::Paused)
+    );
 
     sql_blocking(
         database(&pipeline),
@@ -1028,7 +1032,7 @@ async fn a_restart_fails_the_jobs_stored_without_an_outline_whose_nzb_cannot_be_
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -1058,7 +1062,12 @@ async fn a_restart_fails_the_jobs_stored_without_an_outline_whose_nzb_cannot_be_
             .get_job_history(id.0)
             .unwrap()
             .expect("history row");
-        assert_eq!(history.status, "failed", "job {}", id.0);
+        assert_eq!(
+            history.status,
+            weaver_server_pipeline::jobs::model::HistoryStatus::Failed,
+            "job {}",
+            id.0
+        );
         assert!(
             history
                 .error_message
@@ -1153,7 +1162,7 @@ mod disk_room {
             .iter()
             .filter(|reason| {
                 reason.as_deref()
-                    == Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON)
+                    == Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str())
             })
             .count()
     }

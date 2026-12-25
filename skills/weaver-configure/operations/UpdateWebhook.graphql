@@ -1,0 +1,19 @@
+# Write. Replaces a webhook's settings: send every field.
+# Built from WebhookSettings (references/webhooks.md). password and
+# signingSecret left out keep the stored ones, and null removes them. A header
+# with no value keeps its own; one left out is removed. Turned off, it is no
+# longer owed what it was not sent yet. Needs the operator's yes. Scope: ADMIN.
+# Variables: {"id": 1, "input": {"name": "Chat", "enabled": true,
+#   "method": "POST", "events": ["JOB_FINISHED"],
+#   "address": "https://chat.example.com/hook",
+#   "route": {"kind": "OUTBOUND"}, "contentType": "JSON",
+#   "bodyTemplate": null, "headers": [{"name": "X-Key"}]}}
+mutation UpdateWebhook($id: Int!, $input: WebhookInput!) {
+  updateWebhook(id: $id, input: $input) {
+    id
+    name
+    enabled
+    destination
+    events
+  }
+}

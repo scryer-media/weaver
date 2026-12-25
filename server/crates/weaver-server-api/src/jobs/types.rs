@@ -8,6 +8,7 @@ use async_graphql::{Enum, InputObject, SimpleObject, Upload};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use weaver_server_core::history::attributes::set_apart;
 use weaver_server_core::jobs::duplicate::DuplicateJobSnapshot;
 use weaver_server_core::jobs::handle::{DownloadBlockState, HoldOrigin, HoldOwner, HoldSet};
 use weaver_server_core::jobs::{
@@ -19,7 +20,9 @@ use weaver_server_core::operations::metrics::MetricsSnapshot;
 use weaver_server_core::{is_public_history_attribute_key, split_history_metadata};
 
 use super::release_display::release_display_info;
+use crate::refusal_code::{RefusalCode, RefusalWord};
 use crate::system::types::{DownloadBlock, Metrics};
+use weaver_server_core::jobs::wait_reason::{WaitCode, WaitReason};
 
 pub use weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY;
 
@@ -134,7 +137,9 @@ impl From<&weaver_server_core::JobStatus> for QueueItemState {
             weaver_server_core::JobStatus::Verifying => Self::Verifying,
             weaver_server_core::JobStatus::Repairing => Self::Repairing,
             weaver_server_core::JobStatus::Extracting => Self::Extracting,
-            weaver_server_core::JobStatus::Moving => Self::Finalizing,
+            weaver_server_core::JobStatus::Moving | weaver_server_core::JobStatus::Sending => {
+                Self::Finalizing
+            }
             weaver_server_core::JobStatus::PostProcessing => Self::PostProcessing,
             weaver_server_core::JobStatus::Complete => Self::Completed,
             // Clients see a partial delivery as failed until they model it.
@@ -170,14 +175,14 @@ impl JobOutcome {
         }
     }
 
-    // The outcome of a history row with persisted `status`, read as its
-    // `state` is (`history_state_from_status`) but for a partial delivery.
-    pub(crate) fn of_history(status: &str) -> Option<Self> {
-        match status.to_ascii_lowercase().as_str() {
-            "complete" => Some(Self::Complete),
-            "partial" => Some(Self::Partial),
-            "paused" => None,
-            _ => Some(Self::Failed),
+    // The outcome of a history row that records `status`, read as its `state`
+    // is but for a partial delivery.
+    pub(crate) fn of_history(status: weaver_server_core::jobs::model::HistoryStatus) -> Self {
+        use weaver_server_core::jobs::model::HistoryStatus;
+        match status {
+            HistoryStatus::Complete => Self::Complete,
+            HistoryStatus::Partial => Self::Partial,
+            HistoryStatus::Failed | HistoryStatus::Cancelled => Self::Failed,
         }
     }
 }
@@ -233,7 +238,9 @@ impl From<weaver_server_core::PostState> for QueuePostState {
             weaver_server_core::PostState::WaitingForVolumes => Self::WaitingForVolumes,
             weaver_server_core::PostState::AwaitingRepair => Self::AwaitingRepair,
             weaver_server_core::PostState::Verifying => Self::Verifying,
-            weaver_server_core::PostState::Finalizing => Self::Finalizing,
+            weaver_server_core::PostState::Finalizing | weaver_server_core::PostState::Sending => {
+                Self::Finalizing
+            }
             weaver_server_core::PostState::QueuedPostProcessing => Self::QueuedPostProcessing,
             weaver_server_core::PostState::PostProcessing => Self::PostProcessing,
             weaver_server_core::PostState::Completed => Self::Completed,
@@ -252,12 +259,215 @@ pub enum QueueWaitReason {
     // The job has more to fetch than its disk holds above the reserve even
     // empty: it never starts there, and never fails for it.
     DiskTooSmall,
+    // The SMB share the job is being sent to does not answer, or its route
+    // is down.
+    ShareUnreachable,
+    // The share, or the account's quota on it, has no room for the job.
+    ShareFull,
+    // Something else on the server holds a file the send needs.
+    ShareBusy,
+}
+
+impl From<weaver_server_core::jobs::share_send::SendWait> for QueueWaitReason {
+    fn from(wait: weaver_server_core::jobs::share_send::SendWait) -> Self {
+        use weaver_server_core::jobs::share_send::SendWait;
+        match wait {
+            SendWait::ShareUnreachable | SendWait::RouteDown => Self::ShareUnreachable,
+            SendWait::ShareFull | SendWait::QuotaFull => Self::ShareFull,
+            SendWait::ShareBusy => Self::ShareBusy,
+        }
+    }
+}
+
+/// Which part of its delivery a finished job is in.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
+pub enum QueueDeliveryStage {
+    /// Its files are moved to the complete folder.
+    Moving,
+    /// Its files are sent to an SMB share, or wait for the share.
+    Sending,
+}
+
+impl QueueDeliveryStage {
+    // The stage of a row that reads as `state`: only `FINALIZING` is a
+    // delivery, and a send alone is told apart from it.
+    fn of(info: &weaver_server_core::JobInfo, state: QueueItemState) -> Option<Self> {
+        if state != QueueItemState::Finalizing {
+            return None;
+        }
+        let sending = info.post_state == weaver_server_core::PostState::Sending
+            || info.status == weaver_server_core::JobStatus::Sending;
+        Some(if sending { Self::Sending } else { Self::Moving })
+    }
+}
+
+/// Where on an SMB share a job's files were sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "OutputShare")]
+pub struct OutputShareGql {
+    pub share_id: u32,
+    pub host: String,
+    /// The name of the share on the server.
+    pub share: String,
+    /// The job's folder on the share, "/"-separated.
+    pub path: String,
+    /// The server's port. Null for a job that was sent before Weaver kept it.
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql {
+    fn from(output: &weaver_server_core::jobs::share_send::OutputShare) -> Self {
+        Self {
+            share_id: output.share_id,
+            host: output.host.clone(),
+            share: output.share.clone(),
+            path: output.path.clone(),
+            port: output.port,
+        }
+    }
+}
+
+// Why an item asks for attention.
+crate::wire_word::wire_words! {
+    AttentionCode {
+        JobFailed => "JOB_FAILED",
+        Attention => "ATTENTION",
+        WaitingForVolumes => "WAITING_FOR_VOLUMES",
+        AwaitingRepair => "AWAITING_REPAIR",
+        UnhealthyArticles => "UNHEALTHY_ARTICLES",
+        Cancelled => "CANCELLED",
+    }
+}
+
+/// Why a job's files could not be sent to its SMB share.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Enum)]
+#[graphql(name = "ShareSendFailureCode")]
+pub enum ShareSendFailureCodeGql {
+    /// The user name or password was refused, or none is saved.
+    SignInRefused,
+    /// The server accepted the account, or does not say, and refused the session.
+    SessionRefused,
+    AccessDenied,
+    /// Encryption is required and the server does not offer it.
+    EncryptionUnavailable,
+    /// The server requires encryption, which a session without an account cannot
+    /// have.
+    EncryptionRequired,
+    /// The server has no share of that name.
+    ShareNotFound,
+    /// The share was deleted, or the job's category no longer names it.
+    ShareGone,
+    /// The share cannot hold the name.
+    NameInvalid,
+    /// A reply failed its integrity check.
+    Tampered,
+    /// The file on the share differs from the job's.
+    VerifyFailed,
+    /// A file of the job could not be read on this machine.
+    LocalRead,
+    /// The server answered with a status that has no meaning here.
+    UnexpectedStatus,
+    /// The server sent a reply that cannot be read.
+    MalformedReply,
+    /// A folder or file is missing on the share.
+    MissingOnShare,
+    /// Another file on the share has the name.
+    AlreadyExists,
+    /// A file on the share is where a folder goes.
+    NotADirectory,
+    /// A folder on the share is where a file goes.
+    IsADirectory,
+    /// A folder on the share is not empty.
+    DirectoryNotEmpty,
+    /// The server does not support hard links.
+    LinksUnsupported,
+    /// The server does not support copying on the server.
+    CopyUnsupported,
+    /// The two paths are on different volumes.
+    DifferentShare,
+    /// The file is over the size the server takes.
+    TooLarge,
+    /// The upload cannot be resumed.
+    ResumeRefused,
+    /// The saved checkpoint cannot be read.
+    CheckpointUnreadable,
+    /// A link on the share is where a file goes.
+    IsALink,
+    /// The server wrote less than it was sent.
+    ShortWrite,
+    /// The server does not support flushing a file.
+    FlushUnsupported,
+    /// The share does not support sparse files.
+    SparseUnsupported,
+    /// The server does not support reserving room for a file.
+    ReserveUnsupported,
+}
+
+impl From<weaver_server_core::jobs::share_send::ShareSendFailureCode> for ShareSendFailureCodeGql {
+    fn from(code: weaver_server_core::jobs::share_send::ShareSendFailureCode) -> Self {
+        use weaver_server_core::jobs::share_send::ShareSendFailureCode as Code;
+        match code {
+            Code::SignInRefused => Self::SignInRefused,
+            Code::SessionRefused => Self::SessionRefused,
+            Code::AccessDenied => Self::AccessDenied,
+            Code::EncryptionUnavailable => Self::EncryptionUnavailable,
+            Code::EncryptionRequired => Self::EncryptionRequired,
+            Code::ShareNotFound => Self::ShareNotFound,
+            Code::ShareGone => Self::ShareGone,
+            Code::NameInvalid => Self::NameInvalid,
+            Code::Tampered => Self::Tampered,
+            Code::VerifyFailed => Self::VerifyFailed,
+            Code::LocalRead => Self::LocalRead,
+            Code::UnexpectedStatus => Self::UnexpectedStatus,
+            Code::MalformedReply => Self::MalformedReply,
+            Code::MissingOnShare => Self::MissingOnShare,
+            Code::AlreadyExists => Self::AlreadyExists,
+            Code::NotADirectory => Self::NotADirectory,
+            Code::IsADirectory => Self::IsADirectory,
+            Code::DirectoryNotEmpty => Self::DirectoryNotEmpty,
+            Code::LinksUnsupported => Self::LinksUnsupported,
+            Code::CopyUnsupported => Self::CopyUnsupported,
+            Code::DifferentShare => Self::DifferentShare,
+            Code::TooLarge => Self::TooLarge,
+            Code::ResumeRefused => Self::ResumeRefused,
+            Code::CheckpointUnreadable => Self::CheckpointUnreadable,
+            Code::IsALink => Self::IsALink,
+            Code::ShortWrite => Self::ShortWrite,
+            Code::FlushUnsupported => Self::FlushUnsupported,
+            Code::SparseUnsupported => Self::SparseUnsupported,
+            Code::ReserveUnsupported => Self::ReserveUnsupported,
+        }
+    }
+}
+
+/// Why a job's send to its SMB share failed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "ShareSendFailure")]
+pub struct ShareSendFailureGql {
+    pub code: ShareSendFailureCodeGql,
+    /// The file or folder it was about; null for a cause that is about none.
+    /// Relative to the share for an answer of the server's, and to the job's
+    /// folder for NAME_INVALID, VERIFY_FAILED and LOCAL_READ.
+    pub file: Option<String>,
+}
+
+impl From<&weaver_server_core::jobs::share_send::ShareSendFailure> for ShareSendFailureGql {
+    fn from(failure: &weaver_server_core::jobs::share_send::ShareSendFailure) -> Self {
+        Self {
+            code: failure.code.into(),
+            file: failure.file.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
 pub struct QueueAttention {
-    pub code: String,
+    pub code: AttentionCode,
     pub message: String,
+    /// The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
+    #[serde(default)]
+    pub lost_bytes: Option<u64>,
 }
 
 /// Kind of manual queue move. Offset carries its distance in the mutation's
@@ -275,6 +485,7 @@ pub enum QueuePhase {
     Repairing,
     Extracting,
     Moving,
+    Sending,
 }
 
 impl From<weaver_server_core::JobPhase> for QueuePhase {
@@ -284,6 +495,7 @@ impl From<weaver_server_core::JobPhase> for QueuePhase {
             weaver_server_core::JobPhase::Repairing => Self::Repairing,
             weaver_server_core::JobPhase::Extracting => Self::Extracting,
             weaver_server_core::JobPhase::Moving => Self::Moving,
+            weaver_server_core::JobPhase::Sending => Self::Sending,
         }
     }
 }
@@ -361,6 +573,11 @@ pub struct QueueItem {
     pub download_state: QueueDownloadState,
     #[serde(default = "default_queue_post_state")]
     pub post_state: QueuePostState,
+    /// Whether a `FINALIZING` job is moved to the complete folder or sent to
+    /// an SMB share, `SENDING` too while the share keeps it waiting
+    /// (`waitReason`); null in every other state.
+    #[serde(default)]
+    pub delivery_stage: Option<QueueDeliveryStage>,
     pub wait_reason: Option<QueueWaitReason>,
     pub download_wait_reason: Option<String>,
     pub download_retry_at_epoch_ms: Option<f64>,
@@ -403,7 +620,14 @@ pub struct QueueItem {
     #[serde(default)]
     pub remaining_par_count: u32,
     pub has_password: bool,
+    /// The category it is stored in, which filters and counts go by.
+    /// GraphQL answers it as `storedCategory`, and `category` as another
+    /// download client is told it.
+    #[graphql(skip)]
     pub category: Option<String>,
+    /// Whether Weaver made it on its own from the files of another torrent.
+    #[serde(default)]
+    pub automatic_cross_seed: bool,
     /// The job's public attributes. GraphQL answers them through the
     /// `attributes` resolver, which adds the RSS link for an admin.
     #[graphql(skip)]
@@ -415,6 +639,14 @@ pub struct QueueItem {
     pub rss_link: Vec<(String, String)>,
     pub client_request_id: Option<String>,
     pub output_dir: Option<String>,
+    /// Where on an SMB share the job's files are being sent; null until the
+    /// send has made its folder there.
+    #[serde(default)]
+    pub output_share: Option<OutputShareGql>,
+    /// Why the job's files could not be sent to its SMB share; null while
+    /// they have not failed to be.
+    #[serde(default)]
+    pub failure: Option<ShareSendFailureGql>,
     pub created_at: DateTime<Utc>,
     pub attention: Option<QueueAttention>,
     /// Compact durable duplicate state loaded with queue lists. It omits source
@@ -478,6 +710,15 @@ pub(crate) fn attach_disk_writes(
     }
 }
 
+/// The category a job is reported in to an app that watches one, for one
+/// stored in `category`: apart from it when Weaver made it on its own from
+/// another torrent's files.
+pub(crate) fn reported_category(category: Option<&str>, automatic: bool) -> Option<String> {
+    use weaver_server_core::torrents::model::{CrossSeed, reported_category};
+    let placed = automatic.then_some(&CrossSeed::SET_APART);
+    reported_category(category.map(Into::into), placed).map(Into::into)
+}
+
 #[async_graphql::ComplexObject]
 impl QueueItem {
     /// The job's torrent as the torrent list's rows show it; null for an
@@ -498,6 +739,20 @@ impl QueueItem {
     /// for an admin only.
     async fn attributes(&self, ctx: &async_graphql::Context<'_>) -> Vec<Attribute> {
         attributes_for_caller(ctx, &self.attributes, &self.rss_link)
+    }
+
+    /// The category it is reported in to an app that watches one: the one
+    /// it is stored in, and for an automatic cross-seed that one with
+    /// `.cross-seed` after it, or `cross-seed` alone when it is in none. One
+    /// stored in a category that is or ends so already is reported in that.
+    async fn category(&self) -> Option<String> {
+        reported_category(self.category.as_deref(), self.automatic_cross_seed)
+    }
+
+    /// The category it is stored in, which filters, counts and changes of
+    /// category go by.
+    async fn stored_category(&self) -> Option<&str> {
+        self.category.as_deref()
     }
 
     /// The job's tags, in tag order.
@@ -605,6 +860,11 @@ pub struct QueueSnapshot {
     pub generated_at: DateTime<Utc>,
 }
 
+/// A priority that names no level.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid priority '{0}'; expected HIGH, NORMAL, or LOW")]
+pub struct UnknownPriority(pub String);
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
 pub enum QueuePriority {
     Low,
@@ -617,13 +877,26 @@ impl QueuePriority {
         metadata
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY))
-            .and_then(|(_, value)| normalize_priority_value(value).ok())
-            .as_deref()
-            .map_or(Self::Normal, |value| match value {
-                "HIGH" => Self::High,
-                "LOW" => Self::Low,
-                _ => Self::Normal,
-            })
+            .and_then(|(_, value)| Self::parse(value).ok())
+            .unwrap_or(Self::Normal)
+    }
+
+    /// The word a job's priority attribute holds.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "HIGH",
+            Self::Normal => "NORMAL",
+            Self::Low => "LOW",
+        }
+    }
+
+    /// The level a caller names, in any case.
+    pub fn parse(value: &str) -> std::result::Result<Self, UnknownPriority> {
+        let value = value.trim();
+        [Self::High, Self::Normal, Self::Low]
+            .into_iter()
+            .find(|level| value.eq_ignore_ascii_case(level.as_str()))
+            .ok_or_else(|| UnknownPriority(value.to_owned()))
     }
 
     pub(crate) const fn rank(self) -> u8 {
@@ -1117,7 +1390,7 @@ impl From<&DuplicateDecision> for DuplicateDecisionInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
+#[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct SubmissionResult {
     pub accepted: bool,
     pub status: SubmissionStatus,
@@ -1126,7 +1399,7 @@ pub struct SubmissionResult {
     pub item: Option<QueueItem>,
     pub duplicate_decision: Option<DuplicateDecisionInfo>,
     pub semantic_duplicate: Option<SemanticDuplicateAdmissionInfo>,
-    pub error_code: Option<String>,
+    pub error_code: Option<RefusalWord>,
     pub message: Option<String>,
 }
 
@@ -1143,7 +1416,7 @@ pub struct CancelJobResult {
     pub id: u64,
     pub cancelled: bool,
     /// `NOT_FOUND`, `CONFLICT` or `INTERNAL` when the job was not cancelled.
-    pub error_code: Option<String>,
+    pub error_code: Option<RefusalWord>,
     pub message: Option<String>,
 }
 
@@ -1364,6 +1637,7 @@ pub struct JobOutputFile {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(complex)]
 pub struct JobOutputResult {
+    /// The job's folder; for a job sent to an SMB share, its folder there.
     pub output_dir: String,
     /// The bytes of every file, not only of this page.
     pub total_bytes: u64,
@@ -1372,6 +1646,9 @@ pub struct JobOutputResult {
     /// True when the entry was archived and this is the record kept of its
     /// files.
     pub archived: bool,
+    /// True when the files are the ones the job sent to an SMB share; an
+    /// archive leaves them there.
+    pub on_share: bool,
     /// The `after` that asks for the next page; null on the last page.
     pub next_cursor: Option<String>,
     #[graphql(skip)]
@@ -1393,7 +1670,8 @@ pub struct CompletedFile {
 /// One page of the files a finished job delivered whole.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct CompletedFilesPage {
-    /// The job's output folder.
+    /// The job's output folder; for a job sent to an SMB share, its folder
+    /// there.
     pub output_dir: String,
     /// How the job ended.
     pub outcome: JobOutcome,
@@ -1409,6 +1687,12 @@ pub struct CompletedFilesPage {
 pub(crate) enum JobOutputSource {
     /// Read from disk with the totals; this page is already in hand.
     Disk(Vec<JobOutputFile>),
+    /// What the job put on its share, read from `offset` on.
+    Sent {
+        job_id: u64,
+        offset: u64,
+        limit: usize,
+    },
     /// The record an archive kept, read from `offset` on.
     Archived {
         job_id: u64,
@@ -1449,7 +1733,13 @@ pub struct Job {
     pub failed_bytes: u64,
     pub health: u32,
     pub has_password: bool,
+    /// The category it is stored in, which filters and counts go by.
+    /// GraphQL answers it as `storedCategory`, and `category` as another
+    /// download client is told it.
+    #[graphql(skip)]
     pub category: Option<String>,
+    /// Whether Weaver made it on its own from the files of another torrent.
+    pub automatic_cross_seed: bool,
     /// The job's public metadata. GraphQL answers it through the
     /// `metadata` resolver, which adds the RSS link for an admin.
     #[graphql(skip)]
@@ -1459,11 +1749,28 @@ pub struct Job {
     #[graphql(skip)]
     pub rss_link: Vec<(String, String)>,
     pub output_dir: Option<String>,
+    /// Where on an SMB share the job's files were sent; null when they stay
+    /// on this machine.
+    pub output_share: Option<OutputShareGql>,
     pub created_at: Option<f64>,
 }
 
 #[async_graphql::ComplexObject]
 impl Job {
+    /// The category it is reported in to an app that watches one: the one
+    /// it is stored in, and for an automatic cross-seed that one with
+    /// `.cross-seed` after it, or `cross-seed` alone when it is in none. One
+    /// stored in a category that is or ends so already is reported in that.
+    async fn category(&self) -> Option<String> {
+        reported_category(self.category.as_deref(), self.automatic_cross_seed)
+    }
+
+    /// The category it is stored in, which filters, counts and changes of
+    /// category go by.
+    async fn stored_category(&self) -> Option<&str> {
+        self.category.as_deref()
+    }
+
     /// The job's metadata. An RSS job's item link and id are in it for an
     /// admin only.
     async fn metadata(&self, ctx: &async_graphql::Context<'_>) -> Vec<MetadataEntry> {
@@ -1503,6 +1810,7 @@ impl From<&weaver_server_core::JobInfo> for Job {
             health: info.health,
             has_password: info.password.is_some() || info.metadata.iter().any(|(key, _)| key == weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY),
             category: info.category.clone(),
+            automatic_cross_seed: set_apart(&info.metadata),
             metadata: info
                 .metadata
                 .iter()
@@ -1514,6 +1822,7 @@ impl From<&weaver_server_core::JobInfo> for Job {
                 .collect(),
             rss_link: weaver_server_core::history::attributes::rss_link_pairs(&info.metadata),
             output_dir: info.output_dir.clone(),
+            output_share: info.output_share.as_ref().map(Into::into),
             created_at: Some(info.created_at_epoch_ms),
         }
     }
@@ -1534,6 +1843,7 @@ pub enum JobStatusGql {
     QueuedExtract,
     Extracting,
     Moving,
+    Sending,
     QueuedPostProcessing,
     PostProcessing,
     Complete,
@@ -1558,6 +1868,7 @@ impl From<&weaver_server_core::JobStatus> for JobStatusGql {
             weaver_server_core::JobStatus::QueuedExtract => Self::QueuedExtract,
             weaver_server_core::JobStatus::Extracting => Self::Extracting,
             weaver_server_core::JobStatus::Moving => Self::Moving,
+            weaver_server_core::JobStatus::Sending => Self::Sending,
             weaver_server_core::JobStatus::QueuedPostProcessing => Self::QueuedPostProcessing,
             weaver_server_core::JobStatus::PostProcessing => Self::PostProcessing,
             weaver_server_core::JobStatus::Complete => Self::Complete,
@@ -1675,35 +1986,20 @@ pub fn encode_output_files_cursor(cursor: &OutputFilesCursor) -> String {
 
 pub use weaver_server_core::jobs::model::PRIORITY_ATTRIBUTE_KEY;
 
-pub fn normalize_priority_value(value: &str) -> std::result::Result<String, String> {
-    let trimmed = value.trim();
-    if trimmed.eq_ignore_ascii_case("high") {
-        return Ok("HIGH".to_string());
-    }
-    if trimmed.eq_ignore_ascii_case("normal") {
-        return Ok("NORMAL".to_string());
-    }
-    if trimmed.eq_ignore_ascii_case("low") {
-        return Ok("LOW".to_string());
-    }
-
-    Err(format!(
-        "invalid priority '{trimmed}'; expected HIGH, NORMAL, or LOW"
-    ))
-}
-
-// Why a submission's attributes were refused: a key or value refused as it
-// stands, or the list past one of the attribute bounds.
+// Why a submission's attributes were refused: a key a caller may not set, a
+// priority that names no level, or the list past one of the attribute bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmitMetadataError {
-    Refused(String),
+    ReservedKey,
+    Priority(UnknownPriority),
     Limit(weaver_server_core::history::attributes::AttributeLimit),
 }
 
 impl std::fmt::Display for SubmitMetadataError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(message) => f.write_str(message),
+            Self::ReservedKey => f.write_str("reserved attribute key"),
+            Self::Priority(unknown) => write!(f, "{unknown}"),
             Self::Limit(limit) => write!(f, "{limit}"),
         }
     }
@@ -1713,7 +2009,9 @@ impl SubmitMetadataError {
     // `INVALID_INPUT`; a bound also says which in `reason`.
     pub fn into_graphql(self) -> async_graphql::Error {
         match self {
-            Self::Refused(message) => crate::auth::graphql_error("INVALID_INPUT", message),
+            Self::ReservedKey | Self::Priority(_) => {
+                crate::auth::graphql_error(RefusalCode::InvalidInput, self.to_string())
+            }
             Self::Limit(limit) => attribute_limit_error(limit),
         }
     }
@@ -1725,8 +2023,8 @@ pub fn attribute_limit_error(
     limit: weaver_server_core::history::attributes::AttributeLimit,
 ) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
-    crate::auth::graphql_error("INVALID_INPUT", limit.to_string())
-        .extend_with(|_, extensions| extensions.set("reason", limit.reason()))
+    crate::auth::graphql_error(RefusalCode::InvalidInput, limit.to_string())
+        .extend_with(|_, extensions| extensions.set("reason", limit.reason().as_str()))
 }
 
 pub fn submit_metadata(
@@ -1736,15 +2034,16 @@ pub fn submit_metadata(
     let mut metadata: Vec<(String, String)> = Vec::new();
     for entry in attributes.unwrap_or_default() {
         if !is_public_history_attribute_key(&entry.key) {
-            return Err(SubmitMetadataError::Refused(
-                "reserved attribute key".to_string(),
-            ));
+            return Err(SubmitMetadataError::ReservedKey);
         }
         if entry.key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY) {
             metadata.retain(|(key, _)| !key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY));
             metadata.push((
                 PRIORITY_ATTRIBUTE_KEY.to_string(),
-                normalize_priority_value(&entry.value).map_err(SubmitMetadataError::Refused)?,
+                QueuePriority::parse(&entry.value)
+                    .map_err(SubmitMetadataError::Priority)?
+                    .as_str()
+                    .to_string(),
             ));
         } else {
             metadata.push((entry.key, entry.value));
@@ -1798,8 +2097,9 @@ fn queue_item_from_display(
         outcome: JobOutcome::of(&info.status),
         download_state: QueueDownloadState::from(info.download_state),
         post_state: QueuePostState::from(info.post_state),
+        delivery_stage: QueueDeliveryStage::of(info, state),
         wait_reason: wait_reason_for(info),
-        download_wait_reason: info.download_wait_reason.clone(),
+        download_wait_reason: info.download_wait_reason.as_ref().map(ToString::to_string),
         download_retry_at_epoch_ms: info.download_retry_at_epoch_ms,
         disk_need_bytes: info.disk_need_bytes,
         disk_free_bytes: info.disk_free_bytes,
@@ -1826,10 +2126,13 @@ fn queue_item_from_display(
             key == weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY
         }),
         category: info.category.clone(),
+        automatic_cross_seed: set_apart(&info.metadata),
         attributes,
         rss_link: weaver_server_core::history::attributes::rss_link_pairs(&info.metadata),
         client_request_id,
         output_dir: info.output_dir.clone(),
+        output_share: info.output_share.as_ref().map(Into::into),
+        failure: info.failure.as_ref().map(Into::into),
         created_at: ms_to_datetime(info.created_at_epoch_ms as i64),
         attention: attention_for_live_job(info, state),
         duplicate_summary: None,
@@ -1858,6 +2161,7 @@ pub fn queue_item_from_submission(
         outcome: None,
         download_state: QueueDownloadState::Queued,
         post_state: QueuePostState::Idle,
+        delivery_stage: None,
         wait_reason: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -1879,12 +2183,15 @@ pub fn queue_item_from_submission(
         remaining_par_count: submitted.summary.remaining_par_count,
         has_password: submitted.summary.password.is_some(),
         category: submitted.summary.category.clone(),
+        automatic_cross_seed: false,
         attributes,
         rss_link: weaver_server_core::history::attributes::rss_link_pairs(
             &submitted.summary.metadata,
         ),
         client_request_id,
         output_dir: None,
+        output_share: None,
+        failure: None,
         created_at: ms_to_datetime(submitted.created_at_epoch_ms as i64),
         attention: None,
         duplicate_summary: None,
@@ -2195,18 +2502,48 @@ pub(crate) fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 
-// What the job waits for: room on a disk, which holds it in any phase,
-// else the capacity its post-processing state queues it for.
+// What the job waits for: the share it is sent to, else room on a disk, which
+// holds it in any phase, else the capacity its post-processing state queues
+// it for.
 fn wait_reason_for(info: &weaver_server_core::JobInfo) -> Option<QueueWaitReason> {
-    if info.download_wait_reason.as_deref()
-        == Some(weaver_server_core::jobs::handle::DISK_SPACE_WAIT_REASON)
-    {
-        return Some(QueueWaitReason::DiskSpace);
+    if let Some(wait) = info.send_wait {
+        return Some(wait.into());
     }
-    if info.download_wait_reason.as_deref()
-        == Some(weaver_server_core::jobs::handle::DISK_TOO_SMALL_WAIT_REASON)
+    match info
+        .download_wait_reason
+        .as_ref()
+        .and_then(WaitReason::code)
     {
-        return Some(QueueWaitReason::DiskTooSmall);
+        Some(WaitCode::DiskSpace) => return Some(QueueWaitReason::DiskSpace),
+        Some(WaitCode::DiskTooSmall) => return Some(QueueWaitReason::DiskTooSmall),
+        None
+        | Some(
+            WaitCode::Restoring
+            | WaitCode::Propagation
+            | WaitCode::NzbSlot
+            | WaitCode::BytePressure
+            | WaitCode::NoServer
+            | WaitCode::Checkpoint
+            | WaitCode::ConnectionsPosting
+            | WaitCode::ConnectionCapacity
+            | WaitCode::ServerQuota
+            | WaitCode::NoEligibleServer
+            | WaitCode::RouteFull
+            | WaitCode::LaneReplaced
+            | WaitCode::Connecting
+            | WaitCode::Transport
+            | WaitCode::LoginBlocked
+            | WaitCode::DiskFull
+            | WaitCode::GoalMet
+            | WaitCode::Held(_)
+            | WaitCode::FetchTrackers
+            | WaitCode::FetchDiscovery
+            | WaitCode::FetchWaiting
+            | WaitCode::ListersUnknown
+            | WaitCode::CopyFailed
+            | WaitCode::LinkedFiles
+            | WaitCode::ListedFiles,
+        ) => {}
     }
     match info.post_state {
         weaver_server_core::PostState::QueuedRepair => Some(QueueWaitReason::RepairCapacity),
@@ -2226,7 +2563,8 @@ pub struct QueueStateFacts<'a> {
     pub run_state: weaver_server_core::RunState,
     pub download_state: weaver_server_core::DownloadState,
     pub post_state: weaver_server_core::PostState,
-    pub download_wait_reason: Option<&'a str>,
+    // The wait when it is a fixed cause.
+    pub download_wait: Option<WaitCode>,
     pub fetching_repair_data: bool,
     pub finalizing_download: bool,
 }
@@ -2238,7 +2576,10 @@ impl<'a> QueueStateFacts<'a> {
             run_state: info.run_state,
             download_state: info.download_state,
             post_state: info.post_state,
-            download_wait_reason: info.download_wait_reason.as_deref(),
+            download_wait: info
+                .download_wait_reason
+                .as_ref()
+                .and_then(WaitReason::code),
             fetching_repair_data: info.fetching_repair_data,
             finalizing_download: info.finalizing_download,
         }
@@ -2251,7 +2592,7 @@ impl<'a> QueueStateFacts<'a> {
             run_state: view.run_state(),
             download_state: view.download_state(),
             post_state: job.post_state,
-            download_wait_reason: view.download_wait_reason(),
+            download_wait: view.download_wait_reason().and_then(WaitReason::code),
             fetching_repair_data: job.fetching_repair_data,
             finalizing_download: job.finalizing_download,
         }
@@ -2315,7 +2656,7 @@ fn resolve_queue_item_state(
         return state;
     }
 
-    if info.download_wait_reason == Some("nzb_slot")
+    if info.download_wait == Some(WaitCode::NzbSlot)
         && info.run_state != weaver_server_core::RunState::Paused
     {
         return QueueItemState::Queued;
@@ -2331,7 +2672,9 @@ fn resolve_queue_item_state(
     // reads "Moving". Download accounting keeps the overlap projection.
     if include_finalization_states {
         match info.post_state {
-            weaver_server_core::PostState::Finalizing => return QueueItemState::Finalizing,
+            weaver_server_core::PostState::Finalizing | weaver_server_core::PostState::Sending => {
+                return QueueItemState::Finalizing;
+            }
             weaver_server_core::PostState::PostProcessing => {
                 return QueueItemState::PostProcessing;
             }
@@ -2383,7 +2726,9 @@ fn resolve_queue_item_state(
         | weaver_server_core::PostState::AwaitingRepair => QueueItemState::Verifying,
         weaver_server_core::PostState::Repairing => QueueItemState::Repairing,
         weaver_server_core::PostState::Extracting => QueueItemState::Extracting,
-        weaver_server_core::PostState::Finalizing => QueueItemState::Finalizing,
+        weaver_server_core::PostState::Finalizing | weaver_server_core::PostState::Sending => {
+            QueueItemState::Finalizing
+        }
         weaver_server_core::PostState::PostProcessing => QueueItemState::PostProcessing,
         weaver_server_core::PostState::Completed => QueueItemState::Completed,
         weaver_server_core::PostState::Failed => QueueItemState::Failed,
@@ -2410,7 +2755,7 @@ pub fn queue_item_state_for_download_accounting(info: QueueStateFacts<'_>) -> Qu
     if let Some(state) = terminal_queue_item_state(info) {
         return state;
     }
-    if info.download_wait_reason == Some("nzb_slot")
+    if info.download_wait == Some(WaitCode::NzbSlot)
         && info.run_state != weaver_server_core::RunState::Paused
     {
         return QueueItemState::Queued;
@@ -2419,8 +2764,7 @@ pub fn queue_item_state_for_download_accounting(info: QueueStateFacts<'_>) -> Qu
     // the counters, unless propagation holds it.
     if *info.status == weaver_server_core::JobStatus::Downloading
         && info.download_state == weaver_server_core::DownloadState::Queued
-        && info.download_wait_reason
-            != Some(weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON)
+        && info.download_wait != Some(WaitCode::Propagation)
     {
         return QueueItemState::Downloading;
     }
@@ -2434,38 +2778,47 @@ fn attention_for_live_job(
     if let Some(error) = &info.error {
         return Some(QueueAttention {
             code: match state {
-                QueueItemState::Failed => "JOB_FAILED".to_string(),
-                _ => "ATTENTION".to_string(),
+                QueueItemState::Failed => AttentionCode::JobFailed,
+                _ => AttentionCode::Attention,
             },
             message: error.clone(),
+            lost_bytes: None,
         });
     }
 
     match info.post_state {
         weaver_server_core::PostState::WaitingForVolumes => {
             return Some(QueueAttention {
-                code: "WAITING_FOR_VOLUMES".to_string(),
+                code: AttentionCode::WaitingForVolumes,
                 message: "Waiting for additional archive volumes before extraction can continue"
                     .to_string(),
+                lost_bytes: None,
             });
         }
         weaver_server_core::PostState::AwaitingRepair => {
             return Some(QueueAttention {
-                code: "AWAITING_REPAIR".to_string(),
+                code: AttentionCode::AwaitingRepair,
                 message: "Waiting for verification or repair before extraction can resume"
                     .to_string(),
+                lost_bytes: None,
             });
         }
         _ => {}
     }
 
-    if info.failed_bytes > 0 && state != QueueItemState::Completed {
+    // A loss recovery may still cover is no reason to act: only one past it,
+    // or one the feed gave the post up over, is.
+    let past_recovery = info
+        .critical_health
+        .is_some_and(|critical| info.health < critical);
+    if (past_recovery || info.feed_stop.is_some()) && state != QueueItemState::Completed {
         return Some(QueueAttention {
-            code: "UNHEALTHY_ARTICLES".to_string(),
+            code: AttentionCode::UnhealthyArticles,
             message: format!(
                 "{} bytes are currently missing or unhealthy for this item",
                 info.failed_bytes
             ),
+            lost_bytes: Some(info.failed_bytes),
         });
     }
 

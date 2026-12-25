@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::auth::CallerScope;
 use crate::auth::api_keys::AuthApiKeysQueries;
 use crate::bandwidth::persistence::BandwidthPersistenceInternalQueries;
 use crate::bandwidth::queries::BandwidthQueries;
@@ -76,6 +77,9 @@ fn sample_config() -> Config {
             tls_ca_cert: None,
         }],
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,
@@ -145,14 +149,17 @@ async fn export_and_import_stable_state_roundtrip() {
     })
     .unwrap();
     let hash = [7u8; 32];
-    src.insert_api_key("integration", &hash, "integration")
+    src.insert_api_key("integration", &hash, CallerScope::Control)
         .unwrap();
     src.insert_job_history(&JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 77,
         job_hash: None,
         name: "test".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -179,7 +186,7 @@ async fn export_and_import_stable_state_roundtrip() {
     src.insert_job_events(&[JobEvent {
         job_id: 77,
         timestamp: 2,
-        kind: "JOB_COMPLETED".into(),
+        kind: crate::history::event_kind::EventKind::JobCompleted.into(),
         message: "done".into(),
         file_id: None,
     }])
@@ -326,11 +333,14 @@ fn restore_target_is_not_pristine_with_history() {
     let db = Database::open_in_memory().unwrap();
     assert!(db.restore_target_is_pristine().unwrap());
     db.insert_job_history(&JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
         name: "x".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -571,11 +581,14 @@ async fn a_legacy_bundles_rss_attribute_lists_come_back_as_rows() {
 async fn a_legacy_bundles_history_attribute_lists_come_back_as_rows() {
     let src = Database::open_in_memory().unwrap();
     let row = |job_id: u64| JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

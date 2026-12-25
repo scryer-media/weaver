@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::model::DownloadState;
+use crate::jobs::model::RunState;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -217,20 +219,14 @@ async fn add_job_with_options_can_start_paused_and_resume_to_queued() {
 
     let info = handle.get_job(JobId(1)).unwrap();
     assert_eq!(info.status, JobStatus::Paused);
-    assert_eq!(
-        info.download_state,
-        crate::jobs::model::DownloadState::Queued
-    );
-    assert_eq!(info.run_state, crate::jobs::model::RunState::Paused);
+    assert_eq!(info.download_state, DownloadState::Queued);
+    assert_eq!(info.run_state, RunState::Paused);
 
     handle.resume_job(JobId(1)).await.unwrap();
     let info = wait_status(&handle, JobId(1), JobStatus::Queued).await;
     assert_eq!(info.status, JobStatus::Queued);
-    assert_eq!(
-        info.download_state,
-        crate::jobs::model::DownloadState::Queued
-    );
-    assert_eq!(info.run_state, crate::jobs::model::RunState::Active);
+    assert_eq!(info.download_state, DownloadState::Queued);
+    assert_eq!(info.run_state, RunState::Active);
 
     handle.shutdown().await.unwrap();
     task.await.unwrap();
@@ -305,7 +301,7 @@ async fn redownload_failed_job() {
         .unwrap();
     let state = pipeline.jobs.get_mut(&JobId(1)).unwrap();
     state.status = JobStatus::Failed {
-        error: "fixture failure".into(),
+        error: crate::jobs::job_failure::JobFailure::unclassified("fixture failure"),
     };
     state.refresh_runtime_lanes_from_status();
     pipeline.report_all_for_test();
@@ -558,16 +554,19 @@ fn job_download_rates_report_only_transferring_download_phases() {
 
     fn info(job_id: u64, phase_progress: Vec<JobPhaseProgress>) -> JobInfo {
         JobInfo {
+            send_wait: None,
+            output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: JobId(job_id),
             job_hash: None,
             name: format!("job-{job_id}"),
             status: JobStatus::Downloading,
-            download_state: crate::jobs::model::DownloadState::Downloading,
+            download_state: DownloadState::Downloading,
             finalizing_download: false,
             fetching_repair_data: false,
             post_state: crate::jobs::model::PostState::Idle,
-            run_state: crate::jobs::model::RunState::Active,
+            run_state: RunState::Active,
             progress: 0.0,
             total_bytes: 100,
             downloaded_bytes: 0,
@@ -576,6 +575,8 @@ fn job_download_rates_report_only_transferring_download_phases() {
             phase_progress,
             failed_bytes: 0,
             health: 1000,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 0,
             completed_files: 0,
@@ -588,6 +589,7 @@ fn job_download_rates_report_only_transferring_download_phases() {
             category: None,
             metadata: Default::default(),
             output_dir: None,
+            failure_cause: None,
             error: None,
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
@@ -667,6 +669,9 @@ impl crate::jobs::JobClass for RecordingClass {
 
 fn owned_job(job_id: JobId, created_at_epoch_ms: f64) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Torrent,
         file_remaining_bytes: Vec::new(),
         file_parked_bytes: Vec::new(),
@@ -675,15 +680,16 @@ fn owned_job(job_id: JobId, created_at_epoch_ms: f64) -> JobInfo {
         job_id,
         job_hash: None,
         name: format!("job {}", job_id.0),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
         status: JobStatus::Queued,
-        download_state: crate::jobs::model::DownloadState::Queued,
+        download_state: DownloadState::Queued,
         finalizing_download: false,
         fetching_repair_data: false,
         post_state: crate::jobs::model::PostState::Idle,
-        run_state: crate::jobs::model::RunState::Active,
+        run_state: RunState::Active,
         progress: 0.0,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -692,6 +698,8 @@ fn owned_job(job_id: JobId, created_at_epoch_ms: f64) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -1168,16 +1176,19 @@ fn the_queue_is_paused_only_by_a_hold_over_it() {
 fn a_job_s_debug_text_never_shows_its_password() {
     const SECRET: &str = "hunter-secret-7731";
     let info = JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: JobId(9),
         job_hash: None,
         name: "job-9".into(),
         status: JobStatus::Downloading,
-        download_state: crate::jobs::model::DownloadState::Downloading,
+        download_state: DownloadState::Downloading,
         finalizing_download: false,
         fetching_repair_data: false,
         post_state: crate::jobs::model::PostState::Idle,
-        run_state: crate::jobs::model::RunState::Active,
+        run_state: RunState::Active,
         progress: 0.0,
         total_bytes: 100,
         downloaded_bytes: 0,
@@ -1186,6 +1197,8 @@ fn a_job_s_debug_text_never_shows_its_password() {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -1205,6 +1218,7 @@ fn a_job_s_debug_text_never_shows_its_password() {
         ]
         .into(),
         output_dir: None,
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,

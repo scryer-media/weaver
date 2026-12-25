@@ -24,10 +24,12 @@ use super::tests::{
     announce_of, answer_with_a_peer, http_listener, identity, next_announce, no_vote, op,
     protocols, query_param, reach_all, reach_but, read_announce, respond, start, the_peer, v1_hash,
 };
+use super::upkeep_tests::table_once;
 use super::{
     AnnounceOk, StoppedAnnounces, ToldPorts, Tracker, TrackerComms, TrackerSetup, TrackerTask,
     UdpTrackerResolveResult, udp_tracker_to_socket_addrs,
 };
+use crate::tracker::AnnounceTiers;
 use crate::tracker::tracker_comms_udp::{ACTION_CONNECT, CONNECTION_ID_MAGIC, UdpTrackerClient};
 
 /// Resolves every name to `at`'s address.
@@ -54,7 +56,7 @@ async fn refusal_of(
     status: &super::TrackerStatus,
     peers: &mut (impl futures::Stream<Item = crate::peer_handle::PeerHandle> + Unpin),
     url: &Url,
-) -> String {
+) -> super::AnnounceError {
     let mut rx = status.subscribe();
     tokio::select! {
         _ = peers.next() => panic!("a refused tracker gave peers"),
@@ -66,7 +68,6 @@ async fn refusal_of(
         .unwrap()
         .result
         .unwrap_err()
-        .message
 }
 
 // An e2e build asks a loopback tracker at any path.
@@ -123,7 +124,7 @@ async fn a_tracker_url_that_could_forge_a_request_is_never_asked() {
 
     for url in &forged {
         let e = refusal_of(&status, &mut peers, url).await;
-        assert!(e.contains("SSRF"), "{url}: {e}");
+        assert!(e.message().contains("SSRF"), "{url}: {e}");
     }
     let q = answer_with_a_peer(
         &ok,
@@ -179,7 +180,7 @@ async fn a_redirect_to_a_loopback_path_no_tracker_answers_is_never_fetched() {
         _ = serve => unreachable!(),
         e = refusal_of(&status, &mut peers, &url) => e,
     };
-    assert!(e.contains("SSRF"), "{e}");
+    assert!(e.message().contains("SSRF"), "{e}");
     // The moved host heard nothing.
     assert!(moved.accept().now_or_never().is_none());
     drop(peers);
@@ -206,6 +207,10 @@ struct Pinned {
 }
 
 impl HttpClients for Pinned {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,
@@ -313,6 +318,10 @@ impl Wired {
 }
 
 impl HttpClients for Wired {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,
@@ -377,7 +386,10 @@ fn start_through(
     TrackerComms::start_with_tiers(TrackerSetup {
         info_hashes: v1_hash(),
         identity: identity(),
-        tiers,
+        tiers: AnnounceTiers {
+            tiers,
+            ..Default::default()
+        },
         stats: Box::new(()),
         force_interval: None,
         listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
@@ -587,7 +599,7 @@ async fn a_tracker_the_torrent_named_is_refused_at_a_private_address() {
 
     for url in &refused {
         let e = refusal_of(&status, &mut peers, url).await;
-        assert!(e.contains("not public"), "{url}: {e}");
+        assert_eq!(e.kind, super::AnnounceErrorKind::NotPublic, "{url}: {e}");
     }
     let q = answer_with_a_peer(
         &tracker,
@@ -704,6 +716,7 @@ async fn a_public_tracker_may_not_move_an_announce_to_a_private_address() {
             vec![vec![Tracker {
                 url: url.clone(),
                 named_by,
+                host: None,
             }]],
             clients.clone(),
             names,
@@ -719,7 +732,11 @@ async fn a_public_tracker_may_not_move_an_announce_to_a_private_address() {
             _ = serve => unreachable!(),
             e = refusal_of(&status, &mut peers, &url) => e,
         };
-        assert!(e.contains("not public"), "{named_by:?}: {e}");
+        assert_eq!(
+            e.kind,
+            super::AnnounceErrorKind::NotPublic,
+            "{named_by:?}: {e}"
+        );
         assert_eq!(
             *clients.built.lock(),
             [IpAddr::from(Ipv4Addr::new(8, 8, 8, 8))],
@@ -729,6 +746,63 @@ async fn a_public_tracker_may_not_move_an_announce_to_a_private_address() {
         stopped.wait_idle().await;
         token.cancel();
     }
+}
+
+#[cfg(not(feature = "e2e-local-trackers"))]
+#[tokio::test]
+async fn a_refused_tracker_named_by_the_operator_keeps_its_place_and_hears_one_started() {
+    // The torrent's tracker is on loopback, so it is refused and backs off.
+    // Named by the operator in the same place, only who named it changes:
+    // it still backs off, and asked again it hears `started` once.
+    let (tracker, url) = http_listener().await;
+    let named = |named_by| Tracker {
+        url: url.clone(),
+        named_by,
+        host: None,
+    };
+    let token = CancellationToken::new();
+    let stopped = StoppedAnnounces::default();
+    let TrackerTask { mut peers, status } = start_through(
+        vec![vec![named(NamedBy::Torrent)]],
+        Wired::new(&url),
+        Names(Vec::new()),
+        &token,
+        &stopped,
+    );
+    let e = refusal_of(&status, &mut peers, &url).await;
+    assert_eq!(e.kind, super::AnnounceErrorKind::NotPublic, "{e}");
+    let next = || {
+        let runs = status.runs();
+        let list = runs[0].list.lock();
+        assert_eq!(list.entries.len(), 1);
+        let entry = &list.entries[0];
+        (entry.fails, entry.next_announce)
+    };
+    let refused = next();
+    assert_eq!(refused.0, 1);
+
+    status.replace(AnnounceTiers {
+        tiers: vec![vec![named(NamedBy::Operator)]],
+        ..Default::default()
+    });
+    assert_eq!(next(), refused);
+
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        assert!(status.reannounce(Duration::ZERO, None, true));
+        let query = tokio::select! {
+            _ = peers.next() => panic!("the tracker sent peers"),
+            query = next_announce(&tracker) => query,
+        };
+        events.push(query_param(&query, "event").map(str::to_owned));
+        table_once(&status, &mut peers, |t| !t[0].in_flight && t[0].fails == 0).await;
+    }
+    assert_eq!(events, [Some("started".to_owned()), None]);
+    drop(peers);
+    let last = next_announce(&tracker).await;
+    assert_eq!(query_param(&last, "event"), Some("stopped"));
+    stopped.wait_idle().await;
+    token.cancel();
 }
 
 #[cfg(not(feature = "e2e-local-trackers"))]
@@ -754,6 +828,7 @@ async fn a_tracker_answering_at_its_local_address_may_move_an_announce_to_a_priv
         vec![vec![Tracker {
             url,
             named_by: NamedBy::Operator,
+            host: None,
         }]],
         clients.clone(),
         names,
@@ -811,10 +886,7 @@ async fn an_operators_tracker_resolved_at_the_exit_may_not_move_an_announce_to_a
     let TrackerTask { mut peers, status } = TrackerComms::start_with_tiers(TrackerSetup {
         info_hashes: v1_hash(),
         identity: identity(),
-        tiers: vec![vec![Tracker {
-            url: url.clone(),
-            named_by: NamedBy::Operator,
-        }]],
+        tiers: op(vec![vec![url.clone()]]),
         stats: Box::new(()),
         force_interval: None,
         listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
@@ -838,7 +910,7 @@ async fn an_operators_tracker_resolved_at_the_exit_may_not_move_an_announce_to_a
         _ = serve => unreachable!(),
         e = refusal_of(&status, &mut peers, &url) => e,
     };
-    assert!(e.contains("local one"), "{e}");
+    assert_eq!(e.kind, super::AnnounceErrorKind::NotPublic, "{e}");
     // The first hop's client was built, with no address known; none for
     // the local name.
     assert!(clients.built.lock().is_empty());
@@ -921,7 +993,10 @@ async fn test_udp_tracker_hostname_through_custom_resolver() {
         tracker.send_to(&reply, from).await.unwrap();
     };
 
-    let (connection_id, ()) = tokio::join!(client.get_connection_id(addr), fake_tracker);
+    let (connection_id, ()) = tokio::join!(
+        client.get_connection_id(addr, super::RECEIVE_TIMEOUT),
+        fake_tracker
+    );
     assert_eq!(connection_id.unwrap(), CONNECTION_ID);
     token.cancel();
 }
@@ -1105,7 +1180,7 @@ async fn a_tracker_with_no_address_the_session_may_reach_is_never_asked() {
 
     for (url, why) in &refused {
         let e = refusal_of(&status, &mut peers, url).await;
-        assert!(e.contains(why), "{url}: {e}");
+        assert!(e.message().contains(why), "{url}: {e}");
     }
     // No client was built, and neither tracker heard anything.
     assert!(clients.built.lock().is_empty());
@@ -1172,7 +1247,7 @@ async fn every_hop_of_a_tracker_get_goes_only_to_addresses_the_session_may_reach
         _ = serve => unreachable!(),
         e = refusal_of(&status, &mut peers, &url) => e,
     };
-    assert!(e.contains("banned by the IP filter"), "{e}");
+    assert!(e.message().contains("banned by the IP filter"), "{e}");
     // The tracker was reached at the one address left; the moved host
     // never had a client built for it.
     assert_eq!(
@@ -1324,7 +1399,10 @@ mod golden {
         TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes: v1_hash(),
             identity,
-            tiers,
+            tiers: AnnounceTiers {
+                tiers,
+                ..Default::default()
+            },
             stats,
             force_interval: None,
             listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,

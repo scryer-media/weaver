@@ -4,6 +4,11 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
+use crate::files::local_files::{LocalFiles, below};
+
+fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError> {
+    super::walk_inputs(&LocalFiles::new(base), &below(base, inputs))
+}
 
 struct Dir(PathBuf);
 
@@ -48,7 +53,7 @@ fn a_folder_walks_to_its_files_in_path_order() {
     assert_eq!(names(&walked), ["a dir/z ü.bin", "b.bin"]);
     assert_eq!(walked.files[0].posted, "z ü.bin");
     assert_eq!(walked.files[0].size, 1);
-    assert_eq!(walked.files[0].path, root.0.join("show/a dir/z ü.bin"));
+    assert_eq!(walked.files[0].path, Path::new("show/a dir/z ü.bin"));
     assert_eq!(walked.empty_files, ["a dir/empty.bin"]);
     assert_eq!(walked.empty_dirs, ["nothing/inside"]);
 }
@@ -95,7 +100,7 @@ fn two_inputs_naming_one_file_are_refused() {
     write(&root.0, "a/x.bin", 2);
     let error = walk_inputs(&root.0, &[PathBuf::from("a"), PathBuf::from("a/x.bin")]).unwrap_err();
     assert!(
-        matches!(&error, WalkError::Overlap { path } if *path == root.0.join("a/x.bin")),
+        matches!(&error, WalkError::Overlap { path } if *path == Path::new("a/x.bin")),
         "{error:?}"
     );
     write(&root.0, "b/x.bin", 2);
@@ -177,7 +182,7 @@ fn a_control_character_in_a_name_is_cleaned() {
     let walked = walk_inputs(&root.0, std::slice::from_ref(&root.0)).unwrap();
     let names: Vec<&str> = walked.files.iter().map(|file| file.name.as_str()).collect();
     assert_eq!(names, ["bad_name.bin", "good.bin"]);
-    assert_eq!(walked.files[0].path, root.0.join("bad\u{1}name.bin"));
+    assert_eq!(walked.files[0].path, Path::new("bad\u{1}name.bin"));
 }
 
 #[cfg(unix)]
@@ -201,7 +206,7 @@ fn an_input_under_a_linked_folder_is_refused() {
     std::os::unix::fs::symlink(&other.0, root.0.join("linked")).unwrap();
     let error = walk_inputs(&root.0, &[PathBuf::from("linked/inner/movie.mkv")]).unwrap_err();
     assert!(
-        matches!(&error, WalkError::Symlink { path } if *path == root.0.join("linked")),
+        matches!(&error, WalkError::Symlink { path } if *path == Path::new("linked")),
         "{error:?}"
     );
 }
@@ -213,9 +218,9 @@ fn a_walked_file_opens_only_as_a_regular_file_of_its_size() {
     let root = dir();
     write(&root.0, "a.bin", 4);
     std::fs::create_dir_all(root.0.join("folder")).unwrap();
-    assert!(open_walked(&root.0.join("a.bin"), 4).is_ok());
+    assert!(open_walked(&LocalFiles::new(&root.0), Path::new("a.bin"), 4).is_ok());
     assert!(matches!(
-        open_walked(&root.0.join("a.bin"), 5),
+        open_walked(&LocalFiles::new(&root.0), Path::new("a.bin"), 5),
         Err(OpenWalkedError::SizeChanged { found: 4 })
     ));
     // Windows does not open a folder as a file at all.
@@ -225,7 +230,7 @@ fn a_walked_file_opens_only_as_a_regular_file_of_its_size() {
         std::io::ErrorKind::InvalidData
     };
     assert!(matches!(
-        open_walked(&root.0.join("folder"), 0),
+        open_walked(&LocalFiles::new(&root.0), Path::new("folder"), 0),
         Err(OpenWalkedError::Io(error)) if error.kind() == refused
     ));
 }

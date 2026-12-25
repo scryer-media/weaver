@@ -3,8 +3,11 @@
 
 import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
+import { leaveLayers } from "@/lib/android-back";
+import { androidApp } from "@/lib/android-bridge";
 import { formatSetupCode } from "@/lib/setup-code";
 import { claimSetupCode } from "@/lib/setup-fragment";
+import { offerSetupSignIn } from "@/lib/setup-sign-in";
 
 /**
  * First-run setup, shared by both interfaces' setup pages: the same choices,
@@ -51,31 +54,24 @@ export const ENV_PINNED_BIND_NOTE =
 export const MODES: Array<{
   id: AccessMode;
   title: string;
-  body: string;
 }> = [
   {
     id: "login_required",
     title: "Require login",
-    body: "Every browser signs in with a username and password, including on this machine.",
   },
   {
     id: "login_except_local",
     title: "Require login, except my local network",
-    body: "Browsers on your local network get in without signing in. Anything else — including the internet, if you ever expose Weaver — needs the login.",
   },
   {
     id: "no_login",
     title: "No login",
-    body: "No account at all. Weaver stays reachable only from this machine unless you widen its network access later.",
   },
 ];
 
 export const BIND_CHOICES = {
-  local: { title: "This machine only", body: "Reachable at localhost." },
-  network: {
-    title: "My network",
-    body: "Other machines on your network can reach Weaver. Takes effect after a restart.",
-  },
+  local: "This machine only",
+  network: "My network, after a restart",
 } as const;
 
 export const NO_LOGIN_NETWORK_WARNING =
@@ -165,7 +161,7 @@ async function reloadOnceAnswering(cancelled: () => boolean): Promise<boolean> {
       cache: "no-store",
     });
     if (!cancelled() && response.ok) {
-      window.location.reload();
+      leaveLayers(() => window.location.reload());
       return true;
     }
   } catch {
@@ -222,6 +218,7 @@ async function requestSetup(
     }
     if (authenticatedAccess) {
       await refreshSessionCookie();
+      offerSetupSignIn(androidApp());
     }
     if (payload.restartRequiredForBind) {
       return {

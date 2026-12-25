@@ -3,7 +3,6 @@
 
 use crate::operations::backup::OperationsBackupQueries;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
@@ -27,10 +26,15 @@ use crate::persistence::sql_runtime::{SqlConn, StoreDatastore};
 use crate::schema_migrations::{
     egress_quotas_v53, history_retention_v89, history_search_key_v88, networking_bandwidth_v94,
     proxy_dns_v125, proxy_resolver_v64, script_concurrency_v58, script_instances_v55,
-    server_limit_v92, unwanted_extensions_v56,
+    server_limit_v92, stored_forms_v200, unwanted_extensions_v56,
 };
 use weaver_server_base::security::RuntimeSecurityConfig;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
+use weaver_server_db::persistence::i2p::Settings as I2pSettings;
+use weaver_server_disk::store::{Disk, DiskCursor, Location, OpenMode};
+use weaver_server_rules_store::stop_restored_rules;
+
+mod i2p_names;
 
 pub const EXPORT_BATCH_SIZE: i64 = 1_000;
 const BLOB_MARKER_TYPE: &str = "__weaver_type";
@@ -38,7 +42,7 @@ const BLOB_MARKER_BASE64: &str = "base64";
 type NdjsonRow = Result<(usize, JsonMap<String, JsonValue>), StateError>;
 
 struct NdjsonRows {
-    reader: BufReader<File>,
+    reader: BufReader<DiskCursor>,
     display: String,
     line_number: usize,
     line: Vec<u8>,
@@ -236,7 +240,9 @@ impl LogicalBackupExportQueries for SqlDatabase {
     ) -> Result<LogicalBackupExport, StateError> {
         let staging = super::create_backup_temp_dir().map_err(db_err)?;
         let tables_dir = staging.path().join("tables");
-        std::fs::create_dir_all(&tables_dir).map_err(db_err)?;
+        Disk::local()
+            .create_dir_all_blocking(&Location::local(tables_dir.as_path()))
+            .map_err(db_err)?;
         let schema_version = self.schema_version()?;
         let datastore = self.datastore();
         let tables = match datastore {
@@ -530,7 +536,7 @@ async fn export_postgres_table(
 }
 
 struct ExportTableWriter {
-    writer: BufWriter<File>,
+    writer: BufWriter<DiskCursor>,
     hasher: blake3::Hasher,
     line: Vec<u8>,
     rows: u64,
@@ -539,7 +545,7 @@ struct ExportTableWriter {
 impl ExportTableWriter {
     fn new(path: &Path) -> Result<Self, StateError> {
         Ok(Self {
-            writer: BufWriter::new(File::create(path).map_err(db_err)?),
+            writer: BufWriter::new(open(path, OpenMode::Replace)?),
             hasher: blake3::Hasher::new(),
             line: Vec::with_capacity(16 * 1024),
             rows: 0,
@@ -945,6 +951,8 @@ async fn import_sqlite(
             )));
         }
         validate_sqlite_counts(&mut conn, &restored).await?;
+        restore_i2p_settings(&mut SqlConn::Sqlite(&mut conn)).await?;
+        stop_restored_rules(&mut SqlConn::Sqlite(&mut conn)).await?;
         move_older_bandwidth_cap(
             &mut SqlConn::Sqlite(&mut conn),
             source_schema_version,
@@ -965,7 +973,8 @@ async fn import_sqlite(
         store_dns_as_saved(&mut SqlConn::Sqlite(&mut conn)).await?;
         move_older_bandwidth_limits(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
         name_older_history_releases(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
-        trim_older_server_list(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await
+        trim_older_server_list(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
+        store_older_values_in_one_form(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await
     }
     .await;
     match result {
@@ -1051,6 +1060,8 @@ async fn import_postgres(
         ));
     }
     validate_postgres_counts(&mut tx, &restored).await?;
+    restore_i2p_settings(&mut SqlConn::Postgres(&mut tx)).await?;
+    stop_restored_rules(&mut SqlConn::Postgres(&mut tx)).await?;
     repair_postgres_sequences(&mut tx).await?;
     move_older_bandwidth_cap(
         &mut SqlConn::Postgres(&mut tx),
@@ -1072,7 +1083,22 @@ async fn import_postgres(
     move_older_bandwidth_limits(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     name_older_history_releases(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     trim_older_server_list(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
+    store_older_values_in_one_form(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     tx.commit().await.map_err(db_err)
+}
+
+async fn restore_i2p_settings(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
+    // Validate the original pair before removing it. A matching route key
+    // (e.g. System) does not establish ownership of the source host's IP.
+    // Clearing only the binding could silently opt the new host into discovery.
+    I2pSettings::validate_restored(conn).await?;
+    conn.execute(
+        "UPDATE i2p_router_settings SET public_route = NULL, public_endpoint = NULL, relaying = 0
+         WHERE id = 1 AND public_endpoint IS NOT NULL",
+        &[],
+    )
+    .await?;
+    Ok(())
 }
 
 // A bundle written before egresses kept download quotas can carry the
@@ -1256,6 +1282,13 @@ fn upgrade_older_row(
     {
         networking_bandwidth_v94::upgrade_egress_row(row);
     }
+    if table == "job_history"
+        && source_schema_version < stored_forms_v200::SCHEMA_VERSION
+        && let Some(class) = row.remove("failure_kind")
+    {
+        // The column's older name. The step below stores the cause of it.
+        row.insert("failure_cause".to_string(), class);
+    }
 }
 
 fn upgrade_older_columns(
@@ -1281,6 +1314,19 @@ async fn trim_older_server_list(
 ) -> Result<(), StateError> {
     if source_schema_version < server_limit_v92::SCHEMA_VERSION {
         server_limit_v92::trim_servers_to_limit(conn).await?;
+    }
+    Ok(())
+}
+
+// A bundle written before schema 200 can carry the older forms of the values
+// that migration rewrites. No migration runs over a restore, so the
+// step that rewrites them on an upgrade is run here instead.
+async fn store_older_values_in_one_form(
+    conn: &mut SqlConn<'_>,
+    source_schema_version: i64,
+) -> Result<(), StateError> {
+    if source_schema_version < stored_forms_v200::SCHEMA_VERSION {
+        stored_forms_v200::store_one_form(conn, chrono::Utc::now().timestamp()).await?;
     }
     Ok(())
 }
@@ -1352,6 +1398,9 @@ async fn import_sqlite_table(
     allow_older_catalog: bool,
     source_schema_version: i64,
 ) -> Result<(), StateError> {
+    if table == "i2p_name" {
+        return i2p_names::restore(&mut SqlConn::Sqlite(conn), path, source).await;
+    }
     let source_columns = upgrade_older_columns(table, source_schema_version, &source.columns);
     let target_columns = sqlite_import_column_info(conn, table).await?;
     let target = target_columns
@@ -1639,6 +1688,9 @@ async fn import_postgres_table(
     allow_older_catalog: bool,
     source_schema_version: i64,
 ) -> Result<(), StateError> {
+    if table == "i2p_name" {
+        return i2p_names::restore(&mut SqlConn::Postgres(tx), path, source).await;
+    }
     let source_columns = upgrade_older_columns(table, source_schema_version, &source.columns);
     let target = postgres_column_info(tx, table).await?;
     let target_names = target
@@ -1748,8 +1800,16 @@ async fn import_postgres_table(
     Ok(())
 }
 
+// A table's part of a backup, from its start.
+fn open(path: &Path, mode: OpenMode) -> Result<DiskCursor, StateError> {
+    let file = Disk::local()
+        .open_blocking(&Location::local(path), mode)
+        .map_err(db_err)?;
+    Ok(file.cursor(0))
+}
+
 fn read_ndjson_rows(path: &Path) -> Result<NdjsonRows, StateError> {
-    let file = File::open(path).map_err(db_err)?;
+    let file = open(path, OpenMode::Read)?;
     Ok(NdjsonRows {
         reader: BufReader::new(file),
         display: path.display().to_string(),
@@ -2038,7 +2098,7 @@ pub fn verify_table_parts(
             )));
         }
         let path = root.join("tables").join(format!("{table}.ndjson"));
-        let mut reader = BufReader::new(File::open(&path).map_err(db_err)?);
+        let mut reader = BufReader::new(open(&path, OpenMode::Read)?);
         let mut hasher = blake3::Hasher::new();
         let mut rows = 0_u64;
         let mut buffer = Vec::new();
@@ -2091,7 +2151,10 @@ where
     F: FnMut(JsonMap<String, JsonValue>) -> Result<(), StateError>,
 {
     let path = root.join("tables").join(format!("{table}.ndjson"));
-    if !path.exists() {
+    if !Disk::local()
+        .exists_blocking(&Location::local(path.as_path()))
+        .unwrap_or(false)
+    {
         return Ok(());
     }
     for row in read_ndjson_rows(&path)? {
@@ -2159,18 +2222,21 @@ pub fn append_table_objects(
         }
     }
     let path = root.join("tables").join(format!("{table}.ndjson"));
-    let mut file = OpenOptions::new()
-        .append(true)
-        .open(&path)
+    let file = Disk::local()
+        .open_blocking(&Location::local(path.as_path()), OpenMode::Existing)
         .map_err(db_err)?;
+    let end = file.len().map_err(db_err)?;
+    let mut file = file.cursor(end);
     for row in rows {
         serde_json::to_writer(&mut file, row).map_err(db_err)?;
         file.write_all(b"\n").map_err(db_err)?;
     }
-    file.flush().map_err(db_err)?;
-    file.sync_all().map_err(db_err)?;
+    file.file()
+        .sync()
+        .map_err(db_err)?
+        .noted(&Location::local(path.as_path()));
 
-    let mut source = File::open(&path).map_err(db_err)?;
+    let mut source = open(&path, OpenMode::Read)?;
     let mut hasher = blake3_scryer_media::Hasher::new();
     let mut buffer = vec![0_u8; 1 << 20];
     loop {
@@ -2258,11 +2324,11 @@ pub async fn validate_legacy_encryption_key(
             })?;
             for value in values {
                 crate::persistence::encryption::decrypt_value(key, &value)
-                    .map_err(StateError::Database)?;
+                    .map_err(StateError::from)?;
             }
             if let Some(sealed) = sealed {
                 crate::persistence::encryption::decrypt_bytes(key, &sealed)
-                    .map_err(StateError::Database)?;
+                    .map_err(StateError::from)?;
             }
         }
     }
@@ -2292,7 +2358,9 @@ pub async fn export_before_migrations_cancellable(
     use crate::persistence::database_target::DatabaseTarget;
     let staging = super::create_backup_temp_dir().map_err(db_err)?;
     let tables_dir = staging.path().join("tables");
-    std::fs::create_dir_all(&tables_dir).map_err(db_err)?;
+    Disk::local()
+        .create_dir_all_blocking(&Location::local(tables_dir.as_path()))
+        .map_err(db_err)?;
     let (source_engine, schema_version, tables) = match target {
         DatabaseTarget::PostgresUrl(url) => {
             let pool = sqlx::postgres::PgPoolOptions::new()
@@ -2411,6 +2479,132 @@ mod logical_reader_tests {
         assert!(error.to_string().contains("missing [servers]"));
     }
 
+    #[tokio::test]
+    async fn i2p_restore_requires_new_consent_for_an_explicit_relay_endpoint() {
+        use weaver_server_db::persistence::i2p::SqlRouterStore;
+
+        const TABLE: &str = "i2p_router_settings";
+        let db = Database::open_in_memory().unwrap();
+        let store = SqlRouterStore::new(db.datastore(), &EncryptionKey::generate()).unwrap();
+        let mut saved = I2pSettings {
+            listen_port: Some(17777),
+            ..Default::default()
+        };
+        saved.router.relay = Some(Default::default());
+        saved.automatic.tcp = false;
+        saved.router.limits.links = 91;
+        store.save_settings(&saved).await.unwrap();
+        let mut archive = db.export_logical_backup().unwrap();
+        let tables = archive.staging.path().join("tables");
+
+        // A relay configured for automatic discovery has no binding to drop.
+        db.import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap();
+        assert!(store.settings().await.unwrap() == saved);
+
+        // Restoring on the same route must not republish the old address
+        // or start discovering a replacement without an explicit opt-in.
+        let bound = rewrite_table_objects(archive.staging.path(), TABLE, |row| {
+            row.insert("public_route".into(), encode_blob(&[7; 32]));
+            row.insert("public_endpoint".into(), "192.0.2.1:17777".into());
+            Ok(())
+        })
+        .unwrap();
+        archive.tables.insert(TABLE.into(), bound);
+        db.import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap();
+        saved.router.relay = None;
+        assert!(store.settings().await.unwrap() == saved);
+
+        // The original binding must still pass validation before it is cleared.
+        let malformed = rewrite_table_objects(archive.staging.path(), TABLE, |row| {
+            row.insert("public_endpoint".into(), "invalid".into());
+            Ok(())
+        })
+        .unwrap();
+        archive.tables.insert(TABLE.into(), malformed);
+        let error = db
+            .import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            StateError::I2p(weaver_server_db::persistence::i2p::I2pFault::Refused)
+        ));
+        assert!(store.settings().await.unwrap() == saved);
+    }
+
+    // A restore resets what each rule matched, so an enabled rule comes back
+    // as a dry run and asks to be confirmed again. The others are as they were.
+    #[test]
+    fn an_enabled_rule_is_restored_as_a_dry_run() {
+        use weaver_server_rules_store::{
+            Candidate, CandidateState, Confirmed, DryRunReason, JobId, RuleFamily, RuleMode,
+            RuleRow, RulesStore,
+        };
+
+        let source = RulesStore::new(Database::open_in_memory().unwrap());
+        let add = |name: &str| {
+            let rego = format!("package {name}");
+            source
+                .create_rule(name, RuleFamily::Job, rego, [7; 32], None, 5, 60, 1)
+                .unwrap()
+        };
+        let enabled = add("enabled");
+        let confirmed = Confirmed {
+            revision: enabled.revision,
+            count: 1,
+        };
+        let enabled = source
+            .set_mode(enabled.id, RuleMode::Enabled, None, Some(confirmed), 2)
+            .unwrap();
+        let off = add("off");
+        let off = source
+            .set_mode(off.id, RuleMode::Disabled, None, None, 2)
+            .unwrap();
+        let edited = add("edited");
+        let edited = source
+            .set_mode(
+                edited.id,
+                RuleMode::DryRun,
+                Some(DryRunReason::Edited),
+                None,
+                2,
+            )
+            .unwrap();
+        source
+            .put_candidates(&[Candidate {
+                rule_id: enabled.id,
+                job_id: JobId(1),
+                revision: enabled.revision,
+                state: CandidateState::Acted,
+                first_match_ms: 1,
+                due_ms: None,
+            }])
+            .unwrap();
+        let archive = source.database().export_logical_backup().unwrap();
+        let tables = archive.staging.path().join("tables");
+        assert_eq!(archive.tables["rules"].rows, 3);
+        assert!(!archive.tables.contains_key("rule_candidates"));
+
+        let target = RulesStore::new(Database::open_in_memory().unwrap());
+        target
+            .database()
+            .import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap();
+        let stopped = RuleRow {
+            mode: RuleMode::DryRun,
+            dry_run_reason: Some(DryRunReason::Restored),
+            confirmed: None,
+            ..enabled.clone()
+        };
+        assert_eq!(target.rules().unwrap(), [stopped, off, edited]);
+        assert_eq!(
+            target.current_source(enabled.id).unwrap(),
+            source.current_source(enabled.id).unwrap()
+        );
+        assert_eq!(target.candidate_counts().unwrap(), []);
+    }
+
     #[test]
     fn older_bundle_restores_despite_retired_and_newer_tables() {
         let source = Database::open_in_memory().unwrap();
@@ -2503,8 +2697,12 @@ mod logical_reader_tests {
             .import_logical_backup(&tables, &archive.tables, archive.schema_version)
             .unwrap_err();
         assert_eq!(
-            error.refusal().map(|refusal| refusal.code),
-            Some(crate::proxies::NetworkRefusal::ProxyDnsServerInvalid.code())
+            error.refusal().map(|refusal| refusal.code.as_str()),
+            Some(
+                crate::proxies::NetworkRefusal::ProxyDnsServerInvalid
+                    .code()
+                    .as_str()
+            )
         );
         assert!(target.list_proxy_profiles().unwrap().is_empty());
     }
@@ -2533,10 +2731,42 @@ mod logical_reader_tests {
             .import_logical_backup(&tables, &archive.tables, archive.schema_version)
             .unwrap_err();
         assert_eq!(
-            error.refusal().map(|refusal| refusal.code),
-            Some(crate::proxies::NetworkRefusal::ProxyDnsServerDuplicate.code())
+            error.refusal().map(|refusal| refusal.code.as_str()),
+            Some(
+                crate::proxies::NetworkRefusal::ProxyDnsServerDuplicate
+                    .code()
+                    .as_str()
+            )
         );
         assert!(target.list_proxy_profiles().unwrap().is_empty());
+    }
+
+    // A share comes back whole, its password sealed in the bundle.
+    #[test]
+    fn a_share_and_its_password_survive_a_logical_backup() {
+        use crate::shares::{ShareConfig, SharesPersistenceQueries};
+        let key = EncryptionKey::generate();
+        let mut source = Database::open_in_memory().unwrap();
+        source.set_encryption_key(key.clone());
+        source
+            .insert_share(&ShareConfig {
+                name: "nas".into(),
+                host: "nas.invalid".into(),
+                share: "media".into(),
+                username: "media-writer".into(),
+                password: Some("private-password".into()),
+                ..ShareConfig::default()
+            })
+            .unwrap();
+        let archive = source.export_logical_backup().unwrap();
+        let tables = archive.staging.path().join("tables");
+        let mut target = Database::open_in_memory().unwrap();
+        target.set_encryption_key(key);
+        target
+            .import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap();
+        assert_eq!(target.list_shares().unwrap(), source.list_shares().unwrap());
+        assert_eq!(target.list_shares().unwrap().len(), 1);
     }
 
     // Ten listed servers, the most a save takes, over each wire.
@@ -2836,11 +3066,9 @@ mod logical_reader_tests {
         }
         // The wiring as the build before instances saved it.
         let source = Database::open_in_memory().unwrap();
-        let sealed = crate::persistence::encryption::encrypt_value(
-            source.encryption_key().unwrap(),
-            "carried",
-        )
-        .unwrap();
+        let sealed =
+            crate::persistence::encryption::seal_value(source.encryption_key().unwrap(), "carried")
+                .unwrap();
         for (key, value) in [
             (
                 "post_processing.script_directory.v1",
@@ -3263,6 +3491,7 @@ mod logical_reader_tests {
     #[test]
     fn an_archived_entry_and_a_download_summary_round_trip_through_a_bundle() {
         use crate::history::output_files::{OutputFile, OutputFileListing};
+        use crate::history::queries::SentFiles;
         use crate::jobs::download_summary::{DOWNLOAD_SUMMARY_VERSION, DownloadSummary, Layout};
         use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
         use crate::{JobHistoryRow, JobId};
@@ -3270,10 +3499,13 @@ mod logical_reader_tests {
         let source = Database::open_in_memory().unwrap();
         source
             .insert_job_history(&JobHistoryRow {
+                output_share: None,
+                failure: None,
                 job_id: 77,
                 job_hash: None,
                 name: "lantern".into(),
-                status: "complete".into(),
+                status: crate::jobs::model::HistoryStatus::Complete,
+                failure_cause: None,
                 error_message: None,
                 total_bytes: 30,
                 downloaded_bytes: 30,
@@ -3301,17 +3533,21 @@ mod logical_reader_tests {
         let datastore = source.datastore();
         source
             .run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "test_history_summary", |tx| {
-                    let json = json.clone();
-                    Box::pin(async move {
-                        tx.execute(
-                            "UPDATE job_history SET download_summary = {} WHERE job_id = 77",
-                            &[SqlArg::Text(json)],
-                        )
-                        .await?;
-                        Ok(())
-                    })
-                })
+                SqlRuntime::run_in_transaction(
+                    &datastore,
+                    weaver_server_db::persistence::WriteLabel::Test,
+                    |tx| {
+                        let json = json.clone();
+                        Box::pin(async move {
+                            tx.execute(
+                                "UPDATE job_history SET download_summary = {} WHERE job_id = 77",
+                                &[SqlArg::Text(json)],
+                            )
+                            .await?;
+                            Ok(())
+                        })
+                    },
+                )
                 .await
             })
             .unwrap();
@@ -3338,9 +3574,26 @@ mod logical_reader_tests {
             .stamp_history_archived(&[JobId(77)], 1_800_000_000)
             .unwrap();
 
+        source
+            .run_sql_blocking_read({
+                let datastore = source.datastore();
+                async move {
+                    SqlRuntime::execute(
+                        datastore.write_exec(),
+                        "INSERT INTO job_sent_files (job_id, ordinal, rel_path, size_bytes)
+                         VALUES (77, 0, 'Sample/sample.mkv', 6), (77, 1, 'lantern.mkv', 20)",
+                        &[],
+                    )
+                    .await?;
+                    Ok(())
+                }
+            })
+            .unwrap();
+
         let archive = source.export_logical_backup().unwrap();
         let tables = archive.staging.path().join("tables");
         assert_eq!(archive.tables["job_history_archived_files"].rows, 2);
+        assert_eq!(archive.tables["job_sent_files"].rows, 2);
 
         let target = Database::open_in_memory().unwrap();
         target
@@ -3361,6 +3614,12 @@ mod logical_reader_tests {
         assert_eq!(
             target.list_archived_history_files(77, 0, 10).unwrap().len(),
             2
+        );
+        let sent = target.list_sent_files(77, SentFiles::All, 0, 10).unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent,
+            source.list_sent_files(77, SentFiles::All, 0, 10).unwrap()
         );
         assert_eq!(
             target.history_download_summary(JobId(77)).unwrap(),

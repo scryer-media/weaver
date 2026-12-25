@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import {
+  Fragment,
   useEffect,
   useId,
   useRef,
@@ -9,11 +10,15 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
 import { usePasswordManagerIgnore } from "@/lib/password-manager";
+import { menuMargin } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
+import { Eyebrow } from "./chrome";
 import { Icon, type IconName } from "./icons";
 import { Menu, MenuCheckItem, MenuItem } from "./Menu";
+import { onTv } from "./tv-frame";
 import { testIds } from "@/next/testids";
 
 /* ------------------------------------------------------------------ buttons */
@@ -91,6 +96,7 @@ export function SecondaryButton({
   testId,
   menuOpen,
   expanded,
+  ref,
 }: {
   children: ReactNode;
   /** A leading icon, named by the action. */
@@ -106,10 +112,12 @@ export function SecondaryButton({
   menuOpen?: boolean;
   /** Set when the button slides a part of the page open: whether it is open. */
   expanded?: boolean;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   const triggersMenu = menuOpen !== undefined;
   return (
     <button
+      ref={ref}
       type="button"
       data-testid={testId}
       data-wv-menu-trigger={triggersMenu ? "" : undefined}
@@ -478,7 +486,13 @@ export function Select<T extends string>({
   testId,
 }: {
   value: T;
-  options: readonly { value: T; label: string; icon?: ReactNode }[];
+  /** Options that share a `group` sit together under its name. */
+  options: readonly {
+    value: T;
+    label: string;
+    icon?: ReactNode;
+    group?: string;
+  }[];
   onChange: (next: T) => void;
   label: string;
   /** What the trigger says while the value is none of the options. */
@@ -545,23 +559,30 @@ export function Select<T extends string>({
         className={cn("fixed overflow-y-auto", menuClassName)}
         style={placement ?? undefined}
       >
-        {options.map((option) => (
-          <MenuItem
-            key={option.value}
-            selected={option.value === value}
-            testId={
-              testId === undefined
-                ? undefined
-                : testIds.option(testId, option.value)
-            }
-            onSelect={() => {
-              onChange(option.value);
-              setPlacement(null);
-            }}
-          >
-            {option.icon}
-            <span className="truncate">{option.label}</span>
-          </MenuItem>
+        {options.map((option, index) => (
+          <Fragment key={option.value}>
+            {option.group === undefined ||
+            option.group === options[index - 1]?.group ? null : (
+              <Eyebrow tone="rail" className="px-3 pt-3 pb-1 wv-touch:px-4">
+                {option.group}
+              </Eyebrow>
+            )}
+            <MenuItem
+              selected={option.value === value}
+              testId={
+                testId === undefined
+                  ? undefined
+                  : testIds.option(testId, option.value)
+              }
+              onSelect={() => {
+                onChange(option.value);
+                setPlacement(null);
+              }}
+            >
+              {option.icon}
+              <span className="truncate">{option.label}</span>
+            </MenuItem>
+          </Fragment>
         ))}
       </Menu>
     </div>
@@ -672,9 +693,9 @@ export function MultiSelect<T extends string>({
  * The open state of a dropdown whose menu is pinned to the viewport under its
  * trigger: where the menu sits while it is open, and null while it is shut.
  */
-function usePinnedMenu() {
+export function usePinnedMenu<T extends HTMLElement = HTMLButtonElement>() {
   const [placement, setPlacement] = useState<MenuPlacement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<T>(null);
   const open = placement !== null;
 
   useEffect(() => {
@@ -684,18 +705,34 @@ function usePinnedMenu() {
     // Pinned to the viewport, the menu would drift off its trigger as anything
     // under it scrolls, so it follows — except when the scroll is its own list.
     const follow = (event: Event) => {
-      if ((event.target as Element | null)?.closest?.('[role="menu"]')) {
+      if (
+        (event.target as Partial<Element> | null)?.closest?.(
+          '[role="menu"], [role="listbox"]',
+        )
+      ) {
         return;
       }
       if (triggerRef.current) {
         setPlacement(placeMenu(triggerRef.current));
       }
     };
+    // An on-screen keyboard moves the sheet the trigger is in, which has been
+    // drawn in its new place by the next frame.
+    let frame = 0;
+    const settle = (event: Event) => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => follow(event));
+    };
     window.addEventListener("scroll", follow, true);
     window.addEventListener("resize", follow);
+    window.visualViewport?.addEventListener("resize", settle);
+    window.visualViewport?.addEventListener("scroll", settle);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("scroll", follow, true);
       window.removeEventListener("resize", follow);
+      window.visualViewport?.removeEventListener("resize", settle);
+      window.visualViewport?.removeEventListener("scroll", settle);
     };
   }, [open]);
 
@@ -707,6 +744,7 @@ interface MenuPlacement {
   bottom?: number;
   right: number;
   minWidth: number;
+  maxWidth: number;
   maxHeight: number;
 }
 
@@ -718,30 +756,47 @@ const MENU_MARGIN = 8;
 /**
  * Where a Select's menu goes: right-aligned under its trigger and at least as
  * wide, or above it when the window runs out below and there is more room up.
+ * What an on-screen keyboard covers is no room.
  */
-function placeMenu(trigger: HTMLElement): MenuPlacement {
+export function placeMenu(trigger: HTMLElement): MenuPlacement {
   const rect = trigger.getBoundingClientRect();
   const viewport = document.documentElement;
   const right = viewport.clientWidth - rect.right;
-  const below = viewport.clientHeight - rect.bottom - MENU_GAP - MENU_MARGIN;
-  const above = rect.top - MENU_GAP - MENU_MARGIN;
+  const margin = menuMargin(MENU_MARGIN);
+  const maxWidth = rect.right - margin;
+  const seen = window.visualViewport;
+  const top = seen?.offsetTop ?? 0;
+  const bottom = Math.min(
+    viewport.clientHeight,
+    seen ? seen.offsetTop + seen.height : Infinity,
+  );
+  const below = bottom - rect.bottom - MENU_GAP - margin;
+  const above = rect.top - top - MENU_GAP - margin;
+  // Beside what is drawn larger, a menu is placed in pixels as large.
+  const own = 1 / (trigger.currentCSSZoom ?? 1);
+  const sides = {
+    right: right * own,
+    minWidth: rect.width * own,
+    maxWidth: maxWidth * own,
+  };
   if (below < 160 && above > below) {
     return {
-      bottom: viewport.clientHeight - rect.top + MENU_GAP,
-      right,
-      minWidth: rect.width,
-      maxHeight: Math.min(MENU_MAX_HEIGHT, above),
+      ...sides,
+      bottom: (viewport.clientHeight - rect.top + MENU_GAP) * own,
+      maxHeight: Math.min(MENU_MAX_HEIGHT, above * own),
     };
   }
   return {
-    top: rect.bottom + MENU_GAP,
-    right,
-    minWidth: rect.width,
-    maxHeight: Math.min(MENU_MAX_HEIGHT, below),
+    ...sides,
+    top: (rect.bottom + MENU_GAP) * own,
+    maxHeight: Math.min(MENU_MAX_HEIGHT, below * own),
   };
 }
 
 /* --------------------------------------------------------------- text input */
+
+/** The edge of a field holding something that was refused. */
+const INVALID = "!border-wv-error";
 
 export function TextField({
   value,
@@ -753,6 +808,7 @@ export function TextField({
   type = "text",
   onBlur,
   onFocus,
+  onClick,
   onKeyDown,
   ref,
   id,
@@ -760,6 +816,9 @@ export function TextField({
   autoFocus,
   secret,
   list,
+  inputMode,
+  combobox,
+  invalid,
   testId,
 }: {
   value: string;
@@ -771,15 +830,22 @@ export function TextField({
   type?: "text" | "password" | "url";
   /** The id of a `<datalist>` of suggestions; the field then reads as a combobox. */
   list?: string;
+  /** The keyboard a phone shows for the field. */
+  inputMode?: "numeric";
+  /** The list of suggestions under a `Combobox`'s field, and the one marked in it. */
+  combobox?: { open: boolean; listId: string; activeId: string | undefined };
   /** Keep password managers out. Defaults to on for a password that is not the Weaver login. */
   secret?: boolean;
   onBlur?: () => void;
-  onFocus?: () => void;
+  onFocus?: (event: React.FocusEvent<HTMLInputElement>) => void;
+  onClick?: (event: React.MouseEvent<HTMLInputElement>) => void;
   onKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
   ref?: Ref<HTMLInputElement>;
   id?: string;
   autoComplete?: string;
   autoFocus?: boolean;
+  /** Marks what is typed as refused. */
+  invalid?: boolean;
   testId?: string;
 }) {
   const ignore = usePasswordManagerIgnore({ secret, type, autoComplete });
@@ -789,21 +855,38 @@ export function TextField({
       id={id}
       data-testid={testId}
       autoComplete={autoComplete}
+      // Hosts, user names and paths are kept as they are typed.
+      autoCapitalize="none"
+      autoCorrect="off"
       {...ignore}
       autoFocus={autoFocus}
       type={type}
       list={list}
+      inputMode={inputMode}
+      {...(combobox === undefined
+        ? {}
+        : {
+            role: "combobox",
+            "aria-autocomplete": "list" as const,
+            "aria-expanded": combobox.open,
+            "aria-controls": combobox.open ? combobox.listId : undefined,
+            "aria-activedescendant": combobox.activeId,
+            "data-wv-menu-trigger": "",
+          })}
       aria-label={label}
+      aria-invalid={invalid || undefined}
       placeholder={placeholder}
       value={value}
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       onFocus={onFocus}
+      onClick={onClick}
       onKeyDown={onKeyDown}
       className={cn(
         "h-[34px] border border-wv-control bg-wv-input px-3 text-wv-fg outline-none focus:border-wv-control-focus wv-touch:px-4",
         mono ? "font-wv-mono text-[12px]" : "text-[13px]",
         PHONE_FIELD,
+        invalid && INVALID,
         className,
       )}
     />
@@ -856,6 +939,13 @@ export function Slider({
 
 /* --------------------------------------------------------------- number box */
 
+/** The unit beside a number, or `zeroUnit` for a 0 that means no limit. */
+export const numberUnit = (
+  value: number,
+  unit: string,
+  zeroUnit: string | undefined,
+): string => (value === 0 && zeroUnit !== undefined ? zeroUnit : unit);
+
 /**
  * A number box, whole unless `precision` asks for decimal places.
  *
@@ -875,6 +965,7 @@ export function NumberField({
   max,
   step = 1,
   suffix,
+  zeroSuffix,
   className,
   disabled,
   precision = 0,
@@ -888,6 +979,8 @@ export function NumberField({
   max?: number;
   step?: number;
   suffix?: string;
+  /** What stands for the unit while the box holds 0. */
+  zeroSuffix?: string;
   className?: string;
   disabled?: boolean;
   /** Decimal places the committed value keeps. */
@@ -908,7 +1001,8 @@ export function NumberField({
     let next = Math.round(parsed * scale) / scale;
     if (min !== undefined) next = Math.max(min, next);
     if (max !== undefined) next = Math.min(max, next);
-    onChange(next);
+    // Leaving the field as it was is no edit.
+    if (next !== value) onChange(next);
     setDraft(null);
   };
 
@@ -962,7 +1056,9 @@ export function NumberField({
             narrow ? "pl-0.5" : "pl-2",
           )}
         >
-          {suffix}
+          {draft?.trim() === ""
+            ? suffix
+            : numberUnit(Number(draft ?? value), suffix, zeroSuffix)}
         </span>
       )}
     </label>
@@ -980,7 +1076,10 @@ export function TextArea({
   rows = 3,
   className,
   secret,
+  disabled,
   onBlur,
+  ref,
+  invalid,
   testId,
 }: {
   value: string;
@@ -989,24 +1088,36 @@ export function TextArea({
   placeholder?: string;
   rows?: number;
   className?: string;
+  disabled?: boolean;
   /** Keep password managers out, for key material. */
   secret?: boolean;
   onBlur?: () => void;
+  ref?: Ref<HTMLTextAreaElement>;
+  /** Marks what is typed as refused. */
+  invalid?: boolean;
   testId?: string;
 }) {
   const ignore = usePasswordManagerIgnore({ secret, type: "textarea" });
   return (
     <textarea
+      ref={ref}
       {...ignore}
+      autoCapitalize="none"
+      autoCorrect="off"
       data-testid={testId}
       aria-label={label}
+      aria-invalid={invalid || undefined}
       placeholder={placeholder}
+      disabled={disabled}
       rows={rows}
       value={value}
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       className={cn(
-        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        "w-[268px] max-w-full border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus disabled:text-wv-disabled wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        // The grip is for a mouse.
+        onTv() ? "resize-none" : "resize-y",
+        invalid && INVALID,
         className,
       )}
     />
@@ -1033,6 +1144,8 @@ export function TimeField({
   testId?: string;
 }) {
   const ignore = usePasswordManagerIgnore({ type: "time" });
+  if (androidApp() === "tv")
+    return <ClockSelects {...{ value, onChange, label, testId }} />;
   return (
     <input
       {...ignore}
@@ -1047,5 +1160,55 @@ export function TimeField({
         className,
       )}
     />
+  );
+}
+
+const HOURS = clockOptions(24);
+const MINUTES = clockOptions(60);
+
+function clockOptions(count: number) {
+  return Array.from({ length: count }, (_, at) => {
+    const value = String(at).padStart(2, "0");
+    return { value, label: value };
+  });
+}
+
+/** The clock as two lists: the picker a TV has of its own is a dial to touch. */
+function ClockSelects({
+  value,
+  onChange,
+  label,
+  testId,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  label: string;
+  testId?: string;
+}) {
+  const [hour = "", minute = ""] = value.split(":");
+  const names = new Intl.DisplayNames(document.documentElement.lang || "en", {
+    type: "dateTimeField",
+  });
+  const shared = { className: "min-w-0 font-wv-mono", placeholder: "--" };
+  return (
+    <div role="group" aria-label={label} className="flex items-center gap-2">
+      <Select
+        {...shared}
+        testId={testId}
+        label={names.of("hour") ?? label}
+        value={hour}
+        options={HOURS}
+        onChange={(next) => onChange(`${next}:${minute || "00"}`)}
+      />
+      <span aria-hidden>:</span>
+      <Select
+        {...shared}
+        testId={testId === undefined ? undefined : testIds.minute(testId)}
+        label={names.of("minute") ?? label}
+        value={minute}
+        options={MINUTES}
+        onChange={(next) => onChange(`${hour || "00"}:${next}`)}
+      />
+    </div>
   );
 }

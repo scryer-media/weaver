@@ -79,6 +79,7 @@ pub mod queue_fixture;
 pub mod queue_scale_fixture;
 pub mod rename_fixture;
 pub mod script_fixture;
+pub mod share_send_fixture;
 pub mod stall_fixture;
 pub mod stall_liveness_fixture;
 pub mod terminal_fixture;
@@ -98,16 +99,20 @@ impl Pipeline {
             self.db.create_active_job(&crate::ActiveJob {
                 job_id: id,
                 nzb_hash: request.job_hash,
-                nzb_path: request.working_dir.join("restore-fixture.nzb"),
+                nzb_path: request
+                    .working_dir
+                    .join("restore-fixture.nzb")
+                    .into_local()
+                    .unwrap(),
                 nzb_zstd: sample_nzb_zstd(),
                 output_dir: request.working_dir.clone(),
                 created_at: 0,
                 category: request.spec.category.clone(),
                 metadata: request.spec.metadata.to_vec(),
-                status: "queued",
-                download_state: "queued",
-                post_state: "idle",
-                run_state: "active",
+                status: crate::jobs::model::ActiveStatus::Queued,
+                download_state: crate::jobs::model::DownloadState::Queued,
+                post_state: crate::jobs::model::PostState::Idle,
+                run_state: crate::jobs::model::RunState::Active,
                 paused_resume_status: None,
                 paused_resume_download_state: None,
                 paused_resume_post_state: None,
@@ -223,8 +228,8 @@ impl TestHarness {
             16 * 1024 * 1024,
             profile,
             data_dir.clone(),
-            intermediate_dir,
-            complete_dir,
+            Location::local(intermediate_dir),
+            Location::local(complete_dir),
             total_connections,
             4,
             vec![],
@@ -383,7 +388,7 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
         delivery_left_behind: Vec::new(),
         delivery_source: None,
         delivery_recovery_named: None,
-        working_dir,
+        working_dir: Location::local(working_dir),
         downloaded_bytes: 0,
         checkpointed_download_bytes: 0,
         restored_download_floor_bytes: 0,
@@ -403,10 +408,14 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
 
 pub fn finished_job_info(job_id: JobId) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: Some([0; 32]),
         name: format!("finished-{}", job_id.0),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -424,6 +433,8 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -446,15 +457,18 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
 pub fn history_row_with_output_dir(
     job_id: JobId,
     name: &str,
-    status: &str,
+    status: crate::jobs::model::HistoryStatus,
     output_dir: PathBuf,
 ) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: None,
         name: name.to_string(),
-        status: status.to_string(),
+        status,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1024,
         downloaded_bytes: 1024,
@@ -615,30 +629,58 @@ pub async fn new_direct_pipeline_at_roots(
         backlog_base_bytes,
         total_connections,
         direct_store,
-        SystemProfile {
-            cpu: CpuProfile {
-                physical_cores: 4,
-                logical_cores: 4,
-                simd: SimdSupport::default(),
-                cgroup_limit: None,
-            },
-            memory: MemoryProfile {
-                total_bytes: 8 * 1024 * 1024 * 1024,
-                available_bytes: 8 * 1024 * 1024 * 1024,
-                cgroup_limit: None,
-                guessed: false,
-            },
-            disk: DiskProfile {
-                storage_class: StorageClass::Ssd,
-                filesystem: FilesystemType::Apfs,
-                sequential_write_mbps: 1000.0,
-                random_read_iops: 50_000.0,
-                same_filesystem: true,
-            },
-        },
+        four_core_machine(),
         false,
     )
     .await
+}
+
+// [`new_direct_pipeline_with_backlog`], started with `bandwidth` as its saved
+// global limits.
+pub async fn new_direct_pipeline_with_saved_limits(
+    temp_dir: &TempDir,
+    backlog_base_bytes: usize,
+    total_connections: usize,
+    bandwidth: crate::proxies::Bandwidth,
+) -> (Pipeline, PathBuf, PathBuf) {
+    new_direct_pipeline_configured(
+        DirectRoots {
+            data: temp_dir.path().join("data"),
+            intermediate: temp_dir.path().join("intermediate"),
+            complete: temp_dir.path().join("complete"),
+            db: temp_dir.path().join("weaver.db"),
+        },
+        backlog_base_bytes,
+        total_connections,
+        None,
+        four_core_machine(),
+        |config| config.bandwidth = bandwidth,
+    )
+    .await
+}
+
+fn four_core_machine() -> SystemProfile {
+    SystemProfile {
+        cpu: CpuProfile {
+            physical_cores: 4,
+            logical_cores: 4,
+            simd: SimdSupport::default(),
+            cgroup_limit: None,
+        },
+        memory: MemoryProfile {
+            total_bytes: 8 * 1024 * 1024 * 1024,
+            available_bytes: 8 * 1024 * 1024 * 1024,
+            cgroup_limit: None,
+            guessed: false,
+        },
+        disk: DiskProfile {
+            storage_class: StorageClass::Ssd,
+            filesystem: FilesystemType::Apfs,
+            sequential_write_mbps: 1000.0,
+            random_read_iops: 50_000.0,
+            same_filesystem: true,
+        },
+    }
 }
 
 // [`new_direct_pipeline_at_roots`] on a machine the test describes, for the
@@ -655,6 +697,45 @@ pub async fn new_direct_pipeline_on_machine(
     profile: SystemProfile,
     webrtc: bool,
 ) -> (Pipeline, PathBuf, PathBuf) {
+    new_direct_pipeline_configured(
+        DirectRoots {
+            data: data_dir,
+            intermediate: intermediate_dir,
+            complete: complete_dir,
+            db: db_path,
+        },
+        backlog_base_bytes,
+        total_connections,
+        direct_store,
+        profile,
+        |config| config.torrent.webrtc = webrtc,
+    )
+    .await
+}
+
+// Where a direct pipeline keeps its files and its database.
+struct DirectRoots {
+    data: PathBuf,
+    intermediate: PathBuf,
+    complete: PathBuf,
+    db: PathBuf,
+}
+
+// Every direct pipeline here is built by this one: `configure` edits the
+// saved settings the pipeline starts from.
+async fn new_direct_pipeline_configured(
+    DirectRoots {
+        data: data_dir,
+        intermediate: intermediate_dir,
+        complete: complete_dir,
+        db: db_path,
+    }: DirectRoots,
+    backlog_base_bytes: usize,
+    total_connections: usize,
+    direct_store: Option<crate::settings::DirectStoreOverrides>,
+    profile: SystemProfile,
+    configure: impl FnOnce(&mut Config),
+) -> (Pipeline, PathBuf, PathBuf) {
     let mut db = Database::open(&db_path).unwrap();
     // Jobs added through the handle persist their archive password, which
     // needs a key, exactly as a running server has one.
@@ -663,13 +744,10 @@ pub async fn new_direct_pipeline_on_machine(
     // A drained fixture can page its holds regardless of host disk headroom.
     // Keep any explicit reserve supplied by the scenario.
     direct_store.holds_disk_reserve_bytes.get_or_insert(1);
-    let config: SharedConfig = Arc::new(RwLock::new(Config {
+    let mut config = Config {
         upload_cap: None,
         seeding: None,
-        torrent: crate::settings::TorrentConfig {
-            webrtc,
-            ..Default::default()
-        },
+        torrent: Default::default(),
         posting: Default::default(),
         data_dir: data_dir.display().to_string(),
         hardware_profile: None,
@@ -695,7 +773,9 @@ pub async fn new_direct_pipeline_on_machine(
         }),
         metrics: Default::default(),
         config_path: None,
-    }));
+    };
+    configure(&mut config);
+    let config: SharedConfig = Arc::new(RwLock::new(config));
 
     let (event_tx, _) = broadcast::channel::<PipelineEvent>(1024);
     let shared_state = SharedPipelineState::new(PipelineMetrics::new(), vec![]);
@@ -729,8 +809,8 @@ pub async fn new_direct_pipeline_on_machine(
         backlog_base_bytes,
         profile,
         data_dir,
-        intermediate_dir.clone(),
-        complete_dir.clone(),
+        Location::from_text(&intermediate_dir.display().to_string()),
+        Location::from_text(&complete_dir.display().to_string()),
         total_connections,
         4,
         vec![],
@@ -1881,16 +1961,16 @@ pub async fn insert_active_job_with_persisted_nzb_named(
         .create_active_job(&crate::ActiveJob {
             job_id,
             nzb_hash: [0; 32],
-            nzb_path: working_dir.join(&nzb_file_name),
+            nzb_path: working_dir.join(&nzb_file_name).into_local().unwrap(),
             nzb_zstd,
             output_dir: working_dir.clone(),
             created_at: 0,
             category: spec.category.clone(),
             metadata: spec.metadata.to_vec(),
-            status: "downloading",
-            download_state: "downloading",
-            post_state: "idle",
-            run_state: "active",
+            status: crate::jobs::model::ActiveStatus::Downloading,
+            download_state: crate::jobs::model::DownloadState::Downloading,
+            post_state: crate::jobs::model::PostState::Idle,
+            run_state: crate::jobs::model::RunState::Active,
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
@@ -1952,11 +2032,11 @@ pub async fn insert_active_job_with_persisted_nzb_named(
         Default::default(),
         None,
         Vec::new(),
-        &[],
+        &Default::default(),
     );
     pipeline.job_order.push(job_id);
     pipeline.report_all_for_test();
-    working_dir
+    working_dir.into_local().unwrap()
 }
 
 // A job of one plain file, `filename`, whose one article carries all of

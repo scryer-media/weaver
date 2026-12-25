@@ -11,9 +11,11 @@ use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_base::operations::instrumentation::PipelinePhase;
 use weaver_server_base::runtime::backlog_sizing::{at_most, backlog_memory_ceiling_bytes};
+use weaver_server_base::runtime::hardware_profile::AndroidMemory;
 use weaver_server_base::runtime::shutdown_steps::{
     bounded_shutdown_step, waited_shutdown_step, waited_shutdown_write,
 };
+use weaver_server_disk::store::{Disk, Location};
 
 const UU_SPOOL_MIN_BYTES: usize = 64 * 1024 * 1024;
 const UU_SPOOL_MAX_BYTES: u64 = 4 << 30;
@@ -84,8 +86,8 @@ impl Pipeline {
         backlog_base_bytes: usize,
         profile: SystemProfile,
         data_dir: PathBuf,
-        intermediate_dir: PathBuf,
-        complete_dir: PathBuf,
+        intermediate_dir: Location,
+        complete_dir: Location,
         total_connections: usize,
         write_buf_max_pending: usize,
         mut initial_history: Vec<JobInfo>,
@@ -106,34 +108,40 @@ impl Pipeline {
             backlog_base_bytes,
             write_backlog_budget_bytes,
         );
-        let (hardware_profile, webrtc, hold_settings, propagation_delay) = {
+        let (
+            hardware_profile,
+            webrtc,
+            profile_tuning,
+            hold_settings,
+            propagation_delay,
+            configured_bandwidth,
+        ) = {
             let cfg = config.read().await;
             // An install that never chose one — every upgraded install — runs
             // the profile this machine is recommended. A saved choice the
             // machine can no longer honour falls back the same way.
-            let hardware_profile = cfg
-                .hardware_profile
-                .filter(|chosen| chosen.unmet_requirement(&profile).is_none())
-                .unwrap_or_else(|| crate::runtime::HardwareProfile::recommended(&profile));
+            let hardware_profile =
+                crate::runtime::HardwareProfile::resolve(cfg.hardware_profile, &profile);
             // WebRTC's memory is counted while the saved setting is on.
             let webrtc = cfg.torrent.webrtc;
+            let tuning =
+                super::hardware_profile::tune(&shared_state, hardware_profile, &profile, webrtc);
             // The resident holds default is sized once, under the profile in
             // force at startup, and every hold setting is resolved once and
             // held for the life of the pipeline.
-            let resident_default_cap = hardware_profile
-                .tuning(&profile, webrtc)
-                .direct_store_resident_default_cap_bytes;
+            let resident_default_cap = tuning.direct_store_resident_default_cap_bytes;
+            let dir = intermediate_dir.clone();
+            let host = tokio::task::spawn_blocking(move || {
+                crate::pipeline::graph::limits::HostFacts::probe(&dir, resident_default_cap)
+            })
+            .await?;
             (
                 hardware_profile,
                 webrtc,
-                crate::pipeline::graph::limits::HoldSettings::resolve(
-                    &cfg,
-                    crate::pipeline::graph::limits::HostFacts::probe(
-                        &intermediate_dir,
-                        resident_default_cap,
-                    ),
-                ),
+                tuning,
+                crate::pipeline::graph::limits::HoldSettings::resolve(&cfg, host),
                 Duration::from_secs(u64::from(cfg.propagation_delay_secs())),
+                cfg.bandwidth,
             )
         };
         let nzb_limit = config.read().await.max_concurrent_nzbs();
@@ -165,7 +173,6 @@ impl Pipeline {
             },
             download::DOWNLOAD_STALL_RECOVERY_ENV,
         );
-        let profile_tuning = hardware_profile.tuning(&profile, webrtc);
         let (volume_figure_bytes, volume_memory_ceiling_bytes) =
             volume_buffer_figure(hardware_profile, &profile, total_connections);
         // The figure every volume's limits are sized on from here; no
@@ -202,19 +209,22 @@ impl Pipeline {
             "graph engine hold limits resolved"
         );
 
-        tokio::fs::create_dir_all(&data_dir).await?;
+        Disk::local()
+            .create_dir_all(Location::local(&data_dir))
+            .await
+            .map_err(std::io::Error::from)?;
         // No job lends a decode window yet: any in the data folder is a past
         // process's.
         weaver_server_disk::scratch::sweep_spare(&data_dir);
         // A download folder on a drive that is gone must not stop Weaver from
         // starting, or it could never be pointed at another one.
         for dir in [&intermediate_dir, &complete_dir] {
-            if let Err(error) = tokio::fs::create_dir_all(dir).await {
-                warn!(path = %dir.display(), error = %error, "download folder unavailable");
+            if let Err(error) = Disk::local().create_dir_all(dir.clone()).await {
+                warn!(path = %dir, error = %error, "download folder unavailable");
             }
         }
         let storage_capacity = Arc::new(crate::operations::StorageCapacity::start(
-            data_dir.clone(),
+            Location::local(&data_dir),
             intermediate_dir.clone(),
             complete_dir.clone(),
             startup_disk_work,
@@ -247,10 +257,14 @@ impl Pipeline {
                 crate::pipeline::graph::disk::VolumeProbes::stored(store)
             },
         );
-        let extraction_limits = Arc::new(ExtractionLimits::from_env_with_profile_ceiling(
-            &complete_dir,
-            profile_tuning.extraction_memory_bytes,
-        )?);
+        let dir = complete_dir.clone();
+        let extraction_memory = profile_tuning.extraction_memory_bytes;
+        let extraction_limits = Arc::new(
+            tokio::task::spawn_blocking(move || {
+                ExtractionLimits::from_env_with_profile_ceiling(&dir, extraction_memory)
+            })
+            .await??,
+        );
         let process_memory_budget =
             Arc::new(ProcessMemoryBudget::new(extraction_limits.max_memory_bytes));
 
@@ -262,6 +276,8 @@ impl Pipeline {
         let (retry_tx, retry_rx) = mpsc::channel(256);
         let (nntp_handoff_drained_tx, nntp_handoff_drained_rx) = mpsc::channel(4);
         let (move_done_tx, move_done_rx) = mpsc::channel(32);
+        let share_sends =
+            share_send::ShareSends::new(Arc::new(share_send::RoutedShares(shared_state.clone())));
         let (failed_release_tx, failed_release_rx) = mpsc::channel(32);
         let (job_activated_tx, job_activated_rx) = mpsc::channel(32);
         let (adopted_tx, adopted_rx) = mpsc::channel(16);
@@ -448,6 +464,8 @@ impl Pipeline {
             blocked_restores: HashMap::new(),
             crash_marks: Default::default(),
             moves_to_resume: Vec::new(),
+            sends_to_resume: Vec::new(),
+            share_sends,
             download_done_tx,
             download_done_rx,
             download_refill_tx,
@@ -499,7 +517,7 @@ impl Pipeline {
             applied_storage_classification: None,
             backlog_base_bytes,
             rate_limit_reservations: HashMap::new(),
-            configured_bandwidth: crate::proxies::Bandwidth::default(),
+            configured_bandwidth,
             scheduled_bandwidth: None,
             scheduled_split: None,
             rate_limiter: TokenBucket::new(None),
@@ -607,6 +625,7 @@ impl Pipeline {
             moves_awaiting_disk: HashMap::new(),
             reserved_complete_destinations: HashMap::new(),
             delivery_renames: HashMap::new(),
+            undelivered: HashMap::new(),
             shared_state,
             db,
             fire_and_forget_tasks: Arc::new(std::sync::Mutex::new(tokio::task::JoinSet::new())),
@@ -633,6 +652,9 @@ impl Pipeline {
             inner.globals.webrtc = pipeline.webrtc;
             crate::pipeline::queue::Change::changed(())
         });
+        // The saved limits hold the first dispatch: a schedule replayed later
+        // applies over them.
+        pipeline.apply_global_rate();
         pipeline.publish_download_block();
         pipeline.refresh_download_pressure();
         // The very first lease a lane takes must already know the depth its
@@ -1199,6 +1221,9 @@ impl Pipeline {
     }
 
     pub async fn run(&mut self) {
+        // The torrent client was seated since construction put the limits in
+        // force: usenet gives it its side of the split before it moves a byte.
+        self.apply_global_rate();
         let mut metrics_live = true;
         let mut metrics_snapshot_interval = Self::metrics_snapshot_timer(metrics_live);
         // Whether the periodic drivers ran through the previous turn.
@@ -1229,6 +1254,13 @@ impl Pipeline {
         // at any point after a dispatch pass, even while the loop is busy with
         // another arm, wakes the next wait.
         let mut server_health = self.nntp.pool().server_health_changes();
+        // Subscribe before sampling so a route edit between construction
+        // and the first turn is also reflected in the memory plan.
+        let mut route_reloads = self
+            .shared_state
+            .proxy_runtime()
+            .map(|r| r.network.reloads());
+        self.refresh_i2p_memory();
         // Likewise for the sockets holding each server's permits, heard only
         // while the last pass found a server filled by posting: a posting
         // lane letting its permit go is then what the waiting work needs.
@@ -1374,6 +1406,11 @@ impl Pipeline {
                 tokio::time::sleep_until(rename_retry_at.unwrap_or_else(|| {
                     tokio::time::Instant::now() + std::time::Duration::from_secs(3600)
                 }));
+            // A job waiting for its share tries it again at this instant.
+            let share_retry_at = self.share_sends.next_retry_at();
+            let share_retry_sleep = tokio::time::sleep_until(share_retry_at.unwrap_or_else(|| {
+                tokio::time::Instant::now() + std::time::Duration::from_secs(3600)
+            }));
             // A held server admits work again on its own at this instant.
             let connection_hold_deadline = self.nntp.pool().next_connection_hold_deadline();
             let connection_hold_sleep =
@@ -1469,7 +1506,8 @@ impl Pipeline {
                     infrastructure_retry_sleep,
                     connection_hold_sleep,
                     login_verdict_sleep,
-                    rename_retry_sleep
+                    rename_retry_sleep,
+                    share_retry_sleep
                 );
                 if !busy {
                     turn_timer.pause();
@@ -1481,6 +1519,18 @@ impl Pipeline {
                             _ = queue.intent_changed(), if open!(0) => {
                                 hear!(0);
                                 turn_timer.resume(PipelinePhase::IntentChanged);
+                            }
+                            result = async {
+                                route_reloads.as_mut().expect("watch present").changed().await
+                            }, if open!(33) && route_reloads.is_some() => {
+                                hear!(33);
+                                turn_timer.resume(PipelinePhase::IntentChanged);
+                                if result.is_ok() {
+                                    self.refresh_i2p_memory();
+                                    self.retry_all_share_sends();
+                                } else {
+                                    route_reloads = None;
+                                }
                             }
                             // A busy turn took the results ready at its start.
                             Some(result) = self.download_done_rx.recv(), if !busy => {
@@ -1685,6 +1735,16 @@ impl Pipeline {
                             _ = &mut rename_retry_sleep, if open!(27) && rename_retry_at.is_some() => {
                                 hear!(27);
                                 turn_timer.resume(PipelinePhase::RenameRetry);
+                            }
+                            Some(event) = self.share_sends.events_rx.recv(), if open!(34) => {
+                                hear!(34);
+                                turn_timer.resume(PipelinePhase::MoveDone);
+                                self.handle_share_send_event(event);
+                            }
+                            _ = &mut share_retry_sleep, if open!(35) && share_retry_at.is_some() => {
+                                hear!(35);
+                                turn_timer.resume(PipelinePhase::Retry);
+                                self.retry_due_share_sends();
                             }
                             _ = tune_interval.tick(), if open!(28) && drive => {
                                 hear!(28);
@@ -2182,13 +2242,13 @@ impl Pipeline {
             .post_probes
             .verdicts
             .get(&job_id)
-            .is_some_and(|verdict| {
-                verdict
-                    .abandoned_files
-                    .contains(&segment_id.file_id.file_index)
-            })
+            .is_some_and(|verdict| verdict.abandons_file(segment_id.file_id.file_index))
         {
-            self.book_terminal_segment(segment_id, SegmentTerminalState::Abandoned);
+            if self.book_terminal_segment(segment_id, SegmentTerminalState::Abandoned)
+                && let Some(verdict) = self.post_probes.verdicts.get_mut(&job_id)
+            {
+                verdict.abandon_article(segment_id.file_id.file_index, segment_id.segment_number);
+            }
             self.update_queue_metrics();
             self.maybe_finish_download_pass(job_id);
             return None;
@@ -2588,6 +2648,17 @@ pub(crate) fn compute_write_backlog_budget_bytes(
     profile: &SystemProfile,
     backlog_base_bytes: usize,
 ) -> usize {
+    write_backlog_budget_bytes_on(profile, backlog_base_bytes, AndroidMemory::of(profile))
+}
+
+fn write_backlog_budget_bytes_on(
+    profile: &SystemProfile,
+    backlog_base_bytes: usize,
+    android: Option<AndroidMemory>,
+) -> usize {
+    if let Some(android) = android {
+        return at_most(usize::MAX, android.share_bytes);
+    }
     weaver_server_base::runtime::backlog_sizing::write_backlog_bytes(
         &profile.disk.storage_class,
         backlog_memory_ceiling_bytes(profile),
@@ -2602,6 +2673,23 @@ pub(crate) fn compute_decode_backlog_budget_bytes(
     backlog_base_bytes: usize,
     write_backlog_budget_bytes: usize,
 ) -> usize {
+    decode_backlog_budget_bytes_on(
+        profile,
+        backlog_base_bytes,
+        write_backlog_budget_bytes,
+        AndroidMemory::of(profile),
+    )
+}
+
+fn decode_backlog_budget_bytes_on(
+    profile: &SystemProfile,
+    backlog_base_bytes: usize,
+    write_backlog_budget_bytes: usize,
+    android: Option<AndroidMemory>,
+) -> usize {
+    if let Some(android) = android {
+        return at_most(usize::MAX, android.share_bytes);
+    }
     weaver_server_base::runtime::backlog_sizing::decode_backlog_bytes(
         backlog_memory_ceiling_bytes(profile),
         backlog_base_bytes,
@@ -2617,6 +2705,23 @@ pub fn volume_buffer_figure(
     profile: &SystemProfile,
     connections: usize,
 ) -> (u64, u64) {
+    volume_buffer_figure_on(
+        hardware_profile,
+        profile,
+        connections,
+        AndroidMemory::of(profile),
+    )
+}
+
+fn volume_buffer_figure_on(
+    hardware_profile: crate::runtime::HardwareProfile,
+    profile: &SystemProfile,
+    connections: usize,
+    android: Option<AndroidMemory>,
+) -> (u64, u64) {
+    if let Some(android) = android {
+        return android.volume_buffer_figure();
+    }
     let memory_ceiling_bytes = backlog_memory_ceiling_bytes(profile) as u64;
     let figure_bytes = download::volume_pace::total_buffer_budget_bytes(
         hardware_profile,
@@ -2680,5 +2785,81 @@ mod uu_spool_tests {
         assert_eq!(compute_uu_spool_max_bytes(1024 * MIB), 4 << 30);
         #[cfg(target_pointer_width = "32")]
         assert_eq!(compute_uu_spool_max_bytes(1024 * MIB), usize::MAX);
+    }
+}
+
+#[cfg(test)]
+mod android_limit_tests {
+    use super::*;
+    use crate::runtime::HardwareProfile;
+    use crate::runtime::system_profile::{
+        CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageClass,
+    };
+
+    // On Android the write backlog, the decode backlog and the volume
+    // buffers all take the platform's share, on every storage class; off it
+    // none of them reads the row.
+    #[test]
+    fn the_backlogs_and_volume_buffers_take_the_android_share() {
+        const MIB: u64 = 1024 * 1024;
+        for (memory_mib, share_mib) in [(1024, 24), (2048, 32), (4096, 64), (8192, 128)] {
+            for storage_class in [
+                StorageClass::Ssd,
+                StorageClass::Hdd,
+                StorageClass::Network,
+                StorageClass::Unknown,
+            ] {
+                let machine = SystemProfile {
+                    cpu: CpuProfile {
+                        physical_cores: 4,
+                        logical_cores: 4,
+                        simd: Default::default(),
+                        cgroup_limit: None,
+                    },
+                    memory: MemoryProfile {
+                        total_bytes: memory_mib * MIB,
+                        available_bytes: memory_mib * MIB / 2,
+                        cgroup_limit: None,
+                        guessed: false,
+                    },
+                    disk: DiskProfile {
+                        storage_class,
+                        filesystem: FilesystemType::Ext4,
+                        sequential_write_mbps: 0.0,
+                        random_read_iops: 0.0,
+                        same_filesystem: true,
+                    },
+                };
+                let base = 144 * MIB as usize;
+                let share = share_mib * MIB;
+                let android = AndroidMemory::on(&machine, true);
+                let write = write_backlog_budget_bytes_on(&machine, base, android);
+                assert_eq!(write as u64, share);
+                assert_eq!(
+                    decode_backlog_budget_bytes_on(&machine, base, write, android) as u64,
+                    share
+                );
+                let efficient = HardwareProfile::Efficient;
+                assert_eq!(
+                    volume_buffer_figure_on(efficient, &machine, 20, android),
+                    (share, share * 8)
+                );
+
+                assert_eq!(AndroidMemory::on(&machine, false), None);
+                let ceiling = backlog_memory_ceiling_bytes(&machine);
+                assert_eq!(
+                    write_backlog_budget_bytes_on(&machine, base, None),
+                    weaver_server_base::runtime::backlog_sizing::write_backlog_bytes(
+                        &machine.disk.storage_class,
+                        ceiling,
+                        base
+                    )
+                );
+                assert_eq!(
+                    volume_buffer_figure_on(efficient, &machine, 20, None).1,
+                    ceiling as u64
+                );
+            }
+        }
     }
 }

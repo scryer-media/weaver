@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::refusal_code::RefusalCode;
 pub use weaver_server_core::operations::{
     BackupArtifact, BackupInspectResult, BackupManifest, BackupService, BackupServiceError,
     BackupStatus, CategoryRemapInput, CategoryRemapRequirement, RestoreOptions, RestoreReport,
@@ -18,7 +19,8 @@ pub fn backup_error_status_code(error: &BackupServiceError) -> axum::http::Statu
         | BackupServiceError::SchemaMismatch { .. }
         | BackupServiceError::MissingCategoryRemaps(_)
         | BackupServiceError::KeyIncompatible(_)
-        | BackupServiceError::Validation(_) => axum::http::StatusCode::BAD_REQUEST,
+        | BackupServiceError::Validation(_)
+        | BackupServiceError::Seal(_) => axum::http::StatusCode::BAD_REQUEST,
         BackupServiceError::Io(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -26,9 +28,9 @@ pub fn backup_error_status_code(error: &BackupServiceError) -> axum::http::Statu
 // The GraphQL code of a backup failure: the same kinds the /api status names.
 pub(crate) fn backup_error(error: BackupServiceError) -> async_graphql::Error {
     let code = match backup_error_status_code(&error) {
-        axum::http::StatusCode::CONFLICT => "CONFLICT",
-        axum::http::StatusCode::BAD_REQUEST => "INVALID_INPUT",
-        _ => "INTERNAL",
+        axum::http::StatusCode::CONFLICT => RefusalCode::Conflict,
+        axum::http::StatusCode::BAD_REQUEST => RefusalCode::InvalidInput,
+        _ => RefusalCode::Internal,
     };
     crate::auth::graphql_error(code, error.to_string())
 }

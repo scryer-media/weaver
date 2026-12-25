@@ -154,25 +154,22 @@ mod tests {
         ];
         // The engine's own words for a handshake that never came, and a fault
         // for every way a WireGuard bring-up can fail.
-        let no_handshake = format!(
-            "the peer did not complete a handshake within 30s. WireGuard answers nothing it \
-             cannot authenticate, so this is what a wrong private key, a wrong peer public key, \
-             a wrong or missing preshared key and an unreachable endpoint all look like. Check \
-             that the server's `[Peer]` section lists this tunnel's public key ({own_key})."
-        );
         let mut errors: Vec<TunnelError> = key_errors
             .into_iter()
             .map(|result| result.expect_err("refused"))
             .collect();
         errors.extend(
             [
-                no_handshake.as_str(),
-                "the tunnel's network stack stopped before the handshake completed",
+                weaver_tunnel::WireGuardCause::NoHandshake {
+                    seconds: 30,
+                    public_key: own_key.clone(),
+                },
+                weaver_tunnel::WireGuardCause::StackStopped,
             ]
-            .map(|detail| TunnelError::WireGuardConnect {
+            .map(|cause| TunnelError::WireGuardConnect {
                 host: spec.endpoint_host.clone(),
                 port: spec.endpoint_port,
-                detail: detail.to_string(),
+                cause,
             }),
         );
         let mut handshake = None;

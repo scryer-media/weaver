@@ -10,7 +10,22 @@ export const nextRo: LocaleDictionary = {
   "next.nav.systemInfo": "Informații sistem",
   "next.nav.monitoring": "Monitorizare",
   "next.nav.logs": "Jurnale",
+  "next.nav.crossSeeds": "Cross-seeduri",
   "next.nav.analyzer": "Analizor",
+  "next.nav.linkDevice": "Asociază un dispozitiv",
+  "next.settings.browserSetup": "Configurează într-un browser",
+  "next.job.details": "Detalii",
+  "next.job.took": "Durată",
+  "next.job.damaged": "Deteriorat",
+  "next.job.location": "Locație",
+  "next.job.missingArticles": "Articole lipsă",
+  "next.job.damagedBlocks": "Blocuri deteriorate",
+  "next.job.recoveryBlocks": "Blocuri de recuperare",
+  "next.torrent.trackersAndPeers": "Trackere și parteneri",
+  "next.devices.renew": "Cod nou",
+  "next.devices.linked": "Dispozitive asociate",
+  "next.protocol.nzbTag": "NZB",
+  "next.protocol.torrentTag": "TOR",
   "next.nav.thisDevice": "Acest dispozitiv",
   "next.shell.closeNavigation": "Închide navigarea",
   "next.shell.openNavigation": "Deschide navigarea",
@@ -18,6 +33,7 @@ export const nextRo: LocaleDictionary = {
   "next.shell.signOutFailed": "Deconectarea a eșuat",
   "next.shell.reconnectingPolling": "Reconectare — interogare periodică",
   "next.shell.reconnecting": "Reconectare",
+  "next.shell.tooManyTabs": "Prea multe file deschise",
   "next.shell.connected": "Conectat",
   "next.shell.updateAvailable": "Actualizare disponibilă",
   "next.shell.updateVersion": "v{{version}} a apărut",
@@ -122,8 +138,6 @@ export const nextRo: LocaleDictionary = {
   "next.storage.noneConfigured": "nicio stocare configurată",
   "next.storage.caveat.dockerDesktop":
     "Partajare Docker Desktop: poate fi discul principal al Mac-ului",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Partajarea de fișiere VirtioFS din Docker Desktop raportează discul principal al Mac-ului pentru fiecare folder partajat, indiferent pe ce disc se află folderul. Este posibil ca aceste valori să nu fie ale acestui folder. Trecerea partajării de fișiere din Docker Desktop pe gRPC FUSE sau rularea Weaver în afara Docker Desktop raportează discul real.",
   "next.waterfall.extractedFiles": "Fișiere dezarhivate ({{count}})",
   "next.chart.loading": "Se încarcă {{title}}",
   "next.common.timeLeft": "Timp rămas",
@@ -140,6 +154,7 @@ export const nextRo: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} din reparare",
   "next.status.percentOf.EXTRACTING": "{{percent}} din dezarhivare",
   "next.status.percentOf.MOVING": "{{percent}} din mutare",
+  "next.status.percentOf.SENDING": "{{percent}} din trimiterea la partajare",
   "next.status.wait.propagation_delay": "întârziere de propagare",
   "next.downloads.search": "Caută în descărcări",
   "next.downloads.resumeAll": "Reia Weaver",
@@ -165,14 +180,8 @@ export const nextRo: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Selectează toate cele {{count}}",
   "next.downloads.selectionChanged": "Selecția s-a schimbat",
   "next.downloads.shown": "Descărcări afișate: {{shown}} din {{total}}",
-  "next.downloads.loadingBody": "Se preia coada.",
   "next.downloads.emptyTitle": "Nicio descărcare activă",
-  "next.downloads.emptyBody":
-    "Adăugați un NZB sau un torrent ori trageți-l oriunde în această listă.",
-  "next.downloads.emptyBodyNzb":
-    "Adăugați un NZB sau trageți-l oriunde în această listă.",
   "next.downloads.noMatchTitle": "Nimic nu corespunde acestei vizualizări",
-  "next.downloads.noMatchBody": "Ștergeți căutarea sau alegeți alt filtru.",
   "next.downloads.selectGroup": "Selectează toate descărcările din {{group}}",
   "next.downloads.dropHint":
     "Plasați aici pentru a adăuga aceste fișiere NZB sau torrent",
@@ -222,8 +231,7 @@ export const nextRo: LocaleDictionary = {
   "next.inspector.rate": "Viteză",
   "next.inspector.seedingTime": "Timp de partajare",
   "next.inspector.destination": "Destinație",
-  "next.inspector.noFiles":
-    "Nimic scris încă — fișierele apar după ce descărcarea ajunge la destinație.",
+  "next.inspector.noFiles": "Nimic scris încă.",
   "next.inspector.topOfQueue": "La începutul cozii",
   "next.inspector.stopScripts": "Oprește scripturile",
   "next.inspector.removeDownload": "Elimină descărcarea",
@@ -465,8 +473,6 @@ export const nextRo: LocaleDictionary = {
   "next.completed.done": "Gata",
   "next.completed.freeOn": "{{size}} liber pe {{volume}}",
   "next.completed.freeAcross": "{{size}} liber pe volume: {{count}}",
-  "next.completed.loadingBody": "Se preia pagina de istoric.",
-  "next.completed.noMatchBody": "Ștergeți filtrul sau alegeți alt rezultat.",
   "next.completed.items.one": "{{count}} element",
   "next.completed.items.other": "{{count}} de elemente",
   "next.completed.items.few": "{{count}} elemente",
@@ -477,10 +483,7 @@ export const nextRo: LocaleDictionary = {
     "„Șterge, păstrează fișierele” elimină intrările și lasă fișierele lor pe disc. „Șterge” elimină și fișierele descărcate. Ambele rulează în fundal; intrările rămân aici, blocate, până dispar.",
   "next.job.title": "Sarcină",
   "next.job.missingTitle": "Sarcina nu există",
-  "next.job.missingBody":
-    "A fost ștearsă din istoric sau linkul indică un id pe care weaver nu îl are.",
   "next.job.backToHistory": "Înapoi la istoric",
-  "next.job.loadingBody": "Se preia instantaneul acestei sarcini.",
   "next.job.outcomeFailed": "Eșuat — incomplet, nimic mutat",
   "next.job.outcomePartial":
     "Parțial — livrat în parte, fișierele întregi au fost mutate",
@@ -537,6 +540,7 @@ export const nextRo: LocaleDictionary = {
   "next.job.while.REPAIRING": "în timpul reparării",
   "next.job.while.EXTRACTING": "în timpul dezarhivării",
   "next.job.while.MOVING": "în timpul mutării",
+  "next.job.while.SENDING": "în timpul trimiterii la partajare",
   "next.job.thisPhase": "această fază",
   "next.job.overDownloading": "pe parcursul a {{span}} de descărcare",
   "next.job.recovery": "Recuperare",
@@ -544,14 +548,11 @@ export const nextRo: LocaleDictionary = {
   "next.job.noSetPosted": "niciun set de recuperare postat",
   "next.job.ofFetched": "din {{size}} preluați",
   "next.job.setSkipped": "set par2 omis",
-  "next.job.noStages":
-    "Nicio etapă nu a început încă — fluxul de procesare apare după ce sarcina este preluată.",
+  "next.job.noStages": "Nicio etapă nu a început încă.",
   "next.job.nothingWritten": "nimic scris încă",
   "next.job.fileCount.one": "{{count}} fișier",
   "next.job.fileCount.other": "{{count}} de fișiere",
   "next.job.fileCount.few": "{{count}} fișiere",
-  "next.job.filesAppear":
-    "Fișierele apar aici după ce sarcina ajunge la destinație.",
   "next.job.copyPathTitle": "Copiază calea completă",
   "next.job.downloadNzb": "Descarcă NZB",
   "next.job.nzbSaved": "NZB-ul pentru {{name}} a fost salvat",
@@ -566,9 +567,6 @@ export const nextRo: LocaleDictionary = {
     "Browserul a blocat clipboardul. Folosiți în schimb Descarcă JSON.",
   "next.support.saved": "Raportul de asistență a fost salvat.",
   "next.support.failed": "Raportul de asistență nu a putut fi creat.",
-  "next.analyzer.note":
-    "Citește un NZB sau un torrent fără a-l adăuga în coadă",
-  "next.analyzer.noteNzb": "Citește un NZB fără a-l adăuga în coadă",
   "next.analyzer.source": "NZB, torrent sau magnet",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -582,10 +580,6 @@ export const nextRo: LocaleDictionary = {
   "next.analyzer.magnetFailed": "Linkul magnet nu a putut fi analizat.",
   "next.analyzer.tooLarge": "Fișierul este mai mare de {{size}}.",
   "next.analyzer.emptyTitle": "Nimic analizat încă",
-  "next.analyzer.emptyBody":
-    "Raportul arată structura, trackerele și semnalele de alarmă fără nume, căi, grupuri, ID-uri de mesaje sau passkey-uri, deci poate fi lipit în public în siguranță.",
-  "next.analyzer.emptyBodyNzb":
-    "Raportul arată structura și semnalele de alarmă fără nume, căi, grupuri sau ID-uri de mesaje, deci poate fi lipit în public în siguranță.",
   "next.analyzer.report": "Raport",
   "next.job.download": "Descarcă",
   "next.job.downloadFileTitle": "Descarcă {{name}}",
@@ -625,8 +619,7 @@ export const nextRo: LocaleDictionary = {
   "next.job.originalTitle": "Titlul original al NZB-ului",
   "next.job.originalTorrentName": "Numele original al torrentului",
   "next.job.providersUsed": "Furnizori folosiți",
-  "next.job.providersEmpty":
-    "Nu este înregistrat pentru această sarcină — fie nu a sosit încă nimic, fie s-a terminat înainte ca weaver să păstreze contoare pe furnizor.",
+  "next.job.providersEmpty": "Nu este înregistrat pentru această sarcină.",
   "next.job.serverId": "Server {{id}}",
   "next.job.articles.one": "{{count}} articol",
   "next.job.articles.other": "{{count}} de articole",
@@ -648,7 +641,6 @@ export const nextRo: LocaleDictionary = {
     "weaver nu mai recunoaște această lansare ca duplicat al vreunui element văzut. O preluare viitoare a aceleiași lansări va fi tratată ca nouă.",
   "next.common.yes": "Da",
   "next.common.no": "Nu",
-  "next.monitoring.note": "presiunea fluxului de procesare, furnizori, eșecuri",
   "next.monitoring.range": "Interval de timp",
   "next.monitoring.series.downloaded": "Descărcat",
   "next.monitoring.series.committed": "Scris",
@@ -680,23 +672,14 @@ export const nextRo: LocaleDictionary = {
   "next.monitoring.writeQueue": "Coadă de scriere",
   "next.monitoring.buffered": "{{unit}} în buffer",
   "next.monitoring.sampled": "eșantionat la fiecare 5 s · fereastră {{window}}",
-  "next.monitoring.throughputNote":
-    "octeți pe secundă, descărcați față de scriși",
   "next.monitoring.segments": "Articole",
-  "next.monitoring.segmentsNote":
-    "descărcate, decodate și reîncercate pe secundă",
   "next.monitoring.depths": "Adâncimea cozilor",
-  "next.monitoring.depthsNote": "restanțe în descărcare, decodare și scriere",
-  "next.monitoring.providersNote":
-    "încărcarea conexiunilor, timp dus-întors și eșecuri",
-  "next.monitoring.noProviders":
-    "Niciun furnizor configurat — adăugați unul în Setări → Furnizori.",
+  "next.monitoring.noProviders": "Niciun furnizor configurat.",
   "next.monitoring.roundTrip": "dus-întors",
   "next.monitoring.pinnedAddress": "adresa folosită de conexiunile noi",
   "next.monitoring.failuresSinceStart": "eșecuri de la pornire",
   "next.monitoring.connectionShare": "proporția din conexiunile active",
   "next.monitoring.failures": "Eșecuri",
-  "next.monitoring.failuresNote": "derivate din contoare, de la pornire",
   "next.monitoring.usedPercent": "{{size}} folosit · {{percent}}%",
   "next.monitoring.allowance": "cotă de {{size}}",
   "next.logs.buffered.one": "urmărire live · {{count}} linie în buffer",
@@ -707,13 +690,11 @@ export const nextRo: LocaleDictionary = {
   "next.logs.resumeTail": "Reia urmărirea",
   "next.logs.pauseTail": "Întrerupe urmărirea",
   "next.logs.all": "toate",
-  "next.logs.pausedNote": "întrerupt — derulați liber",
+  "next.logs.pausedNote": "întrerupt",
   "next.logs.following": "se urmăresc liniile noi",
   "next.logs.disconnected": "urmărire deconectată",
   "next.logs.shown": "afișate {{shown}} din {{total}}",
-  "next.logs.loadingBody": "Se preiau liniile recente din jurnal.",
   "next.logs.noMatch": "Nicio linie nu corespunde acestui filtru",
-  "next.logs.noMatchBody": "Ștergeți căutarea sau alegeți alt nivel.",
   "next.logs.filter.label": "Nivel de jurnalizare",
   "next.logs.filter.preset.default": "Implicit",
   "next.logs.filter.preset.download": "Depanare descărcare",
@@ -725,7 +706,6 @@ export const nextRo: LocaleDictionary = {
   "next.logs.filter.note": "Până la repornire",
   "next.logs.filter.failed":
     "Nivelul de jurnalizare nu a putut fi schimbat: {{error}}",
-  "next.system.note": "mediu de rulare, hardware și stocare",
   "next.system.usedOf": "{{used}} din {{total}}",
   "next.system.copyFailed": "Nu s-a putut copia în clipboard.",
   "next.system.copied": "Copiat",
@@ -734,7 +714,6 @@ export const nextRo: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Descarcă diagnosticarea",
   "next.system.collectedAt": "colectat la {{time}}",
   "next.system.unavailable": "Informațiile de sistem nu sunt disponibile",
-  "next.system.loadingBody": "Se citesc datele de rulare ale serviciului.",
   "next.system.software": "Software",
   "next.system.softwareNote": "v{{version}} · funcționează de {{uptime}}",
   "next.system.version": "Versiune",
@@ -742,7 +721,6 @@ export const nextRo: LocaleDictionary = {
   "next.system.operatingSystem": "Sistem de operare",
   "next.system.database": "Bază de date",
   "next.system.compute": "Calcul",
-  "next.system.computeNote": "decodor și CPU",
   "next.system.decoderTier": "Nivelul decodorului",
   "next.system.simd": "SIMD detectat",
   "next.system.noneDetected": "nimic detectat",
@@ -751,19 +729,16 @@ export const nextRo: LocaleDictionary = {
   "next.system.cpuQuota": "Cotă CPU a containerului",
   "next.system.notLimited": "Nelimitat",
   "next.system.memory": "Memorie",
-  "next.system.memoryNote": "gazdă și container",
   "next.system.totalMemory": "Memorie totală",
   "next.system.availableAtStartup": "Disponibilă la pornire",
   "next.system.containerLimit": "Limita containerului",
   "next.system.effectiveLimit": "Limită efectivă",
   "next.system.articleCache": "Cache de articole folosit",
   "next.system.primaryStorage": "Stocare principală",
-  "next.system.primaryStorageNote": "măsurată la pornire",
   "next.system.filesystem": "Sistem de fișiere",
   "next.system.storageClass": "Clasă de stocare",
   "next.system.randomRead": "Test de citire aleatorie",
   "next.system.volumes": "Volume",
-  "next.system.volumesNote": "viteza de scriere la încărcarea paginii",
   "next.system.volumeNotMeasured": "nemăsurat",
   "next.system.volumeTakes": "acceptă {{rate}}",
   "next.system.volumeWriting": "scrie {{rate}}",
@@ -772,13 +747,11 @@ export const nextRo: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} din {{limit}} în buffer",
   "next.system.noVolumes": "Nu s-a scris nimic încă.",
   "next.system.configuredStorage": "Stocare configurată",
-  "next.system.configuredStorageNote":
-    "căile sunt ascunse în rapoartele exportate",
   "next.system.noStorage": "Nu este configurată încă nicio locație de stocare.",
   "next.system.storageFallback": "stocare",
   "next.settings.panel.general": "General",
   "next.settings.panel.servers": "Furnizori",
-  "next.settings.panel.serversNote": "încercați în ordinea priorității",
+  "next.settings.panel.shares": "Partajări SMB",
   "next.settings.panel.security": "Securitate",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Categorii",
@@ -789,18 +762,10 @@ export const nextRo: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Sarcini",
   "next.settings.panel.secrets": "Secrete",
   "next.secrets.secret": "Secret",
-  "next.secrets.note":
-    "O valoare este păstrată criptată sub numele ei și nu mai este afișată niciodată. Intrările scripturilor leagă un secret după nume, deci modificarea lui aici îl modifică pentru fiecare sarcină care îl leagă.",
   "next.secrets.name": "Nume",
-  "next.secrets.nameHelp":
-    "Cum aleg intrările scripturilor acest secret. Unic, fără a ține cont de majuscule.",
   "next.secrets.nameInvalid":
     "Dați secretului un nume de cel mult 128 de octeți.",
   "next.secrets.value": "Valoare",
-  "next.secrets.valueHelp":
-    "Stocată criptat. Odată salvată, nu mai este afișată niciodată.",
-  "next.secrets.valueKeepHelp":
-    "Lăsați gol pentru a păstra valoarea salvată sau introduceți una nouă pentru a o înlocui.",
   "next.secrets.valueSaved": "Salvat · lăsați gol pentru a păstra",
   "next.secrets.valueRequired": "Introduceți valoarea de păstrat.",
   "next.secrets.usedBy": "Folosit de",
@@ -817,7 +782,7 @@ export const nextRo: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Rulări",
   "next.settings.panel.watchFolder": "Folder monitorizat",
   "next.settings.panel.torrents": "Torrente",
-  "next.settings.panel.torrentsNote": "partajare și conexiune",
+  "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Copie de rezervă",
   "next.settings.beta": "Beta",
   "next.settings.unsaved": "Modificări nesalvate",
@@ -827,46 +792,29 @@ export const nextRo: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Deschide {{panel}}",
   "next.settings.searchOpenNow": "Deschide acum",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Se caută în toate panourile de setări.",
   "next.settings.revert": "Renunță la modificări",
+  "next.settings.discard": "Abandonează",
+  "next.settings.keepEditing": "Continuă editarea",
   "next.settings.saveChanges": "Salvează modificările",
   "next.settings.saved": "Salvat",
   "next.settings.saveFailed": "Aceste setări nu au putut fi salvate.",
   "next.settings.noPanel": "Panoul de setări nu există",
-  "next.settings.noPanelBody": "Alegeți unul din lista de setări din navigare.",
-  "next.settings.loadingBody": "Se preiau aceste setări.",
   "next.settings.nothingHere": "Nimic de configurat aici",
   "next.settings.noMatch": "Nicio setare nu corespunde cu „{{search}}”",
-  "next.settings.nothingHereBody": "Acest panou nu are încă setări.",
-  "next.settings.noMatchBody":
-    "Încercați alt termen sau ștergeți căutarea pentru a vedea această pagină.",
   "next.settings.nothingConfigured": "Nimic configurat încă.",
   "next.general.duplicateAction.accept": "Acceptă",
   "next.general.duplicateAction.warn": "Avertizează",
   "next.general.duplicateAction.pause": "Întrerupe",
   "next.general.duplicateAction.block": "Blochează",
   "next.general.duplicate.strictActive": "Aceeași lansare, deja prezentă",
-  "next.general.duplicate.strictActiveHelp":
-    "Un NZB identic care se descarcă acum sau s-a terminat cu succes.",
   "next.general.duplicate.strictFailed": "Aceeași lansare, eșuată anterior",
-  "next.general.duplicate.strictFailedHelp":
-    "Un NZB identic a cărui încercare anterioară a eșuat sau a fost anulată.",
   "next.general.duplicate.layoutActive":
     "Aceeași structură de articole, deja prezentă",
-  "next.general.duplicate.layoutActiveHelp":
-    "Un NZB diferit care postează aceleași articole ca o sarcină activă sau terminată.",
   "next.general.duplicate.layoutFailed":
     "Aceeași structură de articole, eșuată anterior",
-  "next.general.duplicate.layoutFailedHelp":
-    "Un NZB diferit care postează aceleași articole ca o încercare eșuată.",
   "next.general.duplicate.articleSet": "Set de articole suprapus",
-  "next.general.duplicate.articleSetHelp":
-    "O suprapunere parțială cu ceva ce weaver a văzut deja.",
   "next.general.duplicate.normalizedName": "Același nume normalizat",
-  "next.general.duplicate.normalizedNameHelp":
-    "O lansare al cărei nume coincide după eliminarea majusculelor, spațiilor și etichetelor.",
   "next.general.language": "Limbă",
-  "next.general.languageHelp": "Se aplică doar acestui browser.",
   "next.shell.theme": "Temă",
   "next.shell.docs": "Documentație",
   "next.shell.social": "Social",
@@ -904,8 +852,6 @@ export const nextRo: LocaleDictionary = {
   "next.general.interface": "Interfață",
   "next.general.updates": "Actualizări",
   "next.general.checkForUpdates": "Caută actualizări",
-  "next.general.checkForUpdatesHelp":
-    "Weaver caută o versiune nouă la fiecare șase ore.",
   "next.general.checkNow": "Verifică acum",
   "next.general.defaultApp": "Aplicația implicită pentru fișiere .nzb",
   "next.general.defaultAppTorrents":
@@ -921,14 +867,15 @@ export const nextRo: LocaleDictionary = {
   "next.general.attempts": "încercări",
   "next.general.propagationDelay": "Întârziere de propagare",
   "next.general.maxConcurrentNzbs": "Număr maxim de NZB-uri simultane",
-  "next.general.maxConcurrentNzbsHelp":
-    "Limitează NZB-urile Usenet de la pornire până la reparare, dezarhivare și finalizare. Comun pentru toți furnizorii.",
   "next.status.wait.nzb_slot": "Se așteaptă un loc pentru NZB",
   "next.status.wait.disk_space": "Spațiu pe disc redus",
   "next.status.wait.disk_space_need":
     "Spațiu pe disc redus: necesar {{need}}, liber {{free}}",
   "next.status.wait.disk_space_unread":
     "Se așteaptă citirea discului: necesar {{need}}",
+  "next.status.wait.share_unreachable": "Se așteaptă partajarea",
+  "next.status.wait.share_full": "Partajarea este plină",
+  "next.status.wait.share_busy": "Partajarea este ocupată",
   "next.status.wait.disk_too_small": "Disc prea mic",
   "next.status.wait.disk_too_small_need":
     "Disc prea mic: necesar {{need}}, încap {{most}}",
@@ -956,18 +903,12 @@ export const nextRo: LocaleDictionary = {
   "next.attention.slowDisk":
     "Discul de destinație este lent: scrie cu {{rate}}",
   "next.attention.slowDiskUnmeasured": "Discul de destinație este lent",
-  "next.general.propagationDelayHelp":
-    "Reține un NZB nou atât timp înainte de pornire, ca fiecare articol să fi ajuns pe servere.",
   "next.general.seconds": "secunde",
   "next.general.srrdb": "Căutare de lansări în SRRDB",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "Pentru membrii de arhivă obfuscați, trimite doar suma lor de control CRC32 la indexul public SRRDB pentru a recupera numele lansării.",
   "next.general.unacceptableExtensions": "Extensii inacceptabile",
-  "next.general.unacceptableExtensionsHelp":
-    "Separate prin virgulă. Ce se întâmplă cu o descărcare terminată care conține una dintre ele se setează mai jos.",
   "next.general.unwantedExtensionAction": "Acțiune pentru extensii nedorite",
-  "next.general.unwantedExtensionActionHelp":
-    "Un fișier de pe listă nu este deschis niciodată ca arhivă. „Marchează sarcina ca eșuată” refuză descărcarea; „Șterge doar fișierele nedorite” elimină acele fișiere și livrează restul ca parțial.",
   "next.general.unwantedExtensionAction.fail": "Marchează sarcina ca eșuată",
   "next.general.unwantedExtensionAction.delete":
     "Șterge doar fișierele nedorite",
@@ -980,23 +921,14 @@ export const nextRo: LocaleDictionary = {
   "next.archivePasswords.file": "Fișier de parole",
   "next.archivePasswords.password": "Parola arhivei",
   "next.general.storage": "Stocare",
-  "next.general.dataDirHelp":
-    "Se setează la pornirea serviciului; baza de date și folderele implicite se află aici.",
   "next.general.workingDir": "Director de lucru",
-  "next.general.workingDirHelp":
-    "Unde se asamblează descărcările înainte de post-procesare. Gol folosește directorul de date.",
   "next.general.completeDir": "Director pentru finalizate",
-  "next.general.completeDirHelp":
-    "O categorie fără destinație proprie primește un folder aici.",
   "next.general.cleanup": "Curăță după dezarhivare",
-  "next.general.cleanupHelp":
-    "Șterge arhivele și fișierele de reparare după ce o lansare a fost dezarhivată cu succes.",
   "next.general.deleteFailedJobFiles":
     "Șterge fișierele incomplete ale sarcinilor eșuate la întreținere",
   "next.general.historyRetentionDays": "Păstrarea istoricului (zile)",
-  "next.general.historyRetentionDaysHelp":
-    "Intrările mai vechi părăsesc istoricul; fișierele lor rămân pe disc. 0 păstrează istoricul pentru totdeauna.",
   "next.general.days": "zile",
+  "next.general.forever": "pentru totdeauna",
   "next.historyArchive.action": "Arhivează",
   "next.historyArchive.title": "Arhivează",
   "next.historyArchive.body":
@@ -1034,8 +966,6 @@ export const nextRo: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Eșuat",
   "next.historyArchive.outcome.NOT_FINISHED": "Neterminat",
   "next.general.duplicates": "Duplicate",
-  "next.general.duplicatesNote":
-    "ce se întâmplă când un NZB nou corespunde cu ceva văzut de weaver",
   "next.weekday.mon": "Luni",
   "next.weekday.tue": "Marți",
   "next.weekday.wed": "Miercuri",
@@ -1073,40 +1003,26 @@ export const nextRo: LocaleDictionary = {
   "next.schedules.days": "Zile",
   "next.schedules.action": "Acțiune",
   "next.schedules.label": "Etichetă",
-  "next.schedules.empty":
-    "Niciun program încă. Weaver descarcă oricând are de lucru.",
+  "next.schedules.empty": "Niciun program încă.",
   "next.schedules.add": "Adaugă program",
   "next.schedules.enabledAria": "Programul de la {{time}} activat",
   "next.schedules.schedule": "Program",
   "next.schedules.remove": "Elimină programul",
   "next.schedules.when": "Când",
-  "next.schedules.daysHelp":
-    "Lăsați toate zilele nebifate pentru a rula în fiecare zi.",
   "next.schedules.whatHappens": "Ce se întâmplă",
-  "next.schedules.speedLimitHelp": "Mebiocteți pe secundă.",
-  "next.schedules.labelHelp":
-    "Opțional. Afișată în tabel, ca o pereche de intrări să se citească drept o singură fereastră.",
   "next.schedules.labelPlaceholder": "Început în afara orelor de vârf",
   "next.schedules.enabled": "Activat",
   "next.schedules.removeBody":
     "Coada își păstrează starea actuală; nimic altceva nu se schimbă.",
   "next.categories.nameRequired": "O categorie are nevoie de un nume.",
-  "next.categories.note":
-    "o destinație goală înseamnă folderul pentru finalizate",
   "next.categories.name": "Nume",
   "next.categories.destination": "Destinație",
   "next.categories.aliases": "Cunoscută și ca",
-  "next.categories.empty": "Nicio categorie încă. Adăugați una mai jos.",
+  "next.categories.empty": "Nicio categorie încă.",
   "next.categories.add": "Adaugă categorie",
   "next.categories.category": "Categorie",
   "next.categories.remove": "Elimină categoria",
-  "next.categories.nameHelp":
-    "Cum numesc această categorie coada, bara laterală și indexatorul dvs.",
-  "next.categories.destinationHelp": "Lăsați gol pentru a folosi {{path}}.",
-  "next.categories.completedFolder": "folderul pentru finalizate",
   "next.categories.namePlaceholder": "<nume>",
-  "next.categories.aliasesHelp":
-    "Nume separate prin virgulă pe care un indexator le poate trimite în locul acestuia.",
   "next.categories.removeBody":
     "Descărcările deja plasate sub {{name}} își păstrează folderul; cele noi ajung în schimb în folderul pentru finalizate.",
   "next.watchFolder.polling": "Interogare periodică",
@@ -1115,18 +1031,10 @@ export const nextRo: LocaleDictionary = {
     "Alegeți un folder înainte de a porni monitorizarea.",
   "next.watchFolder.saveFailed": "Folderul monitorizat nu a putut fi salvat.",
   "next.watchFolder.watching": "Monitorizare",
-  "next.watchFolder.watchingHelp":
-    "În timp real folosește evenimentele sistemului de fișiere; interogarea periodică recitește folderul la un interval. Partajările de rețea necesită de obicei interogare periodică.",
   "next.watchFolder.folder": "Folder",
-  "next.watchFolder.folderHelp":
-    "Fiecare .nzb plasat aici este pus în coadă, apoi mutat deoparte.",
   "next.watchFolder.pollInterval": "Interval de interogare",
   "next.watchFolder.settleTime": "Timp de stabilizare",
-  "next.watchFolder.settleTimeHelp":
-    "Așteaptă atât timp după ce un fișier nu se mai schimbă înainte de a-l citi, ca un NZB scris pe jumătate să nu fie pus niciodată în coadă.",
   "next.watchFolder.categoryFromSubfolder": "Categorie din subfolder",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "Un fișier din `watch/tv` este pus în coadă în categoria `tv`.",
   "next.watchFolder.pauseScanning": "Întrerupe scanarea",
   "next.watchFolder.lastScan": "Ultima scanare",
   "next.watchFolder.lastScanNote":
@@ -1166,18 +1074,14 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.type": "Tip",
   "next.proxies.endpoint": "Endpoint",
   "next.proxies.host": "Gazdă",
-  "next.proxies.endpointHelp":
-    "Aici funcționează și o linie lipită `Endpoint = host:port`.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Timp limită",
   "next.proxies.enabled": "Activat",
-  "next.proxies.storedKeep": "Stocat. Lăsați gol pentru a-l păstra.",
   "next.proxies.optional": "Opțional.",
   "next.proxies.privateKey": "Cheie privată",
   "next.proxies.peerPublicKey": "Cheia publică a peer-ului",
   "next.proxies.presharedKey": "Cheie prepartajată",
   "next.proxies.addresses": "Adrese de interfață",
-  "next.proxies.addressesHelp": "Câte una pe linie, de exemplu 10.6.0.2/32.",
   "next.dns.needsServer": "Adăugați cel puțin un server DNS.",
   "next.proxies.resolvedBy": "Rezolvat de",
   "next.dns.who": "Cine răspunde",
@@ -1195,8 +1099,6 @@ export const nextRo: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC dezactivat",
   "next.dns.trust.VALIDATE": "DNSSEC activat",
   "next.dns.tooMany": "Păstrați cel mult {{count}} servere DNS.",
-  "next.dns.orderHelp":
-    "Serverele sunt întrebate în această ordine, de sus în jos. Maximum {{count}}.",
   "next.dns.badAddress":
     "Serverul DNS {{number}} are nevoie de o adresă IP, cu port doar dacă nu este cel obișnuit.",
   "next.dns.badUrl":
@@ -1206,20 +1108,10 @@ export const nextRo: LocaleDictionary = {
   "next.dns.badTlsName":
     "Serverul DNS {{number}} are un nume TLS care nu este un nume de gazdă valid.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Liste de servere DNS și profiluri salvate. Un profil pentru numele proxy-ului găsește un proxy a cărui adresă este un nume și se alege în editorul proxy-ului. Fiecare rută urmează un profil de rută, ales în editorul ei. O modificare se aplică de la următoarea interogare.",
   "next.dns.who.SYSTEM": "Sistemul",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "Gazda",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "Gazda caută acest proxy. Într-un lanț, îl caută proxy-ul care îl transportă.",
   "next.dns.profiles.hostName": "Gazdă",
-  "next.dns.whoHelp.SYSTEM":
-    "Răspunde rezolvatorul propriu al gazdei, ca pentru orice program.",
-  "next.dns.whoHelp.PROXY":
-    "Proxy-urile SOCKS5, HTTP și SSH primesc numele. Serverele DNS proprii ale unui proxy WireGuard sunt întrebate prin tunel.",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver întreabă, în ordine, serverele de pe o listă salvată.",
   "next.dns.list": "Listă de servere",
   "next.dns.listChoose": "Alegeți o listă",
   "next.dns.listNew": "Listă nouă",
@@ -1227,11 +1119,7 @@ export const nextRo: LocaleDictionary = {
   "next.dns.transit": "Tranzit",
   "next.dns.transit.EGRESS": "Prin ieșire",
   "next.dns.transit.PROXY": "Prin proxy",
-  "next.dns.transitHelp":
-    "Prin proxy întreabă prin ultimul salt al proxy-ului activ al tronsonului. Un tronson sau o treaptă fără proxy întreabă din ieșirea sa.",
   "next.dns.systemFallback": "Întreabă sistemul pe un tronson fără proxy",
-  "next.dns.systemFallbackHelp":
-    "Dezactivat: o rută cu un tronson direct sau o rezervă directă nu poate folosi acest profil.",
   "next.dns.systemFallbackOn": "Sistemul acolo unde nu se folosește proxy",
   "next.dns.routeNeedsWireGuard":
     "Aici pot fi validate doar răspunsurile unui proxy WireGuard, deci fiecare tronson al acestei rute trebuie să se termine la un proxy WireGuard, fără tronson direct sau rezervă directă.",
@@ -1280,8 +1168,6 @@ export const nextRo: LocaleDictionary = {
     "Ștergeți profilul DNS {{name}}? Un profil urmat încă de o rută nu poate fi șters.",
   "next.dns.profiles.nameRequired": "Dați profilului un nume.",
   "next.dns.profiles.builtIn": "Integrat",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver întreabă, în ordine, serverele de pe o listă salvată, din ieșire.",
   "next.dns.nameProfiles.deleteBody":
     "Ștergeți profilul DNS {{name}}? Un profil folosit încă de un proxy nu poate fi șters.",
   "next.dns.nameProfiles.add": "Adaugă profil pentru numele proxy-ului",
@@ -1305,24 +1191,79 @@ export const nextRo: LocaleDictionary = {
   "next.dns.test.ownWire": "protocolul folosit de acest rând",
   "next.dns.test.signaturesValidated": "Semnături validate",
   "next.proxies.tunnelDns": "Servere DNS",
-  "next.proxies.tunnelDnsHelp":
-    "Serverele DNS proprii ale tunelului, câte o adresă IP pe linie. Răspund când profilul DNS al unei rute lasă proxy-ul să răspundă.",
   "next.proxies.tunnelDnsBad":
     "Serverele DNS ale tunelului trebuie să fie adrese IP.",
   "next.proxies.dnsProfileNumber": "Profil DNS #{{id}}",
   "next.proxies.dnsProfileDetail": "Găsit cu {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Folosit pentru a căuta adresa acestui proxy când ea este un nume.",
   "next.proxies.dnsProfile": "Găsește acest proxy cu",
-  "next.proxies.mtuHelp": "Gol folosește {{value}}.",
   "next.proxies.keepalive": "Keepalive",
-  "next.proxies.keepaliveHelp":
-    "Gol folosește {{seconds}} secunde; 0 îl dezactivează.",
   "next.proxies.natpmp": "Redirecționare de porturi NAT-PMP",
   "next.proxies.forwardedPort": "Port redirecționat",
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Integrat",
+  "next.i2p.shared": "Router I2P partajat",
+  "next.i2p.list": "Listă inițială I2P",
+  "next.i2p.outboundOnly": "Doar conexiuni de ieșire",
+  "next.i2p.issue.unknownSource": "Sursa nu mai este acceptată",
+  "next.i2p.issue.routeDown": "Ruta nu este disponibilă",
+  "next.i2p.issue.name": "Rezolvarea numelui a eșuat",
+  "next.i2p.issue.noSuchName": "Numele nu există",
+  "next.i2p.issue.noAddress": "Numele nu are adresă",
+  "next.i2p.issue.lookupTimedOut": "Rezolvarea numelui a expirat",
+  "next.i2p.issue.notValidated": "Validarea DNSSEC a numelui a eșuat",
+  "next.i2p.issue.addressRefused": "Adresă refuzată",
+  "next.i2p.issue.addressFamily": "Nicio adresă într-o familie IP activată",
+  "next.i2p.issue.connect": "Nu s-a putut conecta",
+  "next.i2p.issue.certificate": "Certificat TLS refuzat",
+  "next.i2p.issue.status": "Stare HTTP neașteptată",
+  "next.i2p.issue.redirected": "Redirecționare refuzată",
+  "next.i2p.issue.tooLarge": "Fișierul depășește 512 KiB",
+  "next.i2p.issue.read": "Fișierul nu a putut fi citit",
+  "next.i2p.issue.expired": "Fișierul SU3 a expirat",
+  "next.i2p.issue.stale": "Înregistrările routerelor sunt învechite",
+  "next.i2p.issue.wrongSigner": "Semnatarul SU3 nu este de încredere",
+  "next.i2p.issue.invalidEnvelope": "Fișier sau semnătură SU3 nevalide",
+  "next.i2p.issue.invalidArchive": "Arhivă reseed nevalidă",
+  "next.i2p.issue.limit":
+    "Arhiva depășește limita de dimensiune sau de înregistrări",
+  "next.i2p.issue.empty": "Nicio înregistrare de router utilizabilă",
+  "next.i2p.issue.duplicate": "Nicio înregistrare de router nouă",
+  "next.i2p.fetchList": "Descarcă lista semnată de pe GitHub",
+  "next.i2p.proposedList": "Folosește lista inițială integrată",
+  "next.i2p.editSources":
+    "Editează sursele HTTPS sau folosește un fișier SU3 local",
+  "next.i2p.httpsLines": "Surse HTTPS, câte un URL pe rând",
+  "next.i2p.dnsHelp":
+    "Înainte de import, salvează același profil DNS personalizat pe proxy și pe router.",
+  "next.i2p.signers": "Semnatari de încredere",
+  "next.i2p.names": "Nume I2P locale",
+  "next.i2p.nameAdd": "Adăugat",
+  "next.i2p.nameUpdate": "Actualizat",
+  "next.i2p.nameSame": "Neschimbat",
+  "next.i2p.nameKeptEdited": "Editare păstrată",
+  "next.i2p.nameKeptRemoved": "Eliminare păstrată",
+  "next.i2p.trust":
+    "Am verificat independent fișierul. Înlocuiește toate sursele și semnatarii și actualizează numele listate.",
+  "next.i2p.invalid": "Alege o listă JSON UTF-8 validă de cel mult 1 MiB.",
+  "next.i2p.revoke": "Elimină toate sursele și semnatarii",
+  "next.i2p.routers": "Routere cunoscute",
+  "next.i2p.sockets": "Limită de socketuri salvată",
+  "next.i2p.addresses": "Adrese I2P",
+  "next.i2p.reachability": "Accesibilitate",
+  "next.i2p.published": "Publicat",
+  "next.i2p.firewalled": "În spatele unui firewall",
+  "next.i2p.endpoint": "IP public și port",
+  "next.i2p.rebind": "Leagă din nou de ruta curentă",
+  "next.i2p.relay": "Retransmisie",
+  "next.i2p.drain": "Timp de oprire",
+  "next.i2p.clearRouters": "Șterge routerele cunoscute",
+  "next.i2p.clearHistory": "Șterge istoricul routerului",
+  "next.i2p.resetIdentity": "Resetează identitatea și portul",
+  "next.i2p.status": "Stare",
+  "next.i2p.resources": "Limite și resurse",
+  "next.i2p.network": "Adrese și accesibilitate",
+  "next.i2p.maintenance": "Întreținere",
   "next.proxies.i2pTunnels": "Tuneluri I2P",
   "next.proxies.i2pInboundQuantity": "Tuneluri de intrare",
   "next.proxies.i2pOutboundQuantity": "Tuneluri de ieșire",
@@ -1332,14 +1273,12 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Variația salturilor de ieșire",
   "next.proxies.username": "Nume de utilizator",
   "next.proxies.password": "Parolă",
-  "next.proxies.sshKeyHelp": "Chei Ed25519 sau ML-DSA (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Fraza de acces a cheii",
   "next.proxies.connection": "Conexiune",
   "next.proxies.tunnel": "Tunel",
   "next.proxies.credentials": "Date de autentificare",
-  "next.proxies.secretsNote": "secretele sunt stocate doar pentru scriere",
   "next.proxies.lastTest": "Ultimul test",
-  "next.proxies.empty": "Niciun proxy. Furnizorii se conectează direct.",
+  "next.proxies.empty": "Niciun proxy.",
   "next.proxies.add": "Adaugă proxy",
   "next.proxies.testVia": "Testează",
   "next.proxies.proxy": "Proxy",
@@ -1383,22 +1322,16 @@ export const nextRo: LocaleDictionary = {
     "Numiți cheia după aplicația care o va folosi.",
   "next.security.keyCreateFailed": "Cheia nu a putut fi creată.",
   "next.security.listenAddress": "Adresă de ascultare",
-  "next.security.listenHelp":
-    "Implicit, Weaver răspunde pe 127.0.0.1, accesibil doar de pe acest computer. Folosiți 0.0.0.0 pentru toate interfețele. Intră în vigoare la următoarea repornire.",
   "next.security.listenPinnedHelp":
     "Fixată de {{variable}} în mediul weaver; modificați-o în schimb în implementarea dvs.",
   "next.security.listenPlaceholder": "{{address}} (implicit)",
   "next.security.browserAccess": "Acces din browser",
   "next.security.accessPinnedHelp":
     "Gestionat de {{variable}} în mediul weaver.",
-  "next.security.accessHelp":
-    "Cine poate folosi interfața web fără autentificare.",
   "next.security.trustedNetworks": "Rețele de încredere",
-  "next.security.trustedNetworksHelp":
-    "Câte un CIDR pe linie. Browserele din aceste intervale sar peste autentificare.",
+  "next.security.trustedNetworksWarning":
+    "Browserele din aceste intervale sar peste autentificare.",
   "next.security.mcpEnabled": "Permite serverul MCP",
-  "next.security.mcpEnabledHelp":
-    "Permite agenților cu o cheie API să ruleze operațiile abilităților operatorului la /mcp.",
   "next.security.signIn": "Autentificare",
   "next.security.signedInAs": "autentificat ca {{name}}",
   "next.security.notConfigured": "neconfigurat",
@@ -1410,13 +1343,11 @@ export const nextRo: LocaleDictionary = {
   "next.security.setUpLogin": "Configurează autentificarea",
   "next.security.networkAccess": "Acces din rețea",
   "next.security.apiKeys": "Chei API",
-  "next.security.keysNote": "afișate o singură dată, în momentul creării",
   "next.security.name": "Nume",
   "next.security.scope": "Domeniu",
   "next.security.created": "Creată",
   "next.security.lastUsed": "Ultima utilizare",
-  "next.security.keysEmpty":
-    "Nicio cheie API. Sonarr, Radarr și fațada NZBGet au nevoie fiecare de una.",
+  "next.security.keysEmpty": "Nicio cheie API.",
   "next.security.addKey": "Adaugă cheie API",
   "next.security.never": "niciodată",
   "next.security.revoke": "Revocă",
@@ -1430,13 +1361,12 @@ export const nextRo: LocaleDictionary = {
   "next.security.repeatPassword": "Repetați parola",
   "next.security.currentPassword": "Parola actuală",
   "next.security.newPassword": "Parola nouă",
+  "next.security.newPasswordWarning":
+    "Schimbarea parolei încheie toate sesiunile.",
   "next.security.repeatNewPassword": "Repetați parola nouă",
   "next.security.newKey": "Cheie API nouă",
-  "next.security.newKeyNote": "o veți vedea o singură dată",
   "next.security.createKey": "Creează cheia",
   "next.security.key": "Cheie",
-  "next.security.scopeHelp":
-    "Citire vede coada; Control poate adăuga și elimina sarcini; Admin poate schimba setările.",
   "next.security.keyCreated": "Cheia API a fost creată",
   "next.security.copied": "Copiat",
   "next.security.copyFailed": "Nu s-a putut copia; apăsați Ctrl+C sau ⌘C",
@@ -1455,7 +1385,6 @@ export const nextRo: LocaleDictionary = {
     "Tot ce folosește încă {{name}} va înceta imediat să funcționeze.",
   "next.security.thisKey": "această cheie",
   "next.security.checkTitle": "Confirmați parola",
-  "next.security.checkNote": "cerută o dată la 15 minute",
   "next.security.checkCancel": "Anulează",
   "next.security.checkContinue": "Continuă",
   "next.security.checking": "Se verifică…",
@@ -1464,7 +1393,6 @@ export const nextRo: LocaleDictionary = {
   "next.security.checkFailed": "Parola nu este corectă.",
   "next.security.checkUnreachable":
     "Weaver nu a putut fi contactat pentru verificarea parolei.",
-  "next.security.passwordHelp": "Schimbarea parolei încheie toate sesiunile.",
   "next.security.signOutEverywhere": "Deconectează-te peste tot",
   "next.security.signOutEverywhereTitle": "Deconectează toate browserele",
   "next.security.signOutEverywhereBody":
@@ -1475,20 +1403,12 @@ export const nextRo: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver este încă pe această adresă; cea salvată se aplică la următoarea repornire.",
   "next.security.rememberedNetworks": "Rețele pentru sesiuni memorate",
-  "next.security.rememberedNetworksHelp":
-    "Browserele din aceste intervale pot bifa „Ține minte acest browser” la autentificare. Câte un CIDR pe linie; lăsați gol pentru a permite orice client.",
   "next.security.trustedProxies": "Proxy-uri de încredere",
-  "next.security.trustedProxiesHelp":
-    "Antetele de redirecționare sunt crezute doar de la aceste adrese sau CIDR-uri. Listați doar proxy-urile pe care le rulează implementarea dvs.",
   "next.security.thisBrowser": "Acest browser",
-  "next.security.connectionHelp":
-    "Adresa de la celălalt capăt al conexiunii și adresa clientului pe care weaver a dedus-o din ea.",
   "next.security.headersIgnored":
     "Antetele de redirecționare au fost ignorate.",
   "next.security.unknown": "necunoscut",
   "next.security.draft": "Ciornă",
-  "next.security.draftHelp":
-    "Ce înseamnă modificările nesalvate, verificat de weaver pe măsură ce tastați.",
   "next.security.draftResolves":
     "Sesiuni memorate din {{networks}}; proxy-uri de încredere: {{proxies}}.",
   "next.security.anyClient": "orice client",
@@ -1522,36 +1442,26 @@ export const nextRo: LocaleDictionary = {
   "next.backup.restored.other":
     "{{count}} de descărcări restaurate din istoric",
   "next.backup.restored.few": "{{count}} descărcări restaurate din istoric",
-  "next.backup.theDataDirectory": "directorul de date",
   "next.backup.archive": "Arhivă",
-  "next.backup.archiveHelp":
-    "Fișierul .enc produs de o copie de rezervă, de pe acest computer sau de pe altul.",
   "next.backup.noFile": "niciun fișier ales",
   "next.backup.chooseFile": "Alege fișierul",
   "next.backup.password": "Parolă",
-  "next.backup.dataDirHelp":
-    "Unde sunt scrise pe acest computer baza de date și starea restaurate.",
+  "next.backup.passwordWarning":
+    "Arhiva este criptată cu ea. Weaver nu o poate recupera pentru dvs.",
   "next.backup.intermediateDir": "Director intermediar",
-  "next.backup.blankUses": "Gol folosește {{path}}.",
   "next.backup.readTheArchive": "Citiți arhiva",
-  "next.backup.readTheArchiveHelp":
-    "Weaver verifică arhiva și arată ce ar face restaurarea ei, înainte de a o face.",
   "next.backup.checking": "se verifică…",
   "next.backup.restoreAvailable": "restaurare disponibilă",
   "next.backup.restoreUnavailable": "restaurare indisponibilă",
   "next.backup.readArchive": "Citește arhiva",
   "next.backup.restore": "Restaurare",
-  "next.backup.restoreHelp":
+  "next.backup.restoreWarning":
     "Înlocuiește setările, furnizorii, categoriile și istoricul acestui computer cu cele din arhivă.",
   "next.backup.restoreFromArchive": "Restaurează din arhivă",
-  "next.backup.exportNote": "setări, furnizori, categorii, programe și istoric",
-  "next.backup.passwordHelp":
-    "Arhiva este criptată cu ea. Weaver nu o poate recupera pentru dvs.",
   "next.backup.confirmPassword": "Confirmați parola",
   "next.backup.stagedRestore": "Restaurare pregătită",
   "next.backup.waitingRestart": "Se așteaptă o repornire",
   "next.backup.lastAttemptFailed": "Ultima încercare a eșuat",
-  "next.backup.restoreNote": "aplicată la următoarea pornire a serviciului",
   "next.backup.holds": "Ce conține această arhivă",
   "next.backup.keyIncompatibleNote": "cheie incompatibilă",
   "next.backup.taken": "Creată",
@@ -1583,21 +1493,58 @@ export const nextRo: LocaleDictionary = {
   "next.postProcessing.execution": "Execuție",
   "next.postProcessing.strictOn": "securitatea strictă este activă",
   "next.postProcessing.runScripts": "Rulează scripturi",
-  "next.postProcessing.runScriptsHelp":
-    "Când este dezactivat, weaver descoperă scripturile, dar nu execută niciunul.",
   "next.postProcessing.concurrency": "Scripturi simultane",
-  "next.postProcessing.concurrencyHelp":
-    "Câte scripturi pot rula în același timp, pentru toate descărcările și evenimentele. Scripturile unei descărcări rulează totuși unul după altul.",
   "next.postProcessing.grace": "Perioadă de grație la oprire",
   "next.postProcessing.interpreters": "Interpretoare",
-  "next.postProcessing.interpretersNote":
-    "gol folosește ce se găsește în PATH-ul serviciului",
+  "next.scriptRuntime.autoUpdate": "Actualizare automată",
+  "next.scriptRuntime.lineDropped": "{{line}} nu mai este oferită",
+  "next.scriptRuntime.upgrade": "Actualizează la {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Serverul de descărcare nu a putut fi contactat.",
+  "next.scriptRuntime.error.hostError":
+    "Serverul de descărcare a răspuns cu o eroare.",
+  "next.scriptRuntime.error.tooLarge":
+    "Descărcarea este mai mare decât acceptă Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Descărcarea s-a întrerupt.",
+  "next.scriptRuntime.error.stalled": "Descărcarea s-a blocat.",
+  "next.scriptRuntime.error.listing": "Lista de versiuni nu a putut fi citită.",
+  "next.scriptRuntime.error.noRelease":
+    "Nu există nicio versiune pentru acest calculator.",
+  "next.scriptRuntime.error.notOffered": "Această versiune nu este oferită.",
+  "next.scriptRuntime.error.mismatch":
+    "Descărcarea nu corespunde fișierului publicat.",
+  "next.scriptRuntime.error.archive": "Arhiva descărcată nu poate fi folosită.",
+  "next.scriptRuntime.error.disk":
+    "Directorul de date nu a putut fi citit sau scris.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "Fișierul depășește 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
+    "Nu este un fișier de configurare SABnzbd, NZBGet sau qBittorrent.",
+  "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
+    "Fișierul de configurare aparține altui client.",
+  "next.refusal.CLIENT_CONFIG_INVALID":
+    "Fișierul de configurare nu poate fi citit.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "Maparea căilor nu este validă.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "Fișierul este prea mare.",
+  "next.refusal.TORRENT_IMPORT_INVALID":
+    "Fișierele torrentului nu pot fi citite.",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "Importul a eșuat. Consultați jurnalul.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST":
+    "Cererea de import nu este validă.",
+  "next.refusal.REAUTH_REQUIRED":
+    "Confirmați din nou parola pentru a face acest lucru.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Se instalează sau se elimină acum.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Este deja instalat.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Nu este instalat.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Această versiune nu este oferită.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Această versiune nu este oferită.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Directorul de date nu a putut fi citit sau scris.",
   "next.postProcessing.directory": "Director de scripturi",
-  "next.postProcessing.directoryNote":
-    "citit din sistemul de fișiere al serviciului",
   "next.postProcessing.directoryLabel": "Director",
-  "next.postProcessing.directoryHelp":
-    "Scripturile sunt descoperite aici. Weaver nu le încarcă, nu le editează și nu le șterge niciodată.",
   "next.postProcessing.change": "Schimbă",
   "next.postProcessing.script": "Script",
   "next.postProcessing.timeout": "Timp limită",
@@ -1609,8 +1556,7 @@ export const nextRo: LocaleDictionary = {
   "next.postProcessing.moveUp": "Mută în sus",
   "next.postProcessing.moveDown": "Mută în jos",
   "next.postProcessing.adapter": "Adaptor",
-  "next.postProcessing.discoveredEmpty":
-    "Nu s-a găsit niciun script. Puneți unul în directorul de scripturi, apoi reîmprospătați.",
+  "next.postProcessing.discoveredEmpty": "Nu s-a găsit niciun script.",
   "next.postProcessing.problems": "Scripturi care nu au putut fi citite",
   "next.postProcessing.changeDirTitle": "Schimbă directorul de scripturi",
   "next.postProcessing.changeDirConfirm": "Schimbă directorul",
@@ -1618,21 +1564,11 @@ export const nextRo: LocaleDictionary = {
     "Toate sarcinile de script sunt dezactivate, deoarece un nume din noul director poate să nu fie scriptul care fusese legat. Tot ce este salvat în ele se păstrează. Niciun fișier de pe disc nu este atins.",
   "next.postProcessing.events":
     "Scripturi de evenimente și păstrarea rezultatelor",
-  "next.postProcessing.eventsNote":
-    "evenimentele de coadă ale unei descărcări rulează pe rând",
   "next.postProcessing.eventTimeout": "Timp limită implicit pentru evenimente",
-  "next.postProcessing.eventTimeoutHelp":
-    "Folosit când o sarcină de script pentru coadă, scanare, program sau flux nu are propriul timp limită.",
   "next.postProcessing.fileEventInterval":
     "Interval pentru evenimente de fișier",
-  "next.postProcessing.fileEventIntervalHelp":
-    "Timpul minim între evenimentele de fișier ale unei descărcări. 0 nu le limitează; -1 le dezactivează. O descărcare cu stocare directă poate să nu aibă niciun fișier de arhivă pe care să-l inspecteze un script.",
   "next.postProcessing.outputRuns": "Rulări păstrate pe descărcare",
-  "next.postProcessing.outputRunsHelp":
-    "Câte dintre cele mai noi rulări se păstrează pentru fiecare descărcare și pentru fiecare scanare, program sau flux.",
   "next.postProcessing.outputFailedRuns": "Păstrează rulările eșuate",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Rulări eșuate păstrate peste acel număr pentru fiecare descărcare, ca eșecurile să rămână de inspectat.",
   "next.postProcessing.outputLoweringDeletes":
     "Scăderea acestei valori șterge rulările mai vechi ale fiecărei descărcări imediat ce salvați.",
   "next.postProcessing.outputTruncatedChip": "Trunchiat",
@@ -1640,22 +1576,16 @@ export const nextRo: LocaleDictionary = {
   "next.postProcessing.kindQueue": "Coadă",
   "next.postProcessing.kindScan": "Scanare",
   "next.postProcessing.kindFeed": "Flux",
+  "next.postProcessing.kindRule": "Regulă",
   "next.postProcessing.instances": "Sarcini",
-  "next.postProcessing.instancesNote":
-    "sarcinile pentru toate categoriile rulează înaintea celor proprii unei categorii",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "sarcinile pentru toate categoriile rulează doar când categoria nu are sarcini proprii",
   "next.postProcessing.noInstances": "Nicio sarcină încă.",
   "next.postProcessing.createInstance": "Adaugă sarcină",
   "next.postProcessing.chooseScript": "Alegeți un script",
   "next.postProcessing.queueEvent": "Eveniment de coadă",
   "next.postProcessing.instanceName": "Numele sarcinii",
-  "next.postProcessing.instanceNameHelp": "Gol folosește numele scriptului.",
   "next.postProcessing.inputs": "Intrări",
   "next.postProcessing.noInputs": "Această sarcină nu are intrări.",
   "next.postProcessing.secret": "Secret",
-  "next.postProcessing.secretLinkHelp":
-    "Legat din Setări · Scripturi · Secrete. Scriptul primește valoarea la rulare; ea nu este afișată niciodată aici.",
   "next.postProcessing.chooseSecret": "Alegeți un secret",
   "next.postProcessing.noSecret": "Niciun secret",
   "next.postProcessing.createSecret": "Creează un secret nou…",
@@ -1673,8 +1603,6 @@ export const nextRo: LocaleDictionary = {
     "Această sarcină are deja o intrare cu acest nume.",
   "next.postProcessing.runPolicy": "Cum rulează",
   "next.postProcessing.categories": "Categorii",
-  "next.postProcessing.categoriesHelp":
-    "Rulează doar pentru descărcările din aceste categorii. Dacă nu este aleasă niciuna, rulează pentru toate categoriile.",
   "next.postProcessing.everyCategory": "Toate categoriile",
   "next.postProcessing.noCategories": "Nicio categorie definită",
   "next.postProcessing.runTimes": "Momente de rulare",
@@ -1682,10 +1610,6 @@ export const nextRo: LocaleDictionary = {
     "Dați acestei sarcini o oră de rulare sau activați rularea la pornire.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} nu este o oră. Folosiți HH:MM sau *:MM pentru fiecare oră.",
-  "next.postProcessing.runModeHelp":
-    "Blocant: se așteaptă finalizarea înainte de orice altceva. Pornește și uită: este pornit și lăsat să se termine singur.",
-  "next.postProcessing.timeoutHelp":
-    "0 folosește valoarea implicită: o zi pentru un script de post-procesare, timpul limită implicit pentru evenimente la celelalte. Maximum 7 zile.",
   "next.postProcessing.timeoutDefault": "Implicit",
   "next.postProcessing.enabledFor": "{{name}} activat",
   "next.postProcessing.headerDrift": "Intrările diferă de antetul scriptului",
@@ -1696,8 +1620,6 @@ export const nextRo: LocaleDictionary = {
     "Valorile salvate se păstrează, intrările noi se adaugă cu valorile implicite, iar intrările pe care antetul nu le mai declară sunt eliminate. Declanșatorul nu se schimbă.",
   "next.postProcessing.reapplied": "{{name}} a fost reaplicat din antet",
   "next.postProcessing.setUpFromHeader": "Configurează sarcinile din antet",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Creează o sarcină pentru fiecare declanșator declarat în antetul scriptului care nu are încă una.",
   "next.postProcessing.setUpDone.one":
     "{{count}} sarcină creată pentru {{name}}",
   "next.postProcessing.setUpDone.other":
@@ -1710,36 +1632,31 @@ export const nextRo: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Șterge sarcina",
   "next.postProcessing.deleteBody":
     "Sarcina este eliminată, împreună cu locul ei în orice flux. Fișierul scriptului nu este atins.",
-  "next.postProcessing.feedGroupNote":
-    "rulează pe fluxurile la care este atașată",
+  "next.postProcessing.unconfinedChip": "Fără sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Rulează scripturile în sandbox",
+  "next.postProcessing.requireSandbox": "Necesită sandbox",
+  "next.postProcessing.sandboxFolders": "Dosare suplimentare",
   "next.postProcessing.globalScriptsRun": "Rularea scripturilor globale",
-  "next.postProcessing.globalScriptsRunHelp":
-    "Un script global este o sarcină fără categorie proprie și rulează înaintea celor ale unei categorii. Aceasta decide dacă rulează și pentru o descărcare a cărei categorie are scripturi.",
   "next.postProcessing.globalAlways": "Pentru fiecare descărcare",
   "next.postProcessing.globalOnlyWithout":
     "Doar când categoria nu are niciunul",
   "next.postProcessing.test": "Testează",
   "next.postProcessing.testTitle": "Testează {{name}}",
-  "next.postProcessing.testNote":
-    "Sarcina așa cum este salvată, rulată o dată cu intrări inventate. Nimic din ce cere scriptul nu este aplicat.",
   "next.postProcessing.testStarting": "Se pornește testul…",
   "next.postProcessing.testRunning": "Rulează",
   "next.postProcessing.testGone":
     "Serviciul nu mai are această rulare de test.",
   "next.postProcessing.testInputs": "Intrări simulate",
-  "next.postProcessing.testInputsNote":
-    "inventate pentru această rulare · intrările proprii ale sarcinii sunt omise",
   "next.postProcessing.testArguments": "Argumente",
   "next.postProcessing.testLog": "Jurnalul rulării",
   "next.postProcessing.testLogWaiting": "Scriptul nu a afișat nimic încă.",
   "next.postProcessing.testLogEmpty": "Scriptul nu a afișat nimic.",
   "next.postProcessing.testCommands": "Ce a cerut scriptul",
-  "next.postProcessing.testCommandsNote": "nimic nu a fost aplicat",
   "next.postProcessing.testCommandsTruncated":
     "Scriptul a cerut mai mult decât se arată aici.",
   "next.postProcessing.testAgain": "Rulează din nou",
   "next.postProcessing.cancelTest": "Anulează testul",
-  "next.scriptRuns.note": "cele mai noi primele",
   "next.scriptRuns.finished": "Terminat",
   "next.scriptRuns.trigger": "Declanșator",
   "next.scriptRuns.instance": "Sarcină de script",
@@ -1773,23 +1690,15 @@ export const nextRo: LocaleDictionary = {
   "next.providers.connections": "Conexiuni",
   "next.providers.transport": "Transport",
   "next.providers.role": "Rol",
-  "next.providers.empty":
-    "Niciun furnizor încă. Adăugați unul pentru a începe descărcarea.",
+  "next.providers.empty": "Niciun furnizor încă.",
   "next.providers.add": "Adaugă furnizor",
   "next.providers.enabledAria": "{{host}} activat",
   "next.providers.connection": "Conexiune",
   "next.providers.port": "Port",
   "next.providers.username": "Nume de utilizator",
   "next.providers.password": "Parolă",
-  "next.providers.passwordKeep": "Lăsați gol pentru a păstra parola stocată.",
   "next.providers.enabled": "Activat",
-  "next.providers.killSwitchHelp":
-    "Furnizorul este salvat dezactivat, netestat, fără nimic permis spre exterior. Setați-i ruta în Rețea, apoi activați-l aici.",
-  "next.providers.priority": "Prioritate",
-  "next.providers.priorityHelp":
-    "Numerele mai mici au prioritate. Furnizorii cu același număr își împart lățimea de bandă. Numerele mai mari sunt folosite doar când grupurile anterioare nu pot furniza articolul; conexiunile ocupate nu declanșează trecerea la rezervă.",
-  "next.providers.backfillServerHelp":
-    "Completează doar articolele pe care serverele principale nu le au. Nu este folosit niciodată când un server principal este căzut sau îi refuză datele de autentificare.",
+  "next.providers.priority": "Prioritate (cea mai mică prima)",
   "next.providers.retention": "Retenție",
   "next.providers.days": "zile",
   "next.providers.unlimitedSpeed": "Viteză nelimitată",
@@ -1815,7 +1724,7 @@ export const nextRo: LocaleDictionary = {
   "next.providers.usedSoFar": "Folosit până acum: {{size}}.",
   "next.rss.accept": "Acceptă",
   "next.rss.reject": "Respinge",
-  "next.rss.sizeHelp": "În octeți. Gol înseamnă fără limită.",
+  "next.rss.match": "Potrivește",
   "next.rss.sizeHelpValue": "În octeți — {{size}}.",
   "next.rss.everyHours.one": "În fiecare oră.",
   "next.rss.everyHours.other": "La fiecare {{count}} de ore.",
@@ -1855,19 +1764,16 @@ export const nextRo: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Interval",
   "next.rss.lastPoll": "Ultima interogare",
-  "next.rss.feedsEmpty":
-    "Niciun flux. Adăugați unul pentru ca weaver să urmărească o căutare a unui indexator.",
+  "next.rss.feedsEmpty": "Niciun flux.",
   "next.rss.addFeed": "Adaugă flux",
   "next.rss.poll": "Interoghează",
-  "next.rss.rules": "Reguli",
-  "next.rss.rulesNote": "aplicate în ordine, prima potrivire câștigă",
+  "next.rss.rules": "Regulile fluxului",
   "next.rss.feed": "Flux",
   "next.rss.action": "Acțiune",
   "next.rss.order": "Ordine",
   "next.rss.titleMatches": "Titlul corespunde",
   "next.rss.filesInto": "Plasează în",
-  "next.rss.rulesEmpty":
-    "Nicio regulă. Fiecare element raportat de un flux este acceptat.",
+  "next.rss.rulesEmpty": "Nicio regulă.",
   "next.rss.addRule": "Adaugă regulă",
   "next.rss.anything": "orice",
   "next.rss.recentlySeen": "Văzute recent",
@@ -1877,49 +1783,25 @@ export const nextRo: LocaleDictionary = {
   "next.rss.decisionColumn": "Decizie",
   "next.rss.size": "Dimensiune",
   "next.rss.seen": "Văzut",
-  "next.rss.seenEmpty":
-    "Nimic văzut încă. Elementele apar aici după ce un flux a fost interogat.",
+  "next.rss.seenEmpty": "Nimic văzut încă.",
   "next.rss.clearHistory": "Golește istoricul",
-  "next.rss.urlHelp":
-    "Căutarea RSS sau Newznab a indexatorului, cu cheia sa API.",
   "next.rss.enabled": "Activat",
-  "next.rss.killSwitchHelp":
-    "Fluxul este salvat dezactivat, fără nimic permis spre exterior. Setați-i ruta în Rețea, apoi activați-l aici.",
   "next.rss.pollInterval": "Interval de interogare",
   "next.rss.defaultCategory": "Categorie implicită",
-  "next.rss.defaultCategoryHelp":
-    "Categoria în care se plasează un element acceptat când nicio regulă nu o suprascrie.",
   "next.rss.feedScripts": "Scripturi de flux",
-  "next.rss.feedScriptsHelp":
-    "Sarcinile de flux pe care le rulează acest flux, în această ordine. Fără niciuna, nu rulează niciun script.",
   "next.rss.attachScript": "Atașează o sarcină de flux",
-  "next.rss.noFeedInstances":
-    "Nu există încă sarcini de flux. Creați una în Scripturi.",
+  "next.rss.noFeedInstances": "Nu există încă sarcini de flux.",
   "next.rss.defaultMetadata": "Metadate implicite",
-  "next.rss.defaultMetadataHelp":
-    "Câte o pereche cheie = valoare pe linie, atașată fiecărui element pus în coadă de acest flux.",
   "next.rss.credentials": "Date de autentificare",
-  "next.rss.credentialsNote": "opțional · stocate doar pentru scriere",
   "next.rss.username": "Nume de utilizator",
   "next.rss.password": "Parolă",
-  "next.rss.passwordStored": "Stocată. Lăsați gol pentru a o păstra.",
   "next.rss.forgetPassword": "Uită parola stocată",
-  "next.rss.orderHelp": "Numerele mai mici sunt încercate primele.",
-  "next.rss.titleMatchesHelp":
-    "O expresie regulată. Gol se potrivește cu orice titlu.",
   "next.rss.feedCategories": "Categoriile fluxului",
-  "next.rss.feedCategoriesHelp":
-    "Categorii separate prin virgulă, așa cum le etichetează indexatorul. Gol se potrivește cu oricare.",
   "next.rss.minSize": "Dimensiune minimă",
   "next.rss.maxSize": "Dimensiune maximă",
   "next.rss.fileInto": "Plasează în",
-  "next.rss.fileIntoHelp":
-    "Suprascrie categoria implicită a fluxului pentru elementele acceptate de această regulă.",
   "next.rss.metadata": "Metadate",
-  "next.rss.metadataHelp":
-    "Câte o pereche cheie = valoare pe linie, atașată elementelor acceptate de această regulă.",
   "next.rss.pollAll": "Interoghează tot",
-  "next.rss.newFeed": "flux nou",
   "next.rss.removeFeed": "Elimină fluxul",
   "next.rss.editRule": "Editează regula",
   "next.rss.rule": "Regulă",
@@ -1943,8 +1825,6 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Eliminat la salvare",
   "next.proxies.storedCleared":
     "Valoarea stocată este eliminată la salvare. Introduceți una nouă pentru a o înlocui.",
-  "next.proxies.typeLocked":
-    "Un profil își păstrează tipul. Adăugați un profil nou pentru a folosi alt tip.",
   "next.inspector.removeFailed": "Această descărcare nu a putut fi eliminată.",
   "next.schedules.pauseWatchFolder":
     "Întrerupe scanarea folderului monitorizat",
@@ -1979,11 +1859,7 @@ export const nextRo: LocaleDictionary = {
     "Împărțirea lățimii de bandă: usenet {{usenet}}%, torrente {{torrent}}%",
   "next.schedules.splitLifted": "Împărțirea lățimii de bandă: ridicată",
   "next.schedules.profile": "Profil hardware",
-  "next.schedules.profileHelp":
-    "Rămâne în vigoare până la următoarea regulă de profil. Sunt oferite doar profilurile pe care acest computer le poate respecta.",
   "next.system.kernels": "Nuclee de calcul",
-  "next.system.kernelsNote":
-    "cele mai rapide primele · cel evidențiat este folosit",
   "next.system.kernelLadder":
     "Nucleele de calcul pe care le poate alege această bibliotecă, cele mai rapide primele",
   "next.system.kernelPinned": "fixat de {{variable}}",
@@ -2024,15 +1900,12 @@ export const nextRo: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Performanță",
   "next.firstRun.stepDone": "Gata",
   "next.firstRun.skipSetup": "Omite configurarea",
+  "next.firstRun.skip": "Omite",
   "next.firstRun.back": "Înapoi",
   "next.firstRun.continue": "Continuă",
   "next.firstRun.saving": "Se salvează…",
   "next.firstRun.provider.title": "Conectați furnizorul Usenet",
-  "next.firstRun.provider.body":
-    "Weaver descarcă de pe serverele de știri ale furnizorului dvs. Adresa serverului, portul și datele de autentificare se găsesc în e-mailul de bun venit sau în pagina contului de la furnizor.",
   "next.firstRun.provider.tls": "Conexiune criptată (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Aproape toți furnizorii o oferă. Portul obișnuit este 563 cu TLS și 119 fără.",
   "next.providers.certFingerprint": "Amprentă SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Certificatul acestui server nu acoperă {{host}}. Este emis pentru {{names}}. Aveți încredere în el doar dacă sunteți sigur că este serverul furnizorului dvs.",
@@ -2054,14 +1927,195 @@ export const nextRo: LocaleDictionary = {
   "next.firstRun.folders.saveFailed":
     "Folderele nu au putut fi salvate: {{message}}",
   "next.firstRun.categories.title": "Categorii",
-  "next.firstRun.categories.body":
-    "O categorie le oferă descărcărilor sale un folder propriu. Aplicațiile care trimit descărcări către Weaver numesc de obicei una, cum ar fi tv sau movies.",
   "next.firstRun.categories.remove": "Elimină {{name}}",
   "next.firstRun.categories.saveFailed":
     "Categoria nu a putut fi salvată: {{message}}",
+  "next.firstRun.import.title": "Importă",
+  "next.firstRun.import.limits": "Limite de viteză",
+  "next.firstRun.import.torrentSettings": "Setări pentru torrente",
+  "next.firstRun.import.alreadyAdded": "Deja adăugat",
+  "next.firstRun.import.added": "Adăugat",
+  "next.firstRun.import.notAFolder": "Nu este un folder",
+  "next.firstRun.import.scriptNotValid": "Nu este valid",
+  "next.firstRun.import.scriptAmbiguous": "Mai multe scripturi",
+  "next.firstRun.import.pathMapFrom":
+    "Introduceți folderul clientului ca o cale completă fără „..”.",
+  "next.firstRun.import.alreadySet": "Deja setat",
+  "next.firstRun.import.addScripts": "Adaugă scripturile importate",
+  "next.firstRun.import.skip.queueOrHistory": "Coadă și istoric",
+  "next.firstRun.import.skip.ownInterface": "Interfață web și API",
+  "next.firstRun.import.skip.notification": "Notificări",
+  "next.firstRun.import.skip.noPlanField": "Nicio setare corespunzătoare",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Niciun declanșator de script corespunzător",
+  "next.firstRun.import.skip.incomplete": "Intrări incomplete",
+  "next.firstRun.import.skip.ignoredByClient": "Nefolosit de client",
+  "next.firstRun.import.skip.notASetting": "Nu este o setare",
+  "next.firstRun.import.skip.unknownKey": "Setări necunoscute",
+  "next.firstRun.import.skip.unsupportedValue": "Valori neacceptate",
+  "next.firstRun.import.setting.listenPort": "Port de ascultare",
+  "next.firstRun.import.setting.ratioLimit": "Limită de raport",
+  "next.firstRun.import.setting.seedingLimit":
+    "Limită pentru timpul de partajare (minute)",
+  "next.firstRun.import.setting.inactiveSeedingLimit":
+    "Limită pentru timpul de partajare inactivă (minute)",
+  "next.firstRun.import.setting.limitAction": "Acțiune la limită",
+  "next.firstRun.import.setting.limitMatch": "Limite de atins",
+  "next.firstRun.import.skip.externalCommand": "Comenzi externe",
+  "next.firstRun.import.skip.noWeaverSetting": "Nicio setare în Weaver",
+  "next.firstRun.import.refused.SERVER_NOT_VALID":
+    "Weaver nu poate folosi setările acestui server.",
+  "next.firstRun.import.refused.FOLDER_MISSING":
+    "Folderul nu se află pe acest server.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Calea nu este un folder.",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE":
+    "Folderul nu poate fi citit.",
+  "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
+    "Weaver folosește un singur folder de scripturi, iar altul a fost salvat.",
+  "next.firstRun.import.refused.FOLDER_ALREADY_SET":
+    "În Weaver este setat alt folder, care a fost păstrat.",
+  "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
+    "Weaver nu poate folosi acest nume de categorie.",
+  "next.firstRun.import.refused.SCRIPT_MISSING":
+    "Scriptul nu se află în folderul de scripturi.",
+  "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
+    "Scripturi cu acest nume în folderul de scripturi: {{candidates}}.",
+  "next.firstRun.import.refused.SCRIPT_NOT_VALID":
+    "Weaver nu poate folosi acest script.",
+  "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
+    "Configurația nu spune ce eveniment al cozii rulează scriptul.",
+  "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
+    "O sarcină de script are un singur declanșator, iar aceasta a fost adăugată cu altul.",
+  "next.firstRun.import.refused.LISTEN_PORT_PINNED":
+    "Portul de ascultare este setat de mediu.",
+  "next.firstRun.import.invalid.NOT_BASE64": "Fișierul nu a ajuns intact.",
+  "next.firstRun.import.invalid.NOT_UTF8": "Fișierul nu este text UTF-8.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "O linie este prea lungă.",
+  "next.firstRun.import.invalid.NEWER_VERSION":
+    "Fișierul provine dintr-o versiune mai nouă a clientului.",
+  "next.firstRun.import.invalid.MALFORMED":
+    "Fișierul nu este un fișier de configurare valid.",
+  "next.firstRun.import.invalid.SECTION_TOO_DEEP":
+    "Secțiunile sunt imbricate prea adânc.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Un nume este prea lung.",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS":
+    "Fișierul are prea multe setări.",
+  "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
+    "O valoare care face referire la altele devine prea lungă.",
+  "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
+    "Fișierul de categorii nu este JSON valid.",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
+    "Fișierul are prea multe servere.",
+  "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
+    "Fișierul are prea multe categorii.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
+    "Fișierul are prea multe scripturi.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
+    "Fișierul are prea multe opțiuni de script.",
+  "next.firstRun.import.atLine": "Linia {{line}}: {{reason}}",
+  "next.torrentImport.title": "Importă",
+  "next.torrentImport.pathMap": "Maparea căilor",
+  "next.torrentImport.usable": "Utilizabil",
+  "next.torrentImport.notMapped": "Nemapat",
+  "next.torrentImport.finalNotKnown": "Folder final necunoscut",
+  "next.torrentImport.categoryUnknown": "Nu există în Weaver",
+  "next.torrentImport.noMetadata": "Fără metadate",
+  "next.torrentImport.unfinishedNames": "Fișiere de redenumit: {{count}}",
+  "next.torrentImport.goalMet": "Obiectiv atins: {{action}}",
+  "next.torrentImport.selected": "Selectate",
+  "next.torrentImport.selectNone": "Deselectează tot",
+  "next.torrentImport.progress": "{{done}} din {{total}}",
+  "next.torrentImport.none": "Niciun fișier .fastresume în acest folder",
+  "next.torrentImport.fileUnreadable":
+    "Fișierul nu poate fi citit. Alegeți din nou folderul.",
+  "next.torrentImport.pathMapFrom":
+    "Introduceți folderul qBittorrent ca o cale completă fără „..”.",
+  "next.torrentImport.pathMapTo":
+    "Introduceți folderul de pe acest server ca o cale completă fără „..”.",
+  "next.torrentImport.invalid.NOT_BENCODE":
+    "Fișierul nu este un fișier qBittorrent.",
+  "next.torrentImport.invalid.NOT_A_DICTIONARY":
+    "Fișierul nu conține datele unui torrent.",
+  "next.torrentImport.invalid.TOO_DEEP": "Fișierul este imbricat prea adânc.",
+  "next.torrentImport.invalid.TOO_MANY":
+    "Fișierul are mai multe intrări decât citește Weaver.",
+  "next.torrentImport.invalid.MISSING_KEY": "Din fișier lipsește o valoare.",
+  "next.torrentImport.invalid.WRONG_TYPE":
+    "Fișierul are o valoare de tip greșit.",
+  "next.torrentImport.invalid.NOT_UTF8":
+    "Fișierul are text care nu este UTF-8.",
+  "next.torrentImport.invalid.INVALID_VALUE":
+    "Fișierul are o valoare care nu este validă.",
+  "next.torrentImport.invalid.INFO_HASH_MISMATCH":
+    "Fișierele .fastresume și .torrent aparțin unor torrente diferite.",
+  "next.torrentImport.refused.STILL_REMOVING":
+    "Weaver încă elimină acest torrent.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Nicio mapare a căilor nu acoperă folderul său.",
+  "next.torrentImport.refused.FINAL_NOT_MAPPED":
+    "Nicio mapare a căilor nu acoperă folderul său final.",
+  "next.torrentImport.refused.FOLDER_MISSING":
+    "Folderul său nu se află pe acest server.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Calea sa nu este un folder.",
+  "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
+    "Un fișier are o prioritate pe care Weaver nu o cunoaște.",
+  "next.torrentImport.refused.INVALID_NAME":
+    "Un fișier are un nume pe care Weaver nu îl poate folosi.",
+  "next.torrentImport.refused.NAME_TAKEN":
+    "Un fișier nu poate fi redenumit: numele este deja folosit.",
+  "next.torrentImport.refused.LINKED_PATH":
+    "Un fișier de redenumit se află într-un folder legat.",
+  "next.torrentImport.refused.SHARED_FILE":
+    "Alt torrent folosește un fișier de redenumit.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Un fișier nu a putut fi redenumit.",
+  "next.torrentImport.refused.EXECUTABLE_FILE":
+    "Are un fișier executabil, pe care setările îl refuză.",
+  "next.torrentImport.refused.UNNAMED": "Torrentul nu are nume.",
+  "next.torrentImport.refused.FILES_LEAVING":
+    "Fișierele sale sunt în curs de eliminare odată cu alt torrent.",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "Torrentele sunt dezactivate.",
+  "next.torrentImport.refused.INVALID_TORRENT": "Torrentul nu este valid.",
+  "next.torrentImport.refused.STOPPING": "Weaver se oprește.",
+  "next.torrentImport.refused.FAILED": "Importul a eșuat. Consultați jurnalul.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED":
+    "Autentificați-vă din nou.",
+  "next.torrentImport.access.INVALID_API_KEY": "Cheia API nu este validă.",
+  "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
+    "Sesiunea browserului nu a putut fi verificată. Reîncărcați pagina.",
+  "next.torrentImport.access.FORBIDDEN": "Este necesar acces de administrator.",
+  "next.firstRun.import.schedule.serverOn": "Activează serverul",
+  "next.firstRun.import.schedule.serverOff": "Dezactivează serverul",
+  "next.firstRun.import.schedule.everyHour": "În fiecare oră la :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Reia tot",
+  "next.firstRun.import.schedule.scanWatchFolder":
+    "Scanează folderul monitorizat",
+  "next.firstRun.import.schedule.removeFailed":
+    "Elimină descărcările eșuate și fișierele lor",
+  "next.firstRun.import.schedule.removeCompleted":
+    "Elimină descărcările finalizate din istoric",
+  "next.firstRun.import.schedule.fetchFeeds": "Preia fluxurile RSS",
+  "next.firstRun.import.schedule.noWeaverAction": "Nicio acțiune în Weaver",
+  "next.firstRun.import.schedule.serverNotSaved": "Server neadăugat",
+  "next.firstRun.import.schedule.scriptNotValid": "Scriptul nu este valid",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Mai multe scripturi",
+  "next.firstRun.import.schedule.scriptMissing": "Script lipsă",
+  "next.firstRun.import.refused.NO_WEAVER_ACTION":
+    "Weaver nu are nicio acțiune care să facă acest lucru.",
+  "next.firstRun.import.refused.SERVER_NOT_SAVED":
+    "Serverul nu este salvat în Weaver.",
+  "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
+    "Fișierul are prea multe programe.",
+  "next.firstRun.interests.title": "Ce vă interesează?",
+  "next.firstRun.network.title": "Proxy-uri, VPN și rute",
+  "next.firstRun.trackers.title": "Trackere private",
+  "next.firstRun.gate.now": "Configurează acum",
+  "next.firstRun.addAnother": "Adaugă altul",
+  "next.firstRun.torrentImport.title": "Importă torrente",
+  "next.firstRun.scripts.saveFailed":
+    "Scripturile nu au putut fi salvate: {{message}}",
   "next.firstRun.done.title": "Totul este pregătit",
-  "next.firstRun.done.body":
-    "Adăugați un NZB pentru a începe prima descărcare. Totul de aici poate fi schimbat mai târziu în Setări.",
   "next.firstRun.done.providers": "Furnizori",
   "next.firstRun.done.noProvider":
     "Niciunul încă. Adăugați unul în Setări înainte de a descărca.",
@@ -2072,13 +2126,9 @@ export const nextRo: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Performanță",
   "next.performance.profile": "Profil hardware",
-  "next.performance.body": "Alegeți profilul de performanță.",
   "next.performance.efficient": "Eficient",
   "next.performance.balanced": "Echilibrat",
   "next.performance.performance": "Performanță",
-  "next.performance.efficientBody": "Consumă puține resurse.",
-  "next.performance.balancedBody": "Un echilibru între viteză și resurse.",
-  "next.performance.performanceBody": "Gândit pentru viteză.",
   "next.performance.recommendedTag": "Recomandat",
   "next.performance.factDecodeMemory": "{{size}} memorie pentru decodare 7z",
   "next.performance.factThreads":
@@ -2086,8 +2136,6 @@ export const nextRo: LocaleDictionary = {
   "next.performance.factDownloads": "descărcări simultane: până la {{count}}",
   "next.performance.detected":
     "Recomandat pentru acest computer: {{memory}} RAM, nuclee: {{cores}}.",
-  "next.performance.timing":
-    "Modificările se aplică următoarei descărcări sau dezarhivări care pornește; lucrul deja în curs se termină cu setările cu care a pornit.",
   "next.performance.notConfirmed":
     "Rulează profilul recomandat, neconfirmat încă.",
   "next.performance.scheduled":
@@ -2137,13 +2185,7 @@ export const nextRo: LocaleDictionary = {
   "next.schedules.trackQuota": "Contorizarea cotei",
   "next.schedules.trackServers": "Servere",
   "next.schedules.trackOneShot": "Acțiuni unice",
-  "next.schedules.scriptTimeHelp":
-    "Ora locală. HH:MM sau *:MM pentru fiecare oră; separați mai multe prin virgule.",
   "next.schedules.runAtStartup": "Rulează și la pornire",
-  "next.schedules.trackNote":
-    "ora locală · rămâne până la următoarea regulă din grup",
-  "next.schedules.oneShotNote":
-    "ora locală · rulează o dată la fiecare oră programată",
   "next.schedules.deleteFilesOf": "{{kind}}: șterge și fișierele",
   "next.schedules.hourly": "În fiecare oră",
   "next.schedules.minute": "Minutul din oră",
@@ -2155,18 +2197,6 @@ export const nextRo: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Finalizate",
   "next.schedules.pruneCancelled": "Anulate",
   "next.schedules.deleteFiles": "Șterge și fișierele",
-  "next.schedules.oneShotHelp":
-    "Rulările ratate cât timp serviciul a fost oprit sunt omise.",
-  "next.schedules.multipleTimesHelp":
-    "Opțional, separate prin virgulă. Acestea înlocuiesc ora unică de mai sus.",
-  "next.schedules.pauseAllHelp":
-    "Întrerupe descărcările, scanarea folderului monitorizat și RSS. Reluarea încheie această oprire. Post-procesarea continuă.",
-  "next.schedules.postHelp":
-    "Lucrul în curs se termină; noile verificări, reparări, dezarhivări, mutări și scripturi așteaptă până la reluare.",
-  "next.schedules.serverHelp":
-    "Salvează indicatorul de activare fără test de conexiune și reîncarcă conexiunile pentru toate serverele.",
-  "next.schedules.quotaHelp":
-    "Traficul necontorizat rămâne în statistici, dar nu se socotește niciodată în limită. Limita configurată rămâne neschimbată.",
   "next.schedules.pruneWarning":
     "Curățarea istoricului finalizat elimină protecția împotriva duplicatelor.",
   "next.schedules.pruneFilesWarning":
@@ -2175,17 +2205,11 @@ export const nextRo: LocaleDictionary = {
   "next.backup.customPath": "Cale personalizată pentru copii de rezervă",
   "next.backup.saveStorage": "Salvează calea de stocare",
   "next.backup.automatic": "Copii de rezervă automate",
-  "next.backup.retention":
-    "Păstrează trei copii de rezervă din această versiune și una din versiunea anterioară. Copiile manuale se păstrează până sunt șterse.",
   "next.backup.verifyAccountPassword":
     "Confirmați parola contului pentru a continua. Este parola de autentificare, nu cheia de criptare a arhivei.",
   "next.backup.autoEnabled": "Activează copiile de rezervă automate",
   "next.backup.dailyTime": "Ora zilnică (locală)",
   "next.backup.autoKey": "Cheia copiilor de rezervă automate",
-  "next.backup.keyPresent":
-    "O cheie este stocată. Introduceți o cheie nouă pentru a o înlocui.",
-  "next.backup.keyAbsent":
-    "Setați o cheie cu cel puțin 8 caractere care nu sunt spații înainte de activare.",
   "next.backup.clearKey": "Șterge cheia copiilor de rezervă automate",
   "next.backup.nextRun": "Următoarea rulare",
   "next.backup.notScheduled": "Neprogramat",
@@ -2208,6 +2232,8 @@ export const nextRo: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Salvat",
   "next.networking.killSwitch": "Kill switch",
+  "next.networking.killSwitchNew":
+    "Salvare dezactivată, cu kill switch activat",
   "next.networking.requestFailed": "Cererea a eșuat",
   "next.networking.loadFailed": "Rețeaua nu a putut fi încărcată",
   "next.networking.retry": "Reîncearcă",
@@ -2350,8 +2376,49 @@ export const nextRo: LocaleDictionary = {
     "Doar o rută de torrente poate folosi un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
+  "next.i2p.fetch.unreachable":
+    "Ruta de ieșire nu a ajuns la lista inițială I2P.",
+  "next.i2p.fetch.notPublished": "Lista inițială I2P nu este publicată.",
+  "next.i2p.fetch.status":
+    "Gazda listei inițiale I2P a răspuns cu o stare HTTP neașteptată.",
+  "next.i2p.fetch.signature":
+    "Lista inițială I2P nu a trecut de verificarea semnăturii.",
+  "next.i2p.fetch.older":
+    "Lista inițială I2P oferită este mai veche decât una pe care acest Weaver a văzut-o deja.",
+  "next.i2p.conflict.changeInProgress":
+    "O altă modificare a routerului I2P este încă în curs. Încearcă din nou după ce se termină.",
+  "next.i2p.conflict.stopping":
+    "Routerul I2P se oprește. Încearcă din nou după repornirea Weaver.",
+  "next.i2p.route.noPath":
+    "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",
+  "next.i2p.route.pathsDiffer":
+    "Toate proxy-urile cu I2P integrat trebuie atinse pe aceeași cale.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Găsirea punctului final public necesită o cale directă pe o ieșire activată.",
+  "next.i2p.route.listenPortDiffers":
+    "Pe o cale directă, portul de ascultare trebuie să fie portul punctului final public.",
+  "next.i2p.route.endpointNotPublic":
+    "Punctul final public trebuie să fie o adresă publică cu un port neprivilegiat.",
+  "next.i2p.route.pathDisabled":
+    "Ieșirea căii I2P integrate, sau un proxy de pe ea, este dezactivată sau a fost eliminată.",
+  "next.i2p.route.exitUnfit":
+    "Ultimul proxy al căii I2P integrate nu poate transporta punctul final public.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Profilul DNS al routerului I2P nu poate găsi adresele proxy-urilor.",
+  "next.i2p.route.endpointMissing":
+    "Un releu publicat are nevoie de un punct final public.",
+  "next.i2p.route.endpointStale":
+    "Punctul final public a fost salvat pentru o altă cale.",
+  "next.i2p.route.familyDiffers":
+    "Familia de adrese a punctului final public nu este cea a releului.",
+  "next.i2p.route.firewalled":
+    "Un router din spatele unui firewall nu poate publica un releu.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Acest Weaver nu are un router I2P integrat.",
+    "Routerul I2P integrat nu este disponibil pe această rută.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Toate proxy-urile cu I2P integrat trebuie să folosească aceeași ieșire, același lanț de proxy-uri și același profil DNS de pornire.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Alegeți un profil DNS pentru routerul I2P înainte de a accepta surse HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P nu acceptă date de autentificare.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2438,6 +2505,8 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Doar o rută de torrente poate rula un test de torrente.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrentele sunt dezactivate.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Testele de viteză ajung în clearnet, iar această rută ajunge doar în I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Lăsați cel puțin un tronson funcțional.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2540,14 +2609,10 @@ export const nextRo: LocaleDictionary = {
   "next.networking.flow.holding.other": "{{count}} de conexiuni",
   "next.networking.flow.holding.few": "{{count}} conexiuni",
   "next.networking.flow.parked": "parcate: {{count}}",
-  "next.networking.flow.expandGroup":
-    "Deschideți un grup de ieșiri pentru a-i vedea tronsoanele.",
   "next.networking.flow.noLegs":
     "Adăugați un server sau un flux pentru a-i vedea ruta.",
   "next.networking.flow.waiting": "Se așteaptă un eșantion live",
   "next.networking.flow.emptyTitle": "Nimic de desenat încă",
-  "next.networking.flow.emptyBody":
-    "Adăugați un server sau un flux RSS pentru a vedea pe unde ies conexiunile lui.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} deschise · {{opening}} în deschidere · țintă {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Fixarea destinației",
@@ -2570,14 +2635,10 @@ export const nextRo: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "Ștergeți {{name}}? Rutele care o folosesc trebuie modificate mai întâi.",
   "next.networking.egress.section": "Ieșire",
-  "next.networking.egress.newNote":
-    "pe unde părăsesc conexiunile acest computer",
   "next.networking.egress.empty": "Nicio interfață de ieșire încă.",
   "next.networking.egress.name": "Nume",
   "next.networking.egress.bindingColumn": "Legare / adrese active",
   "next.networking.egress.binding": "Legare",
-  "next.networking.egress.bindingHelp":
-    "Legați de o interfață numită sau de o singură adresă sursă.",
   "next.networking.egress.health": "Sănătate",
   "next.networking.egress.limit": "Limită",
   "next.networking.egress.interface": "Interfață",
@@ -2621,7 +2682,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Aceasta va anula forțat toate torrentele și poate duce la un hit and run pe trackerele private.",
   "next.torrents.offStopNow": "Oprește acum toată activitatea torrentelor",
-  "next.torrents.offStopNowNote": "Toate torrentele se opresc imediat.",
+  "next.torrents.offStopNowWarning": "Toate torrentele se opresc imediat.",
   "next.torrents.stopNow": "Oprește acum",
   "next.torrents.finishAllForced":
     "Un torrent forțat sau unul fără limită de partajare partajează până la „Oprește acum”.",
@@ -2635,31 +2696,24 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Aleatoriu",
   "next.torrents.encryption": "Criptare",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Găsește parteneri în DHT. Când este dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Schimbă liste de parteneri cu partenerii conectați. Când este dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Găsește parteneri în rețeaua locală. Când este dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
   "next.torrents.offGlobally": "Dezactivat global",
   "next.torrents.encryptionOff": "Oprit",
   "next.torrents.encryptionAllowed": "Permis",
   "next.torrents.encryptionPreferred": "Preferat",
   "next.torrents.encryptionAlways": "Întotdeauna",
   "next.torrents.maxActiveDownloads": "Număr maxim de descărcări active",
+  "next.torrents.dontCountSlowTorrents": "Nu număra torrentele lente",
+  "next.torrents.slowDownloadRate": "Viteză de descărcare lentă",
+  "next.torrents.slowInactiveTimer": "Temporizator torrent lent",
   "next.torrents.maxPeers": "Parteneri per torrent",
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Avansat",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Conectează-te la parteneri WebTorrent prin trackere WebSocket.",
   "next.torrents.stunServer": "Server STUN",
-  "next.torrents.stunServerHelp":
-    "Introdu gazdă:port sau lasă câmpul gol pentru a dezactiva STUN. Serverul vede adresa IP publică a rutei.",
   "next.torrents.preferDownloading": "Preferat la descărcare",
   "next.torrents.preferSeeding": "Preferat la partajare",
   "next.torrents.connectionsLimit": "Conexiuni globale",
@@ -2671,11 +2725,18 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Blochează partenerii de pe porturi privilegiate",
   "next.torrents.connectionSpeed": "Conexiuni de ieșire pe secundă",
+  "next.torrents.tcpSendBuffer": "Memorie tampon de trimitere TCP",
   "next.torrents.multipleConnectionsPerIp": "Conexiuni multiple per IP",
   "next.torrents.stopTrackerTimeout": "Timp limită pentru anunțul de oprire",
   "next.torrents.dhtBootstrapNodes": "Noduri de pornire DHT",
   "next.torrents.unpack": "Dezarhivare",
   "next.torrents.unpackInherit": "Moștenește",
+  "next.torrents.contentLayout": "Aranjarea conținutului",
+  "next.torrents.layoutWeaver": "Folder Weaver",
+  "next.torrents.layoutOriginal": "Original",
+  "next.torrents.layoutSubfolder": "Creează subfolder",
+  "next.torrents.layoutNoSubfolder": "Nu crea subfolder",
+  "next.torrents.incompleteDir": "Folder pentru incomplete",
   "next.torrents.portInvalid": "Un port este între 1 și 65535.",
   "next.torrents.saveFailed": "Setările torrentelor nu au putut fi salvate.",
   "next.torrents.trackerRules": "Reguli de tracker",
@@ -2686,8 +2747,6 @@ export const nextRo: LocaleDictionary = {
     "Torrentele de la acest tracker revin la politica de partajare a categoriei lor sau la cea globală.",
   "next.torrents.trackerRuleName": "Nume",
   "next.torrents.trackerRuleHosts": "Gazde",
-  "next.torrents.trackerRuleHostsNote":
-    "Un torrent primește această regulă când unul dintre trackerele sale este pe o gazdă bifată. Modificările se aplică imediat, atât torrentelor existente, cât și celor noi.",
   "next.torrents.trackerRuleHostUnder": "și fiecare gazdă de sub ea",
   "next.torrents.trackerRuleHostOnly": "doar această gazdă",
   "next.torrents.trackerRuleHostLocked":
@@ -2695,10 +2754,6 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.trackerRuleHostAdd": "Adaugă",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Adăugați cel puțin o gazdă.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Torrent privat: fiecare tracker pe care îl numește este bifat.",
-  "next.torrents.trackerRuleFilePublic":
-    "Torrent public: doar trackerul său principal este bifat. Bifați oricare altele pe care regula ar trebui să le acopere.",
   "next.torrents.trackerRuleHostKnown": "Cunoscută",
   "next.torrents.trackerRuleHostCustom": "Personalizată",
   "next.torrents.trackerRuleHostFile": "Fișier torrent",
@@ -2715,8 +2770,6 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Tracker privat",
   "next.torrents.trackerRulePublic": "Tracker public",
   "next.torrents.trackerRuleAdvanced": "Setări avansate",
-  "next.torrents.trackerRuleCovers":
-    "Se aplică oricărui torrent cu un tracker pe o gazdă bifată și apoi tuturor trackerelor și partenerilor acelui torrent.",
   "next.torrents.trackerRuleEffective": "Efectiv: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "Din setările globale de partajare",
   "next.torrents.trackerRuleRouteOwn": "Editează în Rute",
@@ -2798,6 +2851,12 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Se cer parteneri de la trackere, DHT și LSD",
   "next.torrents.stated.FETCH_WAITING": "Niciun partener de la trackere",
+  "next.torrents.stated.COPY_FAILED":
+    "Oprit: datele unui fișier nu au putut fi copiate",
+  "next.torrents.stated.LINKED_FILES": "Oprit: fișiere comune cu alt torrent",
+  "next.torrents.stated.LISTED_FILES": "Oprit: alt torrent are același fișier",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "În așteptare: se verifică dacă alt torrent are fișierele",
   "next.torrents.routesEmpty": "Nicio rută.",
   "next.seeding.ratioGoal": "Obiectiv de raport",
   "next.seeding.seedTimeGoal": "Obiectiv de timp de partajare",
@@ -2825,6 +2884,7 @@ export const nextRo: LocaleDictionary = {
   "next.categories.torrentRoute": "Rută de rețea personalizată pentru torrente",
   "next.categories.routeOwn": "Editează în Rute",
   "next.networking.defaultTorrent": "Torrent implicit",
+  "next.networking.shareDiscovery": "Căutare servere SMB",
   "next.networking.deletedRoute": "o rută ștearsă",
   "next.networking.torrentCategory": "[Categorie] {{name}}",
   "next.networking.torrentTracker": "[Regulă de tracker] {{name}}",
@@ -2889,18 +2949,12 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.renamed": "Redenumit",
   "next.torrent.useOriginalName": "Folosește numele original",
   "next.torrent.originalName": "Original: {{name}}",
-  "next.torrent.nameHelp":
-    "Numele sub care este afișat torrentul. Niciun fișier sau folder nu se schimbă.",
   "next.torrent.folder": "Folder",
-  "next.torrent.folderHelp":
-    "Folderul propriu al torrentului, redenumit pe loc.",
   "next.torrent.folders": "Foldere",
   "next.torrent.renameFolder": "Redenumește folderul",
   "next.torrent.renameFile": "Redenumește {{name}}",
   "next.torrent.renameFileTitle": "Redenumește fișierul",
   "next.torrent.path": "Cale",
-  "next.torrent.pathHelp":
-    "Sub folderul torrentului, cu părțile separate prin /.",
   "next.torrent.originalPath": "Original: {{path}}",
   "next.torrent.useOriginalPath": "Folosește calea originală",
   "next.torrent.noCategory": "Niciuna",
@@ -2956,6 +3010,43 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Dezactivat",
   "next.torrent.tracker.TRACKER_ERROR": "Eroare de tracker",
   "next.torrent.tracker.UNREACHABLE": "Inaccesibil",
+  "next.torrent.tracker.UNSUPPORTED": "Neacceptat",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Tracker neatins pe I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Lease set-ul I2P al trackerului inutilizabil",
+  "next.torrent.trackerI2pCause.noTunnels": "Niciun tunel I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Nume I2P necunoscut",
+  "next.torrent.trackerI2pCause.nameInvalid": "Nu este un nume I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Sesiunea I2P pornește",
+  "next.torrent.trackerI2pCause.noSession": "Nicio sesiune I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Routerul I2P nu rulează",
+  "next.torrent.trackerI2pCause.routerFailed": "Routerul I2P nu a putut porni",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Routerul I2P nu are surse de bootstrap",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Sursele de bootstrap ale routerului I2P sunt nevalide",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Bootstrap-ul routerului I2P a eșuat",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Identitatea routerului I2P nu poate fi citită",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Routerul I2P nu are transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Stocarea routerului I2P indisponibilă",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Routerul I2P la capacitate maximă",
+  "next.torrent.trackerI2pCause.namesFull": "Tabelul de nume I2P plin",
+  "next.torrent.trackerI2pCause.portInUse":
+    "Portul de datagrame I2P este ocupat",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Setările sesiunii I2P nu sunt acceptate",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Sursa aleatorie a eșuat",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP neacceptat pe această rută I2P",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS neacceptat pe I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Datagramă I2P prea mare",
+  "next.torrent.trackerI2pCause.samUnreachable": "Puntea SAM inaccesibilă",
+  "next.torrent.trackerI2pCause.samError": "Eroare a punții SAM",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Adăugat",
   "next.torrent.addTrackers": "Adaugă trackere",
@@ -2974,6 +3065,8 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.peerCount.other": "{{count}} de parteneri",
   "next.torrent.peerCount.few": "{{count}} parteneri",
   "next.torrent.ban": "Blochează",
+  "next.torrent.addPeers": "Adaugă peeri",
+  "next.torrent.peerAddresses": "Adresele peerilor",
   "next.torrent.peerClient": "Client",
   "next.torrent.peerConnection": "Conexiune",
   "next.torrent.priority.IGNORED": "Ignorată",
@@ -2993,12 +3086,123 @@ export const nextRo: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Adaugă întrerupt",
   "next.addNzb.existingDir": "Reia din",
+  "next.crossSeed.matchMode": "Potrivire cross-seed",
+  "next.crossSeed.match.STRICT": "Strictă",
+  "next.crossSeed.match.FLEXIBLE": "Flexibilă",
+  "next.crossSeed.match.PARTIAL": "Parțială",
+  "next.crossSeed.addAs": "Adaugă ca cross-seed",
+  "next.crossSeed.source": "Cross-seed din",
+  "next.crossSeed.origin": "Origine",
+  "next.crossSeed.linkKind": "Tip de legătură",
+  "next.crossSeed.link.CLONED": "Clonă",
+  "next.crossSeed.link.HARD_LINKED": "Legătură fizică",
+  "next.crossSeed.link.COPIED": "Copie",
+  "next.crossSeed.link.IN_PLACE": "Pe loc",
+  "next.crossSeed.count.one": "{{count}} cross-seed",
+  "next.crossSeed.count.other": "{{count}} de cross-seeduri",
+  "next.crossSeed.state.FETCHING": "Se preia",
+  "next.crossSeed.state.FETCHED": "Preluat",
+  "next.crossSeed.attempts": "Încercări",
+  "next.crossSeed.route": "Căutare cross-seed",
+  "next.crossSeed.search": "Caută pe indexere",
+  "next.crossSeed.indexers": "Indexere",
+  "next.crossSeed.indexer": "Indexer",
+  "next.crossSeed.announce": "Anunț",
+  "next.crossSeed.addIndexer": "Adaugă indexer",
+  "next.crossSeed.removeIndexer": "Elimină indexerul",
+  "next.crossSeed.indexersEmpty": "Niciun indexer.",
+  "next.crossSeed.removeIndexerBody": "Ce s-a căutat pe el este uitat.",
+  "next.crossSeed.lastSweep": "Ultima trecere",
+  "next.crossSeed.snoozedUntil": "În pauză până la {{time}}",
+  "next.crossSeed.clearKey": "Elimină cheia salvată",
+  "next.crossSeed.status.OK": "Răspunde",
+  "next.crossSeed.status.KEY_SEALED": "Cheia salvată nu poate fi citită",
+  "next.crossSeed.status.RATE_LIMITED": "Prea multe cereri",
+  "next.crossSeed.status.ROUTES_CHANGING": "Rutele se schimbă",
+  "next.crossSeed.status.NAME_UNRESOLVED": "Numele nu a fost rezolvat",
+  "next.crossSeed.status.ADDRESS_REFUSED": "Adresă nepermisă",
+  "next.crossSeed.status.TLS_FAILED": "TLS a eșuat",
+  "next.crossSeed.status.CONNECTION_FAILED": "Conexiunea a eșuat",
+  "next.crossSeed.status.BAD_URL": "URL nevalid",
+  "next.crossSeed.status.UNAUTHORIZED": "Cheia API a fost refuzată",
+  "next.crossSeed.status.TOO_LARGE": "Răspuns prea mare",
+  "next.crossSeed.status.NOT_TORZNAB": "Nu este un răspuns Torznab",
+  "next.crossSeed.status.REFUSED": "Refuzat de indexer",
+  "next.crossSeed.status.NO_SEARCH": "Nu oferă căutare",
+  "next.crossSeed.empty": "Nicio activitate cross-seed.",
+  "next.crossSeed.decision.ADDED": "Adăugat",
+  "next.crossSeed.decision.ADDED_PARTLY": "Adăugat, descarcă restul",
+  "next.crossSeed.decision.ADDED_WAITING": "Adăugat, așteaptă reluarea",
+  "next.crossSeed.decision.ALREADY_HELD": "Există deja",
+  "next.crossSeed.decision.NO_SIZE_ALIKE":
+    "Niciun torrent de această dimensiune",
+  "next.crossSeed.decision.NOTHING_ALIKE":
+    "Niciun torrent cu un astfel de fișier",
+  "next.crossSeed.decision.NO_MATCH": "Fișierele nu se potrivesc",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Lipsește prea mult",
+  "next.crossSeed.decision.NOT_PROVEN": "Fișiere nedovedite identice",
+  "next.crossSeed.decision.NOT_PLACED": "Fișierele nu au putut fi legate",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Un fișier lipsă împarte o piesă cu unul legat",
+  "next.crossSeed.decision.NOT_ADMITTED": "Nepermis",
+  "next.crossSeed.decision.PATH_TAKEN": "Două fișiere au aceeași cale",
+  "next.crossSeed.decision.EXPIRED": "Nerezolvat la timp",
+  "next.crossSeed.decision.FETCH_FAILED": "Nu a putut fi preluat",
+  "next.crossSeed.decision.NOT_A_TORRENT": "Nu este un fișier torrent",
+  "next.crossSeed.decision.TOO_LARGE": "Fișier torrent prea mare",
+  "next.crossSeed.decision.NO_SIZE": "Dimensiune neindicată",
+  "next.crossSeed.torrentsOff": "Torrentele sunt dezactivate",
+  "next.crossSeed.added": "Adăugat ca cross-seed al #{{id}}",
+  "next.crossSeed.downloads": "Au rămas {{size}}, se descarcă după verificare",
+  "next.crossSeed.waits": "Au rămas {{size}}, reluați pentru descărcare",
+  "next.crossSeed.trackersAdded.one": "{{count}} tracker adăugat la #{{id}}",
+  "next.crossSeed.trackersAdded.other":
+    "{{count}} de trackere adăugate la #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackere din altă rețea omise la #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Nu au fost verificate încă toate torrentele",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Fișierele sunt încă indexate",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Un torrent nu a putut fi citit",
+  "next.crossSeed.reason.EXECUTABLE_FILE": "Conține un tip de fișier refuzat",
+  "next.crossSeed.reason.UNNAMED": "Nu are nume",
+  "next.crossSeed.reason.BEING_REMOVED": "Încă se elimină",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Fișierele sale se elimină",
+  "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Există cu celălalt hash al său",
+  "next.crossSeed.reason.NO_NETWORK": "Nicio rută de rețea",
+  "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Dosar nepermis",
+  "next.crossSeed.reason.FILE_UNMATCHED": "Un fișier nu are corespondent",
+  "next.crossSeed.reason.SAME_TORRENT": "Același torrent",
+  "next.crossSeed.reason.NO_FILES": "Niciun fișier de potrivit",
+  "next.crossSeed.reason.NOTHING_PAIRED": "Niciun fișier nu are corespondent",
+  "next.crossSeed.reason.SOURCE_UNCHECKED": "Sursa trebuie reverificată",
+  "next.crossSeed.reason.SOURCE_INCOMPLETE": "Sursa nu este completă",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Sursa nu este încă încărcată",
+  "next.crossSeed.reason.PIECE_MISMATCH": "O piesă nu se potrivește",
+  "next.crossSeed.reason.FILE_HASH_MISMATCH": "Hash-urile fișierelor diferă",
+  "next.crossSeed.reason.CANNOT_PROVE":
+    "Nimic cu care să se dovedească fișierele",
+  "next.crossSeed.reason.SOURCE_FILE_MISSING": "Fișierul sursă lipsește",
+  "next.crossSeed.reason.SOURCE_FILE_TRUNCATED": "Fișier sursă prea scurt",
+  "next.crossSeed.reason.SOURCE_FILE_OUTSIDE":
+    "Fișier sursă în afara dosarului său",
+  "next.crossSeed.reason.SOURCE_FILES_CLOSED":
+    "Fișierele sursă sunt închise acum",
+  "next.crossSeed.reason.READ_STOPPED": "Weaver se oprea",
+  "next.crossSeed.reason.READ_FAILED": "Fișierul sursă nu a putut fi citit",
+  "next.crossSeed.reason.DESTINATION_EXISTS": "Dosarul destinație există",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Nu s-a putut citi al cui este dosarul destinație",
+  "next.crossSeed.reason.FOLDER_NOT_MADE": "Dosarul nu a putut fi creat",
+  "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Discul nu poate lega fișiere",
+  "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Fișierul sursă s-a modificat",
+  "next.crossSeed.reason.PATH_NOT_USABLE": "Cale de fișier inutilizabilă",
+  "next.crossSeed.reason.FILE_NOT_LINKED": "Un fișier nu a putut fi legat",
+  "next.crossSeed.count.few": "{{count}} cross-seeduri",
+  "next.crossSeed.trackersAdded.few": "{{count}} trackere adăugate la #{{id}}",
   "next.addNzb.chooseFile": "Alege fișierul",
   "next.addNzb.pasteLink": "Lipește linkul",
   "next.networking.egress.quota": "Cotă",
   "next.networking.egress.enabled": "Activat",
-  "next.networking.egress.systemHelp":
-    "Ieșirea sistemului rămâne mereu activă; este rutarea proprie a sistemului de operare.",
   "next.networking.egress.nameRequired": "Dați ieșirii un nume.",
   "next.networking.egress.interfaceRequired":
     "Alegeți interfața de care se leagă.",
@@ -3037,18 +3241,15 @@ export const nextRo: LocaleDictionary = {
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} de pool-uri",
   "next.networking.pools.count.few": "{{count}} pool-uri",
-  "next.networking.pools.note":
-    "Pool-urile pun în competiție proxy-uri de același tip, apoi preferă membrii care au dovedit că livrează. WireGuard permite până la {{count}} tuneluri pe toate căile de ieșire, iar fiecare rezervă {{budget}} MiB.",
   "next.networking.pools.name": "Nume",
   "next.networking.pools.type": "Tip de proxy",
-  "next.networking.pools.typeHelp":
-    "Fiecare membru are acest tip; schimbarea lui golește lista de membri.",
+  "next.networking.pools.typeWarning":
+    "Schimbarea lui golește lista de membri.",
   "next.networking.pools.members": "Membri",
   "next.networking.pools.noCandidates": "Niciun proxy {{kind}} încă.",
   "next.networking.pools.state": "Stare",
   "next.networking.pools.enabled": "Activat",
-  "next.networking.pools.empty":
-    "Niciun pool încă. Un singur proxy poate fi folosit și direct într-o rută.",
+  "next.networking.pools.empty": "Niciun pool încă.",
   "next.networking.pools.add": "Adaugă pool",
   "next.networking.pools.save": "Salvează pool-ul",
   "next.networking.pools.section": "Pool",
@@ -3059,12 +3260,12 @@ export const nextRo: LocaleDictionary = {
   "next.networking.pools.test": "Testează pool-ul",
   "next.networking.pools.testVia": "Testează",
   "next.networking.routes.title": "Rutele consumatorilor",
-  "next.networking.routes.note": "fiecare server și flux are propria rută",
   "next.networking.routes.consumer": "Consumator",
   "next.networking.routes.type": "Tip",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Postare Usenet",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "La fel ca la descărcare",
   "next.networking.postingRoute": "{{name}} (postare)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -3074,8 +3275,6 @@ export const nextRo: LocaleDictionary = {
   "next.networking.routes.rssFeed": "Flux RSS",
   "next.networking.routes.editorTitle": "Ruta pentru {{name}}",
   "next.networking.routes.save": "Salvează ruta",
-  "next.networking.route.intro":
-    "Împărțiți până la {{count}} conexiuni pe căi independente. Transferurile deja în curs se termină pe unde sunt când se schimbă ponderile.",
   "next.networking.route.distribution": "Distribuția ponderilor tronsoanelor",
   "next.networking.route.legWeight": "Ponderea tronsonului {{position}}",
   "next.networking.route.preview":
@@ -3281,7 +3480,7 @@ export const nextRo: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Puntea SAM a routerului I2P a refuzat sau a încheiat sesiunea.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Acest Weaver nu are un router I2P integrat.",
+    "Routerul I2P integrat nu este disponibil pe această rută.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy-ul este dezactivat sau nu a putut fi configurat.",
   "next.proxyFault.STREAM_FAILED":
@@ -3396,11 +3595,8 @@ export const nextRo: LocaleDictionary = {
   "next.integrity.failed": "Eșuate",
   "next.integrity.repairsPerDay": "Reparate pe zi",
   "next.integrity.noRepairs": "Nicio reparare",
-  "next.integrity.noRepairsBody":
-    "Sarcinile care au necesitat o reparare apar aici.",
   "next.integrity.causes": "Eșecuri după cauză",
   "next.integrity.noFailures": "Niciun eșec",
-  "next.integrity.noFailuresBody": "Sarcinile eșuate apar aici după cauză.",
   "next.integrity.cause.repair": "Repararea a eșuat",
   "next.integrity.cause.password": "Parolă greșită sau lipsă",
   "next.integrity.cause.disk_full": "Disc plin",
@@ -3411,8 +3607,6 @@ export const nextRo: LocaleDictionary = {
   "next.integrity.cause.other": "Altele",
   "next.integrity.stages": "Durata etapelor",
   "next.integrity.noStages": "Nicio durată de etapă",
-  "next.integrity.noStagesBody":
-    "Durata fiecărei etape apare aici după ce rulează o sarcină.",
   "next.integrity.stage": "Etapă",
   "next.integrity.runs": "Rulări",
   "next.integrity.average": "Medie",
@@ -3431,22 +3625,16 @@ export const nextRo: LocaleDictionary = {
   "next.torrentDash.peersNote": "Seederi: {{seeds}} · Torrente: {{torrents}}",
   "next.torrentDash.perDay": "Pe zi",
   "next.torrentDash.trackers": "Trackere",
-  "next.torrentDash.trackersNote":
-    "Un torrent se socotește la regula sa de tracker sau, în lipsa ei, la fiecare tracker pe care îl listează",
   "next.torrentDash.tracker": "Tracker",
   "next.torrentDash.downloaded": "Descărcat",
   "next.torrentDash.uploaded": "Încărcat",
   "next.torrentDash.noTracker": "Niciun tracker",
   "next.torrentDash.none": "Niciun torrent",
-  "next.torrentDash.noneBody":
-    "Raportul, timpul de partajare și trackerele apar aici după ce se adaugă un torrent.",
   "next.completed.since": "Din {{time}}",
   "next.completed.showAll": "Afișează tot",
   // VPN provider accounts
   "next.vpn.account": "Cont",
   "next.vpn.accounts": "Conturi de furnizor",
-  "next.vpn.accountsNote":
-    "Legați un cont de furnizor VPN pentru a crea proxy-uri WireGuard din lista lui de servere. Lista unui cont legat este recitită o dată pe zi.",
   "next.vpn.any": "Oricare",
   "next.vpn.category": "Categorie",
   "next.vpn.chooseAccount": "Alegeți un cont",
@@ -3454,8 +3642,6 @@ export const nextRo: LocaleDictionary = {
   "next.vpn.city": "Oraș",
   "next.vpn.config": "Configurație WireGuard",
   "next.vpn.chooseConfig": "Alege fișierul",
-  "next.vpn.configHelp":
-    "Lipiți sau alegeți un fișier .conf de la furnizor. Cheia lui privată și setările servesc fiecare server pe care îl alegeți.",
   "next.vpn.configRequired": "Lipiți configurația WireGuard a furnizorului.",
   "next.vpn.country": "Țară",
   "next.vpn.create": "Creează proxy-uri",
@@ -3472,17 +3658,12 @@ export const nextRo: LocaleDictionary = {
   "next.vpn.fromAccount": "Dintr-un cont legat",
   "next.vpn.isp": "ISP",
   "next.vpn.label": "Nume",
-  "next.vpn.labelHelp": "Implicit, numele furnizorului.",
   "next.vpn.lastRefreshed": "Ultima reîmprospătare",
   "next.vpn.link": "Leagă contul",
   "next.vpn.linkAction": "Leagă",
-  "next.vpn.linkFirst":
-    "Pentru a crea proxy-uri din serverele unui furnizor VPN, legați un cont în Conturi de furnizor.",
   "next.vpn.linked": "Legat",
   "next.vpn.name": "Nume sau nume de gazdă",
   "next.vpn.needsSignIn": "Necesită autentificare",
-  "next.vpn.needsSignInHelp":
-    "Furnizorul a respins sesiunea. Lista lui nu se mai reîmprospătează până vă autentificați din nou; proxy-urile lui continuă să funcționeze.",
   "next.vpn.nextPage": "Următoarea",
   "next.vpn.noServers": "Niciun server nu corespunde.",
   "next.vpn.notListed": "Serverul nu mai este listat",
@@ -3505,8 +3686,6 @@ export const nextRo: LocaleDictionary = {
   "next.vpn.signIn": "Autentificare",
   "next.vpn.signInAction": "Autentifică-te",
   "next.vpn.signInAgain": "Autentifică-te din nou",
-  "next.vpn.signInNote":
-    "Parola și codurile sunt trimise furnizorului o singură dată și nu sunt stocate niciodată.",
   "next.vpn.state": "Stare",
   "next.vpn.totp": "Cod de autentificare în doi pași",
   "next.vpn.totpNeeded":
@@ -3519,22 +3698,6 @@ export const nextRo: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "Furnizorul vă cere să dovediți că sunteți o persoană. Deschideți pagina de verificare, finalizați-o, apoi încercați din nou.",
   "next.vpn.verificationToken": "Token de verificare",
-  "next.vpn.providerHelp.AIRVPN":
-    "Generați o configurație WireGuard cu Config Generator din AirVPN Client Area.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Folosiți o configurație WireGuard din contul FastestVPN.",
-  "next.vpn.providerHelp.IVPN":
-    "Generați o configurație WireGuard pe pagina contului IVPN.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Generați o configurație WireGuard pe pagina contului Mullvad.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Folosiți o configurație NordLynx (WireGuard) cu cheia dvs. privată. O adresă lipsă este completată.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Creați o configurație WireGuard în contul Proton VPN, apoi autentificați-vă pentru ca Weaver să poată citi lista de servere.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Generați o configurație WireGuard din Manual setup, în contul Surfshark.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Generați o configurație WireGuard cu generatorul de configurații Windscribe.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND": "Contul de furnizor nu mai există.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
     "Pot fi legate cel mult {{limit}} conturi de furnizor.",
@@ -3596,6 +3759,8 @@ export const nextRo: LocaleDictionary = {
     "Alegeți între 1 și {{max}} servere diferite.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postarea este dezactivată. Activați-o în Setări.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Trackerele UDP pe I2P au nevoie de routerul I2P integrat pe ruta pe care acest torrent face seed.",
 
   // Posting
   "next.nav.upload": "Încărcări",
@@ -3651,6 +3816,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Dimensiunea bucății",
   "next.posting.torrent.pieces": "Bucăți",
   "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.i2p": "Torrent I2P",
   "next.posting.torrent.trackers": "Trackere",
   "next.posting.torrent.webSeeds": "Surse web",
   "next.posting.torrent.notUrl":
@@ -3753,7 +3919,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.start": "Pornește",
   "next.posting.profileName": "Numele profilului",
   "next.posting.field.groups": "Grupuri de știri",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "Expeditor (From)",
   "next.posting.field.domain": "Domeniul Message-ID",
   "next.posting.field.obfuscation": "Obfuscare",
   "next.posting.field.articleBytes": "Dimensiunea articolului",
@@ -3783,6 +3949,21 @@ export const nextRo: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 și PAR3",
   "next.posting.packaging.DIRECT": "Direct",
   "next.posting.packaging.SEVEN_Z": "Arhivă 7z",
+  "next.posting.encrypt": "Criptează cu o parolă",
+  "next.posting.generatePassword": "Generează o parolă",
+  "next.posting.archivePassword": "Parola arhivei",
+  "next.posting.passwordInNzb": "Pune parola în NZB",
+  "next.posting.passwordInNzbShort": "Parolă în NZB",
+  "next.posting.showPassword": "Afișează parola",
+  "next.posting.hidePassword": "Ascunde parola",
+  "next.posting.copyPassword": "Copiază parola",
+  "next.posting.refusal.EMPTY": "Introdu o parolă sau generează una.",
+  "next.posting.refusal.TOO_LONG": "Parola are peste 128 de caractere.",
+  "next.posting.refusal.CONTROL_CHARACTER":
+    "Parola conține un caracter de control.",
+  "next.posting.refusal.NEEDS_7Z": "O parolă necesită împachetare 7z.",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "Weaver nu are o cheie de criptare salvată, deci nu poate păstra parola.",
   "next.posting.reset": "Resetează",
   "next.posting.defaults": "Valorile mele implicite",
   "next.posting.profiles": "Profiluri",
@@ -3793,11 +3974,7 @@ export const nextRo: LocaleDictionary = {
     "Ștergeți profilul {{name}}? Sarcinile deja create își păstrează setările.",
   "next.providers.posting": "Postare",
   "next.providers.postingAllowed": "Permite postarea",
-  "next.providers.postingAllowedHelp":
-    "Sarcinile de postare pot posta pe acest server.",
   "next.providers.postingDownloadRoute": "Folosește ruta de descărcare",
-  "next.providers.postingDownloadRouteHelp":
-    "Când este dezactivat, postările ies pe o rută proprie, setată mai jos.",
   "next.providers.testPosting": "Testează ruta de postare",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "Serverul a avut erori de conexiune; se așteaptă reconectarea",
@@ -3884,4 +4061,692 @@ export const nextRo: LocaleDictionary = {
   "next.downloads.left.few": "Au rămas {{count}} descărcări",
   "next.downloads.left.other": "Au rămas {{count}} de descărcări",
   "next.appearance.customProgress": "Personalizate",
+  "next.menu.open": "Deschide",
+  "next.menu.copyName": "Copiază numele",
+  "next.menu.nameCopied": "Numele a fost copiat",
+  "next.menu.copyFailed": "Nu s-a putut copia",
+  "next.menu.actionsFor": "Acțiuni pentru {{name}}",
+  "next.rules.builder.when": "Când",
+  "next.rules.builder.then": "Atunci",
+  "next.rules.builder.joinAll": "Toate condițiile",
+  "next.rules.builder.joinAny": "Oricare condiție",
+  "next.rules.builder.field": "Câmp",
+  "next.rules.builder.comparison": "Comparație",
+  "next.rules.builder.value": "Valoare",
+  "next.rules.builder.action": "Acțiune",
+  "next.rules.builder.addCondition": "Adaugă condiție",
+  "next.rules.builder.addAction": "Adaugă acțiune",
+  "next.rules.section.SUBJECT": "Descărcare",
+  "next.rules.section.FACTS": "Date",
+  "next.rules.comparison.IS_TRUE": "este adevărat",
+  "next.rules.comparison.IS_FALSE": "este fals",
+  "next.rules.comparison.EQUALS": "este",
+  "next.rules.comparison.NOT_EQUALS": "nu este",
+  "next.rules.comparison.GREATER_THAN": "este mai mare decât",
+  "next.rules.comparison.GREATER_OR_EQUAL": "este cel puțin",
+  "next.rules.comparison.LESS_THAN": "este mai mic decât",
+  "next.rules.comparison.LESS_OR_EQUAL": "este cel mult",
+  "next.rules.comparison.IS_ONE_OF": "este unul dintre",
+  "next.rules.comparison.IS_NOT_ONE_OF": "nu este niciunul dintre",
+  "next.rules.comparison.CONTAINS": "conține",
+  "next.rules.comparison.NOT_CONTAINS": "nu conține",
+  "next.rules.comparison.CONTAINS_ANY": "conține oricare dintre",
+  "next.rules.comparison.CONTAINS_NONE": "nu conține niciunul dintre",
+  "next.rules.comparison.IS_EMPTY": "este gol",
+  "next.rules.comparison.IS_NOT_EMPTY": "nu este gol",
+  "next.rules.comparison.HAS_VALUE": "are o valoare",
+  "next.rules.comparison.HAS_NO_VALUE": "nu are valoare",
+  "next.rules.field.age": "Vechime",
+  "next.rules.field.runUploaded": "Încărcat de la pornire",
+  "next.rules.field.runDownloaded": "Descărcat de la pornire",
+  "next.rules.field.have": "Date existente",
+  "next.rules.field.wanted": "Dimensiunea fișierelor dorite",
+  "next.rules.field.remaining": "Rămas",
+  "next.rules.field.peersSeeding": "Seederi conectați",
+  "next.rules.field.peersLeeching": "Leecheri conectați",
+  "next.rules.field.swarmSeeds": "Seederi în roi",
+  "next.rules.field.swarmLeechers": "Leecheri în roi",
+  "next.rules.field.active": "Timp activ",
+  "next.rules.field.seedingRun": "Timp de partajare fără întrerupere",
+  "next.rules.field.idle": "Timp inactiv",
+  "next.rules.field.completedFor": "Timp de la finalizare",
+  "next.rules.field.lastSeenComplete": "Timp de când a fost văzut complet",
+  "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.infohash": "Info hash",
+  "next.rules.field.originalName": "Nume original",
+  "next.rules.field.trackerHosts": "Gazdele trackerelor",
+  "next.rules.field.trackerStatus": "Starea trackerului",
+  "next.rules.field.queuePosition": "Poziția în coadă",
+  "next.rules.field.pausedBy": "Pus pe pauză de",
+  "next.rules.field.diskFree": "Spațiu liber",
+  "next.rules.field.completedFiles": "Fișiere finalizate",
+  "next.rules.field.recoveryLeft": "Fișiere de recuperare rămase",
+  "next.rules.field.hasPassword": "Are parolă",
+  "next.rules.field.acceptedArticles": "Articole acceptate",
+  "next.rules.field.errorCode": "Cod de eroare",
+  "next.rules.choice.kind.usenet_upload": "Încărcare pe Usenet",
+  "next.rules.choice.kind.torrent_upload": "Încărcare de torrent",
+  "next.rules.choice.paused_by.wifi": "Wi-Fi",
+  "next.rules.choice.state.queued": "În coadă",
+  "next.rules.choice.state.checking": "Se verifică",
+  "next.rules.choice.state.fetching_metadata": "Se preiau metadatele",
+  "next.rules.choice.state.downloading": "Se descarcă",
+  "next.rules.choice.state.stalled": "Stagnat",
+  "next.rules.choice.state.needs_certificate": "Necesită certificat",
+  "next.rules.choice.state.seeding": "Partajare",
+  "next.rules.choice.state.paused": "Întrerupt",
+  "next.rules.choice.state.files_missing": "Fișiere lipsă",
+  "next.rules.choice.state.stopped": "Oprit",
+  "next.rules.choice.state.moving": "Se mută",
+  "next.rules.choice.state.processing": "Se procesează",
+  "next.rules.choice.state.complete": "Finalizat",
+  "next.rules.choice.state.partial": "Parțial",
+  "next.rules.choice.state.failed": "Eșuat",
+  "next.rules.choice.state.preparing": "Se pregătește",
+  "next.rules.choice.state.posting": "Se postează",
+  "next.rules.choice.state.held": "Reținut",
+  "next.rules.choice.state.posted": "Postat",
+  "next.rules.choice.state.cancelled": "Anulat",
+  "next.rules.choice.state.created": "Creat",
+  "next.rules.choice.tracker_statuses.not_contacted": "Necontactat",
+  "next.rules.choice.tracker_statuses.working": "Funcționează",
+  "next.rules.choice.tracker_statuses.not_working": "Nu funcționează",
+  "next.rules.choice.tracker_statuses.tracker_error": "Eroare de tracker",
+  "next.rules.choice.tracker_statuses.unreachable": "Inaccesibil",
+  "next.rules.choice.tracker_statuses.disabled": "Dezactivat",
+  "next.rules.choice.tracker_statuses.unsupported": "Neacceptat",
+  "next.rules.builder.problem.UNFINISHED": "Incomplet",
+  "next.rules.builder.problem.NOT_A_NUMBER": "Nu este un număr",
+  "next.rules.builder.problem.NOT_WHOLE": "Trebuie să fie un număr întreg",
+  "next.rules.builder.problem.NEGATIVE": "Nu poate fi negativ",
+  "next.rules.builder.problem.TOO_LARGE": "Prea mare",
+  "next.rules.builder.problem.TOO_LONG": "Prea lung",
+  "next.rules.builder.problem.TOO_MANY": "Prea multe valori",
+  "next.rules.builder.problem.EMPTY": "Necesită o valoare",
+  "next.rules.builder.problem.NOT_A_CHOICE": "Nu este una dintre opțiuni",
+  "next.rules.editor.builder": "Formular",
+  "next.rules.editor.rego": "Rego",
+  "next.rules.editor.editAsRego": "Editează ca Rego",
+  "next.rules.builder.problem.UNREPRESENTABLE":
+    "Conține un caracter care nu poate fi folosit",
+  "next.rules.builder.problem.DUPLICATE": "În conflict cu altă acțiune",
+  "next.rules.mode.label": "Mod",
+  "next.rules.mode.DISABLED": "Dezactivată",
+  "next.rules.mode.DRY_RUN": "Simulare",
+  "next.rules.mode.ENABLED": "Activată",
+  "next.rules.dryRunReason.EDITED": "Editată",
+  "next.rules.dryRunReason.RESTORED": "Restaurată",
+  "next.rules.dryRunReason.MASS_MATCH": "Prea multe potriviri",
+  "next.rules.list.add": "Adaugă regulă",
+  "next.rules.list.matches": "Potriviri",
+  "next.rules.list.lastAction": "Ultima acțiune",
+  "next.rules.list.held": "Reținut",
+  "next.rules.list.failing": "Eșuează",
+  "next.rules.enable.title": "Activează regula",
+  "next.rules.enable.matches": "Potriviri",
+  "next.rules.enable.private": "Torrente private",
+  "next.rules.enable.shortOfGoal": "Sub ținta de seeding",
+  "next.rules.enable.confirm": "Activează",
+  "next.rules.candidate.MATCHED": "Potrivită",
+  "next.rules.candidate.WAITING": "În așteptare",
+  "next.rules.candidate.ACTED": "Executată",
+  "next.rules.candidates.none": "Nicio potrivire",
+  "next.rules.column.download": "Descărcare",
+  "next.rules.column.state": "Stare",
+  "next.rules.column.firstMatch": "Prima potrivire",
+  "next.rules.column.due": "Termen",
+  "next.rules.column.time": "Oră",
+  "next.rules.column.rule": "Regulă",
+  "next.rules.column.action": "Acțiune",
+  "next.rules.column.result": "Rezultat",
+  "next.rules.action.ADD_TAG": "Adaugă etichetă",
+  "next.rules.action.REMOVE_TAG": "Elimină etichetă",
+  "next.rules.action.SET_UPLOAD_LIMIT": "Limită de încărcare",
+  "next.rules.action.SET_DOWNLOAD_LIMIT": "Limită de descărcare",
+  "next.rules.action.PAUSE": "Pauză",
+  "next.rules.action.RESUME": "Reia",
+  "next.rules.action.STOP_SEEDING": "Oprește seedingul",
+  "next.rules.action.RUN_SCRIPT": "Rulează scriptul",
+  "next.rules.action.noLimit": "Fără limită",
+  "next.rules.result.APPLIED": "Aplicată",
+  "next.rules.result.NO_MATCH_AT_EXECUTION": "Nu se mai potrivește",
+  "next.rules.result.UNKNOWN_AT_EXECUTION": "Date necunoscute",
+  "next.rules.result.NOT_APPLICABLE": "Nu se aplică",
+  "next.rules.result.JOB_GONE": "Descărcarea nu mai există",
+  "next.rules.result.FAILED": "Eșuată",
+  "next.rules.actions.none": "Nicio acțiune",
+  "next.rules.template.tag-private": "Etichetează torrentele private",
+  "next.rules.template.limit-upload-after-ratio":
+    "Limitează încărcarea după raport",
+  "next.rules.template.stop-idle-seeds": "Oprește seedurile inactive",
+  "next.rules.template.pause-stalled": "Pune pe pauză descărcările blocate",
+  "next.rules.template.tag-failed-uploads": "Etichetează încărcările eșuate",
+  "next.rules.try.noMatch": "Nicio potrivire",
+  "next.rules.try.held": "Se așteaptă date",
+  "next.rules.try.failed.TIME_LIMIT": "A durat prea mult",
+  "next.rules.try.failed.RUNTIME": "Eroare în regulă",
+  "next.rules.try.failed.OUTPUT": "Rezultat nevalid",
+  "next.rules.try.failed.INPUT_TOO_LARGE": "Intrare prea mare",
+  "next.rules.list.none": "Nicio regulă",
+  "next.rules.tab.actions": "Jurnal de acțiuni",
+  "next.rules.tab.revisions": "Revizii",
+  "next.rules.actionsPerRun": "Acțiuni per rulare",
+  "next.rules.check": "Verifică",
+  "next.rules.checked": "Nicio eroare găsită",
+  "next.rules.definition": "Condiții și acțiuni",
+  "next.rules.delete": "Șterge regula",
+  "next.rules.reload": "Reîncarcă",
+  "next.rules.gone": "Această regulă nu mai există.",
+  "next.rules.outOfDate": "Această pagină nu mai este actuală. Reîncărcați-o.",
+  "next.rules.revision": "Revizie",
+  "next.rules.revisionGone": "Această revizie nu mai este păstrată.",
+  "next.rules.template.blank": "Regulă goală",
+  "next.rules.try.run": "Încearcă",
+  "next.rules.try.jobId": "ID descărcare",
+  "next.rules.try.noSuchJob": "Descărcarea nu există",
+  "next.rules.health.HEALTHY": "În regulă",
+  "next.rules.health.REFUSED": "Conține erori",
+  "next.rules.noForm.writtenAsText": "Scrisă în Rego",
+  "next.rules.noForm.unknownVersion": "Formular din altă versiune",
+  "next.rules.noForm.unreadable": "Formularul nu poate fi citit",
+  "next.rules.reason.NO_TRACKER_ANSWER": "Niciun răspuns de la tracker",
+  "next.rules.reason.NOT_READ": "Încă necitit",
+  "next.rules.outputProblem.WRONG_KIND": "Tip de valoare greșit",
+  "next.rules.outputProblem.REFUSED": "Neacceptat",
+  "next.refusal.RULE_REVISION_MOVED":
+    "Regula a fost modificată de când a fost deschisă.",
+  "next.refusal.RULE_MATCHES_MOVED":
+    "Numărul de potriviri s-a schimbat de la {{given}} la {{found}}.",
+  "next.refusal.RULE_REFUSED": "Regula conține erori.",
+  "next.refusal.RULE_FORM_REFUSED": "Formularul conține erori.",
+  "next.refusal.RULE_FORM_TOO_LARGE": "Formularul este prea mare.",
+  "next.refusal.RULE_TEXT_TOO_LARGE": "Textul regulii este prea mare.",
+  "next.refusal.RULE_FIELD_UNKNOWN":
+    "Regula citește un câmp pe care acest server nu îl are.",
+  "next.refusal.RULE_NAME_TAKEN": "Altă regulă are acest nume.",
+  "next.refusal.RULE_NAME_INVALID": "Numele nu poate fi folosit.",
+  "next.refusal.RULE_LIMIT_REACHED": "Nu se mai pot adăuga reguli.",
+  "next.refusal.RULE_REVISIONS_EXHAUSTED": "Regula nu mai poate fi salvată.",
+  "next.refusal.RULE_POSITION_INVALID": "Regula nu poate fi mutată acolo.",
+  "next.refusal.RULES_UNAVAILABLE":
+    "Regulile nu sunt disponibile pe acest server.",
+  "next.rules.health.FAILING": "Eșuează",
+  "next.settings.panel.rules": "Reguli",
+  "next.webhooks.title": "Webhookuri",
+  "next.webhooks.deliveries": "Livrări",
+  "next.webhooks.add": "Adaugă webhook",
+  "next.webhooks.edit": "Editează webhookul",
+  "next.webhooks.remove": "Elimină webhookul",
+  "next.webhooks.removeConfirm": "Elimini {{name}}?",
+  "next.webhooks.empty": "Niciun webhook.",
+  "next.webhooks.events": "Evenimente",
+  "next.webhooks.eventName.JOB_ADDED": "Descărcare adăugată",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "Toate fișierele descărcate",
+  "next.webhooks.eventName.JOB_FINISHED": "Descărcare terminată",
+  "next.webhooks.eventName.JOB_DELETED": "Descărcare eliminată",
+  "next.webhooks.eventName.URL_COMPLETED": "Link procesat",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "Fișier descărcat",
+  "next.webhooks.eventName.NZB_ADDED": "NZB adăugat",
+  "next.webhooks.eventName.NZB_NAMED": "NZB denumit",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB descărcat",
+  "next.webhooks.eventName.NZB_MARKED": "NZB marcat",
+  "next.webhooks.eventName.NZB_DELETED": "NZB eliminat",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent adăugat",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent descărcat",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent marcat",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent eliminat",
+  "next.webhooks.eventName.SEEDING_FINISHED": "Partajare terminată",
+  "next.webhooks.eventName.SEEDING_STOPPED": "Partajare oprită",
+  "next.webhooks.eventName.QUOTA_NORMAL": "Cotă: viteză normală",
+  "next.webhooks.eventName.QUOTA_TRICKLE": "Cotă: viteză redusă",
+  "next.webhooks.eventName.QUOTA_STOPPED": "Cotă: oprită",
+  "next.webhooks.eventName.ROUTE_UP": "Rută activă",
+  "next.webhooks.eventName.ROUTE_DOWN": "Rută indisponibilă",
+  "next.webhooks.eventGroup.jobs": "Sarcini",
+  "next.webhooks.eventGroup.usenet": "Usenet",
+  "next.webhooks.eventGroup.torrents": "Torrente",
+  "next.webhooks.eventGroup.quota": "Cotă",
+  "next.webhooks.eventGroup.routes": "Rute",
+  "next.webhooks.lastDelivery": "Ultima livrare",
+  "next.webhooks.method": "Metodă",
+  "next.webhooks.addressSealed": "Adresa salvată nu poate fi citită.",
+  "next.webhooks.notFound": "Acest webhook nu mai există.",
+  "next.webhooks.body": "Corp",
+  "next.webhooks.bodyTemplate": "Șablon",
+  "next.webhooks.contentType": "Tip de conținut",
+  "next.webhooks.contentType.JSON": "JSON",
+  "next.webhooks.contentType.FORM": "Formular",
+  "next.webhooks.contentType.TEXT": "Text simplu",
+  "next.webhooks.headers": "Antete",
+  "next.webhooks.headerName": "Numele antetului",
+  "next.webhooks.headerValue": "Valoarea antetului",
+  "next.webhooks.addHeader": "Adaugă antet",
+  "next.webhooks.signingSecret": "Secret de semnare",
+  "next.webhooks.generateSecret": "Generează",
+  "next.webhooks.showSecret": "Afișează secretul",
+  "next.webhooks.hideSecret": "Ascunde secretul",
+  "next.webhooks.copySecret": "Copiază secretul",
+  "next.webhooks.facts": "Date",
+  "next.webhooks.factList": "Listă",
+  "next.webhooks.factSomeEvents": "Unele evenimente",
+  "next.webhooks.sampleEvent": "Eveniment exemplu",
+  "next.webhooks.send": "Trimite un test",
+  "next.webhooks.sending": "Se trimite…",
+  "next.webhooks.sendAgain": "Trimite din nou",
+  "next.webhooks.webhook": "Webhook",
+  "next.webhooks.event": "Eveniment",
+  "next.webhooks.httpStatus": "Stare HTTP",
+  "next.webhooks.noDeliveries": "Nicio livrare.",
+  "next.webhooks.outcome.WAITING_FOR_ROUTE": "Se așteaptă ruta",
+  "next.webhooks.outcome.RETRYING": "Se reîncearcă",
+  "next.webhooks.outcome.DROPPED": "Abandonată",
+  "next.webhooks.failure.HTTP_STATUS": "HTTP {{status}}",
+  "next.webhooks.failure.BAD_ADDRESS": "Adresă nevalidă",
+  "next.webhooks.failure.MESSAGE_TOO_LONG": "Mesaj prea lung",
+  "next.webhooks.failure.SECRET_SEALED": "Secretul salvat nu poate fi citit",
+  "next.webhooks.failure.QUEUE_FULL": "Prea multe livrări în așteptare",
+  "next.webhooks.failure.EXPIRED": "Nelivrat la timp",
+  "next.webhooks.failure.INTERNAL": "Mesajul nu a putut fi scris",
+  "next.webhooks.template.TOO_LONG": "Șablonul depășește {{limit}} de octeți.",
+  "next.webhooks.template.TOO_MANY_TOKENS":
+    "Șablonul folosește date de peste {{limit}} de ori.",
+  "next.webhooks.template.TOO_MANY_FILTERS":
+    "Aceste date au peste {{limit}} filtre.",
+  "next.webhooks.template.UNMATCHED_OPEN": "Această acoladă nu este închisă.",
+  "next.webhooks.template.UNMATCHED_CLOSE": "Această acoladă nu închide nimic.",
+  "next.webhooks.template.EMPTY_NAME": "Lipsește numele datelor.",
+  "next.webhooks.template.BAD_PADDING": "Completarea nu este un număr.",
+  "next.webhooks.template.PADDING_TOO_WIDE": "Completarea depășește {{limit}}.",
+  "next.webhooks.template.UNKNOWN_FILTER": "Filtru necunoscut.",
+  "next.webhooks.template.BAD_FILTER_ARGUMENT":
+    "Valoarea pentru {{filter}} nu este validă.",
+  "next.webhooks.template.FILTER_ARGUMENT_TOO_LARGE":
+    "{{filter}} acceptă cel mult {{limit}}.",
+  "next.webhooks.template.JSON_LIST_NOT_LAST":
+    "json_list trebuie să fie ultimul filtru.",
+  "next.webhooks.template.BAD_GUARD":
+    "Grupul opțional are nevoie de numele datelor înainte de două puncte.",
+  "next.webhooks.template.NESTED_GROUP":
+    "Un grup opțional nu poate conține altul.",
+  "next.webhooks.template.GROUP_ALTERNATIVE":
+    "Un grup opțional nu poate avea o alternativă.",
+  "next.webhooks.template.UNKNOWN_NAME": "Date necunoscute: {{name}}",
+  "next.webhooks.template.PADDING_ON_LIST": "O listă nu poate fi completată.",
+  "next.webhooks.template.LIST_FILTER_ON_TEXT":
+    "{{filter}} funcționează doar cu liste.",
+  "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
+    "json_list funcționează doar în JSON.",
+  "next.webhooks.header.EMPTY_NAME": "Introduceți un nume de antet.",
+  "next.webhooks.header.NAME_TOO_LONG":
+    "Numele antetului depășește {{limit}} de octeți.",
+  "next.webhooks.header.NAME_LINE_BREAK":
+    "Numele antetului conține un sfârșit de linie.",
+  "next.webhooks.header.NAME_NOT_TOKEN":
+    "Numele antetului conține un caracter nepermis.",
+  "next.webhooks.header.SET_BY_SENDER": "Weaver setează acest antet.",
+  "next.webhooks.header.VALUE_TOO_LONG":
+    "Valoarea antetului depășește {{limit}} de octeți.",
+  "next.webhooks.header.VALUE_LINE_BREAK":
+    "Valoarea antetului conține un sfârșit de linie.",
+  "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII":
+    "Valoarea antetului conține un caracter nepermis.",
+  "next.webhooks.header.DUPLICATE": "Acest antet apare de două ori.",
+  "next.webhooks.header.TOO_MANY":
+    "Un webhook poate avea cel mult {{limit}} antete.",
+  "next.webhooks.header.VALUE_MISSING": "Introduceți o valoare de antet.",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "Webhookul {{webhook}} folosește ruta acestui flux.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Acest webhook nu mai există.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED":
+    "Pot exista cel mult {{limit}} webhookuri.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Introduceți un nume.",
+  "next.refusal.WEBHOOK_NAME_LENGTH":
+    "Numele depășește {{limit}} de caractere.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Alegeți cel puțin un eveniment.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "Weaver nu declanșează niciodată {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Această rută nu mai există.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "Șablonul nu este valid.",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "Introduceți o adresă HTTP sau HTTPS validă.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Un antet nu este valid.",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "Numele de utilizator nu poate conține două puncte sau un caracter de control.",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "Numele de utilizator sau parola depășește {{limit}} de octeți.",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "Secretul de semnare trebuie să aibă între {{minimum}} și {{maximum}} de octeți după decodarea din base64.",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "Scrieți secretul de semnare în base64, cu sau fără whsec_ în față.",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "Webhookurile nu sunt stocate cât timp cheia de criptare este păstrată doar în memorie. Configurați un depozit de chei sau setați WEAVER_ENCRYPTION_KEY.",
+  "next.oidc.reason.unknown": "Conectarea nu a reușit.",
+  "next.oauth.apps": "Aplicații conectate",
+  "next.oauth.empty": "Nicio aplicație conectată.",
+  "next.oauth.host": "Gazdă",
+  "next.oauth.linked": "Asociată",
+  "next.oauth.access": "Nivel de acces",
+  "next.oauth.revokeTitle": "Revocă aplicația",
+  "next.oauth.revokeBody": "{{name}} va pierde accesul la Weaver.",
+  "next.oauth.allow": "Permite",
+  "next.oauth.deny": "Refuză",
+  "next.oauth.unknownApp": "Această aplicație nu este înregistrată în Weaver.",
+  "next.oauth.addressMismatch":
+    "Adresa de revenire a aplicației nu este înregistrată.",
+  "next.oauth.failed": "Weaver nu a putut răspunde aplicației.",
+  "next.oidc.title": "Autentificare unică",
+  "next.oidc.on": "Pornit",
+  "next.oidc.off": "Oprit",
+  "next.oidc.provider": "Furnizor",
+  "next.oidc.setUp": "Configurează furnizorul",
+  "next.oidc.edit": "Editează furnizorul",
+  "next.oidc.remove": "Elimină furnizorul",
+  "next.oidc.removeBody":
+    "Eliminați {{name}}? Toți cei conectați prin acesta vor fi deconectați.",
+  "next.oidc.account": "Cont permis",
+  "next.oidc.useMyAccount": "Folosește contul meu",
+  "next.oidc.callbackAddress": "Adresă de retur",
+  "next.oidc.logoutAddress": "Adresă de deconectare de la furnizor",
+  "next.oidc.copyAddress": "Copiază adresa",
+  "next.oidc.enabled": "Permite conectarea cu acest furnizor",
+  "next.oidc.displayName": "Nume",
+  "next.oidc.issuer": "Emitent",
+  "next.oidc.clientId": "ID client",
+  "next.oidc.clientSecret": "Secret client",
+  "next.oidc.saved": "Salvat",
+  "next.oidc.caCertificate": "Certificat CA",
+  "next.oidc.caRemove": "Elimină certificatul salvat",
+  "next.oidc.extraScopes": "Domenii suplimentare",
+  "next.oidc.access": "Cine se poate conecta",
+  "next.oidc.requiredGroup": "Grup obligatoriu",
+  "next.oidc.groupsClaim": "Claim pentru grupuri",
+  "next.oidc.providerOnly": "Oprește conectarea cu parolă",
+  "next.oidc.test": "Testează furnizorul",
+  "next.oidc.testing": "Se testează…",
+  "next.oidc.testOk": "Furnizorul funcționează.",
+  "next.login.withProvider": "Conectează-te cu {{name}}",
+  "next.login.passwordOff": "Conectarea cu parolă este oprită.",
+  "next.login.code": "Cod de unică folosință",
+  "next.login.recoveryCode": "Cod de recuperare",
+  "next.login.useRecovery": "Folosește un cod de recuperare",
+  "next.login.useCode": "Folosește un cod de unică folosință",
+  "next.login.codeInvalid": "Codul nu este valid.",
+  "next.login.withPasskey": "Conectare cu o cheie de acces",
+  "next.login.passkeyRefused": "Cheia de acces nu a fost acceptată.",
+  "next.codes.title": "Coduri de unică folosință",
+  "next.codes.turnOn": "Activează",
+  "next.codes.authenticator": "Aplicație de autentificare",
+  "next.codes.secret": "Cheie secretă",
+  "next.codes.qr": "Cod QR",
+  "next.codes.recovery": "Coduri de recuperare",
+  "next.codes.left": "{{count}} rămase",
+  "next.codes.regenerate": "Coduri de recuperare noi",
+  "next.codes.regenerateBody":
+    "Codurile de recuperare actuale nu vor mai funcționa.",
+  "next.codes.turnOffBody": "Conectarea cere doar parola.",
+  "next.passkeys.title": "Chei de acces",
+  "next.passkeys.empty": "Nicio cheie de acces.",
+  "next.passkeys.add": "Adaugă o cheie de acces",
+  "next.passkeys.added": "Adăugată",
+  "next.passkeys.renameTitle": "Redenumește cheia de acces",
+  "next.passkeys.removeTitle": "Elimină cheia de acces",
+  "next.passkeys.removeBody": "{{name}} nu se va mai putea conecta.",
+  "next.passkeys.duplicate": "Cheia de acces este deja adăugată.",
+  "next.passkeys.notUsed": "Solicitarea cheii de acces nu a fost finalizată.",
+  "next.networking.signInProvider": "Furnizor de autentificare",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Autentificarea unică este oprită.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Conectarea a fost pornită de pe alt site.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "Conectarea a expirat. Încercați din nou.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Setările furnizorului s-au schimbat în timpul conectării. Încercați din nou.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Acest cont nu se poate conecta.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Acest cont nu face parte din grupul obligatoriu.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Furnizorul nu a trimis grupuri pentru acest cont.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Furnizorul a trimis grupurile într-o formă pe care Weaver nu o poate citi.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Furnizorul a trimis prea multe grupuri.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Confirmați parola, apoi încercați din nou.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Sesiunea s-a încheiat înainte de asocierea contului.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Prea multe încercări. Încercați din nou mai târziu.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver nu a putut finaliza conectarea.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Introduceți un nume de cel mult 64 de caractere.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "O setare este prea lungă.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Introduceți un grup obligatoriu sau un cont permis.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Conectați-vă cu furnizorul înainte de a opri parola.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Emitentul nu este o adresă HTTPS validă.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "ID-ul clientului nu este valid.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Secretul clientului lipsește sau nu este valid.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Adresa de retur nu este validă.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Un domeniu nu este valid.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claimul pentru grupuri nu este valid.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Certificatul CA nu poate fi citit.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Furnizorul nu poate fi contactat.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Furnizorul nu a răspuns la timp.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Certificatul furnizorului nu este de încredere.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Adresa furnizorului nu este permisă.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Furnizorul nu este disponibil.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Furnizorul a răspuns cu o eroare.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Răspunsul furnizorului este prea mare.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Răspunsul furnizorului nu poate fi citit.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Documentul discovery al furnizorului nu este valid.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Furnizorul indică alt emitent.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Furnizorului îi lipsește o funcție de care Weaver are nevoie.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Cheile de semnare ale furnizorului nu sunt valide.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Furnizorul a semnat cu o cheie necunoscută.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Returul de la furnizor nu este valid.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Conectarea nu aparține acestui browser. Încercați din nou.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Returul de la furnizor nu indică emitentul.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Returul a venit de la alt emitent.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Furnizorul a refuzat conectarea.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Furnizorul a refuzat clientul. Verificați ID-ul și secretul clientului.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Răspunsul cu token al furnizorului nu este valid.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Tokenul furnizorului nu poate fi citit.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Tokenul furnizorului are un antet neacceptat.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Furnizorul a trimis un token de tip greșit.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Tokenul furnizorului folosește un algoritm nepermis.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Tokenul furnizorului are o semnătură nevalidă.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Tokenul furnizorului indică alt emitent.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Tokenul furnizorului este pentru altă aplicație.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Tokenul furnizorului a fost emis pentru altă aplicație.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Tokenul furnizorului a expirat. Verificați ambele ceasuri.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Tokenul furnizorului nu este încă valid. Verificați ambele ceasuri.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Tokenul furnizorului este prea vechi. Verificați ambele ceasuri.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Din tokenul furnizorului lipsește un claim obligatoriu.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Tokenul furnizorului conține un claim nevalid.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Tokenul furnizorului aparține altei conectări. Încercați din nou.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Tokenurile furnizorului nu se potrivesc între ele.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Datele de utilizator de la furnizor sunt ale altui cont.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Datele de utilizator de la furnizor au un format neacceptat.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver nu a putut crea o conectare sigură.",
+  "next.settings.panel.devices": "Dispozitive și aplicații",
+  "next.devices.allow": "Permite alte dispozitive",
+  "next.devices.app": "Aplicație · {{access}}",
+  "next.devices.scope.read": "Citire",
+  "next.devices.scope.control": "Control",
+  "next.devices.scope.admin": "Administrare",
+  "next.devices.address": "Adresă",
+  "next.devices.newCode": "Cod nou în {{time}}",
+  "next.devices.timeLeft": "Timp rămas pentru acest cod",
+  "next.devices.qr": "Cod de asociere sub formă de cod QR",
+  "next.devices.noNetwork": "Nicio rețea",
+  "next.devices.failed": "Nu a funcționat. Încercați din nou.",
+  "next.devices.restartFailed":
+    "Weaver nu a repornit. Modificarea se aplică la următoarea pornire.",
+  "next.devices.platform.androidPhone": "Telefon Android",
+  "next.devices.platform.androidTablet": "Tabletă Android",
+  "next.devices.platform.windows": "PC cu Windows",
+  "next.devices.platform.linux": "PC cu Linux",
+  "next.devices.platform.other": "Alt dispozitiv",
+  "next.pair.code": "Cod",
+  "next.pair.submit": "Asociază",
+  "next.pair.wrong": "Cod greșit",
+  "next.pair.paused": "Asociere întreruptă · {{time}}",
+  "next.pair.closed": "Niciun cod nu este afișat pe televizor.",
+  "next.pair.off": "Alte dispozitive nu sunt permise.",
+  "next.pair.full": "Sunt asociate prea multe dispozitive.",
+  "next.pair.failed": "Asocierea a eșuat. Încercați din nou.",
+  "next.devices.platform.iphone": "iPhone",
+  "next.devices.platform.ipad": "iPad",
+  "next.devices.platform.mac": "Mac",
+
+  // SMB shares
+  "next.shares.smbShare": "Partajare SMB",
+  "next.shares.add": "Adaugă partajare",
+  "next.shares.remove": "Elimină partajarea",
+  "next.shares.removeBody": "Elimini {{name}}?",
+  "next.shares.empty": "Nicio partajare SMB",
+  "next.shares.share": "Partajare",
+  "next.shares.encryption": "Cere criptare",
+  "next.shares.verify": "Verifică încărcările",
+  "next.shares.domain": "Domeniu",
+  "next.shares.findServers": "Caută servere",
+  "next.shares.chooseShare": "Alege partajarea",
+  "next.shares.searching": "Se caută…",
+  "next.shares.noServers": "Niciun server găsit",
+  "next.shares.noShares": "Nicio partajare găsită",
+  "next.shares.saved": "Salvate",
+  "next.shares.onNetwork": "În rețeaua ta",
+  "next.shares.searchingMark": "Se caută",
+  "next.shares.enterAddress": "Introdu adresa",
+  "next.shares.shares": "Partajări",
+  "next.shares.signedIn": "Autentificat",
+  "next.shares.signInRefused": "Autentificare refuzată",
+  "next.shares.sendTo": "Trimite la",
+  "next.shares.dropped": "Încă {{count}} neafișate",
+  "next.shares.room": "{{free}} liberi din {{total}}",
+  "next.shares.outcome.OK": "Partajarea a răspuns",
+  "next.shares.outcome.ROUTE_DOWN": "Ruta este căzută",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "Ruta trece printr-un proxy, care nu poate căuta în rețeaua locală",
+  "next.shares.outcome.SOCKET_REFUSED": "Sistemul a refuzat căutării un socket",
+  "next.shares.outcome.SHARE_UNREACHABLE": "Serverul nu răspunde",
+  "next.shares.outcome.SHARE_FULL": "Partajarea este plină",
+  "next.shares.outcome.QUOTA_FULL": "Cota contului este epuizată",
+  "next.shares.outcome.SHARE_BUSY": "Partajarea este ocupată",
+  "next.shares.outcome.SIGN_IN_REFUSED": "Serverul a refuzat autentificarea",
+  "next.shares.outcome.SESSION_REFUSED": "Serverul a refuzat sesiunea",
+  "next.shares.outcome.ACCESS_DENIED": "Contul nu poate folosi partajarea",
+  "next.shares.outcome.WRITE_REFUSED": "Contul nu poate scrie în partajare",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Serverul nu oferă criptare",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Serverul cere criptare, pentru care este nevoie de un cont",
+  "next.shares.outcome.SHARE_NOT_FOUND": "Serverul nu are această partajare",
+  "next.shares.outcome.TAMPERED":
+    "Răspunsurile serverului nu trec verificarea semnăturii",
+  "next.shares.outcome.PROTOCOL_ERROR": "Serverul a încălcat protocolul SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Serverul a refuzat accesul la {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "Categoria nu mai trimite către această partajare",
+  "next.shares.failure.NAME_INVALID": "Partajarea nu acceptă numele",
+  "next.shares.failure.VERIFY_FAILED":
+    "Fișierul de pe partajare diferă de cel al sarcinii",
+  "next.shares.failure.LOCAL_READ":
+    "Un fișier nu a putut fi citit pe calculatorul Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Serverul a dat un răspuns neașteptat",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Lipsește un fișier sau un dosar de pe partajare",
+  "next.shares.failure.ALREADY_EXISTS": "Alt fișier de pe partajare are numele",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Pe partajare este un fișier în locul unui dosar",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Pe partajare este un dosar în locul unui fișier",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Un dosar de pe partajare nu este gol",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Serverul nu acceptă legături fizice",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Serverul nu acceptă copierea fișierelor",
+  "next.shares.failure.DIFFERENT_SHARE": "Căile sunt pe volume diferite",
+  "next.shares.failure.TOO_LARGE": "Fișierul este prea mare pentru server",
+  "next.shares.failure.RESUME_REFUSED": "Încărcarea nu poate fi reluată",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Poziția salvată a încărcării nu poate fi citită",
+  "next.shares.failure.IS_A_LINK":
+    "Pe partajare este o legătură în locul unui fișier",
+  "next.shares.failure.SHORT_WRITE":
+    "Serverul a scris mai puțin decât a primit",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Serverul nu acceptă scrierea forțată a fișierelor pe disc",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Partajarea nu acceptă fișiere rarefiate",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Serverul nu acceptă rezervarea de spațiu",
+  "next.refusal.NAME_TAKEN": "Numele este deja folosit.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Introduceți un nume.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Introduceți un server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Introduceți doar numele sau adresa serverului.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Portul trebuie să fie între 1 și 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Introduceți o partajare.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Numele partajării nu poate conține o bară oblică.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED":
+    "Introduceți un nume de utilizator.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Partajarea nu mai există.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Categoria {{category}} își trimite sarcinile către această partajare.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Parola nu a putut fi salvată.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Parola salvată nu a putut fi citită.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Dosarul de pe partajare nu este valid.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Alegeți o partajare salvată sau un server, nu ambele.",
 };

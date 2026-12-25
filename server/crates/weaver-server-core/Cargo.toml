@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 slow-tests = ["weaver-server-pipeline/slow-tests"]
-test-support = ["weaver-server-pipeline/test-support", "weaver-server-orchestration/test-support", "weaver-server-torrents/test-support"]
+test-support = ["weaver-server-pipeline/test-support", "weaver-server-orchestration/test-support", "weaver-server-torrents/test-support", "weaver-server-script-runtimes/test-support"]
 e2e-local-trackers = ["weaver-server-pipeline/e2e-local-trackers"]
 
 [dependencies]
@@ -17,7 +17,7 @@ aes-gcm = { workspace = true }
 # classification, download, verification, extraction, promotion, rollback, the
 # durable journal and the Windows helper handoff. Pinned to a signed tag rather
 # than a branch, because everything in it is release-critical.
-application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.4" }
+application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.6" }
 # The signer-policy types, plus the Sigstore trust-root refresh Weaver primes at
 # startup. `verification` is named explicitly rather than left to feature
 # unification through `application-updater`.
@@ -25,8 +25,10 @@ artifact-trust = { git = "https://github.com/scryer-media/artifact-trust", tag =
     "verification",
 ] }
 argon2 = { workspace = true }
+async-trait = { workspace = true }
 blake3 = { workspace = true }
 blake3-scryer-media = { workspace = true }
+bytes = { workspace = true }
 chrono = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 httpdate = { workspace = true }
@@ -50,15 +52,20 @@ weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-server-auth = { path = "../weaver-server-auth" }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-migrations = { path = "../weaver-server-migrations" }
 weaver-server-composition = { path = "../weaver-server-composition" }
 weaver-server-pipeline = { path = "../weaver-server-pipeline" }
 weaver-server-orchestration = { path = "../weaver-server-orchestration" }
 weaver-server-posting = { path = "../weaver-server-posting" }
+weaver-server-oidc = { path = "../weaver-server-oidc" }
 weaver-server-torrent-create = { path = "../weaver-server-torrent-create" }
 weaver-server-posting-store = { path = "../weaver-server-posting-store" }
+weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
+weaver-server-script-runtimes = { path = "../weaver-server-script-runtimes" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-torrents = { path = "../weaver-server-torrents" }
+weaver-server-webhooks = { path = "../weaver-server-webhooks" }
 weaver-torrent = { workspace = true }
 zstd = { workspace = true }
 
@@ -66,7 +73,11 @@ zstd = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+weaver-server-rules-store = { path = "../weaver-server-rules-store" }
+async-trait = { workspace = true }
+aws-lc-rs = { workspace = true }
 axum = { workspace = true }
+base64 = { workspace = true }
 sha1 = { workspace = true }
 criterion = "0.8"
 flate2 = { workspace = true }
@@ -84,7 +95,7 @@ weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-sup
 # The manifest-fetch-order tests drive the shared fetch against a local server
 # with signature verification stubbed. `test-seams` is a dev-dependency feature
 # on purpose: the shipped binary must never be able to skip verification.
-application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.4", features = ["test-seams"] }
+application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.6", features = ["test-seams"] }
 # `UpgradeManifestFetchOverrides::asset_base` is a `url::Url`; already in the
 # graph through reqwest, named here only so the test can build one.
 url = "2"

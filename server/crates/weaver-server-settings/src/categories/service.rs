@@ -3,6 +3,7 @@
 
 use crate::categories::CategoryConfig;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::SqlRuntime;
 
@@ -16,7 +17,7 @@ impl CategoriesServiceInternalQueries for Database {
         self.run_sql_blocking({
             let categories = categories.to_vec();
             async move {
-                SqlRuntime::run_in_transaction(&datastore, "replace_categories", |tx| {
+                SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReplaceCategories, |tx| {
                     let categories = categories.clone();
                     Box::pin(async move {
                         tx.execute("DELETE FROM categories", &[]).await?;
@@ -26,7 +27,7 @@ impl CategoriesServiceInternalQueries for Database {
                                     .into_args()?;
                             tx.execute(
                                 &format!(
-                                    "INSERT INTO categories ({}) VALUES ({{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}})",
+                                    "INSERT INTO categories ({}) VALUES ({{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}})",
                                     crate::categories::record::CATEGORY_COLUMNS
                                 ),
                                 &args,

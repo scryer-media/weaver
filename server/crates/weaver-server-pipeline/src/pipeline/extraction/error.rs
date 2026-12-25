@@ -12,7 +12,11 @@
 
 use std::io;
 
-use super::safety::ExtractionFailure;
+use super::safety::{ExtractionFailure, ExtractionRejectionReason};
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
+use crate::pipeline::graph::job::GraphError;
+use crate::pipeline::graph::leaf::LeafError;
+use crate::pipeline::graph::namespace::WriteError;
 
 mod adapters;
 #[cfg(feature = "pipeline-test-fixtures")]
@@ -43,73 +47,121 @@ pub enum ExtractionErrorClass {
     Terminal,
 }
 
-// What a job's failure reason opens with when no supplied password opened the
-// archive. Integrations read it to tell a password failure from any other.
-pub(crate) const PASSWORD_REQUIRED_MARKER: &str = "WEAVER_PASSWORD_REQUIRED: ";
-
-#[derive(Debug, Clone)]
-pub struct ExtractionError {
-    class: ExtractionErrorClass,
-    message: String,
-    rejection: Option<ExtractionFailure>,
+// Why the graph engine failed a job: its own fault, or a refusal.
+#[derive(Debug)]
+pub enum ExtractionError {
+    // The write path failed, or the job's record contradicts itself.
+    Graph(GraphError),
+    // The job's extraction budget, or its content policy, refused it.
+    Refused(ExtractionFailure),
 }
 
 impl ExtractionError {
-    pub(crate) fn new(class: ExtractionErrorClass, message: impl Into<String>) -> Self {
-        Self {
-            class,
-            message: message.into(),
-            rejection: None,
-        }
-    }
-
-    pub(crate) fn terminal(message: impl Into<String>) -> Self {
-        Self::new(ExtractionErrorClass::Terminal, message)
-    }
-
-    pub(crate) fn rejected(failure: ExtractionFailure) -> Self {
-        Self {
-            class: ExtractionErrorClass::Rejected,
-            message: failure.to_string(),
-            rejection: Some(failure),
-        }
-    }
-
-    // `message` reported, classed by the I/O error it describes.
-    pub(crate) fn from_io(message: impl Into<String>, error: &io::Error) -> Self {
-        Self::new(io_error_class(error), message)
-    }
-
+    // A file's I/O error is classed as the extractors class theirs, a
+    // refusal is a refusal, and anything else is terminal.
     pub(crate) fn class(&self) -> ExtractionErrorClass {
-        self.class
+        match self {
+            Self::Refused(_) | Self::Graph(GraphError::Write(WriteError::Refused(_))) => {
+                ExtractionErrorClass::Rejected
+            }
+            Self::Graph(GraphError::Write(WriteError::Leaf(LeafError::Io { source, .. }))) => {
+                io_error_class(source)
+            }
+            Self::Graph(
+                GraphError::Inconsistent(_)
+                | GraphError::Write(
+                    WriteError::LeftAtStop
+                    | WriteError::UnknownMember { .. }
+                    | WriteError::StaleRecovery { .. }
+                    | WriteError::ProofUnreadable { .. },
+                ),
+            ) => ExtractionErrorClass::Terminal,
+        }
     }
 
     pub(crate) fn rejection(&self) -> Option<&ExtractionFailure> {
-        self.rejection.as_ref()
+        match self {
+            Self::Refused(refusal)
+            | Self::Graph(GraphError::Write(WriteError::Refused(refusal))) => Some(refusal),
+            Self::Graph(_) => None,
+        }
     }
 
-    // The reason a job keeps when it fails on this. A content-policy refusal
-    // keeps its own sentence, which the Jobs screen shows as it stands. A
-    // password failure carries the marker an integration reads it by, which
-    // is the one piece of the reason a consumer is promised.
-    pub(crate) fn job_failure_reason(&self) -> String {
-        match &self.rejection {
-            Some(failure)
-                if failure.reason() == super::safety::ExtractionRejectionReason::ContentPolicy =>
-            {
-                failure.job_failure_reason()
+    // The failure a job keeps when it fails on this. A content-policy
+    // refusal keeps its own sentence, which the Jobs screen shows as it
+    // stands.
+    pub(crate) fn job_failure(&self) -> JobFailure {
+        match self {
+            Self::Refused(refusal)
+            | Self::Graph(GraphError::Write(WriteError::Refused(refusal))) => {
+                JobFailure::of(refusal_code(refusal.reason()), refusal.job_failure_reason())
             }
-            _ if self.class == ExtractionErrorClass::PasswordRequired => {
-                format!("{PASSWORD_REQUIRED_MARKER}{}", self.message)
+            Self::Graph(GraphError::Write(WriteError::Leaf(LeafError::Io { source, .. }))) => {
+                self.of_leaf(source)
             }
-            _ => self.message.clone(),
+            Self::Graph(GraphError::Write(WriteError::LeftAtStop)) => JobFailure::shutdown(self),
+            Self::Graph(GraphError::Write(WriteError::ProofUnreadable { .. })) => {
+                JobFailure::disk_error(self)
+            }
+            Self::Graph(
+                GraphError::Inconsistent(_)
+                | GraphError::Write(
+                    WriteError::UnknownMember { .. } | WriteError::StaleRecovery { .. },
+                ),
+            ) => JobFailure::internal(self),
         }
+    }
+
+    fn of_leaf(&self, source: &io::Error) -> JobFailure {
+        if crate::operations::is_out_of_space(source) {
+            return JobFailure::disk_full(self);
+        }
+        match io_error_class(source) {
+            ExtractionErrorClass::PasswordRequired => JobFailure::password_needed(self),
+            ExtractionErrorClass::Rejected => JobFailure::extraction_limit(self),
+            ExtractionErrorClass::StaleTopology | ExtractionErrorClass::Recoverable => {
+                JobFailure::archive_unreadable(self)
+            }
+            ExtractionErrorClass::CapacityPressure | ExtractionErrorClass::Terminal => {
+                JobFailure::of_io(source, self)
+            }
+        }
+    }
+}
+
+// What a job the extraction budget or the content policy refused failed for.
+pub(crate) const fn refusal_code(reason: ExtractionRejectionReason) -> JobFailureCode {
+    match reason {
+        ExtractionRejectionReason::MemberBytes
+        | ExtractionRejectionReason::JobBytes
+        | ExtractionRejectionReason::Ratio
+        | ExtractionRejectionReason::Entries => JobFailureCode::ExtractionLimit,
+        ExtractionRejectionReason::Deadline => JobFailureCode::ExtractionDeadline,
+        ExtractionRejectionReason::Memory => JobFailureCode::MemoryLimit,
+        ExtractionRejectionReason::ContentPolicy => JobFailureCode::UnwantedContent,
     }
 }
 
 impl std::fmt::Display for ExtractionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
+        let graph = match self {
+            Self::Refused(refusal)
+            | Self::Graph(GraphError::Write(WriteError::Refused(refusal))) => {
+                return refusal.fmt(formatter);
+            }
+            Self::Graph(graph) => graph,
+        };
+        match graph {
+            GraphError::Inconsistent(inconsistent) => write!(formatter, "{graph}: {inconsistent}"),
+            GraphError::Write(write) => {
+                write!(formatter, "{graph}: {write}")?;
+                if graph.out_of_space().is_some() {
+                    // A full disk is named as one, whatever the OS calls it.
+                    formatter.write_str(": filesystem out of space or over quota")?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -117,13 +169,7 @@ impl std::error::Error for ExtractionError {}
 
 impl From<ExtractionFailure> for ExtractionError {
     fn from(failure: ExtractionFailure) -> Self {
-        Self::rejected(failure)
-    }
-}
-
-impl From<ExtractionError> for String {
-    fn from(error: ExtractionError) -> Self {
-        error.message
+        Self::Refused(failure)
     }
 }
 

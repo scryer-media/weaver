@@ -35,6 +35,7 @@ useful; never parse it.
 | `CONFLICT` | The item already exists, changed underneath, or a batch selection no longer matches the confirmed count (`matched`) | Re-read, show the new state or count, get a new yes. |
 | `DUPLICATE` | An add that takes an NZB or a torrent matched a torrent Weaver already has. `submitTorrent` answers `status` `DUPLICATE` instead | Report; the operator decides. |
 | `NAME_TAKEN` | A name already exists | Pick another name. |
+| `SHARED_FILE` | A rename would take a file on disk from another torrent that has it too, or may have. A move answers it when the new folder does not keep the file's name | Report; nothing was renamed or moved. The file keeps its name while both torrents have it. |
 | `ENV_PINNED` | An environment variable on the host sets this value, so it cannot be saved | Host setting; report and stop. |
 | `SECRET_IN_USE` | A stored secret is still used | Report what uses it. |
 | `BATCH_TOO_LARGE` | Too many items in one call | Split the call. |
@@ -63,6 +64,7 @@ useful; never parse it.
 |---|---|---|
 | `INTERNAL` | Server fault | Report the message. Do not retry in a loop. |
 | `STORAGE_FULL` | The disk holding Weaver's database has no room; nothing was written | Report; the operator frees space. No retry. |
+| `STORAGE_NOT_ANSWERING` | A folder's storage did not answer in time, or has not answered an earlier read; says nothing of what is there | Never read as missing or empty. Report which folder; the operator checks the mount or share. Retry later. |
 
 ## Servers and scripts
 
@@ -72,6 +74,7 @@ useful; never parse it.
 | `TLS_NAME_MISMATCH` | The same, and the provider's certificate names another host | Report; trusting it is the operator's call in the web UI. |
 | `STRICT_SECURITY` | `WEAVER_STRICT_SECURITY=1` on the host refuses the setting | Host setting; report and stop. |
 | `SCRIPT_HEADER_INVALID` | A script's header or manifest cannot be read, or declares nothing | Wire the script by hand (`weaver-migrate`). |
+| `SCRIPTS_NOT_OFFERED` | This server's platform runs no scripts (`scriptOffer`) | No setting changes it; report and stop. |
 | `SCRIPT_TEST_BUSY` | Four script tests are already running | Ask again when one ends. |
 
 Other codes are refusals with a code of their own (settings, network access,
@@ -86,6 +89,7 @@ schema runs answer `{"code": "...", "error": "..."}`:
 |---|---|---|---|
 | 401 | `INVALID_API_KEY` | A key was sent and refused: unknown, revoked, malformed, or different in `Authorization` and `X-API-Key` | Ask the operator for a new key. No retry. |
 | 401 | `AUTHENTICATION_REQUIRED` | No key reached Weaver | Check `WEAVER_API_KEY` is exported. |
+| 403 | `OTHER_DEVICES_OFF` | Weaver in the Android app takes no other devices, and the request carried no valid key | Check `WEAVER_API_KEY`; a valid key is accepted. |
 | 403 | `BROWSER_VERIFICATION_REQUIRED` | A browser origin or CSRF check failed | Not sent to a request with a key; check a proxy is not stripping the header. |
 | 413 | `REQUEST_TOO_LARGE` | The request body is over the limit | Send less in one request. |
 

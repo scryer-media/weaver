@@ -24,11 +24,14 @@ use tracing::{Level, debug, debug_span, event, trace, trace_span};
 
 use crate::{
     DatagramSend, Error,
-    congestion::{DelaySample, ledbat::Ledbat},
+    congestion::{
+        DelaySample,
+        ledbat::{Ledbat, idle_timeouts},
+    },
     constants::{
-        ACK_DELAY, FAST_RESENDS_PER_ACK, MAX_UDP_PAYLOAD, RECOVERY_TRACING_LOG_LEVEL,
-        RTTE_TRACING_LOG_LEVEL, SACK_DUP_THRESH, SEQUENCE_HALF_SPACE, SYNACK_RESEND_INTERNAL,
-        UTP_HEADER, calc_pipe_expiry,
+        ACK_DELAY, FAST_RESENDS_PER_ACK, LOSS_PROBE_MIN_TIMEOUT, MAX_UDP_PAYLOAD,
+        RECOVERY_TRACING_LOG_LEVEL, RTTE_TRACING_LOG_LEVEL, SACK_DUP_THRESH, SEQUENCE_HALF_SPACE,
+        SYNACK_RESEND_INTERNAL, UTP_HEADER, calc_pipe_expiry,
     },
     delay::DelayTracker,
     ingress::{Event as IngressEvent, Receiver as IngressReceiver, Stop},
@@ -224,7 +227,7 @@ struct VirtualSocket<T, Env> {
     // utp_stream.cpp m_fast_resend_seq_nr: 1235, 1355, 2815-2827 and
     // 3550-3551). The
     // timer path alone may send a packet again after that, and gives up
-    // once a packet went out `num_resends` times.
+    // once `num_resends` sends of it count (`counted_sends`).
     fast_resend_seq_nr: SeqNr,
     // Resends on loss evidence the packets received last allow:
     // `FAST_RESENDS_PER_ACK` for each, or for a reordering wait that ran
@@ -362,7 +365,6 @@ pub(crate) enum ExpiryCause {
     TailNoProbeTimerResending,
     TailNoProbeRecovering,
     TailNoProbeRewound,
-    TailNoProbeNewDataWaits,
     TailNoProbeTailIsMtuProbe,
     TailNoProbeNoRttSample,
     TailNoProbeTimerFirst,
@@ -733,6 +735,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         );
         // The payload of the packet the pacer held back, if one was.
         let mut paced = None;
+        let acked_seq_nr = self.user_tx_segments.acked_seq_nr();
 
         // Retransmit timer expired, rewind state backwards.
         if self.timers.retransmit.expired(self.this_poll.now) && !self.timer_awaits_departure() {
@@ -809,7 +812,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                     );
                     return Err(Error::MaxRetransmissionsReached);
                 }
+                let lost_flight = seg.flight_when_sent();
                 if send_data!(self, cx, header, seg)? {
+                    seg.on_sent_into(seg.payload_size());
                     if self.fast_resend_seq_nr == seg.seq_nr() {
                         self.fast_resend_seq_nr += 1;
                     }
@@ -827,6 +832,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         self.congestion_controller.on_retransmission_timeout(
                             self.this_poll.now,
                             self.highest_sent_seq_nr + 1,
+                        );
+                        self.pacer.on_loss(
+                            self.this_poll.now,
+                            lost_flight,
+                            acked_seq_nr,
+                            self.highest_sent_seq_nr,
                         );
                         self.rtte.on_rto_timeout();
                         self.recovery
@@ -868,7 +879,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         {
                             debug!(timeouts, self.fin_sends, "FIN unacknowledged, giving up");
                             self.socket.stats.streams_given_up.increment(1);
-                            return Err(Error::TimedOut);
+                            return Err(Error::FinUnacknowledged);
                         }
                         trace!("RTO: rewinding self.last_sent_seq_nr to retransmit FIN");
                         self.last_sent_seq_nr -= 1;
@@ -909,22 +920,47 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             return Ok(());
         }
 
-        // The flight's tail, unacknowledged for two round trips with
-        // nothing new to send, is resent once so the ACK it draws shows
-        // what was lost (RFC 8985 section 7). The probe is no judgement of
-        // loss: the window and the count toward giving up stay as they are.
+        // Nothing acknowledged for two round trips after the last send: one
+        // packet goes so the ACK it draws shows what was lost (RFC 8985
+        // section 7.3). It is the next new packet when one waits and the
+        // peer has room for it, whatever the congestion window says, else
+        // the highest one out again. The probe is no judgement of loss: the
+        // window and the count toward giving up stay as they are.
         if self.timers.tail_probe.expired(self.this_poll.now) {
             if self.tail_probe_due() {
-                let tail = self.highest_sent_seq_nr;
-                if let Some(mut seg) = self
+                let in_flight = self
                     .user_tx_segments
-                    .iter_mut_for_sending(Some(tail))
-                    .next()
+                    .calc_flight_size(self.last_sent_seq_nr);
+                let room = (self.last_remote_window as usize).saturating_sub(in_flight);
+                let new_data = self
+                    .user_tx_segments
+                    .next_unsent_data(self.highest_sent_seq_nr)
+                    .is_some_and(|payload| payload <= room);
+                let probe = if new_data {
+                    Some(self.highest_sent_seq_nr + 1)
+                } else {
+                    self.user_tx_segments
+                        .highest_outstanding_data(self.highest_sent_seq_nr)
+                };
+                if let Some(tail) = probe
+                    && let Some(mut seg) = self
+                        .user_tx_segments
+                        .iter_mut_for_sending(Some(tail))
+                        .next()
                 {
                     if !send_data!(self, cx, header, seg)? {
                         return Ok(());
                     }
-                    seg.on_resent_as_probe();
+                    seg.on_sent_into(if new_data {
+                        in_flight + seg.payload_size()
+                    } else {
+                        in_flight
+                    });
+                    if !new_data {
+                        seg.on_resent_as_probe();
+                        #[cfg(test)]
+                        self.socket.probe_resends.fetch_add(1, Ordering::Relaxed);
+                    }
                     self.totals.tail_probes += 1;
                     self.pacer.charge(seg.payload_size());
                     self.tail_probe_seq_nr = Some(tail);
@@ -997,7 +1033,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 }
 
                 let was_probe = give_up_resent_probe(&mut seg, head, &mut self.segment_sizes);
+                let lost_flight = seg.flight_when_sent();
                 if send_data!(self, cx, header, seg)? {
+                    seg.on_sent_into(rec.pipe_estimate.pipe + seg.payload_size());
                     event!(
                         RECOVERY_TRACING_LOG_LEVEL,
                         %header.seq_nr,
@@ -1017,6 +1055,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                             self.this_poll.now,
                             seg.seq_nr(),
                             self.highest_sent_seq_nr + 1,
+                        );
+                        self.pacer.on_loss(
+                            self.this_poll.now,
+                            lost_flight,
+                            acked_seq_nr,
+                            self.highest_sent_seq_nr,
                         );
                     }
                     seg.on_resent_as_lost();
@@ -1166,10 +1210,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                     break;
                 }
                 let was_probe = give_up_resent_probe(&mut seg, head, &mut self.segment_sizes);
+                let lost_flight = seg.flight_when_sent();
                 if !send_data!(self, cx, header, seg)? {
                     self.resend_refused = true;
                     return Ok(());
                 }
+                seg.on_sent_into(in_flight);
                 event!(
                     RECOVERY_TRACING_LOG_LEVEL,
                     %header.seq_nr,
@@ -1183,6 +1229,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         self.this_poll.now,
                         seg.seq_nr(),
                         self.highest_sent_seq_nr + 1,
+                    );
+                    self.pacer.on_loss(
+                        self.this_poll.now,
+                        lost_flight,
+                        acked_seq_nr,
+                        self.highest_sent_seq_nr,
                     );
                 }
                 seg.on_resent_as_lost();
@@ -1219,12 +1271,17 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             .user_tx_segments
             .calc_flight_size(self.last_sent_seq_nr);
         let peer_room = (self.last_remote_window as usize).saturating_sub(in_flight);
-        let mut remaining_cwnd = match self.recovery.remaining_cwnd(self.last_remote_window) {
+        // The pacer's ceiling bounds both.
+        self.pacer
+            .advance_round(self.this_poll.now, acked_seq_nr, self.highest_sent_seq_nr);
+        let ceiling = self.pacer.flight_ceiling();
+        let peer_bound = ceiling.min(self.last_remote_window as usize);
+        let mut remaining_cwnd = match self.recovery.remaining_cwnd(peer_bound) {
             Some(recovery_room) => recovery_room.min(peer_room),
             None => self
                 .congestion_controller
                 .window()
-                .min(self.last_remote_window as usize)
+                .min(peer_bound)
                 .saturating_sub(in_flight),
         };
         if lost_left {
@@ -1232,6 +1289,8 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         }
 
         let mut sent_count = 0;
+        let mut flight = self.recovery.pipe().unwrap_or(in_flight);
+        let flight_before = flight;
 
         // Send the stuff we haven't sent yet, up to sender's window.
         for mut item in self
@@ -1239,6 +1298,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             .iter_mut_for_sending(Some(self.last_sent_seq_nr + 1))
         {
             if remaining_cwnd < item.payload_size() {
+                if flight + item.payload_size() > ceiling && !lost_left {
+                    self.pacer.on_ceiling_held();
+                }
                 self.socket.stats.send_window_exhausted.increment(1);
                 weaver_log_throttle::trace_throttled!(
                     every = std::time::Duration::from_millis(100),
@@ -1268,6 +1330,8 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         "sent ST_DATA"
                     );
                     remaining_cwnd -= item.payload_size();
+                    flight += item.payload_size();
+                    item.on_sent_into(flight);
                     self.pacer.charge(item.payload_size());
                     sent_count += 1;
                 }
@@ -1278,6 +1342,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 Err(e) => return Err(e),
             }
         }
+        self.recovery.on_new_data_sent(flight - flight_before);
         if let Some(at) = paced.and_then(|payload| self.pacer.ready_at(payload)) {
             self.timers.pace.set(at);
         }
@@ -1571,6 +1636,26 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         Ok(false)
     }
 
+    // Nothing waits or is in flight, and the send buffer holds `held` bytes
+    // of memory. What it grew by goes back once the largest window it could
+    // have carried has decayed, a timeout at a time, to one that the size a
+    // stream starts with serves: a buffer grows to twice its window.
+    fn return_idle_send_buffer(&mut self, held: usize) {
+        let opts = self.socket.opts();
+        let initial = opts.vsock_tx_bufsize_bytes_initial;
+        let timer = &mut self.timers.idle_send_buffer;
+        if held <= initial.get() {
+            timer.turn_off("the send buffer is at its first size");
+        } else if timer.expired(self.this_poll.now) {
+            timer.turn_off("idle");
+            self.user_tx.shrink_empty(initial);
+        } else if timer.poll_at().is_none() {
+            let timeouts = idle_timeouts(opts.vsock_tx_bufsize_bytes_max.get(), initial.get() / 2);
+            let delay = self.rtte.retransmission_timeout() * timeouts;
+            timer.arm(self.this_poll.now, delay, false, "nothing to send");
+        }
+    }
+
     fn split_tx_queue_into_segments(
         &mut self,
         cx: &mut std::task::Context<'_>,
@@ -1582,8 +1667,13 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
 
             if tx_len == 0 {
                 update_optional_waker(&mut g.dispatcher_waker, cx);
+                let held = c.capacity();
+                drop(g);
+                drop(c);
+                self.return_idle_send_buffer(held);
                 return Ok(());
             }
+            self.timers.idle_send_buffer.turn_off("data to send");
 
             // Grow the send buffer if it's approaching limits.
             // The 0.9 value found empirically.
@@ -1592,7 +1682,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             // the window grows only while the flight fills it, so a buffer
             // no larger than the window would pin the window where the
             // buffer stopped. It grows to a window in flight and a window
-            // waiting.
+            // waiting, in one step. The next write that does not fit grows
+            // it as far: a stream that resumes with a buffer at its first
+            // size gets back what its last window took.
             let grow_limit = self
                 .congestion_controller
                 .window()
@@ -1601,13 +1693,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 .min(self.socket.opts().vsock_tx_bufsize_bytes_max.get());
             let cap = c.capacity();
             let full_ratio = tx_len as f64 / cap as f64;
+            g.allowed = grow_limit;
             drop(g);
             drop(c);
 
             if cap < grow_limit && full_ratio > 0.9 {
-                let new_cap = self
-                    .user_tx
-                    .grow(self.socket.opts().vsock_tx_bufsize_bytes_max);
+                let new_cap = self.user_tx.grow(grow_limit);
                 if let Some(new_cap) = new_cap {
                     tracing::debug!(new_cap, tx_len, grow_limit, "grew send buffer");
                     let w = self.user_tx.locked.write().writer_waker.take();
@@ -1825,10 +1916,11 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         // A stream that fails tells the remote with a reset, so the remote
         // ends its side now instead of retransmitting into its own timeout.
         // A reset the remote sent needs no answer, and a remote that went
-        // quiet after our FIN is the ordinary end of a close.
+        // quiet after our FIN, acknowledged or not, is the ordinary end of a
+        // close: libtorrent sends nothing then (v2.1.2 utp_stream.cpp:3495).
         let closing = self.state.is_local_fin_or_later();
         if error.is_some_and(|error| match error {
-            Error::StResetReceived => false,
+            Error::StResetReceived | Error::FinUnacknowledged => false,
             Error::RemoteInactiveForTooLong => !closing,
             _ => true,
         }) {
@@ -2295,16 +2387,24 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         );
         let acked_bytes =
             result.on_ack_result.acked_bytes + result.on_ack_result.newly_sacked_byte_count;
+        if let Some(rtt) = result.on_ack_result.new_rtt {
+            self.congestion_controller.on_round_trip(rtt);
+        }
         if sampled.is_some() && acked_bytes > 0 && in_flight_before > 0 {
+            let in_flight_after = self
+                .user_tx_segments
+                .calc_flight_size(self.last_sent_seq_nr);
+            let segment = usize::from(self.segment_sizes.probe_size());
+            let ceiling = self.pacer.flight_ceiling();
             self.congestion_controller.on_delay_sample(
                 DelaySample {
                     delay: self.delay.controller_delay(result.on_ack_result.new_rtt),
                     acked_bytes,
                     in_flight_before,
-                    in_flight_after: self
-                        .user_tx_segments
-                        .calc_flight_size(self.last_sent_seq_nr),
-                    segment: self.segment_sizes.probe_size().into(),
+                    in_flight_after,
+                    segment,
+                    flight_bound_held: ceiling < self.congestion_controller.window()
+                        && in_flight_after + acked_bytes + segment > ceiling,
                 },
                 &self.socket.stats,
             );
@@ -2317,6 +2417,10 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
 
         self.congestion_controller
             .advance_loss_gate(self.user_tx_segments.acked_seq_nr());
+        self.congestion_controller.on_acknowledged(
+            self.user_tx_segments.acked_seq_nr(),
+            self.highest_sent_seq_nr + 1,
+        );
         self.recovery.on_ack(
             &msg.header,
             &result.on_ack_result,
@@ -2388,7 +2492,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                             weaver_log_throttle::debug_throttled!(every = std::time::Duration::from_millis(500), header=%hdr.short_repr(), offset, ?self.last_consumed_remote_seq_nr, "out of order");
                         }
 
-                        self.restart_remote_inactivity_timer();
+                        self.on_remote_data();
                         self.last_consumed_remote_seq_nr += sequence_numbers as u16;
                     }
                     AssemblerAddRemoveResult::Unavailable => {
@@ -2470,6 +2574,19 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         self.ack_deferred = true;
     }
 
+    // Data shows the remote alive. It has a time to keep only while it owes
+    // an ACK: silence after the last data is a remote with nothing to say,
+    // and libtorrent v2.0.15 counts no timeout then (utp_stream.cpp:3403).
+    fn on_remote_data(&mut self) {
+        if self.user_tx_segments.is_empty() && !self.state.is_local_fin_or_later() {
+            self.timers
+                .remote_inactivity_timer
+                .turn_off("the remote owes nothing");
+        } else {
+            self.restart_remote_inactivity_timer();
+        }
+    }
+
     fn restart_remote_inactivity_timer(&mut self) {
         self.timers.remote_inactivity_timer.arm(
             self.this_poll.now,
@@ -2480,10 +2597,10 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
     }
 
     // When do we need to poll next time based on timers expiring
-    // Whether the flight's tail may be probed: it is outstanding, nothing
-    // new waits behind it, no probe went out for this flight, neither
-    // recovery nor the retransmission timer is resending, and every packet
-    // queued for the socket's I/O task is known to have left.
+    // Whether a loss probe may go: data is outstanding, no probe went out
+    // for this flight, neither recovery nor the retransmission timer is
+    // resending, and every packet queued for the socket's I/O task is known
+    // to have left.
     fn tail_probe_due(&self) -> bool {
         self.departing.awaiting.is_empty() && self.tail_probe_due_once_sent()
     }
@@ -2496,8 +2613,19 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             && self.tail_probe_seq_nr.is_none()
             && !self.recovery.is_recovering()
             && self.last_sent_seq_nr == self.highest_sent_seq_nr
-            && self.user_tx_segments.next_seq_nr() - 1 == self.highest_sent_seq_nr
-            && self.user_tx_segments.tail_is_outstanding_data()
+            && self.user_tx_segments.any_outstanding()
+            && (self.new_data_waits()
+                || self
+                    .user_tx_segments
+                    .highest_outstanding_data(self.highest_sent_seq_nr)
+                    .is_some())
+    }
+
+    // Whether the next packet to send is cut and never sent.
+    fn new_data_waits(&self) -> bool {
+        self.user_tx_segments
+            .next_unsent_data(self.highest_sent_seq_nr)
+            .is_some()
     }
 
     #[cfg(test)]
@@ -2530,11 +2658,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             ExpiryCause::TailNoProbeRecovering
         } else if self.last_sent_seq_nr != self.highest_sent_seq_nr {
             ExpiryCause::TailNoProbeRewound
-        } else if self.user_tx_segments.next_seq_nr() - 1 != self.highest_sent_seq_nr {
-            ExpiryCause::TailNoProbeNewDataWaits
-        } else if !self.user_tx_segments.tail_is_outstanding_data() {
+        } else if !self.tail_probe_due_once_sent() {
             // Nothing after the head arrived, so the tail is out: it is an
-            // MTU probe.
+            // MTU probe, with nothing new behind it.
             ExpiryCause::TailNoProbeTailIsMtuProbe
         } else if !self.rtte.has_sample() {
             ExpiryCause::TailNoProbeNoRttSample
@@ -2543,12 +2669,15 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         }
     }
 
-    // Two measured round trips after the tail went out or the last ACK
-    // came, and the time a receiver may hold back an ACK, unless the
-    // retransmission timer comes first (RFC 8985 section 7.2: 2 ms more,
-    // 200 ms when one packet is out, which a receiver may ACK late).
+    // Two measured round trips after the last new packet went out or the
+    // last ACK came, never under the floor, unless the retransmission timer
+    // comes first (RFC 8985 section 7.2: 200 ms more when one packet is out,
+    // which a receiver may ACK late). While new data waits, the ACKs that
+    // make room for it wake the stream, not the sends, so the wait runs from
+    // the pass that queued the last one.
     fn update_tail_probe_timer(&mut self) {
-        if !self.rtte.has_sample() || !self.tail_probe_due() {
+        let departed = self.departing.awaiting.is_empty() || self.new_data_waits();
+        if !self.rtte.has_sample() || !departed || !self.tail_probe_due_once_sent() {
             self.timers.tail_probe.turn_off("no tail to probe");
             return;
         }
@@ -2556,11 +2685,11 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             return;
         }
         let one_out = self.user_tx_segments.acked_seq_nr() + 1 == self.highest_sent_seq_nr;
-        let wait = self.rtte.roundtrip_time() * 2
+        let wait = (self.rtte.roundtrip_time() * 2).max(LOSS_PROBE_MIN_TIMEOUT)
             + if one_out {
                 TAIL_PROBE_LATE_ACK
             } else {
-                TAIL_PROBE_SLACK
+                Duration::ZERO
             };
         if self
             .timers
@@ -2592,6 +2721,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             self.timers.syn_ack_resend.poll_at(),
             self.timers.pace.take().poll_at(), // armed again by each pass the pacer stops
             self.timers.tail_probe.poll_at(),
+            self.timers.idle_send_buffer.poll_at(),
             // Only ahead: a pass that returns before recovery sends leaves
             // it as it was, and the next ACK or timer counts it.
             self.recovery
@@ -2686,7 +2816,10 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         // for each batch of departures, and none while more data follows,
         // whose ACKs wake the stream anyway; the retransmission timer is
         // moved to the send on the next poll whatever wakes it.
-        if !self.departing.awaiting.is_empty() && self.tail_probe_due_once_sent() {
+        if !self.departing.awaiting.is_empty()
+            && !self.new_data_waits()
+            && self.tail_probe_due_once_sent()
+        {
             self.send_gate.wake_on_departure(cx.waker());
         }
         if let Some(instant) = self.next_timer_to_poll() {
@@ -2804,9 +2937,11 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 return Poll::Ready(Ok(()));
             }
 
-            // If we are done and there's nothing outstanding to send, give the remote last chance to
-            // send a meaningful update (their FIN) or die.
-            if self.state.is_local_fin_or_later() {
+            // Once our FIN is acknowledged, give the remote a last chance to
+            // send its own, or die. Until then the FIN's timer and its count
+            // of sends end the stream: the remote may still resend data whose
+            // ACK was lost, and would fail with nobody here to acknowledge it.
+            if self.state.is_local_fin_or_later() && self.state.our_fin_if_unacked().is_none() {
                 const SHUTDOWN_FINAL_CHANCE_DELAY: Duration = Duration::from_secs(1);
                 self.timers.remote_inactivity_timer.arm(
                     self.this_poll.now,
@@ -3026,7 +3161,10 @@ impl<T: Transport, E: UtpEnvironment> UtpStreamStarter<T, E> {
             NonZeroUsize::new(ss.mss() as usize).unwrap(),
         );
 
-        let user_tx = UserTx::new(socket.opts().vsock_tx_bufsize_bytes_initial);
+        let user_tx = UserTx::new(
+            socket.opts().vsock_tx_bufsize_bytes_initial,
+            socket.opts().vsock_tx_bufsize_bytes_max,
+        );
         let write_half = UtpStreamWriteHalf::new(user_tx.clone());
 
         let env = socket.env.copy();
@@ -3065,6 +3203,7 @@ impl<T: Transport, E: UtpEnvironment> UtpStreamStarter<T, E> {
                 syn_ack_resend: Timer::default(),
                 pace: Timer::default(),
                 tail_probe: Timer::default(),
+                idle_send_buffer: Timer::default(),
                 remote_inactivity_timer: {
                     let mut timer = Timer::default();
                     if matches!(
@@ -3181,8 +3320,8 @@ const IDLE_DECAYS_MAX: u128 = 64;
 const TIMER_SYN_ACK_RESEND: u8 = 4;
 const TIMER_PACE: u8 = 5;
 const TIMER_TAIL_PROBE: u8 = 6;
-// What a tail probe waits past two round trips: RFC 8985 section 7.2.
-const TAIL_PROBE_SLACK: Duration = Duration::from_millis(2);
+const TIMER_IDLE_SEND_BUFFER: u8 = 7;
+// What a loss probe waits more with one packet out: RFC 8985 section 7.2.
 const TAIL_PROBE_LATE_ACK: Duration = Duration::from_millis(200);
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
@@ -3205,6 +3344,7 @@ impl<const NAME: u8> Timer<NAME> {
             TIMER_SYN_ACK_RESEND => "syn ack resend",
             TIMER_PACE => "pace",
             TIMER_TAIL_PROBE => "tail probe",
+            TIMER_IDLE_SEND_BUFFER => "idle send buffer",
             _ => "unknown",
         }
     }
@@ -3338,6 +3478,8 @@ struct Timers {
     pace: Timer<TIMER_PACE>,
     // The flight's tail is resent then, if still unacknowledged.
     tail_probe: Timer<TIMER_TAIL_PROBE>,
+    // An empty send buffer goes back to its first size then.
+    idle_send_buffer: Timer<TIMER_IDLE_SEND_BUFFER>,
 }
 
 impl Timers {

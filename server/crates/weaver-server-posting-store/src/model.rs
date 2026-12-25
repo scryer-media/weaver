@@ -3,6 +3,10 @@
 
 // An upload job's row and the states it moves through.
 
+use weaver_posting::{PostFailureReason, PostStage};
+
+use crate::code::UploadErrorCode;
+
 // What an upload job uploads. The stored value is the code; it never
 // changes once released.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -11,6 +15,52 @@ pub enum UploadKind {
     Usenet,
     // A .torrent made from a file or folder, seeded when asked.
     Torrent,
+}
+
+// Where a Usenet job's archive password is given: in the NZB's head, or
+// only to whoever reads the job. The stored value is the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PasswordPlace {
+    InNzb,
+    Apart,
+}
+
+impl PasswordPlace {
+    pub const ALL: [Self; 2] = [Self::InNzb, Self::Apart];
+
+    pub const fn code(self) -> i64 {
+        match self {
+            Self::Apart => 0,
+            Self::InNzb => 1,
+        }
+    }
+
+    pub fn from_code(code: i64) -> Option<Self> {
+        Self::ALL.into_iter().find(|place| place.code() == code)
+    }
+
+    pub const fn in_nzb(self) -> bool {
+        match self {
+            Self::InNzb => true,
+            Self::Apart => false,
+        }
+    }
+}
+
+// A Usenet job's archive password as it is written. Its text is never
+// printed in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct JobPassword {
+    pub text: String,
+    pub place: PasswordPlace,
+}
+
+impl std::fmt::Debug for JobPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobPassword")
+            .field("place", &self.place)
+            .finish_non_exhaustive()
+    }
 }
 
 impl UploadKind {
@@ -139,7 +189,7 @@ pub struct UploadJobRow {
     pub total_bytes: u64,
     pub total_articles: u64,
     pub counters: UploadCounters,
-    pub error_code: Option<String>,
+    pub error_code: Option<UploadErrorCode>,
     pub error_text: Option<String>,
     // Why a failed run ended, beside its code, when it says.
     pub failure: Option<JobFailure>,
@@ -155,6 +205,9 @@ pub struct UploadJobRow {
     // The servers it chose to post to, in the order it takes them; empty
     // for every server that may post. Fixed when it was made.
     pub servers: Vec<u32>,
+    // Where its archive's password is given; none when the archive has no
+    // password. The password itself is read by id alone.
+    pub password: Option<PasswordPlace>,
 }
 
 impl UploadJobRow {
@@ -163,6 +216,30 @@ impl UploadJobRow {
     pub fn nzb_incomplete(&self) -> bool {
         self.status == UploadStatus::Failed && self.nzb_path.is_some()
     }
+}
+
+// What a rule reads of an upload job: its row without what only the job's
+// own page shows, with what its torrent row adds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadOutline {
+    pub id: u64,
+    pub kind: UploadKind,
+    pub name: String,
+    pub status: UploadStatus,
+    // Milliseconds since the Unix epoch.
+    pub created_at: i64,
+    pub settled_at: Option<i64>,
+    pub profile_name: Option<String>,
+    pub base_dir: String,
+    pub total_bytes: u64,
+    pub total_articles: u64,
+    pub counters: UploadCounters,
+    pub error_code: Option<UploadErrorCode>,
+    pub has_password: bool,
+    // The private option of the .torrent it makes; false for a post.
+    pub private: bool,
+    // How many pieces its .torrent has; none for a post.
+    pub total_pieces: Option<u64>,
 }
 
 // What a job's runs have done, as last saved.
@@ -196,6 +273,8 @@ pub struct NewUploadJob {
     pub tags: Vec<String>,
     // The servers it chose, in order; empty for every server that may post.
     pub servers: Vec<u32>,
+    // Its archive's password, sealed as it is written.
+    pub password: Option<JobPassword>,
 }
 
 // A job's saved state as the engine encoded it: the plan, and the last
@@ -216,7 +295,7 @@ pub struct Settle {
     // The job's files as the run posted them, once it knew every one's real
     // size; none leaves the row's figures as they are.
     pub totals: Option<RunTotals>,
-    pub error: Option<(String, String)>,
+    pub error: Option<(UploadErrorCode, String)>,
     // Why the run ended, beside the error's code, when it says.
     pub failure: Option<JobFailure>,
     // Path, length and BLAKE3 of the NZB written.
@@ -227,11 +306,37 @@ pub struct Settle {
 // reply text keeps; a longer one is cut at write.
 pub const MAX_FAILURE_FIELD_CHARS: usize = 255;
 
+// Why a failed job's run ended. The stored value is the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobFailureReason {
+    Post(PostFailureReason),
+    // The run's own task ended before it could say how the post went.
+    Panicked,
+}
+
+impl JobFailureReason {
+    const PANICKED: &'static str = "PANICKED";
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Post(reason) => reason.code(),
+            Self::Panicked => Self::PANICKED,
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            Self::PANICKED => Some(Self::Panicked),
+            code => PostFailureReason::from_code(code).map(Self::Post),
+        }
+    }
+}
+
 // Why a failed job's run ended, beside its error code: a stable reason, and
 // the last try of the part that was not delivered when it had one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobFailure {
-    pub reason: String,
+    pub reason: JobFailureReason,
     pub last_try: Option<LastTry>,
 }
 
@@ -243,7 +348,7 @@ pub struct JobFailure {
 pub struct LastTry {
     pub server: Option<String>,
     pub message_id: Option<String>,
-    pub stage: String,
+    pub stage: PostStage,
     pub reply_code: Option<u16>,
     pub reply_text: Option<String>,
     pub sends: Option<u32>,

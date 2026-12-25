@@ -21,7 +21,7 @@ impl Carrier for ByPort {
             .find(|(port, _)| *port == server.address.port())
         {
             Some((_, servers)) => servers.open(server).await,
-            None => Err(TunnelError::Engine(format!(
+            None => Err(crate::error::saying(format!(
                 "nothing listens at {}",
                 server.address
             ))),
@@ -77,7 +77,7 @@ async fn a_server_on_every_wire_is_probed_on_each_and_checks_dnssec() {
     let carrier = every_port(&authority, &resolver, &[], 853, &["192.0.2.53"]);
     let sessions = probing(&authority, &resolver);
     let before = counted();
-    let sent = crate::metrics::dnssec_queries();
+    let sent = crate::metrics::dnssec_queries_here();
     let probe = probe_on(&carrier, &sessions, &first()).await;
     for (wire, probed) in [
         ("plain", &probe.plain),
@@ -97,7 +97,7 @@ async fn a_server_on_every_wire_is_probed_on_each_and_checks_dnssec() {
         );
     }
     // Nothing the probe asked is counted as a lookup's.
-    assert_eq!(crate::metrics::dnssec_queries(), sent);
+    assert_eq!(crate::metrics::dnssec_queries_here(), sent);
     assert!(since(&before).is_empty());
 }
 
@@ -254,6 +254,9 @@ impl AsyncWrite for Holding {
 
 #[async_trait::async_trait]
 impl Dialer for Shared {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, purpose: &crate::pipe::Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.sockets
             .room(
@@ -304,6 +307,7 @@ fn dialed(stream: Box<dyn crate::TunnelStream>) -> crate::pipe::Dialed {
         peer: None,
         source: None,
         setup: None,
+        read_mark: None,
     }
 }
 
@@ -316,7 +320,7 @@ impl Carrier for Hanging {
     async fn open(&self, server: &DnsServer) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
         match server.address.port() {
             53 => std::future::pending().await,
-            _ => Err(TunnelError::Engine("nothing listens".into())),
+            _ => Err(crate::error::saying("nothing listens")),
         }
     }
 }
@@ -332,6 +336,9 @@ struct Refusing {
 
 #[async_trait::async_trait]
 impl Dialer for Refusing {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _target: &Target) -> Result<crate::pipe::Dialed, DialError> {
         self.dials.fetch_add(1, Ordering::Relaxed);
         Err(DialError::AtCapacity(vec![self.freed.clone()].into()))
@@ -356,6 +363,9 @@ struct FreesOnRefusal {
 
 #[async_trait::async_trait]
 impl Dialer for FreesOnRefusal {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _target: &Target) -> Result<crate::pipe::Dialed, DialError> {
         match self.dials.fetch_add(1, Ordering::Relaxed) {
             0 => Err(DialError::AtCapacity(vec![self.freed.clone()].into())),
@@ -384,6 +394,9 @@ struct FreshSignals {
 
 #[async_trait::async_trait]
 impl Dialer for FreshSignals {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _target: &Target) -> Result<crate::pipe::Dialed, DialError> {
         let dials = self.dials.fetch_add(1, Ordering::Relaxed) + 1;
         assert!(dials <= 100, "dialled {dials} times");
@@ -408,6 +421,9 @@ struct NamesFive {
 
 #[async_trait::async_trait]
 impl Dialer for NamesFive {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _target: &Target) -> Result<crate::pipe::Dialed, DialError> {
         let mut named = self.named.lock().unwrap();
         if named.len() == 5 {
@@ -823,7 +839,7 @@ async fn a_share_that_never_frees_fails_each_probe_on_the_routes_account() {
     let _held = shared.take();
     let probe = probe_on(
         &crate::dns::probe::Slotted(&*shared),
-        &DnsSessions::default(),
+        &DnsSessions::with_roots(Some(crate::dns::TrustRoots::own())),
         &first(),
     )
     .await;
@@ -1209,7 +1225,7 @@ impl Carrier for AtPort<'_> {
     }
     async fn open(&self, server: &DnsServer) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
         if server.address.port() != self.1 {
-            return Err(TunnelError::Engine(format!(
+            return Err(crate::error::saying(format!(
                 "nothing listens at {}",
                 server.address
             )));

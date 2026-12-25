@@ -37,7 +37,7 @@ fn lzma2_threads_follow_the_member_and_the_cores() {
     assert_eq!(lzma2_plan(100 * block, 4).threads, 4);
     assert!(lzma2_plan(100 * block, 4).block == block);
     let options = |plan| {
-        lzma2_methods(plan)[0]
+        lzma2_methods(plan, None)[0]
             .options
             .as_ref()
             .unwrap()
@@ -52,9 +52,25 @@ fn lzma2_threads_follow_the_member_and_the_cores() {
 #[test]
 fn without_compress_every_member_is_stored_unread() {
     let files = [walked("a.txt", 10), walked("b.bin", 0)];
-    let stored = member_decisions(&files, SevenZSettings { compress: false }).unwrap();
+    let stored = member_decisions(
+        &crate::files::local_files::LocalFiles::anywhere(),
+        &files,
+        SevenZSettings {
+            compress: false,
+            encrypt: false,
+        },
+    )
+    .unwrap();
     assert_eq!(stored, [true, true]);
-    let error = member_decisions(&files, SevenZSettings { compress: true }).unwrap_err();
+    let error = member_decisions(
+        &crate::files::local_files::LocalFiles::anywhere(),
+        &files,
+        SevenZSettings {
+            compress: true,
+            encrypt: false,
+        },
+    )
+    .unwrap_err();
     assert!(
         matches!(&error, ArchiveError::Read { name, .. } if name == "a.txt"),
         "{error}"
@@ -66,15 +82,15 @@ fn without_compress_every_member_is_stored_unread() {
 #[test]
 fn the_coded_folders_start_past_the_stored_ones() {
     let files = [walked("a", 100), walked("b", 1_000_000), walked("c", 7)];
-    assert_eq!(coded_at(&files, &[true, false, true]), 32 + 107);
-    assert_eq!(coded_at(&files, &[false, false, false]), 32);
+    assert_eq!(coded_at(&files, &[true, false, true], false), 32 + 107);
+    assert_eq!(coded_at(&files, &[false, false, false], false), 32);
     let inputs = ArchiveInputs {
         files: &files,
         empty_files: &[],
         empty_dirs: &[],
     };
-    let stored = archive_estimate(inputs, &[true, true, true]);
-    let coded = archive_estimate(inputs, &[true, false, true]);
+    let stored = archive_estimate(inputs, &[true, true, true], false);
+    let coded = archive_estimate(inputs, &[true, false, true], false);
     assert_eq!(coded - stored, 1_000_000 / 1024 + 64);
 }
 
@@ -99,12 +115,12 @@ fn lzma2_memory_covers_the_dictionary_of_each_thread() {
         empty_files: &[],
         empty_dirs: &[],
     };
-    let stored = planned_archive("set", inputs, vec![true, true], &seed);
+    let stored = planned_archive("set", inputs, vec![true, true], &seed, false);
     assert_eq!(lzma2_memory_bytes(&stored, &files), None);
-    let small = planned_archive("set", inputs, vec![false, true], &seed);
+    let small = planned_archive("set", inputs, vec![false, true], &seed, false);
     let one = lzma2_memory_bytes(&small, &files).unwrap();
     assert!(one > 4 * 1024 * 1024);
-    let large = planned_archive("set", inputs, vec![true, false], &seed);
+    let large = planned_archive("set", inputs, vec![true, false], &seed, false);
     let threads = lzma2_plan(files[1].size, cores()).threads;
     assert_eq!(
         lzma2_memory_bytes(&large, &files),

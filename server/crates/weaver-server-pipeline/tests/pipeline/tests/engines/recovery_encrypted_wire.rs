@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use super::harness::{Post, Scenario};
 use super::recovery_audit::explicit_stream;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::scenarios::encrypted_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const ARTICLE: usize = 768;
 const SLICE: usize = 1048;

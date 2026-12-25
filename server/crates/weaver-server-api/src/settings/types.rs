@@ -5,6 +5,7 @@ use async_graphql::{Enum, InputObject, InputType, MaybeUndefined, OutputType, Si
 use serde::{Deserialize, Serialize};
 use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
+use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
 use weaver_server_core::settings::{Leaf, Level};
 
@@ -69,8 +70,12 @@ pub struct HardwareProfileOption {
 }
 
 impl HardwareProfileOption {
-    fn resolve(profile: HardwareProfile, probe: &SystemProfile, webrtc: bool) -> Self {
-        let tuning = profile.tuning(probe, webrtc);
+    fn resolve(
+        profile: HardwareProfile,
+        probe: &SystemProfile,
+        reservations: Reservations,
+    ) -> Self {
+        let tuning = profile.tuning(probe, reservations);
         Self {
             profile: profile.into(),
             sevenz_decode_memory_bytes: tuning.sevenz_decode_memory_bytes,
@@ -111,10 +116,25 @@ impl HardwareProfileSettings {
     pub(crate) fn resolve(
         selected: Option<HardwareProfile>,
         probe: &SystemProfile,
-        in_force: Option<weaver_server_core::HardwareProfileInForce>,
+        handle: &weaver_server_core::SchedulerHandle,
+        include_options: bool,
     ) -> Self {
-        let webrtc = in_force.is_some_and(|in_force| in_force.webrtc);
         let available = HardwareProfile::available(probe);
+        let in_force = handle.hardware_profile_in_force();
+        let options = if include_options {
+            let memory = handle
+                .proxy_runtime()
+                .map(|r| r.network.i2p_memory())
+                .unwrap_or_default();
+            let reservations =
+                Reservations::webrtc(in_force.is_some_and(|p| p.webrtc)).with_i2p(memory);
+            available
+                .iter()
+                .map(|profile| HardwareProfileOption::resolve(*profile, probe, reservations))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             // A saved choice the machine can no longer honour is not what
             // runs: the pipeline falls back to the recommendation at startup.
@@ -122,35 +142,17 @@ impl HardwareProfileSettings {
                 .filter(|chosen| available.contains(chosen))
                 .map(Into::into),
             recommended: HardwareProfile::recommended(probe).into(),
-            options: available
-                .iter()
-                .map(|profile| HardwareProfileOption::resolve(*profile, probe, webrtc))
-                .collect(),
+            options,
             available: available.into_iter().map(Into::into).collect(),
             detected: DetectedHardware {
                 memory_bytes: HardwareProfile::effective_memory_bytes(probe),
                 cores: HardwareProfile::effective_cores(probe) as u32,
             },
-            active: selected
-                .filter(|profile| profile.unmet_requirement(probe).is_none())
-                .unwrap_or_else(|| HardwareProfile::recommended(probe))
+            active: in_force
+                .map_or_else(|| HardwareProfile::resolve(selected, probe), |p| p.active)
                 .into(),
-            scheduled: None,
+            scheduled: in_force.and_then(|p| p.scheduled).map(Into::into),
         }
-        .with_in_force(in_force)
-    }
-
-    // The same answer with the profile the pipeline reports in force. Without
-    // a report, the choice or the recommendation is what is in force.
-    fn with_in_force(
-        mut self,
-        in_force: Option<weaver_server_core::HardwareProfileInForce>,
-    ) -> Self {
-        if let Some(in_force) = in_force {
-            self.active = in_force.active.into();
-            self.scheduled = in_force.scheduled.map(Into::into);
-        }
-        self
     }
 }
 
@@ -195,7 +197,7 @@ pub struct PostingSettingsInput {
     pub enabled: Option<bool>,
 }
 
-#[derive(Debug, InputObject)]
+#[derive(Debug, Default, InputObject)]
 pub struct GeneralSettingsInput {
     pub intermediate_dir: MaybeUndefined<String>,
     pub complete_dir: MaybeUndefined<String>,
@@ -277,7 +279,7 @@ impl From<&weaver_server_core::watch_folder::WatchFolderConfig> for WatchFolderS
     }
 }
 
-#[derive(Debug, Clone, InputObject)]
+#[derive(Debug, Clone, Default, InputObject)]
 pub struct WatchFolderSettingsInput {
     pub mode: Option<String>,
     pub path: MaybeUndefined<String>,
@@ -455,7 +457,7 @@ impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitCh
             upload_bytes_per_sec: limit.upload,
         };
         match change.fault() {
-            Some(fault) => Err(fault.into()),
+            Some(fault) => Err(fault.to_string()),
             None => Ok(change),
         }
     }
@@ -762,7 +764,8 @@ impl ScheduleInput {
         if self.action_type == "bandwidth_split"
             && let Some(usenet_pct) = self.split_usenet_pct
         {
-            weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)?;
+            weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)
+                .map_err(|refused| refused.to_string())?;
         }
         if self.action_type == "set_server_active"
             && (self.server_id.is_none() || self.server_active.is_none())
@@ -1444,7 +1447,9 @@ impl SeedingPolicyInput {
             action: leaf_of(self.action)?,
             seed_time_counting: leaf_of(self.seed_time_counting)?,
         };
-        policy.validate().map_err(crate::auth::invalid_input)?;
+        policy
+            .validate()
+            .map_err(|fault| crate::auth::invalid_input(fault.to_string()))?;
         Ok(policy)
     }
 }
@@ -1719,7 +1724,7 @@ impl TrackerRuleInput {
             }),
         }
         .checked()
-        .map_err(crate::auth::invalid_input)
+        .map_err(|fault| crate::auth::invalid_input(fault.to_string()))
     }
 }
 
@@ -1817,6 +1822,74 @@ impl From<PeerTransportGql> for weaver_server_core::settings::PeerTransport {
     }
 }
 
+/// How a torrent's files are laid out in the folder they go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "TorrentContentLayout")]
+pub enum TorrentContentLayoutGql {
+    /// As the torrent lists them: a single file sits alone, several sit in
+    /// the torrent's folder.
+    Original,
+    /// In a folder of the torrent's own, however it lists them.
+    Subfolder,
+    /// Without the torrent's folder.
+    NoSubfolder,
+}
+
+impl From<weaver_server_core::settings::model::ContentLayout> for TorrentContentLayoutGql {
+    fn from(value: weaver_server_core::settings::model::ContentLayout) -> Self {
+        use weaver_server_core::settings::model::ContentLayout;
+        match value {
+            ContentLayout::Original => Self::Original,
+            ContentLayout::Subfolder => Self::Subfolder,
+            ContentLayout::NoSubfolder => Self::NoSubfolder,
+        }
+    }
+}
+
+impl From<TorrentContentLayoutGql> for weaver_server_core::settings::model::ContentLayout {
+    fn from(value: TorrentContentLayoutGql) -> Self {
+        match value {
+            TorrentContentLayoutGql::Original => Self::Original,
+            TorrentContentLayoutGql::Subfolder => Self::Subfolder,
+            TorrentContentLayoutGql::NoSubfolder => Self::NoSubfolder,
+        }
+    }
+}
+
+/// How the files of a torrent are matched to those of one held here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "TorrentCrossSeedMatch")]
+pub enum TorrentCrossSeedMatchGql {
+    /// Every file has a partner of its size at its own path.
+    Strict,
+    /// Files may be named and laid out otherwise.
+    Flexible,
+    /// As `FLEXIBLE`, and up to 2 percent of the content may be missing: it
+    /// is downloaded.
+    Partial,
+}
+
+impl From<weaver_server_core::settings::model::CrossSeedMatch> for TorrentCrossSeedMatchGql {
+    fn from(value: weaver_server_core::settings::model::CrossSeedMatch) -> Self {
+        use weaver_server_core::settings::model::CrossSeedMatch;
+        match value {
+            CrossSeedMatch::Strict => Self::Strict,
+            CrossSeedMatch::Flexible => Self::Flexible,
+            CrossSeedMatch::Partial => Self::Partial,
+        }
+    }
+}
+
+impl From<TorrentCrossSeedMatchGql> for weaver_server_core::settings::model::CrossSeedMatch {
+    fn from(value: TorrentCrossSeedMatchGql) -> Self {
+        match value {
+            TorrentCrossSeedMatchGql::Strict => Self::Strict,
+            TorrentCrossSeedMatchGql::Flexible => Self::Flexible,
+            TorrentCrossSeedMatchGql::Partial => Self::Partial,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct TorrentSettings {
     pub enabled: bool,
@@ -1839,6 +1912,9 @@ pub struct TorrentSettings {
     /// Null for no limit.
     pub unchoke_slots_limit: Option<std::num::NonZeroU32>,
     pub connection_speed: std::num::NonZeroU32,
+    /// The send buffer each peer's TCP socket asks its host for, in bytes;
+    /// 0 leaves the socket as the host makes it.
+    pub tcp_send_buffer_bytes: u32,
     pub allow_multiple_connections_per_ip: bool,
     /// Whether peers are reached and taken over TCP: listened on and
     /// dialed.
@@ -1879,6 +1955,28 @@ pub struct TorrentSettings {
     /// The first route's SSL port; each further route takes the next.
     /// Absent, one is chosen at random and kept.
     pub ssl_port: Option<u16>,
+    /// How an added torrent's files are laid out when neither the add nor
+    /// its category says. Null puts each torrent in a folder Weaver makes
+    /// for it.
+    pub content_layout: Option<TorrentContentLayoutGql>,
+    /// The folder an added torrent downloads in when neither the add nor
+    /// its category names one, each in a folder of its own, moved where it
+    /// goes once complete. Null downloads where it goes.
+    pub incomplete_dir: Option<String>,
+    /// Whether a torrent left slow takes no download slot: it runs on, and
+    /// the next queued one starts.
+    pub dont_count_slow_torrents: bool,
+    /// The download rate, in KiB/s, a running torrent stays under to be
+    /// slow.
+    pub slow_download_rate_kib: u32,
+    /// How long, in seconds, it stays under that rate before it is slow.
+    pub slow_inactive_secs: u32,
+    /// How the files of a torrent made from one held here are matched to
+    /// that one's, when what asks for it does not say.
+    pub cross_seed_match: TorrentCrossSeedMatchGql,
+    /// Whether the indexers are searched for cross-seeds of the torrents held
+    /// here.
+    pub cross_seed_search: bool,
 }
 
 impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
@@ -1903,6 +2001,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             connections_limit: value.connections_limit.count(),
             unchoke_slots_limit: value.unchoke_slots_limit.count(),
             connection_speed: value.connection_speed,
+            tcp_send_buffer_bytes: value.tcp_send_buffer_bytes,
             allow_multiple_connections_per_ip: value.allow_multiple_connections_per_ip,
             peer_tcp: value.transports.tcp,
             peer_utp: value.transports.utp,
@@ -1922,11 +2021,21 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             filter_trackers: value.filter_trackers,
             ssl_enabled: value.ssl_enabled,
             ssl_port: value.ssl_port,
+            content_layout: value.content_layout.map(Into::into),
+            incomplete_dir: value
+                .incomplete_dir
+                .as_ref()
+                .map(|dir| dir.display().to_string()),
+            dont_count_slow_torrents: value.dont_count_slow_torrents,
+            slow_download_rate_kib: value.slow_download_rate_kib,
+            slow_inactive_secs: value.slow_inactive_secs,
+            cross_seed_match: value.cross_seed_match.into(),
+            cross_seed_search: value.cross_seed_search,
         }
     }
 }
 
-#[derive(Debug, Clone, InputObject)]
+#[derive(Debug, Clone, Default, InputObject)]
 pub struct TorrentSettingsInput {
     pub enabled: Option<bool>,
     pub base_port: Option<u16>,
@@ -1943,6 +2052,9 @@ pub struct TorrentSettingsInput {
     /// Null for no limit.
     pub unchoke_slots_limit: MaybeUndefined<std::num::NonZeroU32>,
     pub connection_speed: Option<std::num::NonZeroU32>,
+    /// The send buffer each peer's TCP socket asks its host for, in bytes;
+    /// 0 leaves the socket as the host makes it.
+    pub tcp_send_buffer_bytes: Option<u32>,
     pub allow_multiple_connections_per_ip: Option<bool>,
     /// TCP and uTP may not both be off. The preferences are kept as set
     /// either way.
@@ -1967,6 +2079,17 @@ pub struct TorrentSettingsInput {
     pub ssl_enabled: Option<bool>,
     /// Null leaves the port to be chosen at random and kept.
     pub ssl_port: MaybeUndefined<u16>,
+    /// Null puts each torrent in a folder Weaver makes for it.
+    pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
+    /// An absolute path; null or empty for none.
+    pub incomplete_dir: MaybeUndefined<String>,
+    pub dont_count_slow_torrents: Option<bool>,
+    /// KiB/s.
+    pub slow_download_rate_kib: Option<u32>,
+    /// Seconds.
+    pub slow_inactive_secs: Option<u32>,
+    pub cross_seed_match: Option<TorrentCrossSeedMatchGql>,
+    pub cross_seed_search: Option<bool>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2059,6 +2182,9 @@ impl TorrentSettingsInput {
         if let Some(speed) = self.connection_speed {
             torrent.connection_speed = speed;
         }
+        if let Some(bytes) = self.tcp_send_buffer_bytes {
+            torrent.tcp_send_buffer_bytes = bytes;
+        }
         if let Some(allow) = self.allow_multiple_connections_per_ip {
             torrent.allow_multiple_connections_per_ip = allow;
         }
@@ -2116,6 +2242,30 @@ impl TorrentSettingsInput {
         }
         if !self.ssl_port.is_undefined() {
             torrent.ssl_port = self.ssl_port.value().copied();
+        }
+        if !self.content_layout.is_undefined() {
+            torrent.content_layout = self.content_layout.value().copied().map(Into::into);
+        }
+        match &self.incomplete_dir {
+            MaybeUndefined::Undefined => {}
+            MaybeUndefined::Null => torrent.incomplete_dir = None,
+            MaybeUndefined::Value(dir) if dir.trim().is_empty() => torrent.incomplete_dir = None,
+            MaybeUndefined::Value(dir) => torrent.incomplete_dir = Some(dir.trim().into()),
+        }
+        if let Some(ignore) = self.dont_count_slow_torrents {
+            torrent.dont_count_slow_torrents = ignore;
+        }
+        if let Some(kib) = self.slow_download_rate_kib {
+            torrent.slow_download_rate_kib = kib;
+        }
+        if let Some(secs) = self.slow_inactive_secs {
+            torrent.slow_inactive_secs = secs;
+        }
+        if let Some(mode) = self.cross_seed_match {
+            torrent.cross_seed_match = mode.into();
+        }
+        if let Some(search) = self.cross_seed_search {
+            torrent.cross_seed_search = search;
         }
     }
 }

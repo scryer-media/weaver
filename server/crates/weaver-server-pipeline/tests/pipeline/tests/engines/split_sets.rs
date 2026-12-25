@@ -558,7 +558,7 @@ async fn renamed_by_par2_delivers(index: bool, posted: [u32; 4]) {
 #[tokio::test]
 async fn a_compressed_rar4_volume_renamed_before_its_neighbours_come_delivers() {
     use super::restart::{Down, run_restarting_at};
-    use crate::jobs::model::JobStatus;
+    use weaver_server_pipeline::jobs::model::JobStatus;
     for posted in [[1, 2, 3, 4], [1, 2, 4, 3]] {
         let posts = renamed_posts(true, posted);
         let articles: Vec<u32> = posts

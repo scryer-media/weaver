@@ -8,6 +8,7 @@
 //! privacy.
 
 use crate::torrents::queries::TorrentsInternalQueries;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
@@ -17,6 +18,7 @@ use super::{ListError, Live, TorrentService, TorrentSettings, TorrentView, hashe
 use crate::jobs::JobId;
 use crate::torrents::FilePriority;
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::model::{CrossSeed, reported_category};
 use crate::torrents::queries::{CategoryIds, TorrentListFilter};
 
 /// What a view carries beside its own fields.
@@ -137,20 +139,29 @@ impl Window {
 /// The category a pick keeps.
 #[derive(Debug, Clone, Copy)]
 pub enum CategoryPick<'a> {
-    /// The torrents in the category of this name, in any case; a torrent
-    /// in none is not kept.
+    /// The torrents stored in the category of this name, in any case; a
+    /// torrent in none is not kept.
     Named(&'a str),
     /// The torrents in the category of this name or one under it,
     /// `name/...`, in any case; a torrent in none is in the category named
-    /// "" (qBittorrent `TorrentFilter::matchCategory`).
+    /// "" (qBittorrent `TorrentFilter::matchCategory`). A cross-seed is in
+    /// the category it is reported in (`reported_category`).
     WithSubcategories(&'a str),
 }
 
 impl CategoryPick<'_> {
-    pub(super) fn keeps(self, category: Option<&str>) -> bool {
+    // Whether it keeps a torrent stored in `category` and placed as
+    // `cross_seed` says.
+    pub(super) fn keeps(self, category: Option<&str>, cross_seed: Option<&CrossSeed>) -> bool {
         match self {
             Self::Named(name) => {
                 category.is_some_and(|category| category.eq_ignore_ascii_case(name))
+            }
+            // One shown apart is kept by the name it is reported under and
+            // by no category above it, whose watcher it is kept from.
+            Self::WithSubcategories(name) if cross_seed.is_some_and(CrossSeed::set_apart) => {
+                reported_category(category.map(Cow::Borrowed), cross_seed)
+                    .is_some_and(|reported| reported.eq_ignore_ascii_case(name))
             }
             Self::WithSubcategories(name) => {
                 let category = category.unwrap_or_default();
@@ -192,17 +203,23 @@ impl Pick<'_> {
     pub fn filter(&self, settings: &TorrentSettings) -> TorrentListFilter {
         TorrentListFilter {
             categories: self.category.map(|pick| {
+                let set_apart = CrossSeed::SET_APART;
                 let mut seen = HashSet::new();
                 let mut categories = CategoryIds {
-                    none: pick.keeps(None),
+                    none: pick.keeps(None, None),
+                    none_set_apart: pick.keeps(None, Some(&set_apart)),
                     ..CategoryIds::default()
                 };
                 // The first category of an id is the one a torrent of it is in.
                 for category in settings.categories.iter() {
                     if seen.insert(category.id) {
                         categories.known.push(category.id);
-                        if pick.keeps(Some(&category.name)) {
-                            categories.ids.push(category.id);
+                        let name = Some(category.name.as_str());
+                        match (pick.keeps(name, None), pick.keeps(name, Some(&set_apart))) {
+                            (true, true) => categories.ids.push(category.id),
+                            (true, false) => categories.ordinary.push(category.id),
+                            (false, true) => categories.set_apart.push(category.id),
+                            (false, false) => {}
                         }
                     }
                 }
@@ -249,6 +266,7 @@ impl Pick<'_> {
                             settings
                                 .category(record.category_id)
                                 .map(|category| category.name.as_str()),
+                            record.cross_seed.as_ref(),
                         )
                     })
             })
@@ -312,7 +330,7 @@ impl Pick<'_> {
         let (db, filter) = (db.clone(), self.filter(settings));
         tokio::task::spawn_blocking(move || page_of(&db, &filter, window))
             .await
-            .map_err(|error| crate::StateError::Database(error.to_string()))
+            .map_err(crate::StateError::TaskEnded)
             .and_then(|result| result)
     }
 
@@ -380,9 +398,9 @@ impl RowPick<'_> {
         self.hashes
             .as_ref()
             .is_none_or(|hashes| hashes.contains(&view.infohash))
-            && self
-                .category
-                .is_none_or(|category| category.keeps(view.category.as_deref()))
+            && self.category.is_none_or(|category| {
+                category.keeps(view.category.as_deref(), view.cross_seed.as_ref())
+            })
             && self.private.is_none_or(|private| view.private == private)
     }
 }

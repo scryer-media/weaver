@@ -9,6 +9,7 @@ use crate::post_processing::effects::PostProcessingEffectsInternalQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
 use weaver_server_history::history::cache::HistoryCacheQueries;
 use weaver_server_jobs::jobs::persistence::*;
@@ -58,7 +59,7 @@ pub trait JobsPersistenceInternalQueries {
     fn set_active_job_staging_dir(
         &self,
         job_id: JobId,
-        staging_dir: Option<&std::path::Path>,
+        staging_dir: Option<&weaver_server_disk::store::Location>,
     ) -> Result<(), StateError>;
     fn set_nzb_pause_release(&self, job_id: JobId, pending: bool) -> Result<(), StateError>;
     fn set_nzb_admitted(&self, job_id: JobId, admitted: bool) -> Result<(), StateError>;
@@ -78,16 +79,25 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
             SqlArg::I64(job.job_id.0 as i64),
             SqlArg::Bytes(job.nzb_hash.to_vec()),
             SqlArg::Text(job.nzb_path.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.output_dir.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.status.to_string()),
-            SqlArg::Text(job.download_state.to_string()),
-            SqlArg::Text(job.post_state.to_string()),
-            SqlArg::Text(job.run_state.to_string()),
+            SqlArg::Text(job.output_dir.exact_text().unwrap_or_default()),
+            SqlArg::Text(job.status.as_str().to_string()),
+            SqlArg::Text(job.download_state.as_str().to_string()),
+            SqlArg::Text(job.post_state.as_str().to_string()),
+            SqlArg::Text(job.run_state.as_str().to_string()),
             SqlArg::I64(job.created_at as i64),
             SqlArg::OptText(job.category.clone()),
-            SqlArg::OptText(job.paused_resume_status.map(str::to_string)),
-            SqlArg::OptText(job.paused_resume_download_state.map(str::to_string)),
-            SqlArg::OptText(job.paused_resume_post_state.map(str::to_string)),
+            SqlArg::OptText(
+                job.paused_resume_status
+                    .map(|state| state.as_str().to_string()),
+            ),
+            SqlArg::OptText(
+                job.paused_resume_download_state
+                    .map(|state| state.as_str().to_string()),
+            ),
+            SqlArg::OptText(
+                job.paused_resume_post_state
+                    .map(|state| state.as_str().to_string()),
+            ),
             SqlArg::OptText(encrypt_archive_password(
                 self.encryption_key(),
                 job.password_override.as_deref(),
@@ -101,7 +111,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
-                "create_active_job_with_file_identities",
+                WriteLabel::CreateActiveJobWithFileIdentities,
                 |tx| {
                     let args = args.clone();
                     let identities = identities.clone();
@@ -233,16 +243,25 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
             SqlArg::I64(job.job_id.0 as i64),
             SqlArg::Bytes(job.nzb_hash.to_vec()),
             SqlArg::Text(job.nzb_path.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.output_dir.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.status.to_string()),
-            SqlArg::Text(job.download_state.to_string()),
-            SqlArg::Text(job.post_state.to_string()),
-            SqlArg::Text(job.run_state.to_string()),
+            SqlArg::Text(job.output_dir.exact_text().unwrap_or_default()),
+            SqlArg::Text(job.status.as_str().to_string()),
+            SqlArg::Text(job.download_state.as_str().to_string()),
+            SqlArg::Text(job.post_state.as_str().to_string()),
+            SqlArg::Text(job.run_state.as_str().to_string()),
             SqlArg::I64(job.created_at as i64),
             SqlArg::OptText(job.category.clone()),
-            SqlArg::OptText(job.paused_resume_status.map(str::to_string)),
-            SqlArg::OptText(job.paused_resume_download_state.map(str::to_string)),
-            SqlArg::OptText(job.paused_resume_post_state.map(str::to_string)),
+            SqlArg::OptText(
+                job.paused_resume_status
+                    .map(|state| state.as_str().to_string()),
+            ),
+            SqlArg::OptText(
+                job.paused_resume_download_state
+                    .map(|state| state.as_str().to_string()),
+            ),
+            SqlArg::OptText(
+                job.paused_resume_post_state
+                    .map(|state| state.as_str().to_string()),
+            ),
             SqlArg::OptText(encrypt_archive_password(
                 self.encryption_key(),
                 job.password_override.as_deref(),
@@ -256,7 +275,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
         let result = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
-                "materialize_active_job_with_file_identities",
+                WriteLabel::MaterializeActiveJobWithFileIdentities,
                 |tx| {
                     let metadata = metadata.clone();
                     let args = args.clone();
@@ -441,11 +460,11 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
     fn set_active_job_staging_dir(
         &self,
         job_id: JobId,
-        staging_dir: Option<&std::path::Path>,
+        staging_dir: Option<&weaver_server_disk::store::Location>,
     ) -> Result<(), StateError> {
         let datastore = self.datastore();
         let args = vec![
-            SqlArg::OptText(staging_dir.map(|dir| dir.to_string_lossy().into_owned())),
+            SqlArg::OptText(staging_dir.map(|dir| dir.to_string())),
             SqlArg::I64(job_id.0 as i64),
         ];
         self.run_sql_blocking(async move {
@@ -462,7 +481,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
     fn set_nzb_pause_release(&self, job_id: JobId, pending: bool) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_nzb_pause_release", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetNzbPauseRelease, |tx| {
                 Box::pin(async move {
                     lock_active_job_for_write_tx(tx, job_id).await?;
                     tx.execute(
@@ -483,7 +502,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
     fn set_nzb_admitted(&self, job_id: JobId, admitted: bool) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_nzb_admitted", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetNzbAdmitted, |tx| {
                 Box::pin(async move {
                     lock_active_job_for_write_tx(tx, job_id).await?;
                     if admitted && !active_job_exists_tx(tx, job_id).await? {

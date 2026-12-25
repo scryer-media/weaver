@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
   type ComponentType,
 } from "react";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { PasswordManagersKeptOut } from "@/lib/password-manager";
 import { NextShell, type NextShellProps } from "../../shell/NextShell";
@@ -23,6 +23,7 @@ import {
   torrentsAvailable,
   torrentsAvailableView,
 } from "../../data/torrents-shown";
+import { useScriptsOffered } from "../../data/use-scripts-offered";
 import { useTorrentsState } from "../../data/use-torrents-shown";
 import { BetaTag, EmptyState } from "../../components/chrome";
 import {
@@ -45,6 +46,8 @@ import {
 } from "./panels";
 import { SearchRegistry, searchOutcome } from "./search";
 import { settingsIds } from "@/next/testids";
+import { onTv } from "../../components/tv-frame";
+import { TvSettings } from "./TvSettings";
 
 /**
  * The search's answer when no panel has a match: still loading, or nothing.
@@ -65,21 +68,10 @@ function SearchOutcomeState({
     () => searchOutcome(slugs, (slug) => registry.panel(slug)).state,
   );
   if (state === "loading") {
-    return (
-      <EmptyState
-        loading
-        title={t("next.common.loading")}
-        body={t("next.settings.searchLoadingBody")}
-      />
-    );
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
   if (state === "empty") {
-    return (
-      <EmptyState
-        title={t("next.settings.noMatch", { search })}
-        body={t("next.settings.noMatchBody")}
-      />
-    );
+    return <EmptyState title={t("next.settings.noMatch", { search })} />;
   }
   return null;
 }
@@ -99,6 +91,7 @@ function SearchOutcomeState({
  */
 
 const CLEAN: PanelFlags = {
+  saves: false,
   dirty: false,
   busy: false,
   status: null,
@@ -115,8 +108,8 @@ const PanelPage = memo(function PanelPage({
 }: {
   entry: PanelDefinition;
 }) {
-  // The grouped screens, Networking and Scripts, hold credentials for other
-  // things and never the Weaver login.
+  // The grouped screens, Networking, Torrents and Scripts, hold credentials
+  // for other things, if any, and never the Weaver login.
   return (
     <PasswordManagersKeptOut value={entry.group !== undefined}>
       <entry.Component />
@@ -150,8 +143,14 @@ const PanelSlot = memo(function PanelSlot({
   );
 });
 
+/**
+ * Settings at its own address and at each panel's. With no panel named the TV
+ * app has a screen of its own; every other browser goes on to General.
+ */
 export function SettingsPage() {
   const { panel: root, "*": nested } = useParams();
+  if (root === undefined && !onTv())
+    return <Navigate to="/settings/general" replace />;
   return <SettingsScreen slug={nested ? `${root}/${nested}` : root} />;
 }
 
@@ -169,15 +168,17 @@ export function SettingsScreen({
 }) {
   const t = useTranslate();
   // The panels there are: without the torrents' own on a server that has no
-  // torrents, where its address is one no panel answers.
+  // torrents, or the Scripts group's on one that offers none, where their
+  // addresses are ones no panel answers.
   const torrents = useTorrentsState();
+  const scripts = useScriptsOffered();
   const panels = useMemo(
-    () => settingsPanels(torrentsAvailable(torrents)),
-    [torrents],
+    () => settingsPanels({ torrents: torrentsAvailable(torrents), scripts }),
+    [scripts, torrents],
   );
   const slugs = useMemo(() => panels.map((entry) => entry.slug), [panels]);
   const panel = findPanel(slug, panels);
-  // A direct visit to the torrents' own panel waits, drawing nothing, for the
+  // A direct visit to a torrents' own panel waits, drawing nothing, for the
   // server's answer instead of saying there is no such panel and then
   // drawing it.
   const awaited =
@@ -211,7 +212,10 @@ export function SettingsScreen({
   // would re-register on each of the shell's own renders.
   const setFlags = useCallback((next: PanelFlags) => {
     setFlagsState((current) =>
+      current.saves === next.saves &&
       current.dirty === next.dirty &&
+      current.edited === next.edited &&
+      current.fate === next.fate &&
       current.busy === next.busy &&
       current.status === next.status &&
       current.failed === next.failed
@@ -262,6 +266,63 @@ export function SettingsScreen({
       className={className}
     />
   );
+
+  const page = (
+    <SettingsShellProvider
+      search={search}
+      actionsRef={actionsRef}
+      setFlags={setFlags}
+      controlsHost={controlsHost}
+      registry={registry}
+    >
+      {/*
+        One list keyed by slug in both modes, so the open panel is the
+        same instance with or without a query and keeps its unsaved edits.
+      */}
+      {mounted.map((entry) => (
+        <PanelSlot
+          key={entry.slug}
+          entry={entry}
+          active={entry.slug === panel?.slug}
+          title={panelSearchTitle(t, entry)}
+        />
+      ))}
+      {searching ? (
+        <SearchOutcomeState
+          search={search.trim()}
+          registry={registry}
+          slugs={slugs}
+        />
+      ) : null}
+      {!searching && !panel && !awaited ? (
+        <EmptyState title={t("next.settings.noPanel")} />
+      ) : null}
+    </SettingsShellProvider>
+  );
+
+  if (onTv()) {
+    return (
+      <TvSettings
+        Frame={Frame}
+        panels={panels}
+        place={
+          slug === undefined
+            ? { kind: "browserSetup" }
+            : { kind: "panel", entry: panel }
+        }
+        bar={{
+          setControlsHost,
+          flags,
+          saveLabel,
+          saveTestId,
+          onSave: () => actionsRef.current?.save(),
+          onRevert: () => actionsRef.current?.revert(),
+        }}
+      >
+        {page}
+      </TvSettings>
+    );
+  }
 
   return (
     <Frame
@@ -321,7 +382,6 @@ export function SettingsScreen({
         ) : undefined
       }
       titleTag={titleTag}
-      note={panel?.note ? t(panel.note) : undefined}
       railMiddle={
         <PanelListBlock
           eyebrow={t("nav.settings")}
@@ -381,39 +441,7 @@ export function SettingsScreen({
           touch ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]" : "bg-wv-list",
         )}
       >
-        <SettingsShellProvider
-          search={search}
-          actionsRef={actionsRef}
-          setFlags={setFlags}
-          controlsHost={controlsHost}
-          registry={registry}
-        >
-          {/*
-            One list keyed by slug in both modes, so the open panel is the
-            same instance with or without a query and keeps its unsaved edits.
-          */}
-          {mounted.map((entry) => (
-            <PanelSlot
-              key={entry.slug}
-              entry={entry}
-              active={entry.slug === panel?.slug}
-              title={panelSearchTitle(t, entry)}
-            />
-          ))}
-          {searching ? (
-            <SearchOutcomeState
-              search={search.trim()}
-              registry={registry}
-              slugs={slugs}
-            />
-          ) : null}
-          {!searching && !panel && !awaited ? (
-            <EmptyState
-              title={t("next.settings.noPanel")}
-              body={t("next.settings.noPanelBody")}
-            />
-          ) : null}
-        </SettingsShellProvider>
+        {page}
       </div>
     </Frame>
   );

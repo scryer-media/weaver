@@ -21,6 +21,7 @@ import { Dialog } from "../components/Dialog";
 import { Icon, type IconName } from "../components/icons";
 import { useSettingsPanes, useTablet } from "../components/use-panes";
 import { AddNzbDialog } from "../features/AddNzbDialog";
+import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
 import { MoreList } from "./MoreList";
 
 /**
@@ -88,6 +89,7 @@ function besideMore(pathname: string): boolean {
     pathname.startsWith("/settings") ||
     pathname === "/system-info" ||
     pathname === "/logs" ||
+    pathname === "/cross-seeds" ||
     pathname.startsWith("/tools/")
   );
 }
@@ -338,7 +340,15 @@ export function PanelFrame({
  * dismissal holds for that one report: the same words reported again, told
  * by a new `noteId` or after a gap with no report, show again.
  */
-function Snackbar({ note, noteId }: { note: ReactNode; noteId?: number }) {
+export function Snackbar({
+  note,
+  noteId,
+  className,
+}: {
+  note: ReactNode;
+  noteId?: number;
+  className?: string;
+}) {
   const t = useTranslate();
   const [dismissed, setDismissed] = useState<{
     note: ReactNode;
@@ -355,7 +365,10 @@ function Snackbar({ note, noteId }: { note: ReactNode; noteId?: number }) {
     <div
       role="status"
       data-testid={testIds.shellSnackbar}
-      className="absolute inset-x-3 bottom-3 z-20 flex min-h-[52px] items-center gap-2 rounded-wv-control bg-wv-fg py-1 pr-1 pl-4 text-[14px] leading-5 text-wv-app shadow-wv-float"
+      className={cn(
+        "absolute inset-x-3 bottom-3 z-20 flex min-h-[52px] items-center gap-2 rounded-wv-control bg-wv-fg py-1 pr-1 pl-4 text-[14px] leading-5 text-wv-app shadow-wv-float",
+        className,
+      )}
     >
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{note}</span>
       <button
@@ -524,11 +537,7 @@ export function PhoneIconButton({
 const ConnectionBar = memo(function ConnectionBar() {
   const t = useTranslate();
   const { connection } = useNextData("connection");
-  const state = connection.isDisconnected
-    ? connection.isPolling
-      ? "polling"
-      : "reconnecting"
-    : "connected";
+  const state = shellConnectionState(connection);
   return (
     <footer
       data-testid={testIds.shellFooter}
@@ -547,11 +556,7 @@ const ConnectionBar = memo(function ConnectionBar() {
           data-testid={testIds.shellConnectionState(state)}
           className="size-1.5 flex-none bg-current"
         />
-        {state === "polling"
-          ? t("next.shell.reconnectingPolling")
-          : state === "reconnecting"
-            ? t("next.shell.reconnecting")
-            : t("next.shell.connected")}
+        {t(CONNECTION_LABEL[state])}
       </span>
     </footer>
   );

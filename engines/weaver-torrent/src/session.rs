@@ -24,13 +24,14 @@ use crate::buffers::ByteBuf;
 use crate::clone_to_owned::CloneToOwned;
 use crate::core::{
     hash_id::InfoHashes,
-    net::{ClientShape, HttpClients, Resolver, TorrentNaming},
+    net::{HttpClients, Resolver, TorrentNaming},
     spawn_utils::spawn_with_cancel,
     torrent_metainfo::TorrentMetaV1Owned,
 };
 use crate::dht::{Dht, Id20};
 use crate::lsd::LocalServiceDiscovery;
 use crate::meter::Meter;
+use crate::peer_handle::Candidate;
 use crate::peer_protocol::Handshake;
 use crate::ssl::SslIdentity;
 use crate::torrent_state::live::{RateTick, choker::Choker};
@@ -83,6 +84,8 @@ pub use options::{
     FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
+#[cfg(test)]
+pub(crate) use peer_sources::announce_stats;
 pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
 pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 
@@ -241,19 +244,13 @@ impl SessionDatabase {
     }
 
     /// Whether the fetch that `hash` names, if one does, lets a WebRTC
-    /// setup with `peer`, or a check of `addr`, go on
-    /// ([`FetchPeers::rtc_permits`]).
-    fn fetch_rtc_permits(
-        &self,
-        hash: Id20,
-        peer: Option<Id20>,
-        addr: Option<std::net::SocketAddr>,
-    ) -> bool {
+    /// setup with `candidate` go on ([`FetchPeers::rtc_permits`]).
+    fn fetch_rtc_permits(&self, hash: Id20, candidate: Candidate) -> bool {
         match self.index.by_hash(hash) {
             Some(Indexed::Fetching(key)) => self
                 .fetching
                 .get(&key)
-                .is_none_or(|claim| claim.peers.rtc_permits(peer, addr)),
+                .is_none_or(|claim| claim.peers.rtc_permits(candidate)),
             _ => true,
         }
     }
@@ -512,19 +509,16 @@ impl FetchPeers {
         self.0.send_replace(Arc::downgrade(peers));
     }
 
-    /// Whether a WebRTC setup with `peer`, or a check of `addr`, may go
-    /// on: no ban of the fetch covers `addr`, and the fetch holds no
-    /// connection to `peer`. Before the fetch makes its list, nothing is
-    /// refused here.
-    pub(crate) fn rtc_permits(
-        &self,
-        peer: Option<Id20>,
-        addr: Option<std::net::SocketAddr>,
-    ) -> bool {
-        self.0.borrow().upgrade().is_none_or(|peers| {
-            !addr.is_some_and(|a| peers.is_banned(a))
-                && !peer.is_some_and(|id| peers.has_peer_id(id))
-        })
+    /// Whether the fetch lets a WebRTC setup with `candidate` go on
+    /// ([`PeerStates::rtc_permits`]). Before the fetch makes its list,
+    /// nothing is refused here.
+    ///
+    /// [`PeerStates::rtc_permits`]: crate::torrent_state::live::peers::PeerStates::rtc_permits
+    pub(crate) fn rtc_permits(&self, candidate: Candidate) -> bool {
+        self.0
+            .borrow()
+            .upgrade()
+            .is_none_or(|peers| peers.rtc_permits(candidate))
     }
 
     /// The fetch's peer list, once the fetch has made it.
@@ -992,13 +986,9 @@ async fn torrent_from_url(
     // host and port, and client errors lose their URL (SECURITY.md,
     // "Credentials stay with their scope").
     let shown = crate::tracker::redacted_tracker_url(url);
-    let mut response = clients
-        .client(None, &ClientShape::FETCH)
-        .context("error building HTTP(S) client")?
-        .get(url)
-        .send()
+    let parsed = url::Url::parse(url).with_context(|| format!("{shown} is not a URL"))?;
+    let mut response = crate::reply::fetch(clients, &parsed)
         .await
-        .map_err(reqwest::Error::without_url)
         .context("error downloading torrent metadata")?;
     if !response.status().is_success() {
         bail!("GET {shown} returned {}", response.status())
@@ -1014,7 +1004,6 @@ async fn torrent_from_url(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(reqwest::Error::without_url)
         .with_context(|| format!("error reading response body from {shown}"))?
     {
         if b.len() + chunk.len() > limit {
@@ -1084,6 +1073,13 @@ impl Session {
 
     pub fn get_dht(&self) -> Option<&Dht> {
         self.dht.as_ref()
+    }
+
+    /// What the I2P DHT on the session's leg counted; none while the leg
+    /// carries no DHT.
+    pub fn i2p_dht_counted(&self) -> Option<crate::session_stats::i2p_dht::I2pDhtSnapshot> {
+        let dht = self.connector.i2p()?.dht();
+        dht.carries().then(|| dht.counted())
     }
 
     /// Whether [`Session::stop`] has begun: from then on no torrent of the
@@ -1249,6 +1245,13 @@ impl Session {
                 live.refilter();
             }
         }
+    }
+
+    /// The filter changed as its writer leaves it, before any torrent has
+    /// looked at its peers again.
+    #[cfg(test)]
+    pub(crate) fn hold_ip_filter(&self, filter: IpFilter) {
+        *self.filter.held.write() = filter;
     }
 
     /// Whether the session refuses a peer on `port`.

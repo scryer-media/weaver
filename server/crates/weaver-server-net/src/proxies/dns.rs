@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::SocketAddr};
 use weaver_tunnel::{
     dns::{DnsServer, Trust, Wire},
-    pipe::{DnsChoice, DnsTransit as Transit},
+    pipe::{DnsChoice, DnsTransit as Transit, NamesRefused},
 };
 
 use super::NetworkRefusal as Refusal;
@@ -197,10 +197,7 @@ impl DnsProfile {
             },
             DnsWho::Weaver => {
                 let Some(list) = self.server_list_id.and_then(|id| lists.get(&id)) else {
-                    return DnsChoice::Refused(format!(
-                        "DNS profile {} names a server list that does not exist",
-                        self.name
-                    ));
+                    return DnsChoice::Refused(NamesRefused::ListMissing(self.name.clone()));
                 };
                 DnsChoice::Weaver {
                     servers: list.servers.iter().map(ListedServer::engine).collect(),
@@ -379,24 +376,52 @@ const STORED_SERVERS_VERSION: u32 = 1;
 // HTTPS path fit in a little over 20 KiB.
 pub const MAX_STORED_SERVERS_BYTES: usize = 64 * 1024;
 
-pub fn stored_servers(servers: &[ListedServer]) -> Result<String, String> {
+pub fn stored_servers(servers: &[ListedServer]) -> Result<String, serde_json::Error> {
     serde_json::to_string(&StoredServers {
         v: STORED_SERVERS_VERSION,
         servers: servers.to_vec(),
     })
-    .map_err(|error| error.to_string())
 }
 
+// Why a stored list's servers cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredServersFault {
+    // Longer than a save writes.
+    TooLarge { bytes: usize },
+    // Not the stored form.
+    Malformed,
+    // A form this build does not read.
+    UnknownVersion(u32),
+    // Read, and not servers a save would take.
+    Refused(Refusal),
+}
+
+impl std::fmt::Display for StoredServersFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { bytes } => write!(f, "{bytes} bytes, over the limit"),
+            Self::Malformed => f.write_str("not the stored form"),
+            Self::UnknownVersion(version) => write!(f, "unknown version {version}"),
+            Self::Refused(refusal) => refusal.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StoredServersFault {}
+
 // The servers a stored list holds, or why they cannot be read.
-pub fn read_servers(stored: &str) -> Result<Vec<ListedServer>, String> {
+pub fn read_servers(stored: &str) -> Result<Vec<ListedServer>, StoredServersFault> {
     if stored.len() > MAX_STORED_SERVERS_BYTES {
-        return Err(format!("{} bytes, over the limit", stored.len()));
+        return Err(StoredServersFault::TooLarge {
+            bytes: stored.len(),
+        });
     }
-    let read: StoredServers = serde_json::from_str(stored).map_err(|error| error.to_string())?;
+    let read: StoredServers =
+        serde_json::from_str(stored).map_err(|_| StoredServersFault::Malformed)?;
     if read.v != STORED_SERVERS_VERSION {
-        return Err(format!("unknown version {}", read.v));
+        return Err(StoredServersFault::UnknownVersion(read.v));
     }
-    validate_servers(&read.servers).map_err(|refusal| refusal.to_string())?;
+    validate_servers(&read.servers).map_err(StoredServersFault::Refused)?;
     Ok(read.servers)
 }
 

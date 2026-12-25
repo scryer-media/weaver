@@ -10,7 +10,9 @@ import {
   downloadPanelState,
   downloadTree,
   nodePassword,
-  serverWord,
+  downloadKindLabel,
+  downloadOutcomeLabel,
+  giveUpReasonLabel,
   showsTree,
   type DownloadRecoveryData,
   type DownloadSummaryData,
@@ -115,8 +117,8 @@ function RecoveryObject({ object }: { object: DownloadRecoveryData }) {
   return (
     <div className="flex min-w-0 flex-col gap-[3px] pl-3">
       <span className="font-wv-mono text-[11.5px] text-wv-fg">
-        {serverWord(t, "kind", object.kind)}
-        {object.outcome ? ` · ${serverWord(t, "outcome", object.outcome)}` : ""}
+        {downloadKindLabel(t, object.kind)}
+        {object.outcome ? ` · ${downloadOutcomeLabel(t, object.outcome)}` : ""}
       </span>
       {object.sets.map((set, setIndex) => {
         const line = t("next.download.recoverySet", {
@@ -130,7 +132,7 @@ function RecoveryObject({ object }: { object: DownloadRecoveryData }) {
             className="font-wv-mono text-[11px] text-wv-tertiary"
           >
             {set.outcome
-              ? `${serverWord(t, "outcome", set.outcome)} · ${line}`
+              ? `${downloadOutcomeLabel(t, set.outcome)} · ${line}`
               : line}
           </span>
         );
@@ -244,7 +246,7 @@ function NodeList({
 function NodeLine({ branch: { node } }: { branch: DownloadTreeNode }) {
   const t = useTranslate();
   const password = nodePassword(node);
-  const kind = serverWord(t, "kind", node.kind);
+  const kind = downloadKindLabel(t, node.kind);
   return (
     <div
       data-testid={jobIds.jobDownloadNode(node.id)}
@@ -287,7 +289,7 @@ function NodeLine({ branch: { node } }: { branch: DownloadTreeNode }) {
       {node.givenUp ? (
         <Label tone="warn">
           {node.reason
-            ? `${t("next.download.gaveUp")}: ${serverWord(t, "reason", node.reason)}`
+            ? `${t("next.download.gaveUp")}: ${giveUpReasonLabel(t, node.reason)}`
             : t("next.download.gaveUp")}
         </Label>
       ) : null}

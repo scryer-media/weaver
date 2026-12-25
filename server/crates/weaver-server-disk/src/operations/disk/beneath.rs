@@ -17,13 +17,11 @@
 // The cost is the folder's handle, once per open or look: a file kept open
 // is read and written with no further call.
 
-use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
 
-use cap_std::ambient_authority;
-use cap_std::fs::{Dir, OpenOptions};
+pub use crate::store::Look;
+use crate::store::{Cause, Disk, DiskError, DiskFile, Folder, Handle, Location, OpenMode, Walk};
 
 // How a file is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,172 +32,207 @@ pub enum Access {
     Write,
 }
 
-// What a look at a file found, through the links that stay inside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Look {
-    pub is_file: bool,
-    pub len: u64,
-    // None where the file system keeps no time for it.
-    pub modified: Option<SystemTime>,
+// Why a file was not opened or looked at.
+#[derive(Debug, thiserror::Error)]
+pub enum BeneathError {
+    // Its name leads outside its folder.
+    #[error("{} leads outside {root} through a link, so it is not opened", .name.display())]
+    Outside { root: Location, name: PathBuf },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+impl BeneathError {
+    // The one `error` carries, when it was made from one.
+    pub fn carried(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+
+    fn outside(root: &Location, name: &Path) -> Self {
+        Self::Outside {
+            root: root.clone(),
+            name: name.to_path_buf(),
+        }
+    }
+}
+
+impl From<DiskError> for BeneathError {
+    fn from(error: DiskError) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+impl From<BeneathError> for DiskError {
+    fn from(error: BeneathError) -> Self {
+        io::Error::from(error).into()
+    }
+}
+
+// For a caller whose own error is the system's: `BeneathError::carried`
+// reads the refusal back.
+impl From<BeneathError> for io::Error {
+    fn from(error: BeneathError) -> Self {
+        match error {
+            BeneathError::Outside { .. } => Self::new(io::ErrorKind::InvalidInput, error),
+            BeneathError::Io(error) => error,
+        }
+    }
 }
 
 // The file `name`, a relative path, under `root`.
-pub fn open(root: &Path, name: &Path, access: Access) -> io::Result<File> {
+pub fn open_file(root: &Location, name: &Path, access: Access) -> Result<DiskFile, BeneathError> {
     let dir = folder(root, access)?;
-    beneath(root, name, |name| open_in(&dir, name, access))
+    let file = beneath(root, name, |name| open_in(&*dir, name, access))?;
+    Ok(file.into())
+}
+
+// `open_file`, for a file named by its whole path, which must lie under `root`.
+pub fn open_path(root: &Location, at: &Location, access: Access) -> Result<DiskFile, BeneathError> {
+    let name = at.strip_prefix(root).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{at} is not under {root}, so it is not opened"),
+        )
+    })?;
+    open_file(root, &name, access)
 }
 
 // The file `name` under `root` looked at, following the links that stay
 // inside: not there is `NotFound`.
-pub fn look(root: &Path, name: &Path) -> io::Result<Look> {
+pub fn look(root: &Location, name: &Path) -> Result<Look, BeneathError> {
     let dir = folder(root, Access::Read)?;
-    let found = beneath(root, name, |name| dir.metadata(name))?;
-    Ok(Look {
-        is_file: found.is_file(),
-        len: found.len(),
-        modified: found
-            .modified()
-            .ok()
-            .map(cap_std::time::SystemTime::into_std),
-    })
+    beneath(root, name, |name| dir.look(name))
 }
 
-// Whether `path`, a path under `root` by name, resolves inside `root` as far
+// Where the file `name` under `root` is, with no link on the way: for a step
+// that works by path, as `resolves_inside` is.
+pub fn real_path(root: &Location, name: &Path) -> Result<Location, BeneathError> {
+    // A share resolves no link by path: the walk of the name refuses one.
+    if root.share_key().is_some() {
+        look(root, name)?;
+        return Ok(root.join(name));
+    }
+    let inside = resolved(root, name)?.ok_or_else(|| BeneathError::outside(root, name))?;
+    Ok(Disk::local().canonicalize_blocking(root)?.join(inside))
+}
+
+// Whether `at`, a place under `root` by name, resolves inside `root` as far
 // as it is there: a part not there yet stays where its folder is. For a step
 // that works by path (a rename), which this cannot hold to the answer: a
 // link swapped in after it is not seen.
-pub fn resolves_inside(root: &Path, path: &Path) -> io::Result<bool> {
-    let Ok(name) = path.strip_prefix(root) else {
+pub fn resolves_inside(root: &Location, at: &Location) -> io::Result<bool> {
+    let Some(name) = at.strip_prefix(root) else {
         return Ok(false);
     };
+    // A share resolves no link by path: the walk of the name tells of one,
+    // and none on a share is followed.
+    if root.share_key().is_some() {
+        if name.as_os_str().is_empty() {
+            return Ok(false);
+        }
+        return match look(root, &name) {
+            Ok(_) => Ok(true),
+            Err(BeneathError::Outside { .. }) => Ok(false),
+            Err(BeneathError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(BeneathError::Io(error)) => Err(error),
+        };
+    }
     // A folder not there yet holds no link.
-    if std::fs::symlink_metadata(root).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+    if Disk::local()
+        .stat_entry_blocking(root)
+        .is_err_and(|error| error.cause() == Cause::NotFound)
+    {
         return Ok(true);
     }
-    Ok(resolved(root, name)?.is_some())
-}
-
-// Whether `error` is the refusal of a name that leads outside its folder.
-pub fn is_outside(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::InvalidInput
-        && error
-            .get_ref()
-            .is_some_and(|inner| inner.to_string().contains(OUTSIDE))
-}
-
-const OUTSIDE: &str = "through a link, so it is not opened";
-
-// Why a name was refused.
-fn outside(root: &Path, name: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        format!(
-            "{} leads outside {} {OUTSIDE}",
-            name.display(),
-            root.display()
-        ),
-    )
+    Ok(resolved(root, &name)?.is_some())
 }
 
 // The folder, made first for a write when it is not there.
-fn folder(root: &Path, access: Access) -> io::Result<Dir> {
-    match Dir::open_ambient_dir(root, ambient_authority()) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && access == Access::Write => {
-            std::fs::create_dir_all(root)?;
-            Dir::open_ambient_dir(root, ambient_authority())
+fn folder(root: &Location, access: Access) -> io::Result<Box<dyn Folder>> {
+    let disk = Disk::local();
+    match disk.open_folder_blocking(root) {
+        Err(error) if error.cause() == Cause::NotFound && access == Access::Write => {
+            disk.create_dir_all_blocking(root)?;
+            Ok(disk.open_folder_blocking(root)?)
         }
-        opened => opened,
+        opened => Ok(opened?),
     }
 }
 
 // `run` on `name` from the folder's handle; on a refusal to leave it, again
 // on the path `name` resolves to, when that is inside.
-fn beneath<T>(root: &Path, name: &Path, run: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
+fn beneath<T>(
+    root: &Location,
+    name: &Path,
+    run: impl Fn(&Path) -> Result<T, Walk>,
+) -> Result<T, BeneathError> {
     if !name
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
     {
-        return Err(outside(root, name));
+        return Err(BeneathError::outside(root, name));
     }
     match run(name) {
-        Err(error) if refused(&error) => {
+        Ok(done) => Ok(done),
+        Err(Walk::Failed(error)) if error.cause() != Cause::Permission => Err(error.into()),
+        // The walk's refusal to leave the folder, or a permission error,
+        // which may be one on the way out.
+        Err(Walk::Outside | Walk::Failed(_)) => {
             let Some(inside) = resolved(root, name)? else {
-                return Err(outside(root, name));
+                return Err(BeneathError::outside(root, name));
             };
-            run(&inside).map_err(|error| {
-                if escaped(&error) {
-                    outside(root, name)
-                } else {
-                    error
-                }
+            run(&inside).map_err(|walk| match walk {
+                Walk::Outside => BeneathError::outside(root, name),
+                Walk::Failed(error) => error.into(),
             })
         }
-        done => done,
     }
-}
-
-// An error that may be the walk's refusal to leave the folder.
-fn refused(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::PermissionDenied | io::ErrorKind::CrossesDevices
-    )
-}
-
-// The walk's refusal to leave the folder, and no other permission error.
-fn escaped(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::CrossesDevices
-        || (error.kind() == io::ErrorKind::PermissionDenied
-            && error.to_string().contains("outside of the filesystem"))
 }
 
 // `name` under `root` resolved by path as far as it is there, the rest as
 // given, relative to `root` resolved; None when it is not inside.
-fn resolved(root: &Path, name: &Path) -> io::Result<Option<PathBuf>> {
-    let base = std::fs::canonicalize(root)?;
+fn resolved(root: &Location, name: &Path) -> io::Result<Option<PathBuf>> {
+    let disk = Disk::local();
+    let base = disk.canonicalize_blocking(root)?;
     let mut rest = Vec::new();
-    let mut at = root.join(name);
+    let whole = root.join(name);
+    let mut at = whole.view();
     let found = loop {
-        match std::fs::canonicalize(&at) {
+        match disk.canonicalize_blocking(at) {
             Ok(found) => break found,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if error.cause() == Cause::NotFound => {
                 let (Some(part), Some(parent)) = (at.file_name(), at.parent()) else {
-                    return Err(error);
+                    return Err(error.into());
                 };
-                rest.push(part.to_owned());
-                at = parent.to_path_buf();
+                rest.push(part);
+                at = parent;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     };
-    let Ok(inside) = found.strip_prefix(&base) else {
+    let Some(inside) = found.strip_prefix(&base) else {
         return Ok(None);
     };
-    let mut inside = inside.to_path_buf();
+    let mut inside = inside.into_owned();
     inside.extend(rest.into_iter().rev());
     Ok((!inside.is_empty()).then_some(inside))
 }
 
-fn open_in(dir: &Dir, name: &Path, access: Access) -> io::Result<File> {
-    let opened = match access {
-        Access::Read => dir.open(name),
-        Access::Write => {
-            let mut options = OpenOptions::new();
-            options.read(true).write(true).create(true).truncate(false);
-            match dir.open_with(name, &options) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if let Some(parent) = name.parent()
-                        && !parent.is_empty()
-                    {
-                        dir.create_dir_all(parent)?;
-                    }
-                    dir.open_with(name, &options)
+fn open_in(dir: &dyn Folder, name: &Path, access: Access) -> Result<Box<dyn Handle>, Walk> {
+    match access {
+        Access::Read => dir.open(name, OpenMode::Read),
+        Access::Write => match dir.open(name, OpenMode::ReadWrite) {
+            Err(walk) if walk.is_not_found() => {
+                if let Some(parent) = name.parent()
+                    && !parent.is_empty()
+                {
+                    dir.create_dir_all(parent)?;
                 }
-                opened => opened,
+                dir.open(name, OpenMode::ReadWrite)
             }
-        }
-    };
-    opened.map(cap_std::fs::File::into_std)
+            opened => opened,
+        },
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -219,17 +252,21 @@ mod tests {
         (top, save, away)
     }
 
-    fn refused_outside(error: &io::Error) -> bool {
-        error.kind() == io::ErrorKind::InvalidInput && error.to_string().contains("leads outside")
+    fn refused_outside(error: &BeneathError) -> bool {
+        matches!(error, BeneathError::Outside { .. })
     }
 
-    fn write(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-        open(root, Path::new(name), Access::Write)?.write_all(bytes)
+    fn open(root: &Path, name: &str, access: Access) -> Result<std::fs::File, BeneathError> {
+        Ok(open_file(&Location::local(root), Path::new(name), access)?.into_local()?)
     }
 
-    fn read(root: &Path, name: &str) -> io::Result<Vec<u8>> {
+    fn write(root: &Path, name: &str, bytes: &[u8]) -> Result<(), BeneathError> {
+        Ok(open(root, name, Access::Write)?.write_all(bytes)?)
+    }
+
+    fn read(root: &Path, name: &str) -> Result<Vec<u8>, BeneathError> {
         let mut out = Vec::new();
-        open(root, Path::new(name), Access::Read)?.read_to_end(&mut out)?;
+        open(root, name, Access::Read)?.read_to_end(&mut out)?;
         Ok(out)
     }
 
@@ -257,7 +294,7 @@ mod tests {
             assert!(refused_outside(&wrote), "{name}: {wrote}");
             let read = read(&save, name).unwrap_err();
             assert!(refused_outside(&read), "{name}: {read}");
-            let looked = look(&save, Path::new(name)).unwrap_err();
+            let looked = look(&Location::local(&save), Path::new(name)).unwrap_err();
             assert!(refused_outside(&looked), "{name}: {looked}");
         }
         assert_eq!(std::fs::read(away.join("secret")).unwrap(), b"theirs");
@@ -283,7 +320,7 @@ mod tests {
         assert_eq!(read(&save, "plain/c.bin").unwrap(), b"c");
         symlink("real/a.bin", save.join("to_file")).unwrap();
         assert_eq!(read(&save, "to_file").unwrap(), b"aaaa");
-        let found = look(&save, Path::new("to_file")).unwrap();
+        let found = look(&Location::local(&save), Path::new("to_file")).unwrap();
         assert!(found.is_file);
         assert_eq!(found.len, 4);
         assert!(found.modified.is_some());
@@ -294,10 +331,10 @@ mod tests {
     fn a_write_makes_the_folder_and_a_read_does_not() {
         let (_top, save, _away) = places();
         let fresh = save.join("fresh");
-        assert_eq!(
-            read(&fresh, "a.bin").unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
+        assert!(matches!(
+            read(&fresh, "a.bin").unwrap_err(),
+            BeneathError::Io(error) if error.kind() == io::ErrorKind::NotFound
+        ));
         assert!(!fresh.exists());
         write(&fresh, "sub/a.bin", b"x").unwrap();
         assert_eq!(std::fs::read(fresh.join("sub/a.bin")).unwrap(), b"x");
@@ -317,6 +354,27 @@ mod tests {
         assert!(!away.join("x").exists());
     }
 
+    // The refusal goes through a caller whose own error is the system's and
+    // is read back by its kind; no other error of the same kind is one.
+    #[test]
+    fn a_refusal_is_read_back_from_the_error_that_carries_it() {
+        let (_top, save, away) = places();
+        symlink(&away, save.join("out")).unwrap();
+        let refused = look(&Location::local(&save), Path::new("out/a.bin")).unwrap_err();
+        let carried = io::Error::from(refused);
+        assert_eq!(carried.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(
+            BeneathError::carried(&carried),
+            Some(BeneathError::Outside { name, .. }) if name == Path::new("out/a.bin")
+        ));
+        let same_words = io::Error::new(io::ErrorKind::InvalidInput, carried.to_string());
+        assert!(BeneathError::carried(&same_words).is_none());
+        let missing =
+            io::Error::from(look(&Location::local(&save), Path::new("none")).unwrap_err());
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert!(BeneathError::carried(&missing).is_none());
+    }
+
     // What a move asks: a path that resolves inside, through a link or not,
     // and one that leaves.
     #[test]
@@ -325,9 +383,73 @@ mod tests {
         std::fs::create_dir_all(save.join("real")).unwrap();
         symlink(save.join("real"), save.join("in")).unwrap();
         symlink(&away, save.join("out")).unwrap();
-        assert!(resolves_inside(&save, &save.join("in/a.bin")).unwrap());
-        assert!(resolves_inside(&save, &save.join("new/deeper/a.bin")).unwrap());
-        assert!(!resolves_inside(&save, &save.join("out/a.bin")).unwrap());
-        assert!(!resolves_inside(&save, &away.join("a.bin")).unwrap());
+        assert!(
+            resolves_inside(
+                &Location::local(&save),
+                &Location::local(save.join("in/a.bin"))
+            )
+            .unwrap()
+        );
+        assert!(
+            resolves_inside(
+                &Location::local(&save),
+                &Location::local(save.join("new/deeper/a.bin"))
+            )
+            .unwrap()
+        );
+        assert!(
+            !resolves_inside(
+                &Location::local(&save),
+                &Location::local(save.join("out/a.bin"))
+            )
+            .unwrap()
+        );
+        assert!(
+            !resolves_inside(
+                &Location::local(&save),
+                &Location::local(away.join("a.bin"))
+            )
+            .unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+    use crate::store::test_shares::TestShare;
+
+    // On a share a link met on the way, or at the name itself, leads out;
+    // what is there, and what is not there yet, stays in.
+    #[test]
+    fn a_place_on_a_share_is_inside_unless_a_link_is_met() {
+        let share = TestShare::installed(1 << 20);
+        let root = share.root().join("ours");
+        let disk = Disk::local();
+        disk.create_dir_all_blocking(&root.join("sub")).unwrap();
+        disk.create_dir_all_blocking(&share.root().join("theirs"))
+            .unwrap();
+        disk.write_blocking(&root.join("sub/a.bin"), b"ours")
+            .unwrap();
+        assert!(share.add_link("ours/link", "theirs"));
+
+        for (at, inside) in [
+            ("sub", true),
+            ("sub/a.bin", true),
+            ("sub/none", true),
+            ("none/none", true),
+            ("link", false),
+            ("link/a.bin", false),
+        ] {
+            assert_eq!(
+                resolves_inside(&root, &root.join(at)).unwrap(),
+                inside,
+                "{at}"
+            );
+        }
+        assert!(!resolves_inside(&root, &root).unwrap());
+        assert!(!resolves_inside(&root, &share.root().join("theirs")).unwrap());
+        let gone = share.root().join("gone");
+        assert!(resolves_inside(&gone, &gone.join("a.bin")).unwrap());
     }
 }

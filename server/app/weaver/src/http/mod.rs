@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+mod announce;
 mod assets;
 mod auth;
 mod backup;
 mod diagnostics;
+mod facade_shared;
 mod graphql;
 mod health;
 mod jobs;
 mod mcp;
 mod metrics;
 mod nzbget;
+mod oauth;
+mod oidc;
+mod pairing;
+mod passkey;
 mod request_metrics;
 mod routes;
+mod sabnzbd;
 mod setup_code;
 mod system;
 mod torrent_facade;
+mod torrent_import;
 mod upgrade_splash;
 
 use std::sync::Arc;
@@ -31,6 +39,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::decompression::RequestDecompressionLayer;
 use tracing::info;
 
+use weaver_server_api::refusal_code::RefusalCode;
 use weaver_server_api::{BackupService, RssService, WeaverSchema};
 use weaver_server_core::Database;
 use weaver_server_core::SchedulerHandle;
@@ -40,6 +49,7 @@ use weaver_server_core::operations::instrumentation::{DiskSpaceSnapshot, HttpMet
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::model::SharedConfig;
 
+pub(crate) use self::auth::hash_to_hex;
 pub(crate) use self::metrics::PrometheusMetricsExporter;
 pub(crate) use self::request_metrics::HttpMetricsHandle;
 pub(crate) use self::upgrade_splash::UpgradeSplash;
@@ -54,6 +64,7 @@ struct RequestAuthContext {
     api_key_cache: ApiKeyCache,
     session_token: SessionToken,
     security: Arc<RuntimeSecurityConfig>,
+    oauth: weaver_server_core::auth::oauth_server::OauthServer,
 }
 
 pub struct ServerRuntime {
@@ -123,10 +134,10 @@ fn error_response(status: StatusCode, message: &str) -> Response {
 // The `error_response` body with a stable `code` beside the sentence, for a
 // refusal a machine client has to tell apart. Clients match the code; the
 // sentence is for people and may be reworded.
-fn coded_error_response(status: StatusCode, code: &str, message: &str) -> Response {
+fn coded_error_response(status: StatusCode, code: RefusalCode, message: &str) -> Response {
     (
         status,
-        Json(serde_json::json!({ "code": code, "error": message })),
+        Json(serde_json::json!({ "code": code.as_str(), "error": message })),
     )
         .into_response()
 }
@@ -135,15 +146,15 @@ fn coded_error_response(status: StatusCode, code: &str, message: &str) -> Respon
 // own: not found, bad input, a conflict, an upload past its limit, too many
 // attempts, a password check that is due, or a fault. Any other status has
 // none.
-fn status_code_name(status: StatusCode) -> Option<&'static str> {
+fn status_code_name(status: StatusCode) -> Option<RefusalCode> {
     match status {
-        StatusCode::NOT_FOUND => Some("NOT_FOUND"),
-        StatusCode::BAD_REQUEST => Some("INVALID_INPUT"),
-        StatusCode::CONFLICT => Some("CONFLICT"),
-        StatusCode::PAYLOAD_TOO_LARGE => Some("UPLOAD_TOO_LARGE"),
-        StatusCode::TOO_MANY_REQUESTS => Some("RATE_LIMITED"),
-        StatusCode::PRECONDITION_REQUIRED => Some("REAUTH_REQUIRED"),
-        StatusCode::INTERNAL_SERVER_ERROR => Some("INTERNAL"),
+        StatusCode::NOT_FOUND => Some(RefusalCode::NotFound),
+        StatusCode::BAD_REQUEST => Some(RefusalCode::InvalidInput),
+        StatusCode::CONFLICT => Some(RefusalCode::Conflict),
+        StatusCode::PAYLOAD_TOO_LARGE => Some(RefusalCode::UploadTooLarge),
+        StatusCode::TOO_MANY_REQUESTS => Some(RefusalCode::RateLimited),
+        StatusCode::PRECONDITION_REQUIRED => Some(RefusalCode::ReauthRequired),
+        StatusCode::INTERNAL_SERVER_ERROR => Some(RefusalCode::Internal),
         _ => None,
     }
 }
@@ -153,7 +164,7 @@ fn status_code_name(status: StatusCode) -> Option<&'static str> {
 // one.
 fn coded_status_response(status: StatusCode) -> Response {
     match status_code_name(status) {
-        Some(code) => (status, Json(serde_json::json!({ "code": code }))).into_response(),
+        Some(code) => (status, Json(serde_json::json!({ "code": code.as_str() }))).into_response(),
         None => status.into_response(),
     }
 }
@@ -183,27 +194,26 @@ pub(crate) enum Refused {
 // `FORBIDDEN` for a scope. A status that is no refusal keeps its bare
 // response.
 fn refusal_response(refused: Refused, headers: &HeaderMap) -> Response {
-    use graphql::refusal;
     match refused {
         Refused::Caller(status @ StatusCode::UNAUTHORIZED)
             if headers.contains_key(header::AUTHORIZATION) || headers.contains_key("x-api-key") =>
         {
-            coded_error_response(status, refusal::INVALID_API_KEY, "invalid API key")
+            coded_error_response(status, RefusalCode::InvalidApiKey, "invalid API key")
         }
         Refused::Caller(status @ StatusCode::UNAUTHORIZED) => coded_error_response(
             status,
-            refusal::AUTHENTICATION_REQUIRED,
+            RefusalCode::AuthenticationRequired,
             "authentication required",
         ),
         Refused::Caller(status @ StatusCode::FORBIDDEN) => coded_error_response(
             status,
-            refusal::BROWSER_VERIFICATION_REQUIRED,
+            RefusalCode::BrowserVerificationRequired,
             "browser verification required",
         ),
         Refused::Caller(other) => other.into_response(),
         Refused::Scope => coded_error_response(
             StatusCode::FORBIDDEN,
-            refusal::FORBIDDEN,
+            RefusalCode::Forbidden,
             "this API key's scope does not allow this request",
         ),
     }
@@ -297,6 +307,8 @@ pub async fn run_server(
     let base_url = runtime.base_url.clone();
     let cors = cors_layer(&runtime.security, &base_url)?;
     let host_security = runtime.security.clone();
+    #[cfg(target_os = "android")]
+    let app_security = runtime.security.clone();
     let app = routes::build_router(runtime)
         .layer(compression_layer())
         .layer(
@@ -313,7 +325,7 @@ pub async fn run_server(
     let addr = listener.local_addr()?;
     // Tell the Android app when this process owns the listening socket.
     #[cfg(target_os = "android")]
-    crate::android_host::ready(addr);
+    crate::android_host::ready(app_security.app_address(addr));
     // The version is on the start line so each run's span of the log, rotated
     // files included, says which build wrote it.
     info!(

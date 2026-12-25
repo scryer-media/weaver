@@ -10,9 +10,9 @@ import { postingAbilities, type PostingAbilities } from "./data";
  * once and shared through the client's cache; until it is read the screens
  * offer nothing that changes a job or a setting.
  */
-export function usePostingAbilities(): PostingAbilities {
-  const [{ data }] = useQuery<{ callerScope: string }>({
+export function usePostingAbilities(): PostingAbilities & { pending: boolean } {
+  const [{ data, fetching }] = useQuery<{ callerScope: string }>({
     query: POSTING_CALLER_SCOPE_QUERY,
   });
-  return postingAbilities(data?.callerScope);
+  return { ...postingAbilities(data?.callerScope), pending: fetching && !data };
 }

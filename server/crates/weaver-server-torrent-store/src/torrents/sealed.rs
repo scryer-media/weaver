@@ -11,8 +11,8 @@
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{
-    ENCRYPTED_BYTES_PREFIX, EncryptionKey, decrypt_bytes, decrypt_value, encrypt_bytes,
-    encrypt_value, is_encrypted, keyed_digest,
+    ENCRYPTED_BYTES_PREFIX, EncryptionKey, SealFault, decrypt_bytes, decrypt_value, encrypt_bytes,
+    is_encrypted, keyed_digest, seal_value,
 };
 
 use base64::Engine as _;
@@ -30,26 +30,38 @@ const SEALED_TEXT: &[u8] = b"enc:v1:";
 // The domain a tracker URL's keyed digest is made under.
 const URL_KEY_DOMAIN: &str = "weaver/torrent-tracker-url/v1";
 
+// Why there is no key a torrent's secrets can be sealed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NoKeptKey {
+    #[error("encryption key is required to store secrets")]
+    Missing,
+    #[error(
+        "torrents are not stored while the encryption key is held in memory only: \
+         configure a key store or set WEAVER_ENCRYPTION_KEY"
+    )]
+    InMemory,
+}
+
+impl From<NoKeptKey> for StateError {
+    fn from(fault: NoKeptKey) -> Self {
+        Self::Database(fault.to_string())
+    }
+}
+
 // The key a torrent's secrets are sealed with: the instance key, when a
 // store keeps it. One held in memory only is gone at the next start, and
 // every torrent sealed under it with it, so nothing is sealed under it.
-pub fn kept_key(key: Option<&EncryptionKey>) -> Result<&EncryptionKey, StateError> {
-    let key = key.ok_or_else(|| {
-        StateError::Database("encryption key is required to store secrets".to_string())
-    })?;
+pub fn kept_key(key: Option<&EncryptionKey>) -> Result<&EncryptionKey, NoKeptKey> {
+    let key = key.ok_or(NoKeptKey::Missing)?;
     if key.is_ephemeral() {
-        return Err(StateError::Database(
-            "torrents are not stored while the encryption key is held in memory only: \
-             configure a key store or set WEAVER_ENCRYPTION_KEY"
-                .to_string(),
-        ));
+        return Err(NoKeptKey::InMemory);
     }
     Ok(key)
 }
 
 // A tracker URL as it is stored: sealed, whatever it starts with.
 pub fn seal_url(key: Option<&EncryptionKey>, url: &str) -> Result<String, StateError> {
-    encrypt_value(kept_key(key)?, url).map_err(StateError::Database)
+    seal_value(kept_key(key)?, url).map_err(StateError::from)
 }
 
 // What says two stored tracker URLs are the same one: the URL's keyed
@@ -58,15 +70,40 @@ pub fn url_key(key: Option<&EncryptionKey>, url: &str) -> Result<Vec<u8>, StateE
     Ok(keyed_digest(kept_key(key)?, URL_KEY_DOMAIN, url.as_bytes()).to_vec())
 }
 
+// Why a stored secret did not open.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum Unopened {
+    #[error("no instance key to decrypt a tracker URL")]
+    NoUrlKey,
+    #[error("no instance key to decrypt an API key")]
+    NoApiKeyKey,
+    #[error("no instance key to decrypt a metainfo")]
+    NoMetainfoKey,
+    #[error("{0}")]
+    Undecrypted(SealFault),
+    #[error("a sealed metainfo is not text: {0}")]
+    NotText(std::str::Utf8Error),
+    #[error("a sealed metainfo does not decode: {0}")]
+    NotDecoded(base64::DecodeError),
+}
+
 // A stored tracker URL, opened.
-pub fn open_url(key: Option<&EncryptionKey>, stored: &str) -> Result<String, String> {
+pub fn open_url(key: Option<&EncryptionKey>, stored: &str) -> Result<String, Unopened> {
     if !is_encrypted(stored) {
         return Ok(stored.to_string());
     }
-    decrypt_value(
-        key.ok_or("no instance key to decrypt a tracker URL")?,
-        stored,
-    )
+    decrypt_value(key.ok_or(Unopened::NoUrlKey)?, stored).map_err(Unopened::Undecrypted)
+}
+
+// An indexer's API key as the store keeps it.
+pub fn seal_api_key(key: Option<&EncryptionKey>, api_key: &str) -> Result<String, StateError> {
+    seal_value(kept_key(key)?, api_key).map_err(StateError::from)
+}
+
+// A stored API key, opened: one that is not sealed was not stored by
+// `seal_api_key`, and does not open either.
+pub fn open_api_key(key: Option<&EncryptionKey>, stored: &str) -> Result<String, Unopened> {
+    decrypt_value(key.ok_or(Unopened::NoApiKeyKey)?, stored).map_err(Unopened::Undecrypted)
 }
 
 // Whether a stored metainfo is sealed, in either form.
@@ -76,24 +113,23 @@ pub fn is_sealed(stored: &[u8]) -> bool {
 
 // A metainfo as it is stored: sealed as bytes.
 pub fn seal_metainfo(key: Option<&EncryptionKey>, metainfo: &[u8]) -> Result<Vec<u8>, StateError> {
-    encrypt_bytes(kept_key(key)?, metainfo).map_err(StateError::Database)
+    Ok(encrypt_bytes(kept_key(key)?, metainfo)?)
 }
 
 // A stored metainfo, opened. One that does not open is an error its reader
 // handles: the torrent is held, with why.
-pub fn open_metainfo(key: Option<&EncryptionKey>, stored: Vec<u8>) -> Result<Vec<u8>, String> {
+pub fn open_metainfo(key: Option<&EncryptionKey>, stored: Vec<u8>) -> Result<Vec<u8>, Unopened> {
     if stored.starts_with(ENCRYPTED_BYTES_PREFIX) {
-        return decrypt_bytes(key.ok_or("no instance key to decrypt a metainfo")?, &stored);
+        return decrypt_bytes(key.ok_or(Unopened::NoMetainfoKey)?, &stored)
+            .map_err(Unopened::Undecrypted);
     }
     if !stored.starts_with(SEALED_TEXT) {
         return Ok(stored);
     }
-    let text = std::str::from_utf8(&stored)
-        .map_err(|error| format!("a sealed metainfo is not text: {error}"))?;
-    let encoded = decrypt_value(key.ok_or("no instance key to decrypt a metainfo")?, text)?;
-    STANDARD
-        .decode(encoded)
-        .map_err(|error| format!("a sealed metainfo does not decode: {error}"))
+    let text = std::str::from_utf8(&stored).map_err(Unopened::NotText)?;
+    let encoded =
+        decrypt_value(key.ok_or(Unopened::NoMetainfoKey)?, text).map_err(Unopened::Undecrypted)?;
+    STANDARD.decode(encoded).map_err(Unopened::NotDecoded)
 }
 
 #[cfg(test)]
@@ -149,7 +185,7 @@ mod tests {
             metainfo.len() + ENCRYPTED_BYTES_PREFIX.len() + 12 + 16
         );
         // One sealed as text before still opens.
-        let text = encrypt_value(&key, &STANDARD.encode(&metainfo))
+        let text = seal_value(&key, &STANDARD.encode(&metainfo))
             .unwrap()
             .into_bytes();
         assert!(is_sealed(&text));

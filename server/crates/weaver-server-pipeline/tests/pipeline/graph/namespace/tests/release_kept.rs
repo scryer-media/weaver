@@ -310,7 +310,7 @@ impl Rig {
             .collect();
         let mut writer = NamespaceWriter::new(
             1,
-            job.dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
             Arc::clone(&job.accountant),
             CapacityReader::unknown(),
         );

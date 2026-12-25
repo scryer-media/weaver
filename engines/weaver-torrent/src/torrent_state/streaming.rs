@@ -106,7 +106,7 @@ impl TorrentStreams {
 
         // Shuffle to decrease determinism and make queueing fairer.
         use rand::seq::SliceRandom;
-        all.shuffle(&mut rand::rng());
+        all.shuffle(&mut crate::random::system());
 
         Interleave { all: all.into() }
     }
@@ -306,7 +306,7 @@ impl ManagedTorrent {
         self.with_state(|s| {
             let files = match s {
                 crate::ManagedTorrentState::Paused(p) => &*p.files,
-                crate::ManagedTorrentState::Live(l) => &*l.files,
+                crate::ManagedTorrentState::Live(l) => &**l.files,
                 s => anyhow::bail!("with_storage_and_file: invalid state: {}", s.name()),
             };
             let fi = metadata.file_infos.get(file_id).context("invalid file")?;

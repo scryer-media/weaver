@@ -16,19 +16,56 @@
 
 #![forbid(unsafe_code)]
 
-pub mod ports;
+pub mod address;
+pub mod bootstrap;
+pub mod budget;
+pub(crate) mod directory;
+pub mod driver;
+pub mod events;
+pub mod names;
+pub(crate) mod ports;
+pub mod recovery;
+pub mod relay;
+pub(crate) mod streaming;
+pub mod tcp;
+pub(crate) mod timers;
+pub mod tunnels;
+pub mod udp;
+pub(crate) mod worker;
+
+#[cfg(not(test))]
+const NETWORK: u8 = 2;
+#[cfg(test)]
+pub(crate) const NETWORK: u8 = 77;
+
+#[cfg(test)]
+pub(crate) mod acceptance;
+#[cfg(test)]
+mod pressure;
+#[cfg(test)]
+pub(crate) mod sim;
 
 pub use ports::{
     BoxFuture,
-    bootstrap::{Bootstrap, BootstrapError, SourceId},
-    env::Env,
+    bootstrap::{Bootstrap, BootstrapError, ConnectFault, ReadFault, SourceId},
+    env::{Env, RandomUnavailable},
     net::{
-        AddressSource, ByteStream, Capabilities, Datagrams, Family, FamilyCaps, Generation,
-        Listener, MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
+        AcceptError, AddressSource, ByteStream, Capabilities, Datagrams, Family, FamilyCaps,
+        Generation, Listener, MayOpen, Outgoing, Received, RouteFault, RouteKey, Routed, RouterNet,
+        SendError, Stream,
     },
     store::{
-        Delta, HistoryBytes, Identity, IdentityError, Page, Prune, RouterInfoBytes, RouterStore,
-        StoredHistory, StoredRouter, TooLong, UnixSeconds,
+        CHECKPOINT_BATCH, CHECKPOINT_ROUTERS, Delta, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE,
+        HistoryBytes, Identity, IdentityError, MAX_ROUTERS, Page, Prune, ROUTER_PAGE,
+        RouterInfoBytes, RouterStore, StoreFault, StoredHistory, StoredRouter, TooLong,
+        UnixSeconds,
+    },
+};
+pub use streaming::{
+    Opened, ReadMark,
+    limits::{
+        Limit, LimitSample, LimitSink, MeterPair, MeterSample, Phase as MeterPhase, WindowSample,
+        set_limit_sink,
     },
 };
 pub use weaver_i2p_proto::{DestHash, ROUTER_INFO_MAX, RouterHash};

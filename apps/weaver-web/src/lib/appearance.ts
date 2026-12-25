@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { androidApp } from "./android-bridge.ts";
 import {
   OFFLINE_APPEARANCE_CACHE,
   OFFLINE_APPEARANCE_PATH,
@@ -118,6 +119,9 @@ function render(stateNext: AppearanceState) {
   dataset.mode = value.mode;
   dataset.accent = value.accent ?? "";
   const { style } = document.documentElement;
+  // A TV with no mode of the operator's own is dark, whatever its system says.
+  style.colorScheme =
+    androidApp() === "tv" && value.mode === "SYSTEM" ? "dark" : "";
   for (const stage of PROGRESS_STAGES) {
     const pick = value.progressColors.find(
       (entry) => entry.palette === value.palette && entry.stage === stage,

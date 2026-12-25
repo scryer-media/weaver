@@ -11,12 +11,16 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{EgressBinding, EgressInterface};
+use super::{EgressBinding, EgressInterface, Held, LegDown};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterfaceAddress {
     pub address: IpAddr,
+    /// How many leading bits of the address name its network; none when the
+    /// host did not say.
+    #[serde(default)]
+    pub prefix: Option<u8>,
     pub deprecated: bool,
     pub tentative: bool,
 }
@@ -24,6 +28,31 @@ pub struct InterfaceAddress {
 impl InterfaceAddress {
     pub fn usable(&self) -> bool {
         !self.deprecated && !self.tentative && weaver_tunnel::egress::usable_address(self.address)
+    }
+
+    /// Whether `other` is on the network this address is on. No address is
+    /// on a network whose prefix is not known.
+    pub fn shares_network(&self, other: IpAddr) -> bool {
+        let Some(prefix) = self.prefix.map(u32::from) else {
+            return false;
+        };
+        match (self.address, other) {
+            (IpAddr::V4(own), IpAddr::V4(other)) => {
+                prefix <= 32
+                    && (own.to_bits() ^ other.to_bits())
+                        .checked_shr(32 - prefix)
+                        .unwrap_or(0)
+                        == 0
+            }
+            (IpAddr::V6(own), IpAddr::V6(other)) => {
+                prefix <= 128
+                    && (own.to_bits() ^ other.to_bits())
+                        .checked_shr(128 - prefix)
+                        .unwrap_or(0)
+                        == 0
+            }
+            (IpAddr::V4(_), IpAddr::V6(_)) | (IpAddr::V6(_), IpAddr::V4(_)) => false,
+        }
     }
 }
 
@@ -55,6 +84,10 @@ impl InterfaceSource for SystemInterfaceSource {
         let flags = weaver_tunnel::egress::address_flags_many(&pairs);
         for (iface, (deprecated, tentative)) in discovered.into_iter().zip(flags) {
             let address = iface.ip();
+            let prefix = Some(match &iface.addr {
+                if_addrs::IfAddr::V4(own) => own.prefixlen,
+                if_addrs::IfAddr::V6(own) => own.prefixlen,
+            });
             let up = iface.is_oper_up();
             let entry =
                 interfaces
@@ -68,6 +101,7 @@ impl InterfaceSource for SystemInterfaceSource {
             entry.up |= up;
             entry.addresses.push(InterfaceAddress {
                 address,
+                prefix,
                 deprecated,
                 tentative,
             });
@@ -92,18 +126,18 @@ impl InterfaceSource for SystemInterfaceSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", content = "reason", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EgressHealth {
     Up,
-    Down(String),
+    Down(LegDown),
     Unknown,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterfaceSnapshot {
     pub interfaces: Vec<DiscoveredInterface>,
-    pub error: Option<String>,
+    // Why the interfaces could not be read.
+    pub error: Option<Held<io::Error>>,
 }
 
 impl InterfaceSnapshot {
@@ -113,7 +147,7 @@ impl InterfaceSnapshot {
             return EgressHealth::Up;
         }
         if !egress.enabled {
-            return EgressHealth::Down("Disabled".into());
+            return EgressHealth::Down(LegDown::EgressDisabled);
         }
         if self.error.is_some() {
             return EgressHealth::Unknown;
@@ -124,10 +158,10 @@ impl InterfaceSnapshot {
             EgressBinding::System => EgressHealth::Up,
             EgressBinding::Interface { name } => {
                 match self.interfaces.iter().find(|i| &i.name == name) {
-                    None => EgressHealth::Down("Interface is missing".into()),
-                    Some(i) if !i.up => EgressHealth::Down("Interface is down".into()),
+                    None => EgressHealth::Down(LegDown::InterfaceMissing),
+                    Some(i) if !i.up => EgressHealth::Down(LegDown::InterfaceDown),
                     Some(i) if !i.addresses.iter().any(usable) => {
-                        EgressHealth::Down("No usable address for this destination".into())
+                        EgressHealth::Down(LegDown::NoUsableAddress)
                     }
                     Some(_) => EgressHealth::Up,
                 }
@@ -141,7 +175,7 @@ impl InterfaceSnapshot {
                 }) {
                     EgressHealth::Up
                 } else {
-                    EgressHealth::Down("Source address is unavailable".into())
+                    EgressHealth::Down(LegDown::SourceAddressGone)
                 }
             }
         }
@@ -183,7 +217,7 @@ fn sample(source: &dyn InterfaceSource) -> InterfaceSnapshot {
         },
         Err(error) => InterfaceSnapshot {
             interfaces: Vec::new(),
-            error: Some(error.to_string()),
+            error: Some(Held::new(error)),
         },
     }
 }

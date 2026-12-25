@@ -14,6 +14,7 @@ use weaver_server_core::torrents::service::{
     ActionError, AddError, AddRequest, AddSource, TorrentSetting,
 };
 
+use super::cross_seed::{SubmitCrossSeedInputGql, SubmitCrossSeedResultGql};
 use super::types::{
     SubmitTorrentInputGql, SubmitTorrentResultGql, SubmitTorrentStatusGql,
     TorrentFilePriorityInputGql, TorrentGql, TorrentSourceInput, TorrentTrackerInput,
@@ -26,7 +27,15 @@ use crate::jobs::types::{
     CLIENT_REQUEST_ID_ATTRIBUTE_KEY, QueueBatchRefusal, QueueBatchResult, SubmitMetadataError,
     submit_metadata,
 };
+use crate::refusal_code::RefusalCode;
 use crate::settings::types::SeedingPolicyInput;
+
+// What an add reads its torrent for.
+crate::selected_field::selected_fields! {
+    SubmitTorrentField of "SubmitTorrentResult" {
+        Torrent => "torrent",
+    }
+}
 
 pub(super) fn action_error(error: ActionError) -> async_graphql::Error {
     let (code, message) = action_refusal(&error);
@@ -36,21 +45,23 @@ pub(super) fn action_error(error: ActionError) -> async_graphql::Error {
 // The code and message a refused torrent action answers with, one torrent
 // or a batch of them: the one mapping of action refusals to codes. A
 // failure on its state is logged, and answered as any state failure is.
-fn action_refusal(error: &ActionError) -> (&'static str, String) {
+fn action_refusal(error: &ActionError) -> (RefusalCode, String) {
     let code = match error {
-        ActionError::NotFound(_) => "NOT_FOUND",
+        ActionError::NotFound(_) => RefusalCode::NotFound,
         // No removal a caller asks for is held by a seeding goal's gate;
         // only a cancel Weaver decides on is. One that got here is refused
         // as the queue refuses it.
-        ActionError::UnmetGoal(_) => "CONFLICT",
-        ActionError::Invalid(_) => "INVALID_INPUT",
-        ActionError::State(message) => {
-            tracing::error!(error = %message, "torrent action failed on its state");
-            let error = StateError::Database(message.clone());
+        ActionError::UnmetGoal(_) => RefusalCode::Conflict,
+        ActionError::Invalid(_) | ActionError::Moving => RefusalCode::InvalidInput,
+        ActionError::State(fault) => {
+            tracing::error!(error = %fault, "torrent action failed on its state");
+            let error = StateError::Database(fault.to_string());
             return (crate::observability::state_code(&error), error.to_string());
         }
-        ActionError::Forbidden(_) => "FORBIDDEN",
-        ActionError::Conflict(_) => "CONFLICT",
+        ActionError::Unanswered(unanswered) => (*unanswered).into(),
+        ActionError::Stopping => RefusalCode::Internal,
+        ActionError::Forbidden(_) => RefusalCode::Forbidden,
+        ActionError::Conflict(_) => RefusalCode::Conflict,
         ActionError::Rename(refusal) => rename_code(refusal.code),
     };
     (code, error.to_string())
@@ -61,21 +72,22 @@ fn web_seed_urls(urls: &[String]) -> Result<Vec<String>> {
     urls.iter()
         .map(|url| {
             weaver_server_core::torrents::service::trackers::web_seed_url(url)
-                .map_err(|refusal| graphql_error("INVALID_INPUT", refusal))
+                .map_err(|refusal| graphql_error(RefusalCode::InvalidInput, refusal))
         })
         .collect()
 }
 
 // The code a refused rename answers with.
-fn rename_code(code: RenameCode) -> &'static str {
+fn rename_code(code: RenameCode) -> RefusalCode {
     match code {
-        RenameCode::InvalidName => "INVALID_NAME",
-        RenameCode::NoSuchPath => "NO_SUCH_PATH",
-        RenameCode::NameTaken => "NAME_TAKEN",
-        RenameCode::PaddingFile => "PADDING_FILE",
-        RenameCode::LinkedPath => "LINKED_PATH",
-        RenameCode::NoRootFolder => "NO_ROOT_FOLDER",
-        RenameCode::RenameFailed => "RENAME_FAILED",
+        RenameCode::InvalidName => RefusalCode::InvalidName,
+        RenameCode::NoSuchPath => RefusalCode::NoSuchPath,
+        RenameCode::NameTaken => RefusalCode::NameTaken,
+        RenameCode::PaddingFile => RefusalCode::PaddingFile,
+        RenameCode::LinkedPath => RefusalCode::LinkedPath,
+        RenameCode::NoRootFolder => RefusalCode::NoRootFolder,
+        RenameCode::SharedFile => RefusalCode::SharedFile,
+        RenameCode::RenameFailed => RefusalCode::RenameFailed,
     }
 }
 
@@ -147,7 +159,9 @@ impl TorrentsMutation {
             tags: input.tags,
         };
         let client_request_id = input.client_request_id;
-        let (job_id, status) = match service(ctx)?.add(request).await {
+        // The add is a large future: on the heap, the resolver frames above
+        // it do not each hold a copy.
+        let (job_id, status) = match Box::pin(service(ctx)?.add(request)).await {
             Ok(job_id) => (job_id, SubmitTorrentStatusGql::Accepted),
             Err(AddError::Duplicate(existing)) => {
                 let replay = same_request(ctx, existing, client_request_id.as_deref()).await?;
@@ -160,15 +174,34 @@ impl TorrentsMutation {
             }
             Err(error) => return Err(add_error(error)),
         };
-        let torrent = read_torrent(ctx, &ctx.look_ahead().field("torrent"), job_id.0)
-            .await?
-            .ok_or_else(|| not_found(format!("torrent {} left before it was read", job_id.0)))?;
+        let torrent = read_torrent(
+            ctx,
+            &SubmitTorrentField::Torrent.within(&ctx.look_ahead()),
+            job_id.0,
+        )
+        .await?
+        .ok_or_else(|| not_found(format!("torrent {} left before it was read", job_id.0)))?;
         Ok(SubmitTorrentResultGql {
             accepted: status != SubmitTorrentStatusGql::Duplicate,
             status,
             torrent,
             client_request_id,
         })
+    }
+
+    /// Add a torrent as a cross-seed: seeded from links to the files of a
+    /// torrent already here, once they are proven to be its own, in that
+    /// torrent's category. One that is here already, and is not private,
+    /// gains the trackers it does not list yet instead. One that cannot be
+    /// is answered as a refusal with its code and reason, and nothing of it
+    /// is kept. An uploaded metainfo file is bounded as `submit` bounds one.
+    #[graphql(guard = "ControlGuard")]
+    async fn submit_cross_seed(
+        &self,
+        ctx: &Context<'_>,
+        input: SubmitCrossSeedInputGql,
+    ) -> Result<SubmitCrossSeedResultGql> {
+        super::cross_seed::submit(ctx, input).await
     }
 
     /// Remove the torrent, and its files when `deleteFiles`; return its id.
@@ -203,6 +236,8 @@ impl TorrentsMutation {
     }
 
     /// Move the torrent's directory under `path`; it goes on from there.
+    /// One still downloading in its incomplete folder goes on there, and
+    /// moves under `path` once complete.
     /// A key that only controls may name only a path under the default
     /// save folder or a category's folder.
     #[graphql(guard = "ControlGuard")]
@@ -235,7 +270,8 @@ impl TorrentsMutation {
     /// Rename the file at `index` to `path` under the torrent's folder,
     /// its parts joined by `/`, on disk when it is there. Refused with
     /// `INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
-    /// `LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+    /// `LINKED_PATH`, `SHARED_FILE` when another torrent has the file on
+    /// disk too, or `RENAME_FAILED`, and nothing changes.
     #[graphql(guard = "ControlGuard")]
     async fn rename_torrent_file(
         &self,
@@ -380,12 +416,50 @@ impl TorrentsMutation {
             .parse::<SocketAddr>()
             .map(|addr| addr.ip())
             .or_else(|_| address.parse::<IpAddr>())
-            .map_err(|_| graphql_error("INVALID_INPUT", "address is not an IP address"))?;
+            .map_err(|_| {
+                graphql_error(RefusalCode::InvalidInput, "address is not an IP address")
+            })?;
         service(ctx)?
             .ban_peers(JobId(id), &[ip])
             .await
             .map_err(action_error)?;
         changed_torrent(ctx, id).await
+    }
+
+    /// Hand `peers`, each an IP socket address (an IPv6 one in brackets), to
+    /// the running torrent, which dials them on its route. Returns how many
+    /// it took: none while it does not run. A private torrent, a host name,
+    /// or more than 100 peers is refused.
+    #[graphql(guard = "ControlGuard")]
+    async fn add_torrent_peers(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        peers: Vec<String>,
+    ) -> Result<u32> {
+        use weaver_server_core::torrents::service::trackers::MAX_OPERATOR_PEERS;
+        if peers.len() > MAX_OPERATOR_PEERS {
+            return Err(graphql_error(
+                RefusalCode::InvalidInput,
+                format!("at most {MAX_OPERATOR_PEERS} peers may be added at once"),
+            ));
+        }
+        let peers = peers
+            .iter()
+            .map(|peer| {
+                peer.trim().parse::<SocketAddr>().map_err(|_| {
+                    graphql_error(
+                        RefusalCode::InvalidInput,
+                        "a peer is not an IP address and port",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let added = service(ctx)?
+            .add_peers(JobId(id), &peers)
+            .await
+            .map_err(action_error)?;
+        Ok(u32::try_from(added).unwrap_or(u32::MAX))
     }
 
     /// Set both of the torrent's own limits in bytes per second, in force on
@@ -407,8 +481,8 @@ impl TorrentsMutation {
         changed_torrent(ctx, id).await
     }
 
-    /// Add `urls` as one tier after the torrent's last; the ones it lists
-    /// already are left out.
+    /// Add `urls` as one tier after the torrent's last. One it lists already
+    /// stays where it is and counts as yours, so it may be at any address.
     #[graphql(guard = "ControlGuard")]
     async fn add_torrent_trackers(
         &self,
@@ -459,9 +533,10 @@ impl TorrentsMutation {
         changed_torrent(ctx, id).await
     }
 
-    /// Add `urls` to the torrent's web seeds; the ones it lists already are
-    /// left out. Each is percent-decoded and must parse with an http,
-    /// https or ftp scheme, else nothing is added (INVALID_INPUT).
+    /// Add `urls` to the torrent's web seeds. One it lists already stays
+    /// where it is and counts as yours, so it may be at any address. Each is
+    /// percent-decoded and must parse with an http, https or ftp scheme,
+    /// else nothing is added (INVALID_INPUT).
     #[graphql(guard = "ControlGuard")]
     async fn add_torrent_web_seeds(
         &self,
@@ -505,8 +580,10 @@ impl TorrentsMutation {
         orig_url: String,
         new_url: String,
     ) -> Result<TorrentGql> {
-        let [orig, new] = <[String; 2]>::try_from(web_seed_urls(&[orig_url, new_url])?)
-            .map_err(|_| graphql_error("INVALID_INPUT", "two web seed URLs are needed"))?;
+        let [orig, new] =
+            <[String; 2]>::try_from(web_seed_urls(&[orig_url, new_url])?).map_err(|_| {
+                graphql_error(RefusalCode::InvalidInput, "two web seed URLs are needed")
+            })?;
         service(ctx)?
             .edit_web_seed(JobId(id), orig, new)
             .await
@@ -659,7 +736,7 @@ async fn same_request(
 }
 
 // A refused add's GraphQL error, under the one mapping of refusals to codes.
-fn add_error(error: AddError) -> async_graphql::Error {
+pub(super) fn add_error(error: AddError) -> async_graphql::Error {
     crate::jobs::mutation::add_refusal_error(
         weaver_server_core::jobs::Protocol::Torrent,
         AddRefusal::from(error),
@@ -678,7 +755,7 @@ fn batch_ids(ids: &[u64]) -> Result<Vec<JobId>> {
         .collect();
     if ids.len() > MAX_QUEUE_BATCH_IDS {
         return Err(graphql_error(
-            "BATCH_TOO_LARGE",
+            RefusalCode::BatchTooLarge,
             format!("a batch names at most {MAX_QUEUE_BATCH_IDS} ids"),
         ));
     }
@@ -721,13 +798,13 @@ fn torrent_batch_result(
                 Some(Ok(())) => return None,
                 Some(Err(error)) => action_refusal(error),
                 None => (
-                    "CONFLICT",
+                    RefusalCode::Conflict,
                     "not reached: a torrent before it in the batch was refused".to_owned(),
                 ),
             };
             Some(QueueBatchRefusal {
                 id: id.0,
-                code: code.to_owned(),
+                code: code.as_str().to_owned(),
                 message,
                 reason: None,
             })
@@ -753,7 +830,7 @@ mod tests {
             ActionError::NotFound(JobId(1)),
             ActionError::UnmetGoal("ratio 0.5 of 1".into()),
             ActionError::Invalid("no such priority".into()),
-            ActionError::State("disk I/O error".into()),
+            ActionError::State(StateError::Database("disk I/O error".into()).into()),
             ActionError::Forbidden("outside the save folders".into()),
         ];
         let ids: Vec<JobId> = (1..=6).map(JobId).collect();

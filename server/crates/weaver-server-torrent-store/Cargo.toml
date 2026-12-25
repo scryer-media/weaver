@@ -13,6 +13,7 @@ test-support = []
 anyhow = { version = "1", default-features = false, features = ["std"] }
 base64 = { workspace = true }
 bitvec = { workspace = true }
+blake3 = { workspace = true }
 bytes = { workspace = true }
 memmap2 = { workspace = true }
 serde = { workspace = true }
@@ -24,6 +25,7 @@ weaver-graph = { path = "../../../engines/weaver-graph" }
 weaver-model = { path = "../../../shared/crates/weaver-model", default-features = false }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-server-base = { path = "../weaver-server-base" }
+weaver-server-cross-seed = { path = "../weaver-server-cross-seed" }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-history = { path = "../weaver-server-history" }

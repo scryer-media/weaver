@@ -76,8 +76,8 @@ export const testIds = {
   shellThroughputRates: "shell-throughput-rates",
   /** The rail's provider list, which scrolls past four providers. */
   shellProviders: "shell-providers",
-  /** The footer's connection dot, by the state it shows (connected, reconnecting, polling). */
-  shellConnectionState: (state: "connected" | "reconnecting" | "polling") => `shell-connection-${state}`,
+  /** The footer's connection dot, by the state it shows (connected, reconnecting, polling, limited). */
+  shellConnectionState: (state: "connected" | "reconnecting" | "polling" | "limited") => `shell-connection-${state}`,
   /** Phone width: the bottom bar, its four links, Back, and the overflow sheet. */
   bottomNavBar: "bottom-nav",
   railNavBar: "rail-nav",
@@ -117,10 +117,49 @@ export const settingsIds = {
 
   // Sign-in and Security.
   loginSubmit: "login-submit",
+  loginProvider: "login-provider",
+  loginPasskey: "login-passkey",
+  loginCode: "login-code",
+  loginCodeKind: "login-code-kind",
+  loginCodeCancel: "login-code-cancel",
+  codesTurnOn: "security-codes-turn-on",
+  codesTurnOff: "security-codes-turn-off",
+  codesRegenerate: "security-codes-regenerate",
+  codesQr: "security-codes-qr",
+  codesSecret: "security-codes-secret",
+  codesCode: "security-codes-code",
+  codesRecovery: "security-codes-recovery",
+  codesRecoveryCopy: "security-codes-recovery-copy",
+  codesRecoveryDone: "security-codes-recovery-done",
+  passkeyRename: (id: number) => `security-passkey-rename-${id}`,
+  passkeyRemove: (id: number) => `security-passkey-remove-${id}`,
+  oidcEdit: "security-oidc-edit",
+  oidcRemove: "security-oidc-remove",
+  oidcLink: "security-oidc-link",
+  oidcTest: "security-oidc-test",
+  oidcCopyCallback: "security-oidc-copy-callback",
+  oidcCopyLogout: "security-oidc-copy-logout",
   loginSetup: "security-login-setup",
   loginOff: "security-login-off",
   passwordChange: "security-password-change",
   signOutEverywhere: "security-sign-out-everywhere",
+  appRevoke: (grantId: number) => `security-app-revoke-${grantId}`,
+
+  // Pairing another device with the Android app.
+  pairCode: "pair-code",
+  pairSubmit: "pair-submit",
+  pairSignIn: "pair-sign-in",
+  devicesAllow: "devices-allow",
+  devicesRemove: "devices-remove",
+  devicesAddress: "devices-address",
+  devicesCode: "devices-code",
+  devicesQr: "devices-qr",
+  /** A paired device or a linked app, by its id. */
+  devicesEntry: (kind: "device" | "app", id: number) => `devices-${kind}-${id}`,
+  consentName: "oauth-consent-name",
+  consentAllow: "oauth-consent-allow",
+  consentDeny: "oauth-consent-deny",
+  consentProblem: "oauth-consent-problem",
   keyScope: (scope: string) => `security-key-scope-${scope}`,
   keyRevoke: "security-key-revoke",
   keyCreatedValue: "security-key-created-value",
@@ -148,6 +187,8 @@ export const settingsIds = {
   /** A proxy row's line naming the profile that finds its address, shown only when it is not System. */
   proxyDnsProfile: (proxyId: number) => `proxy-dns-profile-${proxyId}`,
   // RSS: a feed row's poll button and state cell, a rule's action cell, the seen list's clear button.
+  /** Polls every feed. */
+  rssPollAll: "rss-poll-all",
   rssFeedPoll: "rss-feed-poll",
   rssFeedState: "rss-feed-state",
   /** A rule's action cell, by the product's action value (ACCEPT, REJECT). */
@@ -198,6 +239,31 @@ export const settingsIds = {
   scriptRunCopy: "script-run-copy",
   scriptRunExitCode: "script-run-exit-code",
 
+  // Webhooks: the list, a webhook's editor, its test and its deliveries.
+  webhookEnabled: "webhook-enabled",
+  webhookTest: "webhook-test",
+  webhookDeliveries: "webhook-deliveries",
+  webhookRemove: "webhook-remove",
+  /** How a delivery or a test ended, by its outcome. */
+  webhookOutcome: (outcome: string) => `webhook-outcome-${outcome}`,
+  webhookEvent: (event: string) => `webhook-event-${event}`,
+  /** A template field's parts, by the field (ADDRESS, BODY). */
+  webhookTemplate: (field: string) => `webhook-template-${field}`,
+  webhookTemplateFacts: (field: string) => `webhook-template-${field}-facts`,
+  webhookTemplateFact: (field: string, name: string) => `webhook-template-${field}-fact-${name}`,
+  webhookTemplatePreview: (field: string) => `webhook-template-${field}-preview`,
+  webhookTemplateSample: (field: string) => `webhook-template-${field}-sample`,
+  webhookTemplateText: (field: string) => `webhook-template-${field}-text`,
+  /** What is wrong with a template, or with a header, said under it; `data-problem` carries the code. */
+  webhookTemplateProblem: (field: string) => `webhook-template-${field}-problem`,
+  webhookHeaderProblem: "webhook-header-problem",
+  webhookHeaderAdd: "webhook-header-add",
+  webhookHeaderName: (index: number) => `webhook-header-${index}-name`,
+  webhookHeaderValue: (index: number) => `webhook-header-${index}-value`,
+  webhookHeaderRemove: (index: number) => `webhook-header-${index}-remove`,
+  webhookTestSend: "webhook-test-send",
+  webhookDeliveriesOf: "webhook-deliveries-of",
+
   // Backup storage and the stored backups table.
   backupCreate: "backup-create",
   backupStorageSave: "backup-storage-save",
@@ -205,6 +271,112 @@ export const settingsIds = {
   storedBackupDelete: "stored-backup-delete",
   /** A stored backup's status cell, by its status (ready, creating, failed). */
   storedBackupStatus: (status: "ready" | "creating" | "failed") => `stored-backup-status-${status}`,
+} as const;
+
+/** The first-run setup's steps. */
+export const firstRunIds = {
+  /** The key a control shared with the scripts settings page takes here, for that page's own builders. */
+  key: (id: string) => `first-run-${id}`,
+  /** What the operator means to download with. */
+  interest: (interest: "usenet" | "torrents") => `first-run-interest-${interest}`,
+  interestsContinue: "first-run-interests-continue",
+  /** The step that asks whether the steps behind it are walked now. */
+  gateNow: (gate: "network" | "trackers") => `first-run-${gate}-now`,
+  gateSkip: (gate: "network" | "trackers") => `first-run-${gate}-skip`,
+  gateBack: (gate: "network" | "trackers") => `first-run-${gate}-back`,
+  /** A saved proxy by its id, and a linked VPN account by its own. */
+  connection: (id: number) => `first-run-connection-${id}`,
+  connectionAccount: (id: number) => `first-run-connection-account-${id}`,
+  connectionAddProxy: "first-run-connection-add-proxy",
+  connectionLinkAccount: "first-run-connection-link-account",
+  connectionAddAnother: "first-run-connection-add-another",
+  connectionsBack: "first-run-connections-back",
+  connectionsContinue: "first-run-connections-continue",
+  connectionsRetry: "first-run-connections-retry",
+  /** The connection chosen for a consumer, by the product's key for it. */
+  route: (consumer: string) => `first-run-route-${consumer}`,
+  routesBack: "first-run-routes-back",
+  routesContinue: "first-run-routes-continue",
+  /** The connection a new provider leaves on. */
+  providerConnection: "first-run-provider-connection",
+  /** A saved tracker rule, by its id. */
+  tracker: (id: number) => `first-run-tracker-${id}`,
+  trackerRoute: "first-run-tracker-route",
+  trackerSave: "first-run-tracker-save",
+  trackerCancel: "first-run-tracker-cancel",
+  trackerAddAnother: "first-run-tracker-add-another",
+  trackerBack: "first-run-tracker-back",
+  trackerSkip: "first-run-tracker-skip",
+  trackerContinue: "first-run-tracker-continue",
+  torrentImportBack: "first-run-torrent-import-back",
+  torrentImportSkip: "first-run-torrent-import-skip",
+  torrentImportContinue: "first-run-torrent-import-continue",
+  /** What one interest's config file brings: every import id below is inside its slot. */
+  importSlot: (slot: "usenet" | "torrents") => `first-run-import-slot-${slot}`,
+  /** The config file's drop target, and the file input behind it. */
+  importFile: "first-run-import-file",
+  importFileInput: "first-run-import-file-input",
+  /** The same for qBittorrent's categories file. */
+  importCategories: "first-run-import-categories",
+  importCategoriesInput: "first-run-import-categories-input",
+  /** A section found in the file, its checkbox and what applying it came to, by the product's section value. */
+  importSection: (section: string) => `first-run-import-section-${section}`,
+  importSelect: (section: string) => `first-run-import-select-${section}`,
+  importOutcome: (section: string) => `first-run-import-outcome-${section}`,
+  importApply: "first-run-import-apply",
+  importBack: "first-run-import-back",
+  importSkip: "first-run-import-skip",
+  importContinue: "first-run-import-continue",
+  /** A script the file names, by its file name. */
+  importedScript: (fileName: string) => `first-run-imported-script-${fileName}`,
+  scriptsRefresh: "first-run-scripts-refresh",
+  scriptsAdd: "first-run-scripts-add",
+  scriptsBack: "first-run-scripts-back",
+  scriptsSkip: "first-run-scripts-skip",
+  scriptsContinue: "first-run-scripts-continue",
+} as const;
+
+/** The import of qBittorrent's torrents. */
+export const torrentImportIds = {
+  /** The button that picks the folder, and the file input behind it. */
+  picker: "torrent-import-picker",
+  pickerInput: "torrent-import-picker-input",
+  /** The same for qBittorrent's config, and why it was not taken. */
+  config: "torrent-import-config",
+  configInput: "torrent-import-config-input",
+  configError: "torrent-import-config-error",
+  /** A path mapping and its controls, by its place in the list. */
+  mapRow: (index: number) => `torrent-import-map-${index}`,
+  mapFrom: (index: number) => `torrent-import-map-from-${index}`,
+  mapTo: (index: number) => `torrent-import-map-to-${index}`,
+  mapRemove: (index: number) => `torrent-import-map-remove-${index}`,
+  mapProblem: (index: number) => `torrent-import-map-problem-${index}`,
+  mapAdd: "torrent-import-map-add",
+  preview: "torrent-import-preview",
+  import: "torrent-import-apply",
+  stop: "torrent-import-stop",
+  progress: "torrent-import-progress",
+  /** A torrent's row and what is in it, by qBittorrent's id for the torrent in lower case. */
+  row: (id: string) => testIds.row("torrent-import", id),
+  select: (id: string) => `torrent-import-select-${id}`,
+  pathState: (id: string) => `torrent-import-path-state-${id}`,
+  outcome: (id: string) => `torrent-import-outcome-${id}`,
+  selectPage: "torrent-import-select-page",
+  selectAll: "torrent-import-select-all",
+  selectNone: "torrent-import-select-none",
+  total: (
+    of:
+      | "torrents"
+      | "USABLE"
+      | "MISSING"
+      | "NOT_A_FOLDER"
+      | "NOT_MAPPED"
+      | "alreadyHere"
+      | "selected"
+      | "added"
+      | "refused"
+      | "failed",
+  ) => `torrent-import-total-${of}`,
 } as const;
 
 /** The runtime screens: monitoring, logs and the NZB analyzer. */

@@ -178,7 +178,10 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
         );
     }
     let mut sevenz = par3_settings(Recovery::Par3);
-    sevenz.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    sevenz.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     let plan = plan_set(&root.0, sevenz);
     assert!(plan.packs_empty_entries());
     assert!(!plan.par3_records_empty_entries());
@@ -327,7 +330,10 @@ fn a_sevenz_job_posts_a_par3_set_over_its_archive() {
     let out = dir("out");
     make_set(&root.0);
     let mut job_settings = par3_settings(Recovery::Par3);
-    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: true });
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: true,
+        encrypt: false,
+    });
     let plan = plan_set(&root.0, job_settings);
     let harness = Harness::new(Script::default(), 2);
     let posted = run(&harness, &plan, &options(&staging.0))
@@ -369,7 +375,10 @@ fn a_sevenz_par3_set_keeps_the_geometry_of_its_upper_bound() {
     let out = dir("out");
     make_set(&root.0);
     let mut job_settings = par3_settings(Recovery::Par3);
-    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     let mut plan = plan_set(&root.0, job_settings);
     let planned = par3_shape_for(MIN_ARTICLE_BYTES, 65_529, 8).unwrap();
     assert_eq!((planned.cohorts, planned.recovery_blocks), (2, 8));
@@ -424,7 +433,10 @@ fn a_sevenz_archive_past_its_planned_par3_blocks_fails_as_a_plan_error() {
     let staging = dir("staging");
     make_set(&root.0);
     let mut job_settings = par3_settings(Recovery::Par3);
-    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     let mut plan = plan_set(&root.0, job_settings);
     plan.par3 = Some(par3_shape_for(MIN_ARTICLE_BYTES, 1, 1).unwrap());
     let harness = Harness::new(Script::default(), 2);
@@ -549,7 +561,8 @@ fn create_big(
         &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
-            staging,
+            source: &source_of(plan),
+            staging: &LocalFiles::new(staging),
             stem: "big",
             shape: plan.par3.as_ref().unwrap(),
             memory_limit,
@@ -659,15 +672,15 @@ fn a_par3_run_after_a_kill_starts_clean_and_leaves_only_the_set() {
         .collect();
     assert_eq!(made_names, names);
     for file in &staged {
-        assert_eq!(file.path, staging.0.join(&file.name));
-        assert_eq!(std::fs::metadata(&file.path).unwrap().len(), file.size);
-        assert_ne!(std::fs::read(&file.path).unwrap(), b"left by a kill");
+        let path = staging.0.join(&file.name);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), file.size);
+        assert_ne!(std::fs::read(&path).unwrap(), b"left by a kill");
     }
     assert_eq!(
         par3_set(
             &staged
                 .iter()
-                .map(|file| file.path.clone())
+                .map(|file| staging.0.join(&file.name))
                 .collect::<Vec<_>>()
         )
         .files()
@@ -750,7 +763,8 @@ fn a_created_par3_set_verifies_and_repairs_a_damaged_file() {
         &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
-            staging: &staging.0,
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&staging.0),
             stem: "set",
             shape: plan.par3.as_ref().unwrap(),
             memory_limit: 16 << 20,
@@ -760,7 +774,10 @@ fn a_created_par3_set_verifies_and_repairs_a_damaged_file() {
         &mut |_| {},
     )
     .unwrap();
-    let carriers: Vec<PathBuf> = staged.iter().map(|file| file.path.clone()).collect();
+    let carriers: Vec<PathBuf> = staged
+        .iter()
+        .map(|file| staging.0.join(&file.name))
+        .collect();
     // The set names each file by its path below the picked folder.
     let set = root.0.join("set");
     assert_eq!(session_repair(&carriers, &set), RepairStatus::Complete);
@@ -832,7 +849,8 @@ fn a_par3_set_of_article_blocks_repairs_one_lost_article() {
         &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
-            staging: &staging.0,
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&staging.0),
             stem: "set",
             shape: &shape,
             memory_limit: 64 << 20,
@@ -842,7 +860,10 @@ fn a_par3_set_of_article_blocks_repairs_one_lost_article() {
         &mut |_| {},
     )
     .unwrap();
-    let carriers: Vec<PathBuf> = staged.iter().map(|file| file.path.clone()).collect();
+    let carriers: Vec<PathBuf> = staged
+        .iter()
+        .map(|file| staging.0.join(&file.name))
+        .collect();
     let made = par3_set(&carriers);
     assert_eq!(made.block_size(), article);
     assert_eq!(made.recovery_blocks().len() as u64, shape.recovery_blocks);
@@ -1100,7 +1121,8 @@ fn par3_memory_bytes_is_enough_to_make_the_set() {
                 &plan.empty_paths,
                 &plan.empty_dirs,
                 &crate::recovery::Par3Request {
-                    staging: &staging.0,
+                    source: &source_of(&plan),
+                    staging: &LocalFiles::new(&staging.0),
                     stem: "set",
                     shape: &shape,
                     memory_limit: usize::try_from(memory_limit).unwrap(),
@@ -1130,12 +1152,12 @@ fn once_plan(plan: &JobPlan, shape: &Par3Shape, memory_limit: usize) -> Creation
     let paths = plan
         .files
         .iter()
-        .map(|file| (file.name.as_str(), file.path.clone()))
+        .map(|file| (file.name.as_str(), plan.base.join(&file.path)))
         .chain(
             plan.empty_files
                 .iter()
                 .zip(&plan.empty_paths)
-                .map(|(name, path)| (name.as_str(), path.clone())),
+                .map(|(name, path)| (name.as_str(), plan.base.join(path))),
         );
     for (index, (name, path)) in paths.enumerate() {
         access.insert(SourceId(index as u64), path);
@@ -1184,7 +1206,8 @@ fn a_set_is_written_at_the_sizes_of_one_metadata_copy() {
         &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
-            staging: &staging.0,
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&staging.0),
             stem: "set",
             shape: &shape,
             memory_limit: 16 << 20,
@@ -1212,7 +1235,7 @@ fn a_set_is_written_at_the_sizes_of_one_metadata_copy() {
     let set = par3_set(
         &staged
             .iter()
-            .map(|file| file.path.clone())
+            .map(|file| staging.0.join(&file.name))
             .collect::<Vec<_>>(),
     );
     let directories: Vec<&str> = set.directories().iter().map(|dir| dir.path()).collect();
@@ -1257,7 +1280,8 @@ fn a_set_over_cohorts_is_written_under_its_planned_names() {
         &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
-            staging: &staging.0,
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&staging.0),
             stem: "set",
             shape: &shape,
             memory_limit: usize::try_from(need).unwrap(),
@@ -1286,7 +1310,10 @@ fn a_set_over_cohorts_is_written_under_its_planned_names() {
         crate::par3_peak_bytes(&shape, &written),
         made.peak_disk_bytes()
     );
-    let carriers: Vec<PathBuf> = staged.iter().map(|file| file.path.clone()).collect();
+    let carriers: Vec<PathBuf> = staged
+        .iter()
+        .map(|file| staging.0.join(&file.name))
+        .collect();
     assert_eq!(
         par3_set(&carriers).recovery_blocks().len() as u64,
         shape.recovery_blocks

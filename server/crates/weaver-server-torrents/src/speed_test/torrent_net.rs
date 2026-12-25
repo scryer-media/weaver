@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, IoSliceMut};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -19,17 +19,58 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::watch;
 use weaver_torrent::core::lengths::ValidPieceIndex;
 use weaver_torrent::network::{
-    AsyncReadVectored, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket,
+    AsyncReadVectored, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pLeg,
+    TcpRoom,
 };
 use weaver_torrent::storage::{
     BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage,
 };
 use weaver_torrent::{ManagedTorrentShared, SocketFactory, StreamListener, TorrentMetadata};
+use weaver_tunnel::pipe::DialError;
+use weaver_tunnel::resolution::Replicate as _;
+
+use crate::proxies::Held;
+use crate::torrents::net::NotDialed;
 
 // A peer that sent this much answered the handshake.
 const HANDSHAKE_LEN: u64 = 68;
 // The most peer errors kept for the report.
 const ERRORS_KEPT: usize = 8;
+
+// Why a peer the test dialled never answered the handshake.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum PeerFault {
+    #[error("{peer}: {fault}")]
+    NotReached {
+        peer: SocketAddr,
+        fault: PeerDialFault,
+    },
+    #[error("{peer}: closed before the handshake ({read} bytes)")]
+    Closed { peer: SocketAddr, read: u64 },
+}
+
+// Why a dial to a peer failed. The dial's own error goes back to the session.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum PeerDialFault {
+    // The route did not carry it.
+    #[error("{0}")]
+    Route(Held<DialError>),
+    // The socket failed under it.
+    #[error("{0}")]
+    Socket(Held<io::Error>),
+}
+
+impl PeerDialFault {
+    fn of(error: &io::Error) -> Self {
+        match error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<NotDialed>())
+        {
+            Some(NotDialed(route)) => Self::Route(route.clone()),
+            None => Self::Socket(Held::new(error.replicate())),
+        }
+    }
+}
 
 // What the session's sockets saw, read by the test as it decides.
 pub(super) struct Watched {
@@ -39,7 +80,7 @@ pub(super) struct Watched {
     settled: AtomicUsize,
     answered: AtomicUsize,
     inbound: AtomicUsize,
-    errors: Mutex<Vec<String>>,
+    errors: Mutex<Vec<PeerFault>>,
 }
 
 impl Watched {
@@ -78,14 +119,14 @@ impl Watched {
         self.inbound.load(Ordering::Acquire)
     }
 
-    pub(super) fn errors(&self) -> Vec<String> {
+    pub(super) fn errors(&self) -> Vec<PeerFault> {
         self.errors
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn error(&self, error: String) {
+    fn error(&self, error: PeerFault) {
         let mut errors = self.errors.lock().unwrap_or_else(PoisonError::into_inner);
         if errors.len() < ERRORS_KEPT && !errors.contains(&error) {
             errors.push(error);
@@ -102,6 +143,13 @@ pub(super) struct ProbeSockets {
 impl ProbeSockets {
     pub(super) fn new(inner: Arc<dyn SocketFactory>, watched: Arc<Watched>) -> Self {
         Self { inner, watched }
+    }
+
+    fn watch(&self, listener: Box<dyn StreamListener>) -> Box<dyn StreamListener> {
+        Box::new(WatchedListener {
+            listener,
+            watched: self.watched.clone(),
+        })
     }
 }
 
@@ -121,7 +169,10 @@ impl SocketFactory for ProbeSockets {
                 })
                 .wrap(read, write)),
                 Err(error) => {
-                    self.watched.error(format!("{addr}: {error}"));
+                    self.watched.error(PeerFault::NotReached {
+                        peer: addr,
+                        fault: PeerDialFault::of(&error),
+                    });
                     self.watched.settled.fetch_add(1, Ordering::AcqRel);
                     self.watched.wake();
                     Err(error)
@@ -130,17 +181,56 @@ impl SocketFactory for ProbeSockets {
         })
     }
 
+    // The leg's own looks, so the test session's dials fall back to uTP
+    // and press for room as any session's on the route do.
+    fn tcp_room(&self) -> TcpRoom {
+        self.inner.tcp_room()
+    }
+
+    fn datagram_room(&self) -> bool {
+        self.inner.datagram_room()
+    }
+
     fn listen_tcp<'a>(
         &'a self,
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
         Box::pin(async move {
             let listener = self.inner.listen_tcp(addr).await?;
-            Ok(Box::new(WatchedListener {
-                listener,
-                watched: self.watched.clone(),
-            }) as Box<dyn StreamListener>)
+            Ok(self.watch(listener))
         })
+    }
+
+    // The leg's peer listener, on the port its transport forwards, as a
+    // route's session's is.
+    fn listen_peers_tcp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
+        Box::pin(async move {
+            let listener = self.inner.listen_peers_tcp(addr).await?;
+            Ok(self.watch(listener))
+        })
+    }
+
+    fn source_toward(&self, to: SocketAddr) -> Option<io::Result<IpAddr>> {
+        self.inner.source_toward(to)
+    }
+
+    fn ipv6_sources(&self) -> Option<io::Result<weaver_torrent::Ipv6Sources>> {
+        self.inner.ipv6_sources()
+    }
+
+    fn gateway_socket<'a>(
+        &'a self,
+        local: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        self.inner.gateway_socket(local)
+    }
+
+    // The leg's own I2P endpoint, the one way its I2P peers are reached.
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        self.inner.i2p()
     }
 
     fn bind_udp<'a>(
@@ -148,6 +238,14 @@ impl SocketFactory for ProbeSockets {
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
         self.inner.bind_udp(addr)
+    }
+
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        self.inner.bind_buffered_udp(addr, receive_buffer)
     }
 
     fn bind_utp<'a>(
@@ -231,10 +329,10 @@ impl Drop for Connection {
     fn drop(&mut self) {
         let read = *self.read.get_mut();
         if self.outgoing && read < HANDSHAKE_LEN {
-            self.watched.error(format!(
-                "{}: closed before the handshake ({read} bytes)",
-                self.peer
-            ));
+            self.watched.error(PeerFault::Closed {
+                peer: self.peer,
+                read,
+            });
             self.watched.settled.fetch_add(1, Ordering::AcqRel);
             self.watched.wake();
         }
@@ -556,8 +654,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Path {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-            Err(DialError::Skipped("names only".into()))
+            Err(DialError::Skipped(weaver_tunnel::Skip::NamesOnly))
         }
         async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
             self.0.lock().unwrap().push(host.into());
@@ -582,6 +683,176 @@ mod tests {
             Resolved::Addresses(vec![SocketAddr::from(([192, 0, 2, 3], 6969))])
         );
         assert_eq!(*path.0.lock().unwrap(), ["tracker.test"]);
+    }
+
+    // A leg whose TCP share is held by others and whose datagram sockets
+    // are all taken.
+    struct Held(Arc<()>);
+
+    impl SocketFactory for Held {
+        // The leg reaches no I2P.
+        fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+            None
+        }
+        fn tcp_room(&self) -> TcpRoom {
+            TcpRoom::Crowded(weaver_torrent::network::TcpWant::new(self.0.clone()))
+        }
+        fn datagram_room(&self) -> bool {
+            false
+        }
+        fn connect_tcp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
+            Box::pin(async { Err(io::Error::other("no dial in this test")) })
+        }
+        fn listen_tcp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
+            Box::pin(async { Err(io::Error::other("no listener in this test")) })
+        }
+        fn bind_udp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+            Box::pin(async { Err(io::Error::other("no socket in this test")) })
+        }
+    }
+
+    // The test session looks at its leg's shares as any session does: a
+    // TCP dial finds the room the leg finds, with the leg's want, and no
+    // datagram socket is bound past the leg's share.
+    #[test]
+    fn a_probe_takes_its_legs_shares() {
+        let want = Arc::new(());
+        let sockets = ProbeSockets::new(Arc::new(Held(want.clone())), Arc::new(Watched::new()));
+        let room = sockets.tcp_room();
+        assert!(matches!(room, TcpRoom::Crowded(_)), "{room:?}");
+        // Held by the test, the leg and the want the look handed out.
+        assert_eq!(Arc::strong_count(&want), 3);
+        drop(room);
+        assert_eq!(Arc::strong_count(&want), 2);
+        assert!(!sockets.datagram_room());
+    }
+
+    // An I2P leg: its endpoint, its peer listener and its routing answers,
+    // each told apart from what a factory answers by default, and no
+    // clearnet socket at all.
+    struct I2pOnly {
+        endpoint: Arc<dyn I2pLeg>,
+    }
+
+    struct Endpoint;
+
+    #[async_trait::async_trait]
+    impl I2pLeg for Endpoint {
+        fn session_state(&self) -> watch::Receiver<weaver_tunnel::i2p::SessionState> {
+            watch::channel(weaver_tunnel::i2p::SessionState::Down).1
+        }
+        fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+            weaver_tunnel::i2p::session::Capabilities::default()
+        }
+        async fn open(
+            &self,
+            _: weaver_tunnel::i2p::Peer<'_>,
+            _: u16,
+            _: weaver_tunnel::i2p::session::Caller,
+            _: weaver_tunnel::i2p::session::FirstBytes<'_>,
+        ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+            Err(weaver_tunnel::pipe::DialError::I2p(
+                weaver_tunnel::i2p::session::Fault::NoSession(
+                    weaver_tunnel::i2p::session::NoSessionCause::NotOpened,
+                ),
+            ))
+        }
+        async fn listen(
+            &self,
+        ) -> Result<Box<dyn weaver_tunnel::pipe::InboundListener>, weaver_tunnel::TunnelError>
+        {
+            std::future::pending().await
+        }
+        async fn bind_datagrams(
+            &self,
+            _port: u16,
+            _takes: weaver_tunnel::i2p::session::DatagramKinds,
+        ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, weaver_tunnel::pipe::DialError>
+        {
+            Err(weaver_tunnel::i2p::unsupported_datagrams())
+        }
+    }
+
+    const NO_CLEARNET: &str = "an I2P leg has no clearnet socket";
+
+    impl SocketFactory for I2pOnly {
+        fn connect_tcp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
+            Box::pin(async { Err(io::Error::other(NO_CLEARNET)) })
+        }
+        fn listen_tcp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
+            Box::pin(async { Err(io::Error::other(NO_CLEARNET)) })
+        }
+        fn listen_peers_tcp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
+            Box::pin(async { Err(io::Error::other("the forwarded listener")) })
+        }
+        fn bind_udp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+            Box::pin(async { Err(io::Error::other(NO_CLEARNET)) })
+        }
+        fn source_toward(&self, _: SocketAddr) -> Option<io::Result<IpAddr>> {
+            Some(Err(io::Error::other(NO_CLEARNET)))
+        }
+        fn ipv6_sources(&self) -> Option<io::Result<weaver_torrent::Ipv6Sources>> {
+            Some(Err(io::Error::other(NO_CLEARNET)))
+        }
+        fn gateway_socket<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+            Box::pin(async { Err(io::Error::other(NO_CLEARNET)) })
+        }
+        fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+            Some(self.endpoint.clone())
+        }
+    }
+
+    // A test session on an I2P leg gets the leg's own endpoint and each of
+    // the leg's answers, never a socket or a route of a factory's default.
+    #[tokio::test]
+    async fn a_probe_on_an_i2p_leg_gets_the_legs_endpoint_and_no_clearnet_socket() {
+        let endpoint: Arc<dyn I2pLeg> = Arc::new(Endpoint);
+        let sockets = ProbeSockets::new(
+            Arc::new(I2pOnly {
+                endpoint: endpoint.clone(),
+            }),
+            Arc::new(Watched::new()),
+        );
+        assert!(Arc::ptr_eq(&sockets.i2p().unwrap(), &endpoint));
+        let any = SocketAddr::from(([0, 0, 0, 0], 0));
+        fn error<T>(result: io::Result<T>) -> String {
+            result.err().unwrap().to_string()
+        }
+        assert_eq!(
+            error(sockets.listen_peers_tcp(any).await),
+            "the forwarded listener"
+        );
+        assert_eq!(error(sockets.connect_tcp(any).await), NO_CLEARNET);
+        assert_eq!(error(sockets.listen_tcp(any).await), NO_CLEARNET);
+        assert_eq!(error(sockets.bind_udp(any).await), NO_CLEARNET);
+        assert_eq!(error(sockets.bind_utp(any, 1 << 20).await), NO_CLEARNET);
+        assert_eq!(error(sockets.gateway_socket(any).await), NO_CLEARNET);
+        assert_eq!(error(sockets.source_toward(any).unwrap()), NO_CLEARNET);
+        assert_eq!(error(sockets.ipv6_sources().unwrap()), NO_CLEARNET);
     }
 
     // A peer the leg's listener takes in is counted, whichever sockets the

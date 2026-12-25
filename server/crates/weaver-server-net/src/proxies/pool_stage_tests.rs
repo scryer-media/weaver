@@ -3,6 +3,7 @@
 
 use super::*;
 use tokio::sync::{Semaphore, mpsc};
+use weaver_nntp::candidate_plan::CandidateState;
 use weaver_tunnel::{
     bridge::ConnectionOutcome,
     pipe::{DialPath, DialedStream, Purpose},
@@ -31,6 +32,9 @@ struct Fixture {
 }
 #[async_trait::async_trait]
 impl Dialer for Fixture {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, _: &Purpose) -> Result<(), Vec<Arc<Notify>>> {
         let pool = self
             .pool
@@ -54,9 +58,9 @@ impl Dialer for Fixture {
     async fn prepare(&self) -> Result<(), DialError> {
         self.prepared.fetch_add(1, Ordering::SeqCst);
         if self.fatal.load(Ordering::SeqCst) {
-            return Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-                "refused".into(),
-            )));
+            return Err(DialError::Fatal(
+                weaver_tunnel::HopFault::Above("refused".into()).engine(),
+            ));
         }
         Ok(())
     }
@@ -83,6 +87,7 @@ impl Dialer for Fixture {
             peer: Some("127.0.0.1:119".parse().unwrap()),
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -435,10 +440,13 @@ async fn removing_a_member_closes_its_connections_with_the_members_lock_released
 struct FatalMember;
 #[async_trait::async_trait]
 impl Dialer for FatalMember {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn prepare(&self) -> Result<(), DialError> {
-        Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-            "trust rejected".into(),
-        )))
+        Err(DialError::Fatal(
+            weaver_tunnel::HopFault::Above("trust rejected".into()).engine(),
+        ))
     }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         panic!("fatal preflight must stop channel opens")
@@ -550,6 +558,9 @@ async fn hung_preparation_is_bounded_and_other_member_can_win() {
     struct Hung(tokio::sync::mpsc::UnboundedSender<()>);
     #[async_trait::async_trait]
     impl Dialer for Hung {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn prepare(&self) -> Result<(), DialError> {
             self.0.send(()).unwrap();
             std::future::pending().await
@@ -703,10 +714,13 @@ async fn a_member_no_session_opens_on_is_passed_over_while_another_is_up() {
 
     one.opened(false);
     assert_eq!(
-        pool.member_down(1).as_deref(),
+        pool.member_down(1).map(|down| down.to_string()).as_deref(),
         Some("proxy 1 opened no session 2 times in a row")
     );
-    assert_eq!(failures(&pool, 1), (SUSPECT_AFTER_FAILURES, "SUSPECT"));
+    assert_eq!(
+        failures(&pool, 1),
+        (SUSPECT_AFTER_FAILURES, CandidateState::Suspect)
+    );
     assert_eq!(pool.member_down(2), None);
 
     // With no other member to go to, each stays up.
@@ -723,7 +737,7 @@ async fn a_member_no_session_opens_on_is_passed_over_while_another_is_up() {
     assert!(pool.members_down().is_empty());
 }
 
-fn plan_state(pool: &PoolStage, id: u32) -> (u32, &'static str) {
+fn plan_state(pool: &PoolStage, id: u32) -> (u32, CandidateState) {
     pool.snapshot()
         .0
         .candidates
@@ -750,12 +764,15 @@ async fn a_member_passed_over_for_failed_opens_is_tried_again_after_the_replan_i
     assert_eq!(pool.members_down().keys().copied().collect::<Vec<_>>(), [1]);
     tokio::time::advance(Duration::from_millis(1)).await;
     assert!(pool.members_down().is_empty(), "due to be tried again");
-    assert_eq!(plan_state(&pool, 1), (SUSPECT_AFTER_FAILURES, "SUSPECT"));
+    assert_eq!(
+        plan_state(&pool, 1),
+        (SUSPECT_AFTER_FAILURES, CandidateState::Suspect)
+    );
 
     // The try fails: passed over for another interval from that failure.
     one.opened(false);
     assert_eq!(
-        pool.member_down(1).as_deref(),
+        pool.member_down(1).map(|down| down.to_string()).as_deref(),
         Some("proxy 1 opened no session 3 times in a row")
     );
     tokio::time::advance(interval).await;
@@ -765,7 +782,7 @@ async fn a_member_passed_over_for_failed_opens_is_tried_again_after_the_replan_i
     one.opened(true);
     assert!(pool.members_down().is_empty());
     assert_eq!(plan_state(&pool, 1).0, 0);
-    assert_ne!(plan_state(&pool, 1).1, "SUSPECT");
+    assert_ne!(plan_state(&pool, 1).1, CandidateState::Suspect);
 }
 
 // A member whose proxy an edit replaced is a proxy nothing has tried: the
@@ -780,7 +797,10 @@ async fn a_member_an_edit_replaced_starts_untried() {
     one.opened(false);
     one.opened(false);
     two.opened(false);
-    assert_eq!(plan_state(&pool, 1), (SUSPECT_AFTER_FAILURES, "SUSPECT"));
+    assert_eq!(
+        plan_state(&pool, 1),
+        (SUSPECT_AFTER_FAILURES, CandidateState::Suspect)
+    );
     assert!(pool.member_down(1).is_some());
 
     let replacement = fixture(1, opened);
@@ -788,7 +808,7 @@ async fn a_member_an_edit_replaced_starts_untried() {
         (1, replacement as Arc<dyn Dialer>),
         (2, members[1].clone() as Arc<dyn Dialer>),
     ]);
-    assert_eq!(plan_state(&pool, 1), (0, "UNMEASURED"));
+    assert_eq!(plan_state(&pool, 1), (0, CandidateState::Unmeasured));
     assert_eq!(pool.member_down(1), None);
     assert_eq!(
         plan_state(&pool, 2).0,

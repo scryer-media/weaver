@@ -12,7 +12,7 @@
 // says nothing either way.
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_set, par3_set, payload, run};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // Text a person reads: no recovery format opens on it.
 fn notes(len: usize) -> Vec<u8> {

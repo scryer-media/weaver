@@ -6,6 +6,7 @@
 // lasting effects runs only on a second call that carries the
 // `confirm_token` the first call returned; see `crate::http::mcp::confirm`.
 
+use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
@@ -14,10 +15,26 @@ use super::{
     Arguments, ToolContext, ToolEntry, ToolFuture, coded_error_with, error_entry, execute,
     invalid_argument, tool,
 };
-use crate::http::graphql::refusal;
 use crate::http::mcp::catalog::{Operation, OperationKind};
 use crate::http::mcp::confirm::{self, CONFIRM_TTL, Redemption, TOKEN_CHARS};
+use crate::http::mcp::reason::ToolReason;
 use crate::http::mcp::server::{graphql_value, json_error, json_result, text_result};
+use weaver_server_api::refusal_code::RefusalCode;
+
+// What a run tool's answer says of a call that has not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolStatus {
+    // A lasting mutation waits for the operator's yes.
+    ConfirmationRequired,
+}
+
+impl ToolStatus {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConfirmationRequired => "confirmation_required",
+        }
+    }
+}
 
 fn schema(confirmable: bool) -> Value {
     let mut properties = json!({
@@ -82,15 +99,15 @@ fn run(context: ToolContext, mut arguments: Arguments, expected: OperationKind) 
             let mut facts = Map::new();
             facts.insert("tool".into(), json!(operation.kind.tool()));
             return Ok(coded_error_with(
-                "INVALID_INPUT",
-                refusal::MCP_OPERATION_KIND_MISMATCH,
+                RefusalCode::InvalidInput,
+                ToolReason::OperationKindMismatch,
                 "This operation runs through the other run tool.",
                 facts,
             ));
         }
         if confirm::needs_confirmation(operation)
             && let Some(refused) =
-                confirm_or_refuse(&context, operation, variables.as_ref(), confirm_token)
+                confirm_or_refuse(&context, operation, variables.as_ref(), confirm_token)?
         {
             return Ok(refused);
         }
@@ -112,32 +129,36 @@ fn confirm_or_refuse(
     operation: &Operation,
     variables: Option<&Value>,
     token: Option<String>,
-) -> Option<CallToolResult> {
+) -> Result<Option<CallToolResult>, ErrorData> {
     let key = &context.caller.key;
     let binding = confirm::binding(operation, variables);
     let Some(token) = token else {
-        let token = context.confirmations.issue(key, binding);
+        let token = context.confirmations.issue(key, binding).map_err(|_| {
+            ErrorData::internal_error("could not generate a confirmation token", None)
+        })?;
         tracing::info!(operation = %operation.name, "MCP mutation awaiting confirmation");
-        return Some(confirmation_request(operation, variables, token, context));
+        return Ok(Some(confirmation_request(
+            operation, variables, token, context,
+        )));
     };
-    match context.confirmations.redeem(&token, key, binding) {
+    Ok(match context.confirmations.redeem(&token, key, binding) {
         Redemption::Accepted => {
             tracing::info!(operation = %operation.name, "MCP mutation confirmed");
             None
         }
         Redemption::Unknown => Some(coded_error_with(
-            "INVALID_INPUT",
-            refusal::MCP_CONFIRMATION_UNKNOWN,
+            RefusalCode::InvalidInput,
+            ToolReason::ConfirmationUnknown,
             "This confirmation is unknown, expired or used; call again without it for a new one.",
             Map::new(),
         )),
         Redemption::Mismatch => Some(coded_error_with(
-            "INVALID_INPUT",
-            refusal::MCP_CONFIRMATION_MISMATCH,
+            RefusalCode::InvalidInput,
+            ToolReason::ConfirmationMismatch,
             "This confirmation was for a different call and is now spent; confirm the changed call again.",
             Map::new(),
         )),
-    }
+    })
 }
 
 // What the operator approves: the operation, its purpose from the skill and
@@ -165,7 +186,7 @@ fn confirmation_request(
         }
     }
     json_result(json!({
-        "status": "confirmation_required",
+        "status": ToolStatus::ConfirmationRequired.as_str(),
         "applied": false,
         "summary": summary,
         "confirm_token": token,
@@ -191,8 +212,8 @@ fn capped(value: Value, failed: bool, max_bytes: usize, kind: OperationKind) -> 
     }
     let message = "The result is too large; narrow it with paging or filter variables.";
     let too_large = error_entry(
-        "PAYLOAD_TOO_LARGE",
-        refusal::MCP_RESULT_TOO_LARGE,
+        RefusalCode::PayloadTooLarge,
+        ToolReason::ResultTooLarge,
         message,
         facts,
     );
@@ -238,7 +259,7 @@ mod tests {
         assert_eq!(query.is_error, Some(true));
         let content = parsed(&query);
         let error = &content["errors"][0];
-        assert_eq!(error["reason"], refusal::MCP_RESULT_TOO_LARGE);
+        assert_eq!(error["reason"], ToolReason::ResultTooLarge.as_str());
         assert_eq!(error["max_bytes"], 100);
         assert!(error["result_bytes"].as_u64().unwrap() > 200);
         assert!(error.get("applied").is_none());
@@ -261,7 +282,7 @@ mod tests {
         assert_eq!(content["errors"][0]["code"], "FIXTURE");
         assert_eq!(
             content["errors"][1]["reason"],
-            refusal::MCP_RESULT_TOO_LARGE
+            ToolReason::ResultTooLarge.as_str()
         );
         assert_eq!(content["errors"][1]["applied"], true);
 

@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type MouseEvent,
 } from "react";
 import { useMutation, useQuery, type CombinedError } from "urql";
@@ -23,12 +22,14 @@ import {
   REAPPLY_SCRIPT_HEADER_MUTATION,
   REORDER_SCRIPT_INSTANCES_MUTATION,
   SCRIPT_INSTANCES_QUERY,
+  SERVER_PLATFORM_QUERY,
   SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION,
   SET_POST_PROCESSING_SETTINGS_MUTATION,
   SET_UP_SCRIPT_FROM_HEADER_MUTATION,
   UPDATE_SCRIPT_INSTANCE_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
+import { refusalMessage } from "@/lib/refusal";
 import { Square } from "../../../components/chrome";
 import { settingsIds, testIds } from "@/next/testids";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -42,18 +43,41 @@ import { Cell } from "../../../components/rows";
 import { EM_DASH } from "../../../data/format";
 import { WV } from "../../../data/palette";
 import {
+  CONCURRENCY_MAX,
+  interpreterForm,
+  requiredSettingsInput,
+  type ExecutionLimits,
+  type InterpreterForm,
+  type SavedInterpreters,
+} from "../../../data/post-processing-settings";
+import {
   categoryScoped,
   formatTimeout,
   groupInstances,
   inputFromInstance,
+  readInstance,
+  readScript,
   reorderedIds,
   triggerTitle,
+  type AnsweredInstance,
+  type AnsweredScript,
   type DiscoveredScript,
   type InstanceGroup,
   type ScriptInstance,
 } from "../../../data/script-instances";
-import { PathField } from "../../../features/DirectoryBrowserDialog";
-import { useTouchLayout } from "../../../components/use-touch-layout";
+import {
+  needsPasswordCheck,
+  usePasswordCheck,
+  type CheckedOutcome,
+} from "../../../features/PasswordCheckDialog";
+import {
+  ScriptDirectoryConfirm,
+  ScriptDirectoryField,
+} from "../../../features/ScriptDirectory";
+import {
+  InterpreterField,
+  useScriptRuntimes,
+} from "../../../features/ScriptRuntimes";
 import { countLabel } from "../../../i18n/labels";
 import {
   PanelControls,
@@ -84,33 +108,25 @@ import { jobIds } from "@/next/testids";
 /** When the instances that are not narrowed to a category run. */
 type GlobalScriptsRun = "ALWAYS" | "ONLY_WITHOUT_CATEGORY_SCRIPTS";
 
-interface PostProcessingSettings extends EventScriptOptions {
+interface PostProcessingSettings
+  extends EventScriptOptions, ExecutionLimits, SavedInterpreters {
   scriptDirectory: string;
-  executionEnabled: boolean;
-  concurrency: number;
-  terminationGraceSeconds: number;
-  pythonInterpreter?: string | null;
-  powershellInterpreter?: string | null;
-  batchInterpreter?: string | null;
-  goInterpreter?: string | null;
   unacceptableExtensions: string[];
   strictSecurityRefusesExecution: boolean;
   globalScriptsRun: GlobalScriptsRun;
+  confineScripts: boolean;
+  requireConfinement: boolean;
+  confinementPaths: string[];
 }
 
-interface ExecutionForm extends EventScriptOptions {
-  executionEnabled: boolean;
+interface ExecutionForm
+  extends EventScriptOptions, ExecutionLimits, InterpreterForm {
   globalScriptsRun: GlobalScriptsRun;
-  concurrency: number;
-  terminationGraceSeconds: number;
-  pythonInterpreter: string;
-  powershellInterpreter: string;
-  batchInterpreter: string;
-  goInterpreter: string;
+  confineScripts: boolean;
+  requireConfinement: boolean;
+  /** One folder to a line. */
+  confinementPaths: string;
 }
-
-/** The daemon runs between 1 and 128 scripts at once. */
-const CONCURRENCY_MAX = 128;
 
 const DEFAULTS: ExecutionForm = {
   ...eventScriptDefaults,
@@ -118,11 +134,19 @@ const DEFAULTS: ExecutionForm = {
   globalScriptsRun: "ALWAYS",
   concurrency: 32,
   terminationGraceSeconds: 10,
-  pythonInterpreter: "",
-  powershellInterpreter: "",
-  batchInterpreter: "",
-  goInterpreter: "",
+  ...interpreterForm({}),
+  confineScripts: true,
+  requireConfinement: false,
+  confinementPaths: "",
 };
+
+/** The folders in the form's text, one to a line. */
+function folderLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+}
 
 function errorText(error: CombinedError): string {
   return error.graphQLErrors[0]?.message ?? error.message;
@@ -139,12 +163,18 @@ export function ScriptConfigurationPanel() {
     query: POST_PROCESSING_SETTINGS_QUERY,
     requestPolicy: "cache-and-network",
   });
+  const [{ data: server }] = useQuery<{
+    platformNetworking: { platform: string };
+  }>({ query: SERVER_PLATFORM_QUERY });
   const [saveState, saveSettings] = useMutation(
     SET_POST_PROCESSING_SETTINGS_MUTATION,
   );
   const [directoryState, saveDirectory] = useMutation(
     SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION,
   );
+
+  const runtimes = useScriptRuntimes();
+  const passwordCheck = usePasswordCheck();
 
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -162,10 +192,10 @@ export function ScriptConfigurationPanel() {
             ...eventScriptOptions(settings),
             concurrency: settings.concurrency,
             terminationGraceSeconds: settings.terminationGraceSeconds,
-            pythonInterpreter: settings.pythonInterpreter ?? "",
-            powershellInterpreter: settings.powershellInterpreter ?? "",
-            batchInterpreter: settings.batchInterpreter ?? "",
-            goInterpreter: settings.goInterpreter ?? "",
+            ...interpreterForm(settings),
+            confineScripts: settings.confineScripts,
+            requireConfinement: settings.requireConfinement,
+            confinementPaths: settings.confinementPaths.join("\n"),
           }
         : DEFAULTS,
     [settings],
@@ -192,20 +222,15 @@ export function ScriptConfigurationPanel() {
       void saveSettings({
         input: {
           ...eventScriptOptions(values),
-          executionEnabled: values.executionEnabled,
+          ...requiredSettingsInput(values),
           globalScriptsRun: values.globalScriptsRun,
-          concurrency: Math.min(
-            CONCURRENCY_MAX,
-            Math.max(1, Math.round(values.concurrency || 1)),
-          ),
-          terminationGraceSeconds: Math.max(
-            0,
-            Math.round(values.terminationGraceSeconds || 0),
-          ),
-          pythonInterpreter: values.pythonInterpreter.trim() || null,
-          powershellInterpreter: values.powershellInterpreter.trim() || null,
-          batchInterpreter: values.batchInterpreter.trim() || null,
-          goInterpreter: values.goInterpreter.trim() || null,
+          confineScripts: values.confineScripts,
+          requireConfinement: values.requireConfinement,
+          // Sent only when edited, so saving another setting never has the
+          // kept folders checked again.
+          ...(values.confinementPaths === source.confinementPaths
+            ? {}
+            : { confinementPaths: folderLines(values.confinementPaths) }),
         },
       }).then((result) => {
         if (result.error) {
@@ -221,18 +246,23 @@ export function ScriptConfigurationPanel() {
 
   const scriptDirectory = directory ?? settings?.scriptDirectory ?? "";
 
+  const sendDirectory = async (value: string): Promise<CheckedOutcome> => {
+    setError(null);
+    const result = await saveDirectory({ directory: value });
+    if (result.error) {
+      setError(refusalMessage(t, result.error));
+      return needsPasswordCheck(result.error) ? "password" : "done";
+    }
+    setDirectory(null);
+    setStatus(t("next.postProcessing.directorySaved"));
+    void reexecute({ requestPolicy: "network-only" });
+    return "done";
+  };
+
   const applyDirectory = () => {
     setConfirmDirectory(false);
-    setError(null);
-    void saveDirectory({ directory: scriptDirectory.trim() }).then((result) => {
-      if (result.error) {
-        setError(errorText(result.error));
-        return;
-      }
-      setDirectory(null);
-      setStatus(t("next.postProcessing.directorySaved"));
-      void reexecute({ requestPolicy: "network-only" });
-    });
+    const value = scriptDirectory.trim();
+    void passwordCheck.run(() => sendDirectory(value));
   };
 
   const blocks: SettingsBlock[] = [
@@ -247,7 +277,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "executionEnabled",
           label: t("next.postProcessing.runScripts"),
-          help: t("next.postProcessing.runScriptsHelp"),
           control: {
             kind: "toggle",
             value: values.executionEnabled,
@@ -257,7 +286,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "globalScriptsRun",
           label: t("next.postProcessing.globalScriptsRun"),
-          help: t("next.postProcessing.globalScriptsRunHelp"),
           control: {
             kind: "select",
             value: values.globalScriptsRun,
@@ -276,7 +304,6 @@ export function ScriptConfigurationPanel() {
         {
           id: "concurrency",
           label: t("next.postProcessing.concurrency"),
-          help: t("next.postProcessing.concurrencyHelp"),
           control: {
             kind: "number",
             value: values.concurrency,
@@ -299,23 +326,82 @@ export function ScriptConfigurationPanel() {
         },
       ],
     },
+    // Only Linux can sandbox a script.
+    ...(server?.platformNetworking.platform === "linux"
+      ? [
+          {
+            kind: "section",
+            id: "sandbox",
+            title: t("next.postProcessing.sandbox"),
+            fields: [
+              {
+                id: "confineScripts",
+                label: t("next.postProcessing.sandboxScripts"),
+                control: {
+                  kind: "toggle",
+                  value: values.confineScripts,
+                  // A sandbox that is off cannot be required.
+                  onChange: (next) =>
+                    patch(
+                      next
+                        ? { confineScripts: true }
+                        : { confineScripts: false, requireConfinement: false },
+                    ),
+                },
+              },
+              {
+                id: "requireConfinement",
+                label: t("next.postProcessing.requireSandbox"),
+                control: {
+                  kind: "toggle",
+                  value: values.requireConfinement,
+                  disabled: !values.confineScripts,
+                  onChange: (next) => patch({ requireConfinement: next }),
+                },
+              },
+              {
+                id: "confinementPaths",
+                label: t("next.postProcessing.sandboxFolders"),
+                keywords: values.confinementPaths,
+                control: {
+                  kind: "textarea",
+                  value: values.confinementPaths,
+                  disabled: !values.confineScripts,
+                  rows: 3,
+                  onChange: (next) => patch({ confinementPaths: next }),
+                },
+              },
+            ],
+          } satisfies SettingsBlock,
+        ]
+      : []),
     eventScriptSection(t, values, patch, source),
     {
       kind: "section",
       id: "interpreters",
       title: t("next.postProcessing.interpreters"),
-      noteIsHelp: true,
-      note: t("next.postProcessing.interpretersNote"),
       fields: [
         {
           id: "pythonInterpreter",
           label: "Python",
           keywords: values.pythonInterpreter,
           control: {
-            kind: "text",
-            value: values.pythonInterpreter,
-            placeholder: "/usr/bin/python3",
-            onChange: (next) => patch({ pythonInterpreter: next }),
+            kind: "custom",
+            summary:
+              values.pythonInterpreter ||
+              runtimes.summary("PYTHON") ||
+              "/usr/bin/python3",
+            control: (
+              <InterpreterField
+                id="pythonInterpreter"
+                label="Python"
+                value={values.pythonInterpreter}
+                placeholder="/usr/bin/python3"
+                onChange={(next) => patch({ pythonInterpreter: next })}
+                runtime="PYTHON"
+                control={runtimes}
+              />
+            ),
           },
         },
         {
@@ -345,10 +431,22 @@ export function ScriptConfigurationPanel() {
           label: "Go",
           keywords: values.goInterpreter,
           control: {
-            kind: "text",
-            value: values.goInterpreter,
-            placeholder: "/usr/local/go/bin/go",
-            onChange: (next) => patch({ goInterpreter: next }),
+            kind: "custom",
+            summary:
+              values.goInterpreter ||
+              runtimes.summary("GO") ||
+              "/usr/local/go/bin/go",
+            control: (
+              <InterpreterField
+                id="goInterpreter"
+                label="Go"
+                value={values.goInterpreter}
+                placeholder="/usr/local/go/bin/go"
+                onChange={(next) => patch({ goInterpreter: next })}
+                runtime="GO"
+                control={runtimes}
+              />
+            ),
           },
         },
       ],
@@ -357,39 +455,23 @@ export function ScriptConfigurationPanel() {
       kind: "section",
       id: "directory",
       title: t("next.postProcessing.directory"),
-      noteIsHelp: true,
-      note: t("next.postProcessing.directoryNote"),
       fields: [
         {
           id: "scriptDirectory",
           label: t("next.postProcessing.directoryLabel"),
-          help: t("next.postProcessing.directoryHelp"),
           keywords: scriptDirectory,
           control: {
             kind: "custom",
             summary: scriptDirectory,
             control: (
-              <div
-                data-testid={jobIds.scriptDirectory}
-                className="flex min-w-0 flex-wrap items-center gap-3"
-              >
-                <PathField
-                  label={t("next.postProcessing.directory")}
-                  value={scriptDirectory}
-                  className="w-[360px] max-w-full"
-                  onChange={setDirectory}
-                />
-                <SecondaryButton
-                  icon="changeFolder"
-                  disabled={
-                    directoryState.fetching ||
-                    scriptDirectory.trim() === (settings?.scriptDirectory ?? "")
-                  }
-                  onClick={() => setConfirmDirectory(true)}
-                >
-                  {t("next.postProcessing.change")}
-                </SecondaryButton>
-              </div>
+              <ScriptDirectoryField
+                value={scriptDirectory}
+                saved={settings?.scriptDirectory ?? ""}
+                busy={directoryState.fetching}
+                onChange={setDirectory}
+                onApply={() => setConfirmDirectory(true)}
+                testId={jobIds.scriptDirectory}
+              />
             ),
           },
         },
@@ -401,16 +483,14 @@ export function ScriptConfigurationPanel() {
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
 
-      <ConfirmDialog
+      <ScriptDirectoryConfirm
         open={confirmDirectory}
-        title={t("next.postProcessing.changeDirTitle")}
-        note={scriptDirectory}
+        directory={scriptDirectory}
         busy={directoryState.fetching}
-        confirmLabel={t("next.postProcessing.changeDirConfirm")}
-        body={t("next.postProcessing.changeDirBody")}
         onConfirm={applyDirectory}
         onDismiss={() => setConfirmDirectory(false)}
       />
+      {passwordCheck.dialog}
     </>
   );
 }
@@ -422,13 +502,13 @@ interface InstancesData {
     scriptDirectory: string;
     globalScriptsRun: GlobalScriptsRun;
   };
-  scriptInstances: ScriptInstance[];
+  scriptInstances: AnsweredInstance[];
   categories: { id: number; name: string }[];
 }
 
 interface DiscoveredData {
   discoveredScripts: {
-    scripts: DiscoveredScript[];
+    scripts: AnsweredScript[];
     problems: { name: string; message: string }[];
   };
 }
@@ -475,7 +555,6 @@ function RowAction({
  */
 export function ScriptListPanel() {
   const t = useTranslate();
-  const touch = useTouchLayout();
   const [{ data, fetching, error: instancesError }, reloadInstances] =
     useQuery<InstancesData>({
       query: SCRIPT_INSTANCES_QUERY,
@@ -489,10 +568,10 @@ export function ScriptListPanel() {
   const [, updateInstance] = useMutation(UPDATE_SCRIPT_INSTANCE_MUTATION);
   const [, deleteInstance] = useMutation(DELETE_SCRIPT_INSTANCE_MUTATION);
   const [, reorderInstances] = useMutation<{
-    reorderScriptInstances: ScriptInstance[];
+    reorderScriptInstances: AnsweredInstance[];
   }>(REORDER_SCRIPT_INSTANCES_MUTATION);
   const [, setUpFromHeader] = useMutation<{
-    setUpScriptFromHeader: ScriptInstance[];
+    setUpScriptFromHeader: AnsweredInstance[];
   }>(SET_UP_SCRIPT_FROM_HEADER_MUTATION);
   const [, reapplyHeader] = useMutation(REAPPLY_SCRIPT_HEADER_MUTATION);
 
@@ -515,7 +594,10 @@ export function ScriptListPanel() {
     value: ScriptInstance[];
   } | null>(null);
 
-  const fetched = data?.scriptInstances;
+  const fetched = useMemo(
+    () => data?.scriptInstances.map(readInstance),
+    [data?.scriptInstances],
+  );
   // The list as last read, for an answer that lands after a newer read than the one it was asked under.
   const fetchedRef = useRef(fetched);
   useLayoutEffect(() => {
@@ -525,7 +607,10 @@ export function ScriptListPanel() {
     reordered && reordered.base === fetched
       ? reordered.value
       : (fetched ?? NO_INSTANCES);
-  const scripts = discovered?.discoveredScripts.scripts ?? NO_SCRIPTS;
+  const scripts = useMemo(
+    () => discovered?.discoveredScripts.scripts.map(readScript) ?? NO_SCRIPTS,
+    [discovered?.discoveredScripts.scripts],
+  );
   const problems = discovered?.discoveredScripts.problems ?? [];
   const categories = useMemo(
     () =>
@@ -575,7 +660,7 @@ export function ScriptListPanel() {
       if (result.data) {
         setReordered({
           base: fetchedRef.current,
-          value: result.data.reorderScriptInstances,
+          value: result.data.reorderScriptInstances.map(readInstance),
         });
       }
     }
@@ -644,7 +729,6 @@ export function ScriptListPanel() {
   // A control inside a row acts for itself; the row under it must not open as well.
   const own = {
     onClick: (event: MouseEvent) => event.stopPropagation(),
-    onKeyDown: (event: KeyboardEvent) => event.stopPropagation(),
   };
 
   const instanceRow = (
@@ -868,26 +952,12 @@ export function ScriptListPanel() {
     };
   };
 
-  // The feed group's note explains, so the touch layout leaves it out.
-  const groupNote = (group: InstanceGroup): string | undefined =>
-    group.trigger === "FEED" && !touch
-      ? t("next.postProcessing.feedGroupNote")
-      : undefined;
-
   const blocks: SettingsBlock[] = [
     {
       kind: "table",
       id: "instances",
       title: t("next.postProcessing.instances"),
       touchCards: true,
-      noteIsHelp: true,
-      // Which of the two holds is a setting, so the note says the one in force.
-      note: t(
-        data?.postProcessingSettings.globalScriptsRun ===
-          "ONLY_WITHOUT_CATEGORY_SCRIPTS"
-          ? "next.postProcessing.instancesNoteOnlyWithout"
-          : "next.postProcessing.instancesNote",
-      ),
       columns:
         "minmax(150px, 1.3fr) minmax(100px, 1fr) minmax(84px, 0.9fr) 136px 76px 72px 172px",
       columnsSm:
@@ -916,7 +986,6 @@ export function ScriptListPanel() {
       groups: groups.map((group) => ({
         id: group.id,
         title: triggerTitle(t, group.trigger, group.queueEvent),
-        note: groupNote(group),
         rows: group.instances.map((instance, index) =>
           instanceRow(group, instance, index),
         ),

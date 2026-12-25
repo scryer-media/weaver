@@ -609,6 +609,7 @@ fn outputs_page_is_the_window(db: &Database) {
     use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
     let job_id = JobId(1);
     let record = TorrentRecord {
+        cross_seed: None,
         unpack_in_force: None,
         unpack_over: false,
         unpack_end: None,
@@ -680,9 +681,13 @@ fn outputs_page_is_the_window(db: &Database) {
 
 fn picks_are_the_walk_of_every_record(db: &Database) {
     use crate::schema_migrations::torrent_private_v126::tiny_metainfo;
+    use crate::torrents::model::{CrossSeed, CrossSeedOrigin, LinkKind};
     use crate::torrents::service::metainfo_is_private;
     const SEEDED: u64 = 3000;
     let category = |id: u32, name: &str| CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         id,
         name: name.into(),
@@ -715,7 +720,20 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
         v2[..8].copy_from_slice(&job_id.to_be_bytes());
         v2[31] = 7;
         let v2_only = job_id.is_multiple_of(7);
+        // One in four is a cross-seed a feed asked for, one the operator's.
+        let origin = match job_id % 4 {
+            1 => Some(CrossSeedOrigin::Feed),
+            3 => Some(CrossSeedOrigin::Operator),
+            _ => None,
+        };
         let record = TorrentRecord {
+            cross_seed: origin.map(|origin| CrossSeed {
+                source: None,
+                link: Some(LinkKind::Cloned),
+                origin: Some(origin),
+                origin_id: None,
+                linked_files: None,
+            }),
             unpack_in_force: None,
             unpack_over: false,
             unpack_end: None,
@@ -798,6 +816,41 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             ),
         ]
     };
+    // A category's own filter leaves out what a feed made in it, and the
+    // name it is reported under brings back that and nothing else.
+    let origins = |name| -> std::collections::HashSet<Option<CrossSeedOrigin>> {
+        Pick {
+            category: Some(CategoryPick::WithSubcategories(name)),
+            ..Pick::default()
+        }
+        .paged(&settings, &live, Window::Every)
+        .iter()
+        .map(|job_id| {
+            live[job_id]
+                .record
+                .cross_seed
+                .as_ref()
+                .and_then(|placed| placed.origin)
+        })
+        .collect()
+    };
+    assert_eq!(
+        origins("tv"),
+        std::collections::HashSet::from([None, Some(CrossSeedOrigin::Operator)])
+    );
+    assert_eq!(
+        origins("tv.cross-seed"),
+        std::collections::HashSet::from([Some(CrossSeedOrigin::Feed)])
+    );
+    // So it is with those in no category.
+    assert_eq!(
+        origins(""),
+        std::collections::HashSet::from([None, Some(CrossSeedOrigin::Operator)])
+    );
+    assert_eq!(
+        origins("cross-seed"),
+        std::collections::HashSet::from([Some(CrossSeedOrigin::Feed)])
+    );
     let mut compared = 0;
     let mut nonempty = 0;
     for hashes in [None, Some(&some[..]), Some(&many[..])] {
@@ -808,6 +861,9 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             Some(CategoryPick::WithSubcategories("tv")),
             Some(CategoryPick::WithSubcategories("")),
             Some(CategoryPick::WithSubcategories("movies")),
+            Some(CategoryPick::WithSubcategories("tv.cross-seed")),
+            Some(CategoryPick::WithSubcategories("tv/HD.cross-seed")),
+            Some(CategoryPick::WithSubcategories("Cross-Seed")),
         ] {
             for private in [None, Some(true), Some(false)] {
                 let pick = Pick {
@@ -838,8 +894,8 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             }
         }
     }
-    assert_eq!(compared, 3 * 6 * 3 * 8);
-    assert!(nonempty > compared / 3, "{nonempty} of {compared}");
+    assert_eq!(compared, 3 * 9 * 3 * 8);
+    assert!(nonempty > compared / 4, "{nonempty} of {compared}");
 }
 
 // A torrent removed whose history row waits for room is retiring: it is in

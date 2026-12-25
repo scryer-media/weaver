@@ -18,7 +18,8 @@ import type { Bandwidth, BandwidthSplitState, Egress } from "@/lib/networking";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { RecordEditor } from "../../components/RecordEditor";
 import { RecordStatus } from "../../components/cards";
-import { SecondaryButton, TextField } from "../../components/controls";
+import { Combobox } from "../../components/Combobox";
+import { SecondaryButton } from "../../components/controls";
 import { Cell } from "../../components/rows";
 import {
   SettingsBlocks,
@@ -545,7 +546,6 @@ export function EgressEditor({
     {
       id: "binding",
       label: t("next.networking.egress.binding"),
-      help: t("next.networking.egress.bindingHelp"),
       control: system
         ? { kind: "static", value: bindingLabel(t, "SYSTEM") }
         : {
@@ -612,27 +612,19 @@ export function EgressEditor({
             control: {
               kind: "custom" as const,
               control: (
-                <>
-                  <TextField
-                    label={t("next.networking.egress.sourceAddress")}
-                    list="network-source-addresses"
-                    value={editing.sourceAddress ?? ""}
-                    onChange={(sourceAddress) => patch({ sourceAddress })}
-                    className="w-[268px] max-w-full"
-                  />
-                  <datalist id="network-source-addresses">
-                    {discovered.flatMap((candidate) =>
-                      candidate.addresses.map((address) => (
-                        <option
-                          key={`${candidate.name}:${address}`}
-                          value={address}
-                        >
-                          {candidate.name}
-                        </option>
-                      )),
-                    )}
-                  </datalist>
-                </>
+                <Combobox
+                  label={t("next.networking.egress.sourceAddress")}
+                  suggestions={discovered.flatMap((candidate) =>
+                    candidate.addresses.map((address) => ({
+                      value: address,
+                      note: candidate.name,
+                    })),
+                  )}
+                  value={editing.sourceAddress ?? ""}
+                  onChange={(sourceAddress) => patch({ sourceAddress })}
+                  className="w-[268px]"
+                  testId={testIds.field("source")}
+                />
               ),
             },
           },
@@ -677,7 +669,6 @@ export function EgressEditor({
     {
       id: "enabled",
       label: t("next.networking.egress.enabled"),
-      help: system ? t("next.networking.egress.systemHelp") : undefined,
       control: {
         kind: "toggle",
         value: editing.enabled,
@@ -694,9 +685,7 @@ export function EgressEditor({
         testId={testIds.dialog("egress")}
         title={editing.id >= 0 ? editing.name : t("next.networking.egress.add")}
         note={
-          editing.id >= 0
-            ? bindingLabel(t, editing.bindingKind)
-            : t("next.networking.egress.newNote")
+          editing.id >= 0 ? bindingLabel(t, editing.bindingKind) : undefined
         }
         error={error}
         busy={busy}

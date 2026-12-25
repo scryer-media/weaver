@@ -24,7 +24,7 @@ before(async () => {
           // Keep the actual pages and urql hooks; omit unrelated application chrome.
           // Torrents on, so the pages show their torrent parts as they did before those parts asked.
           if (id.endsWith("/next/data/next-data.tsx"))
-            return 'const data = { connection: { isDisconnected: false }, torrents: "on", torrentPresence: { available: true, enabled: true, jobs: false, running: false, windingDown: false, windDown: null } }; export const useNextData = () => data; export const useNextDataSelector = (select) => select(data);';
+            return 'const data = { connection: { isDisconnected: false }, torrents: "on", scriptsOffered: true, torrentPresence: { available: true, enabled: true, jobs: false, running: false, windingDown: false, windDown: null } }; export const useNextData = () => data; export const useNextDataSelector = (select) => select(data);';
           if (id.endsWith("/next/shell/NextShell.tsx"))
             return "export const NextShell = ({header, controls, children}) => <main>{header}{controls}{children}</main>; export const RailBlock = ({children}) => <aside>{children}</aside>;";
           if (process.env.RECORD_IDENTITY_BASELINE && id.includes("/src/")) {
@@ -171,7 +171,10 @@ test(
         .click();
       await host(page).fill("held-provider.example");
       const enabled = toggle(page, "Enabled");
-      const killSwitch = toggle(page, "Kill switch");
+      const killSwitch = toggle(
+        page,
+        "Save switched off, with the kill switch on",
+      );
       const testConnection = page.getByRole("button", {
         name: "Test connection",
         exact: true,
@@ -251,7 +254,13 @@ test(
       });
       await edit(page, 3);
       await host(page).waitFor();
-      assert.equal(await toggle(page, "Kill switch").count(), 0);
+      assert.equal(
+        await toggle(
+          page,
+          "Save switched off, with the kill switch on",
+        ).count(),
+        0,
+      );
       assert.equal(await toggle(page, "Enabled").isDisabled(), false);
       const tested = (count) =>
         page.waitForFunction(
@@ -301,7 +310,10 @@ test(
         .getByLabel("URL", { exact: true })
         .fill("https://feed.example/rss");
       const enabled = toggle(page, "Enabled");
-      const killSwitch = toggle(page, "Kill switch");
+      const killSwitch = toggle(
+        page,
+        "Save switched off, with the kill switch on",
+      );
       assert.equal(await enabled.getAttribute("aria-checked"), "true");
       await killSwitch.click();
       await enabled.and(page.locator("[aria-checked='false']")).waitFor();

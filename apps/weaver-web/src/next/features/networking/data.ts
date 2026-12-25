@@ -9,14 +9,18 @@ import {
   NETWORK_FLOW_SUBSCRIPTION,
   NETWORKING_QUERY,
 } from "@/graphql/networking";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { usePageVisible } from "@/lib/page-visible";
 import {
   allocation,
   closedPath,
   directLeg,
-  isTorrentConsumer,
+  isTorrentOnlyConsumer,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
+  SHARE_DISCOVERY_CONSUMER,
   TORRENT_DEFAULT_CONSUMER,
   type ConsumerKind,
   type Egress,
@@ -48,7 +52,6 @@ export type NetworkingData = {
     sourceAddressHint: string | null;
     container: boolean;
     bridgeNetworkSuspected: boolean;
-    maxWireguardInstances: number;
     notes: string[];
   };
   servers: {
@@ -115,17 +118,23 @@ export const defaultRoute = (): NetworkRoute => ({
   failover: "REDISTRIBUTE",
 });
 
-/** A consumer's name. Default outbound and the torrent routes are named here, in the reader's language, not by the daemon. */
+/** A consumer's name. Default outbound, the sign-in provider, the searches and the torrent routes are named here, in the reader's language, not by the daemon. */
 export const consumerName = (t: Translate, key: string, name: string) =>
   key === OUTBOUND_CONSUMER
     ? t("next.networking.defaultOutbound")
-    : key === TORRENT_DEFAULT_CONSUMER
-      ? t("next.networking.defaultTorrent")
-      : key.startsWith(TORRENT_CATEGORY_PREFIX)
-        ? t("next.networking.torrentCategory", { name })
-        : key.startsWith(TORRENT_TRACKER_PREFIX)
-          ? t("next.networking.torrentTracker", { name })
-          : name;
+    : key === SIGN_IN_CONSUMER
+      ? t("next.networking.signInProvider")
+      : key === CROSS_SEED_SEARCH_CONSUMER
+        ? t("next.crossSeed.route")
+        : key === SHARE_DISCOVERY_CONSUMER
+          ? t("next.networking.shareDiscovery")
+          : key === TORRENT_DEFAULT_CONSUMER
+            ? t("next.networking.defaultTorrent")
+            : key.startsWith(TORRENT_CATEGORY_PREFIX)
+              ? t("next.networking.torrentCategory", { name })
+              : key.startsWith(TORRENT_TRACKER_PREFIX)
+                ? t("next.networking.torrentTracker", { name })
+                : name;
 
 /**
  * Everything that owns a route. The flow names them once the daemon has
@@ -322,7 +331,8 @@ export function useNetworkingWorkspace(page: string) {
     subscription.data?.networkFlow ?? initial.data?.networkFlow ?? EMPTY_FLOW;
   // Every sample carries the consumers, egresses and proxies afresh, and they
   // seldom change; what draws them is drawn again only when one of them has.
-  // The torrent routes (default, per category, per tracker rule) are listed,
+  // The torrent routes (default, per category, per tracker rule) and the one
+  // cross-seeds are searched for on are listed,
   // drawn and offered to the speed test only while torrents are on.
   const torrentsOn = useTorrentsShown();
   // A server's posting route is drawn and listed only while posting things
@@ -337,9 +347,12 @@ export function useNetworkingWorkspace(page: string) {
   });
   const postingRoutes = withPostingRoutes(
     withoutTorrentOnly(
-      flowConsumers(measured, data, t),
+      // The Android app has no sign-in, so nothing there uses the provider's route.
+      flowConsumers(measured, data, t).filter(
+        ({ kind }) => kind !== "SIGN_IN" || androidApp() === null,
+      ),
       torrentsOn,
-      (consumer) => isTorrentConsumer(consumer.kind),
+      (consumer) => isTorrentOnlyConsumer(consumer.kind),
     ),
     postingOn ? (postingServers.data?.servers ?? null) : null,
     t,

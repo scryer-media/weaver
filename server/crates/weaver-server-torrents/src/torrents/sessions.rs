@@ -15,18 +15,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use weaver_server_disk::store::{Disk, Location};
 pub use weaver_torrent::IpRanges;
 use weaver_torrent::SessionLimits;
 use weaver_torrent::dht::DhtPersistenceConfig;
 use weaver_torrent::network::{KernelSockets, Resolver};
 use weaver_torrent::upnp::PortMapEvents;
-pub use weaver_torrent::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+pub use weaver_torrent::upnp::{
+    PortMapped, PortmapProtocol, PortmapTransport, Refused as MappingRefused, Unmapped,
+};
 use weaver_torrent::{
     ConnectionOptions, DhtSessionConfig, HttpClients, Identity, IpFilter, ListenFailed,
     ListenerMode, ListenerOptions, PeerConnectionOptions, Session, SessionOptions, SharedLimits,
     SocketFactory,
 };
 use weaver_tunnel::pipe::{Dialer, NamesSlot};
+use weaver_tunnel::send_buffer::{PeerSends, set_torrent_send_bytes};
+
+use crate::torrents::i2p_dht_nodes::{self, SqlI2pDhtNodes};
+use crate::torrents::leg_fault::{BlocklistFetchFault, LegFault};
+use crate::torrents::service::fault::StateFault;
+use weaver_torrent::I2pDhtNodeStore;
 
 use crate::StateError;
 use crate::bandwidth::ClassRates;
@@ -42,7 +51,7 @@ use crate::proxies::{EgressBinding, LegPath, SYSTEM_EGRESS_ID};
 use crate::settings::TorrentLimit;
 use crate::settings::{BlocklistSource, TorrentConfig, TorrentEncryption};
 use crate::torrents::identity::IDENTITY;
-use crate::torrents::naming::{LegNaming, ScopeNaming, TorrentNames};
+use crate::torrents::naming::{LegNaming, NoNaming, ScopeNaming, TorrentNames};
 use crate::torrents::net::{
     Exposure, LegKind, LegNames, LegSockets, PeerTunnels, Shape, tracker_client,
 };
@@ -50,8 +59,8 @@ use crate::torrents::rate::SessionRates;
 #[cfg(test)]
 use weaver_server_pipeline::torrents::sessions::connections_within;
 pub use weaver_server_pipeline::torrents::sessions::{
-    LISTEN_PORTS, RouteFailure, RouteKey, TorrentRouteReason, leg_key, leg_kind, leg_unavailable,
-    member_key, names_on, random_port, session_limits,
+    LISTEN_PORTS, RouteDetail, RouteFailure, RouteKey, SharedFault, TorrentRouteReason, leg_key,
+    leg_kind, leg_unavailable, member_key, names_on, random_port, session_limits,
 };
 use weaver_server_pipeline::torrents::sessions::{leg_egress, refused_key};
 
@@ -287,6 +296,9 @@ pub struct OpenLeg {
     /// The path each of the session's live TCP peer connections rides, on a
     /// leg whose sockets are its dialer's.
     pub tunnels: Option<Arc<PeerTunnels>>,
+    /// What the session's TCP peer sockets got of the send buffer they asked
+    /// for, and what their writes waited on.
+    pub sends: Arc<PeerSends>,
 }
 
 impl OpenLeg {
@@ -300,16 +312,18 @@ impl OpenLeg {
         dialer: Arc<dyn Dialer>,
         bridge: Option<crate::proxies::PathBridge>,
         leg: Option<Arc<TorrentLeg>>,
-    ) -> Result<Self, String> {
-        let (factory, tunnels): (Arc<dyn SocketFactory>, _) = if kind.own_sockets() {
-            let kernel =
-                KernelSockets::new(kind.bind_device()).map_err(|error| format!("{error:#}"))?;
-            (Arc::new(kernel), None)
+    ) -> Result<Self, LegFault> {
+        let (factory, tunnels, sends): (Arc<dyn SocketFactory>, _, _) = if kind.own_sockets() {
+            let kernel = KernelSockets::new(kind.bind_device())
+                .map_err(|error| LegFault::Kernel(error.into()))?;
+            let sends = Arc::<PeerSends>::default();
+            (Arc::new(kernel.counting(Arc::clone(&sends))), None, sends)
         } else {
             let stage = leg.as_ref().map(|leg| Arc::clone(&leg.stage));
             let sockets = LegSockets::on_stage(Arc::clone(&dialer), &kind, stage);
             let tunnels = sockets.tunnels();
-            (Arc::new(sockets), Some(tunnels))
+            let sends = sockets.sends();
+            (Arc::new(sockets), Some(tunnels), sends)
         };
         // A leg's web seed transfers ride its own seed bridge, started the
         // first time a web seed is asked. The clients hold the leg weakly, so
@@ -319,8 +333,9 @@ impl OpenLeg {
             let leg = Arc::downgrade(leg);
             Arc::new(move || {
                 leg.upgrade()
-                    .ok_or_else(|| "leg revoked".to_owned())?
+                    .ok_or(LegFault::Revoked)?
                     .seed_bridge()
+                    .map_err(LegFault::Route)
             }) as crate::torrents::net::SeedBridge
         });
         let http = tracker_client(&kind, Arc::clone(&dialer), bridge, seeds)?;
@@ -340,6 +355,7 @@ impl OpenLeg {
             kind,
             leg,
             tunnels,
+            sends,
         })
     }
 }
@@ -354,7 +370,7 @@ pub trait Routes: Send + Sync {
     /// is down, gone, or out of quota. A route plans down for the same.
     fn leg_down(&self, plan: &RoutePlan) -> Option<RouteFailure>;
     /// Open `plan`'s leg for a session of at most `peers` peers.
-    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, String>;
+    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, LegFault>;
     /// `plan`'s scope runs on a member session another scope opened: start
     /// the scope's own route, so the session lives on in its pool after the
     /// opener's route leaves the member.
@@ -371,7 +387,7 @@ pub trait Routes: Send + Sync {
         None
     }
     /// The blocklist at `url`, which every route's session shares.
-    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, String>;
+    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, BlocklistFetchFault>;
     /// What egress `egress_id` lets its sessions move at now: its own caps
     /// under its quota state. No limit by default.
     fn egress_rates(&self, _egress_id: u32) -> ClassRates {
@@ -466,9 +482,7 @@ impl NetworkRoutes {
                                 .first()
                                 .and_then(|member| member.down.clone())
                                 .unwrap_or_else(|| {
-                                    RouteFailure::leg_down(format!(
-                                        "pool {pool} has no member that is enabled"
-                                    ))
+                                    RouteFailure::leg_down(crate::proxies::LegDown::PoolEmpty(pool))
                                 })
                         })
                     }
@@ -547,13 +561,12 @@ impl Routes for NetworkRoutes {
         leg_unavailable(self.network(), plan.egress_id)
     }
 
-    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, String> {
+    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, LegFault> {
         if plan.kind.own_sockets() {
-            let egress = self.network().egress_dialer(
-                Consumer::Torrent(plan.scope),
-                plan.egress_id,
-                self.timeout,
-            )?;
+            let egress = self
+                .network()
+                .egress_dialer(Consumer::Torrent(plan.scope), plan.egress_id, self.timeout)
+                .map_err(LegFault::Route)?;
             return OpenLeg::on(plan.kind.clone(), egress, None, None);
         }
         let peers = u16::try_from(peers).unwrap_or(u16::MAX);
@@ -564,13 +577,16 @@ impl Routes for NetworkRoutes {
                 member,
                 peers,
                 self.timeout,
-            )?,
+            ),
             None => self
                 .network()
-                .torrent_leg(plan.scope, plan.exit, peers, self.timeout)?,
-        };
+                .torrent_leg(plan.scope, plan.exit, peers, self.timeout),
+        }
+        .map_err(LegFault::Route)?;
+        // A leg that reaches I2P carries its HTTP on its I2P, so it starts
+        // no bridge.
         let bridge = match plan.kind {
-            LegKind::Ladder => Some(leg.bridge()?),
+            LegKind::Ladder if leg.i2p().is_none() => Some(leg.bridge().map_err(LegFault::Route)?),
             _ => None,
         };
         OpenLeg::on(plan.kind.clone(), leg.dialer(), bridge, Some(leg))
@@ -584,7 +600,7 @@ impl Routes for NetworkRoutes {
         {
             tracing::debug!(
                 route = plan.key.as_str(),
-                error,
+                %error,
                 "a joining scope's route did not start"
             );
         }
@@ -621,7 +637,7 @@ impl Routes for NetworkRoutes {
     // Fetched once for every route, so on Default outbound, which carries
     // what Weaver fetches that no one consumer does; bounded like a fetched
     // torrent. No torrent's traffic, so Weaver names itself.
-    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, String> {
+    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, BlocklistFetchFault> {
         let options = FetchOptions {
             label: "blocklist",
             timeout: Duration::from_secs(60),
@@ -637,17 +653,20 @@ impl Routes for NetworkRoutes {
             &options,
             |request, _, _| request,
         )
-        .await?;
+        .await
+        .map_err(BlocklistFetchFault::Fetch)?;
         if !response.status().is_success() {
-            return Err(format!("HTTP {}", response.status()));
+            return Err(BlocklistFetchFault::Status(response.status()));
         }
         let limit =
             weaver_server_base::security::RuntimeSecurityConfig::from_env_or_default_for_tests()
                 .nzb_decompressed_limit_bytes;
-        let body = crate::proxies::read_body(response, limit).await?;
+        let body = crate::proxies::read_body(response, limit)
+            .await
+            .map_err(BlocklistFetchFault::Body)?;
         IpRanges::create_from_stream(&mut std::io::Cursor::new(body))
             .await
-            .map_err(|error| format!("{error:#}"))
+            .map_err(|error| BlocklistFetchFault::List(error.into()))
     }
 }
 
@@ -978,6 +997,8 @@ enum Slot {
         opening: Box<Opening>,
         // The path each of its live TCP peer connections rides.
         tunnels: Option<Arc<PeerTunnels>>,
+        // What its TCP peer sockets were granted and waited on.
+        sends: Arc<PeerSends>,
     },
     // `failed` when it holds closed because its session could not be built.
     Held {
@@ -1000,9 +1021,9 @@ enum Slot {
 
 // Why a build ended unfinished: its leg was revoked under it, with why
 // when its pool member went from under it.
-fn abandoned(detail: Option<String>) -> RouteFailure {
+fn abandoned(detail: Option<crate::proxies::LegDown>) -> RouteFailure {
     detail.map_or(REVOKED, |detail| {
-        RouteFailure::with_detail(TorrentRouteReason::LegRevoked, detail)
+        RouteFailure::with_detail(TorrentRouteReason::LegRevoked, RouteDetail::Down(detail))
     })
 }
 
@@ -1058,7 +1079,7 @@ impl Slot {
             Self::Open { leg: Some(leg), .. } => match leg.member_down() {
                 Some(reason) if leg.stage.is_revoked() => Some(RouteFailure::with_detail(
                     TorrentRouteReason::LegRevoked,
-                    reason,
+                    RouteDetail::Down(reason),
                 )),
                 Some(reason) => Some(RouteFailure::leg_down(reason)),
                 None => leg.stage.is_revoked().then_some(REVOKED),
@@ -1170,6 +1191,9 @@ pub struct Sessions {
     applied: Arc<tokio::sync::watch::Sender<u64>>,
     // Held while the stored port slots are read and written.
     port_slots: Arc<Mutex<()>>,
+    // The routes whose I2P DHT tables were last swept: the sweep runs again
+    // only when they change.
+    i2p_dht_swept: Mutex<Option<BTreeSet<RouteKey>>>,
     // The torrents' download rate, laid over every open session.
     rates: SessionRates,
     // The sessions closing off the open path, each until it has stopped.
@@ -1203,6 +1227,7 @@ impl Sessions {
             loading: Arc::default(),
             applied: Arc::new(tokio::sync::watch::Sender::new(0)),
             port_slots: Arc::default(),
+            i2p_dht_swept: Mutex::default(),
             rates,
             closing: Closing::default(),
             revoked: Arc::default(),
@@ -1281,7 +1306,9 @@ impl Sessions {
     /// does not load holds them closed. The transports, the peer sources
     /// (DHT, local discovery, peer exchange), the DHT's bootstrap nodes and
     /// the stopped announce timeout are a session's from when it opens, so
-    /// each takes them when its route next opens. A session whose ports,
+    /// each takes them when its route next opens. The TCP send buffer is
+    /// asked for by each peer socket dialed and each listener opened from now
+    /// on. A session whose ports,
     /// port mapping, directory, transports or peer sources they change is
     /// `outdated` until it opens again.
     pub fn set_config(&self, config: TorrentConfig) {
@@ -1290,6 +1317,7 @@ impl Sessions {
         // while existing sessions still run through a wind-down.
         let active = config.enabled || (configured.given != 0 && self.on());
         self.routes.reserve_webrtc_ports(active && config.webrtc);
+        set_torrent_send_bytes(config.tcp_send_buffer_bytes);
         configured.torrent = config;
         configured.given += 1;
         let given = configured.given;
@@ -1330,17 +1358,20 @@ impl Sessions {
     // The IP filter `torrent` asks for, its blocklist loaded when it names
     // another than the one loaded; a list that does not load fails the
     // session.
-    pub(crate) async fn ip_filter(&self, torrent: &TorrentConfig) -> Result<IpFilter, String> {
+    pub(crate) async fn ip_filter(
+        &self,
+        torrent: &TorrentConfig,
+    ) -> Result<IpFilter, BlocklistFault> {
         let _loading = self.loading.lock().await;
         load_blocklist(&*self.routes, &self.config, torrent).await?;
         lock(&self.config)
             .filter_of(torrent)
-            .ok_or_else(|| "the blocklist did not load".to_owned())
+            .ok_or(BlocklistFault::NotLoaded)
     }
 
     // The first route's SSL port, the settings' or the one chosen for them,
     // read or chosen off the async threads.
-    async fn ssl_base_port(&self, configured: Option<u16>) -> Result<u16, String> {
+    async fn ssl_base_port(&self, configured: Option<u16>) -> Result<u16, StateFault> {
         if let Some(port) = configured {
             return Ok(port);
         }
@@ -1349,30 +1380,29 @@ impl Sessions {
             let _table = table.lock().unwrap_or_else(PoisonError::into_inner);
             chosen_ssl_port(&db)
         })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+        .await?
+        .map_err(StateFault::from)
     }
 
     // The route's port slot, read or taken off the async threads.
-    async fn port_slot(&self, key: &RouteKey) -> Result<u16, String> {
+    async fn port_slot(&self, key: &RouteKey) -> Result<u16, StateFault> {
         let (db, key, table) = (self.db.clone(), key.clone(), Arc::clone(&self.port_slots));
         tokio::task::spawn_blocking(move || {
             let _table = table.lock().unwrap_or_else(PoisonError::into_inner);
             port_slot(&db, &key)
         })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+        .await?
+        .map_err(StateFault::from)
     }
 
     /// Give back the port slot of every route not in `existing`: a route
     /// keeps its port while it exists, open or idle.
     pub async fn forget_routes(&self, existing: BTreeSet<RouteKey>) {
         let (db, table) = (self.db.clone(), Arc::clone(&self.port_slots));
+        let kept = existing.clone();
         let released = tokio::task::spawn_blocking(move || {
             let _table = table.lock().unwrap_or_else(PoisonError::into_inner);
-            release_slots(&db, gone_routes(&existing))
+            release_slots(&db, gone_routes(&kept))
         })
         .await;
         match released {
@@ -1382,6 +1412,48 @@ impl Sessions {
             }
             Err(error) => {
                 tracing::warn!(error = %error, "could not release torrent port slots");
+            }
+        }
+        self.forget_i2p_dht_routes(existing).await;
+    }
+
+    // Drops the I2P DHT tables of routes not in `existing`, once per change
+    // of the routes. A failed sweep is tried again on the next call.
+    async fn forget_i2p_dht_routes(&self, existing: BTreeSet<RouteKey>) {
+        let swept = || {
+            self.i2p_dht_swept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if swept().as_ref() == Some(&existing) {
+            return;
+        }
+        match i2p_dht_nodes::forget_routes(&self.db.datastore(), &existing).await {
+            Ok(()) => *swept() = Some(existing),
+            Err(error) => {
+                tracing::warn!(error = %error, "could not drop gone routes' I2P DHT nodes");
+            }
+        }
+    }
+
+    // The kept I2P DHT table of a route whose leg carries I2P. A route that
+    // opens without it drops its table: its nodes were learned over I2P.
+    async fn i2p_dht_nodes(
+        &self,
+        leg: &OpenLeg,
+        route: &RouteKey,
+    ) -> Option<Arc<dyn I2pDhtNodeStore>> {
+        if leg.factory.i2p().is_none() {
+            if let Err(error) = i2p_dht_nodes::forget_route(&self.db.datastore(), route).await {
+                tracing::warn!(error = %error, "could not drop a route's I2P DHT nodes");
+            }
+            return None;
+        }
+        match SqlI2pDhtNodes::new(&self.db, route.clone()) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(reason) => {
+                tracing::info!(?reason, "a route's I2P DHT nodes are not kept");
+                None
             }
         }
     }
@@ -1489,13 +1561,13 @@ impl Sessions {
                 naming,
                 ..
             }) if Arc::ptr_eq(open, session) => Arc::clone(naming),
-            _ => return ScopeNaming::refused("the torrent's session is gone"),
+            _ => return ScopeNaming::refused(NoNaming::SessionGone),
         };
         naming
             .of(plan.scope, self.routes.scope_names(plan))
             .unwrap_or_else(|error| {
                 tracing::warn!(route = plan.key.as_str(), %error, "a torrent route's naming could not be built");
-                ScopeNaming::refused("the torrent route's naming could not be built")
+                ScopeNaming::refused(NoNaming::NotBuilt)
             })
     }
 
@@ -1617,7 +1689,11 @@ impl Sessions {
         let peers = self.config().max_peers_total as usize;
         let mappings = PortMappings::default();
         let held_open = self.routes.opening(plan);
-        let built = self.build(plan, opener, peers, &mappings).await;
+        // On the heap: a build holds its options and every step of opening a
+        // route, and each caller that may open one would hold all of it. A
+        // route's session is built once, never for a torrent that finds it
+        // open.
+        let built = Box::pin(self.build(plan, opener, peers, &mappings)).await;
         drop(held_open);
         let mut slots = self.slots.lock().await;
         // The slot may have changed while the session was built: torrents
@@ -1631,13 +1707,13 @@ impl Sessions {
             let now = self
                 .off()
                 .or_else(|| slots.get(&plan.key).and_then(Slot::held));
-            if let Ok((session, leg, _, maps, _, _, _)) = built {
+            if let Ok((session, leg, _, maps, _, _, _, _)) = built {
                 self.closing.close(&plan.key, session, leg, maps);
             }
             return Err(SessionError::RouteDown(now.unwrap_or(REVOKED)));
         }
         match built {
-            Ok((session, leg, port, maps, opening, naming, tunnels)) => {
+            Ok((session, leg, port, maps, opening, naming, tunnels, sends)) => {
                 self.rates.add(
                     &session,
                     plan.egress_id,
@@ -1673,6 +1749,7 @@ impl Sessions {
                         mappings,
                         opening: Box::new(opening),
                         tunnels,
+                        sends,
                     },
                 );
                 Ok(session)
@@ -1741,27 +1818,40 @@ impl Sessions {
             Opening,
             Arc<LegNaming>,
             Option<Arc<PeerTunnels>>,
+            Arc<PeerSends>,
         ),
         RouteFailure,
     > {
         let torrent = self.config();
         let dir = self.env.root_of(&torrent).join(plan.key.as_str());
-        tokio::fs::create_dir_all(&dir).await.map_err(|error| {
-            RouteFailure::with_detail(TorrentRouteReason::StateDirectoryFailed, error.to_string())
-        })?;
+        Disk::local()
+            .create_dir_all(Location::local(&dir))
+            .await
+            .map_err(|error| {
+                RouteFailure::with_detail(
+                    TorrentRouteReason::StateDirectoryFailed,
+                    RouteDetail::StateDirectory(Arc::new(error.into())),
+                )
+            })?;
         // A session closing because its route's path changed lets its leg
         // go before this one's leg dials.
         self.closing.moved_released(plan).await;
-        let leg = self.routes.open(plan, peers).await.map_err(|detail| {
-            RouteFailure::with_detail(TorrentRouteReason::LegOpenFailed, detail)
+        let leg = self.routes.open(plan, peers).await.map_err(|fault| {
+            RouteFailure::with_detail(
+                TorrentRouteReason::LegOpenFailed,
+                RouteDetail::Leg(Arc::new(fault)),
+            )
         })?;
         // Only a session that binds ports of the host takes a port slot. One
         // whose sockets are all a tunnel's binds its ports there, on the
         // first slot's, and leaves the host's to the routes that bind them.
         let on_host = leg.kind.binds_host_ports();
         let slot = if on_host {
-            self.port_slot(&plan.key).await.map_err(|detail| {
-                RouteFailure::with_detail(TorrentRouteReason::SessionStateUnreadable, detail)
+            self.port_slot(&plan.key).await.map_err(|fault| {
+                RouteFailure::with_detail(
+                    TorrentRouteReason::SessionStateUnreadable,
+                    RouteDetail::StoredPorts(Arc::new(fault)),
+                )
             })?
         } else {
             0
@@ -1773,15 +1863,21 @@ impl Sessions {
         if !opening.tcp && !opening.utp {
             return Err(TorrentRouteReason::UtpUnavailable.into());
         }
-        let ip_filter = self.ip_filter(&torrent).await.map_err(|detail| {
-            RouteFailure::with_detail(TorrentRouteReason::BlocklistFailed, detail)
+        let ip_filter = self.ip_filter(&torrent).await.map_err(|fault| {
+            RouteFailure::with_detail(
+                TorrentRouteReason::BlocklistFailed,
+                RouteDetail::Blocklist(Arc::new(fault)),
+            )
         })?;
         let ssl_port = if torrent.ssl_enabled {
             let base = self
                 .ssl_base_port(torrent.ssl_port)
                 .await
-                .map_err(|detail| {
-                    RouteFailure::with_detail(TorrentRouteReason::SessionStateUnreadable, detail)
+                .map_err(|fault| {
+                    RouteFailure::with_detail(
+                        TorrentRouteReason::SessionStateUnreadable,
+                        RouteDetail::StoredPorts(Arc::new(fault)),
+                    )
                 })?;
             let port = base
                 .checked_add(slot)
@@ -1803,6 +1899,7 @@ impl Sessions {
         // on the route has written it.
         self.closing.table_released(plan).await;
         let mut options = session_options(&leg, port, &dir, peers, &torrent, ip_filter, opener);
+        options.i2p_dht_nodes = self.i2p_dht_nodes(&leg, &plan.key).await;
         options.port_map_events = Some(mappings.follow());
         options.trackers_changed = Some(self.trackers_changed.clone());
         options.shared_limits = Some(
@@ -1855,6 +1952,7 @@ impl Sessions {
                     opening,
                     leg.naming,
                     leg.tunnels,
+                    leg.sends,
                 ))
             }
             // A session that could not open on a leg whose path has a
@@ -1868,7 +1966,7 @@ impl Sessions {
                 }
                 Err(RouteFailure::with_detail(
                     TorrentRouteReason::LegOpenFailed,
-                    format!("proxy {}: {}", hop.proxy, hop.fault),
+                    RouteDetail::Hop(hop),
                 ))
             }
             Err(error) => {
@@ -1877,7 +1975,12 @@ impl Sessions {
                 } else {
                     TorrentRouteReason::SessionBuildFailed
                 };
-                Err(RouteFailure::with_detail(reason, format!("{error:#}")))
+                Err(RouteFailure::with_detail(
+                    reason,
+                    RouteDetail::Session(Arc::from(
+                        Box::<dyn std::error::Error + Send + Sync>::from(error),
+                    )),
+                ))
             }
         }
     }
@@ -2108,9 +2211,18 @@ impl Sessions {
 
     fn sample(key: &RouteKey, slot: &Slot) -> SessionSeries {
         match (slot, slot.held()) {
-            (Slot::Open { session, port, .. }, None) => {
-                SessionSeries::open(key.as_str(), session, *port)
-            }
+            (
+                Slot::Open {
+                    session,
+                    port,
+                    sends,
+                    ..
+                },
+                None,
+            ) => SessionSeries {
+                peer_sends: sends.totals(),
+                ..SessionSeries::open(key.as_str(), session, *port)
+            },
             _ => SessionSeries::held(key.as_str()),
         }
     }
@@ -2261,13 +2373,30 @@ pub fn unlisted_filter(torrent: &TorrentConfig) -> Option<IpFilter> {
         .then(|| filter_over(torrent, blocked_by(torrent, None)))
 }
 
+/// Why the blocklist the settings name is not in force.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum BlocklistFault {
+    /// Its URL gave none, as the route's fetch says it.
+    #[error("the blocklist did not load: {0}")]
+    Fetch(BlocklistFetchFault),
+    /// Its file does not read.
+    #[error("the blocklist did not load: {0:#}")]
+    File(super::service::fault::Shared<anyhow::Error>),
+    /// The settings name another than the one loaded.
+    #[error("the blocklist did not load")]
+    NotLoaded,
+    /// No torrent client runs to load it.
+    #[error("the blocklist did not load: the torrent client is not running")]
+    NoClient,
+}
+
 // Load the blocklist `torrent` names into `config`, unless it is the one
 // loaded. Called under the loading lock.
 async fn load_blocklist(
     routes: &dyn Routes,
     config: &Mutex<Configured>,
     torrent: &TorrentConfig,
-) -> Result<(), String> {
+) -> Result<(), BlocklistFault> {
     let Some(source) = torrent.blocklist_source() else {
         return Ok(());
     };
@@ -2279,12 +2408,14 @@ async fn load_blocklist(
         return Ok(());
     }
     let list = match &source {
-        BlocklistSource::Http(url) => routes.fetch_blocklist(url).await,
+        BlocklistSource::Http(url) => routes
+            .fetch_blocklist(url)
+            .await
+            .map_err(BlocklistFault::Fetch),
         BlocklistSource::File(path) => IpRanges::load_from_file(path)
             .await
-            .map_err(|error| format!("{error:#}")),
-    }
-    .map_err(|error| format!("the blocklist did not load: {error}"))?;
+            .map_err(|error| BlocklistFault::File(error.into())),
+    }?;
     lock(config).loaded = Some((source, Arc::new(list)));
     Ok(())
 }
@@ -2311,7 +2442,8 @@ async fn refilter(
         Ok(()) => {
             lock(&config).lay_over();
         }
-        Err(reason) if lock(&config).given == given => {
+        Err(fault) if lock(&config).given == given => {
+            let fault: SharedFault = Arc::new(fault);
             let mut slots = slots.lock().await;
             let open: Vec<RouteKey> = slots
                 .iter()
@@ -2330,7 +2462,7 @@ async fn refilter(
                     closing.close(&key, session, leg, maps);
                     let reason = RouteFailure::with_detail(
                         TorrentRouteReason::BlocklistFailed,
-                        reason.clone(),
+                        RouteDetail::Blocklist(Arc::clone(&fault)),
                     );
                     slots.insert(
                         key,
@@ -2395,7 +2527,7 @@ fn withhold(key: &RouteKey, session: &Session, reason: &RouteFailure) {
     tracing::info!(
         route = key.as_str(),
         reason = ?reason.reason,
-        detail = ?reason.detail,
+        detail = ?reason.detail.as_ref().map(ToString::to_string),
         "a route's session sends its trackers no stopped announce"
     );
     session.withhold_stopped();

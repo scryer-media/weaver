@@ -1,0 +1,12 @@
+# Apps linked with OAuth, newest first: name, host, access, times in ms. Scope: ADMIN.
+# Variables: {"limit": 50, "offset": 0}
+query ListConnectedApps($limit: Int, $offset: Int) {
+  oauthConnectedApps(limit: $limit, offset: $offset) {
+    grantId
+    clientName
+    redirectHost
+    scope
+    linkedAt
+    lastUsedAt
+  }
+}

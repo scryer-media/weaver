@@ -3,7 +3,7 @@
 
 use super::manifest::io_err;
 use super::{BackupInfo, BackupService, BackupServiceError, BackupTrigger};
-use crate::persistence::encryption::{decrypt_value, encrypt_value};
+use crate::persistence::encryption::{decrypt_value, seal_value};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use chrono::{DateTime, Duration, Local, LocalResult, TimeZone, Utc};
@@ -130,7 +130,7 @@ impl BackupService {
                 BackupServiceError::Validation("an encryption master key is required".into())
             })?;
             settings.encrypted_key =
-                Some(encrypt_value(master_key, &key).map_err(BackupServiceError::Validation)?);
+                Some(seal_value(master_key, &key).map_err(BackupServiceError::Seal)?);
         }
         if input.clear_auto_backup_key {
             settings.encrypted_key = None;
@@ -172,7 +172,7 @@ impl BackupService {
         let key = self.inner.db.encryption_key().ok_or_else(|| {
             BackupServiceError::Validation("an encryption master key is required".into())
         })?;
-        let password = decrypt_value(key, &encrypted).map_err(BackupServiceError::Validation)?;
+        let password = decrypt_value(key, &encrypted).map_err(BackupServiceError::Seal)?;
         let (_, finished) = self
             .begin_backup(Some(password), BackupTrigger::Auto)
             .await?;
@@ -277,7 +277,7 @@ mod tests {
     fn malformed_schedule_fields_preserve_encryption_key_validation() {
         let db = crate::Database::open_in_memory().unwrap();
         let key = crate::persistence::encryption::EncryptionKey::generate();
-        let ciphertext = encrypt_value(&key, "automatic password").unwrap();
+        let ciphertext = seal_value(&key, "automatic password").unwrap();
         let json = serde_json::json!({
             "enabled": "invalid",
             "daily_time_local": 300,

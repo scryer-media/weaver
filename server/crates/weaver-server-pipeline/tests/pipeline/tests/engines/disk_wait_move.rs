@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::Path;
-use weaver_server_pipeline::jobs::working_dir::stamp_working_dir;
+use weaver_server_pipeline::jobs::{job_failure::JobFailureCode, working_dir::stamp_working_dir};
 use weaver_server_pipeline::pipeline::tests::engines::{
     disk_move_fixture::*,
     lifecycle_fixture::{drive, job_status},
@@ -30,7 +30,7 @@ fn assert_move_held(pipeline: &Pipeline) {
     assert!(!move_inflight(pipeline));
     assert_eq!(
         dispatch_reason(pipeline).as_deref(),
-        Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON)
+        Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 }
 
@@ -80,9 +80,13 @@ async fn a_final_move_whose_destination_fills_waits_for_room_and_delivers_every_
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     // The working directory carries the job's ownership marker, as every
     // directory a job is added with does.
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
     let output = complete_ledger(&pipeline);
 
     destination_room(Some(5));
@@ -135,9 +139,13 @@ async fn a_final_move_to_a_folder_on_its_own_disk_waits_on_that_disk() {
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     // The working directory carries the job's ownership marker, as every
     // directory a job is added with does.
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
     let output = complete_ledger(&pipeline);
     assert_eq!(waited_paths(&pipeline), 0);
 
@@ -303,9 +311,13 @@ async fn held_after_five(
     let (temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     if stamped {
-        stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
-            .await
-            .unwrap();
+        stamp_working_dir(
+            &Location::local(intermediate_directory(&pipeline)),
+            &Location::local(&working_dir),
+            JOB,
+        )
+        .await
+        .unwrap();
     }
     destination_room(Some(5));
     drive(&mut pipeline, &scenario, JOB, |pipeline| {
@@ -335,7 +347,7 @@ async fn a_temp_folder_changed_during_a_held_move_loses_no_file() {
     hear_disk_reading(&mut pipeline);
     assert_move_held(&pipeline);
     assert!(working_dir.exists(), "the working directory stays");
-    assert_eq!(working_dir_of(&pipeline, JOB), &working_dir);
+    assert_eq!(working_dir_of(&pipeline, JOB), working_dir);
 
     hears(&mut pipeline, &room, StorageRoot::Complete, 2 * PLENTY);
     move_goes_on(&mut pipeline, &scenario, &complete_dir, &working_dir).await;
@@ -444,20 +456,22 @@ async fn a_failing_path_on_a_disk_not_known_is_waited_on_as_itself() {
         capacity.wait_for_reading_begun_after(root, begun);
     }
     assert_eq!(
-        capacity.known_root_of(&complete_dir),
+        capacity.known_root_of(&Location::local(&complete_dir)),
         Some(StorageRoot::Complete)
     );
     assert_eq!(
-        capacity.known_root_of(intermediate_directory(&pipeline)),
+        capacity.known_root_of(&Location::local(intermediate_directory(&pipeline))),
         Some(StorageRoot::Intermediate)
     );
     let below = complete_dir.join("ember").join("a.bin");
-    assert_eq!(capacity.known_root_of(&below), None);
+    assert_eq!(capacity.known_root_of(&Location::local(&below)), None);
     assert_eq!(
-        capacity.known_root_of(&intermediate_directory(&pipeline).join("ember")),
+        capacity.known_root_of(&Location::local(
+            intermediate_directory(&pipeline).join("ember")
+        )),
         None
     );
-    assert_eq!(capacity.known_root_of(&unseen), None);
+    assert_eq!(capacity.known_root_of(&Location::local(&unseen)), None);
 
     let asks = weaver_server_disk::operations::disk::same_filesystem_asks();
     hold_restored_move(&mut pipeline, &below);
@@ -590,33 +604,445 @@ async fn a_held_move_keeps_a_name_the_destination_already_holds() {
     );
 }
 
-// The copy that found no room left what it wrote in the destination. The
-// hold records that name, and the move let go replaces it from the working
-// directory: the file is whole, and there once.
+// The source the moving row of the job records.
+fn move_source(pipeline: &Pipeline) -> Option<std::path::PathBuf> {
+    let source = successful_move_facts(pipeline).source;
+    source.map(|dir| dir.into_local().unwrap())
+}
+
+// The copies in `folder` that a move has not finished.
+fn unfinished_copies(folder: &Path) -> Vec<Vec<u8>> {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".weaver-copy-")
+        })
+        .map(|entry| std::fs::read(entry.path()).unwrap())
+        .collect()
+}
+
+// Copies stopped part way leave what they wrote in the destination, under
+// names of the move's own: no file's name holds a part of it. The move that
+// goes on, after the wait or after a restart, delivers every file whole,
+// once, and leaves none of those behind.
 #[tokio::test]
-async fn a_copy_cut_short_that_stays_in_the_destination_is_delivered_whole() {
-    let room = Arc::new(AtomicU64::new(PLENTY));
-    keep_partial_copy(true);
-    let (_temp_dir, mut pipeline, complete_dir, working_dir, scenario) =
-        held_after_five(&room, true).await;
-    keep_partial_copy(false);
-    // Every file past the fifth found no room.
-    let cut_short = cut_short_copies(&pipeline);
-    assert_eq!(cut_short.len(), 7, "{cut_short:?}");
-    for partial in &cut_short {
-        assert_eq!(
-            std::fs::metadata(partial).unwrap().len(),
-            ARTICLE as u64 / 2,
-            "half of the file stands in the destination"
-        );
+async fn copies_stopped_part_way_are_delivered_whole_and_leave_nothing_behind() {
+    for restart in [false, true] {
+        let room = Arc::new(AtomicU64::new(PLENTY));
+        keep_partial_copy(true);
+        let (_temp_dir, mut pipeline, complete_dir, working_dir, scenario) =
+            held_after_five(&room, true).await;
+        keep_partial_copy(false);
+        // Every file past the fifth found no room.
+        let cut_short = cut_short_copies(&pipeline);
+        assert_eq!(cut_short.len(), 7, "{cut_short:?}");
+        let dest = cut_short[0].parent().unwrap().to_path_buf();
+        for name in &cut_short {
+            assert!(!name.exists(), "no part of a file takes its name");
+            assert!(
+                working_dir.join(name.file_name().unwrap()).exists(),
+                "its source stays"
+            );
+        }
+        let unfinished = unfinished_copies(&dest);
+        assert_eq!(unfinished.len(), 7);
+        assert!(unfinished.iter().all(|part| part.len() == ARTICLE / 2));
+
+        if restart {
+            deliver_across_devices(&pipeline);
+            let source = move_source(&pipeline);
+            assert!(drop_disk_hold(&mut pipeline));
+            resume_recorded_move(&mut pipeline, dest.clone(), source).await;
+            drive(&mut pipeline, &scenario, JOB, |_| false).await;
+            assert_eq!(job_status(&pipeline, JOB), Some(JobStatus::Complete));
+            let files = delivered(&complete_dir);
+            assert_eq!(files.len(), 12, "each file once: {:?}", files.keys());
+            for (name, body) in twelve() {
+                assert_eq!(file_named(&files, &name), body.as_slice(), "{name}");
+            }
+        } else {
+            hears(&mut pipeline, &room, StorageRoot::Complete, 2 * PLENTY);
+            deliver_across_devices(&pipeline);
+            move_goes_on(&mut pipeline, &scenario, &complete_dir, &working_dir).await;
+        }
         assert!(
-            working_dir.join(partial.file_name().unwrap()).exists(),
-            "its source stays"
+            unfinished_copies(&dest).is_empty(),
+            "restarted: {restart}: nothing of a stopped copy is left"
         );
     }
+}
 
+// Another file stands under a name the move has still to deliver when a
+// restart takes the move up. It is not replaced: it stays, the job's own
+// file stays in the working directory, and the job fails with the name.
+#[tokio::test]
+async fn a_restart_never_replaces_a_file_the_move_did_not_write() {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let (_temp_dir, mut pipeline, _complete_dir, working_dir, scenario) =
+        held_after_five(&room, true).await;
+    let source = move_source(&pipeline);
+    let taken = cut_short_copies(&pipeline)[0].clone();
+    let dest = taken.parent().unwrap().to_path_buf();
+    let own = working_dir.join(taken.file_name().unwrap());
+    let body = std::fs::read(&own).unwrap();
+    std::fs::write(&taken, b"somebody else's").unwrap();
+
+    assert!(drop_disk_hold(&mut pipeline));
+    resume_recorded_move(&mut pipeline, dest, source).await;
+    drive(&mut pipeline, &scenario, JOB, |_| false).await;
+
+    assert_eq!(std::fs::read(&taken).unwrap(), b"somebody else's");
+    assert_eq!(std::fs::read(&own).unwrap(), body);
+    match job_status(&pipeline, JOB) {
+        Some(JobStatus::Failed { error }) => {
+assert_eq!(error.code(), JobFailureCode::MoveFailed);
+assert!(error.to_string().contains("holds its name"), "{error}");
+}
+        other => panic!("{other:?}"),
+    }
+}
+
+// The destination of a move a restart takes up is gone, and there is no
+// room to make it again: the job waits for room, as one whose first claim
+// found none does, and then delivers every file it still has.
+#[tokio::test]
+async fn a_restarted_move_waits_for_room_to_make_its_destination_again() {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let (_temp_dir, mut pipeline, complete_dir, working_dir, scenario) =
+        held_after_five(&room, true).await;
+    let source = move_source(&pipeline);
+    let dest = cut_short_copies(&pipeline)[0]
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    for (name, _) in twelve() {
+        if dest.join(&name).exists() {
+            std::fs::rename(dest.join(&name), working_dir.join(&name)).unwrap();
+        }
+    }
+    std::fs::remove_dir(&dest).unwrap();
+
+    assert!(drop_disk_hold(&mut pipeline));
+    claim_full(true);
+    resume_recorded_move(&mut pipeline, dest, source).await;
+    assert_move_held(&pipeline);
+    claim_full(false);
+    hears(&mut pipeline, &room, StorageRoot::Complete, 0);
     hears(&mut pipeline, &room, StorageRoot::Complete, 2 * PLENTY);
     move_goes_on(&mut pipeline, &scenario, &complete_dir, &working_dir).await;
+}
+
+// The folder the destination was made in is gone too: it is not made again,
+// which would deliver into a folder nobody asked for, and the job fails
+// with the reason, its files where they were.
+#[tokio::test]
+async fn a_restarted_move_does_not_make_the_folder_of_its_destination() {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let (_temp_dir, mut pipeline, complete_dir, working_dir, _scenario) =
+        held_after_five(&room, true).await;
+    let source = move_source(&pipeline);
+    let gone = complete_dir.join("unmounted");
+
+    assert!(drop_disk_hold(&mut pipeline));
+    resume_recorded_move(&mut pipeline, gone.join("harbor"), source).await;
+
+    assert!(!move_inflight(&pipeline));
+    assert!(!gone.exists());
+    assert!(working_dir.exists());
+    match job_status(&pipeline, JOB) {
+        Some(JobStatus::Failed { error }) => {
+            assert_eq!(error.code(), JobFailureCode::MoveFailed);
+assert!(error.to_string().contains("could not make the destination"), "{error}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// A job with a staged delivery whose move found no room and waits.
+struct StagedMove {
+    _temp_dir: tempfile::TempDir,
+    room: Arc<AtomicU64>,
+    scenario: Scenario,
+    pipeline: Pipeline,
+    complete_dir: std::path::PathBuf,
+    working_dir: std::path::PathBuf,
+    staging_dir: std::path::PathBuf,
+}
+
+const POSTED: &str = "quay.bin";
+
+// Before its move the job holds `staged` in its staging directory and
+// `worked` in its working directory, beside the file it posts. The move
+// finds no room for `refused`.
+async fn staged_move_held(
+    staged: &[(&str, &[u8])],
+    worked: &[(&str, &[u8])],
+    refused: impl Fn(&Path, &Path) -> Vec<std::path::PathBuf>,
+) -> StagedMove {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let scenario = on_disk_posting(&room, vec![Post::plain(POSTED, payload(ARTICLE, 77))]);
+    let (temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
+    let working_dir = working_dir_of(&pipeline, JOB).clone();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
+    let staging_dir = stage_on_disk(&mut pipeline, &temp_dir.path().join("staged"));
+    for (root, files) in [(&staging_dir, staged), (&working_dir, worked)] {
+        for (name, body) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+    }
+    no_room_once(refused(&staging_dir, &working_dir));
+    drive(&mut pipeline, &scenario, JOB, |pipeline| {
+        disk_held(pipeline, JOB)
+    })
+    .await;
+    assert_move_held(&pipeline);
+    StagedMove {
+        _temp_dir: temp_dir,
+        room,
+        scenario,
+        pipeline,
+        complete_dir,
+        working_dir,
+        staging_dir,
+    }
+}
+
+impl StagedMove {
+    // Where the job's files are delivered: the folder of the file it posts.
+    fn destination(&self) -> std::path::PathBuf {
+        std::fs::read_dir(&self.complete_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|folder| folder.join(POSTED).exists())
+            .expect("the posted file was delivered before the wait")
+    }
+
+    // Room is made: the move goes on to its end.
+    async fn let_go(&mut self) {
+        let Self {
+            room,
+            scenario,
+            pipeline,
+            ..
+        } = self;
+        hears(pipeline, room, StorageRoot::Complete, 0);
+        hears(pipeline, room, StorageRoot::Complete, 2 * PLENTY);
+        assert!(!disk_held(pipeline, JOB), "the job was let go");
+        resume_full_disk_moves(pipeline).await;
+        drive(pipeline, scenario, JOB, |_| false).await;
+    }
+
+    // Weaver starts again instead: the move is taken up from its row and
+    // goes on to its end.
+    async fn restarted(&mut self) {
+        let (dest, source) = (
+            self.destination(),
+            move_source(&self.pipeline),
+        );
+        assert!(drop_disk_hold(&mut self.pipeline));
+        resume_recorded_move(&mut self.pipeline, dest, source).await;
+        drive(&mut self.pipeline, &self.scenario, JOB, |_| false).await;
+    }
+}
+
+// The entry at the top of a delivery that `name` is, or lies in.
+fn top_of(name: &str) -> &std::ffi::OsStr {
+    Path::new(name).components().next().unwrap().as_os_str()
+}
+
+// Where a file of `name` holding exactly `body` stands, in any of the
+// folders of the job.
+fn holds(moved: &StagedMove, name: &str, body: &[u8]) -> bool {
+    [&moved.complete_dir, &moved.working_dir, &moved.staging_dir]
+        .into_iter()
+        .filter(|root| root.exists())
+        .any(|root| {
+            delivered(root)
+                .iter()
+                .any(|(path, bytes)| path.ends_with(name) && bytes.as_slice() == body)
+        })
+}
+
+// A staged file finds no room, and the working directory holds a different
+// file of its name. That one waits with it: the name goes to the staged one
+// once there is room, as in a move that never waited, and the other stays in
+// the working directory. The job completes, whether the move goes on after
+// the wait or after a restart. The same holds for a file inside a folder
+// both directories hold.
+#[tokio::test]
+async fn a_working_file_waits_with_the_staged_one_whose_name_it_holds() {
+    for restart in [false, true] {
+        for name in ["harbor.nfo", "Extras/harbor.nfo"] {
+            let mut moved = staged_move_held(
+                &[(name, b"from the staging directory"), ("lantern.mkv", b"film")],
+                &[(name, b"from the working directory")],
+                |staging, _| vec![staging.join(top_of(name))],
+            )
+            .await;
+            assert!(
+                !moved.destination().join(name).exists(),
+                "{name}: nothing takes the name while the staged file waits for room"
+            );
+            assert_eq!(
+                std::fs::read(moved.working_dir.join(name)).unwrap(),
+                b"from the working directory",
+                "{name}"
+            );
+            if restart {
+                moved.restarted().await;
+            } else {
+                moved.let_go().await;
+            }
+            assert_eq!(
+                job_status(&moved.pipeline, JOB),
+                Some(JobStatus::Complete),
+                "{name}, restarted: {restart}"
+            );
+            assert_eq!(
+                file_named(&delivered(&moved.complete_dir), "harbor.nfo"),
+                b"from the staging directory",
+                "{name}, restarted: {restart}"
+            );
+            assert!(
+                holds(&moved, name, b"from the working directory"),
+                "{name}, restarted: {restart}: the working directory's file is kept"
+            );
+        }
+    }
+}
+
+// Another file takes a staged file's name in the destination while the move
+// waits, or before a restart. The move that goes on puts the staged one
+// over nothing: both files stay, and the job fails with the name.
+#[tokio::test]
+async fn a_move_that_goes_on_never_puts_a_staged_file_over_another() {
+    for restart in [false, true] {
+        for name in ["harbor.nfo", "Extras/harbor.nfo"] {
+            let mut moved = staged_move_held(
+                &[(name, b"from the staging directory")],
+                &[],
+                |staging, _| vec![staging.join(top_of(name))],
+            )
+            .await;
+            let taken = moved.destination().join(name);
+            std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+            std::fs::write(&taken, b"somebody else's").unwrap();
+            if restart {
+                moved.restarted().await;
+            } else {
+                moved.let_go().await;
+            }
+            assert_eq!(
+                std::fs::read(&taken).unwrap(),
+                b"somebody else's",
+                "{name}, restarted: {restart}"
+            );
+            assert!(
+                holds(&moved, name, b"from the staging directory"),
+                "{name}, restarted: {restart}: the staged file is kept"
+            );
+            match job_status(&moved.pipeline, JOB) {
+                Some(JobStatus::Failed { error }) => {
+                    assert_eq!(error.code(), JobFailureCode::MoveFailed);
+assert!(error.to_string().contains("holds its name"), "{error}");
+                }
+                other => panic!("{name}, restarted: {restart}: {other:?}"),
+            }
+        }
+    }
+}
+
+// The staged file of a name both directories hold was delivered before the
+// restart. The working directory's file of that name is not put over it.
+#[tokio::test]
+async fn a_restart_keeps_the_staged_file_already_delivered_under_a_name_both_hold() {
+    for name in ["harbor.nfo", "Extras/harbor.nfo"] {
+        let mut moved = staged_move_held(
+            &[(name, b"from the staging directory"), ("lantern.mkv", b"film")],
+            &[(name, b"from the working directory")],
+            |staging, _| vec![staging.join("lantern.mkv")],
+        )
+        .await;
+        moved.restarted().await;
+        assert_eq!(
+            job_status(&moved.pipeline, JOB),
+            Some(JobStatus::Complete),
+            "{name}"
+        );
+        let files = delivered(&moved.complete_dir);
+        assert_eq!(
+            file_named(&files, "harbor.nfo"),
+            b"from the staging directory",
+            "{name}"
+        );
+        assert_eq!(file_named(&files, "lantern.mkv"), b"film");
+        assert!(
+            holds(&moved, name, b"from the working directory"),
+            "{name}: the working directory's file is kept"
+        );
+    }
+}
+
+// Neither directory's file of a name both hold finds room. The move that
+// goes on delivers the staged one, as a move that never waited does, and
+// the other is not put over it.
+#[tokio::test]
+async fn a_held_move_keeps_the_staged_file_of_a_name_both_directories_hold() {
+    for partial in [false, true] {
+        for name in ["harbor.nfo", "Extras/harbor.nfo"] {
+            keep_partial_copy(partial);
+            let mut moved = staged_move_held(
+                &[(name, b"from the staging directory")],
+                &[(name, b"from the working directory")],
+                |staging, working| vec![staging.join(top_of(name)), working.join(top_of(name))],
+            )
+            .await;
+            moved.let_go().await;
+            keep_partial_copy(false);
+            assert_eq!(
+                job_status(&moved.pipeline, JOB),
+                Some(JobStatus::Complete),
+                "{name}"
+            );
+            let files = delivered(&moved.complete_dir);
+            assert_eq!(
+                file_named(&files, "harbor.nfo"),
+                b"from the staging directory",
+                "{name}, partial copies kept: {partial}"
+            );
+        }
+    }
+}
+
+// A staged file that found no room, and a file with the same bytes that
+// took its name in the destination since: it is there once, and the job
+// completes.
+#[tokio::test]
+async fn a_held_move_drops_a_staged_file_already_delivered_whole() {
+    let mut moved = staged_move_held(
+        &[("harbor.nfo", b"the same bytes")],
+        &[],
+        |staging, _| vec![staging.join("harbor.nfo")],
+    )
+    .await;
+    std::fs::write(moved.destination().join("harbor.nfo"), b"the same bytes").unwrap();
+    moved.let_go().await;
+    assert_eq!(job_status(&moved.pipeline, JOB), Some(JobStatus::Complete));
+    let files = delivered(&moved.complete_dir);
+    assert_eq!(files.len(), 2, "{:?}", files.keys());
+    assert_eq!(file_named(&files, "harbor.nfo"), b"the same bytes");
 }
 
 // A job held before it claimed its destination is let go. A cancel taken
@@ -711,7 +1137,12 @@ async fn a_restart_during_a_held_move_delivers_every_file_from_the_recorded_sour
         // destination reserved, the row's directory as where it stands, and
         // the source the row recorded.
         assert!(drop_disk_hold(&mut pipeline));
-        resume_recorded_move(&mut pipeline, dest, stored.source).await;
+        resume_recorded_move(
+            &mut pipeline,
+            dest,
+            stored.source.map(|dir| dir.into_local().unwrap()),
+        )
+        .await;
         assert!(
             move_inflight(&pipeline),
             "the move goes on: {:?}",
@@ -726,6 +1157,44 @@ async fn a_restart_during_a_held_move_delivers_every_file_from_the_recorded_sour
         }
         assert!(!working_dir.exists(), "the sources are gone");
     }
+}
+
+// Weaver killed between reserving a file's name in the destination and
+// renaming the file over it leaves an empty file there, its source whole in
+// the working directory. The restart finds the move by its row and goes on:
+// each such name is replaced by its file, not refused as taken.
+#[tokio::test]
+async fn a_restart_replaces_a_name_reserved_and_not_yet_renamed_over() {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let (_temp_dir, mut pipeline, complete_dir, working_dir, scenario) =
+        held_after_five(&room, true).await;
+    let source = successful_move_facts(&pipeline).source;
+    let waiting = cut_short_copies(&pipeline);
+    let dest = waiting[0].parent().unwrap().to_path_buf();
+    for name in &waiting {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(name)
+            .unwrap();
+    }
+
+    assert!(drop_disk_hold(&mut pipeline));
+    resume_recorded_move(
+        &mut pipeline,
+        dest,
+        source.map(|dir| dir.into_local().unwrap()),
+    )
+    .await;
+    drive(&mut pipeline, &scenario, JOB, |_| false).await;
+
+    assert_eq!(job_status(&pipeline, JOB), Some(JobStatus::Complete));
+    let files = delivered(&complete_dir);
+    assert_eq!(files.len(), 12, "each file once: {:?}", files.keys());
+    for (name, body) in twelve() {
+        assert_eq!(file_named(&files, &name), body.as_slice(), "{name}");
+    }
+    assert!(!working_dir.exists(), "the sources are gone");
 }
 
 // The row that says a move began is refused for want of room on the
@@ -743,9 +1212,13 @@ async fn a_moving_row_the_database_disk_has_no_room_for_holds_the_job_and_is_wri
     let scenario = on_disk_posting(&room, posts);
     let (_temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
 
     refuse_moving_row(weaver_server_composition::StateError::OutOfSpace(
         "database or disk is full".into(),
@@ -790,9 +1263,13 @@ async fn a_moving_row_refused_waits_on_the_database_folder_not_the_data_folder()
     assert_eq!(database_directory(&pipeline), temp_dir.path());
     assert_ne!(database_directory(&pipeline), data_directory(&pipeline));
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
 
     refuse_moving_row(weaver_server_composition::StateError::OutOfSpace(
         "database or disk is full".into(),

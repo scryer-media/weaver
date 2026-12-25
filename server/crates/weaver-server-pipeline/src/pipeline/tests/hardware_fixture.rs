@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::runtime::HardwareProfile;
+use crate::runtime::{HardwareProfile, Reservations};
 use weaver_graph::Budget;
 
 use crate::pipeline::graph::hardware::Grant;
@@ -76,7 +76,10 @@ pub async fn schedule(pipeline: &mut Pipeline, profile: Option<HardwareProfile>)
 
 // Everything a profile decides, as the next activity would find it.
 pub fn assert_limits_of(pipeline: &Pipeline, profile: HardwareProfile) {
-    let tuning = profile.tuning(pipeline.tuner.system_profile(), pipeline.webrtc);
+    let tuning = profile.tuning(
+        pipeline.tuner.system_profile(),
+        Reservations::webrtc(pipeline.webrtc),
+    );
     assert_eq!(pipeline.tuner.profile_tuning(), tuning);
     assert_eq!(
         pipeline.tuner.params().decode_thread_count,
@@ -163,9 +166,12 @@ pub async fn resolved_holds(
     HoldSettings::resolve(
         &*pipeline.config.read().await,
         HostFacts::probe(
-            &temp_dir.path().join("intermediate"),
+            &Location::local(temp_dir.path().join("intermediate")),
             HardwareProfile::Balanced
-                .tuning(pipeline.tuner.system_profile(), pipeline.webrtc)
+                .tuning(
+                    pipeline.tuner.system_profile(),
+                    Reservations::webrtc(pipeline.webrtc),
+                )
                 .direct_store_resident_default_cap_bytes,
         ),
     )
@@ -188,7 +194,9 @@ impl ProfileRuns {
         Self {
             runs: Runs::new(1, 2, mail.sender(), pool).on(pipeline.graph_hardware.clone()),
             mail,
-            envelopes: Envelopes::new(dir.path().join("envelopes")),
+            envelopes: Envelopes::new(weaver_server_disk::store::Location::local(
+                dir.path().join("envelopes"),
+            )),
         }
     }
     pub fn ask(&mut self, node: weaver_graph::NodeId, limit: usize) -> Vec<weaver_graph::NodeId> {

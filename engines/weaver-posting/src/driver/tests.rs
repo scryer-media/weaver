@@ -26,6 +26,7 @@ use super::ledger::{Claim, Post, Tries, next_attempt, redial_delay};
 use super::*;
 use crate::cancel::StopSignal;
 use crate::clock::Woken;
+use crate::files::local_files::LocalFiles;
 use crate::geometry::{FileParts, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::{JobSeed, Obfuscation};
@@ -938,6 +939,16 @@ fn make_files(sizes: &[usize]) -> Files {
     Files { dir, files, data }
 }
 
+// The files of these tests are named by their whole paths.
+pub(crate) static ANYWHERE: LocalFiles = LocalFiles::anywhere();
+
+fn on_disk(job: &PostJob) -> PostInput<'_> {
+    PostInput {
+        job,
+        source: &ANYWHERE,
+    }
+}
+
 fn identity() -> IdentityPlan {
     IdentityPlan {
         seed: JobSeed([7; 32]),
@@ -1018,7 +1029,7 @@ fn gated_reader<'s, 'b>(
         let file = &job.files[0];
         let data = &files.data[0];
         feed.written(u64::MAX);
-        if !feed.open(0, &file.path, file.size)? {
+        if !feed.open(0, &ANYWHERE, &file.path, file.size)? {
             return Ok(());
         }
         let parts = FileParts::new(file.size, job.article_bytes).unwrap();
@@ -1029,7 +1040,7 @@ fn gated_reader<'s, 'b>(
             let last = part + 1 == parts.count();
             match feed.claim(0, part, true) {
                 Some(Claim::Ship(post)) => {
-                    match feed.ship_part(post, parts, raw, last.then(|| crc32(data)), true) {
+                    match feed.ship_part(post, &parts, raw, last.then(|| crc32(data)), true) {
                         Ok(_) => {}
                         Err(Some(error)) => return Err(error),
                         Err(None) => return Ok(()),
@@ -1122,7 +1133,7 @@ impl Harness {
 
     fn run_on<L: PostingLanes>(&self, job: &PostJob, lanes: &L) -> Result<PostedJob, PostJobError> {
         post_files(
-            job,
+            on_disk(job),
             lanes,
             &self.clock,
             &self.buffer,
@@ -1669,7 +1680,7 @@ fn a_part_never_found_fails_with_the_last_checks_reply() {
             at: Some(at),
             ..
         }) => {
-            assert_eq!(why.reason(), "CHECK_NEVER_FOUND");
+            assert_eq!(why.reason().code(), "CHECK_NEVER_FOUND");
             assert_eq!(at.stage, PostStage::Check);
             assert_eq!(at.reply, Some((430, "no such article".to_string())));
             assert_eq!(
@@ -1696,7 +1707,7 @@ fn a_third_441_fails_the_part_with_its_last_try() {
             at: Some(at),
             ..
         }) => {
-            assert_eq!(why.reason(), "REJECTED");
+            assert_eq!(why.reason().code(), "REJECTED");
             at
         }
         other => panic!("the part fails on its refusals: {other:?}"),
@@ -2218,8 +2229,8 @@ fn the_bench_posts_its_files_to_a_loopback_server() {
         check: false,
         nzb: Some(files.dir.join("bench.nzb")),
     };
-    let client = bench_client(&args).unwrap();
-    let report = run_bench(&args, &client, &crate::clock::SystemClock::new())
+    let client = bench_client(&args, &ANYWHERE).unwrap();
+    let report = run_bench(&args, &ANYWHERE, &client, &crate::clock::SystemClock::new())
         .expect("the bench run completes");
     assert_eq!(report.files, 2);
     assert_eq!(report.bytes, 40_000 + 3 * 65_536);
@@ -2270,10 +2281,10 @@ fn the_bench_checks_what_it_posts_when_asked() {
         check: true,
         nzb: None,
     };
-    let client = bench_client(&args).unwrap();
+    let client = bench_client(&args, &ANYWHERE).unwrap();
     let clock = ManualClock::default();
     std::thread::scope(|scope| {
-        let running = scope.spawn(|| run_bench(&args, &client, &clock));
+        let running = scope.spawn(|| run_bench(&args, &ANYWHERE, &client, &clock));
         // The lane goes back once the idle hold passes, before the check.
         drop(server.wait_until(|state| state.articles().len() == 1));
         pass_idle_hold(&clock, Duration::ZERO);
@@ -2326,8 +2337,8 @@ fn bench_with_login(
     use crate::bench::{bench_client, run_bench};
 
     let (server, args) = bench_login_args(files, password_in_file);
-    let client = bench_client(&args).unwrap();
-    let result = run_bench(&args, &client, &crate::clock::SystemClock::new());
+    let client = bench_client(&args, &ANYWHERE).unwrap();
+    let result = run_bench(&args, &ANYWHERE, &client, &crate::clock::SystemClock::new());
     (server, result)
 }
 
@@ -2352,11 +2363,11 @@ fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
 
     let files = make_files(&[50_000]);
     let (server, args) = bench_login_args(&files, "wrong-password-2\n");
-    let client = bench_client(&args).unwrap();
+    let client = bench_client(&args, &ANYWHERE).unwrap();
     let clock = ManualClock::default();
     let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
     let result = std::thread::scope(|scope| {
-        let running = scope.spawn(|| run_bench(&args, &client, &clock));
+        let running = scope.spawn(|| run_bench(&args, &ANYWHERE, &client, &clock));
         clock.wait_for_waiter(quiet);
         // The pool's own wait after the refused login runs on real time.
         client.lapse_login_refusal_for_test(ServerId(0));
@@ -3262,7 +3273,7 @@ fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
     let result = std::thread::scope(|scope| {
         let running = scope.spawn(|| {
             let result = post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,
@@ -3314,7 +3325,7 @@ fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
 
     let again = Harness::new(Script::default(), 1);
     let posted = post_files_resumable(
-        &job,
+        on_disk(&job),
         &PoolLanes::new(&again.client, ServerId(0)),
         &again.clock,
         &again.buffer,
@@ -3400,7 +3411,7 @@ fn a_save_does_not_hold_the_lane() {
     std::thread::scope(|scope| {
         let run = scope.spawn(|| {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,
@@ -3457,7 +3468,7 @@ fn a_saving_job_offers_within_its_mark_and_saves_a_new_id_before_posting_it() {
     };
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     let posted = post_files_resumable(
-        &job,
+        on_disk(&job),
         &lanes,
         &harness.clock,
         &harness.buffer,
@@ -3522,13 +3533,13 @@ fn failed_saves_move_nothing_and_three_in_a_row_stop_the_job() {
     let calls = AtomicUsize::new(0);
     let sink = |_checkpoint: PostCheckpoint| {
         calls.fetch_add(1, Ordering::SeqCst);
-        Err("the disk is full".to_owned())
+        Err(SaveFault::Write)
     };
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     std::thread::scope(|scope| {
         let run = scope.spawn(|| {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,
@@ -3549,7 +3560,7 @@ fn failed_saves_move_nothing_and_three_in_a_row_stop_the_job() {
             harness.clock.advance_to(next);
         }
         match run.join().unwrap() {
-            Err(PostJobError::StateSaveFailed(error)) => assert_eq!(error, "the disk is full"),
+            Err(PostJobError::StateSaveFailed(error)) => assert_eq!(error, SaveFault::Write),
             other => panic!("the job stops on failed saves: {other:?}"),
         }
     });
@@ -3573,7 +3584,7 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
         let mut saves = saves.lock().unwrap();
         saves.push(offered);
         if saves.len() == 1 {
-            Err("the disk is full".to_owned())
+            Err(SaveFault::Write)
         } else {
             Ok(())
         }
@@ -3582,7 +3593,7 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
     std::thread::scope(|scope| {
         let run = scope.spawn(|| {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,
@@ -3677,4 +3688,62 @@ fn a_post_waits_held_while_every_connection_does_work_then_posts() {
     assert_eq!(harness.clock.now(), Duration::ZERO);
     assert_eq!(harness.progress.holds.current(), None);
     assert_eq!(harness.server.lock().articles().len(), 2);
+}
+
+// What a job says of a checkpoint that is not its own.
+#[test]
+fn a_checkpoint_misfit_reads_as_its_cause_says() {
+    let name = || "a.bin".to_owned();
+    for (misfit, words) in [
+        (
+            CheckpointMisfit::Files { saved: 1, job: 2 },
+            "1 files, the job has 2",
+        ),
+        (
+            CheckpointMisfit::Parts {
+                name: name(),
+                count: 3,
+                saved: 4,
+            },
+            "a.bin has 3 parts, the checkpoint 4",
+        ),
+        (
+            CheckpointMisfit::Mark {
+                name: name(),
+                count: 3,
+                mark: 5,
+            },
+            "mark 5 past the 3 parts of a.bin",
+        ),
+        (
+            CheckpointMisfit::ExceptionPart {
+                name: name(),
+                count: 3,
+                part: 3,
+            },
+            "part 4 of a.bin is past its 3",
+        ),
+        (
+            CheckpointMisfit::Attempt {
+                name: name(),
+                part: 0,
+                attempt: 9,
+            },
+            "part 1 of a.bin is on try 9, past the job's reposts",
+        ),
+        (
+            CheckpointMisfit::OwedPart {
+                name: name(),
+                count: 3,
+                part: 3,
+            },
+            "part 4 of a.bin owes a check past its 3",
+        ),
+        (
+            CheckpointMisfit::Hash { name: name() },
+            "a.bin does not hash as it did when it was posted",
+        ),
+    ] {
+        assert_eq!(misfit.to_string(), words);
+    }
 }

@@ -304,6 +304,7 @@ fn standing(job_id: u64, seeding: bool, forced: bool, paused: bool) -> Queued {
         forced,
         paused,
         runs_through_schedule: false,
+        slow: false,
     }
 }
 

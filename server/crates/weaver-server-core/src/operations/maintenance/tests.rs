@@ -37,7 +37,7 @@ fn staging_cleanup_removes_orphaned_direct_unpack_dirs() {
 
     let active_ids = HashSet::from([20_u64]);
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &active_ids,
         Duration::ZERO,
         SystemTime::now() + Duration::from_secs(1),
@@ -69,7 +69,7 @@ fn staging_cleanup_removes_only_inactive_expired_dirs() {
 
     let active_ids = HashSet::from([10_u64]);
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &active_ids,
         Duration::ZERO,
         SystemTime::now() + Duration::from_secs(1),
@@ -95,8 +95,13 @@ fn staging_cleanup_preserves_old_dir_with_recent_child_file() {
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
     let ttl = child_modified.duration_since(root_modified).unwrap();
 
-    let report =
-        cleanup_stale_staging_dirs_at(temp.path(), &HashSet::new(), ttl, child_modified).unwrap();
+    let report = cleanup_stale_staging_dirs_at(
+        &Location::local(temp.path()),
+        &HashSet::new(),
+        ttl,
+        child_modified,
+    )
+    .unwrap();
 
     assert_eq!(report.removed_count, 0);
     assert!(staging.exists());
@@ -116,8 +121,13 @@ fn staging_cleanup_preserves_old_dir_with_recent_nested_child() {
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
     let ttl = child_modified.duration_since(root_modified).unwrap();
 
-    let report =
-        cleanup_stale_staging_dirs_at(temp.path(), &HashSet::new(), ttl, child_modified).unwrap();
+    let report = cleanup_stale_staging_dirs_at(
+        &Location::local(temp.path()),
+        &HashSet::new(),
+        ttl,
+        child_modified,
+    )
+    .unwrap();
 
     assert_eq!(report.removed_count, 0);
     assert!(staging.exists());
@@ -130,7 +140,7 @@ fn staging_cleanup_preserves_recent_dirs() {
     std::fs::create_dir_all(&staging).unwrap();
 
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &HashSet::new(),
         Duration::from_secs(24 * 60 * 60),
         SystemTime::now(),
@@ -148,7 +158,7 @@ fn staging_cleanup_ignores_par2_backup_names() {
     std::fs::create_dir_all(&backup).unwrap();
 
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &HashSet::new(),
         Duration::ZERO,
         SystemTime::now(),
@@ -166,7 +176,7 @@ fn staging_cleanup_preserves_non_numeric_staging_dirs() {
     std::fs::create_dir_all(&staging).unwrap();
 
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &HashSet::new(),
         Duration::ZERO,
         SystemTime::now() + Duration::from_secs(1),
@@ -189,10 +199,13 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
     std::fs::write(staging.join("Silver Horizon.mkv"), b"delivered").unwrap();
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&crate::JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id: 31,
         job_hash: None,
         name: "Silver Horizon".to_string(),
-        status: "failed".to_string(),
+        status: crate::jobs::model::HistoryStatus::Failed,
+        failure_cause: None,
         error_message: Some("a volume could not be repaired".to_string()),
         total_bytes: 9,
         downloaded_bytes: 9,
@@ -214,7 +227,7 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
     let past_the_ttl = SystemTime::now() + STALE_STAGING_TTL * 2;
 
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &db.recorded_job_ids().unwrap(),
         STALE_STAGING_TTL,
         past_the_ttl,
@@ -229,7 +242,7 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
     db.delete_job_histories_and_forget_duplicate_identities(&[crate::JobId(31)])
         .unwrap();
     let report = cleanup_stale_staging_dirs_at(
-        temp.path(),
+        &Location::local(temp.path()),
         &db.recorded_job_ids().unwrap(),
         STALE_STAGING_TTL,
         past_the_ttl,
@@ -264,6 +277,7 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
             plan: vec![1],
             tags: Vec::new(),
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     store
@@ -291,11 +305,88 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
         std::sync::Arc::new(|| None),
     );
     let posting = crate::posting::PostingService::start(db.clone(), env, true).await;
+    let rules = rules_over(&db, &config);
 
-    run_history_retention(&db, &config, &posting).await;
+    run_history_retention(&db, &config, &posting, rules.rules()).await;
     assert!(store.job(id).unwrap().is_some());
 
     config.write().await.posting.enabled = true;
-    run_history_retention(&db, &config, &posting).await;
+    run_history_retention(&db, &config, &posting, rules.rules()).await;
     assert!(store.job(id).unwrap().is_none());
+}
+
+fn rules_over(db: &Database, config: &SharedConfig) -> weaver_server_rules_jobs::RulesServer {
+    let (events, _) = tokio::sync::broadcast::channel(16);
+    let handle = crate::SchedulerHandle::new(
+        events,
+        crate::SharedPipelineState::new(crate::PipelineMetrics::new(), Vec::new()),
+    );
+    weaver_server_rules_jobs::RulesServer::start(db.clone(), handle, None, None, config.clone())
+        .unwrap()
+}
+
+// What rules did follows the history's setting: kept for good at none, else
+// gone once past it, more than one batch of them in one pass.
+#[tokio::test]
+async fn history_retention_prunes_what_rules_did() {
+    use crate::settings::service::SettingsServiceQueries;
+    use weaver_server_rules_store::{
+        ActionFilter, ActionKind, ActionResult, ActionValue, JobId, NewAction, PRUNE_BATCH,
+        RuleFamily, RulesStore,
+    };
+
+    let db = Database::open_in_memory().unwrap();
+    let store = RulesStore::new(db.clone());
+    let rego = "package weaver.rules\n".to_owned();
+    let rule = store
+        .create_rule("old", RuleFamily::Job, rego, [0; 32], None, 1, 0, 1)
+        .unwrap();
+    let now_ms = i64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let action = |at_ms| NewAction {
+        rule_id: rule.id,
+        revision: rule.revision,
+        job_id: JobId(1),
+        kind: ActionKind::Pause,
+        value: ActionValue::None,
+        result: ActionResult::Applied,
+        at_ms,
+    };
+    let old: Vec<NewAction> = (0..=i64::from(PRUNE_BATCH)).map(action).collect();
+    for batch in old.chunks(100) {
+        store.record_actions(batch).unwrap();
+    }
+    store.record_actions(&[action(now_ms)]).unwrap();
+
+    let mut config = db.load_config().unwrap();
+    config.history_retention_days = Some(0);
+    let config: SharedConfig = std::sync::Arc::new(tokio::sync::RwLock::new(config));
+    let temp = tempfile::tempdir().unwrap();
+    let env = crate::posting::PostingEnv::new(
+        temp.path().join("intermediate"),
+        temp.path().join("data"),
+        std::sync::Arc::new(|| None),
+    );
+    let posting = crate::posting::PostingService::start(db.clone(), env, false).await;
+    let rules = rules_over(&db, &config);
+    let times = || -> Vec<i64> {
+        store
+            .actions_page(ActionFilter::All, None, 200)
+            .unwrap()
+            .iter()
+            .map(|action| action.at_ms)
+            .collect()
+    };
+
+    run_history_retention(&db, &config, &posting, rules.rules()).await;
+    assert_eq!(times().len(), 200);
+
+    config.write().await.history_retention_days = Some(1);
+    run_history_retention(&db, &config, &posting, rules.rules()).await;
+    assert_eq!(times(), [now_ms]);
 }

@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::live::Live;
-use super::{TorrentService, certificate_of, queued, ssl_identity, state_error};
+use super::{StateFault, TorrentService, certificate_of, queued, ssl_identity, state_error};
 use crate::jobs::JobId;
 use crate::proxies::TorrentScope;
 use crate::settings::model::TrackerRule;
@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
+use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::CategoryConfig;
 
 /// The settings torrents are kept under.
@@ -238,6 +239,11 @@ pub const SCOPE: Field<TorrentScope> = Field {
 };
 
 impl TorrentSettings {
+    // The folder finished torrents go under, on this machine or a share.
+    pub fn complete_root(&self) -> Location {
+        Location::from_text(&self.complete_dir.to_string_lossy())
+    }
+
     pub fn of(config: &Config) -> Self {
         Self {
             complete_dir: PathBuf::from(config.complete_dir()),
@@ -477,7 +483,7 @@ impl TorrentService {
     /// deleted follows the rule that matches it now, or none. A torrent
     /// whose rule now names another client goes through its session again
     /// on the tick this wakes.
-    pub async fn reload_tracker_rules(&self) -> Result<(), String> {
+    pub async fn reload_tracker_rules(&self) -> Result<(), StateFault> {
         let rules = self.read_rules().await?;
         self.apply_tracker_rules(rules).await;
         Ok(())
@@ -538,12 +544,12 @@ impl TorrentService {
         self.rules().of(Some(id)).cloned()
     }
 
-    pub async fn load_rules(&self) -> Result<(), String> {
+    pub async fn load_rules(&self) -> Result<(), StateFault> {
         self.install_rules(self.read_rules().await?);
         Ok(())
     }
 
-    async fn read_rules(&self) -> Result<Vec<TrackerRule>, String> {
+    async fn read_rules(&self) -> Result<Vec<TrackerRule>, StateFault> {
         self.db(|db| db.list_tracker_rules())
             .await
             .map_err(state_error)
@@ -759,6 +765,14 @@ impl TorrentService {
     // session, held off.
     pub async fn run(&self, on: bool) {
         if on {
+            // Those whose jobs are yet to come back are the restore pass's
+            // from here, no longer held off: each shows its restore, and
+            // joins its route as its job is back.
+            for torrent in self.inner.live.lock().await.values_mut() {
+                if torrent.awaits_restore() && torrent.held.as_ref().is_some_and(Held::off) {
+                    torrent.held = self.inner.sessions.off().map(Held::RouteDown);
+                }
+            }
             // While the stored torrents are still being read no tick runs:
             // the load starts it once the last is in, as the sessions
             // stand then. A load whose page failed runs the tick: the

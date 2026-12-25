@@ -305,6 +305,10 @@ async fn a_local_peer_is_dialed_before_a_global_one() {
 struct UnansweredDials(tokio::sync::mpsc::UnboundedSender<tokio::time::Instant>);
 
 impl crate::network::SocketFactory for UnansweredDials {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,
@@ -534,6 +538,140 @@ async fn an_incoming_connection_at_the_cap_that_ranks_no_higher_is_refused() {
     assert_eq!(h.connections(), (2, 2));
 }
 
+/// A torrent of at most `peer_limit` connections in a session whose data
+/// channels the returned endpoint opens.
+async fn rtc_harness(name: &str, peer_limit: usize) -> (Harness, Arc<crate::rtc::tests::FakeRtc>) {
+    let out = TempDir::with_prefix(name).unwrap();
+    let (session, rtc) = crate::rtc::tests::session(&out, 1).await;
+    let add = AddTorrentOptions {
+        storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+        peer_limit: Some(peer_limit),
+        ..Default::default()
+    };
+    let h = Harness::added_to(session, out, name, PIECES, &[0x00], add).await;
+    (h, rtc)
+}
+
+const CHANNEL: &str = "192.0.2.1:5000";
+
+/// The peer's end of a data channel its own offer opened to a torrent of
+/// `h`, our greeting read from it.
+async fn offered_channel(h: &Harness, rtc: &crate::rtc::tests::FakeRtc) -> tokio::io::DuplexStream {
+    use tokio::io::AsyncReadExt;
+    let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+    rtc.push(ours, sock(CHANNEL), h.shared.info_hash, false);
+    theirs.read_exact(&mut [0; 68]).await.unwrap();
+    theirs
+}
+
+/// The peer at the other end of `channel` sends its handshake.
+async fn greet(h: &Harness, channel: &mut tokio::io::DuplexStream) {
+    use tokio::io::AsyncWriteExt;
+    let mut buf = [0; 68];
+    let len = Handshake::new(h.shared.info_hash, client_id(sock(CHANNEL)))
+        .serialize_unchecked_len(&mut buf);
+    channel.write_all(&buf[..len]).await.unwrap();
+}
+
+// A data channel a peer's offer opens to a torrent at its cap takes the
+// place of the connection that ranks lower as an incoming TCP connection
+// does, and not before the peer's handshake is in.
+#[tokio::test]
+async fn a_data_channel_at_the_cap_replaces_a_lower_ranked_connection_after_its_handshake() {
+    let (h, rtc) = rtc_harness("rtc_displaces", 2).await;
+    let (on_parole, mut on_parole_rx) = h.new_peer("203.0.113.1:6881");
+    h.peers
+        .with_peer_mut(on_parole.addr, "test", |p| p.piece_failed(false, &h.peers))
+        .unwrap();
+    let (kept, mut kept_rx) = h.new_peer("203.0.113.2:6881");
+    let _held = [
+        h.hold(on_parole.addr, &on_parole.tx),
+        h.hold(kept.addr, &kept.tx),
+    ];
+
+    let mut channel = offered_channel(&h, &rtc).await;
+    assert!(!asked_to_close(&mut on_parole_rx));
+    assert_eq!(h.connections(), (2, 2));
+
+    greet(&h, &mut channel).await;
+    loop {
+        let sent = on_parole_rx.recv().await.expect("its queue closed");
+        if matches!(sent, WriterRequest::Disconnect(Ok(()))) {
+            break;
+        }
+    }
+    // The places are locked until the newcomer holds its own.
+    assert_eq!(h.connections(), (2, 2));
+    assert!(!h.holds_place("203.0.113.1:6881"));
+    assert!(h.holds_place("203.0.113.2:6881"));
+    let newcomer = PeerHandle::Rtc(sock(CHANNEL).into());
+    assert!(h.places.lock().contains_key(&newcomer));
+    assert!(!asked_to_close(&mut kept_rx));
+}
+
+// One that ranks no higher than the lowest-ranked connection is closed
+// after its handshake, every connection stays, and no entry is kept for a
+// peer that is never dialled.
+#[tokio::test]
+async fn a_data_channel_at_the_cap_that_ranks_no_higher_is_closed() {
+    use tokio::io::AsyncReadExt;
+    let (h, rtc) = rtc_harness("rtc_ranks_no_higher", 2).await;
+    let (a, mut a_rx) = h.new_peer("203.0.113.1:6881");
+    let (b, mut b_rx) = h.new_peer("203.0.113.2:6881");
+    let _held = [h.hold(a.addr, &a.tx), h.hold(b.addr, &b.tx)];
+
+    let mut channel = offered_channel(&h, &rtc).await;
+    greet(&h, &mut channel).await;
+    assert_eq!(channel.read(&mut [0]).await.unwrap(), 0);
+    assert!(!asked_to_close(&mut a_rx));
+    assert!(!asked_to_close(&mut b_rx));
+    assert_eq!(h.connections(), (2, 2));
+    let newcomer = PeerHandle::Rtc(sock(CHANNEL).into());
+    assert!(h.peers.with_peer(newcomer, |_| ()).is_none());
+}
+
+// A peer that offers and leaves before its handshake costs no connection,
+// whatever the connections rank.
+#[tokio::test]
+async fn a_data_channel_left_before_its_handshake_displaces_nothing() {
+    let (h, rtc) = rtc_harness("rtc_abandoned", 1).await;
+    let (on_parole, mut on_parole_rx) = h.new_peer("203.0.113.1:6881");
+    h.peers
+        .with_peer_mut(on_parole.addr, "test", |p| p.piece_failed(false, &h.peers))
+        .unwrap();
+    let _held = h.hold(on_parole.addr, &on_parole.tx);
+    let slots = &h._session.connection_slots;
+    let free = slots.free();
+
+    let channel = offered_channel(&h, &rtc).await;
+    assert_eq!(slots.free(), free - 1);
+    drop(channel);
+    // The setup is over once its slot under the session's cap is back.
+    while slots.free() != free {
+        tokio::task::yield_now().await;
+    }
+    assert!(!asked_to_close(&mut on_parole_rx));
+    assert_eq!(h.connections(), (1, 1));
+}
+
+// A full torrent takes no answer to an offer of ours, as it dials no one.
+#[tokio::test]
+async fn an_answer_to_our_offer_at_the_cap_opens_no_data_channel() {
+    use tokio::io::AsyncReadExt;
+    let (h, rtc) = rtc_harness("rtc_own_offer", 1).await;
+    let (on_parole, mut on_parole_rx) = h.new_peer("203.0.113.1:6881");
+    h.peers
+        .with_peer_mut(on_parole.addr, "test", |p| p.piece_failed(false, &h.peers))
+        .unwrap();
+    let _held = h.hold(on_parole.addr, &on_parole.tx);
+
+    let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+    rtc.push(ours, sock(CHANNEL), h.shared.info_hash, true);
+    assert_eq!(theirs.read(&mut [0]).await.unwrap(), 0);
+    assert!(!asked_to_close(&mut on_parole_rx));
+    assert_eq!(h.connections(), (1, 1));
+}
+
 // libtorrent `bt_peer_connection::init_bt_handshake` marks a connection
 // encrypted whichever side opened it, and `ut_pex_plugin::tick` flags a peer
 // by it (`supports_encryption()`): an incoming connection the listener took
@@ -576,6 +714,10 @@ async fn an_incoming_encrypted_connection_is_advertised_encrypted_in_our_pex() {
 struct DialedTcp(crate::peer_info_reader::tests::Dialed);
 
 impl crate::network::SocketFactory for DialedTcp {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        self.0.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -632,6 +774,10 @@ impl Drop for CountedWant {
 }
 
 impl crate::network::SocketFactory for CrowdedDial {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        self.dialed.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,

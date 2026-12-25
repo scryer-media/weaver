@@ -16,7 +16,8 @@ use crate::core::{lengths::ChunkInfo, spawn_utils::spawn_with_cancel};
 use crate::peer_protocol::{
     Handshake, MY_EXTENDED_UT_HOLEPUNCH, Message, PartialBlock,
     extended::{
-        ExtendedMessage, MY_EXTENDED_I2P_PEX, handshake::ExtendedHandshake, ut_metadata::UtMetadata,
+        ExtendedMessage, MY_EXTENDED_I2P_DHT, MY_EXTENDED_I2P_PEX, handshake::ExtendedHandshake,
+        ut_metadata::UtMetadata,
     },
 };
 use anyhow::Context;
@@ -108,6 +109,14 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             .is_some_and(|outstanding| outstanding.load(Ordering::Relaxed))
     }
 
+    fn read_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        Some(&self.reads)
+    }
+
+    fn write_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        Some(&self.writes)
+    }
+
     async fn disk_room(&self) {
         if self.disk.blocked() {
             self.disk.room(self.waits_pool()).await;
@@ -190,6 +199,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             Message::Extended(ExtendedMessage::NotAdvertised(id)) => {
                 trace!(id, "ignoring an extended message we did not advertise");
             }
+            // Read only on a connection we advertised it on, and acted on
+            // only while the torrent looks on the I2P DHT.
+            Message::Extended(ExtendedMessage::I2pDht(ports)) => self.on_i2p_dht_message(&ports),
             // Read only on a connection we advertised it on: an I2P one of
             // a torrent that speaks it.
             Message::Extended(ExtendedMessage::I2pPex(pex)) => {
@@ -432,7 +444,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn read_chunk(&self, chunk: &ChunkInfo, buf: &mut [u8]) -> anyhow::Result<()> {
-        self.state.file_ops().read_chunk(self.addr, chunk, buf)
+        self.state.file_ops().read_chunk(self.addr, chunk, buf)?;
+        self.state
+            .read_right(std::slice::from_ref(chunk))
+            .map_err(|(_, error)| error)
     }
 
     fn read_chunks(
@@ -443,7 +458,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     ) -> std::result::Result<(), (usize, anyhow::Error)> {
         self.state
             .file_ops()
-            .read_chunks(self.addr, chunks, bufs, held)
+            .read_chunks(self.addr, chunks, bufs, held)?;
+        self.state.read_right(chunks)
     }
 
     fn read_turns(&self) -> crate::storage::ReadTurns {
@@ -561,6 +577,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                     .task_send_i2p_pex_to_peer(self.tx.clone()),
             );
         }
+        // A peer that names i2p_dht is told where our node takes queries.
+        if hs.m.i2p_dht.is_some() {
+            self.send_i2p_dht_port();
+        }
         // `yourip`, our address as the peer sees it, is the peer's vote on
         // our external address (libtorrent
         // `bt_peer_connection::on_extended_handshake`, into
@@ -630,6 +650,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         handshake.m.i2p_pex = (self.state.i2p_pex.get().is_some()
             && self.addr.network() == Some(crate::peer_handle::Network::I2p))
         .then_some(MY_EXTENDED_I2P_PEX);
+        // The I2P DHT's, on an I2P link of a torrent that looks on it.
+        handshake.m.i2p_dht = self.i2p_dht().is_some().then_some(MY_EXTENDED_I2P_DHT);
         // The most blocks the peer may have asked us for and not been sent
         // (libtorrent `bt_peer_connection::write_extensions`).
         handshake.reqq = Some(MAX_ALLOWED_IN_REQUEST_QUEUE);
@@ -650,8 +672,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // bt_peer_connection.cpp:2459-2463, the port
         // `session_impl::listen_port(ssl, local_addr)` gives: the one mapped
         // on the gateway over the connection's family, else the one we
-        // listen on, whatever announce port is set).
-        if !self.incoming {
+        // listen on, whatever announce port is set). An I2P peer is told
+        // none: it cannot reach a port of the host.
+        if !self.incoming && self.addr.network() != Some(crate::peer_handle::Network::I2p) {
             let shared = &self.state.shared;
             let ipv6 = self.addr.ip().is_some_and(|ip| ip.to_canonical().is_ipv6());
             handshake.p = shared

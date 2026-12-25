@@ -39,6 +39,7 @@ pub async fn report_interrupted_terminal_post_processing(pipeline: &Pipeline, id
                 result: Ok(crate::post_processing::executor::JobPostProcessingReport {
                     summary: crate::post_processing::model::PostProcessingSummary::Interrupted,
                     results: Vec::new(),
+                    refused: None,
                 }),
             },
         ))
@@ -98,7 +99,10 @@ pub fn pause_intent(pipeline: &Pipeline, id: JobId) -> (Option<bool>, u64) {
     })
 }
 
-pub async fn start_move_to_complete(pipeline: &mut Pipeline, id: JobId) -> Result<(), String> {
+pub async fn start_move_to_complete(
+    pipeline: &mut Pipeline,
+    id: JobId,
+) -> Result<(), crate::pipeline::completion::finalize::fault::MoveNotStarted> {
     pipeline.start_move_to_complete(id).await
 }
 

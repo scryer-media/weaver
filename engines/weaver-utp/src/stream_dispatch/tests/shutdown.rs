@@ -3,7 +3,14 @@
 // Lifted from librqbit-utp 0.7.0 (Apache-2.0), Copyright (c) the librqbit authors.
 // Modified by the Weaver authors, 2026-11-10.
 
-use std::{task::Poll, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Poll, Wake, Waker},
+    time::Duration,
+};
 
 use anyhow::Context;
 use futures::FutureExt;
@@ -11,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::trace;
 
 use crate::{
-    SocketOpts,
+    Error, SocketOpts,
     raw::{Type::*, UtpHeader},
     stream_dispatch::{
         StreamArgs, VirtualSocketState,
@@ -87,15 +94,17 @@ async fn test_no_writes_allowed_after_explicit_shutdown() {
     t.poll_once_assert_pending().await;
     assert_eq!(t.take_sent(), vec![cmphead!(Fin, seq_nr = 102, ack_nr = 0)]);
 
-    // 1 second later we should die and shutdown should complete.
-    t.env.increment_now(Duration::from_secs(1));
-    assert!(
-        t.poll_once_assert_ready()
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("inactive")
-    );
+    // Nobody acknowledges the FIN: it goes once more, then we die and
+    // shutdown completes.
+    t.env.increment_now(t.vsock.rtte.retransmission_timeout());
+    t.poll_once_assert_pending().await;
+    assert_eq!(t.take_sent(), vec![cmphead!(Fin, seq_nr = 102, ack_nr = 0)]);
+    t.env.increment_now(t.vsock.rtte.retransmission_timeout());
+    assert!(matches!(
+        t.poll_once_assert_ready().await,
+        Err(Error::FinUnacknowledged)
+    ));
+    t.assert_sent_empty();
     w.shutdown().await.context("error in shutdown").unwrap();
 }
 
@@ -178,14 +187,17 @@ async fn test_resource_cleanup_both_sides_dropped_abruptly() {
     t.poll_once_assert_pending().await;
     assert_eq!(t.take_sent(), vec![cmphead!(Fin, seq_nr = 101, ack_nr = 0)]);
 
-    t.env.increment_now(Duration::from_secs(1));
-    let result = t.poll_once().await;
+    // Nobody acknowledges the FIN: it goes once more after the timeout of a
+    // 1 s round trip, and the stream ends at the timeout of that send.
+    t.env.increment_now(Duration::from_secs(2));
+    t.poll_once_assert_pending().await;
+    assert_eq!(t.take_sent(), vec![cmphead!(Fin, seq_nr = 101, ack_nr = 0)]);
+    t.env.increment_now(Duration::from_secs(3));
+    assert!(matches!(
+        t.poll_once_assert_ready().await,
+        Err(Error::FinUnacknowledged)
+    ));
     t.assert_sent_empty();
-
-    assert!(
-        !matches!(result, Poll::Pending),
-        "Poll should complete in 1 second after both halves are dropped"
-    );
 }
 
 // Released with data the window held back: the unsent data goes, the FIN
@@ -634,18 +646,17 @@ async fn test_wait_for_remote_fin_both_halves_dropped_slow_reply() {
         "Should send FIN after both halves dropped"
     );
 
-    // Wait a long time, we should die
-    t.env.increment_now(Duration::from_millis(3000));
-    let result = t.poll_once().await;
-    match result {
-        Poll::Ready(Err(e)) => {
-            assert!(
-                e.to_string().contains("inactive"),
-                "Error should mention inactivity: {e}"
-            );
-        }
-        other => panic!("Expected inactivity error, got: {other:?}"),
-    }
+    // The remote was never heard, so each send of the FIN waits the first
+    // timeout of 3 s: it goes once more, then we die.
+    t.env.increment_now(Duration::from_secs(3));
+    t.poll_once_assert_pending().await;
+    assert_eq!(t.take_sent(), vec![cmphead!(Fin, seq_nr = 101, ack_nr = 0)]);
+    t.env.increment_now(Duration::from_secs(3));
+    assert!(matches!(
+        t.poll_once_assert_ready().await,
+        Err(Error::FinUnacknowledged)
+    ));
+    t.assert_sent_empty();
 }
 
 #[tokio::test]
@@ -1145,4 +1156,33 @@ async fn acks_after_our_fin_carry_the_fin_seq_nr() {
         t.take_sent(),
         vec![cmphead!(State, seq_nr = 101, ack_nr = 2)]
     );
+}
+
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+// Nothing else wakes a stream that has no data, no timer and a silent peer.
+#[tokio::test]
+async fn a_shutdown_wakes_an_idle_stream_to_send_its_fin() {
+    setup_test_logging();
+    let mut t = make_test_vsock(Default::default(), false);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut idle = std::task::Context::from_waker(&waker);
+    assert!(t.vsock.poll(&mut idle).is_pending());
+    assert_eq!(t.vsock.next_timer_to_poll(), None);
+    assert!(!woken.0.load(Ordering::Relaxed));
+
+    let (_reader, mut writer) = t.stream.take().unwrap().split();
+    let mut shutdown = Box::pin(writer.shutdown());
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    assert!(woken.0.load(Ordering::Relaxed));
+    t.poll_once_assert_pending().await;
+    assert_eq!(t.take_sent(), vec![cmphead!(Fin, seq_nr = 101, ack_nr = 0)]);
 }

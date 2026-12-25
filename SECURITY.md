@@ -25,6 +25,7 @@ The app does what the operator configured, and nothing else. No connection, data
 - **A torrent runs on one exit at a time.** A torrent route is one leg (`TorrentRouteFault`). Each rung of its ladder is an exit, in order, and so is its direct fallback when the operator saved one; a pool rung is one exit per member. A torrent leaves its exit only when that exit fails: it stops there and starts on the next exit that is up, and it does not move back on its own. A torrent on a tunnel exit takes no host port, and its trackers, DHT, peers, web seeds, port mapping and local discovery use the egress and exit it is on and no other. Two torrents on different exits never share a socket. Torrent routes on the same exit share its session, whatever their DNS profiles: each torrent's tracker and web seed lookups name by its own route's profile, and the session's own, its DHT's bootstrap among them, by that of the first of those routes by key.
 - **Changes cut over cleanly.** Saving a route change ends the old route's connections and opens before the new route is used. Nothing keeps flowing on the path the operator just removed. A save that changes nothing touches nothing. A DNS profile or server list change ends no connection that carries traffic: it wipes the answer cache and closes the DNS connections kept for the old setting, and every later lookup uses the new setting. A connection to a DNS server kept between lookups belongs to the proxy or tunnel instance that opened it: it closes when that instance is edited, turned off or retired, and a rebuilt instance never uses it.
 - **The setting shown is the setting used.** A route, proxy or naming setting takes effect on every consumer it names: NNTP, RSS and other fetches, updates, trust-root refreshes, speed tests, trackers, DHT, peers and web seeds. A new consumer joins a route before it ships; there is no unrouted default.
+- **SMB shares and the search for SMB servers are route consumers.** A share's connections leave on that share's saved route. The search's multicast questions, its metadata requests and connections to a server that is not saved leave on the search's own saved route. A search whose route has a proxy on it opens no socket.
 - **Identity is not leaked sideways.** The host's address is never sent to a tracker, peer or proxy exit as a parameter when the route hides it. Local service discovery, UPnP and NAT-PMP act only on the egress the route names.
 - **The MCP endpoint adds no way in or out.** `/mcp` admits API keys only, checks Origin as the GraphQL socket does, caps a request at 1 MiB, and dials, binds and resolves nothing. Tool calls run as GraphQL under the key's scope and the schema's guards. It answers `MCP_DISABLED` when the operator has turned it off.
 
@@ -52,6 +53,28 @@ Torrent files, magnets, trackers, peers, DHT nodes and web seeds are attacker in
   - Web seed, RSS and proxy URL secrets are shown only to an Admin key. Read and Control keys get the redacted form.
   - Events, metrics, logs, diagnostics bundles and error text get the redacted form whatever the key. A request error is stored with its URL stripped.
 - **Private torrents** use their trackers only: no DHT, no peer exchange, no local discovery.
-- **The API costs what it returns.** `/graphql` checks the credential before reading a body. A socket holds at most 32 live subscriptions; a credential holds at most 8 sockets. State-changing facade calls are POST only. A poll or subscription never rebuilds every torrent per tick.
+- **The API costs what it returns.** `/graphql` checks the credential before reading a body. A socket holds at most 32 live subscriptions; a credential holds at most 8 sockets. State-changing facade calls are POST only wherever a cookie is accepted. The SABnzbd facade takes only a key in the request, never a cookie, and accepts them as GET too, as its clients send them. A poll or subscription never rebuilds every torrent per tick.
 - **Listeners are accounted.** Every listening socket is taken through the route's ledger and released when its session ends.
 - **No bound that breaks real downloads.** A new limit comes with a measured margin over real torrents, swarms and clients, and its refusal says what was refused. With no data, ask the operator.
+
+### Access: sign-in, keys and scopes
+
+Weaver has one operator. Access means sign-in, sessions, and API keys that each carry a scope (Read, Control or Admin).
+
+- **One path.** Sign-in, sessions, API keys, scopes and local trust live in one place and are reached only through it. Nothing else checks a login, parses a key, hashes a password or token, or tests a scope. A new need extends that path.
+- **Every entry point is guarded.** This covers every resolver, mutation, subscription, REST route, compatibility facade (SABnzbd, NZBGet, qBittorrent), socket and `/mcp` tool. The default is deny. A new entry point with no explicit decision is a defect.
+- **The guard is declared** beside the entry point's definition, through the shared guard. No inline scope logic, and no decision taken from a string or the shape of the request.
+- **Scopes are a closed set,** typed from storage to the web. The sections above say what each scope may read. No tier is added that this file does not draw.
+- **The web hides, the server decides.** The server refuses the call with a code either way.
+- **Credentials.** Passwords are hashed with the one approved routine. Keys are stored hashed, shown once, compared in constant time and revocable. Sessions expire and are revoked on password change. None of these appear in logs, errors, events, URLs or diagnostics.
+- **Key and sign-in changes are audited** with who, what and when, and with no secrets.
+- **Fail closed.** An error, a timeout, a missing row or an unknown scope value denies.
+- **Each guard is tested** for the allowed and the denied case, through the real entry point.
+- **Ways in are a closed set:** password (with an optional one-time code), passkey, the saved sign-in provider, API key, a linked app's token, a paired device's token. Adding one is a change to this file.
+- **A local admin always exists.** Setup makes it; a provider is linked afterwards. Losing or turning off the provider never locks the operator out.
+- **Provider sign-in.** One provider. Its client secret is sealed with the instance key. The return is checked against the state, nonce and issuer of its own request. No address Weaver sends a browser to carries a token, a code or a claim; a refusal carries its reason code only.
+- **Linked apps.** Authorization code with a challenge only. Access token plus one rotating refresh token; a reused code or refresh token is refused. The operator answers each request on a page of the web app. Codes and tokens are stored hashed. A consent page never hands out an API key.
+- **Passkeys and one-time codes.** A ceremony's challenge is held in memory only: bounded, short-lived, taken once. One-time code secrets are sealed with the instance key. No answer says whether a login or a passkey exists.
+- **Paired devices.** A device pairs with the code the Android app shows, holds a token stored hashed, and keeps access until removed. While other devices are not allowed, every route they could use gives the same refusal, the linking metadata included.
+- **Guessing is bounded.** Every secret a caller can guess has a failure limit, and the memory behind the limit is bounded.
+- **The Android app has no sign-in path.**

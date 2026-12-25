@@ -26,15 +26,19 @@ use weaver_server_api::networking::ResolvedBy as ResolvedByGql;
 use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::post_processing::model::PostProcessingSettings;
+use weaver_server_core::proxies::BodyError;
 use weaver_server_core::proxies::{
     EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
 use weaver_server_core::settings::{Leaf, SeedingPolicy, TorrentConfig};
+use weaver_server_core::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_core::torrents::net::LegKind;
 use weaver_server_core::torrents::service::{JobEnv, TorrentService, TorrentSettings};
 use weaver_server_core::torrents::sessions::{
     IpRanges, OpenLeg, RouteKey, RoutePlan, Routes, SessionEnv, Sessions,
 };
+
+mod cross_seeds;
 
 // A route that is always down: nothing in these tests reaches a network.
 struct Offline;
@@ -52,7 +56,7 @@ impl Routes for Offline {
                 names: Some(ResolvedBy::Host),
                 down: Some(
                     weaver_server_core::torrents::sessions::RouteFailure::leg_down(
-                        "offline".into(),
+                        weaver_server_core::proxies::LegDown::said("offline"),
                     ),
                 ),
                 members: Vec::new(),
@@ -64,32 +68,40 @@ impl Routes for Offline {
         &self,
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
-        Some(weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into()))
+        Some(
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            ),
+        )
     }
 
     fn open<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 
@@ -107,6 +119,20 @@ async fn rig() -> Rig {
 async fn rig_on(routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Routes>) -> Rig {
     let harness = TestHarness::new().await;
     let dir = tempfile::tempdir().unwrap();
+    let torrent = TorrentConfig {
+        enabled: true,
+        ..TorrentConfig::default()
+    };
+    rig_over(harness, dir, torrent, routes).await
+}
+
+// A rig over the database and the folder given, on the settings `torrent`.
+async fn rig_over(
+    harness: TestHarness,
+    dir: tempfile::TempDir,
+    torrent: TorrentConfig,
+    routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Routes>,
+) -> Rig {
     let db = harness.db.clone();
     let sessions = Sessions::new(
         routes(&db),
@@ -124,11 +150,7 @@ async fn rig_on(routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Ro
             complete_dir: complete.clone(),
             categories: Default::default(),
             seeding: None,
-            // Torrents on, as the open sessions say: a torrent is added only then.
-            torrent: TorrentConfig {
-                enabled: true,
-                ..TorrentConfig::default()
-            },
+            torrent,
         },
         JobEnv::unbounded(),
         Arc::new(SystemClock),
@@ -975,7 +997,10 @@ async fn removing_a_private_torrent_short_of_its_goal_is_never_refused() {
     assert!(removed.errors.is_empty(), "{:?}", removed.errors);
     assert_eq!(removed.data.into_json().unwrap()["removeTorrent"], id);
     let history = rig.harness.db.get_job_history(id).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(
+        history.status,
+        weaver_server_core::jobs::model::HistoryStatus::Cancelled
+    );
     let gone = rig
         .execute(&format!("{{ torrent(id: {id}) {{ id }} }}"))
         .await;
@@ -1062,6 +1087,9 @@ async fn a_torrent_reads_its_leechers_file_progress_and_seeding_policy() {
         upload_cap: None,
         complete_dir: rig._dir.path().join("complete"),
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             id: 1,
             name: "tv".into(),
@@ -2597,7 +2625,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
     use weaver_server_api::torrents::types::{TorrentPortMappingStateGql, TorrentRouteGql};
     use weaver_server_core::torrents::service::TorrentRoute;
     use weaver_server_core::torrents::sessions::{
-        PortMapped, PortmapProtocol, PortmapTransport, SessionView,
+        MappingRefused, PortMapped, PortmapProtocol, PortmapTransport, SessionView, Unmapped,
     };
 
     let key = RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct);
@@ -2618,7 +2646,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
                     local_port: 6881,
                     external_port: None,
                     external_ip: None,
-                    error: Some("ConflictInMappingEntry".into()),
+                    error: Some(Unmapped::Refused(MappingRefused::Upnp(718))),
                 },
                 PortMapped {
                     transport: PortmapTransport::NatPmp,
@@ -2663,10 +2691,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
         ]
     );
     assert_eq!(route.mappings[0].external_port, None);
-    assert_eq!(
-        route.mappings[0].error.as_deref(),
-        Some("ConflictInMappingEntry")
-    );
+    assert_eq!(route.mappings[0].error.as_deref(), Some("UPnP error 718"));
     assert_eq!(route.mappings[1].external_port, Some(40_001));
     assert_eq!(
         route.mappings[1].gateway_address.as_deref(),
@@ -2771,7 +2796,9 @@ fn a_down_route_overrides_its_previous_session_state() {
                 scopes: vec![],
                 down: Some(RouteFailure {
                     reason,
-                    detail: Some("link lost".into()),
+                    detail: Some(weaver_server_core::torrents::sessions::RouteDetail::Down(
+                        weaver_server_core::proxies::LegDown::said("link lost"),
+                    )),
                 }),
                 session: Some(SessionView {
                     key,
@@ -2815,25 +2842,29 @@ impl Routes for Planned {
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("never opened".to_owned()) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("never opened").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("never fetched".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 
@@ -3335,6 +3366,9 @@ async fn the_torrent_page_walks_the_list_by_its_next_cursor() {
             upload_cap: None,
             complete_dir: rig._dir.path().join("complete"),
             categories: vec![CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 upload_cap: Default::default(),
                 id: 1,
                 name: "tv".into(),
@@ -3587,6 +3621,9 @@ async fn a_control_key_moves_a_torrent_only_under_the_save_folders() {
             upload_cap: None,
             complete_dir: complete.clone(),
             categories: vec![CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 upload_cap: Default::default(),
                 id: 1,
                 name: "tv".into(),
@@ -3650,6 +3687,56 @@ async fn a_control_key_moves_a_torrent_only_under_the_save_folders() {
     let moved = move_to(elsewhere.clone(), CallerScope::Admin).await;
     assert!(moved.errors.is_empty(), "{:?}", moved.errors);
     assert_eq!(dir().await.parent(), Some(elsewhere.as_path()));
+}
+
+// A location given to a torrent still downloading in its incomplete folder
+// is its `savePath` at once, and moves nothing: it goes on downloading where
+// it is, and its row says it moves there once complete. A refused one
+// changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_location_given_while_downloading_is_the_save_path_and_moves_nothing() {
+    let rig = rig().await;
+    let mut settings = rig.torrents.settings();
+    settings.torrent.incomplete_dir = Some(rig._dir.path().join("incomplete"));
+    rig.torrents.set_settings(settings).await;
+    let added = rig
+        .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
+        .await;
+    assert!(added.errors.is_empty(), "{:?}", added.errors);
+    let id = added.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        .as_u64()
+        .unwrap();
+    let job_id = weaver_server_core::jobs::ids::JobId(id);
+    let before = rig.harness.db.get_torrent(job_id).unwrap().unwrap();
+    assert!(before.move_to.is_some(), "it downloads elsewhere");
+    let rig = &rig;
+    let set = |path: String| async move {
+        let path = path.replace('\\', "\\\\");
+        rig.execute_as_key(
+            &format!(
+                r#"mutation {{ setTorrentLocation(id: {id}, path: "{path}") {{ id savePath }} }}"#
+            ),
+            CallerScope::Admin,
+        )
+        .await
+    };
+    let refused = set("elsewhere".to_owned()).await;
+    assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"));
+    assert_eq!(
+        rig.harness.db.get_torrent(job_id).unwrap().unwrap().move_to,
+        before.move_to
+    );
+
+    let elsewhere = rig._dir.path().join("elsewhere");
+    let moved = set(elsewhere.to_string_lossy().into_owned()).await;
+    assert!(moved.errors.is_empty(), "{:?}", moved.errors);
+    assert_eq!(
+        moved.data.into_json().unwrap()["setTorrentLocation"]["savePath"].as_str(),
+        elsewhere.to_str()
+    );
+    let after = rig.harness.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(after.move_to.as_deref(), elsewhere.to_str());
+    assert_eq!(after.storage_dir, before.storage_dir);
 }
 
 // A torrent is shown by the name given it and keeps its metainfo's as

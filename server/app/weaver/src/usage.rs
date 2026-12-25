@@ -14,11 +14,12 @@ use chrono::Local;
 use tracing::warn;
 
 use weaver_server_core::operations::{
-    JobLifecycleMetricsSnapshot, JobResultKind, ServerStateReading, ServerUsageReading,
-    StageReading, TorrentUsageReading, USAGE_FLUSH_INTERVAL_SECS, UsageReading, UsageRecorder,
+    JobLifecycleMetricsSnapshot, JobResultKind, RecordedServerState, ServerStateReading,
+    ServerUsageReading, StageReading, TorrentUsageReading, USAGE_FLUSH_INTERVAL_SECS, UsageReading,
+    UsageRecorder,
 };
 use weaver_server_core::servers::transfer_policy::ServerTransferPolicyRegistry;
-use weaver_server_core::torrents::metrics::Published;
+use weaver_server_core::torrents::metrics::TorrentUsage;
 use weaver_server_core::torrents::service::TorrentService;
 use weaver_server_core::{Database, SchedulerHandle};
 
@@ -32,7 +33,18 @@ pub(crate) struct UsageSources {
 }
 
 impl UsageSources {
+    /// Every running total. The torrents that left since the last call are in
+    /// it for the last time, so the recorder takes every reading made.
     pub(crate) async fn read(&self) -> UsageReading {
+        let mut reading = self.read_but_torrents().await;
+        reading.torrents = self
+            .torrents
+            .as_ref()
+            .map_or_default(|torrents| torrent_readings(torrents.take_usage()));
+        reading
+    }
+
+    async fn read_but_torrents(&self) -> UsageReading {
         let mut servers: Vec<ServerUsageReading> = Vec::new();
         for snapshot in self.transfer_policy.transfer_registry().snapshots() {
             server_entry(&mut servers, snapshot.stable_server_id.0).bytes =
@@ -77,14 +89,9 @@ impl UsageSources {
             }
         }
         let lifecycle = self.handle.job_lifecycle_metrics_snapshot();
-        let torrents = self
-            .torrents
-            .as_ref()
-            .map_or_default(|torrents| torrent_readings(&torrents.metrics().published));
         let mut reading = job_reading(&lifecycle);
         reading.servers = servers;
         reading.categories = lifecycle.bytes_by_category;
-        reading.torrents = torrents;
         reading
     }
 }
@@ -121,21 +128,19 @@ fn seconds_to_ms(seconds: f64) -> u64 {
     }
 }
 
-/// Each torrent's seeding ledger and where it counts, as last published: the
-/// tracker rule its trackers match, by name, or failing one each tracker host.
-fn torrent_readings(published: &Published) -> Vec<TorrentUsageReading> {
-    published
-        .torrents
-        .iter()
+/// Each torrent's seeding ledger and where it counts: the tracker rule its
+/// trackers match, by name, or failing one each tracker host.
+fn torrent_readings(torrents: Vec<TorrentUsage>) -> Vec<TorrentUsageReading> {
+    torrents
+        .into_iter()
         .map(|torrent| TorrentUsageReading {
             job_id: torrent.job_id.0,
             trackers: usage_trackers(
                 torrent.tracker_rule.as_deref(),
-                torrent.trackers.iter().map(|tracker| tracker.host.as_str()),
+                torrent.hosts.iter().map(String::as_str),
             ),
-            downloaded_bytes: torrent.downloaded_bytes,
-            uploaded_bytes: torrent.uploaded_bytes,
-            seeding_seconds: torrent.seeding_seconds,
+            start: torrent.start,
+            now: torrent.now,
         })
         .collect()
 }
@@ -170,10 +175,10 @@ fn server_entry(servers: &mut Vec<ServerUsageReading>, id: u32) -> &mut ServerUs
 fn state_reading(state: &weaver_nntp::ServerState, now: std::time::Instant) -> ServerStateReading {
     ServerStateReading {
         state: match state {
-            weaver_nntp::ServerState::Healthy => "healthy",
-            weaver_nntp::ServerState::Degraded { .. } => "degraded",
-            weaver_nntp::ServerState::CoolingDown { .. } => "cooling_down",
-            weaver_nntp::ServerState::Disabled { .. } => "disabled",
+            weaver_nntp::ServerState::Healthy => RecordedServerState::Healthy,
+            weaver_nntp::ServerState::Degraded { .. } => RecordedServerState::Degraded,
+            weaver_nntp::ServerState::CoolingDown { .. } => RecordedServerState::CoolingDown,
+            weaver_nntp::ServerState::Disabled { .. } => RecordedServerState::Disabled,
         },
         down: state.is_down(now),
     }
@@ -244,8 +249,9 @@ async fn note_next_expiry(recorder: &UsageRecorder, db: &Database) {
 
 /// Take the totals as they stand before any download, so a server's kept
 /// lifetime is not read as today's use, and read when kept rows next expire.
+/// A torrent brings its own start, so its totals wait for the first reading.
 pub(crate) async fn prime(recorder: &UsageRecorder, sources: &UsageSources, db: &Database) {
-    let reading = sources.read().await;
+    let reading = sources.read_but_torrents().await;
     recorder.prime(&reading, epoch_sec_now());
     let _writes = recorder.hold_writes().await;
     note_next_expiry(recorder, db).await;
@@ -270,6 +276,7 @@ pub(crate) fn spawn_usage_history_task(
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+    use weaver_server_core::operations::RecordedServerState;
     use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
     use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 
@@ -395,26 +402,29 @@ mod tests {
             let reading = state_reading(state, now);
             (reading.state, reading.down)
         };
-        assert_eq!(reading(&ServerState::Healthy), ("healthy", false));
+        assert_eq!(
+            reading(&ServerState::Healthy),
+            (RecordedServerState::Healthy, false)
+        );
         assert_eq!(
             reading(&ServerState::Degraded {
                 consecutive_failures: 2
             }),
-            ("degraded", false)
+            (RecordedServerState::Degraded, false)
         );
         assert_eq!(
             reading(&ServerState::Disabled {
                 until: later,
                 reason: DisableReason::AuthFailure,
             }),
-            ("disabled", true)
+            (RecordedServerState::Disabled, true)
         );
         assert_eq!(
             reading(&ServerState::Disabled {
                 until: now,
                 reason: DisableReason::AuthFailure,
             }),
-            ("disabled", false)
+            (RecordedServerState::Disabled, false)
         );
         assert_eq!(
             reading(&ServerState::CoolingDown {
@@ -422,7 +432,7 @@ mod tests {
                 reason: CooldownReason::Transport,
                 resume_degraded: None,
             }),
-            ("cooling_down", true)
+            (RecordedServerState::CoolingDown, true)
         );
         // A short hold for capacity is the server busy, not down.
         assert_eq!(
@@ -431,7 +441,7 @@ mod tests {
                 reason: CooldownReason::Capacity,
                 resume_degraded: None,
             }),
-            ("cooling_down", false)
+            (RecordedServerState::CoolingDown, false)
         );
     }
 

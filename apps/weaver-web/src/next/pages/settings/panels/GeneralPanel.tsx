@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { useMutation, useQuery, type CombinedError } from "urql";
 import {
   ARCHIVE_PASSWORD_SETTINGS_QUERY,
@@ -19,6 +20,7 @@ import {
   useLanguageSettings,
   useTranslate,
 } from "@/lib/context/translate-context";
+import { androidApp } from "@/lib/android-bridge";
 import { desktopApp, makeDesktopDefault } from "@/lib/desktop-bridge";
 import { AVAILABLE_LANGUAGES } from "@/lib/i18n";
 import {
@@ -41,6 +43,7 @@ import {
 } from "../../../data/hardware-profiles";
 import { AppearancePicker } from "../../../components/AppearancePicker";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { PathText } from "../../../components/PathText";
 import {
   SecondaryButton,
   Select,
@@ -186,39 +189,35 @@ const DUPLICATE_ACTION_LABEL: Record<DuplicateAction, string> = {
 const DUPLICATE_FIELDS: {
   key: keyof DuplicatePolicy;
   label: string;
-  help: string;
 }[] = [
   {
     key: "strictActiveOrSuccess",
     label: "next.general.duplicate.strictActive",
-    help: "next.general.duplicate.strictActiveHelp",
   },
   {
     key: "strictFailedOrCancelled",
     label: "next.general.duplicate.strictFailed",
-    help: "next.general.duplicate.strictFailedHelp",
   },
   {
     key: "articleLayoutActiveOrSuccess",
     label: "next.general.duplicate.layoutActive",
-    help: "next.general.duplicate.layoutActiveHelp",
   },
   {
     key: "articleLayoutFailedOrCancelled",
     label: "next.general.duplicate.layoutFailed",
-    help: "next.general.duplicate.layoutFailedHelp",
   },
   {
     key: "articleSet",
     label: "next.general.duplicate.articleSet",
-    help: "next.general.duplicate.articleSetHelp",
   },
   {
     key: "normalizedName",
     label: "next.general.duplicate.normalizedName",
-    help: "next.general.duplicate.normalizedNameHelp",
   },
 ];
+
+/** The address the Android app's own screen opens this panel at to change the folders. */
+const TO_FOLDERS = "#intermediateDir";
 
 export function GeneralPanel() {
   const t = useTranslate();
@@ -315,6 +314,22 @@ export function GeneralPanel() {
     [settings, archive, extensions, extensionAction],
   );
   const values = stored ? { ...stored, ...edits } : null;
+
+  // Answered once: the address then names the panel alone, so the same way in
+  // leads here again.
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const toFolders = stored !== null && hash === TO_FOLDERS;
+  useEffect(() => {
+    if (!toFolders) return;
+    const browse = document.querySelector<HTMLElement>(
+      `[data-testid="${testIds.browse(testIds.field("intermediateDir"))}"]`,
+    );
+    browse?.scrollIntoView({ block: "center" });
+    browse?.focus({ preventScroll: true });
+    void navigate({ hash: "" }, { replace: true });
+  }, [navigate, toFolders]);
+
   const dataDir = settings?.dataDir ?? "";
   // Whether the daemon holds a password list; the list itself never comes back.
   const hasPasswords = archive?.hasPasswords ?? false;
@@ -492,7 +507,6 @@ export function GeneralPanel() {
     {
       id: "language",
       label: t("next.general.language"),
-      help: t("next.general.languageHelp"),
       keywords: "locale translation",
       control: {
         kind: "select",
@@ -537,20 +551,23 @@ export function GeneralPanel() {
       title: t("next.general.interface"),
       fields: interfaceFields,
     },
-    {
-      kind: "section",
-      id: "updates",
-      title: t("next.general.updates"),
-      fields: [
-        {
-          id: "checkForUpdates",
-          label: t("next.general.checkForUpdates"),
-          help: t("next.general.checkForUpdatesHelp"),
-          keywords: "update upgrade release version",
-          control: { kind: "custom", control: <UpdateCheck /> },
-        },
-      ],
-    },
+    // The Android app's package is updated by the store or by hand, and the
+    // server does not check for releases there.
+    androidApp() === null
+      ? {
+          kind: "section",
+          id: "updates",
+          title: t("next.general.updates"),
+          fields: [
+            {
+              id: "checkForUpdates",
+              label: t("next.general.checkForUpdates"),
+              keywords: "update upgrade release version",
+              control: { kind: "custom", control: <UpdateCheck /> },
+            },
+          ],
+        }
+      : null,
     values
       ? {
           kind: "section",
@@ -572,7 +589,6 @@ export function GeneralPanel() {
             {
               id: "maxConcurrentNzbs",
               label: t("next.general.maxConcurrentNzbs"),
-              help: t("next.general.maxConcurrentNzbsHelp"),
               keywords: "usenet concurrent nzb limit",
               control: {
                 kind: "number",
@@ -586,7 +602,6 @@ export function GeneralPanel() {
             {
               id: "propagationDelaySecs",
               label: t("next.general.propagationDelay"),
-              help: t("next.general.propagationDelayHelp"),
               keywords: "wait posting delay seconds",
               control: {
                 kind: "number",
@@ -600,7 +615,7 @@ export function GeneralPanel() {
             {
               id: "srrdb",
               label: t("next.general.srrdb"),
-              help: t("next.general.srrdbHelp"),
+              warning: t("next.general.srrdbWarning"),
               keywords: "obfuscated rename",
               control: {
                 kind: "toggle",
@@ -611,7 +626,6 @@ export function GeneralPanel() {
             {
               id: "unacceptableExtensions",
               label: t("next.general.unacceptableExtensions"),
-              help: t("next.general.unacceptableExtensionsHelp"),
               keywords: values.unacceptableExtensions,
               control: {
                 kind: "text",
@@ -625,7 +639,6 @@ export function GeneralPanel() {
             {
               id: "unwantedExtensionAction",
               label: t("next.general.unwantedExtensionAction"),
-              help: t("next.general.unwantedExtensionActionHelp"),
               keywords: "unwanted extension fail delete partial",
               control: {
                 kind: "select",
@@ -718,7 +731,6 @@ export function GeneralPanel() {
             {
               id: "hardwareProfile",
               label: t("next.performance.profile"),
-              help: t("next.performance.timing"),
               keywords:
                 "performance profile hardware memory threads efficient balanced",
               control: {
@@ -738,14 +750,15 @@ export function GeneralPanel() {
             {
               id: "dataDir",
               label: t("next.settings.dataDirectory"),
-              help: t("next.general.dataDirHelp"),
               keywords: dataDir,
-              control: { kind: "static", value: dataDir },
+              control: {
+                kind: "static",
+                value: <PathText path={dataDir} />,
+              },
             },
             {
               id: "intermediateDir",
               label: t("next.general.workingDir"),
-              help: t("next.general.workingDirHelp"),
               keywords: `${values.intermediateDir} incomplete temporary`,
               control: {
                 kind: "path",
@@ -758,7 +771,6 @@ export function GeneralPanel() {
             {
               id: "completeDir",
               label: t("next.general.completeDir"),
-              help: t("next.general.completeDirHelp"),
               keywords: `${values.completeDir} destination`,
               control: {
                 kind: "path",
@@ -771,7 +783,6 @@ export function GeneralPanel() {
             {
               id: "cleanupAfterExtract",
               label: t("next.general.cleanup"),
-              help: t("next.general.cleanupHelp"),
               keywords: "delete rar par2 housekeeping",
               control: {
                 kind: "toggle",
@@ -792,7 +803,6 @@ export function GeneralPanel() {
             {
               id: "historyRetentionDays",
               label: t("next.general.historyRetentionDays"),
-              help: t("next.general.historyRetentionDaysHelp"),
               keywords: "history retention prune keep days housekeeping",
               control: {
                 kind: "number",
@@ -802,6 +812,7 @@ export function GeneralPanel() {
                 step: 1,
                 onChange: (next) => commit("historyRetentionDays", next),
                 suffix: t("next.general.days"),
+                zeroSuffix: t("next.general.forever"),
               },
             },
           ],
@@ -812,12 +823,9 @@ export function GeneralPanel() {
           kind: "section",
           id: "duplicates",
           title: t("next.general.duplicates"),
-          noteIsHelp: true,
-          note: t("next.general.duplicatesNote"),
-          fields: DUPLICATE_FIELDS.map(({ key, label, help }) => ({
+          fields: DUPLICATE_FIELDS.map(({ key, label }) => ({
             id: key,
             label: t(label),
-            help: t(help),
             keywords: "duplicate",
             control: {
               kind: "select" as const,

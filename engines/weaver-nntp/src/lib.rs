@@ -37,6 +37,7 @@ pub mod post_article;
 pub mod provider_policy;
 pub mod recovery;
 pub mod response;
+pub mod response_fault;
 pub mod revocation;
 pub mod route_dialer;
 pub mod route_line;
@@ -77,6 +78,7 @@ pub use post_article::{
     BuiltArticle, PostArticleError, PostHeaders, PostPart, build_article, header_line_octets,
     write_head, write_headers, write_tail, write_ybegin, ybegin_line_octets,
 };
+pub use response_fault::{ResponseFault, TlsFault};
 pub use server_caps::Posting;
 pub use server_set::{MAX_PROVIDERS, ServerRemap, ServerSet};
 pub use tls::TlsCipherPreference;

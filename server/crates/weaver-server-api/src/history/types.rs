@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
 use weaver_server_core::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
 use weaver_server_core::jobs::JobsDownloadSummaryPersistenceQueries;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::{
     AsyncOperationState, AsyncOperationTargetState,
     HistoryDeleteOperationSummary as CoreHistoryDeleteOperationSummary,
@@ -17,8 +18,9 @@ use weaver_server_core::{
 
 use crate::jobs::release_display::release_display_info;
 use crate::jobs::types::{
-    Attribute, DuplicateSummaryInfo, JobOutcome, JobStatusGql, PreparedQueueFilter, ProtocolGql,
-    QueueAttention, QueueFilterInput, QueueItemState, matches_attribute_filter_prepared,
+    AttentionCode, Attribute, DuplicateSummaryInfo, JobOutcome, JobStatusGql, PreparedQueueFilter,
+    ProtocolGql, QueueAttention, QueueFilterInput, QueueItemState,
+    matches_attribute_filter_prepared,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
@@ -44,7 +46,14 @@ pub struct HistoryItem {
     pub failed_bytes: u64,
     pub health: u32,
     pub has_password: bool,
+    /// The category it is stored in, which filters and counts go by.
+    /// GraphQL answers it as `storedCategory`, and `category` as another
+    /// download client is told it.
+    #[graphql(skip)]
     pub category: Option<String>,
+    /// Whether Weaver made it on its own from the files of another torrent.
+    #[serde(default)]
+    pub automatic_cross_seed: bool,
     /// The job's public attributes. GraphQL answers them through the
     /// `attributes` resolver, which adds the RSS link for an admin.
     #[graphql(skip)]
@@ -56,6 +65,15 @@ pub struct HistoryItem {
     pub rss_link: Vec<(String, String)>,
     pub client_request_id: Option<String>,
     pub output_dir: Option<String>,
+    /// Where on an SMB share the job's files were sent; null when they stay
+    /// on this machine.
+    #[serde(default)]
+    pub output_share: Option<crate::jobs::types::OutputShareGql>,
+    /// Why the job's files could not be sent to its SMB share. Null for a job
+    /// that failed for anything else, and for one that failed before this was
+    /// kept.
+    #[serde(default)]
+    pub failure: Option<crate::jobs::types::ShareSendFailureGql>,
     pub created_at: DateTime<Utc>,
     pub completed_at: DateTime<Utc>,
     pub attention: Option<QueueAttention>,
@@ -84,6 +102,20 @@ impl HistoryItem {
     /// for an admin only.
     async fn attributes(&self, ctx: &async_graphql::Context<'_>) -> Vec<Attribute> {
         crate::jobs::types::attributes_for_caller(ctx, &self.attributes, &self.rss_link)
+    }
+
+    /// The category it is reported in to an app that watches one: the one
+    /// it is stored in, and for an automatic cross-seed that one with
+    /// `.cross-seed` after it, or `cross-seed` alone when it is in none. One
+    /// stored in a category that is or ends so already is reported in that.
+    async fn category(&self) -> Option<String> {
+        crate::jobs::types::reported_category(self.category.as_deref(), self.automatic_cross_seed)
+    }
+
+    /// The category it is stored in, which filters, counts and changes of
+    /// category go by.
+    async fn stored_category(&self) -> Option<&str> {
+        self.category.as_deref()
     }
 
     /// The job's tags, in tag order.
@@ -401,7 +433,7 @@ pub struct HistoryCommandResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, SimpleObject)]
 pub struct JobEvent {
-    pub kind: EventKind,
+    pub kind: EventKindGql,
     pub job_id: u64,
     pub file_id: Option<String>,
     pub message: String,
@@ -493,8 +525,14 @@ pub(crate) fn marks_download_finalization(value: Option<&str>) -> bool {
     value == Some(DOWNLOAD_FINALIZATION_MARKER)
 }
 
+// The kinds of event, as the schema names them. Only the schema's own objects
+// hold it: the store and the facades use the one it is made from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum, Serialize, Deserialize)]
-pub enum EventKind {
+#[graphql(
+    name = "EventKind",
+    remote = "weaver_server_core::history::event_kind::EventKind"
+)]
+pub enum EventKindGql {
     JobCreated,
     JobPaused,
     JobResumed,
@@ -535,8 +573,12 @@ pub enum EventKind {
     RecoverySetUnused,
     // A file whose CRC32 disagrees with a checksum listing's.
     SfvMismatch,
+    // A failed job's delivery that stays in its staging directory.
+    StagedDeliveryLeft,
     MoveToCompleteStarted,
     MoveToCompleteFinished,
+    // A final move that failed with part of the delivery in its folder.
+    MoveToCompleteFailed,
     SegmentRetryScheduled,
     SegmentFailedPermanent,
     GlobalPaused,
@@ -552,79 +594,19 @@ pub enum EventKind {
     ScriptDebug,
 }
 
-impl std::str::FromStr for EventKind {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, ()> {
-        match s {
-            "JobCreated" => Ok(Self::JobCreated),
-            "JobPaused" => Ok(Self::JobPaused),
-            "JobResumed" => Ok(Self::JobResumed),
-            "JobCancelled" => Ok(Self::JobCancelled),
-            "JobCompleted" => Ok(Self::JobCompleted),
-            "JobFailed" => Ok(Self::JobFailed),
-            "DownloadStarted" => Ok(Self::DownloadStarted),
-            "DownloadFinished" => Ok(Self::DownloadFinished),
-            "DownloadPipelineDrained" => Ok(Self::DownloadPipelineDrained),
-            "ServerAttempt" => Ok(Self::ServerAttempt),
-            "ArticleDownloaded" => Ok(Self::ArticleDownloaded),
-            "ArticleNotFound" => Ok(Self::ArticleNotFound),
-            "SegmentDecoded" => Ok(Self::SegmentDecoded),
-            "SegmentCommitted" => Ok(Self::SegmentCommitted),
-            "FileComplete" => Ok(Self::FileComplete),
-            "FileMissing" => Ok(Self::FileMissing),
-            "VerificationStarted" => Ok(Self::VerificationStarted),
-            "VerificationComplete" => Ok(Self::VerificationComplete),
-            "JobVerificationStarted" => Ok(Self::JobVerificationStarted),
-            "JobVerificationComplete" => Ok(Self::JobVerificationComplete),
-            "RepairStarted" => Ok(Self::RepairStarted),
-            "RepairComplete" => Ok(Self::RepairComplete),
-            "RepairFailed" => Ok(Self::RepairFailed),
-            "ExtractionReady" => Ok(Self::ExtractionReady),
-            "ExtractionMemberStarted" => Ok(Self::ExtractionMemberStarted),
-            "ExtractionMemberWaitingStarted" => Ok(Self::ExtractionMemberWaitingStarted),
-            "ExtractionMemberWaitingFinished" => Ok(Self::ExtractionMemberWaitingFinished),
-            "ExtractionMemberAppendStarted" => Ok(Self::ExtractionMemberAppendStarted),
-            "ExtractionMemberAppendFinished" => Ok(Self::ExtractionMemberAppendFinished),
-            "ExtractionMemberFinished" => Ok(Self::ExtractionMemberFinished),
-            "ExtractionMemberFailed" => Ok(Self::ExtractionMemberFailed),
-            "ExtractionProgress" => Ok(Self::ExtractionProgress),
-            "ExtractionComplete" => Ok(Self::ExtractionComplete),
-            "ExtractionFailed" => Ok(Self::ExtractionFailed),
-            "ArchiveDemoted" => Ok(Self::ArchiveDemoted),
-            "RecoverySetUnused" => Ok(Self::RecoverySetUnused),
-            "SfvMismatch" => Ok(Self::SfvMismatch),
-            "MoveToCompleteStarted" => Ok(Self::MoveToCompleteStarted),
-            "MoveToCompleteFinished" => Ok(Self::MoveToCompleteFinished),
-            "SegmentRetryScheduled" => Ok(Self::SegmentRetryScheduled),
-            "SegmentFailedPermanent" => Ok(Self::SegmentFailedPermanent),
-            "GlobalPaused" => Ok(Self::GlobalPaused),
-            "GlobalResumed" => Ok(Self::GlobalResumed),
-            "PhaseProgressUpdated" => Ok(Self::PhaseProgressUpdated),
-            "PostProcessingScript" => Ok(Self::PostProcessingScript),
-            "ScriptError" => Ok(Self::ScriptError),
-            "ScriptWarning" => Ok(Self::ScriptWarning),
-            "ScriptOutput" => Ok(Self::ScriptOutput),
-            "ScriptDetail" => Ok(Self::ScriptDetail),
-            "ScriptDebug" => Ok(Self::ScriptDebug),
-            _ => Err(()),
-        }
-    }
-}
-
 // A stored job event as the API reports it. A kind the API does not name is
 // left out with a warning rather than reported as some other kind.
 pub(crate) fn job_event_from_core(event: weaver_server_core::JobEvent) -> Option<JobEvent> {
-    let Ok(kind) = event.kind.parse::<EventKind>() else {
+    let Some(kind) = event.kind.known() else {
         tracing::warn!(
             job_id = event.job_id,
-            kind = %event.kind,
+            kind = %event.kind.as_str(),
             "job event of a kind the API does not name left out"
         );
         return None;
     };
     Some(JobEvent {
-        kind,
+        kind: kind.into(),
         job_id: event.job_id,
         file_id: event.file_id,
         message: event.message,
@@ -727,20 +709,24 @@ pub struct JobTimeline {
 
 // The fields of a history item answered from the job's attributes. A list
 // read loads a page's attributes only when its items select one of them.
-const HISTORY_ITEM_ATTRIBUTE_FIELDS: [&str; 7] = [
-    "displayTitle",
-    "originalTitle",
-    "hasPassword",
-    "attributes",
-    "clientRequestId",
-    "fullFileNames",
-    "failedForMemory",
-];
+crate::selected_field::selected_fields! {
+    HistoryAttributeField of "HistoryItem" {
+        DisplayTitle => "displayTitle",
+        OriginalTitle => "originalTitle",
+        HasPassword => "hasPassword",
+        Attributes => "attributes",
+        ClientRequestId => "clientRequestId",
+        FullFileNames => "fullFileNames",
+        FailedForMemory => "failedForMemory",
+    }
+}
 
-pub(crate) fn history_items_read_attributes(items: &async_graphql::Lookahead<'_>) -> bool {
-    HISTORY_ITEM_ATTRIBUTE_FIELDS
-        .iter()
-        .any(|field| items.field(field).exists())
+// What a history item is read for beside its row and attributes.
+crate::selected_field::selected_fields! {
+    HistoryItemField of "HistoryItem" {
+        DeleteOperation => "deleteOperation",
+        DuplicateSummary => "duplicateSummary",
+    }
 }
 
 pub fn history_item_from_row(
@@ -774,11 +760,12 @@ fn history_item_from_display(
     original_title: String,
     display_title: String,
 ) -> HistoryItem {
-    let progress_percent = if row.total_bytes == 0 {
-        0.0
-    } else {
-        (row.downloaded_bytes as f64 / row.total_bytes as f64 * 100.0).clamp(0.0, 100.0)
-    };
+    let progress_percent = weaver_server_core::jobs::handle::ended_progress(
+        row.total_bytes,
+        row.downloaded_bytes,
+        row.optional_recovery_bytes,
+        row.optional_recovery_downloaded_bytes,
+    ) * 100.0;
     HistoryItem {
         id: row.job_id,
         protocol: row.protocol.into(),
@@ -787,7 +774,7 @@ fn history_item_from_display(
         display_title,
         original_title,
         state,
-        outcome: JobOutcome::of_history(&row.status),
+        outcome: Some(JobOutcome::of_history(row.status)),
         error: row.error_message.clone(),
         progress_percent,
         total_bytes: row.total_bytes,
@@ -800,10 +787,13 @@ fn history_item_from_display(
             metadata,
         ),
         category: row.category.clone(),
+        automatic_cross_seed: weaver_server_core::history::attributes::set_apart(metadata),
         attributes,
         rss_link: weaver_server_core::history::attributes::rss_link_pairs(metadata),
         client_request_id,
         output_dir: row.output_dir.clone(),
+        output_share: row.output_share.as_ref().map(Into::into),
+        failure: row.failure.as_ref().map(Into::into),
         created_at: secs_to_datetime(row.created_at),
         completed_at: secs_to_datetime(row.completed_at),
         attention: attention_for_history_row(row, state),
@@ -914,34 +904,31 @@ fn secs_to_datetime(secs: i64) -> DateTime<Utc> {
 }
 
 fn attention_for_history_row(row: &JobHistoryRow, state: QueueItemState) -> Option<QueueAttention> {
-    if row.status.eq_ignore_ascii_case("cancelled") {
+    if row.status == HistoryStatus::Cancelled {
         return Some(QueueAttention {
-            code: "CANCELLED".to_string(),
+            code: AttentionCode::Cancelled,
             message: "item was cancelled".to_string(),
+            lost_bytes: None,
         });
     }
 
     row.error_message.as_ref().map(|message| QueueAttention {
         code: if state == QueueItemState::Failed {
-            "JOB_FAILED".to_string()
+            AttentionCode::JobFailed
         } else {
-            "ATTENTION".to_string()
+            AttentionCode::Attention
         },
         message: message.clone(),
+        lost_bytes: None,
     })
 }
 
 fn history_state_from_row(row: &JobHistoryRow) -> QueueItemState {
-    history_state_from_status(&row.status)
-}
-
-// The public state of a history row with persisted `status`.
-pub(crate) fn history_state_from_status(status: &str) -> QueueItemState {
-    match status.to_ascii_lowercase().as_str() {
-        "complete" => QueueItemState::Completed,
-        "cancelled" | "failed" | "partial" => QueueItemState::Failed,
-        "paused" => QueueItemState::Paused,
-        _ => QueueItemState::Failed,
+    match row.status {
+        HistoryStatus::Complete => QueueItemState::Completed,
+        HistoryStatus::Partial | HistoryStatus::Failed | HistoryStatus::Cancelled => {
+            QueueItemState::Failed
+        }
     }
 }
 

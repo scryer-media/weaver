@@ -35,15 +35,27 @@ pub(crate) enum RouteLabel {
     JobNzb,
     JobOutputFile,
     Backup,
+    TorrentImport,
     Login,
     Logout,
     AuthStatus,
+    OidcStart,
+    OidcCallback,
+    OidcBackChannelLogout,
+    PasskeyStart,
+    PasskeyFinish,
+    OauthMetadata,
+    OauthRegister,
+    OauthDecision,
+    OauthToken,
+    OauthRevoke,
     Static,
     Other,
+    SabnzbdApi,
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -53,11 +65,23 @@ impl RouteLabel {
         Self::JobNzb,
         Self::JobOutputFile,
         Self::Backup,
+        Self::TorrentImport,
         Self::Login,
         Self::Logout,
         Self::AuthStatus,
+        Self::OidcStart,
+        Self::OidcCallback,
+        Self::OidcBackChannelLogout,
+        Self::PasskeyStart,
+        Self::PasskeyFinish,
+        Self::OauthMetadata,
+        Self::OauthRegister,
+        Self::OauthDecision,
+        Self::OauthToken,
+        Self::OauthRevoke,
         Self::Static,
         Self::Other,
+        Self::SabnzbdApi,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -71,11 +95,23 @@ impl RouteLabel {
             Self::JobNzb => "/api/jobs/{job_id}/nzb",
             Self::JobOutputFile => "/api/jobs/{job_id}/output-file",
             Self::Backup => "/api/backup/*",
+            Self::TorrentImport => "/api/import/qbittorrent/*",
             Self::Login => "/api/login",
             Self::Logout => "/api/logout",
             Self::AuthStatus => "/api/auth/status",
+            Self::OidcStart => "/auth/oidc/start",
+            Self::OidcCallback => "/auth/oidc/callback",
+            Self::OidcBackChannelLogout => "/auth/oidc/backchannel-logout",
+            Self::PasskeyStart => "/api/auth/passkey/start",
+            Self::PasskeyFinish => "/api/auth/passkey/finish",
+            Self::OauthMetadata => super::oauth::METADATA_PATH,
+            Self::OauthRegister => "/oauth/register",
+            Self::OauthDecision => "/oauth/authorize/decision",
+            Self::OauthToken => "/oauth/token",
+            Self::OauthRevoke => "/oauth/revoke",
             Self::Static => "static",
             Self::Other => "other",
+            Self::SabnzbdApi => "/sabnzbd/api",
         }
     }
 
@@ -90,11 +126,23 @@ impl RouteLabel {
             Self::JobNzb => 6,
             Self::JobOutputFile => 7,
             Self::Backup => 8,
-            Self::Login => 9,
-            Self::Logout => 10,
-            Self::AuthStatus => 11,
-            Self::Static => 12,
-            Self::Other => 13,
+            Self::TorrentImport => 9,
+            Self::Login => 10,
+            Self::Logout => 11,
+            Self::AuthStatus => 12,
+            Self::OidcStart => 13,
+            Self::OidcCallback => 14,
+            Self::OidcBackChannelLogout => 15,
+            Self::PasskeyStart => 16,
+            Self::PasskeyFinish => 17,
+            Self::OauthMetadata => 18,
+            Self::OauthRegister => 19,
+            Self::OauthDecision => 20,
+            Self::OauthToken => 21,
+            Self::OauthRevoke => 22,
+            Self::Static => 23,
+            Self::Other => 24,
+            Self::SabnzbdApi => 25,
         }
     }
 
@@ -104,6 +152,10 @@ impl RouteLabel {
     // produces the same labels as one served at the root. Job-scoped paths are
     // matched structurally so the job id never reaches a label.
     pub(crate) fn classify(path: &str, base_url: &str) -> Self {
+        // The one path that names the base URL last.
+        if path.strip_prefix(super::oauth::METADATA_PATH) == Some(base_url) {
+            return Self::OauthMetadata;
+        }
         let path = if !base_url.is_empty() {
             path.trim_prefix(base_url)
         } else {
@@ -118,9 +170,20 @@ impl RouteLabel {
             "/jsonrpc" => return Self::JsonRpc,
             "/xmlrpc" => return Self::XmlRpc,
             "/metrics" => return Self::Metrics,
+            // One facade at two paths.
+            "/api" | "/sabnzbd/api" => return Self::SabnzbdApi,
             "/api/login" => return Self::Login,
             "/api/logout" => return Self::Logout,
             "/api/auth/status" => return Self::AuthStatus,
+            "/auth/oidc/start" => return Self::OidcStart,
+            "/auth/oidc/callback" => return Self::OidcCallback,
+            "/auth/oidc/backchannel-logout" => return Self::OidcBackChannelLogout,
+            "/api/auth/passkey/start" => return Self::PasskeyStart,
+            "/api/auth/passkey/finish" => return Self::PasskeyFinish,
+            "/oauth/register" => return Self::OauthRegister,
+            "/oauth/authorize/decision" => return Self::OauthDecision,
+            "/oauth/token" => return Self::OauthToken,
+            "/oauth/revoke" => return Self::OauthRevoke,
             "/healthz" | "/readyz" => return Self::Other,
             _ => {}
         }
@@ -130,6 +193,9 @@ impl RouteLabel {
 
         if path.starts_with("/api/backup") {
             return Self::Backup;
+        }
+        if path.starts_with("/api/import/qbittorrent/") {
+            return Self::TorrentImport;
         }
         if let Some(rest) = path.strip_prefix("/api/jobs/") {
             // ".../{job_id}/<leaf>" — the id segment is discarded, never labelled.
@@ -375,6 +441,48 @@ mod tests {
             RouteLabel::classify("/api/backup/export", ""),
             RouteLabel::Backup
         );
+        assert_eq!(
+            RouteLabel::classify("/weaver/api/import/qbittorrent/torrent", "/weaver"),
+            RouteLabel::TorrentImport
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sabnzbd_api_is_one_label_at_both_paths_and_never_shows_its_key() {
+        use tower::ServiceExt as _;
+
+        for base_url in ["", "/weaver"] {
+            let handle = HttpMetricsHandle::new(base_url.to_owned());
+            let tracked = handle.clone();
+            let app = axum::Router::new().fallback(|| async { "answered" }).layer(
+                axum::middleware::from_fn(move |request, next| {
+                    track_requests(tracked.clone(), request, next)
+                }),
+            );
+            for path in ["/api", "/sabnzbd/api"] {
+                let path = format!("{base_url}{path}");
+                assert_eq!(
+                    RouteLabel::classify(&path, base_url),
+                    RouteLabel::SabnzbdApi,
+                    "{path}"
+                );
+                let request = Request::builder()
+                    .uri(format!("{path}?mode=queue&apikey=secret-key"))
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                app.clone().oneshot(request).await.unwrap();
+            }
+            let requests = handle.snapshot().requests;
+            assert_eq!(requests.len(), 1, "{requests:?}");
+            assert_eq!(requests[0].route, "/sabnzbd/api");
+            assert_eq!(requests[0].count, 2);
+        }
+        // Only the exact paths are the facade's.
+        assert_eq!(RouteLabel::classify("/api/", ""), RouteLabel::Other);
+        assert_eq!(
+            RouteLabel::classify("/sabnzbd/api/secret-key", ""),
+            RouteLabel::Static
+        );
     }
 
     #[test]
@@ -451,6 +559,15 @@ mod tests {
             RouteLabel::classify("/weaver", "/weaver"),
             RouteLabel::Static
         );
+        for base_url in ["", "/weaver"] {
+            assert_eq!(
+                RouteLabel::classify(
+                    &format!("/.well-known/oauth-authorization-server{base_url}"),
+                    base_url
+                ),
+                RouteLabel::OauthMetadata
+            );
+        }
     }
 
     #[test]

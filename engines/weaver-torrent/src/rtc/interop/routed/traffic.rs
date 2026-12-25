@@ -50,12 +50,7 @@ impl DatagramSocket for Observed {
         self.socket.send_many_most()
     }
 
-    fn poll_send_many(
-        &self,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-        parts: &[(usize, SocketAddr)],
-    ) -> Poll<io::Result<usize>> {
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
         let translated: Vec<_> = parts
             .iter()
             .map(|&(len, to)| {
@@ -63,7 +58,7 @@ impl DatagramSocket for Observed {
                 (len, self.relay)
             })
             .collect();
-        self.socket.poll_send_many(cx, bytes, &translated)
+        self.socket.try_send_many(bytes, &translated)
     }
 }
 

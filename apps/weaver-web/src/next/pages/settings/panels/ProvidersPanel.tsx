@@ -19,6 +19,7 @@ import {
   serverPostingQueries,
 } from "@/graphql/posting";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { intoView } from "@/lib/into-view";
 import { LoadingMark } from "@/lib/loading-mark";
 import {
   routeInput,
@@ -625,8 +626,6 @@ export function ProvidersPanel() {
       kind: "table",
       id: "servers",
       title: t("next.providers.servers"),
-      noteIsHelp: true,
-      note: t("next.settings.panel.serversNote"),
       columns:
         "minmax(0, 1.2fr) 132px minmax(0, 1fr) minmax(0, 0.8fr) 92px 208px",
       centered: [4],
@@ -810,10 +809,6 @@ export function ProvidersPanel() {
             {
               id: "password",
               label: t("next.providers.password"),
-              help:
-                editingId === "new"
-                  ? undefined
-                  : t("next.providers.passwordKeep"),
               control: {
                 kind: "text",
                 type: "password",
@@ -852,7 +847,6 @@ export function ProvidersPanel() {
             {
               id: "priority",
               label: t("next.providers.priority"),
-              help: t("next.providers.priorityHelp"),
               control: {
                 kind: "number",
                 value: values.priority,
@@ -864,7 +858,6 @@ export function ProvidersPanel() {
             {
               id: "backfill",
               label: t("next.providers.backfillServer"),
-              help: t("next.providers.backfillServerHelp"),
               control: {
                 kind: "toggle",
                 value: values.backfill,
@@ -902,14 +895,13 @@ export function ProvidersPanel() {
               : [
                   {
                     id: "speedMib",
-                    label: t("next.providers.speedCeiling"),
+                    label: `${t("next.providers.speedCeiling")} (MiB/s)`,
                     control: {
                       kind: "text" as const,
                       value: values.speedMib,
                       onChange: (next: string) => patch({ speedMib: next }),
                       className: "w-[110px]",
                     },
-                    help: t("next.schedules.speedLimitHelp"),
                   },
                 ]),
             ...quotaFields(t, values.quota, (quota) => patch({ quota }), {
@@ -927,8 +919,7 @@ export function ProvidersPanel() {
                 fields: [
                   {
                     id: "killSwitch",
-                    label: t("next.networking.killSwitch"),
-                    help: t("next.providers.killSwitchHelp"),
+                    label: t("next.networking.killSwitchNew"),
                     control: {
                       kind: "toggle" as const,
                       value: values.killSwitch,
@@ -949,7 +940,6 @@ export function ProvidersPanel() {
                   {
                     id: "postingAllowed",
                     label: t("next.providers.postingAllowed"),
-                    help: t("next.providers.postingAllowedHelp"),
                     control: {
                       kind: "toggle" as const,
                       value: postingForm.allowed,
@@ -964,7 +954,6 @@ export function ProvidersPanel() {
                     {
                       id: "postingDownloadRoute",
                       label: t("next.providers.postingDownloadRoute"),
-                      help: t("next.providers.postingDownloadRouteHelp"),
                       control: {
                         kind: "toggle" as const,
                         value: postingForm.route === null,
@@ -1075,7 +1064,10 @@ export function ProvidersPanel() {
           </div>
         ) : null}
         {testResult ? (
-          <div className="flex flex-none flex-col gap-1.5 border-t border-wv-hairline px-4 sm:px-6 py-4">
+          <div
+            ref={intoView}
+            className="flex flex-none flex-col gap-1.5 border-t border-wv-hairline px-4 sm:px-6 py-4"
+          >
             <div
               role="status"
               className={`flex items-center gap-3 px-[12px] py-[11px] ${

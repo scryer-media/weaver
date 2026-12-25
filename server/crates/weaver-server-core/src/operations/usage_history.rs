@@ -17,12 +17,16 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
+use weaver_server_db::persistence::WriteLabel;
 
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 
 use crate::StateError;
+use crate::jobs::job_failure::{JobFailureCode, StoredFailureCause};
+use crate::jobs::model::HistoryStatus;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
+use crate::torrents::metrics::LedgerTotals;
 
 #[cfg(test)]
 mod tests;
@@ -357,11 +361,19 @@ pub fn summarize_usage(
 // Recorder
 // ---------------------------------------------------------------------------
 
+/// What a news server is in, without the moment or reason of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedServerState {
+    Healthy,
+    Degraded,
+    CoolingDown,
+    Disabled,
+}
+
 /// What a server is doing, as the recorder sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerStateReading {
-    /// `healthy`, `degraded`, `cooling_down` or `disabled`.
-    pub state: &'static str,
+    pub state: RecordedServerState,
     /// Whether it is out of use: disabled, or cooling down after a transport
     /// fault. A short hold for capacity is not down.
     pub down: bool,
@@ -395,10 +407,11 @@ pub struct TorrentUsageReading {
     pub job_id: u64,
     /// The tracker hosts it lists, each once.
     pub trackers: Vec<String>,
+    /// What its ledger held when this run took it, by an add, an import or a
+    /// start: a torrent first seen counts from there.
+    pub start: LedgerTotals,
     /// Over the torrent's whole kept life.
-    pub downloaded_bytes: u64,
-    pub uploaded_bytes: u64,
-    pub seeding_seconds: u64,
+    pub now: LedgerTotals,
 }
 
 /// Every running total the ledger reads, at one moment.
@@ -421,26 +434,19 @@ struct ServerBaseline {
     articles_succeeded: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct TorrentBaseline {
-    downloaded_bytes: u64,
-    uploaded_bytes: u64,
-    seeding_seconds: u64,
-}
-
-impl TorrentBaseline {
-    fn of(torrent: &TorrentUsageReading) -> Self {
-        Self {
-            downloaded_bytes: torrent.downloaded_bytes,
-            uploaded_bytes: torrent.uploaded_bytes,
-            seeding_seconds: torrent.seeding_seconds,
-        }
+/// The later of two totals of one torrent. A ledger only grows, so an older
+/// reading that lands last moves nothing back.
+fn furthest(one: LedgerTotals, other: LedgerTotals) -> LedgerTotals {
+    LedgerTotals {
+        downloaded_bytes: one.downloaded_bytes.max(other.downloaded_bytes),
+        uploaded_bytes: one.uploaded_bytes.max(other.uploaded_bytes),
+        seeding_seconds: one.seeding_seconds.max(other.seeding_seconds),
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct StateMark {
-    state: &'static str,
+    state: RecordedServerState,
     down: bool,
     since_epoch_sec: i64,
 }
@@ -455,7 +461,7 @@ struct RecorderState {
     jobs_finished: u64,
     jobs_repaired: u64,
     stages: HashMap<&'static str, (u64, u64)>,
-    torrents: HashMap<u64, TorrentBaseline>,
+    torrents: HashMap<u64, LedgerTotals>,
     states: HashMap<u32, StateMark>,
     last_tick_epoch_sec: Option<i64>,
     pending: HashMap<PendingKey, UsageCounts>,
@@ -632,7 +638,9 @@ impl UsageRecorder {
         state.reused.insert(server_id);
     }
 
-    /// Take `reading` as the starting point: nothing in it is counted.
+    /// Take `reading` as the starting point: nothing in it is counted, but
+    /// what a torrent has moved since this run took it, which the next
+    /// reading that shows it counts.
     ///
     /// Called once before downloads start, so a server's kept lifetime bytes
     /// are not read as one day's download.
@@ -671,7 +679,7 @@ impl UsageRecorder {
         state.torrents = reading
             .torrents
             .iter()
-            .map(|torrent| (torrent.job_id, TorrentBaseline::of(torrent)))
+            .map(|torrent| (torrent.job_id, torrent.start))
             .collect();
         state.last_tick_epoch_sec = Some(now_epoch_sec);
         state.primed = true;
@@ -679,11 +687,12 @@ impl UsageRecorder {
 
     /// Count what moved since the last reading against `today`.
     ///
-    /// A total that went backwards restarts from where it is now. A server
-    /// first seen after priming counts its articles from zero, since those
-    /// counters start with the process, but its bytes from now, since those
-    /// carry its kept lifetime. A server down at this reading and the last
-    /// counts the time between them as down.
+    /// A total that went backwards restarts from where it is now, but a
+    /// torrent's, which only grows. A server first seen after priming counts
+    /// its articles from zero, since those counters start with the process,
+    /// but its bytes from now, since those carry its kept lifetime. A torrent
+    /// first seen counts from its start. A server down at this reading and
+    /// the last counts the time between them as down.
     pub fn observe(&self, reading: &UsageReading, today: NaiveDate, now_epoch_sec: i64) {
         let mut state = self.lock();
         if !state.primed {
@@ -830,13 +839,18 @@ impl UsageRecorder {
         }
 
         // A torrent's ledger carries its kept lifetime, so a torrent first
-        // seen counts from now. A torrent gone from the reading is dropped.
+        // seen counts from what it held when this run took it. A torrent
+        // gone from the reading is dropped.
         let mut torrents = HashMap::with_capacity(reading.torrents.len());
         let mut whole = UsageCounts::default();
         for torrent in &reading.torrents {
-            let now = TorrentBaseline::of(torrent);
-            let before = state.torrents.get(&torrent.job_id).copied().unwrap_or(now);
-            torrents.insert(torrent.job_id, now);
+            let now = torrent.now;
+            let before = state
+                .torrents
+                .get(&torrent.job_id)
+                .copied()
+                .unwrap_or(torrent.start);
+            torrents.insert(torrent.job_id, furthest(before, now));
             let counts = UsageCounts {
                 bytes: forward(before.downloaded_bytes, now.downloaded_bytes),
                 bytes_uploaded: forward(before.uploaded_bytes, now.uploaded_bytes),
@@ -928,7 +942,7 @@ impl UsageRecorder {
     }
 
     /// A server's state as last read and when it was first read so.
-    pub fn server_state_since(&self, server_id: u32) -> Option<(&'static str, i64)> {
+    pub fn server_state_since(&self, server_id: u32) -> Option<(RecordedServerState, i64)> {
         self.lock()
             .states
             .get(&server_id)
@@ -1063,7 +1077,7 @@ pub trait OperationsUsageHistoryQueries {
         &self,
         since_epoch_sec: Option<i64>,
         until_epoch_sec: i64,
-    ) -> Result<Vec<(String, u64)>, StateError>;
+    ) -> Result<Vec<(Option<FailureGroup>, u64)>, StateError>;
 }
 
 impl OperationsUsageHistoryQueries for Database {
@@ -1126,7 +1140,7 @@ impl OperationsUsageHistoryQueries for Database {
         let statements = std::sync::Arc::new(statements);
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "write_usage_flush", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::WriteUsageFlush, |tx| {
                 let statements = statements.clone();
                 Box::pin(async move {
                     for (statement, args) in statements.iter() {
@@ -1284,15 +1298,14 @@ impl OperationsUsageHistoryQueries for Database {
     }
 
     /// Jobs that finished in `[since, until)`, in epoch seconds, by how they
-    /// ended. History shows a cancelled job as failed, so it counts as one; a
-    /// paused row has not finished and is not counted.
+    /// ended. History shows a cancelled job as failed, so it counts as one.
     fn count_finished_jobs(
         &self,
         since_epoch_sec: Option<i64>,
         until_epoch_sec: i64,
     ) -> Result<FinishedJobCounts, StateError> {
         let mut sql = String::from(
-            "SELECT LOWER(status) AS status, COUNT(*) AS count
+            "SELECT status, COUNT(*) AS count
                FROM job_history
               WHERE completed_at < {}",
         );
@@ -1301,18 +1314,20 @@ impl OperationsUsageHistoryQueries for Database {
             sql.push_str(" AND completed_at >= {}");
             args.push(SqlArg::I64(since));
         }
-        sql.push_str(" GROUP BY LOWER(status)");
+        sql.push_str(" GROUP BY status");
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             let mut counts = FinishedJobCounts::default();
             for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
                 let count = u32::try_from(row.i64("count")?).unwrap_or(u32::MAX);
-                match row.text("status")?.as_str() {
-                    "complete" => counts.complete = counts.complete.saturating_add(count),
-                    "partial" => counts.partial = counts.partial.saturating_add(count),
-                    "paused" => {}
-                    _ => counts.failed = counts.failed.saturating_add(count),
-                }
+                let counted = match HistoryStatus::parse(&row.text("status")?) {
+                    Some(HistoryStatus::Complete) => &mut counts.complete,
+                    Some(HistoryStatus::Partial) => &mut counts.partial,
+                    Some(HistoryStatus::Failed | HistoryStatus::Cancelled) | None => {
+                        &mut counts.failed
+                    }
+                };
+                *counted = counted.saturating_add(count);
             }
             Ok(counts)
         })
@@ -1345,29 +1360,113 @@ impl OperationsUsageHistoryQueries for Database {
         })
     }
 
-    /// The NZB jobs that failed in `[since, until)`, by the cause their
-    /// history row keeps; the empty cause is a row that keeps none.
+    /// The NZB jobs that failed in `[since, until)`, by the group of the
+    /// cause their history row keeps, in the order of the groups' words:
+    /// first the rows that keep none, or one Weaver does not name.
     fn count_failures_by_cause(
         &self,
         since_epoch_sec: Option<i64>,
         until_epoch_sec: i64,
-    ) -> Result<Vec<(String, u64)>, StateError> {
+    ) -> Result<Vec<(Option<FailureGroup>, u64)>, StateError> {
         let (mut sql, args) = finished_nzb_jobs(
-            "SELECT COALESCE(failure_kind, '') AS cause, COUNT(*) AS count
+            "SELECT COALESCE(failure_cause, '') AS cause, COUNT(*) AS count
                FROM job_history",
             since_epoch_sec,
             until_epoch_sec,
         );
-        sql.push_str(
-            " AND LOWER(status) = 'failed' GROUP BY COALESCE(failure_kind, '') ORDER BY cause",
-        );
+        sql.push_str(" AND status = 'failed' GROUP BY COALESCE(failure_cause, '') ORDER BY cause");
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
-                .await?
-                .iter()
-                .map(|row| Ok((row.text("cause")?, to_u64(row.i64("count")?))))
-                .collect()
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+            let mut groups = std::collections::BTreeMap::<_, (_, u64)>::new();
+            for row in &rows {
+                let group = match StoredFailureCause::of_stored(row.text("cause")?) {
+                    StoredFailureCause::Known(cause) => FailureGroup::of(cause),
+                    StoredFailureCause::Unknown(_) => None,
+                };
+                groups
+                    .entry(group.map(FailureGroup::as_str))
+                    .or_insert((group, 0))
+                    .1 += to_u64(row.i64("count")?);
+            }
+            Ok(groups.into_values().collect())
+        })
+    }
+}
+
+/// What the usage figures count a failed job under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureGroup {
+    /// The recovery data could not restore the files.
+    Repair,
+    /// An archive password was wrong or missing.
+    Password,
+    /// The disk filled up.
+    DiskFull,
+    /// Any other failure between the download and the move.
+    Unpack,
+    /// Moving or sending the finished files failed.
+    Move,
+    /// The download could not finish.
+    Health,
+    /// Removed as a duplicate of another download.
+    Duplicate,
+}
+
+impl FailureGroup {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Repair => "repair",
+            Self::Password => "password",
+            Self::DiskFull => "disk_full",
+            Self::Unpack => "unpack",
+            Self::Move => "move",
+            Self::Health => "health",
+            Self::Duplicate => "duplicate",
+        }
+    }
+
+    /// The group of a cause; `None` for one that is no failure of an NZB.
+    pub const fn of(cause: JobFailureCode) -> Option<Self> {
+        Some(match cause {
+            JobFailureCode::OperatorCancelled
+            | JobFailureCode::Cancelled
+            | JobFailureCode::TorrentFailed
+            | JobFailureCode::TorrentMetadataMissing
+            | JobFailureCode::TorrentInvalid
+            | JobFailureCode::TorrentConflict
+            | JobFailureCode::TorrentFolderUnusable
+            | JobFailureCode::TorrentTrackerFailed
+            | JobFailureCode::TorrentNoRoute
+            | JobFailureCode::TorrentSessionFailed
+            | JobFailureCode::SecretUnreadable => return None,
+            JobFailureCode::RemovedAsDuplicate => Self::Duplicate,
+            JobFailureCode::RepairFailed => Self::Repair,
+            JobFailureCode::PasswordRequired => Self::Password,
+            JobFailureCode::DiskFull => Self::DiskFull,
+            JobFailureCode::ArchiveUnreadable
+            | JobFailureCode::FilesDamaged
+            | JobFailureCode::ExtractionLimit
+            | JobFailureCode::ExtractionDeadline
+            | JobFailureCode::MemoryLimit
+            | JobFailureCode::UnwantedContent
+            | JobFailureCode::DiskError
+            | JobFailureCode::Internal => Self::Unpack,
+            JobFailureCode::MoveFailed
+            | JobFailureCode::NameRefused
+            | JobFailureCode::UnsafeDelivery
+            | JobFailureCode::ShareSendFailed => Self::Move,
+            JobFailureCode::ScriptMarkedBad
+            | JobFailureCode::ScriptsFailed
+            | JobFailureCode::Shutdown
+            | JobFailureCode::MissingArticles
+            | JobFailureCode::ServersUnavailable
+            | JobFailureCode::CorruptArticles
+            | JobFailureCode::OutOfMemory
+            | JobFailureCode::NzbUnreadable
+            | JobFailureCode::StoreUnavailable
+            | JobFailureCode::Unrecorded
+            | JobFailureCode::Unclassified => Self::Health,
         })
     }
 }
@@ -1401,7 +1500,7 @@ fn finished_nzb_jobs(
     let mut sql = format!(
         "{select}
           WHERE protocol = 'nzb'
-            AND LOWER(status) IN ('complete', 'partial', 'failed')
+            AND status IN ('complete', 'partial', 'failed')
             AND completed_at < {{}}"
     );
     let mut args = vec![SqlArg::I64(until_epoch_sec)];

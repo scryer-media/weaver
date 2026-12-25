@@ -17,12 +17,14 @@ pub mod cancel;
 pub mod clock;
 pub mod delivered;
 pub mod driver;
+pub mod files;
 pub mod geometry;
 pub mod holds;
 pub mod identity;
 pub mod job;
 pub mod lanes;
 pub mod names;
+pub mod par2_layout;
 pub mod par2_sizing;
 pub mod par3_sizing;
 pub mod recovery;
@@ -34,22 +36,28 @@ mod staging;
 pub mod walk;
 
 pub use archive::{
-    ArchiveCheckpoint, ArchiveError, LZMA2_LEVEL, Lzma2Plan, Packaging, SavedBlock, SavedEntry,
-    SavedProgress, SavedWriter, SevenZSettings, archive_name, lzma2_block_bytes, lzma2_plan,
+    ArchiveCheckpoint, ArchiveError, ArchivePassword, LZMA2_LEVEL, Lzma2Plan, Packaging,
+    SavedBlock, SavedEntry, SavedProgress, SavedWriter, SevenZSettings, archive_name,
+    lzma2_block_bytes, lzma2_plan,
 };
 pub use buffer::{OverBudget, PostingBuffer, Reservation};
 pub use cancel::{PostCancel, StopSignal, Stopped};
 pub use clock::{Clock, SystemClock, Woken};
 pub use delivered::{DeliveredDecodeError, DeliveredParts};
 pub use driver::{
-    CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
-    DEFAULT_LINE_LENGTH, DeliveredFile, FailedTry, FileCheckpoint, MAX_REPLY_TEXT_CHARS,
-    MAX_SAVE_FAILURES, PartException, PartFailure, PostCheckpoint, PostFile, PostJob, PostJobError,
-    PostLimits, PostProgress, PostResume, PostStage, PostedJob, READ_CHUNK_BYTES, ServerRefusal,
-    WholeFileHashes, article_reservation_bytes, post_files, post_files_resumable, reply_text,
+    CheckpointMisfit, CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL,
+    DEFAULT_CHECKPOINT_WINDOW, DEFAULT_LINE_LENGTH, DeliveredFile, FailedTry, FileCheckpoint,
+    MAX_REPLY_TEXT_CHARS, MAX_SAVE_FAILURES, PartException, PartFailure, PostCheckpoint,
+    PostFailureReason, PostFile, PostJob, PostJobError, PostLimits, PostProgress, PostResume,
+    PostStage, PostedJob, READ_CHUNK_BYTES, SaveFault, ServerRefusal, WholeFileHashes,
+    article_reservation_bytes, post_files, post_files_resumable, reply_text,
+};
+pub use files::{
+    Entry, EntryKind, FileId, ListedEntry, Listing, Looks, MoveError, SourceFile, SourceFiles,
+    StagingFiles, WritableFile,
 };
 pub use geometry::{
-    DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
+    CutStyle, DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
 };
 pub use holds::{LaneHolds, PostHold, PostHoldCode};
 pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation};

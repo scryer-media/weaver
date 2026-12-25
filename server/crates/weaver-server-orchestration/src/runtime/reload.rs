@@ -1,8 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::error::InternalFault;
 use crate::settings::SharedConfig;
 use crate::{NntpRuntimeActivation, SchedulerError, SchedulerHandle};
+
+// Why no NNTP pool was built from the stored servers.
+#[derive(Debug, thiserror::Error)]
+pub enum NntpRuntimeFault {
+    #[error(
+        "{stored} servers are stored and Weaver takes at most {max}; delete {} of them",
+        stored - max
+    )]
+    ServersPastLimit { stored: usize, max: usize },
+    // Why the network layer built no route for a server.
+    #[error("{0}")]
+    Route(crate::proxies::RouteError),
+    #[error("{0}")]
+    PoolTooLarge(weaver_nntp::pool::PoolTooLarge),
+}
 
 // Pool settings for every active server, in dial order. Startup and every
 // rebuild take their NNTP client from here, so a server's route, adopted
@@ -16,7 +32,7 @@ pub fn nntp_server_pool_configs(
     proxy_runtime: &crate::proxies::ProxyRuntime,
     transfer_registry: &weaver_nntp::transfer::ServerTransferRegistry,
     buffer_profile: weaver_nntp::connection::NntpBufferProfile,
-) -> Result<Vec<weaver_nntp::pool::ServerPoolConfig>, String> {
+) -> Result<Vec<weaver_nntp::pool::ServerPoolConfig>, NntpRuntimeFault> {
     use weaver_nntp::transfer::StableServerId;
 
     if let Some(refusal) = server_list_past_limit(configured_servers) {
@@ -30,11 +46,14 @@ pub fn nntp_server_pool_configs(
     active
         .iter()
         .map(|server| {
-            let dialer = proxy_runtime.network.nntp_dialer(
-                server.id,
-                server.connections,
-                std::time::Duration::from_secs(30),
-            )?;
+            let dialer = proxy_runtime
+                .network
+                .nntp_dialer(
+                    server.id,
+                    server.connections,
+                    std::time::Duration::from_secs(30),
+                )
+                .map_err(NntpRuntimeFault::Route)?;
             // A server without a posting route posts on its download route.
             let (posting_allowed, post_dialer) =
                 post_route(posting_enabled && server.posting_allowed, server.id, || {
@@ -107,42 +126,37 @@ fn post_route<D, E>(
 // and no pool is built for it.
 pub fn server_list_past_limit(
     configured_servers: &[crate::servers::ServerConfig],
-) -> Option<String> {
+) -> Option<NntpRuntimeFault> {
     let stored = configured_servers.len();
     let max = weaver_nntp::MAX_PROVIDERS;
-    (stored > max).then(|| {
-        format!(
-            "{stored} servers are stored and Weaver takes at most {max}; delete {} of them",
-            stored - max
-        )
-    })
+    (stored > max).then_some(NntpRuntimeFault::ServersPastLimit { stored, max })
 }
 
 // The NNTP client for one generation of pool settings. A server list past
 // `MAX_PROVIDERS` is refused in words.
 pub fn nntp_client(
     servers: Vec<weaver_nntp::pool::ServerPoolConfig>,
-) -> Result<weaver_nntp::client::NntpClient, String> {
+) -> Result<weaver_nntp::client::NntpClient, NntpRuntimeFault> {
     weaver_nntp::client::NntpClient::try_new(weaver_nntp::client::NntpClientConfig {
         servers,
         max_idle_age: std::time::Duration::from_mins(5),
         max_retries_per_server: 1,
         soft_timeout: std::time::Duration::from_secs(15),
     })
-    .map_err(|error| error.to_string())
+    .map_err(NntpRuntimeFault::PoolTooLarge)
 }
 
 pub async fn rebuild_nntp_from_config(
     config: &SharedConfig,
     handle: &SchedulerHandle,
 ) -> Result<NntpRuntimeActivation, SchedulerError> {
-    let policy_registry = handle.server_transfer_policy().ok_or_else(|| {
-        SchedulerError::Internal("server transfer policy registry unavailable".to_string())
-    })?;
+    let policy_registry = handle
+        .server_transfer_policy()
+        .ok_or_else(|| SchedulerError::Internal(InternalFault::TransferPolicyMissing))?;
     let transfer_registry = policy_registry.transfer_registry();
     let proxy_runtime = handle
         .proxy_runtime()
-        .ok_or_else(|| SchedulerError::Internal("proxy runtime unavailable".to_string()))?;
+        .ok_or_else(|| SchedulerError::Internal(InternalFault::ProxyRuntimeMissing))?;
 
     let (configured_servers, posting_enabled) = {
         let config = config.read().await;
@@ -156,16 +170,8 @@ pub async fn rebuild_nntp_from_config(
             .map(|()| super::system_probe::detect_memory())
     })
     .await
-    .map_err(|error| {
-        SchedulerError::Internal(format!(
-            "server transfer policy reconfiguration task failed: {error}"
-        ))
-    })?
-    .map_err(|error| {
-        SchedulerError::Internal(format!(
-            "failed to reconfigure server transfer policies: {error}"
-        ))
-    })?;
+    .map_err(|error| SchedulerError::Internal(InternalFault::TransferPolicyTask(error)))?
+    .map_err(|error| SchedulerError::Internal(InternalFault::TransferPolicy(error)))?;
 
     let servers = nntp_server_pool_configs(
         &configured_servers,
@@ -173,7 +179,7 @@ pub async fn rebuild_nntp_from_config(
         &proxy_runtime,
         &transfer_registry,
         weaver_nntp::connection::NntpBufferProfile::adaptive(
-            memory.cgroup_limit.unwrap_or(memory.available_bytes),
+            weaver_server_base::runtime::memory_plan::nntp_sizing_memory_bytes(&memory),
             configured_servers
                 .iter()
                 .filter(|server| server.active)
@@ -181,14 +187,15 @@ pub async fn rebuild_nntp_from_config(
                 .sum(),
         ),
     )
-    .map_err(SchedulerError::Internal)?;
+    .map_err(|error| SchedulerError::Internal(InternalFault::NntpRuntime(error.into())))?;
     let total: usize = servers.iter().map(|server| server.max_connections).sum();
     tracing::info!(
         active_server_count = servers.len(),
         total_connections = total,
         "building NNTP runtime generation"
     );
-    let client = nntp_client(servers).map_err(SchedulerError::Internal)?;
+    let client = nntp_client(servers)
+        .map_err(|error| SchedulerError::Internal(InternalFault::NntpRuntime(error.into())))?;
 
     let activation = handle.rebuild_nntp(client, total).await?;
     let mut changes = handle.subscribe_job_changes();
@@ -375,6 +382,100 @@ mod tests {
             assert!(db.load_config().unwrap().servers[0].active);
             assert!(config.read().await.servers[0].active);
         }
+    }
+
+    // A server rule's rebuild waits for the pipeline to run, which it does
+    // only after the start: the global limit and the split in force at the
+    // start are taken without waiting for it.
+    #[tokio::test]
+    async fn the_start_takes_the_scheduled_limits_ahead_of_a_waiting_server_rule() {
+        use crate::bandwidth::schedule::{ScheduleServices, spawn_evaluator_with_services};
+        use crate::bandwidth::{ScheduleAction, SpeedLimitChange, SpeedTarget};
+        let db = Database::open_in_memory().unwrap();
+        let provider = server(42);
+        db.insert_server(&provider).unwrap();
+        let config = Arc::new(RwLock::new(db.load_config().unwrap()));
+        let registry = Arc::new(
+            crate::servers::transfer_policy::ServerTransferPolicyRegistry::new(
+                db.clone(),
+                &[provider],
+            )
+            .unwrap(),
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mut runtime, _, _) = crate::pipeline::tests::new_direct_pipeline(&temp).await;
+        let state = crate::pipeline::test_support::shared_state(&runtime);
+        let handle = SchedulerHandle::new(
+            crate::pipeline::test_support::event_tx(&runtime),
+            state.clone(),
+        );
+        handle.set_server_transfer_policy(registry);
+        handle.set_proxy_runtime(
+            crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current())
+                .unwrap(),
+        );
+        let rule = |id: &str, action| crate::bandwidth::ScheduleEntry {
+            id: id.into(),
+            enabled: true,
+            label: String::new(),
+            days: vec![],
+            time: "00:00".into(),
+            times: vec![],
+            every_hour_at_minute: None,
+            action,
+        };
+        let limit = |target, bytes_per_sec| SpeedLimitChange {
+            target,
+            bytes_per_sec: Some(bytes_per_sec),
+            upload_bytes_per_sec: None,
+        };
+        let schedules = Arc::new(RwLock::new(vec![
+            rule(
+                "speed",
+                ScheduleAction::SpeedLimit {
+                    limits: vec![
+                        limit(SpeedTarget::Server(42), 700),
+                        limit(SpeedTarget::Global, 1_000),
+                    ],
+                },
+            ),
+            rule(
+                "split",
+                ScheduleAction::BandwidthSplit {
+                    usenet_pct: Some(60),
+                },
+            ),
+        ]));
+        let (mut task, mut ready) = spawn_evaluator_with_services(
+            handle.clone(),
+            schedules,
+            ScheduleServices {
+                servers: Some(crate::servers::service::ServersService::new(
+                    db.clone(),
+                    config,
+                    handle,
+                )),
+                db: Some(db),
+                ..Default::default()
+            },
+        );
+
+        task.start_global_limits(&mut runtime).await;
+
+        assert_eq!(runtime.torrent_start_rates().download, Some(400));
+        let mut changes = state.queue.subscribe();
+        while state.queue.read(|inner| inner.globals.nntp_generation) == 0 {
+            changes.changed().await.unwrap();
+        }
+        tokio::select! {
+            biased;
+            _ = &mut ready => panic!("the first pass ended before the server's limit activated"),
+            () = std::future::ready(()) => {}
+        }
+        crate::pipeline::test_support::apply_queue_intents(&mut runtime).await;
+        ready.await.unwrap().unwrap();
+        task.shutdown().await;
     }
 
     #[tokio::test]
@@ -574,7 +675,7 @@ mod tests {
         fn raw(db: &Database, sql: &'static str) {
             let store = db.datastore();
             db.run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&store, "egress_speed_fixture", |tx| {
+                SqlRuntime::run_in_transaction(&store, crate::persistence::WriteLabel::Test, |tx| {
                     Box::pin(async move {
                         tx.execute(sql, &[]).await?;
                         Ok(())
@@ -797,7 +898,7 @@ mod tests {
             panic!("a list past the limit builds no pool");
         };
         assert_eq!(
-            refused,
+            refused.to_string(),
             "60 servers are stored and Weaver takes at most 50; delete 10 of them"
         );
 

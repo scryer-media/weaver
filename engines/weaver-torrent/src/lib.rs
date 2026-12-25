@@ -59,6 +59,7 @@ mod i2p;
 mod identity;
 mod ip_ranges;
 pub mod limits;
+mod link_poll;
 mod listen;
 pub mod lsd;
 mod merge_streams;
@@ -80,7 +81,9 @@ mod piece_pads;
 mod piece_priority;
 mod piece_tracker;
 mod port_mapper;
+mod random;
 mod read_buf;
+mod reply;
 pub mod route_interface;
 mod rtc;
 mod session;
@@ -101,18 +104,23 @@ mod v2_hashes;
 mod vectored_traits;
 mod webtorrent;
 
-pub use error::{DialErrors, Error, Result};
+pub use error::{ConnectStep, DialErrors, Error, IoStep, Result};
 
 pub use crate::core::spawn_utils::spawn as librqbit_spawn;
 pub use crate::tracker::{
     AnnounceError, AnnounceErrorKind, AnnounceOk, AnnouncedPeer, LastAnnounce, TrackerAnnounce,
-    TrackerStatus,
+    TrackerStatus, Unannounced,
 };
 // Tracker edits name trackers by URL.
 pub use api::Api;
 pub use api_error::{ApiError, WithStatus, WithStatusError};
 pub use create::{
     CreateTorrentOptions, CreatedTorrent, SourceReads, TorrentFormat, TorrentMeta, create_torrent,
+};
+pub use i2p::dht::saved::{
+    I2pDhtNodeStore, Loaded as I2pDhtLoaded, MAX_SAVED_NODES as I2P_DHT_MAX_SAVED_NODES,
+    NodeStoreFault as I2pDhtNodeStoreFault, NodesDelta as I2pDhtNodesDelta,
+    SAVED_FOR as I2P_DHT_SAVED_FOR, SavedId as I2pDhtSavedId, SavedNode as I2pDhtSavedNode,
 };
 pub use ip_ranges::IpRanges;
 pub use listen::{ListenFailed, ListenerMode, ListenerOptions};
@@ -126,32 +134,33 @@ pub use session::{
     MetadataFetch, MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits, SessionOptions,
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
-pub use ssl::SslIdentity;
+pub use ssl::{SslIdentity, SslIdentityFault};
 pub use stream_connect::{
     ByKind, Capabilities, ConnectionKind, ConnectionOptions, DialOrder, DialOrders, Names,
 };
 pub use torrent_state::{
-    ManagedTorrent, ManagedTorrentShared, ManagedTorrentState, TorrentMetadata, TorrentStats,
-    TorrentStatsState, TorrentTotals,
+    ManagedTorrent, ManagedTorrentShared, ManagedTorrentState, TorrentFault, TorrentMetadata,
+    TorrentStats, TorrentStatsState, TorrentTotals,
     initializing::Checkpoint,
     live::RunGauges,
     live::UploadWatch,
     live::peer::info::{PeerAddress, PeerFlags, PeerInfo},
     live::peers::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, ResumePeers, TooManyBans, operator_room},
+    rewritten::{Rewriting, Rewritten},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};
-pub use url::Url;
+pub use url::{ParseError as UrlError, Url};
 
 pub use crate::buffers::*;
 pub use crate::clone_to_owned::CloneToOwned;
 pub use crate::core::magnet::*;
 pub use crate::core::net::{
     ClientShape, ClientTls, ClientUse, Egress, HttpClients, HttpTarget, Ipv6Source, Ipv6Sources,
-    NamedBy, NoClients, TorrentNaming,
+    NamedBy, NoClients, TorrentNaming, tracker_url,
 };
 pub use crate::core::peer_id::*;
 pub use crate::core::torrent_metainfo::*;
-pub use crate::identity::{Announcing, Completion, Identity, TrackerIds};
+pub use crate::identity::{Announcing, Completion, Identity, Leave, TrackerIds};
 
 #[cfg(test)]
 pub(crate) mod test_support;

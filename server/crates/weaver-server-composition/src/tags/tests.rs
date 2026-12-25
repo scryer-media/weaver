@@ -40,11 +40,14 @@ fn tags_list_in_natural_order_case_aside_then_by_case() {
 
 fn history_row(job_id: u64) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
-        status: "complete".to_owned(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,

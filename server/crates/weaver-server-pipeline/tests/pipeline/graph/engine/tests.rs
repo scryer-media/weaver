@@ -4,6 +4,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use weaver_server_disk::store::Location;
 
 use bytes::Bytes;
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant, HoldsNamespace};
@@ -27,7 +28,9 @@ const NODE: NodeId = NodeId(7);
 const FIRST: VolumeIndex = VolumeIndex(0);
 
 fn shelved(dir: &Path) -> (Envelopes, Arc<Shelf>) {
-    let mut envelopes = Envelopes::new(dir.to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.to_path_buf(),
+    ));
     let shelf = envelopes.shelf(NODE);
     (envelopes, shelf)
 }
@@ -114,7 +117,9 @@ fn a_run_reads_in_its_volumes_turns_what_it_reads_without_them() {
         } else {
             SPINNING_READERS
         };
-        let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+        let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+            dir.path().to_path_buf(),
+        ));
         envelopes.write_through(Some(writers.test_submitter(&volume, 1)));
         let shelf = envelopes.shelf(NODE);
         envelopes
@@ -166,7 +171,9 @@ fn a_read_waiting_for_a_turn_ends_when_its_run_is_stopped() {
         let volume = Arc::new(Volume::new(None, "test".to_owned()));
         let reads = volume.reads(|| kind);
         let turns = Arc::clone(reads.turns());
-        let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+        let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+            dir.path().to_path_buf(),
+        ));
         envelopes.write_through(Some(writers.test_submitter(&volume, 1)));
         let shelf = envelopes.shelf(NODE);
         envelopes
@@ -206,7 +213,9 @@ fn a_release_goes_on_while_a_read_hangs_on_the_disk() {
     let writers = VolumeWriters::inline(|_| {});
     let volume = Arc::new(Volume::new(None, "test".to_owned()));
     let turns = Arc::clone(volume.reads(|| StorageKind::Solid).turns());
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     envelopes.write_through(Some(writers.test_submitter(&volume, 1)));
     let shelf = envelopes.shelf(NODE);
     envelopes
@@ -631,7 +640,7 @@ fn forgetting_the_node_stops_a_waiting_read() {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     // The file stays for its owner to remove once no checkpoint names it.
     assert_eq!(files.len(), 1);
-    assert!(files[0].path().exists());
+    assert!(files[0].location().exists());
 }
 
 #[test]
@@ -690,7 +699,9 @@ fn holds(resident_limit: u64) -> Arc<HoldsAccountant> {
 #[tokio::test]
 async fn a_run_takes_a_slot_and_the_next_queues_behind_the_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), unbounded());
     let (first, second) = (NodeId(1), NodeId(2));
@@ -740,7 +751,9 @@ fn end_set(shelf: &Shelf) {
 #[tokio::test]
 async fn a_run_waiting_on_its_shelf_is_told_of_once_and_the_queued_one_holds_back() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), unbounded());
     let (first, second) = (NodeId(1), NodeId(2));
@@ -795,7 +808,9 @@ async fn starved_beside_a_waiting_child(
 ) -> (Runs, Arc<Shelf>, RunMail, tempfile::TempDir) {
     const WINDOW: u64 = 1 << 20;
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let mail = RunMail::default();
     let pool = match &other {
         Some(other) => Arc::clone(&other.pool),
@@ -883,7 +898,9 @@ impl Extraction for Panics {
 #[tokio::test]
 async fn a_run_that_panics_still_says_it_ended() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), unbounded());
     let (first, second) = (NodeId(1), NodeId(2));
@@ -931,7 +948,9 @@ async fn a_run_spends_only_the_time_its_decoder_executes() {
 
     const PAST: Duration = Duration::from_secs(100);
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let mut mail = RunMail::default();
     let clock = DecodeClock::default();
     let mut runs = Runs::new(1, 1, mail.sender(), unbounded()).timed(clock.clone());
@@ -1027,7 +1046,9 @@ async fn a_parked_run_gives_back_its_slot_and_memory_and_runs_again() {
 
     const WINDOW: u64 = 1 << 20;
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let mut mail = RunMail::default();
     let clock = DecodeClock::default();
     let mut runs =
@@ -1187,7 +1208,9 @@ async fn parked_runs_give_back_their_part_of_the_deadline_and_no_more() {
 
     // Eight at once, all parked.
     let (caps, mut mail, mut runs) = fresh();
-    let mut envelopes = Envelopes::new(dir.path().join("eight"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("eight"),
+    ));
     let started = speaking(&mut runs, &mut mail, &mut envelopes, 8, WINDOW).await;
     tokio::time::advance(10 * MINUTE).await;
     for (node, _) in &started {
@@ -1203,7 +1226,9 @@ async fn parked_runs_give_back_their_part_of_the_deadline_and_no_more() {
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 8, mail.sender(), bounded(8 * (WINDOW + RUN_OVERHEAD)))
         .timed(caps.decode_clock());
-    let mut envelopes = Envelopes::new(dir.path().join("after"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("after"),
+    ));
     let (_, last) = speaking(&mut runs, &mut mail, &mut envelopes, 1, WINDOW)
         .await
         .pop()
@@ -1218,7 +1243,9 @@ async fn parked_runs_give_back_their_part_of_the_deadline_and_no_more() {
 
     // Two at once, one parked.
     let (caps, mut mail, mut runs) = fresh();
-    let mut envelopes = Envelopes::new(dir.path().join("two"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("two"),
+    ));
     let mut started = speaking(&mut runs, &mut mail, &mut envelopes, 2, WINDOW).await;
     tokio::time::advance(10 * MINUTE).await;
     let (kept, going_on) = started.pop().unwrap();
@@ -1232,7 +1259,9 @@ async fn parked_runs_give_back_their_part_of_the_deadline_and_no_more() {
 
     // One parked after a pause it executed through.
     let (mut caps, mut mail, mut runs) = fresh();
-    let mut envelopes = Envelopes::new(dir.path().join("paused"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("paused"),
+    ));
     let (node, tell) = speaking(&mut runs, &mut mail, &mut envelopes, 1, WINDOW)
         .await
         .pop()
@@ -1260,7 +1289,9 @@ async fn parked_runs_give_back_their_part_of_the_deadline_and_no_more() {
 #[tokio::test]
 async fn a_stopped_run_keeps_its_generation_and_what_it_says_after_is_not_heard() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), unbounded());
     let (first, second) = (NodeId(1), NodeId(2));
@@ -1485,7 +1516,7 @@ fn echoing_through(
     let dir = tempfile::tempdir().unwrap();
     let writer = NamespaceWriter::new(
         scope,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         Arc::clone(&holds),
         CapacityReader::unknown(),
     )
@@ -2100,7 +2131,9 @@ fn giving_back_read_input_stops_its_worker_but_unread_later_input_does_not() {
     for (read, give_back, stopped) in [(0, 2, false), (2, 2, true), (2, 1, true)] {
         let dir = tempfile::tempdir().unwrap();
         let node = NodeId(1);
-        let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+        let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+            dir.path().to_path_buf(),
+        ));
         for volume in 0..3 {
             envelopes
                 .keep(node, volume, 0, b"source", Provenance::Fresh)
@@ -2158,7 +2191,9 @@ fn profile_pool() -> Arc<DecodePool> {
 #[tokio::test]
 async fn a_window_over_the_ceiling_under_the_fail_policy_is_held_to_the_ceiling() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let pool = profile_pool();
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), Arc::clone(&pool))
@@ -2182,7 +2217,9 @@ async fn a_window_over_the_ceiling_under_the_fail_policy_is_held_to_the_ceiling(
 #[tokio::test]
 async fn a_run_widened_above_the_ceiling_is_held_to_it_once_the_policy_fails() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let pool = profile_pool();
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), Arc::clone(&pool))
@@ -2222,7 +2259,9 @@ async fn a_run_widened_above_the_ceiling_is_held_to_it_once_the_policy_fails() {
 #[tokio::test]
 async fn a_run_widened_while_its_job_waits_for_room_gives_back_its_slot() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let pool = profile_pool();
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), Arc::clone(&pool))
@@ -2265,7 +2304,9 @@ async fn a_run_widened_while_its_job_waits_for_room_gives_back_its_slot() {
 #[tokio::test]
 async fn a_run_refused_within_the_ceiling_starts_again_at_the_wider_window() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let pool = profile_pool();
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), Arc::clone(&pool))
@@ -2339,7 +2380,9 @@ async fn a_run_reserved_before_a_profile_raise_starts_again_reserved_at_the_wide
         },
     );
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let pool = bounded(WIDE + RUN_OVERHEAD);
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), Arc::clone(&pool))
@@ -2377,7 +2420,9 @@ async fn a_run_reserved_before_a_profile_raise_starts_again_reserved_at_the_wide
 #[tokio::test]
 async fn a_run_refused_over_the_ceiling_starts_again_at_the_wider_window_in_ram() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let pool = profile_pool();
     let mut mail = RunMail::default();
     let mut runs = Runs::new(1, 1, mail.sender(), Arc::clone(&pool))
@@ -2537,7 +2582,7 @@ fn an_inner_run_reserved_first_never_holds_back_the_outer_run_it_waits_on() {
 fn scratch(dir: &Path) -> Arc<crate::pipeline::graph::window::Windows> {
     Arc::new(crate::pipeline::graph::window::Windows::new(Arc::new(
         weaver_server_disk::scratch::Scratch::new(
-            dir.to_path_buf(),
+            &Location::local(dir.to_path_buf()),
             CapacityReader::unknown(),
             Default::default(),
             holds(u64::MAX),
@@ -2575,7 +2620,7 @@ fn scratch_up_to(
     }));
     Arc::new(crate::pipeline::graph::window::Windows::new(Arc::new(
         weaver_server_disk::scratch::Scratch::new(
-            dir.to_path_buf(),
+            &Location::local(dir.to_path_buf()),
             free,
             Default::default(),
             accountant,
@@ -2761,7 +2806,9 @@ async fn a_lending_run_holds_every_window_it_asks_for_and_gives_each_back() {
     let total: u64 = asks.iter().sum();
     for exit in ["returns", "panics", "widened"] {
         let dir = tempfile::tempdir().unwrap();
-        let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+        let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+            dir.path().join("envelopes"),
+        ));
         let windows = scratch(dir.path());
         let pool = profile_pool();
         let mut mail = RunMail::default();
@@ -2828,7 +2875,9 @@ async fn a_run_the_scratch_refuses_during_decode_starts_again_in_ram() {
         (Some(3 * WIDE), 3 * WIDE),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+        let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+            dir.path().join("envelopes"),
+        ));
         // Room for the first window it asks for, and nothing more.
         let windows = scratch_with_room(dir.path(), WIDE);
         let pool = profile_pool();
@@ -2894,7 +2943,9 @@ async fn a_run_the_scratch_refuses_during_decode_starts_again_in_ram() {
 #[tokio::test]
 async fn a_run_the_scratch_has_no_room_for_starts_again_in_ram_above_the_ceiling() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("envelopes"),
+    ));
     let windows = scratch_with_room(dir.path(), 0);
     let pool = profile_pool();
     let mut mail = RunMail::default();
@@ -2950,7 +3001,9 @@ async fn a_run_the_scratch_has_no_room_for_starts_again_in_ram_above_the_ceiling
 async fn a_run_the_scratch_has_no_room_for_that_ram_could_never_hold_waits_for_the_scratch() {
     for (machine, waits) in [(4u64 << 20, true), (64 << 20, false)] {
         let dir = tempfile::tempdir().unwrap();
-        let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+        let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+            dir.path().join("envelopes"),
+        ));
         let windows = scratch_with_room(dir.path(), 0);
         let pool = profile_pool();
         let mut mail = RunMail::default();
@@ -3030,7 +3083,9 @@ fn stock_machine() -> weaver_server_base::runtime::system_profile::SystemProfile
 #[tokio::test]
 async fn a_lending_run_under_scratch_then_fail_is_lent_and_holds_ram_at_the_ceiling() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("envelopes"),
+    ));
     let windows = scratch_with_room(dir.path(), WIDE);
     let pool = profile_pool();
     let mut mail = RunMail::default();
@@ -3074,7 +3129,9 @@ async fn a_lending_run_under_scratch_then_fail_is_lent_and_holds_ram_at_the_ceil
 #[tokio::test]
 async fn a_window_the_scratch_refuses_under_scratch_then_fail_fails_the_run_until_lifted() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("envelopes"),
+    ));
     let windows = scratch_with_room(dir.path(), 0);
     let pool = profile_pool();
     let mut mail = RunMail::default();
@@ -3143,7 +3200,9 @@ async fn a_window_the_scratch_refuses_under_scratch_then_fail_fails_the_run_unti
 #[tokio::test]
 async fn a_lending_run_the_scratch_never_refused_is_allowed_no_window() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("envelopes"),
+    ));
     let windows = scratch(dir.path());
     let pool = profile_pool();
     let mut mail = RunMail::default();
@@ -3175,14 +3234,14 @@ async fn a_lending_run_the_scratch_never_refused_is_allowed_no_window() {
 // pool beside the RAR's window.
 #[tokio::test]
 async fn a_7z_run_reserves_its_overhead_and_shares_the_pool_on_every_profile() {
-    use weaver_server_base::runtime::hardware_profile::HardwareProfile;
+    use weaver_server_base::runtime::hardware_profile::{HardwareProfile, Reservations};
     let machine = stock_machine();
     for (profile, lifted) in HardwareProfile::ALL
         .into_iter()
         .map(|profile| (profile, false))
         .chain([(HardwareProfile::Efficient, true)])
     {
-        let tuning = profile.tuning(&machine, false);
+        let tuning = profile.tuning(&machine, Reservations::webrtc(false));
         let (memory, window) = (
             tuning.sevenz_decode_memory_bytes,
             tuning.decode_window_bytes,
@@ -3203,7 +3262,9 @@ async fn a_7z_run_reserves_its_overhead_and_shares_the_pool_on_every_profile() {
         .lifted(lifted);
         let name = format!("{profile:?}, lifted {lifted}");
         let dir = tempfile::tempdir().unwrap();
-        let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+        let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+            dir.path().join("envelopes"),
+        ));
         let windows = scratch_with_room(dir.path(), 0);
         let pool = bounded(memory.max(window) + RUN_OVERHEAD);
         let mut mail = RunMail::default();
@@ -3260,7 +3321,9 @@ async fn a_7z_run_reserves_its_overhead_and_shares_the_pool_on_every_profile() {
 #[tokio::test]
 async fn a_run_the_scratch_refuses_starts_again_in_ram_at_the_widest_window_it_asked_for() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("envelopes"),
+    ));
     let (wide, narrow) = (3 * WIDE, WIDE);
     let windows = scratch_with_room(dir.path(), wide);
     let pool = profile_pool();
@@ -3312,7 +3375,9 @@ async fn a_run_the_scratch_refuses_starts_again_in_ram_at_the_widest_window_it_a
 #[tokio::test]
 async fn a_refusal_heard_by_a_lender_handed_for_an_earlier_start_is_not_the_runs() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("envelopes"),
+    ));
     let windows = scratch_with_room(dir.path(), 0);
     let pool = profile_pool();
     let mut mail = RunMail::default();
@@ -3355,7 +3420,9 @@ async fn a_refusal_heard_by_a_lender_handed_for_an_earlier_start_is_not_the_runs
 #[tokio::test]
 async fn a_lending_run_where_no_window_can_be_mapped_starts_in_ram_above_the_ceiling() {
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().join("envelopes"));
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().join("envelopes"),
+    ));
     let windows = scratch_with_room(dir.path(), WIDE);
     let pool = profile_pool();
     let mut mail = RunMail::default();
@@ -3424,7 +3491,9 @@ fn deciding_shelf(envelopes: &mut Envelopes, node: NodeId) -> Arc<Shelf> {
 async fn a_forgotten_run_waiting_on_its_shelf_is_stopped_and_ends() {
     const GONE: usize = 3;
     let dir = tempfile::tempdir().unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let mut mail = RunMail::default();
     let limit = GONE + 1;
     let mut runs = Runs::new(1, limit, mail.sender(), unbounded());

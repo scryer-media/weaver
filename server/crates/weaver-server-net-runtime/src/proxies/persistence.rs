@@ -4,15 +4,16 @@
 use super::{Consumer, NetworkRefusal, ProxyProfile, RoutingPolicy};
 use crate::database::NetDatabase;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::{RoutingStoreFault, StateError};
 use weaver_server_db::persistence::{
-    encryption::{decrypt_value, encrypt_value},
+    encryption::{decrypt_value, seal_value},
     sql_runtime::{SqlArg, SqlRuntime},
 };
 
 // A storage fault. Input the operator can correct is a `NetworkRefusal`.
-fn error(e: impl std::fmt::Display) -> StateError {
-    StateError::Database(e.to_string())
+fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
+    fault.into().into()
 }
 
 // Write `consumer`'s route after its own row, in a transaction that holds
@@ -150,13 +151,13 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                     profile.dns_profile_id =
                         u32::try_from(row.i64("dns_profile_id")?).map_err(error)?;
                     if let Some(encrypted) = row.opt_text("password")? {
-                        let key = key.as_ref().ok_or_else(|| {
-                            error("encryption key required for proxy credentials")
-                        })?;
+                        let key = key
+                            .as_ref()
+                            .ok_or_else(|| error(RoutingStoreFault::NoKey))?;
                         let plaintext = decrypt_value(key, &encrypted)
-                            .map_err(|_| error("cannot decrypt proxy credentials"))?;
+                            .map_err(|_| error(RoutingStoreFault::CredentialsUnreadable))?;
                         profile.secrets = serde_json::from_str(&plaintext)
-                            .map_err(|_| error("invalid stored proxy credentials"))?;
+                            .map_err(|_| error(RoutingStoreFault::CredentialsInvalid))?;
                     }
                     Ok(profile)
                 })
@@ -193,7 +194,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
     fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError> {
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_proxy", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteProxy, |tx| {
                 Box::pin(async move {
                     super::network_persistence::lock_network(tx).await?;
                     for row in tx
@@ -250,7 +251,9 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
 
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError> {
         self.proxy_route_read();
-        Ok(self.saved_routing_policy(consumer)?.unwrap_or_default())
+        Ok(self
+            .saved_routing_policy(consumer)?
+            .unwrap_or_else(|| RoutingPolicy::unsaved(consumer)))
     }
 
     fn saved_routing_policy(
@@ -311,7 +314,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         let policy = policy.clone();
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_proxy_route", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveProxyRoute, |tx| {
                 let key = key.clone();
                 let policy = policy.clone();
                 Box::pin(async move {
@@ -340,11 +343,11 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                 &[SqlArg::I64(i64::from(id))],
             )
             .await?
-            .ok_or_else(|| error("proxy no longer exists"))?;
+            .ok_or_else(|| error(RoutingStoreFault::ProxyGone))?;
             let profile: ProxyProfile =
                 serde_json::from_str(&row.text("config")?).map_err(error)?;
             if profile.revision != revision {
-                return Err(error("proxy revision changed"));
+                return Err(error(RoutingStoreFault::ProxyRevisionChanged));
             }
             Ok(profile.host_key_fingerprint)
         })
@@ -360,7 +363,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         let store = self.borrow().datastore();
         let fingerprint = fingerprint.to_string();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "pin_proxy_host_key", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::PinProxyHostKey, |tx| {
                 let fingerprint = fingerprint.clone();
                 Box::pin(async move {
                     tx.execute(
@@ -375,19 +378,19 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                         )
                         .await?
                     else {
-                        return Err(error("proxy no longer exists"));
+                        return Err(error(RoutingStoreFault::ProxyGone));
                     };
                     let mut profile: ProxyProfile =
                         serde_json::from_str(&row.text("config")?).map_err(error)?;
                     if profile.revision != revision {
-                        return Err(error("proxy revision changed"));
+                        return Err(error(RoutingStoreFault::ProxyRevisionChanged));
                     }
                     if profile
                         .host_key_fingerprint
                         .as_ref()
                         .is_some_and(|pin| pin != &fingerprint)
                     {
-                        return Err(error("SSH host key does not match persisted trust"));
+                        return Err(error(RoutingStoreFault::HostKeyMismatch));
                     }
                     if profile.host_key_fingerprint.is_none() {
                         profile.host_key_fingerprint = Some(fingerprint);
@@ -449,7 +452,7 @@ trait ProxiesPersistenceLocalQueries {
     ) -> Result<ProxyProfile, StateError> {
         self.write_proxy_profiles(vec![(profile.clone(), vpn_link)], reset_trust)?
             .pop()
-            .ok_or_else(|| error("proxy save returned no profile"))
+            .ok_or_else(|| error(RoutingStoreFault::NoProfileSaved))
     }
     // Saves every profile in one transaction: all or none.
     fn write_proxy_profiles(
@@ -467,7 +470,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
     ) -> Result<Vec<ProxyProfile>, StateError> {
         let key = self
             .encryption_key()
-            .ok_or_else(|| error("encryption key required for proxy credentials"))?;
+            .ok_or_else(|| error(RoutingStoreFault::NoKey))?;
         let mut sealed = Vec::with_capacity(writes.len());
         for (mut profile, vpn_link) in writes {
             // SSH authenticates with an Ed25519 or ML-DSA key alone, so no password is kept for it.
@@ -475,7 +478,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                 profile.secrets.password = None;
             }
             profile.validate()?;
-            let password = encrypt_value(
+            let password = seal_value(
                 key,
                 &serde_json::to_string(&profile.secrets).map_err(error)?,
             )
@@ -484,14 +487,14 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
         }
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_proxy_profile", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveProxyProfile, |tx| {
                 let mut sealed = sealed.clone();
                 Box::pin(async move {
                     super::network_persistence::lock_network(tx).await?;
                     let mut kinds = HashMap::with_capacity(sealed.len());
                     for (profile, ..) in &sealed {
                         if kinds.insert(profile.id, profile.kind).is_some() {
-                            return Err(error("one save names a proxy twice"));
+                            return Err(error(RoutingStoreFault::ProxyNamedTwice));
                         }
                     }
                     for row in tx.fetch_all("SELECT kind, member_ids FROM proxy_pools", &[]).await? {

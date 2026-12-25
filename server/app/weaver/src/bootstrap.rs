@@ -13,7 +13,9 @@ use tracing::{error, info, warn};
 use weaver_server_core::persistence::setup::default_data_dir_for_config_path;
 use weaver_server_core::settings::Config;
 use weaver_server_core::settings::env_seed::{EnvSeedConfig, EnvSeedError};
+use weaver_server_core::settings::faults::ConfigFault;
 use weaver_server_core::{Database, StateError};
+use weaver_server_disk::store::{Disk, Location, OpenMode};
 
 pub(crate) const ENV_BOOTSTRAP_LOGIN_USERNAME: &str = "WEAVER_BOOTSTRAP_LOGIN_USERNAME";
 pub(crate) const ENV_BOOTSTRAP_LOGIN_PASSWORD: &str = "WEAVER_BOOTSTRAP_LOGIN_PASSWORD";
@@ -148,19 +150,20 @@ fn optional_unicode_env(name: &'static str) -> Result<Option<String>, BootstrapL
 }
 
 fn read_bootstrap_password_file(path: &Path) -> Result<String, BootstrapLoginError> {
-    let metadata = std::fs::metadata(path).map_err(|error| {
+    let at = Location::local(path);
+    let stat = Disk::local().stat_blocking(&at).map_err(|error| {
         BootstrapLoginError::new(format!(
             "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot read {}: {error}",
             path.display()
         ))
     })?;
-    if !metadata.is_file() {
+    if !stat.is_plain_file() {
         return Err(BootstrapLoginError::new(format!(
             "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} must name a regular file ({})",
             path.display()
         )));
     }
-    let bytes = std::fs::read(path).map_err(|error| {
+    let bytes = Disk::local().read_blocking(&at).map_err(|error| {
         BootstrapLoginError::new(format!(
             "{ENV_BOOTSTRAP_LOGIN_PASSWORD_FILE} cannot read {}: {error}",
             path.display()
@@ -199,7 +202,7 @@ pub(crate) fn open_database(
         // A retry of a new install must not become a legacy no-code wizard.
         db.set_setting(
             weaver_server_core::security::SETTING_INSTALL_GENERATION,
-            weaver_server_core::security::AUTHENTICATED_INSTALL_GENERATION,
+            weaver_server_core::security::InstallGeneration::Authenticated.as_str(),
         )?;
     }
     let pending_root = if implicit_download_root.is_some() {
@@ -272,6 +275,37 @@ pub(crate) fn apply_core_env_seed(
     Ok(seeded)
 }
 
+// Why the servers of the environment were not seeded.
+#[derive(Debug)]
+pub(crate) enum ServerSeedFault {
+    Store(StateError),
+    // The network routes a seeded server is asked over did not come up.
+    Routes(weaver_server_core::proxies::ReloadError),
+}
+
+impl fmt::Display for ServerSeedFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(error) => write!(f, "{error}"),
+            Self::Routes(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ServerSeedFault {}
+
+impl From<StateError> for ServerSeedFault {
+    fn from(error: StateError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<weaver_server_core::proxies::ReloadError> for ServerSeedFault {
+    fn from(error: weaver_server_core::proxies::ReloadError) -> Self {
+        Self::Routes(error)
+    }
+}
+
 // Seed the servers from the environment, and return the distance each
 // reachable seeded server answered from, which the download runtime wants
 // before its lanes pick a first pipelining depth.
@@ -279,7 +313,7 @@ pub(crate) async fn apply_server_env_seed(
     db: &Database,
     config: &mut Config,
     seed: &mut EnvSeedConfig,
-) -> Result<Vec<(u32, Duration)>, StateError> {
+) -> Result<Vec<(u32, Duration)>, ServerSeedFault> {
     let mut probe_latencies = Vec::new();
     // A server saved through the server form is asked for its capabilities
     // before it is stored. A seeded server is asked the same question here,
@@ -293,8 +327,7 @@ pub(crate) async fn apply_server_env_seed(
             weaver_server_core::proxies::ProxyRuntime::new(proxy_db, runtime_handle)
         })
         .await
-        .map_err(|error| StateError::Database(error.to_string()))?
-        .map_err(StateError::Database)?;
+        .map_err(StateError::TaskEnded)??;
         let outcomes =
             weaver_server_core::settings::env_seed::probe_seeded_server_pipelining(
                 seed,
@@ -345,15 +378,25 @@ pub(crate) fn default_data_dir_from_config_path(config_path: &Path, config: &mut
     }
 }
 
-pub(crate) fn validate_config(config: &Config) -> Result<(), Vec<String>> {
+pub(crate) fn validate_config(config: &Config) -> Result<(), Vec<ConfigFault>> {
     config.validate()
+}
+
+// `path` with its links resolved, as this machine names it: the database,
+// the scripts folder and child processes are handed it.
+pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    Disk::local()
+        .canonicalize_blocking(&Location::local(path))?
+        .into_local()
 }
 
 pub(crate) fn ensure_runtime_directories(
     directories: &[(&str, &Path)],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let disk = Disk::local();
     for (label, dir) in directories {
-        std::fs::create_dir_all(dir).map_err(|error| {
+        let folder = Location::local(*dir);
+        disk.create_dir_all_blocking(&folder).map_err(|error| {
             std::io::Error::other(format!(
                 "cannot create {label} directory ({}): {error}",
                 dir.display()
@@ -361,10 +404,10 @@ pub(crate) fn ensure_runtime_directories(
         })?;
 
         // Verify we can actually write into the directory.
-        let probe = dir.join(".weaver-write-probe");
-        std::fs::File::create(&probe)
+        let probe = folder.join(".weaver-write-probe");
+        disk.open_blocking(&probe, OpenMode::Replace)
             .map(|_| {
-                let _ = std::fs::remove_file(&probe);
+                let _ = disk.remove_file_blocking(&probe);
             })
             .map_err(|error| {
                 std::io::Error::other(format!(

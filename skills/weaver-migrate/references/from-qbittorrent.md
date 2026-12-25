@@ -11,13 +11,39 @@ qBittorrent API at all. Both are the operator's.
 
 | Item | How |
 |---|---|
-| Categories | `weaver-configure` (`references/categories.md` there) |
+| Categories and their folders | first-run setup; else `weaver-configure` (`references/categories.md` there) |
+| Folders, speed limits, listen port, seeding limits, connection and upload limits, DHT, PeX, local discovery, encryption | first-run setup; else the Weaver web UI |
+| Alternative speed limits and their hours | first-run setup, as schedules; else the Weaver web UI |
 | "Run external program" commands | this skill, as `QUEUE` jobs |
-| Torrents, resume data, seeding state | not imported: finish them in qBittorrent or re-add them in Weaver |
-| Everything else (trackers, speed, RSS) | not covered here; the Weaver web UI |
+| Torrents, resume data | the torrent import: a step of first-run setup, or its panel in Settings, from qBittorrent's `BT_backup` folder |
+| Everything else (trackers, RSS, per-torrent limits, anonymous mode) | not covered here; the Weaver web UI |
 
-Weaver has no import path for qBittorrent: not `qBittorrent.conf`, not its
-torrents or resume data.
+First-run setup reads `qBittorrent.conf`, and `categories.json` beside it, which
+the operator uploads in the web UI. A folder is saved only when it exists on the
+Weaver host under the same path and Weaver's setting for it is empty: a folder
+that is set is kept. A category whose folder does not exist is saved without
+one. The "run external program" commands are not made script jobs.
+
+When qBittorrent ran in a container, its config names the container's paths. The
+operator enters each mount under "Path mapping" on the import step: the
+container's path, and the same folder as Weaver sees it. The complete,
+incomplete and category folders, and the torrent setting for unfinished
+torrents, are then looked for, and saved, where the mapping puts them.
+
+Torrents come over separately, from the `BT_backup` folder (`.fastresume` and
+`.torrent` files, and `queue`). Each is added stopped, uses its files where they
+are, and is rechecked; give a path mapping when Weaver sees the folders under
+other paths. A torrent whose files are not in its qBittorrent save path moves
+there: a finished one once the recheck has found it whole, an unfinished one
+when it finishes. For an automatically managed torrent the save path comes from
+`qBittorrent.conf` and `categories.json`; without them it stays where it is and
+its row says "Final folder not known".
+
+The alternative speed limits become two schedules: the alternative limits when
+the hours start, the normal limits when they end. They are off when
+qBittorrent's scheduler was off. A schedule in Weaver lowers the saved speed
+limit and never raises it: alternative limits above the normal ones have no
+effect.
 
 ## Scripts
 
@@ -45,7 +71,7 @@ into a file); then `script-needs.sh --command <file>`.
 | `%L` category | `NZBNA_CATEGORY` (also `WEAVER_CATEGORY`) |
 | `%G` tags | `NZBNA_TAGS`, comma separated |
 | `%F` content path | `NZBNA_DIRECTORY`: the file of a single-file torrent named as the torrent, else its folder |
-| `%D` save path | `WEAVER_DIRECTORY`, also the working directory (Weaver's complete folder before the torrent is placed) |
+| `%D` save path | `WEAVER_DIRECTORY`, also the working directory unless it is on a share (Weaver's complete folder before the torrent is placed) |
 | `%I` info hash v1 | `WEAVER_INFOHASH_V1`, empty when none |
 | `%J` info hash v2 | `WEAVER_INFOHASH_V2`, empty when none |
 | `%T` current tracker | `WEAVER_TRACKER`: the tracker last announced to, else the first. Can hold a passkey: the wrapper must never print it |

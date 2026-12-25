@@ -6,11 +6,11 @@ package media.scryer.weaver.core
 /**
  * Keeps secrets out of log text the app shows or shares.
  *
- * Any line that names the setup code, a cookie or a session is dropped whole,
+ * Any line that names the setup code, the device token, a cookie or a session is dropped whole,
  * and every known secret value is masked wherever it appears.
  */
 object LogRedaction {
-    private val SENSITIVE = listOf("setup_code", "setup code", "cookie", "session", "password", "api_key", "token")
+    private val SENSITIVE = listOf("setup_code", "setup code", "cookie", "session", "password", "api_key", "token", "weaver_device")
 
     fun redact(line: String, secrets: Collection<String>): String? {
         val lower = line.lowercase()

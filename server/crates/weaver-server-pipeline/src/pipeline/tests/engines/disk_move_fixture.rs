@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use weaver_server_disk::store::Location;
 
 use super::disk_archive::{NEVER, RESERVE};
 use super::harness::{JOB, Scenario, admit_with};
@@ -11,13 +12,21 @@ use crate::operations::{DiskSpace, StorageCapacity, StorageRoot};
 use crate::pipeline::Pipeline;
 use crate::pipeline::completion::finalize::{
     CLAIM_FULL, COPY_ACROSS, DESTINATION_ROOM, FIXTURE_BOOKED_HOOKS, MOVING_ROW_REFUSED,
-    MOVING_ROWS_WRITTEN, PARTIAL_STAYS,
+    MOVING_ROWS_WRITTEN, NO_ROOM_ONCE, PARTIAL_STAYS,
 };
 use crate::pipeline::full_disk::Stage;
 use crate::post_processing::model::{PipelineOutcome, PostProcessingFacts};
 
 pub fn destination_room(room: Option<u32>) {
     *DESTINATION_ROOM.lock().unwrap() = room;
+}
+
+// The copy of each of `sources` finds no room, once.
+pub fn no_room_once(sources: impl IntoIterator<Item = PathBuf>) {
+    NO_ROOM_ONCE
+        .lock()
+        .unwrap()
+        .extend(sources.into_iter().map(Location::local));
 }
 
 pub fn claim_full(full: bool) {
@@ -61,7 +70,11 @@ pub fn full_disk_needs(pipeline: &Pipeline) -> Option<u64> {
 }
 
 pub fn cut_short_copies(pipeline: &Pipeline) -> Vec<PathBuf> {
-    pipeline.full_disk_cut_short(JOB)
+    pipeline
+        .full_disk_cut_short(JOB)
+        .into_iter()
+        .map(|copy| copy.into_local().unwrap())
+        .collect()
 }
 
 pub fn intermediate_directory(pipeline: &Pipeline) -> &Path {
@@ -79,12 +92,18 @@ pub fn data_directory(pipeline: &Pipeline) -> &Path {
 pub fn retarget_intermediate(pipeline: &mut Pipeline, path: PathBuf) {
     pipeline
         .storage_capacity
-        .retarget(StorageRoot::Intermediate, path.clone());
-    pipeline.intermediate_dir = path;
+        .retarget(StorageRoot::Intermediate, Location::local(path.clone()));
+    pipeline.intermediate_dir = Location::local(path);
 }
 
 pub fn hold_restored_move(pipeline: &mut Pipeline, path: &Path) {
-    pipeline.hold_move_for_full_disk(JOB, Stage::Restored, path, "no room", None);
+    pipeline.hold_move_for_full_disk(
+        JOB,
+        Stage::Restored,
+        &Location::local(path),
+        "no room",
+        None,
+    );
 }
 
 pub fn delivery_source(pipeline: &Pipeline) -> Option<&Path> {
@@ -102,8 +121,8 @@ pub async fn resume_recorded_move(
 ) {
     pipeline.reserved_complete_destinations.remove(&JOB);
     let state = pipeline.jobs.get_mut(&JOB).unwrap();
-    state.working_dir = destination;
-    state.delivery_source = source;
+    state.working_dir = Location::local(destination);
+    state.delivery_source = source.map(Location::local);
     pipeline.resume_restored_move(JOB).await;
 }
 
@@ -117,7 +136,7 @@ pub fn move_spool_filled(pipeline: &mut Pipeline) {
             file_id,
             std::io::Error::from(std::io::ErrorKind::StorageFull),
         ),
-        "UU spool write failed",
+        crate::pipeline::decode::SpoolStep::UuWrite,
     );
 }
 
@@ -134,6 +153,9 @@ pub async fn admit_library_move(
         weaver_server_disk::runtime::fs::test_devices::assign(&library, 3);
         pipeline.config.try_write().unwrap().categories =
             vec![weaver_server_settings::categories::CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 id: 0,
                 name: "library".to_string(),
                 dest_dir: Some(library.display().to_string()),
@@ -144,11 +166,11 @@ pub async fn admit_library_move(
                 unpack: None,
             }];
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];
-        let probe = Arc::new(move |path: &Path| {
+        let probe = Arc::new(move |path: &Location| {
             let room = if path.starts_with(&library) {
                 &probe_library
             } else {
@@ -186,12 +208,12 @@ pub async fn admit_split_move(
         assign(&pipeline.intermediate_dir, 1);
         assign(&pipeline.complete_dir, 2);
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];
         let complete_dir = pipeline.complete_dir.clone();
-        let probe = Arc::new(move |path: &Path| {
+        let probe = Arc::new(move |path: &Location| {
             let room = if path.starts_with(&complete_dir) {
                 &complete_room
             } else {
@@ -214,6 +236,15 @@ pub async fn admit_split_move(
 // A rename between a test's devices that differ is copied.
 pub fn copy_across(across: bool) {
     COPY_ACROSS.store(across, Ordering::Release);
+}
+
+// The complete folder is on a disk of its own from here: what the move still
+// has to deliver is copied there.
+pub fn deliver_across_devices(pipeline: &Pipeline) {
+    use weaver_server_disk::runtime::fs::test_devices::assign;
+    assign(&pipeline.intermediate_dir, 1);
+    assign(&pipeline.complete_dir, 2);
+    COPY_ACROSS.store(true, Ordering::Release);
 }
 
 // Once the job's move has booked its copy on the complete folder's disk,
@@ -252,7 +283,9 @@ pub fn register_on_complete(pipeline: &Pipeline) -> u64 {
     use weaver_server_disk::operations::room_wait::Disk;
     let capacity = &pipeline.storage_capacity;
     let disk = Disk::Root(StorageRoot::Complete);
-    capacity.promises().on(&disk, disk.device(capacity))
+    capacity
+        .promises()
+        .on(&disk, disk.device(capacity).as_ref())
 }
 
 // What the complete folder's disk has free to spend by its ledger: its
@@ -293,12 +326,12 @@ pub async fn admit_database_move(
     admit_with(scenario, move |pipeline, temp| {
         let database = temp.to_path_buf();
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];
-        let probe = Arc::new(move |path: &Path| {
-            let room = if path == database {
+        let probe = Arc::new(move |path: &Location| {
+            let room = if *path == database {
                 &probe_database
             } else {
                 &probe_room

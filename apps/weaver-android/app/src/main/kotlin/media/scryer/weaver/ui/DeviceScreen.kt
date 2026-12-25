@@ -26,6 +26,8 @@ data class DeviceFacts(
     val storage: List<StorageOption>?,
     val pickedStorage: String?,
     val wifiOnly: Boolean,
+    /** False on a cable, where the switch changes nothing. */
+    val offersWifiOnly: Boolean,
     val startOnBoot: Boolean,
     val batteryUnrestricted: Boolean,
     val canChangeBattery: Boolean,
@@ -65,18 +67,24 @@ object DeviceScreen {
         val p = kit.palette
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(kit.margin, kit.dp(20), kit.margin, kit.dp(24))
-            addView(kit.title(context.getString(R.string.device_title)).apply { setPadding(kit.dp(4), 0, kit.dp(4), kit.dp(16)) })
+            if (kit.tv) setPadding(kit.margin, kit.tvMarginY, kit.margin, kit.tvMarginY)
+            else setPadding(kit.margin, kit.dp(20), kit.margin, kit.dp(24))
+            addView(kit.title(context.getString(R.string.device_title)).apply {
+                val side = if (kit.tv) 0 else kit.dp(4)
+                setPadding(side, 0, side, kit.dp(16))
+            })
         }
 
         body.addView(statusCard(kit, state, facts, actions))
         body.addView(serverCard(kit, state, facts, actions), spaced(kit))
         storageCard(kit, body, state, facts, actions)
 
-        body.addView(kit.heading(context.getString(R.string.section_network)))
-        body.addView(kit.card().apply {
-            addView(kit.switchRow(context.getString(R.string.wifi_only), facts.wifiOnly) { actions.setWifiOnly(it) }.key("wifi"))
-        })
+        if (facts.offersWifiOnly) {
+            body.addView(kit.heading(context.getString(R.string.section_network)))
+            body.addView(kit.card().apply {
+                addView(kit.switchRow(context.getString(R.string.wifi_only), facts.wifiOnly) { actions.setWifiOnly(it) }.key("wifi"))
+            })
+        }
 
         body.addView(kit.heading(context.getString(R.string.section_background)))
         body.addView(kit.card().apply {
@@ -113,7 +121,7 @@ object DeviceScreen {
         return RowScrollView(context).apply {
             isFillViewport = true
             setBackgroundColor(p.app)
-            addView(Column(context).apply { addView(body) })
+            addView(if (kit.tv) body else Column(context).apply { addView(body) })
             tag = "scroll"
         }
     }

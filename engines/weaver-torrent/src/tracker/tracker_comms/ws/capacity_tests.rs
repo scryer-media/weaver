@@ -74,6 +74,7 @@ async fn route(
     let (listener, mut url) = http_listener().await;
     url.set_scheme("ws").unwrap();
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -213,8 +214,11 @@ async fn full_socket_stops_every_accepted_start_under_queue_pressure() {
         ordinary.push(rx);
     }
     assert_eq!(socket.normal.capacity(), 0);
+    let announcing = crate::Announcing::default();
+    let leave = announcing.leaving();
     for task in tasks {
-        assert!(task.status.hand_over().is_some());
+        let status = &task.status;
+        assert!(status.hand_over(&announcing, leave, Id20::default(), Default::default()));
     }
     // Hold virtual time through real socket delivery. Urgent stops need
     // no pacing tick, even if the kernel takes several turns to deliver.
@@ -348,8 +352,8 @@ async fn tracker_failure(case: Failure, expected: &str) {
     }
     let rows = table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
     let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
-    assert!(error.message.contains(expected), "{error}");
-    assert!(!error.message.contains("/announce"));
+    assert!(error.message().contains(expected), "{error}");
+    assert!(!error.message().contains("/announce"));
     drop(held);
     token.cancel();
 }
@@ -396,7 +400,7 @@ async fn socket_admission_preserves_signalling_progress() {
         rows = table_once(&status, &mut peers, |r| r[0].last.is_some()) => rows,
     };
     let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
-    assert!(error.message.contains("budget"), "{error}");
+    assert!(error.message().contains("budget"), "{error}");
     let _answer = budget
         .reserve_with_headroom(Class::Signalling, OUTGOING, SOCKET_SPACE)
         .unwrap();
@@ -435,7 +439,7 @@ async fn concurrent_upgrades_cannot_spend_the_same_read_credit() {
         rows = table_once(&status, &mut peers, |r| r[0].last.is_some()) => rows,
     };
     let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
-    assert!(error.message.contains("budget"), "{error}");
+    assert!(error.message().contains("budget"), "{error}");
     token.cancel();
 }
 
@@ -587,7 +591,7 @@ async fn no_udp_waits_without_failing_and_wakes_on_return() {
     assert!(row.next_announce.is_none());
     let reason = row.last.as_ref().unwrap().result.as_ref().unwrap_err();
     assert_eq!(reason.kind, AnnounceErrorKind::Skipped);
-    assert!(reason.message.contains("UDP"));
+    assert!(reason.message().contains("UDP"));
 
     endpoint.room.send_replace(Some(0));
     let mut stream = tokio::select! {
@@ -647,11 +651,15 @@ async fn check_offer_room(fill_during_upgrade: bool) {
         .into_handle()
         .unwrap();
     handle.wait_until_initialized().await.unwrap();
-    let _reserved = handle.live().unwrap().reserve_rtc().unwrap();
-    handle.add_trackers(op(vec![vec![url]]));
+    let reserve = || {
+        let live = handle.live().unwrap();
+        live.reserve_rtc(crate::rtc::OfferedBy::Us).unwrap()
+    };
+    let _reserved = reserve();
+    handle.add_trackers(op(vec![vec![url]]).tiers);
     let (conn, request) = super::super::tests::read_request(&listener).await;
     // The announce already entered the socket queue with one slot free.
-    let _last = fill_during_upgrade.then(|| handle.live().unwrap().reserve_rtc().unwrap());
+    let _last = fill_during_upgrade.then(reserve);
     let mut stream = super::tests::finish_upgrade(conn, &request).await;
     let sent = message(&mut stream).await;
     assert_eq!(sent["event"], "started");
@@ -670,5 +678,20 @@ async fn check_offer_room(fill_during_upgrade: bool) {
         .wait_for(|rows| rows[0].last.is_some())
         .await
         .unwrap();
+    // A peer's offer is answered with a place free or none.
+    let offer = weaver_webrtc::sdp::Description::local([2; 24], [2; 32], None, &[]);
+    let incoming = serde_json::json!({
+        "action": "announce", "info_hash": sent["info_hash"], "peer_id": "abcdefghijklmnopqrst",
+        "offer_id": "tsrqponmlkjihgfedcba",
+        "offer": {"type": "offer", "sdp": offer.encode().to_string()},
+    });
+    stream
+        .send(Message::Text(incoming.to_string().into()))
+        .await
+        .unwrap();
+    let reply = message(&mut stream).await;
+    assert_eq!(reply["to_peer_id"], incoming["peer_id"]);
+    assert_eq!(reply["offer_id"], incoming["offer_id"]);
+    assert_eq!(reply["answer"]["type"], "answer");
     session.stop().await;
 }

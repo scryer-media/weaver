@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+name: Embedded I2P
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/i2p.yml"
+      - "ci/i2p-dependencies.py"
+      - "Cargo.*"
+      - "engines/weaver-dnssec/src/testing/**"
+      - "engines/weaver-i2p-*/**"
+      - "engines/weaver-tunnel/**"
+      - "engines/weaver-torrent/**/i2p*.rs"
+      - "engines/weaver-torrent/src/tracker/**"
+      - "engines/weaver-torrent/src/udp_options.rs"
+      - "engines/weaver-torrent/src/core/net.rs"
+      - "engines/weaver-torrent/src/session/peer_sources.rs"
+      - "engines/weaver-torrent/src/session/construction.rs"
+      - "engines/weaver-torrent/src/torrent_state/live/web_seed.rs"
+      - "engines/weaver-torrent/src/torrent_state/live/on_i2p.rs"
+      - "server/crates/**/i2p*/**"
+      - "server/crates/**/i2p*.rs"
+      - "server/crates/**/migrations/*_i2p*"
+      - "server/crates/**/migrations/*_i2p*/**"
+      - "server/crates/**/network_*rs"
+      - "server/crates/**/network_router/**"
+      - "server/crates/**/network_embedded/**"
+      - "server/crates/weaver-server-db/src/persistence/*.rs"
+      - "server/crates/weaver-server-migrations/**"
+      - "server/crates/weaver-server-net/src/proxies/**"
+      - "server/crates/weaver-server-net-runtime/**"
+      - "server/crates/weaver-server-torrents/**"
+      - "server/crates/weaver-server-torrent-store/src/torrents/**"
+      - "server/crates/weaver-server-base/src/runtime/hardware_profile.rs"
+      - "server/crates/weaver-server-base/src/runtime/memory_plan.rs"
+      - "server/crates/weaver-server-base/src/runtime/hardware_profile/**"
+      - "server/crates/weaver-server-base/src/runtime/memory_plan/**"
+      - "server/crates/weaver-server-api/src/posting/**"
+      - "server/crates/weaver-server-api/src/proxies/i2p.rs"
+      - "server/crates/weaver-server-api/src/proxies/i2p/**"
+      - "server/app/weaver/src/http/metrics/i2p*"
+      - "server/app/weaver/src/http/tests/i2p*"
+      - "apps/weaver-web/**/[Ii]2p*"
+      - "e2e/playwright-weaver/tests/i2p-router.spec.ts"
+      - "api/graphql/schema.graphql"
+      - "api/i2p/**"
+      - "fuzz/fuzz_targets/i2p_*"
+permissions:
+  contents: read
+
+jobs:
+  router-checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 120 || 60 }}
+    env:
+      LAB: engines/weaver-i2p-router/tests/interop/lab.py
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.100.1"
+      - name: Prepare locked dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
+          # seed.py uses the runner's OpenSSL CLI for a disposable lab key.
+          openssl version
+          cargo fetch --locked
+      - name: Prepare digest-pinned lab images
+        run: |
+          sudo apt-get install -y podman
+          python3 -B - <<'PY'
+          import os, runpy, subprocess
+          for image in runpy.run_path(os.environ["LAB"])["IMAGES"].values():
+              subprocess.run(["podman", "pull", image], check=True)
+          PY
+      - name: Check production dependency direction offline
+        run: python3 ci/i2p-dependencies.py
+      - name: Run offline tests before starting the private network
+        run: |
+          python3 -B -m unittest discover -s "$(dirname "$LAB")" -p 'test_*.py'
+          cargo test --frozen -p weaver-tunnel --lib -- i2p::
+          # Include the protocol integration vectors as well as unit tests.
+          cargo test --frozen --no-fail-fast -p weaver-i2p-router -p weaver-i2p-proto --features weaver-i2p-router/test-support --tests
+          cargo test --frozen -p weaver-server-net-runtime --lib -- network_runtime::router:: network_runtime::embedded::
+          cargo test --frozen -p weaver-server-torrents --test torrents_service -- i2p
+      - name: Check torrent demand with loopback I2P destinations
+        run: |
+          cargo test --frozen -p weaver-i2p-interop --features test-support --test private_engine demand::
+      - name: Verify relay builds from each reference router on network 77
+        run: cargo test --frozen -p weaver-i2p-router --features test-support --lib tcp::tests::relay::private_relay -- --ignored --exact --nocapture
+      - name: Clean up an interrupted relay fixture
+        if: always()
+        run: |
+          owner=target/i2p-interop/relay/owner
+          if [[ -f "$owner" ]]; then
+            RELAY_RUN="$(<"$owner")" python3 -B engines/weaver-i2p-router/tests/interop/relay.py down
+          fi
+      - name: Verify Java and i2pd handshakes, tunnels, multi-hop TCP and WireGuard NAT on network 77
+        run: |
+          # The Linux comparison driver runs inside its own container.
+          # Only these host tests use the pinned private sidecars.
+          cases=(
+            tcp::tests::private_i2pd
+            tcp::tests::private_java
+            tcp::tests::circuits::private_tunnels_i2pd
+            tcp::tests::circuits::private_tunnels_java
+            tcp::tests::torrent::multi::contract::private_driver_contract
+            tcp::tests::torrent::multi::private_multi_i2pd
+            tcp::tests::torrent::multi::private_multi_java
+            tcp::tests::torrent::multi::private_nat_i2pd
+            tcp::tests::torrent::multi::private_nat_java
+          )
+          suite=(cargo test --frozen -p weaver-i2p-router --features test-support --lib -- --ignored --exact)
+          listed=$("${suite[@]}" --list "${cases[@]}")
+          for case in "${cases[@]}"; do
+            if ! grep -Fxq "$case: test" <<< "$listed"; then
+              echo "Missing private interop case $case" >&2
+              exit 1
+            fi
+          done
+          python3 -B "$LAB" up-multi
+          (cd "$(dirname "$LAB")" && python3 -B -c 'import compare; compare.require_stock(compare.checked("check"))')
+          "${suite[@]}" --test-threads=1 --nocapture "${cases[@]}"
+      - name: Measure CPU per verified message through stock i2pd
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo test --frozen -p weaver-i2p-router --features test-support --lib tcp::tests::circuits::private_measure_i2pd -- --ignored --exact --nocapture
+      - name: Compare equal verified payloads to the same stock Java destination
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo test --frozen -p weaver-i2p-interop --features test-support --test private_engine compare::private_origin_comparison -- --ignored --exact --nocapture
+      - name: Measure TCP and UDP through complete idle wind-down
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          for case in private_idle_lifecycle private_idle_lifecycle_udp; do
+            (cd "$(dirname "$LAB")" && python3 -B -c 'import lab; lab.refresh(("i2pd", "java", *lab.HOPS), True)')
+            cargo test --frozen -p weaver-i2p-router --features test-support --lib "tcp::tests::torrent::$case" -- --ignored --exact --nocapture
+          done
+      - name: Tear down the stock network
+        if: always()
+        run: python3 -B "$LAB" down
+      - name: Verify complete torrent jobs on a fresh high-capacity network 77
+        run: |
+          python3 -B "$LAB" up-load
+          python3 -B engines/weaver-i2p-router/tests/interop/seed.py
+          cargo test --frozen -p weaver-i2p-interop --features test-support --test private_engine private_jobs -- --ignored --exact --nocapture
+      - name: Verify continued delivery across two default tunnel renewals
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo test --frozen -p weaver-i2p-interop --features test-support --test private_engine compare::private_default_renewal -- --ignored --exact --nocapture
+      - name: Tear down the high-capacity network
+        if: always()
+        run: python3 -B "$LAB" down

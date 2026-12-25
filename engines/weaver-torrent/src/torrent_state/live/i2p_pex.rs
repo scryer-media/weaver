@@ -3,8 +3,9 @@
 
 //! I2P peer exchange, as libtorrent v2.1.2 src/i2p_pex.cpp runs it: each
 //! I2P connection of a public torrent on I2P is sent the I2P peers the
-//! torrent holds once a minute, the whole list first and the changes after,
-//! and the peers a connection names join the peer list.
+//! torrent holds once a minute, the whole list first and the peers new
+//! since after, and the peers a connection names join the peer list while
+//! the torrent wants more, at most MAX_I2P_PEX_ADDED from a message.
 
 use std::{
     collections::HashSet,
@@ -16,7 +17,7 @@ use parking_lot::Mutex;
 use tokio::time::Instant;
 
 use crate::buffers::ByteBufOwned;
-use crate::peer_book::I2pHash;
+use crate::peer_book::DestHash;
 use crate::peer_connection::WriterRequest;
 use crate::peer_protocol::extended::i2p_pex::I2pPex;
 use crate::type_aliases::PeerSourceFlag;
@@ -27,7 +28,11 @@ use super::{PeerHandler, TorrentStateLive, peer::PeerTx, pex_interval};
 /// builds of the torrent's message (src/i2p_pex.cpp:91, 280).
 pub(crate) const I2P_PEX_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The most peers a message adds (src/i2p_pex.cpp:37, `max_peer_entries`).
+/// The most peers a message adds, and the most taken from one received: the
+/// larger of what libtorrent and i2psnark send. libtorrent sends 50
+/// (src/i2p_pex.cpp:37, `max_peer_entries`); i2psnark sends the peers it
+/// connected to since its last message (PeerCoordinator.java:1596-1626),
+/// fewer than its 24 connections (I2PSnarkUtil.java:100).
 pub(crate) const MAX_I2P_PEX_ADDED: usize = 50;
 
 /// The torrent's I2P PEX message of the minute (libtorrent
@@ -44,9 +49,9 @@ pub(crate) struct I2pPexDiff {
 #[derive(Default)]
 struct Built {
     // The peers the last build listed (`m_old_peers`).
-    old: HashSet<I2pHash>,
-    // The message (`m_i2p_pex_msg`), and how many peers it adds and drops
-    // (`m_peers_in_message`).
+    old: HashSet<DestHash>,
+    // The message (`m_i2p_pex_msg`), and how many peers it adds
+    // (`m_peers_in_message`, which also counts the dropped).
     message: I2pPex<ByteBufOwned>,
     peers_in_message: usize,
 }
@@ -56,7 +61,7 @@ impl I2pPexDiff {
     /// src/i2p_pex.cpp:86-148): the message is built again from `listed`,
     /// the peers to list, while the torrent has `connections`, open or
     /// opening. With none it keeps the message it had (src/i2p_pex.cpp:94).
-    pub(crate) fn tick(&self, connections: usize, listed: impl FnOnce() -> Vec<I2pHash>) {
+    pub(crate) fn tick(&self, connections: usize, listed: impl FnOnce() -> Vec<DestHash>) {
         if connections > 0 {
             let listed = listed();
             self.built.lock().build(listed);
@@ -72,33 +77,34 @@ impl I2pPexDiff {
 }
 
 impl Built {
-    // src/i2p_pex.cpp:96-147, line for line: a listed peer the last build
-    // did not list is added, up to MAX_I2P_PEX_ADDED; one it listed that is
-    // not listed now is dropped, however many. At the 51st new peer the
-    // walk stops: that peer counts as listed though it was not added, and
-    // the peers past it count as dropped (src/i2p_pex.cpp:116-122).
-    fn build(&mut self, listed: Vec<I2pHash>) {
-        let mut dropped = std::mem::take(&mut self.old);
+    // src/i2p_pex.cpp:96-147, less the dropped list: a listed peer the
+    // last build did not list is added, up to MAX_I2P_PEX_ADDED. At the
+    // 51st new peer the walk stops: that peer counts as listed though it
+    // was not added, and the peers past it count as gone, to be added again
+    // when listed (src/i2p_pex.cpp:116-122). A build that only lost peers
+    // sends nothing.
+    fn build(&mut self, listed: Vec<DestHash>) {
+        let mut before = std::mem::take(&mut self.old);
         let mut added = Vec::new();
         for hash in listed {
             self.old.insert(hash);
-            if !dropped.remove(&hash) {
+            if !before.remove(&hash) {
                 if added.len() >= MAX_I2P_PEX_ADDED {
                     break;
                 }
                 added.push(hash);
             }
         }
-        self.peers_in_message = added.len() + dropped.len();
-        self.message = I2pPex::new(added, dropped);
+        self.peers_in_message = added.len();
+        self.message = I2pPex::new(added);
     }
 }
 
 /// The whole list, sent as a connection's first message (libtorrent
 /// `send_i2p_peer_list`, src/i2p_pex.cpp:339-387): at most
-/// MAX_I2P_PEX_ADDED peers, none dropped.
-pub(crate) fn whole_list(listed: Vec<I2pHash>) -> I2pPex<ByteBufOwned> {
-    I2pPex::new(listed.into_iter().take(MAX_I2P_PEX_ADDED), [])
+/// MAX_I2P_PEX_ADDED peers.
+pub(crate) fn whole_list(listed: Vec<DestHash>) -> I2pPex<ByteBufOwned> {
+    I2pPex::new(listed.into_iter().take(MAX_I2P_PEX_ADDED))
 }
 
 impl TorrentStateLive {
@@ -127,7 +133,9 @@ impl TorrentStateLive {
             let Some(diff) = state.i2p_pex.get() else {
                 return Ok(());
             };
-            diff.tick(state.connection_count(), || state.peers.i2p_pex_listed());
+            diff.tick(state.connection_count(), || {
+                state.peers.i2p_pex_listed(usize::MAX)
+            });
             #[cfg(test)]
             diff.ticks
                 .send_modify(|(ticks, at)| (*ticks, *at) = (*ticks + 1, Some(_minute)));
@@ -162,7 +170,7 @@ impl TorrentStateLive {
                 changed.await;
             }
             let message = match last.replace(Instant::now()) {
-                None => Some(whole_list(self.peers.i2p_pex_listed())),
+                None => Some(whole_list(self.peers.i2p_pex_listed(MAX_I2P_PEX_ADDED))),
                 Some(_) => diff.current(),
             };
             if let Some(message) = message
@@ -177,9 +185,13 @@ impl TorrentStateLive {
 impl PeerHandler {
     /// An I2P PEX message from the peer (libtorrent
     /// `i2p_pex_peer_plugin::on_extended`, src/i2p_pex.cpp:195-270). One
-    /// past the peer's rate ends the connection. Each peer it adds joins
-    /// the peer list as named by peer exchange; our own destination, and a
-    /// peer the list holds, join no second time.
+    /// past the peer's rate, six a minute as libtorrent allows
+    /// (src/i2p_pex.cpp:211-220), ends the connection. While the torrent
+    /// wants more outgoing peers (i2psnark `gotPeers`,
+    /// PeerCoordinator.java:1725), the first MAX_I2P_PEX_ADDED peers it adds
+    /// join the peer list as named by peer exchange, and the rest are
+    /// ignored; our own destination, and a peer the list holds, join no
+    /// second time.
     pub(super) fn on_i2p_pex_message(
         &self,
         msg: &I2pPex<crate::buffers::ByteBuf<'_>>,
@@ -188,11 +200,14 @@ impl PeerHandler {
         if in_rate == Some(false) {
             anyhow::bail!("I2P PEX messages too frequent");
         }
+        if !self.state.wants_outgoing_peers() {
+            return Ok(());
+        }
         let Some(i2p) = self.state.shared.connector.i2p() else {
             return Ok(());
         };
         let swarm = &self.state.session_stats.swarm;
-        for hash in msg.added() {
+        for hash in msg.added().take(MAX_I2P_PEX_ADDED) {
             swarm.peer_named(crate::session_stats::swarm::PeerSource::Pex);
             if let Some(peer) = i2p.intern(hash) {
                 self.state.peers.add_peer(peer, PeerSourceFlag::Pex);

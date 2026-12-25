@@ -4,24 +4,31 @@
 //! The torrent client: torrents become graph jobs fed by a session on their
 //! route, are read back as one state with its reason, and leave as history.
 
+use crate::jobs::wait_reason::{TorrentSays, WaitReason};
+#[cfg(any(test, feature = "test-support"))]
+use crate::persistence::sql_runtime::Commit;
+#[cfg(any(test, feature = "test-support"))]
+use crate::torrents::TorrentInsert;
+use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, watch};
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant};
+use weaver_server_torrent_store::torrents::model::{on_i2p, tracker_tiers};
 use weaver_torrent::core::{Id20, Id32, InfoHashes};
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
     AddTorrentOptions, Identity, ManagedTorrent, PeerConnectionOptions, SslIdentity, TorrentTotals,
-    tracker::Tracker,
 };
 
 use crate::StateError;
 use crate::jobs::JobId;
+pub use crate::jobs::class::FinishedTorrent;
 use crate::jobs::handle::{HoldSet, JobInfo, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::{JobStatus, Protocol};
 use crate::jobs::phase_progress::{JobPhase, JobPhaseProgress};
@@ -36,6 +43,7 @@ use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Heard as IntakeHeard;
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{Counters, Published, TorrentMetrics};
+use crate::torrents::protected::{Protected, Roots};
 use crate::torrents::rate::limit_kind;
 use crate::torrents::sessions::{
     NetworkRoutes, RouteKey, SessionEnv, SessionError, Sessions, encryption_policy,
@@ -47,8 +55,9 @@ use crate::torrents::{
     TorrentState, TrackerEntry,
 };
 use weaver_server_base::clock::{Clock, SystemClock};
-use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity};
+use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity, Unanswered};
 use weaver_server_disk::scratch::ScratchLedger;
+use weaver_server_disk::store::Location;
 
 pub mod fingerprint;
 pub mod listing;
@@ -56,15 +65,20 @@ mod scripts;
 pub mod snapshot;
 pub use scripts::ScriptDirs;
 pub mod batch;
+pub mod cause;
 mod checkpoints;
 mod completion;
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub use completion::placing_end;
+pub mod cross_seed;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use completion::{Answer, Landing as StepLanding, answering};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use completion::{PlaceFault, Unplaced, placing_end};
 pub mod disk_room;
+pub mod fault;
+mod file_work;
+pub mod import;
 pub mod intake;
 pub mod live;
 pub mod magnet;
@@ -81,11 +95,15 @@ pub mod settings;
 mod tick;
 pub mod trackers;
 pub mod updates;
+mod usage;
 pub mod views;
+pub use crate::torrents::admission::Refusal as AddRefused;
 pub use batch::TorrentSetting;
+use cause::{ConflictCause, ForbiddenCause, InvalidCause};
 use checkpoints::Landing;
-pub use disk_room::disk_warning;
+pub use disk_room::StandingWarning;
 use disk_room::{DiskWait, NoRoom, Relook, RunMark};
+pub use fault::{FailCause, StateFault};
 use intake::client_of;
 pub use intake::{AddError, AddRequest, AddSource, Placement};
 use live::{Live, Timed};
@@ -93,7 +111,7 @@ use live::{Live, Timed};
 pub(in crate::torrents) use moves::{Listed, Moved, NotMoved, move_listed};
 use queue::QueueEnd;
 #[cfg(test)]
-pub(in crate::torrents) use retire::{delete_written, deletion, listed_files};
+pub(in crate::torrents) use retire::{FilesFolder, delete_written, deletion, listed_files};
 pub use settings::{
     Categories, DHT, ENCRYPTION, Field, INACTIVE_GOAL, LSD, PEX, Presence, RATIO_GOAL, SCOPE,
     SEED_TIME_COUNTING, SEED_TIME_GOAL, SEEDING_ACTION, ScheduleSeeding, SeedingLevels,
@@ -273,7 +291,7 @@ pub struct JobEnv {
     pub written: mpsc::UnboundedSender<Said>,
     pub outside: Arc<Outside>,
     // Where a torrent's tee unpacks, each in a directory of its own.
-    pub work: PathBuf,
+    pub work: Location,
     // The repair slots every torrent job shares, as the pipeline's jobs
     // share theirs.
     pub repairs: Arc<Mutex<RepairSlots>>,
@@ -309,16 +327,16 @@ impl JobEnv {
             limits: budget.limits,
             decode: budget.decode,
             window_ledger: budget.window_ledger,
-            data_dir: Some(budget.data_dir),
             mail: budget.mail,
             written: budget.written,
             outside: budget.outside,
             work: budget.work,
+            data_dir: Some(budget.data_dir),
             repairs: Arc::default(),
             alone: Arc::default(),
             script_dirs: ScriptDirs {
                 data: Some(pipeline.script_data_dir.clone()),
-                intermediate: Some(pipeline.intermediate_dir.clone()),
+                intermediate: Some(PathBuf::from(pipeline.intermediate_dir.to_string())),
                 complete: Some(pipeline.complete_dir.clone()),
             },
         }
@@ -329,11 +347,11 @@ impl JobEnv {
     pub fn unbounded() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mail = RunMail::default();
-        let work = std::env::temp_dir().join(format!(
+        let work = Location::local(std::env::temp_dir().join(format!(
             "weaver-torrent-work-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        )));
         Self {
             accountant: Arc::new(HoldsAccountant::new(HoldBudgets {
                 resident_limit: u64::MAX,
@@ -395,7 +413,7 @@ impl TorrentService {
         buffers: Arc<crate::operations::VolumeBuffers>,
         queue: SchedulerHandle,
         crashed: weaver_server_base::runtime::panic_trap::CrashMarks,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, StateFault> {
         let routes = NetworkRoutes::new(Arc::clone(proxies), ROUTE_TIMEOUT);
         let mut sessions = Sessions::new(Arc::new(routes), SessionEnv::of(config), db.clone());
         sessions.webrtc_plan = Some(pipeline.tuner.profile_tuning().memory_plan.webrtc);
@@ -412,6 +430,13 @@ impl TorrentService {
             JobEnv::of_pipeline(pipeline, writers, buffers),
             clock,
         );
+        // Before any session opens: the pipeline gives its rates only to the
+        // client seated in its queue, once it runs.
+        service
+            .inner
+            .sessions
+            .rates()
+            .set(pipeline.torrent_start_rates());
         service.wire_to(queue);
         service.park_crashed(crashed);
         service.turn_at_start(config.torrent.enabled).await;
@@ -425,24 +450,33 @@ pub enum ActionError {
     #[error("no torrent {}", .0.0)]
     NotFound(JobId),
     #[error("a private torrent's seeding goal is not met: {0}")]
-    UnmetGoal(String),
+    UnmetGoal(status::GoalLeft),
     #[error("{0}")]
-    Invalid(String),
+    Invalid(InvalidCause),
     #[error("{0}")]
-    State(String),
+    State(StateFault),
     // The caller may not use that location (`may_place`).
     #[error("{0}")]
-    Forbidden(String),
+    Forbidden(ForbiddenCause),
     // A rename refused: a name that is not one, taken, or not on disk.
     #[error("{0}")]
     Rename(crate::torrents::rename::RenameRefusal),
     // The change names something the torrent does not hold.
     #[error("{0}")]
-    Conflict(String),
+    Conflict(ConflictCause),
+    // A move, a rename or a placing of its files is under way.
+    #[error("the torrent is already moving")]
+    Moving,
+    // The torrent's storage did not answer a read made for a request.
+    #[error("{0}")]
+    Unanswered(Unanswered),
+    // The service stops: it begins nothing more.
+    #[error("the torrent service is stopping")]
+    Stopping,
 }
 
-fn state_error(error: StateError) -> String {
-    error.to_string()
+fn state_error(error: StateError) -> StateFault {
+    error.into()
 }
 
 // `trackers` as a torrent lists them: by tier, in the order given within a
@@ -454,7 +488,7 @@ pub fn tidy_trackers(trackers: Vec<TrackerEntry>) -> Vec<TrackerEntry> {
         std::collections::HashSet::with_capacity(trackers.len());
     for entry in trackers {
         let url = entry.url.trim();
-        if weaver_torrent::Url::parse(url).is_err() {
+        if weaver_torrent::tracker_url(url).is_err() {
             continue;
         }
         if seen.insert(url.to_owned()) {
@@ -486,32 +520,6 @@ pub fn once_a_tier(trackers: &[TrackerEntry]) -> Vec<TrackerEntry> {
 fn in_table_order(mut trackers: Vec<TrackerEntry>) -> Arc<[TrackerEntry]> {
     trackers.sort_by(|a, b| (a.tier, &a.url).cmp(&(b.tier, &b.url)));
     trackers.into()
-}
-
-// Whether `trackers` put a torrent on I2P, as its session marks it: one of
-// them is on I2P.
-fn on_i2p(trackers: &[TrackerEntry]) -> bool {
-    AddTorrentOptions::on_i2p(&tracker_tiers(trackers))
-}
-
-// The tiers of `trackers`, listed by tier, as a session announces to them,
-// each with who named it.
-fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<Tracker>> {
-    let mut tiers: Vec<(u32, Vec<Tracker>)> = Vec::new();
-    for entry in trackers {
-        let Ok(url) = weaver_torrent::Url::parse(&entry.url) else {
-            continue;
-        };
-        let tracker = Tracker {
-            url,
-            named_by: entry.named_by,
-        };
-        match tiers.last_mut() {
-            Some((tier, named)) if *tier == entry.tier => named.push(tracker),
-            _ => tiers.push((entry.tier, vec![tracker])),
-        }
-    }
-    tiers.into_iter().map(|(_, named)| named).collect()
 }
 
 // The hashes `record` goes by.
@@ -556,6 +564,9 @@ pub fn queued(settings: &TorrentSettings, rules: &live::Rules, torrent: &Live, n
         // One whose files are missing runs nowhere, so takes no slot.
         paused: !torrent.resumed() || torrent.files_missing,
         runs_through_schedule,
+        // Marked only while slow torrents take no slot; a mark left from
+        // before they did counts for nothing.
+        slow: settings.torrent.dont_count_slow_torrents && torrent.slow(),
     }
 }
 
@@ -569,6 +580,11 @@ fn take_turn(torrent: &mut Live, queued: &Queued, turn: status::Turn, holds: &Ho
         .then(|| holds.reason_for(queued.target()))
         .flatten();
     torrent.queued = !turn.active && torrent.resumed() && torrent.paused_by.is_none();
+    // Paused, queued or held, it is slow no more, and its timer starts
+    // again from its next start.
+    if !turn.active || torrent.paused_by.is_some() || !torrent.resumed() {
+        torrent.clear_slow();
+    }
 }
 
 // A torrent's files under `layout`: the names they go by, `renamed`'s
@@ -626,13 +642,16 @@ pub struct Reading {
 pub struct Signal {
     pub dirty: Mutex<BTreeSet<JobId>>,
     pub unsaved: Mutex<BTreeMap<JobId, u32>>,
-    refused: Mutex<BTreeMap<JobId, String>>,
+    refused: Mutex<BTreeMap<JobId, crate::torrents::intake::StoreFault>>,
     // What the first write that found no room wanted, of the torrents
     // whose writes found none since the last settle.
     no_room: Mutex<BTreeMap<JobId, NoRoom>>,
     // The torrents a piece landed for since a wake promised them room
     // beside the other waiters'.
     landed: Mutex<BTreeSet<JobId>>,
+    // The torrents whose writes wait to know who else lists their files, and
+    // the last of them asked for: a tick asks for the ones after it.
+    unsure: Mutex<(BTreeSet<JobId>, Option<JobId>)>,
     // How many files pieces made whole since the last settle.
     whole: Mutex<BTreeMap<JobId, usize>>,
     // A slot or a rank moved where no pass runs: the next settle runs one.
@@ -692,6 +711,13 @@ impl Signal {
                 locked(&self.refused).entry(job_id).or_insert(error);
                 self.mark(job_id);
             }
+            // It stays, stopped, and its next start checks every piece:
+            // saved now.
+            IntakeHeard::Linked(_) => self.due(job_id),
+            IntakeHeard::Unsure => {
+                locked(&self.unsure).0.insert(job_id);
+                self.look(job_id);
+            }
             IntakeHeard::FileWhole => {
                 *locked(&self.whole).entry(job_id).or_default() += 1;
                 self.mark(job_id);
@@ -729,6 +755,28 @@ impl Signal {
         no_room.remove(&job_id)
     }
 
+    // At most `most` of the torrents whose writes wait to know who else
+    // lists their files, each asked for in its turn.
+    fn unsure(&self, most: usize) -> Vec<JobId> {
+        let mut unsure = locked(&self.unsure);
+        let (jobs, last) = &*unsure;
+        let last = last.unwrap_or(JobId(0));
+        let next: Vec<JobId> = jobs
+            .range((std::ops::Bound::Excluded(last), std::ops::Bound::Unbounded))
+            .chain(jobs.range(..=last))
+            .take(most)
+            .copied()
+            .collect();
+        if let Some(last) = next.last() {
+            unsure.1 = Some(*last);
+        }
+        next
+    }
+
+    fn sure(&self, job_id: JobId) {
+        locked(&self.unsure).0.remove(&job_id);
+    }
+
     fn take_landed(&self, job_id: JobId) -> bool {
         let mut landed = locked(&self.landed);
         !landed.is_empty() && landed.remove(&job_id)
@@ -739,6 +787,7 @@ impl Signal {
     fn forget_writes(&self, job_id: JobId) {
         self.take_no_room(job_id);
         self.take_landed(job_id);
+        self.sure(job_id);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -763,7 +812,7 @@ impl Signal {
         self.pass_wanted.swap(false, Ordering::AcqRel)
     }
 
-    fn take_refused(&self, job_id: JobId) -> Option<String> {
+    fn take_refused(&self, job_id: JobId) -> Option<crate::torrents::intake::StoreFault> {
         locked(&self.refused).remove(&job_id)
     }
 
@@ -904,7 +953,7 @@ pub struct LoadMarks {
     after: Option<JobId>,
     // Why the last page did not read, while it has not: the tick reads it
     // again, and the torrents read so far run meanwhile.
-    fault: Option<String>,
+    fault: Option<StateFault>,
     // A read of the page that failed runs.
     resuming: bool,
 }
@@ -922,12 +971,12 @@ enum Asked {
 /// Why an answer that needs every torrent was not given: the stored
 /// torrents are still being read at start. With why, when a read of them
 /// failed and is tried again.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum NotReady {
     #[error("the stored torrents are still being read; ask again shortly")]
     Loading,
     #[error("the stored torrents did not load and are being read again: {0}")]
-    Faulted(String),
+    Faulted(StateFault),
 }
 
 /// Why a list of torrents was not given.
@@ -942,13 +991,6 @@ pub enum ListError {
 // How many ended downloads a slow listener may fall behind by.
 const FINISHED_TORRENTS_HELD: usize = 64;
 
-/// A torrent whose download ended, under the name it shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FinishedTorrent {
-    pub job_id: JobId,
-    pub name: String,
-}
-
 pub struct Inner {
     pub db: Database,
     pub sessions: Sessions,
@@ -957,7 +999,9 @@ pub struct Inner {
     rules: RwLock<Arc<live::Rules>>,
     pub env: JobEnv,
     pub clock: Arc<dyn Clock>,
-    pub live: tokio::sync::Mutex<BTreeMap<JobId, Live>>,
+    pub live: Arc<tokio::sync::Mutex<BTreeMap<JobId, Live>>>,
+    // At most one admitted tracker transaction and handoff per service.
+    tracker_write: Arc<tokio::sync::Mutex<()>>,
     // How many torrents read as each route, kept by their route slots.
     pub route_loads: live::RouteLoads,
     // Held while a torrent's job is restored, from the check that it waits
@@ -984,6 +1028,8 @@ pub struct Inner {
     // kept paused, its job not restored, until a resume takes its marker.
     crash_marks: Mutex<weaver_server_base::runtime::panic_trap::CrashMarks>,
     pub signal: Arc<Signal>,
+    // The torrents made in place of another one's files.
+    neighbours: Arc<crate::torrents::neighbours::Neighbours>,
     ticks: watch::Sender<u64>,
     // The clock as the last tick read it: a tick that reads an earlier one
     // has found it stepped back.
@@ -1036,9 +1082,9 @@ pub struct Inner {
     // The torrents and their sessions as last published, for the exporter.
     pub published: watch::Sender<Arc<Published>>,
     // Where each torrent sits in the published torrents, written with
-    // them: a publish of some torrents puts theirs in place. Held while the
-    // published torrents are written.
-    published_at: Mutex<HashMap<JobId, usize>>,
+    // them: a publish of some torrents puts theirs in place. Beside them,
+    // the torrents that left. Held while the published torrents are written.
+    published_at: Mutex<usage::Shelf>,
     pub counters: Counters,
     // The place in the download queue the next torrent added takes: past
     // every one kept (libtorrent puts a new torrent last in the queue).
@@ -1057,12 +1103,21 @@ pub struct Inner {
     // Each torrent whose download ended, for whoever follows that. Sent
     // only while one listens.
     pub finished: tokio::sync::broadcast::Sender<FinishedTorrent>,
+    // Each torrent that may have become what a cross-seed is made of, as it
+    // does: brought back, complete, or checked.
+    pub ready: tokio::sync::broadcast::Sender<JobId>,
+    // The cross-seeds whose files are being placed.
+    placing: Arc<weaver_server_torrent_store::torrents::cross_place::Placing>,
+    // Whether the file index is known to hold every torrent it is going to.
+    files_indexed: AtomicBool,
     // How many views were built.
     #[cfg(any(test, feature = "test-support"))]
     views_built: std::sync::atomic::AtomicUsize,
     // How many times magnet links were loaded.
     #[cfg(any(test, feature = "test-support"))]
     magnet_loads: std::sync::atomic::AtomicUsize,
+    #[cfg(any(test, feature = "test-support"))]
+    cross_seed_reads: std::sync::atomic::AtomicUsize,
     // Held by a test that counts what its own calls build: the tick's loop
     // takes it for each tick, so none runs while it is held.
     #[cfg(any(test, feature = "test-support"))]
@@ -1090,6 +1145,8 @@ pub struct Inner {
     pub entering: Mutex<BTreeMap<JobId, (RunMark, NoRoom)>>,
     // The service stops: a look its stop ended waits for no reading.
     stopping: AtomicBool,
+    // The work on the torrents' files under way, which the stop waits for.
+    file_work: file_work::FileWork,
     // The settings an add makes a category it names in, when it names one
     // Weaver does not have (`categories::make_category`). Unset, such an
     // add is refused.
@@ -1146,7 +1203,8 @@ impl TorrentService {
                 rules: RwLock::new(Arc::default()),
                 env,
                 clock,
-                live: tokio::sync::Mutex::new(BTreeMap::new()),
+                live: Arc::default(),
+                tracker_write: Arc::default(),
                 route_loads: live::RouteLoads::default(),
                 restoring: std::sync::Mutex::new(HashMap::new()),
                 restore_permits: Arc::new(tokio::sync::Semaphore::new(RESTORES_AT_ONCE)),
@@ -1158,6 +1216,7 @@ impl TorrentService {
                 load_seam: LoadSeam::default(),
                 crash_marks: Mutex::default(),
                 signal: Arc::new(Signal::default()),
+                neighbours: Arc::default(),
                 ticks: watch::channel(0).0,
                 tick_at_ms: AtomicI64::new(i64::MIN),
                 attaches: watch::channel(0).0,
@@ -1193,10 +1252,15 @@ impl TorrentService {
                 pass_counts: watch::channel(policy::PassCounts::default()).0,
                 snapshot: snapshot::Snapshot::default(),
                 finished: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
+                ready: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
+                placing: Arc::default(),
+                files_indexed: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 magnet_loads: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(any(test, feature = "test-support"))]
+                cross_seed_reads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 tick_hold: Arc::default(),
                 disk_waits: Mutex::default(),
@@ -1220,6 +1284,7 @@ impl TorrentService {
                 relook: Mutex::default(),
                 entering: Mutex::default(),
                 stopping: AtomicBool::new(false),
+                file_work: file_work::FileWork::default(),
                 categories: std::sync::OnceLock::new(),
             }),
         }
@@ -1243,13 +1308,13 @@ impl TorrentService {
     }
 
     // Why the torrent is kept paused, while its work crashed the daemon.
-    fn crashed(&self, job_id: JobId) -> Option<String> {
+    fn crashed(&self, job_id: JobId) -> Option<weaver_server_base::runtime::panic_trap::Crash> {
         self.inner
             .crash_marks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(job_id)
-            .map(|mark| mark.reason())
+            .map(|mark| mark.crash())
     }
 
     // A resume is the go-ahead to restore a torrent that crashed the daemon:
@@ -1338,9 +1403,14 @@ impl TorrentService {
         )
     }
 
-    /// Stop the tick and the job tasks, and close every session.
+    /// Stop the tick and the job tasks, close every session, and wait for
+    /// the work on the torrents' files that has begun.
     pub async fn stop(&self) {
         self.inner.stopping.store(true, Ordering::Release);
+        self.inner.file_work.close();
+        // Finish any admitted tracker handoff before draining the tasks
+        // it can start. Later requests see stopping under this same lock.
+        drop(self.inner.tracker_write.lock().await);
         let tasks = std::mem::take(
             &mut *self
                 .inner
@@ -1364,6 +1434,17 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         self.read(now, true).await;
         self.inner.sessions.stop_all().await;
+        // A move, a rename, a removal, a placing, a copy or a landing ends
+        // as it would have: nothing of it is left for the next start
+        // (libtorrent queues its stop behind the disk jobs of the storage,
+        // qBittorrent waits at exit for the move in progress).
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner
+            .holds
+            .seams
+            .stops_waited
+            .send_modify(|waited| *waited += 1);
+        self.inner.file_work.over().await;
         // Every tee's checkpoint goes at once, whether or not it was due,
         // once every object of its job out for its work is back.
         let tees: Vec<(JobId, Arc<Tee>)> = {
@@ -1431,6 +1512,12 @@ impl TorrentService {
     /// behind loses the oldest.
     pub fn subscribe_finished(&self) -> tokio::sync::broadcast::Receiver<FinishedTorrent> {
         self.inner.finished.subscribe()
+    }
+
+    /// The torrents that from now on may become what a cross-seed is made
+    /// of, each as it is brought back, completes or has been checked.
+    pub fn subscribe_ready(&self) -> tokio::sync::broadcast::Receiver<JobId> {
+        self.inner.ready.subscribe()
     }
 
     /// The time on the service's clock, in milliseconds since the epoch:
@@ -1518,7 +1605,7 @@ impl TorrentService {
     /// Bring back every stored torrent, then keep them: the job mail, the
     /// settling of what jobs did, and, while torrents are on, the tick,
     /// which puts them in their routes' sessions as the routes answer.
-    pub async fn start(&self) -> Result<(), String> {
+    pub async fn start(&self) -> Result<(), StateFault> {
         self.open().await?;
         self.run(self.inner.sessions.on()).await;
         Ok(())
@@ -1530,7 +1617,7 @@ impl TorrentService {
     }
 
     // Why the load's last page did not read, while it has not.
-    fn load_fault(&self) -> Option<String> {
+    fn load_fault(&self) -> Option<StateFault> {
         locked(&self.inner.load_marks).fault.clone()
     }
 
@@ -1559,6 +1646,8 @@ impl TorrentService {
     fn unlive(&self, live: &mut BTreeMap<JobId, Live>, job_id: JobId) -> Option<(Live, Leaving)> {
         let torrent = live.remove(&job_id)?;
         locked(&self.inner.leaving).insert(job_id);
+        let usage = self.usage_of(&torrent);
+        locked(&self.inner.published_at).leaving(self.inner.snapshot.stamp(), usage);
         let leaving = Leaving {
             inner: Some(self.inner.clone()),
             job_id,
@@ -1588,7 +1677,7 @@ impl TorrentService {
     /// Start as the server starts: the stored torrents are read on a task
     /// of the service's, and this returns at once.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn start_loading(&self) -> Result<(), String> {
+    pub async fn start_loading(&self) -> Result<(), StateFault> {
         self.start_seated().await
     }
 
@@ -1643,15 +1732,16 @@ impl TorrentService {
     pub(super) async fn live_for_edit(
         &self,
         job_ids: &[JobId],
-    ) -> tokio::sync::MutexGuard<'_, BTreeMap<JobId, Live>> {
+    ) -> tokio::sync::OwnedMutexGuard<BTreeMap<JobId, Live>> {
         let ids: BTreeSet<JobId> = job_ids.iter().copied().collect();
         let mut turns: Vec<(JobId, tokio::sync::OwnedMutexGuard<()>)> = Vec::new();
         loop {
-            let live = self.inner.live.lock().await;
+            let live = Arc::clone(&self.inner.live).lock_owned().await;
             let before = ids.iter().find_map(|job_id| {
                 let claim = &live.get(job_id)?.unlocked;
                 // Its turn had, only a step begun since holds it back.
-                let before = if turns.iter().any(|(had, _)| had == job_id) {
+                // Turns are acquired in strictly increasing job order.
+                let before = if turns.binary_search_by_key(job_id, |(had, _)| *had).is_ok() {
                     claim.held().then(|| claim.before_an_edit()).flatten()
                 } else {
                     claim.before_an_edit()
@@ -1684,7 +1774,7 @@ impl TorrentService {
         let db = self.inner.db.clone();
         tokio::task::spawn_blocking(move || op(&db))
             .await
-            .map_err(|error| StateError::Database(error.to_string()))
+            .map_err(StateError::TaskEnded)
             .and_then(|result| result)
     }
 
@@ -1714,7 +1804,7 @@ impl TorrentService {
     fn intend(&self, torrent: &mut Live, intent: TorrentIntent, now: i64) -> Option<Landing> {
         torrent.settle(now);
         // The operator's word ends a wind-down's hold on it.
-        torrent.record.kept = KeptIntent::Intent(intent);
+        torrent.keep_intent(KeptIntent::Intent(intent));
         if let Some(tee) = torrent.store.as_ref().and_then(|store| store.tee()) {
             tee.hold_own_clock(intent == TorrentIntent::Paused);
         }
@@ -1724,14 +1814,19 @@ impl TorrentService {
         self.queue_resume(torrent, now, true)
     }
 
-    // Stop the torrent for good, as its goal or a refusal does: its intent
-    // is written, and the ledger and peers as they stand, queued.
-    pub async fn stop_torrent(&self, torrent: &mut Live, now: i64) -> Option<Landing> {
+    // Stop the torrent for good, `kept` saying what for: that is written,
+    // and the ledger and peers as they stand, queued.
+    pub async fn stop_torrent(
+        &self,
+        torrent: &mut Live,
+        kept: KeptIntent,
+        now: i64,
+    ) -> Option<Landing> {
         let job_id = torrent.record.job_id;
         torrent.settle(now);
-        torrent.record.kept = KeptIntent::Intent(TorrentIntent::Stopped);
+        torrent.keep_intent(kept);
         if let Err(error) = self
-            .db(move |db| db.update_torrent_intent(job_id, TorrentIntent::Stopped))
+            .db(move |db| db.update_torrent_intents(&[(kept, &[job_id])]))
             .await
         {
             tracing::warn!(job_id = job_id.0, error = %error, "could not keep a torrent's stop");
@@ -1780,9 +1875,9 @@ pub enum MemoryRelease {
 }
 
 // Whether the torrent's files went where its client asked, where they may
-// be already.
+// be already, or were made of another torrent's.
 fn placed(record: &TorrentRecord) -> bool {
-    record.save_path.is_some() || record.files_dir.is_some()
+    record.save_path.is_some() || record.files_dir.is_some() || record.cross_seed.is_some()
 }
 
 // Why a session refusal leaves a torrent without one.
@@ -1797,7 +1892,7 @@ fn held_by(error: SessionError) -> Held {
 // Give back a directory claimed for a torrent that was not added, when
 // nothing went into it.
 async fn give_back(dir: &str, job_id: JobId) {
-    let path = PathBuf::from(dir);
+    let path = Location::from_text(dir);
     let removed = tokio::task::spawn_blocking(move || {
         crate::jobs::working_dir::remove_emptied_output_dir(&path, job_id)
     })
@@ -1809,6 +1904,61 @@ async fn give_back(dir: &str, job_id: JobId) {
             tracing::debug!(dir, error = %error, "a claimed torrent directory stays");
         }
         Err(error) => tracing::debug!(dir, error = %error, "a claimed torrent directory stays"),
+    }
+}
+
+impl TorrentService {
+    // Removes the folder weaver made for a torrent to download in, `dir`, once
+    // it holds nothing but the marker naming the torrent's job. A folder the
+    // marker does not prove that job's stays, empty or not: a download path an
+    // add named is the caller's, and one something else is in use for stays
+    // (`Protected`). Off the runtime.
+    async fn drop_download_dir(&self, dir: String, job_id: JobId) {
+        let path = Location::from_text(&dir);
+        let (db, roots) = (self.inner.db.clone(), self.roots());
+        let removed = tokio::task::spawn_blocking(move || {
+            use crate::jobs::working_dir::{
+                OutputDirOwner, output_dir_owner, remove_emptied_output_dir_but,
+            };
+            if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
+                return Ok(false);
+            }
+            let roots = roots.as_ref();
+            let protected = Protected::read(&db, roots, &[job_id], [path.clone()]);
+            remove_emptied_output_dir_but(&path, job_id, |at| protected.keeps(at))
+        })
+        .await;
+        match removed {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::debug!(dir, error = %error, "a torrent's download folder stays");
+            }
+            Err(error) => tracing::debug!(dir, error = %error, "a torrent's download folder stays"),
+        }
+    }
+
+    // The folders in use that the stored settings may leave to their
+    // defaults.
+    fn roots(&self) -> KeptRoots {
+        KeptRoots {
+            complete: self.settings().complete_root(),
+            work: self.inner.env.work.clone(),
+        }
+    }
+}
+
+// `Roots`, for a thread that may block.
+struct KeptRoots {
+    complete: Location,
+    work: Location,
+}
+
+impl KeptRoots {
+    fn as_ref(&self) -> Roots<'_> {
+        Roots {
+            complete: &self.complete,
+            work: &self.work,
+        }
     }
 }
 
@@ -1848,17 +1998,17 @@ fn ignored_of(levels: &[FilePriority]) -> Vec<bool> {
 
 // The directory the torrent's files are in: where they were placed, or else
 // the directory claimed for it.
-pub fn files_dir(torrent: &Live) -> PathBuf {
+pub fn files_dir(torrent: &Live) -> Location {
     files_dir_of(&torrent.record)
 }
 
 // `files_dir` of a torrent with `record`.
-pub(crate) fn files_dir_of(record: &TorrentRecord) -> PathBuf {
-    PathBuf::from(
+pub(crate) fn files_dir_of(record: &TorrentRecord) -> Location {
+    Location::from_text(
         record
             .files_dir
-            .clone()
-            .or_else(|| record.storage_dir.clone())
+            .as_deref()
+            .or(record.storage_dir.as_deref())
             .unwrap_or_default(),
     )
 }
@@ -1893,6 +2043,7 @@ impl Drop for Leaving {
 /// `job_id` is no longer on its way to the finished jobs: `retired` rings.
 pub(super) fn left(inner: &Inner, job_id: JobId) {
     locked(&inner.leaving).remove(&job_id);
+    locked(&inner.published_at).left(job_id, None);
     inner.retired.send_modify(|retired| *retired += 1);
 }
 
@@ -1938,10 +2089,21 @@ impl Hold {
 pub struct Holds {
     // A removal's mark, before it is written.
     pub mark: Hold,
+    // A removal's mark, written, before anything of the torrent is let go.
+    pub marked: Hold,
+    // A magnet's metadata step, about to wait for a torrent on its way out.
+    pub leaving: Hold,
     // A failure, just after its torrent left the live ones.
     pub fail: Hold,
+    // Torrents a pass over the routes took from their sessions, before any
+    // of them has let its torrent go.
+    pub let_go: Hold,
     // A move, shown moving, before it holds its destination.
     pub moving: Hold,
+    // A rename, shown moving, before any file is renamed.
+    pub renaming: Hold,
+    // A removal's torrent, out of the live ones, before its files go.
+    pub deleting: Hold,
     // A move of placed files that forgot the torrent's pieces, before any
     // file moves.
     pub move_forgot: Hold,
@@ -1952,6 +2114,8 @@ pub struct Holds {
     // A magnet's metadata step, its writes made, before what they made is
     // set on the torrent.
     pub took: Hold,
+    // The tracker transaction committed, before the live handoff.
+    pub tracker_commit: Hold,
     // A batch pause or resume, its torrents claimed, before its write.
     pub intents: Hold,
     // A change of pool membership, immediately before persistence.
@@ -1969,12 +2133,50 @@ pub struct Holds {
 #[cfg(any(test, feature = "test-support"))]
 pub type Tiers = Vec<Vec<String>>;
 
+// A write of what a torrent holds, by when its files move.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldWrite {
+    // Before they move (`hold_destination`).
+    BeforeMove,
+    // Once they moved (`sync_held`).
+    AfterMove,
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct Seams {
+    // How often a torrent's store asked who else lists its files.
+    pub listers_asked: Arc<std::sync::atomic::AtomicUsize>,
+    // Lose the acknowledgement of the next committed tracker transaction.
+    pub tracker_ack_lost: std::sync::atomic::AtomicBool,
+    // How many placements of a cross-seed waited for another to end.
+    pub placements_waited: watch::Sender<usize>,
+    // The next write of a torrent added is refused, and nothing of it made.
+    pub insert_refused: std::sync::atomic::AtomicBool,
+    // Lose the acknowledgement of the commit of the next torrent added.
+    pub insert_ack_lost: std::sync::atomic::AtomicBool,
+    // The next add that is not acknowledged is not committed either.
+    pub insert_undone: std::sync::atomic::AtomicBool,
+    // The next read of whether an add was committed fails.
+    pub insert_unread: std::sync::atomic::AtomicBool,
+    // The next look for a torrent of an add's hashes finds none, as when the
+    // other is stored right after it.
+    pub duplicate_unseen: std::sync::atomic::AtomicBool,
+    // The reads of this torrent's metainfo, to prove a cross-seed, fail.
+    pub proof_unread: Mutex<Option<JobId>>,
     // The write that ends a failed move of placed files, of what the
     // torrent made as the move left it, is refused once.
     pub move_undo_fails: std::sync::atomic::AtomicBool,
+    // How many landings began to wait for another move to end.
+    pub landings_held: watch::Sender<usize>,
+    // How many stops began to wait for the work on files under way.
+    pub stops_waited: watch::Sender<usize>,
+    // The next move of a torrent's directory goes as between two disks.
+    pub move_crosses_disks: std::sync::atomic::AtomicBool,
+    // The most bytes a cross-seed that lacks files starts by itself with,
+    // in place of `MOST_LEFT_TO_START`.
+    pub most_left_to_start: Mutex<Option<u64>>,
     // Run with the name each of a torrent's unpacked files is about to
     // move to, the look having found it free, right before the move.
     pub output_meets: Mutex<Option<OutputMeets>>,
@@ -2007,29 +2209,57 @@ pub struct Seams {
     // The next check a move owes the torrent once it is over is not begun,
     // as when its pieces could not be forgotten.
     pub move_check_fails: std::sync::atomic::AtomicBool,
-    // The next write of a move of a torrent's placed files to its row is
-    // refused.
+    // The next write of a move of a torrent's files to its row is refused.
     pub move_record_fails: std::sync::atomic::AtomicBool,
     // The tracker URLs, by tier, each magnet's fetch was handed, by its
     // job, in the order the fetches were asked for. `None` is a fetch that
     // announces to the link's own trackers.
     pub resolve_tiers: Mutex<Vec<(JobId, Option<Tiers>)>>,
-    // A write of what a torrent holds is refused, 1 once its files moved
-    // (`sync_held`), 2 before they move (`hold_destination`).
-    pub sync_held_fails: std::sync::atomic::AtomicU8,
+    // The write of what a torrent holds that is refused, while it is set.
+    pub sync_held_fails: Mutex<Option<HeldWrite>>,
+    // Run once a torrent's store has counted a piece and the settle is told,
+    // right before its session hears the piece is stored and counts it.
+    pub piece_counted_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // Run once a publish has read its torrents, before its rows are put.
+    pub publish_read_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub type OutputMeets = Box<dyn FnMut(&Path) + Send>;
+impl Seams {
+    // `insert`, refused, or with its answer lost, when a test asks for that.
+    pub(crate) fn inserted(
+        &self,
+        insert: impl FnOnce() -> Result<Commit<TorrentInsert>, crate::StateError>,
+    ) -> Result<Commit<TorrentInsert>, crate::StateError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.insert_refused.swap(false, SeqCst) {
+            return Err(crate::StateError::Database("refused".into()));
+        }
+        if !self.insert_ack_lost.swap(false, SeqCst) {
+            return insert();
+        }
+        if !self.insert_undone.swap(false, SeqCst) {
+            insert()?.confirmed()?;
+        }
+        Ok(Commit::Unknown(
+            TorrentInsert::Inserted,
+            crate::StateError::Database("lost acknowledgement".into()),
+        ))
+    }
 
-// Why a torrent's unpacked files are not all beside its own, and where
-// they are.
-fn unplaced(work: &Path, error: &impl std::fmt::Display) -> String {
-    format!(
-        "the unpacked files could not be placed beside the torrent's files ({error}); they are kept in {}",
-        work.display()
-    )
+    pub(crate) fn insert_read(&self) -> Result<(), crate::StateError> {
+        if self
+            .insert_unread
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(crate::StateError::Database("unread".into()));
+        }
+        Ok(())
+    }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub type OutputMeets = Box<dyn FnMut(&Location) + Send>;
 
 // The bytes in hand of the files that go to disk: the progress over the
 // torrent's total, which leaves padding out as the session's own does
@@ -2064,6 +2294,8 @@ fn wanted(layout: Option<&PieceLayout>, levels: &[FilePriority], file_have: &[u6
 
 // A torrent as a job in `status`.
 pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
+    let set_apart = (view.cross_seed.as_ref()).is_some_and(super::model::CrossSeed::set_apart);
+    let metadata = marked(&view.metadata, set_apart);
     JobReport {
         job_id: view.job_id,
         protocol: Protocol::Torrent,
@@ -2076,17 +2308,31 @@ pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
         wanted_bytes: view.wanted_bytes,
         remaining_bytes: view.wanted_bytes.saturating_sub(view.wanted_have_bytes),
         category: view.category,
-        output_dir: view.storage_dir,
-        // A reason the service states goes by its key, a code the
-        // downloads list puts in words; free words go as they are.
+        // Its own folder, or where its files are when it has none.
+        output_dir: view.storage_dir.or(view.files_dir),
+        // Words go as they are; a reason the service states without any goes
+        // by its key, a code the downloads list puts in words.
         wait_reason: view
-            .stated
-            .map(|stated| stated.key().to_owned())
-            .or(view.detail),
+            .detail
+            .map(|detail| WaitReason::TorrentDetail(TorrentSays::new(detail)))
+            .or_else(|| view.stated.map(|stated| stated.wait().into())),
         created_at_ms: view.added_at_ms,
-        metadata: view.metadata,
+        metadata: metadata.unwrap_or(view.metadata),
         shortfall: None,
         disk_need_bytes: view.disk_need_bytes,
         disk_free_bytes: view.disk_free_bytes,
     }
+}
+
+// `metadata` with the mark of a job reported apart from its category, or
+// without it: one added again from such a row brings the mark with it. None
+// when it is as it should be.
+fn marked(metadata: &[(String, String)], set_apart: bool) -> Option<Arc<[(String, String)]>> {
+    use crate::history::attributes;
+    if set_apart == attributes::set_apart(metadata) {
+        return None;
+    }
+    let mut marked = metadata.to_vec();
+    attributes::record_set_apart(&mut marked, set_apart);
+    Some(marked.into())
 }

@@ -46,7 +46,11 @@ fn host_lookups() -> u64 {
 // DNS answered.
 #[tokio::test]
 async fn a_wireguard_endpoint_name_is_asked_of_the_egress_beneath() {
-    let peer = WireGuardTestPeer::start().await;
+    let peer = WireGuardTestPeer::start_with(crate::test_support::WireGuardTestPeerOptions {
+        private_key: crate::test_support::test_key(200),
+        ..Default::default()
+    })
+    .await;
     let mut spec = peer.client_spec("endpoint-name");
     spec.endpoint_host = "localhost".to_string();
     let bottom = egress();
@@ -81,6 +85,9 @@ async fn a_leg_that_resolves_no_names_refuses_an_endpoint_name() {
     struct HandsOn;
     #[async_trait::async_trait]
     impl Dialer for HandsOn {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _target: &crate::pipe::Target,
@@ -110,7 +117,11 @@ async fn a_leg_that_resolves_no_names_refuses_an_endpoint_name() {
 // written as a name, and the host's own DNS is never asked for it.
 #[tokio::test]
 async fn a_wireguard_tunnel_without_a_resolver_refuses_an_endpoint_name() {
-    let peer = WireGuardTestPeer::start().await;
+    let peer = WireGuardTestPeer::start_with(crate::test_support::WireGuardTestPeerOptions {
+        private_key: crate::test_support::test_key(201),
+        ..Default::default()
+    })
+    .await;
     let mut spec = peer.client_spec("no-resolver");
     spec.endpoint_host = "vpn.example.test".to_string();
     let port = spec.endpoint_port;
@@ -170,8 +181,13 @@ async fn an_http3_tunnel_without_a_resolver_refuses_a_proxy_name() {
 #[tokio::test]
 async fn an_endpoint_name_is_asked_with_the_slots_names_whichever_route_dials() {
     use crate::endpoint::EndpointResolver;
-    use crate::pipe::{DnsChoice, Names, NamesSlot};
-    let refused = |why: &str| Names::new(DnsChoice::Refused(why.into()), None);
+    use crate::pipe::{DnsChoice, Names, NamesRefused, NamesSlot};
+    let refused = |profile: &str| {
+        Names::new(
+            DnsChoice::Refused(NamesRefused::ListMissing(profile.to_owned())),
+            None,
+        )
+    };
     let slot = Arc::new(NamesSlot::new(refused("the slot's profile")));
     let names = EndpointNames(egress(), slot.clone());
 

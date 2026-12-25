@@ -12,7 +12,7 @@ import {
   dailyRepairShare,
   percentOf,
   stagesInOrder,
-  STAGE_ORDER,
+  type JobStage,
 } from "../../data/dashboards";
 import {
   EM_DASH,
@@ -20,6 +20,7 @@ import {
   formatDuration,
   formatSize,
 } from "../../data/format";
+import { knownLabel } from "../../i18n/labels";
 import { WV } from "../../data/palette";
 import { DailyBars } from "./DailyBars";
 import { DashboardSlot } from "./shell-slots";
@@ -48,10 +49,17 @@ function causeLabel(t: Translate, cause: string): string {
   );
 }
 
+const STAGE_LABELS: Record<JobStage, string> = {
+  download: "next.integrity.stage.download",
+  verify: "next.integrity.stage.verify",
+  repair: "next.integrity.stage.repair",
+  extract: "next.integrity.stage.extract",
+  move: "next.integrity.stage.move",
+  post_process: "next.integrity.stage.post_process",
+};
+
 function stageLabel(t: Translate, stage: string): string {
-  return (STAGE_ORDER as readonly string[]).includes(stage)
-    ? t(`next.integrity.stage.${stage}`)
-    : stage;
+  return knownLabel(t, STAGE_LABELS, stage);
 }
 
 function percentText(value: number | null): string {
@@ -132,11 +140,9 @@ export function IntegrityDashboard() {
           />
           {repaired === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-repairs"
               title={t("next.integrity.noRepairs")}
-              body={t("next.integrity.noRepairsBody")}
               loading={isLoading}
             />
           ) : (
@@ -161,11 +167,9 @@ export function IntegrityDashboard() {
           <SectionHeader label={t("next.integrity.causes")} sticky={false} />
           {failures.length === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-failures"
               title={t("next.integrity.noFailures")}
-              body={t("next.integrity.noFailuresBody")}
               loading={isLoading}
             />
           ) : (
@@ -190,11 +194,9 @@ export function IntegrityDashboard() {
           <SectionHeader label={t("next.integrity.stages")} sticky={false} />
           {stages.length === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-stages"
               title={t("next.integrity.noStages")}
-              body={t("next.integrity.noStagesBody")}
               loading={isLoading}
             />
           ) : touch ? (

@@ -5,10 +5,12 @@ use async_graphql::{ComplexObject, Context, Enum, InputObject, Result, SimpleObj
 use chrono::{DateTime, Utc};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::posting::store::JobFailureReason;
+use weaver_server_core::posting::store::code::UploadErrorCode;
 use weaver_server_core::posting::store::{
-    BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostingProfile, PostingSettings,
-    RecoverySetting, ResolvedSettings, TorrentJobFormat, TorrentTexts, UploadJobRow, UploadKind,
-    UploadStatus, UploadTorrentRow,
+    BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostStage, PostingProfile,
+    PostingSettings, RecoverySetting, ResolvedSettings, TorrentJobFormat, TorrentTexts,
+    UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
 };
 use weaver_server_core::posting::{
     LeftOut, LiveProgress, PlanPreview, PostingService, RenameReason, Renames,
@@ -20,7 +22,7 @@ use weaver_server_core::torrent_create::{
 use weaver_server_core::torrents::{redacted_tracker_url, web_seed_without_secrets};
 
 use super::servers::{PostingServerRouteGql, PostingServers};
-use crate::auth::CallerScope;
+use crate::auth::{AdminGuard, CallerScope};
 use crate::observability::{spawn_blocking_with, state_error};
 
 /// What an upload job uploads.
@@ -695,6 +697,38 @@ pub struct PostingProgressGql {
     pub hashed_pieces: Option<u64>,
 }
 
+// What holds a running posting job.
+crate::wire_word::wire_words! {
+    PostingHoldCode {
+        UploadQuota => "POSTING_HELD_UPLOAD_QUOTA",
+        UploadLimitZero => "POSTING_HELD_UPLOAD_LIMIT_ZERO",
+        RouteDown => "POSTING_HELD_ROUTE_DOWN",
+        ServerUnreachable => "POSTING_HELD_SERVER_UNREACHABLE",
+        ConnectionsBusy => "POSTING_HELD_CONNECTIONS_BUSY",
+        ServerBackingOff => "POSTING_HELD_SERVER_BACKING_OFF",
+        ServerRefused => "POSTING_HELD_SERVER_REFUSED",
+        PostingNotPermitted => "POSTING_HELD_NOT_PERMITTED",
+        ServerBusy => "POSTING_HELD_SERVER_BUSY",
+    }
+}
+
+impl From<weaver_server_core::posting::PostHoldCode> for PostingHoldCode {
+    fn from(code: weaver_server_core::posting::PostHoldCode) -> Self {
+        use weaver_server_core::posting::PostHoldCode;
+        match code {
+            PostHoldCode::UploadQuota => Self::UploadQuota,
+            PostHoldCode::UploadLimitZero => Self::UploadLimitZero,
+            PostHoldCode::RouteDown => Self::RouteDown,
+            PostHoldCode::ServerUnreachable => Self::ServerUnreachable,
+            PostHoldCode::ConnectionsBusy => Self::ConnectionsBusy,
+            PostHoldCode::ServerBackingOff => Self::ServerBackingOff,
+            PostHoldCode::ServerRefused => Self::ServerRefused,
+            PostHoldCode::PostingNotPermitted => Self::PostingNotPermitted,
+            PostHoldCode::ServerBusy => Self::ServerBusy,
+        }
+    }
+}
+
 /// Why a running posting job sends nothing now. A live value, not a status.
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "PostingHold")]
@@ -704,7 +738,7 @@ pub struct PostingHoldGql {
     /// `POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY`,
     /// `POSTING_HELD_SERVER_REFUSED`, `POSTING_HELD_NOT_PERMITTED` or
     /// `POSTING_HELD_SERVER_BUSY`.
-    pub code: String,
+    pub code: PostingHoldCode,
     /// The name of the egress that holds it; `None` for every code but the
     /// two upload ones.
     pub egress: Option<String>,
@@ -712,31 +746,8 @@ pub struct PostingHoldGql {
 
 impl From<weaver_server_core::posting::PostHold> for PostingHoldGql {
     fn from(hold: weaver_server_core::posting::PostHold) -> Self {
-        let code = match hold.code {
-            weaver_server_core::posting::PostHoldCode::UploadQuota => "POSTING_HELD_UPLOAD_QUOTA",
-            weaver_server_core::posting::PostHoldCode::UploadLimitZero => {
-                "POSTING_HELD_UPLOAD_LIMIT_ZERO"
-            }
-            weaver_server_core::posting::PostHoldCode::RouteDown => "POSTING_HELD_ROUTE_DOWN",
-            weaver_server_core::posting::PostHoldCode::ServerUnreachable => {
-                "POSTING_HELD_SERVER_UNREACHABLE"
-            }
-            weaver_server_core::posting::PostHoldCode::ConnectionsBusy => {
-                "POSTING_HELD_CONNECTIONS_BUSY"
-            }
-            weaver_server_core::posting::PostHoldCode::ServerBackingOff => {
-                "POSTING_HELD_SERVER_BACKING_OFF"
-            }
-            weaver_server_core::posting::PostHoldCode::ServerRefused => {
-                "POSTING_HELD_SERVER_REFUSED"
-            }
-            weaver_server_core::posting::PostHoldCode::PostingNotPermitted => {
-                "POSTING_HELD_NOT_PERMITTED"
-            }
-            weaver_server_core::posting::PostHoldCode::ServerBusy => "POSTING_HELD_SERVER_BUSY",
-        };
         Self {
-            code: code.to_string(),
+            code: hold.code.into(),
             egress: hold.egress,
         }
     }
@@ -781,6 +792,45 @@ fn at(ms: i64) -> Option<DateTime<Utc>> {
     DateTime::<Utc>::from_timestamp_millis(ms)
 }
 
+/// The code of an upload job's row, given as the text it is stored as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadErrorCodeWord(UploadErrorCode);
+
+/// Why an upload job failed, given as its word.
+#[derive(Clone, Copy, Debug)]
+pub struct UploadFailureReasonWord(JobFailureReason);
+
+/// Where a part's last try stood, given as its word.
+#[derive(Clone, Copy, Debug)]
+pub struct UploadStageWord(PostStage);
+
+// A code whose released field is a `String`: its word, made as it is answered.
+macro_rules! answered_as_word {
+    ($word:ident, $said:ident) => {
+        impl async_graphql::OutputType for $word {
+            fn type_name() -> std::borrow::Cow<'static, str> {
+                <String as async_graphql::OutputType>::type_name()
+            }
+
+            fn create_type_info(registry: &mut async_graphql::registry::Registry) -> String {
+                <String as async_graphql::OutputType>::create_type_info(registry)
+            }
+
+            async fn resolve(
+                &self,
+                _: &async_graphql::ContextSelectionSet<'_>,
+                _: &async_graphql::Positioned<async_graphql::parser::types::Field>,
+            ) -> async_graphql::ServerResult<async_graphql::Value> {
+                Ok(self.0.$said().into())
+            }
+        }
+    };
+}
+
+answered_as_word!(UploadErrorCodeWord, as_str);
+answered_as_word!(UploadFailureReasonWord, code);
+answered_as_word!(UploadStageWord, code);
+
 /// An upload job. Its counts are as last saved; `progress` reads a running
 /// job's counts from memory.
 #[derive(Clone, Debug, SimpleObject)]
@@ -808,13 +858,13 @@ pub struct UploadJobGql {
     pub reposts: u64,
     pub elapsed_ms: u64,
     /// The stable code of the error it failed or was held with.
-    pub error_code: Option<String>,
+    pub error_code: Option<UploadErrorCodeWord>,
     pub error_text: Option<String>,
     /// Why it failed, beside `errorCode`, when it says: for
     /// `POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
     /// `SERVER_ERRORS_EXHAUSTED`, `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`,
     /// `INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
-    pub error_reason: Option<String>,
+    pub error_reason: Option<UploadFailureReasonWord>,
     /// The last try of the part that was not delivered, when the job failed
     /// on one; on a job held because every server refused it, the last
     /// refusal.
@@ -831,6 +881,10 @@ pub struct UploadJobGql {
     /// takes them; empty when it posts to every server that may post. An id
     /// whose server was deleted stays, and is never posted to.
     pub servers: Vec<u32>,
+    /// Its 7z archive is encrypted with a password.
+    pub has_archive_password: bool,
+    /// Its NZB carries the archive password; null when it has none.
+    pub password_in_nzb: Option<bool>,
     /// Its progress as a page read it for every job at once; `None` when
     /// it is read on its own.
     #[graphql(skip)]
@@ -866,7 +920,7 @@ pub struct UploadFailedTryGql {
     pub message_id: Option<String>,
     /// Where it stood: `DIAL`, `LOGIN`, `AT_POST`, `SENDING`,
     /// `AWAITING_REPLY` or `CHECK`.
-    pub stage: String,
+    pub stage: UploadStageWord,
     /// The server's last reply code to it.
     pub reply_code: Option<u16>,
     /// The server's last reply text, control characters removed and cut
@@ -883,11 +937,11 @@ impl From<UploadJobRow> for UploadJobGql {
         let nzb_incomplete = row.nzb_incomplete();
         let (error_reason, failed_try) = match row.failure {
             Some(failure) => (
-                Some(failure.reason),
+                Some(UploadFailureReasonWord(failure.reason)),
                 failure.last_try.map(|last| UploadFailedTryGql {
                     server: last.server,
                     message_id: last.message_id,
-                    stage: last.stage,
+                    stage: UploadStageWord(last.stage),
                     reply_code: last.reply_code,
                     reply_text: last.reply_text,
                     sends: last.sends,
@@ -913,7 +967,7 @@ impl From<UploadJobRow> for UploadJobGql {
             failed_tries: row.counters.failed_tries,
             reposts: row.counters.reposts,
             elapsed_ms: row.counters.elapsed_ms,
-            error_code: row.error_code,
+            error_code: row.error_code.map(UploadErrorCodeWord),
             error_text: row.error_text,
             error_reason,
             failed_try,
@@ -921,6 +975,8 @@ impl From<UploadJobRow> for UploadJobGql {
             nzb_length: row.nzb_len,
             nzb_blake3: row.nzb_blake3.map(hex::encode),
             servers: row.servers,
+            has_archive_password: row.password.is_some(),
+            password_in_nzb: row.password.map(|place| place.in_nzb()),
             live: None,
             page_tags: None,
             page_hashed: None,
@@ -982,6 +1038,23 @@ impl UploadJobGql {
         )
         .await?;
         Ok(read.map(|(row, texts)| UploadTorrentGql::of(row, texts)))
+    }
+
+    /// The password its 7z archive is encrypted with; null when it has none,
+    /// and in a page of jobs: read the job on its own. An Admin key only.
+    #[graphql(guard = "AdminGuard")]
+    async fn archive_password(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+        if self.in_page || !self.has_archive_password {
+            return Ok(None);
+        }
+        let db = ctx.data::<Database>()?.clone();
+        let id = self.id;
+        let read = spawn_blocking_with(
+            move || weaver_server_core::posting::store::PostingStore::new(db).archive_password(id),
+            state_error,
+        )
+        .await?;
+        Ok(read.map(|password| password.text))
     }
 
     /// Its tags, in tag order.
@@ -1069,6 +1142,16 @@ pub struct PostingJobInputGql {
     /// `POSTING_SERVERS_INVALID`; a server that may not post now is kept,
     /// and the job waits for one of its servers.
     pub servers: Option<Vec<u32>>,
+    /// The password its 7z archive is encrypted with, file names included.
+    /// At most 128 characters, none a control character. Refused with
+    /// `POSTING_PASSWORD_INVALID` (reason `EMPTY`, `TOO_LONG`,
+    /// `CONTROL_CHARACTER`, or `NEEDS_7Z` when the job posts its files as
+    /// they are).
+    pub archive_password: Option<String>,
+    /// The NZB's head carries the archive password. Read only with
+    /// `archivePassword`.
+    #[graphql(default = true)]
+    pub password_in_nzb: bool,
 }
 
 /// Which hashes a made torrent carries.
@@ -1143,12 +1226,35 @@ pub struct UploadTorrentGql {
     pub texts: TorrentTexts,
 }
 
+crate::selected_field::selected_fields! {
+    UploadJobPageField of "UploadJobPage" {
+        Items => "items",
+    }
+}
+
+crate::selected_field::selected_fields! {
+    UploadJobField of "UploadJob" {
+        Progress => "progress",
+        Torrent => "torrent",
+        Tags => "tags",
+    }
+}
+
+crate::selected_field::selected_fields! {
+    UploadTorrentTextField of "UploadTorrent" {
+        Trackers => "trackers",
+        WebSeeds => "webSeeds",
+        Comment => "comment",
+        Source => "source",
+    }
+}
+
 // Whether `selection`, an `UploadTorrent`'s, asks for a field its text
 // answers: its trackers, web seeds, comment or source.
 pub(crate) fn texts_selected(selection: &async_graphql::Lookahead<'_>) -> bool {
-    ["trackers", "webSeeds", "comment", "source"]
-        .into_iter()
-        .any(|field| selection.field(field).exists())
+    UploadTorrentTextField::ALL
+        .iter()
+        .any(|field| field.asked(selection))
 }
 
 impl UploadTorrentGql {
@@ -1240,6 +1346,10 @@ pub struct TorrentJobInputGql {
     pub ignore_dotfiles: bool,
     /// Seed it where its source lies once made; true when not given.
     pub start_seeding: Option<bool>,
+    /// Require I2P trackers only, over HTTP or UDP (UDP on the built-in
+    /// I2P router), with no web seeds.
+    #[graphql(name = "i2pOnly", default)]
+    pub i2p_only: bool,
     /// Tracker tiers, in order: at most 256 URLs in all.
     #[graphql(default)]
     pub trackers: Vec<Vec<String>>,

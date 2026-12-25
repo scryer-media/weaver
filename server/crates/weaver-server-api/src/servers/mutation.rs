@@ -16,6 +16,7 @@ use crate::observability::{
     join_error, persist_then_update_config, spawn_blocking_db, with_timed_config_read,
     with_timed_config_write,
 };
+use crate::refusal_code::RefusalCode;
 use crate::servers::query::load_tls_diagnostics_by_server;
 use crate::servers::types::{Server, ServerInput, TestConnectionResult};
 use crate::system::runtime::rebuild_nntp_from_config;
@@ -35,7 +36,6 @@ impl ServersMutation {
     async fn add_server(&self, ctx: &Context<'_>, input: ServerInput) -> Result<Server> {
         let config = ctx.data::<SharedConfig>()?;
         let handle = ctx.data::<SchedulerHandle>()?;
-        let db = ctx.data::<Database>()?;
         let policy = ctx.data::<std::sync::Arc<
             weaver_server_core::servers::transfer_policy::ServerTransferPolicyRegistry,
         >>()?;
@@ -61,57 +61,9 @@ impl ServersMutation {
 
         let probe = validate_server_before_save(&normalized, &route).await?;
 
-        let id = {
-            let db = db.clone();
-            spawn_blocking_db("servers.mutation.add_server.next_id", move || {
-                db.next_server_id()
-            })
-            .await?
-        };
-
-        let mut server = normalized.as_runtime_server_config(id);
-        server.supports_pipelining = probe
-            .as_ref()
-            .is_some_and(|result| result.supports_pipelining);
-        note_probe_first_byte_latency(handle, id, probe.as_ref());
-
-        let added = {
-            let persisted_server = server.clone();
-            let db = db.clone();
-            let persist = async move {
-                spawn_blocking_db("servers.mutation.add_server.persist", move || {
-                    db.insert_server_with_routing(&persisted_server, routing.as_ref(), &posting)
-                })
-                .await
-            };
-            persist_then_update_config(
-                config,
-                "servers.mutation.add_server.apply",
-                persist,
-                move |cfg| {
-                    if let Some(existing) = cfg
-                        .servers
-                        .iter_mut()
-                        .find(|candidate| candidate.id == server.id)
-                    {
-                        *existing = server.clone();
-                        existing.clone()
-                    } else {
-                        cfg.servers.push(server.clone());
-                        server.clone()
-                    }
-                },
-            )
-            .await?
-        };
-
-        let tls_diagnostics = persist_tls_diagnostics(db, id, probe.as_ref()).await?;
-        info!(id, "server added");
-        // A removed server may have had this id; the ledger counts it as this
-        // server from here on.
-        if let Some(recorder) = usage_recorder(ctx) {
-            recorder.reuse_server_id(id);
-        }
+        let (added, tls_diagnostics) =
+            store_new_server(ctx, &normalized, routing, posting, probe.as_ref()).await?;
+        let id = added.id;
 
         crate::proxies::refresh(ctx).await?;
         activate_nntp_runtime("add_server", id, config, handle).await?;
@@ -158,7 +110,9 @@ impl ServersMutation {
                     .iter()
                     .find(|s| s.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             })
             .await?;
         let normalized =
@@ -258,7 +212,10 @@ impl ServersMutation {
             .await?
         };
         if !found {
-            return Err(graphql_error("NOT_FOUND", format!("server {id} not found")));
+            return Err(graphql_error(
+                RefusalCode::NotFound,
+                format!("server {id} not found"),
+            ));
         }
         let updated = with_timed_config_write(
             config,
@@ -274,7 +231,7 @@ impl ServersMutation {
             },
         )
         .await
-        .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))?;
+        .ok_or_else(|| graphql_error(RefusalCode::NotFound, format!("server {id} not found")))?;
         info!(id, allowed, "server posting allow changed");
         activate_nntp_runtime("set_server_posting_allowed", id, config, handle).await?;
         let tls_diagnostics = persist_tls_diagnostics(db, id, None).await?;
@@ -325,7 +282,9 @@ impl ServersMutation {
                     .iter()
                     .find(|server| server.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             },
         )
         .await?;
@@ -363,7 +322,9 @@ impl ServersMutation {
                     .iter()
                     .find(|server| server.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             },
         )
         .await?;
@@ -458,6 +419,173 @@ impl ServersMutation {
     // ── Categories ────────────────────────────────────────────────────
 }
 
+// Saves a server under the next id and puts it in the settings. The caller
+// holds the server mutation lock and the proxy runtime's, and reloads the
+// routes and the NNTP runtime once everything it saves is saved.
+async fn store_new_server(
+    ctx: &Context<'_>,
+    normalized: &NormalizedServerInput,
+    routing: Option<weaver_server_core::proxies::RoutingPolicy>,
+    posting: weaver_server_core::servers::persistence::PostingRouteChange,
+    probe: Option<&ServerConnectivityResult>,
+) -> Result<(
+    weaver_server_core::servers::ServerConfig,
+    Option<ServerTlsDiagnostics>,
+)> {
+    let config = ctx.data::<SharedConfig>()?;
+    let handle = ctx.data::<SchedulerHandle>()?;
+    let db = ctx.data::<Database>()?;
+    let id = {
+        let db = db.clone();
+        spawn_blocking_db("servers.mutation.add_server.next_id", move || {
+            db.next_server_id()
+        })
+        .await?
+    };
+
+    let mut server = normalized.as_runtime_server_config(id);
+    server.supports_pipelining = probe
+        .as_ref()
+        .is_some_and(|result| result.supports_pipelining);
+    note_probe_first_byte_latency(handle, id, probe);
+
+    let added = {
+        let persisted_server = server.clone();
+        let db = db.clone();
+        let persist = async move {
+            spawn_blocking_db("servers.mutation.add_server.persist", move || {
+                db.insert_server_with_routing(&persisted_server, routing.as_ref(), &posting)
+            })
+            .await
+        };
+        persist_then_update_config(
+            config,
+            "servers.mutation.add_server.apply",
+            persist,
+            move |cfg| {
+                if let Some(existing) = cfg
+                    .servers
+                    .iter_mut()
+                    .find(|candidate| candidate.id == server.id)
+                {
+                    *existing = server.clone();
+                    existing.clone()
+                } else {
+                    cfg.servers.push(server.clone());
+                    server.clone()
+                }
+            },
+        )
+        .await?
+    };
+
+    let tls_diagnostics = persist_tls_diagnostics(db, id, probe).await?;
+    info!(id, "server added");
+    // A removed server may have had this id; the ledger counts it as this
+    // server from here on.
+    if let Some(recorder) = usage_recorder(ctx) {
+        recorder.reuse_server_id(id);
+    }
+    Ok((added, tls_diagnostics))
+}
+
+/// The server a login is for: its host whatever its case, its port and its
+/// user name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ServerIdentity {
+    host: String,
+    port: u16,
+    username: Option<String>,
+}
+
+impl ServerIdentity {
+    pub(crate) fn new(host: &str, port: u16, username: Option<&str>) -> Self {
+        Self {
+            host: normalize_server_host(host).to_lowercase(),
+            port,
+            username: normalize_optional_string(username.map(str::to_owned)),
+        }
+    }
+
+    pub(crate) fn of(server: &weaver_server_core::servers::ServerConfig) -> Self {
+        Self::new(&server.host, server.port, server.username.as_deref())
+    }
+}
+
+/// What adding one of several servers came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerAddition {
+    Added,
+    AlreadySaved,
+    /// The input is not a server that can be saved.
+    Refused,
+}
+
+/// Adds servers without testing them, one outcome for each input in order. A
+/// server saved under the same identity is left as it is. The routes and the
+/// NNTP runtime are reloaded once, after the last.
+pub(crate) async fn add_untested_servers(
+    ctx: &Context<'_>,
+    inputs: Vec<ServerInput>,
+) -> Result<Vec<ServerAddition>> {
+    let config = ctx.data::<SharedConfig>()?;
+    let handle = ctx.data::<SchedulerHandle>()?;
+    let _mutation_guard = SERVER_MUTATION_GUARD.lock().await;
+    let proxy_runtime = handle.proxy_runtime();
+    let _proxy_guard = match &proxy_runtime {
+        Some(runtime) => Some(runtime.mutations.lock().await),
+        None => None,
+    };
+    let mut saved = with_timed_config_read(
+        config,
+        "servers.mutation.add_untested_servers.saved",
+        |cfg| {
+            cfg.servers
+                .iter()
+                .map(ServerIdentity::of)
+                .collect::<std::collections::HashSet<_>>()
+        },
+    )
+    .await;
+
+    let mut last_added = None;
+    let stored = async {
+        let mut outcomes = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let Ok(normalized) = NormalizedServerInput::from_input(input, None) else {
+                outcomes.push(ServerAddition::Refused);
+                continue;
+            };
+            if !saved.insert(ServerIdentity::new(
+                &normalized.host,
+                normalized.port,
+                normalized.username.as_deref(),
+            )) {
+                outcomes.push(ServerAddition::AlreadySaved);
+                continue;
+            }
+            let (added, _) = store_new_server(
+                ctx,
+                &normalized,
+                None,
+                weaver_server_core::servers::persistence::PostingRouteChange::Keep,
+                None,
+            )
+            .await?;
+            last_added = Some(added.id);
+            outcomes.push(ServerAddition::Added);
+        }
+        Ok(outcomes)
+    }
+    .await;
+    // The servers saved before a failure are put in force too.
+    if let Some(id) = last_added {
+        crate::proxies::refresh(ctx).await?;
+        activate_nntp_runtime("add_untested_servers", id, config, handle).await?;
+    }
+    stored
+}
+
 async fn activate_nntp_runtime(
     operation: &'static str,
     server_id: u32,
@@ -466,7 +594,7 @@ async fn activate_nntp_runtime(
 ) -> Result<()> {
     let activation = rebuild_nntp_from_config(config, handle).await.map_err(|error| {
         graphql_error(
-            "INTERNAL",
+            RefusalCode::Internal,
             format!(
                 "server setting was saved, but the runtime remains on the prior NNTP generation; retry the change or restart Weaver ({error})"
             ),
@@ -529,7 +657,8 @@ impl NormalizedServerInput {
         let download_quota = input
             .download_quota
             .map(weaver_server_core::servers::ServerDownloadQuotaConfig::try_from)
-            .transpose()?
+            .transpose()
+            .map_err(|fault| fault.to_string())?
             .or_else(|| fallback.map(|server| server.download_quota.clone()))
             .unwrap_or_default();
         let tls_name_mismatch_certificate_der =
@@ -639,7 +768,10 @@ impl ServerRemoval {
             if cfg.servers.iter().any(|server| server.id == id) {
                 Ok(())
             } else {
-                Err(graphql_error("NOT_FOUND", format!("server {id} not found")))
+                Err(graphql_error(
+                    RefusalCode::NotFound,
+                    format!("server {id} not found"),
+                ))
             }
         })
         .await?;
@@ -676,7 +808,10 @@ impl ServerRemoval {
             })
             .await?;
             if !removal.removed {
-                return Err(graphql_error("NOT_FOUND", format!("server {id} not found")));
+                return Err(graphql_error(
+                    RefusalCode::NotFound,
+                    format!("server {id} not found"),
+                ));
             }
         }
 
@@ -761,26 +896,26 @@ fn probe_through_route<'a>(
     Box::pin(async move {
         let mut results = weaver_server_core::servers::probe_server_route(server, route)
             .await
-            .map_err(|message| graphql_error("SERVER_TEST_FAILED", message))?;
+            .map_err(|error| graphql_error(RefusalCode::ServerTestFailed, error.to_string()))?;
         let legs = results
             .iter()
             .enumerate()
             .map(
                 |(position, result)| crate::servers::types::LegConnectionTest {
                     position,
-                    success: result.success,
-                    message: result.message.clone(),
+                    success: result.success(),
+                    message: result.message(),
                     latency_ms: result.latency_ms,
                 },
             )
             .collect();
         let selected = results
             .iter()
-            .position(|result| result.success)
+            .position(ServerConnectivityResult::success)
             .unwrap_or(0);
         if results.is_empty() {
             return Err(graphql_error(
-                "SERVER_TEST_FAILED",
+                RefusalCode::ServerTestFailed,
                 "route has no legs to test",
             ));
         }
@@ -806,7 +941,7 @@ async fn validate_server_before_save(
     }
 
     let result = probe_through_route(&input.as_runtime_server_config(0), route).await?;
-    if result.success {
+    if result.success() {
         Ok(Some(result.summary))
     } else {
         Err(probe_failed_error(&result))
@@ -818,13 +953,13 @@ async fn validate_server_before_save(
 // without reading the sentence.
 fn probe_failed_error(result: &ServerConnectivityResult) -> async_graphql::Error {
     let code = if result.certificate_names_another_host() {
-        "TLS_NAME_MISMATCH"
+        RefusalCode::TlsNameMismatch
     } else {
-        "SERVER_TEST_FAILED"
+        RefusalCode::ServerTestFailed
     };
     graphql_error(
         code,
-        format!("server connection test failed: {}", result.message),
+        format!("server connection test failed: {}", result.message()),
     )
 }
 
@@ -923,6 +1058,7 @@ mod tests {
     use crate::observability::{persist_then_update_config, with_timed_config_read};
 
     use super::*;
+    use weaver_server_core::servers::ConnectionFault;
 
     fn test_config() -> SharedConfig {
         Arc::new(RwLock::new(weaver_server_core::settings::Config {
@@ -1123,24 +1259,22 @@ mod tests {
             )
         };
 
-        let refused = ServerConnectivityResult::failed("authentication failed".into());
+        let refused = ServerConnectivityResult::failed(ConnectionFault::NoLegs);
         assert_eq!(
             code_and_message(&refused),
             (
                 "SERVER_TEST_FAILED".to_string(),
-                "server connection test failed: authentication failed".to_string()
+                "server connection test failed: route has no legs to test".to_string()
             )
         );
 
-        let mut mismatch = ServerConnectivityResult::failed(
-            "its certificate belongs to a different hostname".into(),
-        );
+        let mut mismatch = ServerConnectivityResult::failed(ConnectionFault::NamesAnotherHost);
         mismatch.adoptable_tls_name_mismatch_certificate_der = Some(vec![1, 2, 3]);
         assert_eq!(
             code_and_message(&mismatch),
             (
                 "TLS_NAME_MISMATCH".to_string(),
-                "server connection test failed: its certificate belongs to a different hostname"
+                "server connection test failed: We reached the server securely, but its certificate belongs to a different hostname. Review the certificate below only if you recognise this provider."
                     .to_string()
             )
         );

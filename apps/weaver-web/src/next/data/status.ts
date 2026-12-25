@@ -3,6 +3,7 @@
 
 import { useCallback } from "react";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { jobFailureText } from "@/lib/smb-shares";
 import { statusI18nKey } from "@/lib/status-tokens";
 import type { JobData } from "@/lib/job-types";
 import type { DiskVolume } from "@/lib/context/live-data-context";
@@ -63,8 +64,9 @@ export function statusDetail(
   /** The live disk list, whose figures a disk write is shown with. */
   diskVolumes: readonly DiskVolume[] = [],
 ): string | null {
-  if (job.error) {
-    return job.error;
+  const failure = jobFailureText(t, job);
+  if (failure) {
+    return failure;
   }
   if (job.downloadWaitReason) {
     return (
@@ -75,6 +77,9 @@ export function statusDetail(
         job.diskFreeBytes,
       ) ?? waitReasonDetail(t, job.downloadWaitReason)
     );
+  }
+  if (job.status === "SENDING" && job.waitReason) {
+    return waitReasonDetail(t, job.waitReason);
   }
   const disk = diskDetail(t, job, diskVolumes);
   if (disk) {

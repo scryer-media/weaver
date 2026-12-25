@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import type { ReactNode } from "react";
 import { useNextDataSelector } from "./next-data";
 import {
   postingAddsOffered,
   postingShown,
-  postingView,
   uploadsAvailable,
   type UploadPresence,
 } from "./posting-shown";
@@ -22,14 +20,6 @@ import { torrentAddsOffered } from "./torrents-shown";
  */
 export function usePostingShown(): boolean {
   return useNextDataSelector((data) => postingShown(data.posting));
-}
-
-/**
- * Whether the Upload section shows: while posting or torrents are on, or any
- * upload job is left, and only once the server has said.
- */
-export function useUploadShown(): boolean {
-  return useNextDataSelector((data) => postingShown(data.upload));
 }
 
 /**
@@ -51,26 +41,4 @@ export function useUploadAddsOffered(): { usenet: boolean; torrent: boolean } {
 /** What the server said of its uploads; undefined until it has. */
 export function useUploadPresence(): UploadPresence | undefined {
   return useNextDataSelector((data) => data.uploadPresence);
-}
-
-/**
- * Its children while the Upload section shows, `fallback` once it is known
- * not to, and `pending` until that is known. An Upload screen passes a
- * redirect as `fallback` and the route's loading state as `pending`.
- */
-export function UploadOnly({
-  children,
-  fallback = null,
-  pending = null,
-}: {
-  children: ReactNode;
-  fallback?: ReactNode;
-  pending?: ReactNode;
-}) {
-  return postingView(
-    useNextDataSelector((data) => data.upload),
-    children,
-    fallback,
-    pending,
-  );
 }

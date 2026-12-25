@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_postproc::post_processing::listing::resolve_script;
 use weaver_server_postproc::post_processing::model::{
     OptionName, OptionValue, ScriptKind, ScriptManifest, ScriptName,
@@ -583,7 +584,7 @@ fn plan(saved: &Saved) -> Result<Plan, StateError> {
     // Without the headers every script would be carried across turned off, so
     // a directory that is there but cannot be read stops the step instead.
     if let Some(directory) = &saved.directory
-        && let Err(error) = std::fs::read_dir(directory)
+        && let Err(error) = Disk::local().list_blocking(&Location::local(directory.as_path()))
     {
         return Err(StateError::Database(format!(
             "the scripts directory {} could not be read ({error}); make it readable and start again",

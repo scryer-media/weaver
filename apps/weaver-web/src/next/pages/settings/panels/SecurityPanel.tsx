@@ -23,7 +23,8 @@ import {
 } from "@/graphql/queries";
 import { authHeaders } from "@/graphql/client";
 import { useTranslate } from "@/lib/context/translate-context";
-import { noteLoginEnabled } from "@/lib/login-required";
+import { noteLoginEnabled, useDeviceSession } from "@/lib/login-required";
+import { signInActions } from "@/lib/sign-in-actions";
 import { mintsOnArrival, takeApiKeyLink } from "@/lib/api-key-link";
 import { copyText } from "@/lib/clipboard";
 import { Square } from "../../../components/chrome";
@@ -39,6 +40,7 @@ import {
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv-frame";
 import { settingsIds, testIds } from "../../../testids";
 import { WV } from "../../../data/palette";
 import { formatDate } from "../../../data/format";
@@ -53,6 +55,10 @@ import {
   type FieldSpec,
   type SettingsBlock,
 } from "../framework";
+import { useConnectedApps } from "./useConnectedApps";
+import { useOneTimeCodes } from "./useOneTimeCodes";
+import { usePasskeys } from "./usePasskeys";
+import { useSingleSignOn } from "./useSingleSignOn";
 
 /**
  * Security: who may reach this weaver, and with what.
@@ -218,7 +224,12 @@ function SecurityPanelBody({
   const t = useTranslate();
   const client = useClient();
   const authenticated = network.authenticatedAccess;
+  const deviceSession = useDeviceSession();
   const passwordCheck = usePasswordCheck();
+  const singleSignOn = useSingleSignOn(passwordCheck.run);
+  const connectedApps = useConnectedApps(passwordCheck.run);
+  const oneTimeCodes = useOneTimeCodes(passwordCheck.run);
+  const passkeys = usePasskeys(passwordCheck.run);
 
   const [{ data: loginData, fetching: loginFetching }, refetchLogin] =
     useQuery<{ adminLoginStatus: LoginStatus }>({
@@ -799,7 +810,7 @@ function SecurityPanelBody({
     id: "bindAddress",
     label: t("next.security.listenAddress"),
     help: bind?.editable
-      ? t("next.security.listenHelp")
+      ? undefined
       : t("next.security.listenPinnedHelp", {
           variable: "WEAVER_HTTP_BIND_ADDRESS",
         }),
@@ -822,7 +833,7 @@ function SecurityPanelBody({
     id: "mcpEnabled",
     label: t("next.security.mcpEnabled"),
     help: mcp?.editable
-      ? t("next.security.mcpEnabledHelp")
+      ? undefined
       : t("next.security.accessPinnedHelp", { variable: "WEAVER_MCP_ENABLED" }),
     keywords: "mcp agent model context protocol skills api key",
     control: {
@@ -844,7 +855,7 @@ function SecurityPanelBody({
         ? t("next.security.accessPinnedHelp", {
             variable: "WEAVER_TRUSTED_CIDRS",
           })
-        : t("next.security.accessHelp"),
+        : undefined,
       keywords: "login policy trusted network cidr",
       control: policy?.envPinned
         ? {
@@ -867,7 +878,7 @@ function SecurityPanelBody({
           {
             id: "trustedNetworks",
             label: t("next.security.trustedNetworks"),
-            help: t("next.security.trustedNetworksHelp"),
+            warning: t("next.security.trustedNetworksWarning"),
             keywords: "cidr subnet lan",
             control: {
               kind: "textarea" as const,
@@ -938,7 +949,7 @@ function SecurityPanelBody({
       id: "rememberedNetworks",
       label: t("next.security.rememberedNetworks"),
       help: network.editable
-        ? t("next.security.rememberedNetworksHelp")
+        ? undefined
         : t("next.security.accessPinnedHelp", {
             variable: "WEAVER_TRUSTED_CIDRS",
           }),
@@ -962,7 +973,7 @@ function SecurityPanelBody({
       id: "trustedProxies",
       label: t("next.security.trustedProxies"),
       help: network.proxiesEditable
-        ? t("next.security.trustedProxiesHelp")
+        ? undefined
         : t("next.security.accessPinnedHelp", {
             variable: "WEAVER_TRUSTED_PROXIES",
           }),
@@ -985,7 +996,6 @@ function SecurityPanelBody({
           {
             id: "draft",
             label: t("next.security.draft"),
-            help: t("next.security.draftHelp"),
             control: { kind: "static" as const, value: draftSummary },
           },
         ]
@@ -996,8 +1006,8 @@ function SecurityPanelBody({
             id: "thisBrowser",
             label: t("next.security.thisBrowser"),
             help: connection.forwardingHeadersIgnored
-              ? `${t("next.security.connectionHelp")} ${t("next.security.headersIgnored")}`
-              : t("next.security.connectionHelp"),
+              ? t("next.security.headersIgnored")
+              : undefined,
             keywords: "peer client address ip",
             control: {
               kind: "static" as const,
@@ -1013,11 +1023,11 @@ function SecurityPanelBody({
     return entry ? t(entry.label) : scope;
   };
 
+  const actions = signInActions(deviceSession, login?.enabled ?? false);
   const signInField: FieldSpec = authenticated
     ? {
         id: "password",
         label: t("next.security.password"),
-        help: t("next.security.passwordHelp"),
         keywords: "password admin authentication sessions sign out",
         control: {
           kind: "custom",
@@ -1031,16 +1041,18 @@ function SecurityPanelBody({
               >
                 {t("next.security.changePassword")}
               </SecondaryButton>
-              <DangerButton
-                icon="signOut"
-                testId={settingsIds.signOutEverywhere}
-                onClick={() => {
-                  setSignOutAllError(null);
-                  setSignOutAllOpen(true);
-                }}
-              >
-                {t("next.security.signOutEverywhere")}
-              </DangerButton>
+              {actions.signOutEverywhere ? (
+                <DangerButton
+                  icon="signOut"
+                  testId={settingsIds.signOutEverywhere}
+                  onClick={() => {
+                    setSignOutAllError(null);
+                    setSignOutAllOpen(true);
+                  }}
+                >
+                  {t("next.security.signOutEverywhere")}
+                </DangerButton>
+              ) : null}
             </div>
           ),
         },
@@ -1083,16 +1095,25 @@ function SecurityPanelBody({
         },
       };
 
-  const blocks: SettingsBlock[] = [
-    {
-      kind: "section",
-      id: "sign-in",
-      title: t("next.security.signIn"),
-      note: login?.enabled
-        ? t("next.security.signedInAs", { name: login.username ?? "admin" })
-        : t("next.security.notConfigured"),
-      fields: [signInField],
-    },
+  const blocks: (SettingsBlock | null)[] = [
+    ...(actions.password
+      ? [
+          {
+            kind: "section" as const,
+            id: "sign-in",
+            title: t("next.security.signIn"),
+            note: login?.enabled
+              ? t("next.security.signedInAs", {
+                  name: login.username ?? "admin",
+                })
+              : t("next.security.notConfigured"),
+            fields: [signInField],
+          },
+        ]
+      : []),
+    login?.enabled ? oneTimeCodes.block : null,
+    login?.enabled ? passkeys.block : null,
+    singleSignOn.block,
     {
       kind: "section",
       id: "access",
@@ -1106,8 +1127,6 @@ function SecurityPanelBody({
       kind: "table",
       id: "keys",
       title: t("next.security.apiKeys"),
-      noteIsHelp: true,
-      note: t("next.security.keysNote"),
       touchCards: true,
       columns: "minmax(0, 1fr) 160px 150px 150px 92px",
       headers: [
@@ -1188,6 +1207,7 @@ function SecurityPanelBody({
         ],
       })),
     },
+    connectedApps.block,
   ];
 
   const banner = (text: string, color: string, tone: string) => (
@@ -1201,6 +1221,18 @@ function SecurityPanelBody({
 
   return (
     <>
+      {oneTimeCodes.problem
+        ? banner(oneTimeCodes.problem, WV.error, "text-wv-error-text")
+        : null}
+      {passkeys.problem
+        ? banner(passkeys.problem, WV.error, "text-wv-error-text")
+        : null}
+      {singleSignOn.problem
+        ? banner(singleSignOn.problem, WV.error, "text-wv-error-text")
+        : null}
+      {connectedApps.problem
+        ? banner(connectedApps.problem, WV.error, "text-wv-error-text")
+        : null}
       {authenticated && !network.rememberedPolicyValid
         ? banner(
             t("next.security.policyInvalid"),
@@ -1319,6 +1351,7 @@ function SecurityPanelBody({
               {
                 id: "next",
                 label: t("next.security.newPassword"),
+                warning: t("next.security.newPasswordWarning"),
                 control: {
                   kind: "text",
                   type: "password",
@@ -1352,7 +1385,6 @@ function SecurityPanelBody({
         open={keyOpen}
         testId={testIds.dialog("key-new")}
         title={t("next.security.newKey")}
-        note={t("next.security.newKeyNote")}
         error={keyError}
         busy={busy}
         saveLabel={t("next.security.createKey")}
@@ -1377,7 +1409,6 @@ function SecurityPanelBody({
               {
                 id: "scope",
                 label: t("next.security.scope"),
-                help: t("next.security.scopeHelp"),
                 control: {
                   kind: "select",
                   value: keyForm.scope,
@@ -1407,12 +1438,14 @@ function SecurityPanelBody({
         onDismiss={() => setCreatedKey(null)}
         footer={
           <>
-            <SecondaryButton
-              icon={copied === "copied" ? "copied" : "copy"}
-              onClick={() => void copyCreatedKey()}
-            >
-              {copyLabel}
-            </SecondaryButton>
+            {onTv() ? null : (
+              <SecondaryButton
+                icon={copied === "copied" ? "copied" : "copy"}
+                onClick={() => void copyCreatedKey()}
+              >
+                {copyLabel}
+              </SecondaryButton>
+            )}
             <PrimaryButton
               onClick={() => setCreatedKey(null)}
               testId={settingsIds.keyCreatedDone}
@@ -1437,15 +1470,20 @@ function SecurityPanelBody({
               secret
               className="w-full pr-10"
             />
-            <button
-              type="button"
-              title={copyLabel}
-              aria-label={copyLabel}
-              onClick={() => void copyCreatedKey()}
-              className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center text-wv-dim hover:text-wv-fg"
-            >
-              <Icon name={copied === "copied" ? "copied" : "copy"} size={15} />
-            </button>
+            {onTv() ? null : (
+              <button
+                type="button"
+                title={copyLabel}
+                aria-label={copyLabel}
+                onClick={() => void copyCreatedKey()}
+                className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center text-wv-dim hover:text-wv-fg"
+              >
+                <Icon
+                  name={copied === "copied" ? "copied" : "copy"}
+                  size={15}
+                />
+              </button>
+            )}
           </div>
         </div>
       </Dialog>
@@ -1515,6 +1553,10 @@ function SecurityPanelBody({
         onDismiss={() => setRemoveKey(null)}
       />
 
+      {oneTimeCodes.dialogs}
+      {passkeys.dialogs}
+      {singleSignOn.dialogs}
+      {connectedApps.dialogs}
       {passwordCheck.dialog}
     </>
   );

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::persistence::WriteLabel;
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
@@ -546,7 +547,7 @@ async fn a_route_shows_where_it_listens_and_how_its_ports_are_mapped() {
         local_port: listen.port(),
         external_port: None,
         external_ip: None,
-        error: Some("ConflictInMappingEntry".into()),
+        error: Some(Unmapped::Refused(MappingRefused::Upnp(718))),
     };
     let mapped = PortMapped {
         transport: PortmapTransport::NatPmp,
@@ -605,6 +606,10 @@ async fn a_route_shows_where_it_listens_and_how_its_ports_are_mapped() {
 struct NoUdp;
 
 impl SocketFactory for NoUdp {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -666,7 +671,7 @@ async fn session_setup_failures_keep_the_cause_that_failed() {
                 use crate::persistence::sql_runtime::SqlRuntime;
                 let store = db.datastore();
                 db.run_sql_blocking(async move {
-                    SqlRuntime::run_in_transaction(&store, "missing_settings_fixture", |tx| {
+                    SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
                         Box::pin(async move {
                             tx.execute("DROP TABLE settings", &[]).await?;
                             Ok(())
@@ -716,8 +721,8 @@ async fn a_route_that_could_not_listen_shows_why() {
     assert_eq!(
         view.held
             .as_ref()
-            .and_then(|failure| failure.detail.as_deref()),
-        error.detail.as_deref()
+            .and_then(|failure| failure.detail.as_ref()),
+        error.detail.as_ref()
     );
     assert_eq!(error.reason, TorrentRouteReason::ListenPortBindFailed);
     assert!(error.message().contains("listen"), "{error:?}");
@@ -758,7 +763,8 @@ async fn a_session_that_cannot_open_is_logged_once_for_each_cause() {
     }
     let first = first.unwrap();
     assert_eq!(first.reason, TorrentRouteReason::SessionBuildFailed);
-    let detail = first.detail.clone().expect("the build failure has a cause");
+    let detail = first.message();
+    first.detail.expect("the build failure has a cause");
     let heard = lines.of("a route's session could not be opened");
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert!(heard[0].contains(&detail), "{heard:?}");
@@ -941,7 +947,7 @@ async fn a_route_whose_tunnel_has_no_handshake_names_its_hop() {
         TorrentRouteReason::LegOpenFailed,
         "{failure:?}"
     );
-    let detail = failure.detail.clone().unwrap();
+    let detail = failure.message();
     assert!(
         detail.starts_with("proxy 1: No handshake within 1 seconds."),
         "{detail}"
@@ -2067,8 +2073,10 @@ async fn webrtc_requires_route_datagrams_even_with_utp_off() {
     let rows = torrent.tracker_announces();
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        rows[0].not_used,
-        Some(weaver_torrent::tracker::TrackerUnused::NoDatagrams)
+        rows[0].unannounced,
+        Some(weaver_torrent::Unannounced::Rtc(
+            weaver_torrent::tracker::TrackerUnused::NoDatagrams
+        ))
     );
     assert_eq!(rows[0].fails, 0);
     assert!(rows[0].last.is_none() && rows[0].next_announce.is_none());
@@ -2377,6 +2385,7 @@ fn leg(kind: LegKind) -> OpenLeg {
         http,
         leg: None,
         tunnels: None,
+        sends: Arc::default(),
     }
 }
 
@@ -2650,14 +2659,15 @@ async fn a_route_that_goes_down_holds_closed_until_it_is_back() {
     let before = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
 
     sessions
-        .hold(&plan.key, RouteFailure::leg_down("link down".into()))
+        .hold(
+            &plan.key,
+            RouteFailure::leg_down(crate::proxies::LegDown::said("link down")),
+        )
         .await;
     before.cancellation_token().cancelled().await;
     let view = sessions.view(&plan.key).await.unwrap();
     assert_eq!(
-        view.held
-            .as_ref()
-            .and_then(|failure| failure.detail.as_deref()),
+        view.held.as_ref().map(RouteFailure::message).as_deref(),
         Some("link down")
     );
     assert_eq!(view.port, None);
@@ -2667,7 +2677,7 @@ async fn a_route_that_goes_down_holds_closed_until_it_is_back() {
     assert_eq!(
         sessions.session(&down, &IDENTITY.identity()).await.err(),
         Some(SessionError::RouteDown(RouteFailure::leg_down(
-            "link down".into()
+            crate::proxies::LegDown::said("link down")
         )))
     );
 
@@ -2813,6 +2823,10 @@ impl DatagramSocket for Logged {
 }
 
 impl SocketFactory for LoggedDht {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -3338,7 +3352,10 @@ async fn a_session_sends_stopped_only_while_its_leg_stands_and_its_route_is_up()
     // the next session's `started`.
     announced().await;
     sessions
-        .hold(&plan.key, RouteFailure::leg_down("down".into()))
+        .hold(
+            &plan.key,
+            RouteFailure::leg_down(crate::proxies::LegDown::said("down")),
+        )
         .await;
     sessions.closing.all_stopped().await;
 
@@ -3379,6 +3396,10 @@ struct Counted {
 }
 
 impl SocketFactory for Counted {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.sockets.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -3678,6 +3699,9 @@ async fn a_fetch_for_a_torrent_route_names_by_its_own_route() {
     // torrent route of its own.
     for id in 1..=3 {
         db.insert_category(&weaver_server_settings::categories::CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: true,
@@ -3808,6 +3832,9 @@ type Noted = (
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for Noting {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     async fn dial(
         &self,
         target: &weaver_tunnel::pipe::Target,

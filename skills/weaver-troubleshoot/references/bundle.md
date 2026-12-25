@@ -27,6 +27,8 @@ seconds apart.
 | `metrics.json` | `metrics`, `globalQueueState` |
 | `metrics-1.txt`, `metrics-2.txt` | Prometheus samples 10 s apart |
 | `server-health.json` | `serverHealth` |
+| `i2p-router.json` | Redacted `i2pRouterStatus` with router state, blocked reason, outbound-only status and aggregate counters when available. Excludes addresses, names, router identity and bootstrap URLs. |
+| `i2p-router-events.txt` | The last events (up to 512) of one running built-in router per role, under a `# Serving` or `# Discovering` heading, oldest first, one per line as `<Unix ms> <event>`. Events name no router, destination or tunnel. Empty when no built-in router runs. |
 | `queue.json` | Queue snapshot, up to 2000 jobs |
 | `servers.json` | News server settings |
 | `settings.json` | Settings |
@@ -35,7 +37,7 @@ seconds apart.
 | `pipeline-internals.json`, `pipeline-turn-phases.json` | Pipeline internals |
 | `database.json` | Database facts |
 | `nzb-reports.json` | Per-job NZB reports |
-| `host.json` | OS, architecture, deployment, cores, CPU and memory limits, storage per role (`data`, `intermediate`, `complete`): class, filesystem, total, used, free, capacity caveat, error |
+| `host.json` | OS, architecture, deployment, cores, CPU and memory limits, storage per role (`data`, `intermediate`, `complete`): class, filesystem, total, used, free, capacity caveat, error. Linux adds `send_buffer_limits`: `wmem_max` and `tcp_wmem` in bytes, or `not_readable` |
 | log files | Weaver's log files under their own names, rotated `.gz` included; each kept to its last 32 MiB; an oversized `.gz` is left out |
 | `config/config-N.toml` | Each TOML file in the data folder, redacted; one that cannot be parsed is left out |
 
@@ -73,10 +75,10 @@ Always on; cannot be turned off.
    `key`, `token` or `username`.
 2. **Stand-ins.** Every member but `nzb-reports.json`, the logs included,
    replaces names with stable stand-ins: news servers, proxies, network
-   routes, schedules, jobs and their files, categories, metadata, folders and
-   the host. Sizes, counts, timings, ports, states, error kinds and versions
-   are kept. Names come from the 2,000 newest history jobs and the live
-   state.
+   routes, schedules, scripts, rules, feeds, webhooks, jobs and their files,
+   categories, metadata, folders and the host. Sizes, counts, timings, ports,
+   states, error kinds and versions are kept. Names come from the 2,000 newest
+   history jobs and the live state.
 
 The same stand-in means the same thing across members, so a job can be
 followed from `queue.json` to the logs. For real names, ask the operator or
@@ -129,5 +131,6 @@ A result is capped at 32 KiB (`MCP_RESULT_TOO_LARGE`).
 | Server unreachable | `server-health.json`, `service-log.txt`, log files |
 | Disk full | `host.json` storage, `system-info.json` |
 | Torrent not connecting | `service-log.txt`, log files, `settings.json` |
+| Slow torrent upload over TCP | `metrics-1.txt`, `metrics-2.txt`: `weaver_torrent_tcp_send_seconds_total` per route (`send_buffer` against `busy`; Linux only), `weaver_torrent_tcp_send_buffer_sockets_total` (`capped`: the host grants less than `tcpSendBufferBytes` asks), `weaver_torrent_tcp_send_buffer_asked_bytes`, `weaver_torrent_tcp_send_buffer_granted_bytes`; `host.json` `send_buffer_limits` |
 
 Never `cat` a member. Count, filter and cap with jq or `log-search.sh`.

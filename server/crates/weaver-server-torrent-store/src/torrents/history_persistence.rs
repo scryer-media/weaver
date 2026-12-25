@@ -2,19 +2,24 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 
+use super::file_paths::{UnpackedPathRows, add_unpacked_tx, hold_paths_tx, name_under};
 use super::model::HistoryEnd;
 use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column_tx};
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among, outputs_among};
+use super::service::resolved;
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
+use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_disk::store::Location;
 use weaver_server_history::history::persistence::{
     delete_by_job_tx, insert_copied_job_histories_tx, unique_runs,
 };
 use weaver_server_history::history::record::JobHistoryRow;
+use weaver_server_jobs::jobs::job_failure::StoredFailureCause;
 use weaver_server_jobs::jobs::model::CopiedHistoryStatus;
 
 pub trait TorrentsPersistenceMarkTorrentRetiringInternalQueries {
@@ -29,38 +34,30 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
     // A removal's mark, before anything of the torrent goes: the flag that
     // it is leaving, and whether its files go with it (`delete_files`). A
     // stop from then on brings it back retiring, never live, and the next
-    // start finishes the removal from its row. One small UPDATE.
+    // start finishes the removal from its row.
     fn mark_torrent_retiring(&self, job_id: JobId, delete_files: bool) -> Result<(), StateError> {
-        #[cfg(any(test, feature = "test-support"))]
-        match MARK_REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => return Err(StateError::OutOfSpace("database or disk is full".into())),
-            2 => return Err(StateError::Database("the mark was refused".into())),
-            _ => {}
-        }
-        let args = vec![
-            SqlArg::Text(RetiringMark::of(delete_files).as_str().to_owned()),
-            SqlArg::I64(stored(job_id.0)?),
-        ];
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking(async move {
-            SqlRuntime::execute(
-                datastore.write_exec(),
-                "UPDATE torrents SET retiring = {} WHERE job_id = {}",
-                &args,
-            )
-            .await?;
-            Ok(())
-        })
+        self.mark_torrents_retiring(&[(job_id, delete_files)])
     }
 
     // The removal marks of a batch of torrents (`mark_torrent_retiring`),
-    // in one transaction of few statements.
+    // in one transaction of few statements. A torrent whose files go with it
+    // has what unpacking placed for it among the path rows from here, so
+    // until it is gone no torrent comes to list any file it is about to
+    // delete (`file_paths::leaving_tx`); who listed one before the mark is
+    // read after it.
     fn mark_torrents_retiring(&self, marks: &[(JobId, bool)]) -> Result<(), StateError> {
         #[cfg(any(test, feature = "test-support"))]
-        match MARK_REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => return Err(StateError::OutOfSpace("database or disk is full".into())),
-            2 => return Err(StateError::Database("the mark was refused".into())),
-            _ => {}
+        match *MARK_REFUSED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(MarkRefusal::NoRoom) => {
+                return Err(StateError::OutOfSpace("database or disk is full".into()));
+            }
+            Some(MarkRefusal::Failed) => {
+                return Err(StateError::Database("the mark was refused".into()));
+            }
+            None => {}
         }
         if marks.is_empty() {
             return Ok(());
@@ -74,12 +71,23 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                 ))
             })
             .collect::<Result<Vec<_>, StateError>>()?;
-        let rows = std::sync::Arc::new(rows);
+        let going: Vec<i64> = marks
+            .iter()
+            .filter(|(_, delete_files)| *delete_files)
+            .map(|(job_id, _)| stored(job_id.0))
+            .collect::<Result<_, _>>()?;
+        let unpacked = self.unpacked_rows(&going)?;
+        let rows = std::sync::Arc::new((rows, unpacked));
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "mark_torrents_retiring", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::MarkTorrentsRetiring, |tx| {
                 let rows = std::sync::Arc::clone(&rows);
-                Box::pin(async move { update_column_tx(tx, "retiring", &rows).await })
+                Box::pin(async move {
+                    let (marks, unpacked) = &*rows;
+                    hold_paths_tx(tx).await?;
+                    update_column_tx(tx, "retiring", marks).await?;
+                    add_unpacked_tx(tx, unpacked).await
+                })
             })
             .await
         })
@@ -125,9 +133,11 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT t.job_id, t.retiring, t.name, t.custom_name, t.infohash_v1, t.infohash_v2, \
-                        t.storage_dir, t.files_dir, t.adopted, t.added_at_ms, \
+                        t.storage_dir, t.files_dir, t.added_at_ms, \
+                        CASE WHEN t.move_to IS NOT NULL THEN t.save_path END AS download_dir, \
                         t.completed_at_ms, h.status AS had_status, \
-                        h.error_message AS had_error, h.total_bytes AS had_total, \
+                        h.error_message AS had_error, \
+                        h.failure_cause AS had_cause, h.total_bytes AS had_total, \
                         h.downloaded_bytes AS had_downloaded, h.category AS had_category \
                    FROM torrents t LEFT JOIN job_history h ON h.job_id = t.job_id \
                   WHERE t.retiring IS NOT NULL",
@@ -136,7 +146,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             .await?;
             let ids = rows
                 .iter()
-                .map(|row| count(row, "job_id"))
+                .map(|row| count(row, TorrentColumn::JobId))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut metainfo = HashMap::new();
             let mut outputs: HashMap<JobId, Vec<String>> = HashMap::new();
@@ -235,7 +245,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries 
         let rows = rows.to_vec();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "archive_retiring_torrents", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ArchiveRetiringTorrents, |tx| {
                 let rows = rows.clone();
                 Box::pin(async move {
                     for run in unique_runs(&rows, |(job_id, ..)| *job_id) {
@@ -276,9 +286,19 @@ pub static RETIRING_REFUSED: std::sync::Mutex<Vec<JobId>> = std::sync::Mutex::ne
 pub static HISTORIES_REFUSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-// Test seam: a removal's mark is refused, 1 for want of room, 2 otherwise.
+// Why the seam below refuses a removal's mark.
 #[cfg(any(test, feature = "test-support"))]
-pub static MARK_REFUSED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkRefusal {
+    // The database's disk has no room for it.
+    NoRoom,
+    // The write failed in another way.
+    Failed,
+}
+
+// Test seam: a removal's mark is refused.
+#[cfg(any(test, feature = "test-support"))]
+pub static MARK_REFUSED: std::sync::Mutex<Option<MarkRefusal>> = std::sync::Mutex::new(None);
 
 // Test seam: the retiring torrents do not read.
 #[cfg(any(test, feature = "test-support"))]
@@ -302,11 +322,13 @@ pub struct RetiringRow {
     pub(crate) metainfo: Option<Vec<u8>>,
     pub(crate) storage_dir: Option<String>,
     pub(crate) files_dir: Option<String>,
+    // The folder it downloads in before it moves under its save path: set
+    // only while a move is owed.
+    pub(crate) download_dir: Option<String>,
     pub(crate) outputs: Vec<String>,
     // The names its renamed files go by, by file: its files are removed
     // under those.
     pub(crate) renamed: super::model::Renamed,
-    pub adopted: Option<super::model::Adopted>,
     // Its history row as its torrents row gives it, kept from the one its
     // job has where there is one (a failed finish's status and why).
     pub(crate) history: JobHistoryRow,
@@ -328,7 +350,7 @@ fn retiring_row(
     renamed: super::model::Renamed,
     key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
 ) -> Result<RetiringRow, StateError> {
-    let job_id = JobId(count(row, "job_id")?);
+    let job_id = JobId(count(row, TorrentColumn::JobId)?);
     let completed = row.opt_i64("completed_at_ms")?;
     let added = row.i64("added_at_ms")?;
     let hash = row
@@ -349,7 +371,10 @@ fn retiring_row(
         .into(),
     };
     let storage_dir = row.opt_text("storage_dir")?;
+    let files_dir = row.opt_text("files_dir")?;
     let history = JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id: job_id.0,
         job_hash: hash,
         // The name it was shown by.
@@ -357,7 +382,10 @@ fn retiring_row(
             Some(name) => name,
             None => row.text("name")?,
         },
-        status: status.as_str().to_owned(),
+        status: status.recorded(),
+        failure_cause: row
+            .opt_text("had_cause")?
+            .map(StoredFailureCause::of_stored),
         error_message: if had_row {
             row.opt_text("had_error")?
         } else {
@@ -374,7 +402,8 @@ fn retiring_row(
         failed_bytes: 0,
         health: 1000,
         category: row.opt_text("had_category")?,
-        output_dir: storage_dir.clone(),
+        // Its own folder, or where its files are when it has none.
+        output_dir: storage_dir.clone().or_else(|| files_dir.clone()),
         nzb_path: None,
         created_at: added / 1000,
         completed_at: completed.unwrap_or(added) / 1000,
@@ -397,15 +426,10 @@ fn retiring_row(
                 }
             }),
         storage_dir,
-        files_dir: row.opt_text("files_dir")?,
+        files_dir,
+        download_dir: row.opt_text("download_dir")?,
         outputs,
         renamed,
-        // Never written: what was there before is not known, and the
-        // start's delete takes none of the torrent's files.
-        adopted: match row.opt_text("adopted")? {
-            Some(text) => serde_json::from_str(&text).ok(),
-            None => None,
-        },
         history,
         status,
     })
@@ -593,7 +617,7 @@ impl TorrentsPersistenceJobHistoryFilesInternalQueries for SqlDatabase {
                 .await?;
                 for row in rows {
                     files
-                        .entry(JobId(count(&row, "job_id")?))
+                        .entry(JobId(count(&row, TorrentColumn::JobId)?))
                         .or_default()
                         .push(HistoryFile {
                             path: row.text("path")?,
@@ -606,16 +630,38 @@ impl TorrentsPersistenceJobHistoryFilesInternalQueries for SqlDatabase {
     }
 }
 
+// What a torrent job's history row lists: its files, and the folder it says
+// they were in as it ended, kept only of one that ended complete.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryList {
+    pub files: Vec<HistoryFile>,
+    pub root: Option<Location>,
+}
+
+// The folder a finished torrent's files are in.
+const HISTORY_FILES_ROOT: &str = "SELECT COALESCE(completed_files_root, output_dir) AS root \
+      FROM job_history WHERE job_id = {}";
+
+// Whether a finished torrent's list has a file at one of a path's
+// spellings. What it lists whole is a folder of its own, no file of it.
+pub const HISTORY_FILE_AT_SQL: &str = "SELECT path FROM job_history_files \
+      WHERE job_id = {} AND path IN ({}, {}, {}, {}) AND whole = {} LIMIT 1";
+
 pub trait TorrentsPersistenceTorrentHistoryListsInternalQueries {
     fn torrent_history_lists(
         &self,
         job_ids: &[JobId],
-    ) -> Result<std::collections::BTreeMap<JobId, Vec<HistoryFile>>, StateError>;
+    ) -> Result<std::collections::BTreeMap<JobId, HistoryList>, StateError>;
     fn history_job_is_torrent(&self, job_id: JobId) -> Result<bool, StateError>;
     fn listed_history_dirs(
         &self,
-        dirs: &[(JobId, PathBuf)],
-    ) -> Result<std::collections::HashSet<PathBuf>, StateError>;
+        dirs: &[(JobId, Location)],
+    ) -> Result<std::collections::HashSet<Location>, StateError>;
+    fn history_file_named(
+        &self,
+        job_id: JobId,
+        requested: &str,
+    ) -> Result<Option<(Location, String)>, StateError>;
 }
 
 impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
@@ -627,8 +673,12 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     fn torrent_history_lists(
         &self,
         job_ids: &[JobId],
-    ) -> Result<std::collections::BTreeMap<JobId, Vec<HistoryFile>>, StateError> {
-        let mut lists = self.job_history_files(job_ids)?;
+    ) -> Result<std::collections::BTreeMap<JobId, HistoryList>, StateError> {
+        let mut lists: std::collections::BTreeMap<JobId, HistoryList> = self
+            .job_history_files(job_ids)?
+            .into_iter()
+            .map(|(job_id, files)| (job_id, HistoryList { files, root: None }))
+            .collect();
         if job_ids.is_empty() {
             return Ok(lists);
         }
@@ -636,30 +686,39 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         let ids = job_ids.iter().map(|id| id.0 as i64).collect::<Vec<_>>();
         let torrents = self.run_sql_blocking_read(async move {
             let mut torrents = Vec::new();
-            let rows_per =
-                weaver_server_db::persistence::sql_runtime::max_rows_for_engine(datastore.engine(), 1);
+            let rows_per = weaver_server_db::persistence::sql_runtime::max_rows_for_engine(
+                datastore.engine(),
+                1,
+            );
             for chunk in ids.chunks(rows_per) {
                 let placeholders = vec!["{}"; chunk.len()].join(", ");
                 let mut args = vec![SqlArg::Text(
-                    weaver_server_jobs::jobs::model::Protocol::Torrent.as_str().to_owned(),
+                    weaver_server_jobs::jobs::model::Protocol::Torrent
+                        .as_str()
+                        .to_owned(),
                 )];
                 args.extend(chunk.iter().copied().map(SqlArg::I64));
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
                     &format!(
-                        "SELECT job_id FROM job_history WHERE protocol = {{}} AND job_id IN ({placeholders})"
+                        "SELECT job_id, completed_files_root FROM job_history \
+                          WHERE protocol = {{}} AND job_id IN ({placeholders})"
                     ),
                     &args,
                 )
                 .await?;
                 for row in rows {
-                    torrents.push(JobId(count(&row, "job_id")?));
+                    let root = row.opt_text("completed_files_root")?;
+                    torrents.push((
+                        JobId(count(&row, TorrentColumn::JobId)?),
+                        root.as_deref().map(Location::from_text),
+                    ));
                 }
             }
             Ok(torrents)
         })?;
-        for job_id in torrents {
-            lists.entry(job_id).or_default();
+        for (job_id, root) in torrents {
+            lists.entry(job_id).or_default().root = root;
         }
         Ok(lists)
     }
@@ -687,6 +746,50 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         })
     }
 
+    // The folder a finished torrent's files are in, and the name there of
+    // the one `requested` names, when its history row lists it. One read of
+    // the row and one of its list, each by its key.
+    fn history_file_named(
+        &self,
+        job_id: JobId,
+        requested: &str,
+    ) -> Result<Option<(Location, String)>, StateError> {
+        let id = stored(job_id.0)?;
+        let datastore = self.datastore();
+        let root = self.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                HISTORY_FILES_ROOT,
+                &[SqlArg::I64(id)],
+            )
+            .await?
+            .map(|row| row.opt_text("root"))
+            .transpose()
+            .map(Option::flatten)
+        })?;
+        let Some(root) = root.as_deref().map(Location::from_text) else {
+            return Ok(None);
+        };
+        let Some(name) = name_under(&root, requested) else {
+            return Ok(None);
+        };
+        // The list has each path as the torrent held it: under the folder as
+        // given or as the filesystem spells it, its parts joined either way.
+        let parts: PathBuf = name.split('/').collect();
+        let mut args = vec![SqlArg::I64(id)];
+        for dir in [root.clone(), resolved(&root)] {
+            for path in [dir.join(&parts), dir.join(Path::new(&name))] {
+                args.push(SqlArg::Text(path.into_text()));
+            }
+        }
+        args.push(SqlArg::Bool(false));
+        let datastore = self.datastore();
+        let listed = self.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(datastore.read_exec(), HISTORY_FILE_AT_SQL, &args).await
+        })?;
+        Ok(listed.map(|_| (root, name)))
+    }
+
     // Which of `dirs`, each with the job whose marker it carries, that job's
     // history row lists: a torrent's kept unpacking folder, recorded as an
     // NZB job's working folder is, which a start-up sweep leaves for an
@@ -694,14 +797,14 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     // the list's key.
     fn listed_history_dirs(
         &self,
-        dirs: &[(JobId, PathBuf)],
-    ) -> Result<std::collections::HashSet<PathBuf>, StateError> {
+        dirs: &[(JobId, Location)],
+    ) -> Result<std::collections::HashSet<Location>, StateError> {
         if dirs.is_empty() {
             return Ok(Default::default());
         }
         let pairs = dirs
             .iter()
-            .map(|(job_id, dir)| Ok((stored(job_id.0)?, dir.to_string_lossy().into_owned())))
+            .map(|(job_id, dir)| Ok((stored(job_id.0)?, dir.to_string())))
             .collect::<Result<Vec<_>, StateError>>()?;
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
@@ -723,7 +826,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                 )
                 .await?;
                 for row in rows {
-                    listed.insert(PathBuf::from(row.text("path")?));
+                    listed.insert(Location::from_text(&row.text("path")?));
                 }
             }
             Ok(listed)

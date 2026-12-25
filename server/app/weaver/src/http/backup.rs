@@ -21,9 +21,12 @@ use weaver_server_api::{
 use weaver_server_core::Database;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_disk::store::{Disk, DiskFile, DiskStream, Location, OpenMode};
+
+use weaver_server_api::refusal_code::RefusalCode;
 
 struct BackupDownload {
-    file: tokio::fs::File,
+    file: DiskStream,
     _temporary_directory: Option<tempfile::TempDir>,
 }
 
@@ -146,14 +149,11 @@ pub(super) async fn backup_status_handler(
 // administrator's password check is due.
 fn backup_auth_error(refused: super::Refused, headers: &HeaderMap) -> Response {
     if refused == super::Refused::Caller(StatusCode::PRECONDITION_REQUIRED) {
-        return (
+        return super::coded_error_response(
             StatusCode::PRECONDITION_REQUIRED,
-            Json(serde_json::json!({
-                "error": "recent password verification required",
-                "code": "REAUTH_REQUIRED",
-            })),
-        )
-            .into_response();
+            RefusalCode::ReauthRequired,
+            "recent password verification required",
+        );
     }
     super::refusal_response(refused, headers)
 }
@@ -177,7 +177,10 @@ pub(super) async fn backup_export_handler(
     match backup.create_backup(body.password).await {
         Ok(artifact) => {
             let (filename, path, temporary_directory) = artifact.into_parts();
-            match tokio::fs::File::open(path).await {
+            match Disk::local()
+                .open(Location::local(path), OpenMode::Read)
+                .await
+            {
                 Ok(file) => (
                     [
                         (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -187,7 +190,7 @@ pub(super) async fn backup_export_handler(
                         ),
                     ],
                     Body::from_stream(ReaderStream::new(BackupDownload {
-                        file,
+                        file: file.stream(),
                         _temporary_directory: temporary_directory,
                     })),
                 )
@@ -257,14 +260,17 @@ pub(super) async fn backup_download_handler(
     } {
         return super::coded_error_response(
             StatusCode::FORBIDDEN,
-            super::graphql::refusal::FORBIDDEN,
+            RefusalCode::Forbidden,
             "a valid backup download token is required",
         );
     }
     match backup.backup_artifact(&filename).await {
         Ok(artifact) => {
             let (filename, path, temporary_directory) = artifact.into_parts();
-            match tokio::fs::File::open(path).await {
+            match Disk::local()
+                .open(Location::local(path), OpenMode::Read)
+                .await
+            {
                 Ok(file) => (
                     [
                         (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -275,7 +281,7 @@ pub(super) async fn backup_download_handler(
                         (header::CACHE_CONTROL, "no-store".into()),
                     ],
                     Body::from_stream(ReaderStream::new(BackupDownload {
-                        file,
+                        file: file.stream(),
                         _temporary_directory: temporary_directory,
                     })),
                 )
@@ -336,6 +342,7 @@ pub(super) async fn backup_inspect_handler(
         api_key_cache: api_key_cache.clone(),
         session_token: super::SessionToken(session_token.clone()),
         security: Arc::new(security.clone()),
+        oauth: Default::default(),
     };
     if let Err(refused) = super::auth::require_fresh_admin(
         &request_auth,
@@ -401,6 +408,7 @@ pub(super) async fn backup_restore_handler(
         api_key_cache: api_key_cache.clone(),
         session_token: super::SessionToken(session_token.clone()),
         security: Arc::new(security.clone()),
+        oauth: Default::default(),
     };
     if let Err(refused) = super::auth::require_fresh_admin(
         &request_auth,
@@ -536,12 +544,36 @@ async fn drain_field_limited(
     Ok(())
 }
 
+// How much of an uploaded backup is gathered before it is written, so its
+// chunks do not each wait for a thread that may block.
+const BACKUP_UPLOAD_WRITE_BYTES: usize = 1024 * 1024;
+
+// `gathered` written after the `written` bytes before it, and given back
+// empty for the next.
+async fn write_gathered(
+    dest: &Arc<DiskFile>,
+    written: &mut u64,
+    mut gathered: Vec<u8>,
+) -> Result<Vec<u8>, (StatusCode, String)> {
+    if gathered.is_empty() {
+        return Ok(gathered);
+    }
+    let (dest, at) = (Arc::clone(dest), *written);
+    *written += gathered.len() as u64;
+    Disk::local()
+        .run(move |_| {
+            dest.write_all_at(at, &gathered)?;
+            gathered.clear();
+            Ok(gathered)
+        })
+        .await
+        .map_err(super::internal_upload_err)
+}
+
 async fn parse_backup_upload(
     mut multipart: Multipart,
     upload_limit_bytes: u64,
 ) -> Result<ParsedBackupUpload, (StatusCode, String)> {
-    use tokio::io::AsyncWriteExt;
-
     let temp_dir = weaver_server_core::operations::backup::create_backup_temp_dir()
         .map_err(super::internal_upload_err)?;
     let file_path = temp_dir.path().join("upload.bin");
@@ -570,17 +602,22 @@ async fn parse_backup_upload(
                     ));
                 }
                 saw_file = true;
-                let mut dest = tokio::fs::File::create(&file_path)
+                let dest = Disk::local()
+                    .open(Location::local(file_path.as_path()), OpenMode::Replace)
                     .await
                     .map_err(super::internal_upload_err)?;
+                let dest = Arc::new(dest);
+                let mut written = 0;
+                let mut gathered = Vec::with_capacity(BACKUP_UPLOAD_WRITE_BYTES);
                 let mut field = field;
                 while let Some(chunk) = field.chunk().await.map_err(multipart_error_response)? {
                     file_limiter.consume(chunk.len())?;
-                    dest.write_all(&chunk)
-                        .await
-                        .map_err(super::internal_upload_err)?;
+                    if gathered.len() + chunk.len() > BACKUP_UPLOAD_WRITE_BYTES {
+                        gathered = write_gathered(&dest, &mut written, gathered).await?;
+                    }
+                    gathered.extend_from_slice(&chunk);
                 }
-                dest.flush().await.map_err(super::internal_upload_err)?;
+                write_gathered(&dest, &mut written, gathered).await?;
             }
             "password" => {
                 password = Some(read_text_field_limited(field, &mut metadata_limiter).await?);
@@ -635,7 +672,11 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("backup.enc");
             std::fs::write(&path, b"encrypted backup").unwrap();
-            let file = tokio::fs::File::open(&path).await.unwrap();
+            let file = Disk::local()
+                .open(Location::local(path.as_path()), OpenMode::Read)
+                .await
+                .unwrap()
+                .stream();
             let body =
                 Body::from_stream(tokio_util::io::ReaderStream::new(super::BackupDownload {
                     file,
@@ -703,6 +744,45 @@ mod tests {
         let upload = parse_backup_upload(multipart, 5).await.unwrap();
         assert_eq!(std::fs::read(upload.file_path).unwrap(), b"abcde");
         assert_eq!(upload.password.as_deref(), Some("secret"));
+    }
+
+    // Chunks of any size, one of them more than is gathered at once, land in
+    // the file in order.
+    #[tokio::test]
+    async fn a_backup_uploaded_in_many_chunks_is_written_whole() {
+        let bytes: Vec<u8> = (0..BACKUP_UPLOAD_WRITE_BYTES * 7 / 4)
+            .map(|at| (at % 251) as u8)
+            .collect();
+        let boundary = "weaver-test-boundary";
+        let mut body = Vec::new();
+        push_part(&mut body, boundary, "file", &bytes);
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        let mut body = bytes::Bytes::from(body);
+        let mut chunks = Vec::new();
+        for size in [
+            BACKUP_UPLOAD_WRITE_BYTES / 3,
+            1,
+            BACKUP_UPLOAD_WRITE_BYTES + 5,
+            4096,
+        ] {
+            chunks.push(Ok::<_, std::io::Error>(body.split_to(size)));
+        }
+        chunks.push(Ok(body));
+        let request = Request::builder()
+            .method("POST")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from_stream(
+                async_graphql::futures_util::stream::iter(chunks),
+            ))
+            .unwrap();
+        let multipart = Multipart::from_request(request, &()).await.unwrap();
+
+        let upload = parse_backup_upload(multipart, u64::MAX).await.unwrap();
+
+        assert!(std::fs::read(upload.file_path).unwrap() == bytes);
     }
 
     #[tokio::test]

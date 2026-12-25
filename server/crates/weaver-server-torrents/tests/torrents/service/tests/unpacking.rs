@@ -5,6 +5,7 @@ use super::*;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
+use crate::pipeline::graph::status::{Delivery, Failure, Shortfall};
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::SettingsArchivePasswordsQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -209,6 +210,7 @@ async fn unpacks_beside_and_seeds(
         }
         storage.on_piece_completed(index).unwrap();
     }
+    session_counted(&rig.service, job_id, 0..layout.piece_count()).await;
     // Every settle publishes what it did, completion among it.
     published
         .wait_for(|_| {
@@ -358,7 +360,12 @@ async fn an_unwanted_unpacked_file_is_deleted_under_the_delete_action_and_said_o
 // it. A delivery in part or a file not placed wins over either.
 #[tokio::test]
 async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
-    use crate::torrents::service::placing_end;
+    use crate::torrents::service::{PlaceFault, Unplaced, placing_end};
+    use crate::torrents::tee::NotRemoved;
+    let kept = || NotRemoved {
+        name: "small.txt".into(),
+        source: std::io::Error::other("busy"),
+    };
     let removed = placing_end(true, None, None, Ok(vec!["small.txt".to_owned()]));
     assert_eq!(
         removed,
@@ -368,25 +375,42 @@ async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
             "removed for an unwanted extension: small.txt".into()
         )
     );
-    let not_removed = placing_end(true, None, None, Err("could not remove small.txt".into()));
+    let not_removed = placing_end(true, None, None, Err(kept()));
     assert_eq!(
         not_removed,
         UnpackEnd::short(
             true,
             UnpackCause::UnwantedNotRemoved,
-            "could not remove small.txt".into()
+            "could not remove small.txt, which has an unwanted extension: busy".into()
         )
     );
     assert_eq!(
         placing_end(true, None, None, Ok(Vec::new())),
         UnpackEnd::whole()
     );
+    let (failure, delivery) = (
+        Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::FirstArticles {
+            missing: 9,
+            total: 10,
+        }),
+        Delivery::default(),
+    );
+    let part = Shortfall::Failed(&failure, &delivery);
     assert_eq!(
-        placing_end(true, None, Some("in part".into()), Ok(vec!["a.txt".into()])).cause,
+        placing_end(true, None, Some(part), Ok(vec!["a.txt".into()])).cause,
         Some(UnpackCause::DeliveredInPart)
     );
     assert_eq!(
-        placing_end(true, Some("not moved".into()), None, Err("x".into())).cause,
+        placing_end(
+            true,
+            Some(Unplaced {
+                work: Location::local("work"),
+                fault: PlaceFault::RowUnanswered,
+            }),
+            None,
+            Err(kept())
+        )
+        .cause,
         Some(UnpackCause::NotPlaced)
     );
 
@@ -450,7 +474,7 @@ async fn unpacked_files_that_cannot_be_placed_are_kept_and_said_on_the_unpacking
         .unwrap();
     let work = rig.service.unpacking_dir(job_id);
     let whole: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.to_vec()).collect();
-    let mut dir = PathBuf::new();
+    let mut dir = Location::local("");
     fetch_pieces(&rig.service, job_id, &whole, None, |torrent| {
         dir = torrent.store.as_ref().unwrap().files().dir();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -490,7 +514,7 @@ async fn unpacked_files_that_cannot_be_placed_are_kept_and_said_on_the_unpacking
     assert!(!work.exists());
     assert!(!dir.join("sample.mkv").exists());
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "complete");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Complete);
     again.stop().await;
 }
 
@@ -843,6 +867,7 @@ async fn an_archive_and_a_plain_file_under_one_recovery_set_unpack_and_complete(
         }
         storage.on_piece_completed(index).unwrap();
     }
+    session_counted(&rig.service, job_id, 0..layout.piece_count()).await;
     published
         .wait_for(|_| {
             rig.db.get_job_history(job_id.0).unwrap().is_some()
@@ -898,7 +923,7 @@ async fn feed(
         layout.piece_length() as u32,
     )
     .unwrap();
-    for piece in pieces {
+    for piece in pieces.clone() {
         let range = layout.piece_range(piece);
         let index = lengths.try_validate_piece_index(piece).unwrap();
         assert!(storage.reserve_piece(index, &Arc::default()));
@@ -914,6 +939,7 @@ async fn feed(
         }
         storage.on_piece_completed(index).unwrap();
     }
+    session_counted(service, job_id, pieces).await;
 }
 
 // A torrent part delivered when the server stops takes its unpacking back
@@ -1766,7 +1792,7 @@ async fn ignored_volume_fails(ignored: usize) {
     rig.service.pause(job_id).await.unwrap();
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.detail.clone()),
+        (view.state, view.detail_words()),
         (TorrentState::Paused, None)
     );
     assert_eq!(job_status(&view), JobStatus::Paused);

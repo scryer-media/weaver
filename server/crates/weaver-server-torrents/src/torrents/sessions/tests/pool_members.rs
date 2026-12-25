@@ -158,6 +158,9 @@ fn on_pool_network(
         .unwrap();
     }
     db.insert_category(&CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         id: 1,
         name: "tv".into(),
@@ -399,7 +402,7 @@ async fn an_active_member_removed_fails_only_its_session() {
         .unwrap();
     assert_eq!(held.reason, TorrentRouteReason::LegRevoked);
     assert_eq!(
-        held.detail.as_deref(),
+        held.detail.as_ref().map(ToString::to_string).as_deref(),
         Some(format!("proxy 2 is no longer a member of pool {}", pool.id).as_str())
     );
     drop(two);
@@ -456,7 +459,7 @@ async fn an_active_member_edited_reopens_only_its_session() {
         .held
         .unwrap();
     assert_eq!(
-        held.detail.as_deref(),
+        held.detail.as_ref().map(ToString::to_string).as_deref(),
         Some(format!("proxy 2 changed in pool {}", pool.id).as_str())
     );
 
@@ -671,7 +674,10 @@ async fn a_member_whose_tunnel_cannot_open_is_passed_over_after_repeated_failure
         .iter()
         .find(|candidate| candidate.candidate == 1)
         .unwrap();
-    assert_eq!(one.state, "SUSPECT");
+    assert_eq!(
+        one.state,
+        weaver_nntp::candidate_plan::CandidateState::Suspect
+    );
     assert_eq!(one.failures, 2);
 
     sessions.session(&plan, &IDENTITY.identity()).await.unwrap();

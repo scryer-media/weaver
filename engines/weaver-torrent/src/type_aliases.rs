@@ -22,7 +22,8 @@ pub(crate) type PeerStream = BoxStream<'static, (PeerHandle, PeerSourceFlag)>;
 /// Who named a peer: one of libtorrent's `peer_source_flags_t`
 /// (`peer_info::tracker`, `dht`, `pex`, `lsd`, `resume_data`, `incoming`),
 /// which `torrent::add_peer` and `peer_list::update_peer` take with each
-/// naming.
+/// naming, or the operator, who named it by hand (libtorrent
+/// `torrent_handle::connect_peer`, whose source is none of those).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum PeerSourceFlag {
     /// A tracker's announce reply.
@@ -39,16 +40,19 @@ pub enum PeerSourceFlag {
     ResumeData,
     /// The peer connected to us.
     Incoming,
+    /// The operator, by hand, while the torrent runs.
+    Operator,
 }
 
 impl PeerSourceFlag {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Tracker,
         Self::Dht,
         Self::Pex,
         Self::Lsd,
         Self::ResumeData,
         Self::Incoming,
+        Self::Operator,
     ];
 
     fn bit(self) -> u8 {
@@ -105,6 +109,9 @@ pub(crate) struct PeerSource {
 }
 pub type FileInfos = Vec<FileInfo>;
 pub(crate) type FileStorage = Box<dyn TorrentStorage>;
+/// The storage of a torrent whose files were checked: shared, so it is told
+/// what became of a piece with no lock of the torrent held.
+pub(crate) type SharedStorage = std::sync::Arc<dyn TorrentStorage>;
 
 pub type BoxAsyncReadVectored = Box<dyn AsyncReadVectored + Unpin + Send + 'static>;
 pub type BoxAsyncWrite = Box<dyn AsyncWrite + Unpin + Send + 'static>;

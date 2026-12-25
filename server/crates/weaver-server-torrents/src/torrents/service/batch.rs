@@ -5,11 +5,13 @@
 //! the batch changes, one pass of the queue and one publish, ending where
 //! the same actions taken one at a time end.
 
+use super::cause::InvalidCause;
 use super::disk_room::DiskHeld;
+use super::fault::Shared;
 use super::intake::Resolving;
 use super::retire::Shown;
 use super::scripts::{Ending, StoppedSeeding};
-use super::{ActionError, Asked, TorrentService, locked, state_error};
+use super::{ActionError, Asked, StateFault, TorrentService, locked, state_error};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget};
@@ -20,12 +22,15 @@ use crate::torrents::persistence::TorrentSettingRows;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+use crate::torrents::shared::Kept;
 use crate::torrents::{KeptIntent, TorrentIntent};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 use weaver_server_settings::categories::model::resolve_category_config;
 
-pub(super) type Outcome = BTreeMap<JobId, Result<(), ActionError>>;
+/// What came of each torrent a request named.
+pub type Outcome = BTreeMap<JobId, Result<(), ActionError>>;
 
 /// How many removed torrents a batch takes out before it writes their
 /// history rows, in one transaction, and lets them go. It bounds how long
@@ -69,16 +74,15 @@ impl TorrentSetting {
                     .flatten()
                     .find(|limit| i64::try_from(*limit).is_err())
                 {
-                    return Err(ActionError::Invalid(format!(
-                        "a limit of {limit} bytes a second is past the largest, {}",
-                        i64::MAX
-                    )));
+                    return Err(ActionError::Invalid(InvalidCause::RateLimit(limit)));
                 }
                 Ok(self)
             }
             Self::Policy(policy) => {
                 if let Some(policy) = &policy {
-                    policy.validate().map_err(ActionError::Invalid)?;
+                    policy
+                        .validate()
+                        .map_err(|why| ActionError::Invalid(InvalidCause::SeedingPolicy(why)))?;
                 }
                 Ok(Self::Policy(SeedingPolicy::kept(policy)))
             }
@@ -215,7 +219,7 @@ impl TorrentService {
             // other change of these torrents lands between it and theirs.
             let written = self.db(move |db| db.set_torrent_settings(&rows)).await;
             if let Err(error) = written {
-                return failed(outcome, &ids_of(&checked), &error);
+                return failed(outcome, &ids_of(&checked), error);
             }
             for (job_id, change) in checked {
                 let Some(torrent) = live.get_mut(&job_id) else {
@@ -324,7 +328,7 @@ impl TorrentService {
             // once these torrents are set, and `intend` takes their ledgers.
             drop(steps);
             if let Err(error) = written {
-                return failed(outcome, &present, &error);
+                return failed(outcome, &present, error);
             }
             for &job_id in &present {
                 let Some(torrent) = live.get_mut(&job_id) else {
@@ -382,7 +386,7 @@ impl TorrentService {
                 }
             }
             if let Err(error) = written {
-                return failed(outcome, &present, &error);
+                return failed(outcome, &present, error);
             }
             for &job_id in &present {
                 let Some(torrent) = live.get_mut(&job_id) else {
@@ -454,9 +458,7 @@ impl TorrentService {
             if update.name.is_some() || !matches!(update.password, FieldUpdate::Unchanged) {
                 outcome.insert(
                     job_id,
-                    Err(ActionError::Invalid(
-                        "a torrent keeps its name and has no password".into(),
-                    )),
+                    Err(ActionError::Invalid(InvalidCause::KeepsItsName)),
                 );
                 continue;
             }
@@ -482,7 +484,9 @@ impl TorrentService {
                         None => {
                             outcome.insert(
                                 job_id,
-                                Err(ActionError::Invalid(format!("no category {name}"))),
+                                Err(ActionError::Invalid(InvalidCause::NoCategory(
+                                    name.to_owned(),
+                                ))),
                             );
                             continue;
                         }
@@ -529,7 +533,7 @@ impl TorrentService {
                 .await
             {
                 let ids: Vec<JobId> = asked.iter().map(|(job_id, _, _)| *job_id).collect();
-                return failed(outcome, &ids, &error);
+                return failed(outcome, &ids, error);
             }
             any_forced = forcing;
             for (job_id, category, forced) in asked {
@@ -623,19 +627,27 @@ impl TorrentService {
             .collect();
         // The rest runs on its own task: a request dropped part way cannot
         // leave a torrent marked or flagged half removed.
+        let work = match self.inner.file_work.begin() {
+            Ok(work) => work,
+            Err(refused) => {
+                for (job_id, ..) in gated {
+                    outcome.insert(job_id, Err(refused.clone()));
+                }
+                return outcome;
+            }
+        };
         let service = self.clone();
-        let removed =
-            tokio::spawn(async move { service.remove_gated_many(gated, confirm_unmet_goal).await })
-                .await;
+        let removed = work
+            .run(async move { service.remove_gated_many(gated, confirm_unmet_goal).await })
+            .await;
         match removed {
             Ok(removed) => outcome.extend(removed),
             Err(error) => {
+                let ended = StateFault::RemovalEnded(error.into());
                 for &(job_id, _) in removals {
-                    outcome.entry(job_id).or_insert_with(|| {
-                        Err(ActionError::State(format!(
-                            "the removal did not finish: {error}"
-                        )))
-                    });
+                    outcome
+                        .entry(job_id)
+                        .or_insert_with(|| Err(ActionError::State(ended.clone())));
                 }
             }
         }
@@ -677,15 +689,16 @@ impl TorrentService {
                 tracing::warn!(error = %error, torrents = begun.len(), "no room to mark the torrents' removal; it goes on unmarked");
             }
             Err(error) => {
+                let error = Shared::from(error);
                 for (job_id, _) in begun {
-                    let refused = self.mark_refused(job_id, &error).await;
+                    let refused = self.mark_refused(job_id, error.clone()).await;
                     outcome.insert(job_id, Err(refused));
                 }
                 return outcome;
             }
         }
-        // What each made, read for all of them in a few statements, not two
-        // reads a torrent. One without files still lists what its unpacking
+        // What each unpacked, read for all of them in a few statements, not
+        // one read a torrent. One without files still lists what its unpacking
         // placed.
         let db = self.inner.db.clone();
         let ids: Vec<JobId> = begun.iter().map(|(job_id, _)| *job_id).collect();
@@ -695,12 +708,32 @@ impl TorrentService {
                 .await
                 .unwrap_or_default(),
         };
+        // A torrent that leaves its files keeps them from every other the
+        // request removes, whichever chunk each is in. In one chunk with it,
+        // or before it, it is still stored as they go and lists them itself;
+        // past the first chunk it may be in history by then, so that is read
+        // now, while all of them are stored.
+        let keepers: BTreeSet<JobId> = begun
+            .iter()
+            .filter(|(_, delete_files)| !delete_files)
+            .map(|(job_id, _)| *job_id)
+            .collect();
+        let going: Vec<JobId> = begun
+            .iter()
+            .skip(HISTORY_CHUNK)
+            .filter(|(_, delete_files)| *delete_files)
+            .map(|(job_id, _)| *job_id)
+            .collect();
+        let kept = Arc::new(match keepers.is_empty() || going.is_empty() {
+            true => Kept::default(),
+            false => self.kept_of(going, keepers, &made).await,
+        });
         // Each shows its end, and gives up its slot and rank, by the one
         // publish and the one pass after the last. Their history rows are
         // one write for each chunk, once the chunk's last is out.
         let any = !begun.is_empty();
         for chunk in begun.chunks(HISTORY_CHUNK) {
-            let mut retired = Vec::with_capacity(chunk.len());
+            let mut out = Vec::with_capacity(chunk.len());
             for &(job_id, delete_files) in chunk {
                 let taken = self
                     .take_out(
@@ -713,7 +746,7 @@ impl TorrentService {
                     .await;
                 match taken {
                     Ok(one) => {
-                        retired.push(one);
+                        out.push(one);
                         outcome.insert(job_id, Ok(()));
                     }
                     Err(error) => {
@@ -721,6 +754,8 @@ impl TorrentService {
                     }
                 }
             }
+            // Their files go together, by one read of what others list.
+            let retired = self.delete_taken(out, &kept).await;
             self.to_history(retired).await;
         }
         if any {
@@ -846,7 +881,7 @@ fn deletes_files(origin: CancellationOrigin) -> bool {
 
 // The ids of `job_ids` among the live torrents, once each in the order
 // named; each one missing is not found.
-fn present_among<V>(
+pub(super) fn present_among<V>(
     live: &BTreeMap<JobId, V>,
     job_ids: &[JobId],
     outcome: &mut Outcome,
@@ -871,9 +906,10 @@ fn ids_of<T>(changes: &[(JobId, T)]) -> Vec<JobId> {
 }
 
 // A write that failed fails every torrent it was for.
-fn failed(mut outcome: Outcome, job_ids: &[JobId], error: &StateError) -> Outcome {
+pub(super) fn failed(mut outcome: Outcome, job_ids: &[JobId], error: StateError) -> Outcome {
+    let fault = StateFault::from(error);
     for &job_id in job_ids {
-        outcome.insert(job_id, Err(ActionError::State(error.to_string())));
+        outcome.insert(job_id, Err(ActionError::State(fault.clone())));
     }
     outcome
 }

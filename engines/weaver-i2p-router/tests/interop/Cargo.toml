@@ -1,0 +1,40 @@
+[package]
+name = "weaver-i2p-interop"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish = false
+autotests = false
+
+# The private test links the server and the router's network-77 test build.
+# No server dependency enters the router crate or normal unit test builds.
+[features]
+test-support = []
+
+[[test]]
+name = "private_engine"
+path = "engine.rs"
+required-features = ["test-support"]
+
+[dev-dependencies]
+getrandom = { workspace = true }
+weaver-i2p-router = { path = "../..", features = ["test-support"] }
+weaver-i2p-proto = { path = "../../../weaver-i2p-proto" }
+weaver-tunnel = { path = "../../../weaver-tunnel", features = ["test-support"] }
+weaver-torrent = { workspace = true }
+weaver-server-torrents = { path = "../../../../server/crates/weaver-server-torrents" }
+weaver-server-net-runtime = { path = "../../../../server/crates/weaver-server-net-runtime" }
+weaver-server-db = { path = "../../../../server/crates/weaver-server-db" }
+sqlx = { workspace = true }
+hex = { workspace = true }
+aws-lc-rs = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+data-encoding = { workspace = true }
+futures = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+zeroize = { workspace = true }
+zip = { workspace = true }
+tempfile = { workspace = true }

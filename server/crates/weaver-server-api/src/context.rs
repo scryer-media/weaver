@@ -62,6 +62,7 @@ pub struct SchemaContext {
     pub rss: RssService,
     pub watch_folder: WatchFolderService,
     pub update_check: weaver_server_core::update_check::UpdateCheckService,
+    pub starter_lists: weaver_server_core::i2p_starter::StarterListService,
     pub application_upgrade: weaver_server_core::application_upgrade::ApplicationUpgradeService,
     pub schedules: weaver_server_core::bandwidth::schedule::SharedSchedules,
     pub log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer,
@@ -89,11 +90,22 @@ pub struct SchemaContext {
     // Linked VPN provider accounts. `None` where no account can be linked
     // (tests).
     pub vpn_accounts: Option<weaver_server_core::vpn_accounts::VpnAccountsService>,
+    // The toolchains Weaver installs for scripts. `None` where there are none
+    // (tests).
+    pub script_runtimes: Option<weaver_server_core::script_runtimes::ScriptRuntimes>,
     // The posting service, built whether posting is on or off; `None` where
     // there is none (tests). Off, it reads one `EXISTS` and runs nothing.
     pub posting: Option<weaver_server_core::posting::PostingService>,
     // The torrent creation service; `None` where there is none (tests).
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
+    // The operator's rules; `None` where there are none (tests).
+    pub rules: Option<Arc<weaver_server_rules_jobs::Rules>>,
+    // Signing in with an OpenID Connect provider; `None` where there is none
+    // (tests).
+    pub oidc_sign_in: Option<weaver_server_core::auth::oidc_sign_in::OidcSignIn>,
+    // The webhooks, sent for as long as this is held. `None` where none are
+    // (tests).
+    pub webhooks: Option<Arc<crate::webhooks::WebhookService>>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
@@ -196,6 +208,7 @@ pub fn build_schema_with_backup(
     .data(context.rss)
     .data(context.watch_folder)
     .data(context.update_check)
+    .data(context.starter_lists)
     .data(context.application_upgrade)
     .data(context.schedules)
     .data(context.log_buffer)
@@ -203,11 +216,17 @@ pub fn build_schema_with_backup(
     .data(context.nntp_pool)
     .data(context.usage_recorder)
     .data(context.vpn_accounts)
+    .data(context.script_runtimes)
+    .data(weaver_server_core::auth::oauth_server::OauthServer::default())
     .data(context.torrent_availability)
+    .data(weaver_server_core::auth::OneTimeCodes::default())
+    .data(weaver_server_core::auth::Passkeys::default())
     .data(replay)
     .data(history_delete_manager)
     .data(staged_upload_manager)
-    .data(speed_test);
+    .data(speed_test)
+    .data(weaver_server_core::auth::pairing::PairingService::default())
+    .data(crate::smb_discovery::SearchSlot::default());
     let mut schema = schema.data(post_processing_executor);
     if let Some(torrents) = context.torrents {
         schema = schema.data(torrents);
@@ -217,6 +236,15 @@ pub fn build_schema_with_backup(
     }
     if let Some(torrent_create) = context.torrent_create {
         schema = schema.data(torrent_create);
+    }
+    if let Some(rules) = context.rules {
+        schema = schema.data(rules);
+    }
+    if let Some(oidc_sign_in) = context.oidc_sign_in {
+        schema = schema.data(oidc_sign_in);
+    }
+    if let Some(webhooks) = context.webhooks {
+        schema = schema.data(webhooks);
     }
     schema.finish()
 }

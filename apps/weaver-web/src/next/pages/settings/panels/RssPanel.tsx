@@ -34,9 +34,12 @@ import { SecondaryButton, Select } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RoutingState } from "../../../components/RoutingState";
 import { Cell } from "../../../components/rows";
+import { useScriptsOffered } from "../../../data/use-scripts-offered";
+import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { formatDate, formatSize } from "../../../data/format";
 import { WV } from "../../../data/palette";
-import { aroundSlot, countLabel } from "../../../i18n/labels";
+import { readScriptKind } from "../../../data/script-instances";
+import { aroundSlot, countLabel, knownLabel } from "../../../i18n/labels";
 import {
   PanelControls,
   SettingsBlocks,
@@ -59,7 +62,7 @@ interface MetadataEntry {
   value: string;
 }
 
-type RuleAction = "ACCEPT" | "REJECT";
+type RuleAction = "ACCEPT" | "REJECT" | "MATCH";
 
 interface RssRule {
   id: number;
@@ -102,7 +105,7 @@ interface SeenItem {
   itemTitle: string;
   publishedAt: number | null;
   sizeBytes: number | null;
-  decision: string;
+  decision: RssDecision;
   seenAt: number;
   jobId: number | null;
   itemUrl: string | null;
@@ -193,19 +196,24 @@ const NEW_RULE: Omit<RuleForm, "feedId"> = {
 };
 
 /** Labels are translation keys, resolved when the panel renders. */
-const ACTIONS = [
-  { value: "ACCEPT", label: "next.rss.accept" },
-  { value: "REJECT", label: "next.rss.reject" },
-];
+const ACTION_LABELS: Record<RuleAction, string> = {
+  ACCEPT: "next.rss.accept",
+  REJECT: "next.rss.reject",
+  MATCH: "next.rss.match",
+};
 
-const DECISIONS = new Set([
-  "submitted",
-  "accepted",
-  "rejected",
-  "ignored",
-  "error",
-  "waiting",
-]);
+const ACTIONS: readonly RuleAction[] = ["ACCEPT", "REJECT", "MATCH"];
+
+type RssDecision =
+  "submitted" | "accepted" | "rejected" | "ignored" | "error" | "waiting";
+const DECISION_LABELS: Record<RssDecision, string> = {
+  submitted: "next.rss.decision.submitted",
+  accepted: "next.rss.decision.accepted",
+  rejected: "next.rss.decision.rejected",
+  ignored: "next.rss.decision.ignored",
+  error: "next.rss.decision.error",
+  waiting: "next.rss.decision.waiting",
+};
 
 /** `key = value` per line — the same shape a feed's own metadata is written in. */
 function metadataText(entries: readonly MetadataEntry[]): string {
@@ -243,11 +251,11 @@ function parseBytes(value: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** "In bytes", and what those bytes come to once something is typed. */
-function sizeHelp(t: Translate, value: string): string {
+/** What the bytes come to, once some are typed. */
+function sizeHelp(t: Translate, value: string): string | undefined {
   const bytes = parseBytes(value);
   return bytes === null || bytes <= 0
-    ? t("next.rss.sizeHelp")
+    ? undefined
     : t("next.rss.sizeHelpValue", { size: formatSize(bytes) });
 }
 
@@ -261,10 +269,8 @@ function pollHelp(t: Translate, seconds: number): string {
   return countLabel(t, "next.rss.everySeconds", seconds);
 }
 
-/** The daemon reports a decision as a lowercase word; unknown ones pass through. */
-function decisionLabel(t: Translate, decision: string): string {
-  const value = decision.toLowerCase();
-  return DECISIONS.has(value) ? t(`next.rss.decision.${value}`) : value;
+function decisionLabel(t: Translate, decision: RssDecision): string {
+  return knownLabel(t, DECISION_LABELS, decision);
 }
 
 function feedState(
@@ -336,6 +342,8 @@ function reportLine(t: Translate, report: SyncReport): ReactNode {
 
 export function RssPanel() {
   const t = useTranslate();
+  const torrents = useTorrentsShown();
+  const scripts = useScriptsOffered();
   const [{ data, fetching }, reexecute] = useQuery<RssData>({
     query: RSS_SETTINGS_QUERY,
   });
@@ -663,8 +671,6 @@ export function RssPanel() {
       kind: "table",
       id: "rules",
       title: t("next.rss.rules"),
-      noteIsHelp: true,
-      note: t("next.rss.rulesNote"),
       columns: "minmax(0, 1fr) 74px 64px minmax(0, 1.4fr) minmax(0, 1fr)",
       headers: [
         t("next.rss.feed"),
@@ -702,9 +708,7 @@ export function RssPanel() {
                 }
                 data-testid={settingsIds.rssRuleAction(rule.action)}
               >
-                {rule.action === "REJECT"
-                  ? t("next.rss.reject")
-                  : t("next.rss.accept")}
+                {t(ACTION_LABELS[rule.action])}
               </span>
               {` · ${feed.name}`}
             </RecordStatus>
@@ -740,9 +744,7 @@ export function RssPanel() {
             }
             testId={settingsIds.rssRuleAction(rule.action)}
           >
-            {rule.action === "REJECT"
-              ? t("next.rss.reject")
-              : t("next.rss.accept")}
+            {t(ACTION_LABELS[rule.action])}
           </Cell>,
           <Cell key="order" mono className="text-wv-muted">
             {rule.sortOrder}
@@ -851,7 +853,7 @@ export function RssPanel() {
 
   // The scripts a feed runs are feed instances, attached in the order they run.
   const feedInstances = (data?.scriptInstances ?? []).filter(
-    (instance) => instance.trigger === "FEED",
+    (instance) => readScriptKind(instance.trigger) === "FEED",
   );
   const feedInstanceName = (id: string) =>
     feedInstances.find((instance) => instance.id === id)?.name ?? id;
@@ -962,7 +964,6 @@ export function RssPanel() {
         {
           id: "url",
           label: t("next.rss.url"),
-          help: t("next.rss.urlHelp"),
           control: {
             kind: "text",
             type: "url",
@@ -997,7 +998,6 @@ export function RssPanel() {
         {
           id: "defaultCategory",
           label: t("next.rss.defaultCategory"),
-          help: t("next.rss.defaultCategoryHelp"),
           control: {
             kind: "select",
             value: feedForm.defaultCategory,
@@ -1005,17 +1005,21 @@ export function RssPanel() {
             onChange: (next) => patchFeed({ defaultCategory: next }),
           },
         },
-        {
-          id: "scriptInstanceIds",
-          label: t("next.rss.feedScripts"),
-          help: t("next.rss.feedScriptsHelp"),
-          keywords: feedForm.scriptInstanceIds.map(feedInstanceName).join(" "),
-          control: { kind: "custom", control: feedScripts },
-        },
+        ...(scripts
+          ? [
+              {
+                id: "scriptInstanceIds",
+                label: t("next.rss.feedScripts"),
+                keywords: feedForm.scriptInstanceIds
+                  .map(feedInstanceName)
+                  .join(" "),
+                control: { kind: "custom" as const, control: feedScripts },
+              },
+            ]
+          : []),
         {
           id: "metadata",
           label: t("next.rss.defaultMetadata"),
-          help: t("next.rss.defaultMetadataHelp"),
           control: {
             kind: "textarea",
             value: feedForm.metadata,
@@ -1029,8 +1033,6 @@ export function RssPanel() {
     {
       id: "credentials",
       title: t("next.rss.credentials"),
-      noteIsHelp: true,
-      note: t("next.rss.credentialsNote"),
       fields: [
         {
           id: "username",
@@ -1045,9 +1047,6 @@ export function RssPanel() {
         {
           id: "password",
           label: t("next.rss.password"),
-          help: editingFeed?.hasPassword
-            ? t("next.rss.passwordStored")
-            : undefined,
           control: {
             kind: "text",
             type: "password",
@@ -1082,8 +1081,7 @@ export function RssPanel() {
             fields: [
               {
                 id: "killSwitch",
-                label: t("next.networking.killSwitch"),
-                help: t("next.rss.killSwitchHelp"),
+                label: t("next.networking.killSwitchNew"),
                 control: {
                   kind: "toggle" as const,
                   value: feedForm.killSwitch,
@@ -1117,10 +1115,11 @@ export function RssPanel() {
       control: {
         kind: "segmented",
         value: ruleForm.action,
-        options: ACTIONS.map((option) => ({
-          ...option,
-          label: t(option.label),
-        })),
+        // Match is of torrents alone; a rule that has it keeps it.
+        options: ACTIONS.filter(
+          (action) =>
+            action !== "MATCH" || torrents || ruleForm.action === "MATCH",
+        ).map((action) => ({ value: action, label: t(ACTION_LABELS[action]) })),
         onChange: (next) => patchRule({ action: next as RuleAction }),
       },
     },
@@ -1136,7 +1135,6 @@ export function RssPanel() {
     {
       id: "sortOrder",
       label: t("next.rss.order"),
-      help: t("next.rss.orderHelp"),
       control: {
         kind: "number",
         value: ruleForm.sortOrder,
@@ -1148,7 +1146,6 @@ export function RssPanel() {
     {
       id: "titleRegex",
       label: t("next.rss.titleMatches"),
-      help: t("next.rss.titleMatchesHelp"),
       control: {
         kind: "text",
         value: ruleForm.titleRegex,
@@ -1159,7 +1156,6 @@ export function RssPanel() {
     {
       id: "itemCategories",
       label: t("next.rss.feedCategories"),
-      help: t("next.rss.feedCategoriesHelp"),
       control: {
         kind: "text",
         value: ruleForm.itemCategories,
@@ -1169,7 +1165,7 @@ export function RssPanel() {
     },
     {
       id: "minSizeBytes",
-      label: t("next.rss.minSize"),
+      label: `${t("next.rss.minSize")} (B)`,
       help: sizeHelp(t, ruleForm.minSizeBytes),
       control: {
         kind: "text",
@@ -1180,7 +1176,7 @@ export function RssPanel() {
     },
     {
       id: "maxSizeBytes",
-      label: t("next.rss.maxSize"),
+      label: `${t("next.rss.maxSize")} (B)`,
       help: sizeHelp(t, ruleForm.maxSizeBytes),
       control: {
         kind: "text",
@@ -1192,7 +1188,6 @@ export function RssPanel() {
     {
       id: "categoryOverride",
       label: t("next.rss.fileInto"),
-      help: t("next.rss.fileIntoHelp"),
       control: {
         kind: "select",
         value: ruleForm.categoryOverride,
@@ -1203,11 +1198,11 @@ export function RssPanel() {
     {
       id: "metadata",
       label: t("next.rss.metadata"),
-      help: t("next.rss.metadataHelp"),
       control: {
         kind: "textarea",
         value: ruleForm.metadata,
         rows: 2,
+        placeholder: "indexer = example",
         onChange: (next) => patchRule({ metadata: next }),
       },
     },
@@ -1220,6 +1215,7 @@ export function RssPanel() {
           icon="refresh"
           onClick={() => void sync()}
           disabled={feeds.length === 0}
+          testId={settingsIds.rssPollAll}
         >
           {t("next.rss.pollAll")}
         </SecondaryButton>
@@ -1236,9 +1232,7 @@ export function RssPanel() {
             : (editingFeed?.name ?? t("next.rss.feed"))
         }
         note={
-          feedId === "new" ? (
-            t("next.rss.newFeed")
-          ) : editingFeed?.routingStatus ? (
+          editingFeed?.routingStatus ? (
             <RoutingState status={editingFeed.routingStatus} />
           ) : undefined
         }

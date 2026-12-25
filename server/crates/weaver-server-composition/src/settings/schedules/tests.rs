@@ -7,6 +7,7 @@ use crate::bandwidth::{SpeedLimitChange, Weekday};
 use crate::persistence::Database;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::{EgressBinding, EgressInterface};
+use crate::security::StoredSwitch;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 
@@ -61,8 +62,9 @@ fn pause_all_history_survives_rule_removal() {
     assert_eq!(
         db.get_setting("schedule_pause_all_used")
             .unwrap()
-            .as_deref(),
-        Some("true")
+            .as_deref()
+            .map(StoredSwitch::parse),
+        Some(StoredSwitch::On)
     );
 }
 

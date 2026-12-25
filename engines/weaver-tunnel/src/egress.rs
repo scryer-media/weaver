@@ -6,13 +6,18 @@
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    num::NonZeroU32,
     sync::Arc,
     time::Duration,
 };
 
 use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 
+use crate::send_buffer::SendBuffer;
+
+mod mtu;
 mod multicast;
+pub use mtu::LinkMtu;
 pub use multicast::MulticastSocket;
 
 // Binding is exclusive: choosing a device leaves source selection to the kernel.
@@ -258,16 +263,24 @@ impl SocketEgress {
     }
 
     // Dropping the connect future closes the bound socket without a detached dial.
+    // The socket asks for `send_buffer` before it connects, when given one,
+    // and what it got comes back with it.
     #[expect(
         clippy::disallowed_methods,
         reason = "the egress socket a route's direct leg dials from"
     )]
-    pub async fn connect(&self, target: SocketAddr) -> io::Result<tokio::net::TcpStream> {
+    pub async fn connect(
+        &self,
+        target: SocketAddr,
+        send_buffer: Option<NonZeroU32>,
+    ) -> io::Result<(tokio::net::TcpStream, Option<SendBuffer>)> {
         let socket = self.tcp_socket(target)?;
+        let sized = send_buffer.map(|asked| SendBuffer::ask(&socket, asked));
         socket.set_nonblocking(true)?;
-        tokio::net::TcpSocket::from_std_stream(socket.into())
+        let stream = tokio::net::TcpSocket::from_std_stream(socket.into())
             .connect(target)
-            .await
+            .await?;
+        Ok((stream, sized))
     }
 
     // Bind a datagram socket for a tunnel peer of the supplied address family.
@@ -376,14 +389,21 @@ impl SocketEgress {
     /// A stream listener bound as [`Self::bind_udp_at`] binds a datagram
     /// socket. With `reuse` it binds on an address a listener before it may
     /// have left in use; without, as [`Self::bind_udp_reusing`] binds
-    /// without.
-    pub fn listen_tcp(&self, local: SocketAddr, reuse: bool) -> io::Result<TcpListener> {
+    /// without. It asks for `send_buffer`, when given one, before it listens,
+    /// so each connection it accepts has what it got.
+    pub fn listen_tcp(
+        &self,
+        local: SocketAddr,
+        reuse: bool,
+        send_buffer: Option<NonZeroU32>,
+    ) -> io::Result<(TcpListener, Option<SendBuffer>)> {
         let (socket, local, _) = self.local_socket(local, Type::STREAM, Protocol::TCP)?;
         socket.set_reuse_address(reuse)?;
         socket.bind(&local.into())?;
+        let sized = send_buffer.map(|asked| SendBuffer::ask(&socket, asked));
         socket.listen(1024)?;
         socket.set_nonblocking(true)?;
-        Ok(socket.into())
+        Ok((socket.into(), sized))
     }
 
     // An unbound socket for `local` as this egress binds it, the address it
@@ -574,11 +594,13 @@ mod connect_tests {
             .unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::AddrInUse);
 
-        let held = SocketEgress::System.listen_tcp(loopback, false).unwrap();
+        let (held, _) = SocketEgress::System
+            .listen_tcp(loopback, false, None)
+            .unwrap();
         let unspecified =
             SocketAddr::from((Ipv4Addr::UNSPECIFIED, held.local_addr().unwrap().port()));
         let refused = SocketEgress::System
-            .listen_tcp(unspecified, false)
+            .listen_tcp(unspecified, false, None)
             .unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::AddrInUse);
     }
@@ -588,8 +610,8 @@ mod connect_tests {
     #[test]
     #[expect(clippy::disallowed_methods, reason = "a loopback fixture")]
     fn a_listener_at_the_unspecified_v6_address_takes_an_ipv4_peer() {
-        let listener = SocketEgress::System
-            .listen_tcp("[::]:0".parse().unwrap(), true)
+        let (listener, _) = SocketEgress::System
+            .listen_tcp("[::]:0".parse().unwrap(), true, None)
             .unwrap();
         let socket = socket2::SockRef::from(&listener);
         assert!(socket.reuse_address().unwrap());
@@ -616,8 +638,8 @@ mod connect_tests {
         );
         let egress = SocketEgress::existing_interface(device).unwrap();
         assert_eq!(egress, SocketEgress::Interface(device.into()));
-        let listener = match egress.listen_tcp("[::]:0".parse().unwrap(), false) {
-            Ok(listener) => listener,
+        let listener = match egress.listen_tcp("[::]:0".parse().unwrap(), false, None) {
+            Ok((listener, _)) => listener,
             // Binding to a device needs a privilege some Linux hosts withhold.
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return,
             Err(error) => panic!("{error}"),

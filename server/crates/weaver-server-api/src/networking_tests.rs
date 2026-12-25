@@ -50,13 +50,15 @@ fn pool_member_rank_is_the_plan_dial_order() {
 // down for its first failing hop once every rung fails at one.
 #[test]
 fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
-    use super::{NetworkFailingHop, NetworkLegFlow, RouteLegGql, settle_unused};
+    use super::{
+        LegState, NetworkFailingHop, NetworkLegFlow, RouteLegGql, RungStateWord, settle_unused,
+    };
     use weaver_server_core::proxies::{LegPath, RouteLeg, Rung};
     let hop = |rung, proxy_id| NetworkFailingHop {
         rung,
         proxy_id,
         reason: format!("no handshake from proxy {proxy_id}"),
-        code: "WIREGUARD_NO_HANDSHAKE".into(),
+        code: "WIREGUARD_NO_HANDSHAKE",
         params: async_graphql::Json(serde_json::Map::new()),
     };
     let leg = |failing_hops| NetworkLegFlow {
@@ -67,7 +69,7 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
         target: 0,
         open: 0,
         opening: 0,
-        state: "UP".into(),
+        state: LegState::Up,
         reason: None,
         path: RouteLegGql::from(RouteLeg {
             egress_id: 0,
@@ -84,17 +86,46 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
         bytes_per_second: 0,
         selected_rung: None,
         selected_proxy_id: None,
-        rung_states: vec!["ACTIVE".into(), "STANDBY".into()],
+        rung_states: vec![RungStateWord::Failing, RungStateWord::Standby],
         failing_hops,
     };
 
     let mut idle = leg(vec![hop(0, 3)]);
     settle_unused(&mut idle, 0);
-    assert_eq!((idle.state.as_str(), idle.reason), ("IDLE", None));
+    assert_eq!((idle.state, idle.reason), (LegState::Idle, None));
+
+    let mut mixed = leg(vec![]);
+    let built_in = std::collections::HashSet::from([3]);
+    let pools = Default::default();
+    let blocked =
+        weaver_i2p_router::driver::State::Blocked(weaver_i2p_router::driver::Reason::NeedsSources);
+    super::router_health(&mut mixed, &built_in, &pools, blocked, false);
+    assert_eq!(mixed.state, LegState::Up);
+    assert!(mixed.reason.is_none());
+    mixed.selected_proxy_id = Some(3);
+    super::router_health(&mut mixed, &built_in, &pools, blocked, false);
+    assert_eq!(mixed.state, LegState::Blocked);
+    assert_eq!(
+        mixed.reason.as_deref(),
+        Some("I2P router needs a bootstrap source")
+    );
+    let mut ready = leg(vec![]);
+    ready.selected_proxy_id = Some(3);
+    super::router_health(
+        &mut ready,
+        &built_in,
+        &pools,
+        weaver_i2p_router::driver::State::Ready,
+        true,
+    );
+    assert_eq!(
+        ready.reason.as_deref(),
+        Some("I2P router ready (outbound only)")
+    );
 
     let mut down = leg(vec![hop(0, 3), hop(1, 4)]);
     settle_unused(&mut down, 0);
-    assert_eq!(down.state, "DOWN");
+    assert_eq!(down.state, LegState::Down);
     assert_eq!(
         down.reason.as_deref(),
         Some("proxy 3: no handshake from proxy 3")
@@ -104,18 +135,18 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
     let mut open = leg(vec![hop(0, 3), hop(1, 4)]);
     open.open = 1;
     settle_unused(&mut open, 0);
-    assert_eq!((open.state.as_str(), open.reason), ("UP", None));
+    assert_eq!((open.state, open.reason), (LegState::Up, None));
 
     // A leg a session is being built on is opening while a rung of its path
     // may carry, and down for its first failing hop once none may.
     let mut opening = leg(vec![hop(0, 3)]);
     settle_unused(&mut opening, 1);
-    assert_eq!((opening.state.as_str(), opening.reason), ("OPENING", None));
+    assert_eq!((opening.state, opening.reason), (LegState::Opening, None));
     let mut failed = leg(vec![hop(0, 3), hop(1, 4)]);
     settle_unused(&mut failed, 1);
     assert_eq!(
-        (failed.state.as_str(), failed.reason.as_deref()),
-        ("DOWN", Some("proxy 3: no handshake from proxy 3"))
+        (failed.state, failed.reason.as_deref()),
+        (LegState::Down, Some("proxy 3: no handshake from proxy 3"))
     );
 }
 
@@ -134,7 +165,14 @@ fn a_public_address_lookup_runs_only_for_servers_and_torrent_scopes() {
         lookup_consumer("torrent:category:2").ok(),
         Some(Consumer::Torrent(TorrentScope::Category(2)))
     );
-    for refused in ["rss:3", "outbound", "server:x", ""] {
+    for refused in [
+        "rss:3",
+        "outbound",
+        "share:3",
+        "share-discovery",
+        "server:x",
+        "",
+    ] {
         assert!(
             lookup_consumer(refused).is_err(),
             "{refused} was let through"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::{Component, Path, PathBuf};
 
@@ -9,6 +9,7 @@ use tempfile::TempDir;
 use weaver_model::files::{FileRole, archive_base_name};
 
 use weaver_server_base::security::RuntimeSecurityConfig;
+use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
 
 // Files read whole, as they are; their bytes say what they hold. A `.magnet`
 // file holds one magnet URI.
@@ -33,6 +34,21 @@ pub struct ExtractedNzb {
     pub bytes: Vec<u8>,
 }
 
+/// Why an NZB found in an input is not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MemberRejected {
+    #[error("input contains more than {MAX_NZB_MEMBERS_PER_INPUT} NZB members")]
+    TooMany,
+    #[error("extracted NZB members exceed {limit} total bytes")]
+    TooLarge { limit: u64 },
+}
+
+impl From<MemberRejected> for IntakeError {
+    fn from(rejected: MemberRejected) -> Self {
+        Self::Permanent(rejected.to_string())
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct IntakeOutput {
     pub nzbs: Vec<ExtractedNzb>,
@@ -52,9 +68,7 @@ impl IntakeOutput {
 
     fn one_checked(nzb: ExtractedNzb, per_member_limit: u64) -> Result<Self, IntakeError> {
         let mut output = Self::default();
-        output
-            .push_nzb(nzb, per_member_limit)
-            .map_err(IntakeError::Permanent)?;
+        output.push_nzb(nzb, per_member_limit)?;
         Ok(output)
     }
 
@@ -64,22 +78,18 @@ impl IntakeOutput {
     // exist so a member that cannot fit is never materialised into memory
     // just to be rejected. `push_nzb` stays the authority — this is an
     // optimisation in front of it, never a replacement for it.
-    fn rejection_for(&self, len: u64, per_member_limit: u64) -> Option<String> {
+    fn rejection_for(&self, len: u64, per_member_limit: u64) -> Option<MemberRejected> {
         if self.nzbs.len() >= MAX_NZB_MEMBERS_PER_INPUT {
-            return Some(format!(
-                "input contains more than {MAX_NZB_MEMBERS_PER_INPUT} NZB members"
-            ));
+            return Some(MemberRejected::TooMany);
         }
-        let total_limit = total_nzb_bytes_limit(per_member_limit);
-        if self.total_nzb_bytes.saturating_add(len) > total_limit {
-            return Some(format!(
-                "extracted NZB members exceed {total_limit} total bytes"
-            ));
+        let limit = total_nzb_bytes_limit(per_member_limit);
+        if self.total_nzb_bytes.saturating_add(len) > limit {
+            return Some(MemberRejected::TooLarge { limit });
         }
         None
     }
 
-    fn push_nzb(&mut self, nzb: ExtractedNzb, per_member_limit: u64) -> Result<(), String> {
+    fn push_nzb(&mut self, nzb: ExtractedNzb, per_member_limit: u64) -> Result<(), MemberRejected> {
         let len = nzb.bytes.len() as u64;
         if let Some(rejection) = self.rejection_for(len, per_member_limit) {
             return Err(rejection);
@@ -174,19 +184,19 @@ pub fn read_nzbs_from_path_with_name(path: &Path, name: &str) -> Result<IntakeOu
 
     match FileRole::from_filename(name) {
         FileRole::ZipArchive => extract_zip_nzbs(path, limit),
-        FileRole::TarArchive => extract_tar_nzbs(File::open(path).map_err(transient_io)?, limit),
+        FileRole::TarArchive => extract_tar_nzbs(open_input(path)?, limit),
         FileRole::TarGzArchive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = flate2::read::GzDecoder::new(file);
             extract_tar_nzbs(reader, limit)
         }
         FileRole::TarBz2Archive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = bzip2::read::BzDecoder::new(file);
             extract_tar_nzbs(reader, limit)
         }
         FileRole::TarXzArchive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = crate::ingest::xz_multistream_decoder(
                 file,
                 crate::ingest::XZ_DECODER_MEMORY_LIMIT_BYTES,
@@ -197,12 +207,12 @@ pub fn read_nzbs_from_path_with_name(path: &Path, name: &str) -> Result<IntakeOu
             extract_tar_nzbs(reader, limit)
         }
         FileRole::GzArchive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = flate2::read::GzDecoder::new(file);
             IntakeOutput::one_checked(single_stream_nzb(name, &[".gz"], reader, limit)?, limit)
         }
         FileRole::DeflateArchive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = flate2::read::DeflateDecoder::new(file);
             IntakeOutput::one_checked(
                 single_stream_nzb(name, &[".deflate"], reader, limit)?,
@@ -210,12 +220,12 @@ pub fn read_nzbs_from_path_with_name(path: &Path, name: &str) -> Result<IntakeOu
             )
         }
         FileRole::BrotliArchive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = brotli::Decompressor::new(file, 4096);
             IntakeOutput::one_checked(single_stream_nzb(name, &[".br"], reader, limit)?, limit)
         }
         FileRole::ZstdArchive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = zstd::stream::read::Decoder::new(file)
                 .map_err(|error| IntakeError::Permanent(format!("failed to open zstd: {error}")))?;
             IntakeOutput::one_checked(
@@ -224,12 +234,12 @@ pub fn read_nzbs_from_path_with_name(path: &Path, name: &str) -> Result<IntakeOu
             )
         }
         FileRole::Bzip2Archive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = bzip2::read::BzDecoder::new(file);
             IntakeOutput::one_checked(single_stream_nzb(name, &[".bz2"], reader, limit)?, limit)
         }
         FileRole::XzArchive => {
-            let file = File::open(path).map_err(transient_io)?;
+            let file = open_input(path)?;
             let reader = crate::ingest::xz_multistream_decoder(
                 file,
                 crate::ingest::XZ_DECODER_MEMORY_LIMIT_BYTES,
@@ -315,8 +325,17 @@ fn require_nzb_entries(output: IntakeOutput) -> Result<IntakeOutput, IntakeError
     }
 }
 
+// The input as the archive readers and decoders take one: a file they read
+// and seek themselves.
+fn open_input(path: &Path) -> Result<File, IntakeError> {
+    Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .and_then(DiskFile::into_local)
+        .map_err(|error| transient_io(error.into()))
+}
+
 fn read_file_limited(path: &Path, limit: u64) -> Result<Vec<u8>, IntakeError> {
-    let file = File::open(path).map_err(transient_io)?;
+    let file = open_input(path)?;
     read_limited(file, limit).map_err(transient_io)
 }
 
@@ -355,7 +374,7 @@ fn single_stream_nzb<R: Read>(
 }
 
 fn extract_zip_nzbs(path: &Path, limit: u64) -> Result<IntakeOutput, IntakeError> {
-    extract_zip_nzbs_from(File::open(path).map_err(transient_io)?, limit)
+    extract_zip_nzbs_from(open_input(path)?, limit)
 }
 
 fn extract_zip_nzbs_from<R: Read + Seek>(
@@ -412,7 +431,7 @@ fn extract_zip_nzbs_from<R: Read + Seek>(
                     },
                     limit,
                 ) {
-                    output.permanent_errors.push(error);
+                    output.permanent_errors.push(error.to_string());
                     break;
                 }
             }
@@ -480,7 +499,7 @@ fn extract_tar_nzbs<R: Read>(reader: R, limit: u64) -> Result<IntakeOutput, Inta
                     },
                     limit,
                 ) {
-                    output.permanent_errors.push(error);
+                    output.permanent_errors.push(error.to_string());
                     break;
                 }
             }
@@ -505,7 +524,7 @@ fn extract_7z_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, 
                     .map_err(transient_io)?,
             )
         }
-        _ => Box::new(File::open(path).map_err(transient_io)?),
+        _ => Box::new(open_input(path)?),
     };
     extract_7z_nzbs_from(reader, limit)
 }
@@ -556,7 +575,7 @@ fn extract_7z_nzbs_from(
                         },
                         limit,
                     ) {
-                        output.permanent_errors.push(error);
+                        output.permanent_errors.push(error.to_string());
                         cap_reached = true;
                     }
                 }
@@ -593,7 +612,7 @@ fn extract_7z_nzbs_from(
 }
 
 fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, IntakeError> {
-    let first = File::open(path).map_err(transient_io)?;
+    let first = open_input(path)?;
     let mut archive = unrar_rs::RarArchive::open(first)
         .map_err(|error| IntakeError::Permanent(format!("failed to read RAR archive: {error}")))?;
     archive.set_limits(rar_limits(limit));
@@ -608,7 +627,7 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
         let FileRole::RarVolume { volume_number } = FileRole::from_filename(part_name) else {
             continue;
         };
-        let file = File::open(&part).map_err(transient_io)?;
+        let file = open_input(&part)?;
         archive
             .add_volume(volume_number as usize, Box::new(file))
             .map_err(|error| {
@@ -663,7 +682,7 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
         // same stop-processing behaviour as `push_nzb` below, because it is
         // the same arithmetic.
         if let Some(rejection) = output.rejection_for(bytes.len() as u64, limit) {
-            output.permanent_errors.push(rejection);
+            output.permanent_errors.push(rejection.to_string());
             break;
         }
         if bytes.len() as u64 > limit {
@@ -696,7 +715,7 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
             },
             limit,
         ) {
-            output.permanent_errors.push(error);
+            output.permanent_errors.push(error.to_string());
             break;
         }
     }
@@ -744,14 +763,20 @@ fn adjacent_archive_parts(
     })?;
     let mut parts = vec![(archive_volume_number(&role), path.to_path_buf())];
 
-    let entries = fs::read_dir(dir).map_err(transient_io)?;
+    let disk = Disk::local();
+    let entries = disk
+        .list_blocking(&Location::local(dir))
+        .map_err(|error| transient_io(error.into()))?;
     for entry in entries {
-        let entry = entry.map_err(transient_io)?;
-        let part_path = entry.path();
+        let entry = entry.map_err(|error| transient_io(error.into()))?;
+        let part_path = dir.join(entry.name());
         if part_path == path {
             continue;
         }
-        if !part_path.is_file() {
+        if !disk
+            .stat_blocking(&entry.at())
+            .is_ok_and(|stat| stat.is_plain_file())
+        {
             continue;
         }
         let Some(part_name) = part_path.file_name().and_then(|value| value.to_str()) else {
@@ -964,6 +989,7 @@ fn transient_io(error: io::Error) -> IntakeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
 
     use lzma_turbo::{LzmaEncProps, XzWriter};
@@ -1022,7 +1048,11 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(predicted, enforced);
-        assert!(predicted.contains("total bytes"), "{predicted}");
+        assert_eq!(predicted, MemberRejected::TooLarge { limit: total_limit });
+        assert_eq!(
+            predicted.to_string(),
+            format!("extracted NZB members exceed {total_limit} total bytes")
+        );
         assert_eq!(output.nzbs.len(), 1, "a rejected member is never recorded");
     }
 
@@ -1055,7 +1085,10 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(predicted, enforced);
-        assert!(predicted.contains("NZB members"), "{predicted}");
+        assert_eq!(
+            predicted.to_string(),
+            "input contains more than 256 NZB members"
+        );
     }
 
     #[test]
@@ -1405,7 +1438,7 @@ mod tests {
             )
             .unwrap_err();
 
-        assert!(error.contains("more than 256 NZB members"));
+        assert_eq!(error, MemberRejected::TooMany);
     }
 
     #[test]
@@ -1433,7 +1466,11 @@ mod tests {
             )
             .unwrap_err();
 
-        assert!(error.contains("extracted NZB members exceed 160 total bytes"));
+        assert_eq!(error, MemberRejected::TooLarge { limit: 160 });
+        assert_eq!(
+            error.to_string(),
+            "extracted NZB members exceed 160 total bytes"
+        );
     }
 
     #[test]

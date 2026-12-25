@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::harness::{Post, Scenario, par3_set, payload};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use super::wire_recovery::drive_stream;
 pub(super) use super::wire_recovery::explicit_stream;

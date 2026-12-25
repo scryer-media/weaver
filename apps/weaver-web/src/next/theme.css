@@ -36,6 +36,29 @@
   }
 }
 
+/* The rail beside the page, as `ShellLayout.Rail` in shell/shell-layout.ts. */
+@custom-variant wv-rail {
+  @media (width >= 64rem) {
+    @slot;
+  }
+}
+
+/*
+ * How far text and controls stay from the edges of a TV, which may crop them.
+ * Registered so that script reads them in pixels.
+ */
+@property --wv-safe-x {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --wv-safe-y {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 @theme static {
   /* Surfaces. */
   --color-wv-app: light-dark(#f4f1e8, #1a1b1e);
@@ -173,6 +196,11 @@
   /* The single shadow in the system. */
   --shadow-wv-menu: 0 18px 40px -18px
     light-dark(rgb(34 38 31 / 18%), rgb(0 0 0 / 90%));
+  /* A menu opened at the pointer: an edge, a contact shadow and the lift. */
+  --shadow-wv-popup:
+    0 0 0 1px light-dark(rgb(34 38 31 / 5%), rgb(0 0 0 / 55%)),
+    0 3px 8px -2px light-dark(rgb(34 38 31 / 16%), rgb(0 0 0 / 60%)),
+    0 24px 48px -16px light-dark(rgb(34 38 31 / 34%), rgb(0 0 0 / 90%));
   /* What floats over a phone's list: the add button and the notice above it. */
   --shadow-wv-float: 0 6px 16px
     light-dark(rgb(34 38 31 / 22%), rgb(0 0 0 / 35%));
@@ -609,6 +637,72 @@ html[data-weaver-android="tv"] :focus-visible {
   outline-offset: -3px !important;
 }
 
+/* What is no bigger than the ring has it around it: inside, it hides a
+ * switch's state and a link's letters. A whole row that is a switch has room. */
+html[data-weaver-android="tv"]
+  :is(
+    [role="switch"]:not(.wv-ring-inside),
+    [role="checkbox"],
+    [type="checkbox"],
+    .wv-tap,
+    .wv-ring-around
+  ):focus-visible {
+  outline-offset: 3px !important;
+}
+
+/* A drawing that draws its own ring in the colours it stands on. */
+html[data-weaver-android="tv"] .wv-own-ring:focus-visible {
+  outline: none !important;
+}
+
+/*
+ * The TV's safe area, 2.5% at each edge. Text, icons and controls keep inside
+ * it. Grounds, rules and lists run on to the edge of the screen, so what
+ * carries one is padded by the inset, never bordered or set in by it.
+ */
+html[data-weaver-android="tv"] {
+  --wv-safe-x: 2.5vw;
+  --wv-safe-y: 2.5vh;
+}
+
+/* A page the TV app shows as any browser does keeps to the lines the TV's own do. */
+html[data-weaver-android="tv"] .wv-tv-page .sm\:px-6,
+html[data-weaver-android="tv"] .wv-tv-page .sm\:px-\[22px\] {
+  padding-inline: var(--wv-safe-x);
+}
+
+/* So do the rows of a form, in lengths that are drawn larger with them. */
+.wv-tv-form .sm\:px-6,
+.wv-tv-form .sm\:px-\[22px\] {
+  padding-inline: calc(var(--wv-safe-x) / var(--wv-form-zoom));
+}
+
+/* A control that takes focus stops with its ring clear of the section heading
+ * held at the top and of the inset at the bottom. */
+html[data-weaver-android="tv"] .flex-1.overflow-y-auto {
+  scroll-padding-block: 40px calc(var(--wv-safe-y) + 6px);
+}
+
+/* Room at the end of an area, so that its last text can be reached with a whole
+ * row at the top; see `wholeTop` in lib/android-focus.ts. */
+[data-remote-room]::after {
+  display: block;
+  flex: none;
+  height: var(--wv-remote-room);
+  content: "";
+}
+
+html[data-weaver-android="tv"] .wv-safe-screen {
+  padding: var(--wv-safe-y) var(--wv-safe-x);
+}
+
+/* On a filled ground the ring keeps a line of the fill around it, or it reads
+ * as the page behind and the control as smaller. */
+html[data-weaver-android="tv"]
+  :is(.bg-wv-accent, .bg-wv-ok, .bg-wv-warn, .bg-wv-error):focus-visible {
+  outline-offset: -6px !important;
+}
+
 html[data-weaver-android="tv"] .bg-wv-accent:focus-visible {
   outline-color: var(--color-wv-on-accent) !important;
 }
@@ -794,6 +888,15 @@ html ::-webkit-scrollbar-track {
   background: transparent;
 }
 
+/* A remote drags nothing, and a bar would take its width from the page. */
+html[data-weaver-android="tv"] * {
+  scrollbar-width: none;
+}
+
+html[data-weaver-android="tv"] ::-webkit-scrollbar {
+  display: none;
+}
+
 /*
  * Responsive grid tracks.
  *
@@ -867,6 +970,24 @@ html .wv-ping:focus-visible {
 
 html[data-palette="TERMINAL"] .wv-ping:focus-visible {
   outline-color: var(--color-wv-control-focus);
+}
+
+/* A menu growing from the corner it was opened at. */
+.wv-menu-in {
+  animation: wv-menu-in 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes wv-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wv-menu-in {
+    animation: none;
+  }
 }
 
 /* A phone panel sliding in from the right edge. */

@@ -673,7 +673,7 @@ test("the unacceptable extension list is a Downloads row, and saves on its own a
   }
 });
 
-test("the hardware profile is a row like the others: its timing under the label, and no note in the band", async () => {
+test("the hardware profile is a row like the others: its label, and nothing explained under it or in the band", async () => {
   const { page, errors } = await open();
   try {
     const section = page.getByRole("region", {
@@ -684,12 +684,7 @@ test("the hardware profile is a row like the others: its timing under the label,
       .getByRole("button", { name: "Hardware profile", exact: true })
       .waitFor();
     await section.getByText("Hardware profile", { exact: true }).waitFor();
-    await section
-      .getByText(
-        "Changes apply to the next download or extraction that starts; work already running finishes with the settings it started with.",
-        { exact: true },
-      )
-      .waitFor();
+    assert.equal(await section.getByText(/Changes apply to/).count(), 0);
     assert.equal(
       await page
         .getByText("Choose your performance profile.", { exact: true })
@@ -745,5 +740,50 @@ test("on a phone a setting is a row that opens a sheet holding its control, and 
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
+  }
+});
+
+test("the lookup's warning stands beside its switch, and 0 days of history reads as forever", async () => {
+  for (const viewport of [
+    { width: 1400, height: 1000 },
+    { width: 412, height: 892 },
+  ]) {
+    const phone = viewport.width < 600;
+    const { page, errors } = await open({ viewport });
+    try {
+      const lookup = page.getByRole("switch", {
+        name: "SRRDB release lookup",
+        exact: true,
+      });
+      await lookup.waitFor();
+      const warning = page.getByTestId("warning-srrdb");
+      assert.equal(await warning.count(), 1);
+      assert.equal(await warning.isVisible(), true);
+      assert.match(await warning.innerText(), /checksum/);
+
+      const row = page.getByTestId("field-row-historyRetentionDays");
+      if (phone) {
+        await row.filter({ hasText: "90 days" }).waitFor();
+        await row.click();
+      }
+      const days = page.getByRole("spinbutton", {
+        name: "History retention (days)",
+        exact: true,
+      });
+      const box = page.locator("label").filter({ has: days });
+      await box.filter({ hasText: "days" }).waitFor();
+      // The unit follows what is typed, before it is saved.
+      await days.fill("0");
+      await box.filter({ hasText: "forever" }).waitFor();
+      await days.press("Enter");
+      await sentCount(page, "UpdateSettings", 1);
+      assert.deepEqual(await sent(page, "UpdateSettings"), [
+        { input: { historyRetentionDays: 0 } },
+      ]);
+      if (phone) await row.filter({ hasText: "0 forever" }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
   }
 });

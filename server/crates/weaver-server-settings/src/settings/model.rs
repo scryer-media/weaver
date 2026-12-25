@@ -2,6 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 mod config;
+use crate::settings::faults::{
+    ArchivePasswordsFault, PatternFault, RuleNameFault, RuleTransportsOff, TorrentSettingsFault,
+    TrackerRuleFault, Typed,
+};
 pub use crate::settings::levels::{Leaf, Level, Levels};
 use crate::torrents::identity::{ClientIdentity, IDENTITY};
 pub use config::*;
@@ -190,24 +194,43 @@ impl SeedingPolicy {
 
     /// A mode, action or seed-time counting is set or inherited; none is
     /// ever off.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), SeedingPolicyFault> {
         if matches!(self.mode, Leaf::Off)
             || matches!(self.action, Leaf::Off)
             || matches!(self.seed_time_counting, Leaf::Off)
         {
-            return Err(
-                "a seeding mode, action and seed-time counting are set or inherited, never off"
-                    .to_owned(),
-            );
+            return Err(SeedingPolicyFault::NeverOff);
         }
         if let Leaf::Set(ratio) = self.ratio_goal
             && (!ratio.is_finite() || ratio < 0.0)
         {
-            return Err("a ratio goal must be zero or more".to_owned());
+            return Err(SeedingPolicyFault::Ratio);
         }
         Ok(())
     }
 }
+
+/// Why a seeding policy cannot be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedingPolicyFault {
+    /// Its mode, action or seed-time counting is off.
+    NeverOff,
+    /// Its ratio goal is negative, or no number.
+    Ratio,
+}
+
+impl std::fmt::Display for SeedingPolicyFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NeverOff => {
+                "a seeding mode, action and seed-time counting are set or inherited, never off"
+            }
+            Self::Ratio => "a ratio goal must be zero or more",
+        })
+    }
+}
+
+impl std::error::Error for SeedingPolicyFault {}
 
 /// The seeding terms a torrent is held to, each resolved over its levels.
 /// A goal that is `None` is not one.
@@ -395,7 +418,7 @@ impl ArchivePasswords {
     pub const MAX_BYTES: usize = 64 * 1024;
 
     // The list `values` makes; an error past either bound, saying which.
-    pub fn new(values: impl IntoIterator<Item = String>) -> Result<Self, String> {
+    pub fn new(values: impl IntoIterator<Item = String>) -> Result<Self, ArchivePasswordsFault> {
         let mut kept: Vec<String> = Vec::new();
         for value in values {
             if !value.trim().is_empty() && !kept.contains(&value) {
@@ -403,10 +426,10 @@ impl ArchivePasswords {
             }
         }
         if kept.len() > Self::MAX {
-            return Err(format!("holds more than {} passwords.", Self::MAX));
+            return Err(ArchivePasswordsFault::TooMany);
         }
         if kept.iter().map(String::len).sum::<usize>() > Self::MAX_BYTES {
-            return Err(format!("is larger than {} KiB.", Self::MAX_BYTES / 1024));
+            return Err(ArchivePasswordsFault::TooLarge);
         }
         Ok(Self(kept))
     }
@@ -443,13 +466,14 @@ impl std::fmt::Debug for TrackerCertificate {
 impl TrackerCertificate {
     // The identity its torrents present; an error when either PEM does not
     // parse or the key is not the certificate's.
-    pub fn identity(&self) -> Result<weaver_torrent::SslIdentity, String> {
+    pub fn identity(
+        &self,
+    ) -> Result<weaver_torrent::SslIdentity, weaver_torrent::SslIdentityFault> {
         let identity = weaver_torrent::SslIdentity::from_pem(
             self.certificate_pem.as_bytes(),
             self.private_key_pem.as_bytes(),
-        )
-        .map_err(|error| format!("{error:#}"))?;
-        identity.check().map_err(|error| format!("{error:#}"))?;
+        )?;
+        identity.check()?;
         Ok(identity)
     }
 
@@ -496,12 +520,7 @@ impl Client {
         }
     }
 
-    // A kept `transmission` names no client a torrent may go as, and reads
-    // as Weaver.
     pub fn parse(value: &str) -> Option<Self> {
-        if value == "transmission" {
-            return Some(Self::Weaver);
-        }
         Self::ALL
             .into_iter()
             .find(|client| client.as_str() == value)
@@ -532,7 +551,7 @@ impl TrackerRule {
     // keeps them, repeats dropped and the first kept. An error for a name
     // that is blank, too long or holds a control character, for a pattern
     // that names no host, and for none or too many patterns.
-    pub fn checked(mut self) -> Result<Self, String> {
+    pub fn checked(mut self) -> Result<Self, TrackerRuleFault> {
         self.name = Self::name(&self.name)?;
         let mut patterns: Vec<String> = Vec::with_capacity(self.host_patterns.len());
         for pattern in &self.host_patterns {
@@ -542,37 +561,30 @@ impl TrackerRule {
             }
         }
         if patterns.is_empty() {
-            return Err("a tracker rule needs a host".to_owned());
+            return Err(TrackerRuleFault::NoHost);
         }
         if patterns.len() > Self::MAX_PATTERNS {
-            return Err(format!(
-                "a tracker rule names {} hosts at most",
-                Self::MAX_PATTERNS
-            ));
+            return Err(TrackerRuleFault::TooManyHosts);
         }
         self.host_patterns = patterns;
         if let Some(ssl) = &self.ssl {
-            ssl.identity()
-                .map_err(|error| format!("the SSL certificate is refused: {error}"))?;
+            ssl.identity()?;
         }
         Ok(self)
     }
 
     // The name as a rule keeps it: trimmed. An error when it is blank, longer
     // than `MAX_NAME` characters or holds a control character.
-    pub fn name(name: &str) -> Result<String, String> {
+    pub fn name(name: &str) -> Result<String, RuleNameFault> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("a tracker rule needs a name".to_owned());
+            return Err(RuleNameFault::Blank);
         }
         if name.chars().count() > Self::MAX_NAME {
-            return Err(format!(
-                "a tracker rule's name is {} characters at most",
-                Self::MAX_NAME
-            ));
+            return Err(RuleNameFault::TooLong);
         }
         if name.chars().any(char::is_control) {
-            return Err("a tracker rule's name holds a control character".to_owned());
+            return Err(RuleNameFault::ControlCharacter);
         }
         Ok(name.to_owned())
     }
@@ -589,17 +601,15 @@ impl TrackerRule {
     // single label or a public suffix, which would cover hosts of many
     // owners. `*.i2p` is a pattern: it names the network, whose torrents one
     // route carries.
-    pub fn pattern(pattern: &str) -> Result<String, String> {
+    pub fn pattern(pattern: &str) -> Result<String, PatternFault> {
         let typed = pattern.trim();
-        let refused = || format!("{typed} is not a host, nor *. and a domain");
+        let refused = || PatternFault::NoHost(Typed::of(typed));
         let (wildcard, host) = match typed.strip_prefix("*.") {
             Some(host) => (true, host),
             None => (false, typed),
         };
         if host.contains('[') || host.matches(':').count() > 1 {
-            return Err(format!(
-                "{typed} is an IPv6 address; name the tracker's host"
-            ));
+            return Err(PatternFault::Ipv6(Typed::of(typed)));
         }
         let host = match host.rsplit_once(':') {
             Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
@@ -613,16 +623,8 @@ impl TrackerRule {
         let host = match url::Host::parse(host).map_err(|_| refused())? {
             url::Host::Domain(domain) => domain,
             url::Host::Ipv4(address) if !wildcard => return Ok(address.to_string()),
-            url::Host::Ipv4(_) => {
-                return Err(format!(
-                    "{typed} puts *. before an address; name the address"
-                ));
-            }
-            url::Host::Ipv6(_) => {
-                return Err(format!(
-                    "{typed} is an IPv6 address; name the tracker's host"
-                ));
-            }
+            url::Host::Ipv4(_) => return Err(PatternFault::WildcardAddress(Typed::of(typed))),
+            url::Host::Ipv6(_) => return Err(PatternFault::Ipv6(Typed::of(typed))),
         };
         let named = host.split('.').all(|label| {
             !label.is_empty()
@@ -634,9 +636,10 @@ impl TrackerRule {
             return Err(refused());
         }
         if wildcard && host != "i2p" && shared_suffix(&host) {
-            return Err(format!(
-                "{typed} covers every site under {host}; name the tracker's own domain"
-            ));
+            return Err(PatternFault::SharedSuffix {
+                typed: Typed::of(typed),
+                suffix: host,
+            });
         }
         Ok(if wildcard { format!("*.{host}") } else { host })
     }
@@ -832,6 +835,47 @@ impl PostingConfig {
     }
 }
 
+/// How a torrent's files are laid out under the directory they go to
+/// (qBittorrent `TorrentContentLayout`): as the metainfo lists them, under a
+/// folder of their own however it lists them, or with the metainfo's folder
+/// stripped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContentLayout {
+    Original,
+    Subfolder,
+    NoSubfolder,
+}
+
+impl ContentLayout {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::Subfolder => "Subfolder",
+            Self::NoSubfolder => "NoSubfolder",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "Original" => Some(Self::Original),
+            "Subfolder" => Some(Self::Subfolder),
+            "NoSubfolder" => Some(Self::NoSubfolder),
+            _ => None,
+        }
+    }
+
+    // Whether the files of a torrent that is `single_file` go under a folder
+    // of their own (qBittorrent `SessionImpl::addTorrent_impl` adds or strips
+    // the metainfo's root folder).
+    pub const fn foldered(self, single_file: bool) -> bool {
+        match self {
+            Self::Original => !single_file,
+            Self::Subfolder => true,
+            Self::NoSubfolder => false,
+        }
+    }
+}
+
 // The torrent client (`[torrent]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -849,6 +893,7 @@ pub struct TorrentConfig {
     // on (a forwarded port).
     pub announce_port: Option<u16>,
     pub upnp: bool,
+    #[serde(deserialize_with = "encryption_input")]
     pub encryption: TorrentEncryption,
     // Torrents downloading at once; forced and seeding ones take no slot.
     pub max_active_downloads: TorrentLimit,
@@ -868,6 +913,10 @@ pub struct TorrentConfig {
     // Outgoing connects each route's session begins per second (libtorrent
     // `connection_speed`).
     pub connection_speed: NonZeroU32,
+    // The send buffer, in bytes, each peer's TCP socket asks its host for
+    // (libtorrent `send_socket_buffer_size`); 0 leaves the socket as the
+    // host makes it.
+    pub tcp_send_buffer_bytes: u32,
     // Whether peers at one address may each hold a connection to a torrent
     // (libtorrent `allow_multiple_connections_per_ip`).
     pub allow_multiple_connections_per_ip: bool,
@@ -912,9 +961,43 @@ pub struct TorrentConfig {
     // next port its slot names. Absent, the sessions choose one at random
     // and keep it.
     pub ssl_port: Option<u16>,
+    // How an added torrent's files are laid out when neither the add nor its
+    // category says. Absent, a torrent goes in a folder Weaver makes for it.
+    pub content_layout: Option<ContentLayout>,
+    // The folder an added torrent downloads in when neither the add nor its
+    // category names one: each in a folder of its own there, moved where it
+    // goes once complete. Absent, it downloads where it goes.
+    pub incomplete_dir: Option<PathBuf>,
+    // Whether a torrent left slow takes no download slot: it runs on, and
+    // the next queued one starts (libtorrent `dont_count_slow_torrents`).
+    pub dont_count_slow_torrents: bool,
+    // The download rate, in KiB/s, a running torrent stays under to be slow
+    // (libtorrent `inactive_down_rate`).
+    pub slow_download_rate_kib: u32,
+    // How long, in seconds, it stays under that rate before it is slow
+    // (libtorrent `auto_manage_startup`'s inactivity timer).
+    pub slow_inactive_secs: u32,
+    // How the files of a torrent made from one held here are matched to that
+    // one's, when what asked for it does not say.
+    pub cross_seed_match: CrossSeedMatch,
+    // Whether the indexers are searched for cross-seeds of the torrents held
+    // here.
+    pub cross_seed_search: bool,
 }
 
 impl TorrentConfig {
+    // The download rate under which a running torrent is slow, in bytes
+    // per second.
+    pub fn slow_download_rate(&self) -> u64 {
+        u64::from(self.slow_download_rate_kib) * 1024
+    }
+
+    // How long a running torrent stays under that rate before it is slow,
+    // in milliseconds.
+    pub fn slow_inactive_ms(&self) -> i64 {
+        i64::from(self.slow_inactive_secs) * 1000
+    }
+
     // The bootstrap nodes as the DHT takes them (libtorrent
     // `session_impl::update_dht_bootstrap_nodes`, `parse_comma_separated_string_port`).
     pub fn dht_bootstrap_nodes(&self) -> Vec<String> {
@@ -947,7 +1030,7 @@ impl TorrentConfig {
     // blank blocklist as none and each banned entry in one form, sorted and
     // once (qBittorrent `SessionImpl::setBannedIPs`); or what is wrong with
     // them.
-    pub fn checked(mut self) -> Result<Self, Vec<String>> {
+    pub fn checked(mut self) -> Result<Self, Vec<TorrentSettingsFault>> {
         let mut banned: Vec<(Option<(IpAddr, IpAddr)>, String)> = self
             .banned_ips
             .iter()
@@ -968,21 +1051,24 @@ impl TorrentConfig {
             .map(str::trim)
             .filter(|blocklist| !blocklist.is_empty())
             .map(str::to_owned);
+        self.incomplete_dir = self
+            .incomplete_dir
+            .filter(|dir| !dir.as_os_str().is_empty());
         self.validate()?;
         Ok(self)
     }
 
     // What is wrong with the session settings, if anything.
-    pub fn validate(&self) -> Result<(), Vec<String>> {
+    pub fn validate(&self) -> Result<(), Vec<TorrentSettingsFault>> {
         let mut errors = Vec::new();
         if let Err(error) = self.transports.checked() {
             errors.push(error);
         }
         if !self.stun_server.is_empty() && !valid_stun_servers(&self.stun_server) {
-            errors.push(
-                "torrent.stun_server must be empty or up to 4 host:port entries separated by commas"
-                    .to_owned(),
-            );
+            errors.push(TorrentSettingsFault::StunServer);
+        }
+        if i32::try_from(self.tcp_send_buffer_bytes).is_err() {
+            errors.push(TorrentSettingsFault::SendBuffer);
         }
         for node in self.dht_bootstrap_nodes() {
             let port = node
@@ -990,16 +1076,19 @@ impl TorrentConfig {
                 .filter(|(host, _)| !host.is_empty())
                 .and_then(|(_, port)| port.parse::<u16>().ok());
             if port.is_none() {
-                errors.push(format!(
-                    "torrent.dht_bootstrap_nodes: {node} is not host:port"
-                ));
+                errors.push(TorrentSettingsFault::BootstrapNode(node.to_owned()));
             }
+        }
+        if self
+            .incomplete_dir
+            .as_ref()
+            .is_some_and(|dir| !dir.is_absolute())
+        {
+            errors.push(TorrentSettingsFault::IncompleteDir);
         }
         for entry in &self.banned_ips {
             if banned_range(entry).is_none() {
-                errors.push(format!(
-                    "torrent.banned_ips: {entry} is not an address, a range or a subnet"
-                ));
+                errors.push(TorrentSettingsFault::BannedEntry(entry.clone()));
             }
         }
         if errors.is_empty() {
@@ -1055,6 +1144,7 @@ impl Default for TorrentConfig {
             connections_limit: TorrentLimit::Count(NonZeroU32::new(200).unwrap()),
             unchoke_slots_limit: TorrentLimit::Count(NonZeroU32::new(8).unwrap()),
             connection_speed: NonZeroU32::new(30).unwrap(),
+            tcp_send_buffer_bytes: 0,
             allow_multiple_connections_per_ip: false,
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
@@ -1076,6 +1166,14 @@ impl Default for TorrentConfig {
             filter_trackers: false,
             ssl_enabled: false,
             ssl_port: None,
+            content_layout: None,
+            incomplete_dir: None,
+            // qBittorrent's defaults: off, 2 KiB/s, a minute.
+            dont_count_slow_torrents: false,
+            slow_download_rate_kib: 2,
+            slow_inactive_secs: 60,
+            cross_seed_match: CrossSeedMatch::default(),
+            cross_seed_search: false,
         }
     }
 }
@@ -1281,11 +1379,11 @@ impl Default for PeerTransports {
 impl PeerTransports {
     // The transports as they are kept, preferences as set; an error when
     // both are off.
-    pub fn checked(self) -> Result<Self, String> {
+    pub fn checked(self) -> Result<Self, TorrentSettingsFault> {
         if self.tcp || self.utp {
             Ok(self)
         } else {
-            Err("torrent.transports: TCP and uTP cannot both be off".to_owned())
+            Err(TorrentSettingsFault::TransportsOff)
         }
     }
 
@@ -1367,10 +1465,11 @@ impl TransportRule {
 
     // The rule as it is kept against `global`, preferences as set: an
     // error when it leaves both transports off.
-    pub fn checked(self, global: PeerTransports) -> Result<Self, String> {
-        global.under(&self).checked().map_err(|_| {
-            "transports: TCP and uTP cannot both be off, with the global transports".to_owned()
-        })?;
+    pub fn checked(self, global: PeerTransports) -> Result<Self, RuleTransportsOff> {
+        global
+            .under(&self)
+            .checked()
+            .map_err(|_| RuleTransportsOff)?;
         Ok(self)
     }
 }
@@ -1387,13 +1486,10 @@ impl TransportRule {
 //   either way;
 // - disabled is `pe_disabled`: plain only; a new peer PEX says was reached
 //   encrypted is not dialled.
-// The text `prefer`, stored before preferred existed, reads as allowed and
-// is never written.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TorrentEncryption {
     #[default]
-    #[serde(alias = "prefer")]
     Allowed,
     Preferred,
     Require,
@@ -1412,12 +1508,62 @@ impl TorrentEncryption {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "allowed" | "prefer" => Some(Self::Allowed),
+            "allowed" => Some(Self::Allowed),
             "preferred" => Some(Self::Preferred),
             "require" => Some(Self::Require),
             "disabled" => Some(Self::Disabled),
             _ => None,
         }
+    }
+
+    // One an operator wrote in a file: a tracker's rule file, or the
+    // `weaver.toml` a first start imports. Those may name `prefer`, the word
+    // for allowed before preferred existed.
+    pub fn parse_input(value: &str) -> Option<Self> {
+        match value {
+            "prefer" => Some(Self::Allowed),
+            value => Self::parse(value),
+        }
+    }
+}
+
+fn encryption_input<'de, D>(deserializer: D) -> Result<TorrentEncryption, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let named = String::deserialize(deserializer)?;
+    TorrentEncryption::parse_input(&named).ok_or_else(|| {
+        serde::de::Error::unknown_variant(&named, &["allowed", "preferred", "require", "disabled"])
+    })
+}
+
+// How the files of a torrent are matched to those of one held here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossSeedMatch {
+    // Every file has a partner of its size at its own path.
+    Strict,
+    // Files may be named and laid out otherwise.
+    #[default]
+    Flexible,
+    // As flexible, and a small part of the content may be missing: it is
+    // downloaded.
+    Partial,
+}
+
+impl CrossSeedMatch {
+    pub const ALL: [Self; 3] = [Self::Strict, Self::Flexible, Self::Partial];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Flexible => "flexible",
+            Self::Partial => "partial",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == value)
     }
 }
 

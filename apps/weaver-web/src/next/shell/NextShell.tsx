@@ -6,7 +6,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -20,24 +19,24 @@ import {
 } from "@/lib/android-bridge";
 import { announceDesktopReady } from "@/lib/desktop-bridge";
 import { useBackDismiss } from "@/lib/android-back";
-import { useRemoteFocusScope } from "@/lib/android-focus";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
-import { useLoginEnabled } from "@/lib/login-required";
+import { useCanSignOut } from "@/lib/login-required";
 import { cn } from "@/lib/utils";
-import { androidPackageUrl } from "@/next/features/updates/update-notification";
 import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import {
   useTorrentsEnabled,
+  useTorrentsShown,
   useTorrentsState,
 } from "../data/use-torrents-shown";
 import { torrentsAvailable } from "../data/torrents-shown";
-import { useUploadShown } from "../data/use-posting-shown";
 import { splitSpeed } from "../data/format";
 import { Eyebrow } from "../components/chrome";
+import { onTv } from "../components/tv-frame";
 import { Icon, type IconName } from "../components/icons";
 import { RateCounter } from "../components/RateCounter";
 import {
@@ -52,8 +51,11 @@ import { ProxyEditorFor } from "../pages/settings/panels/ProxiesPanel";
 import { settingsPanels, settingsRail } from "../pages/settings/panels";
 import { PanelListBlock } from "./rail-blocks";
 import { settingsIds } from "@/next/testids";
+import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
 import { RailShortcuts } from "./RailShortcuts";
 import { PhoneShell } from "./PhoneShell";
+import { TvShell, type TvPlace } from "./TvShell";
+import { ShellLayout, useShellLayout } from "./shell-layout";
 import { useSignOut } from "./use-sign-out";
 
 export { useSignOut };
@@ -72,6 +74,7 @@ import { useTouchLayout } from "../components/use-touch-layout";
  * the same blocks, and the top bar grows the button that opens it. The button
  * lives here rather than in the header markup so a screen that replaces the
  * whole title bar (job detail) keeps it without knowing the drawer exists.
+ * `ShellLayout` says which of the two it is.
  *
  * Throughput is the one rail block that is not the screen's to choose: it is
  * pinned to the foot of the rail, outside the part that scrolls, so the download
@@ -82,7 +85,8 @@ import { useTouchLayout } from "../components/use-touch-layout";
  *
  * In the touch layout none of this is drawn: the screen gets `PhoneShell`,
  * with a compact top bar, the More screen in place of the rail's blocks, and
- * a bottom bar on a phone or a narrow rail on a tablet.
+ * a bottom bar on a phone or a narrow rail on a tablet. The TV app has a shell
+ * of its own too, `TvShell`.
  */
 
 interface NavEntry {
@@ -97,6 +101,7 @@ interface NavEntry {
 export function NextShell(props: NextShellProps) {
   const touch = useTouchLayout();
   useAndroidOpenRedirect();
+  if (onTv()) return <TvShell {...props} />;
   return touch ? <PhoneShell {...props} /> : <WideShell {...props} />;
 }
 
@@ -171,6 +176,10 @@ export interface NextShellProps {
    */
   aside?: ReactNode;
   asideOnly?: boolean;
+  /** What the TV app's title bar carries beside the title. */
+  tvControls?: ReactNode;
+  /** The entry of the TV app's rail this screen is under, when its address is not one. */
+  tvPlace?: TvPlace;
   /** What a tablet rail's Add does, for a screen with its own Add dialog. */
   onAdd?: () => void;
   children: ReactNode;
@@ -199,6 +208,7 @@ function WideShell({
     "historyCount",
     "connection",
   );
+  const connectionState = shellConnectionState(connection);
   const downloadCount = useNextDataSelector(
     (data) => data.queue.summary.totalItems,
   );
@@ -212,7 +222,7 @@ function WideShell({
   const [controlsOpen, setControlsOpen] = useState(false);
   const closeControls = useCallback(() => setControlsOpen(false), []);
   const { pathname } = useLocation();
-  const loginEnabled = useLoginEnabled();
+  const canSignOut = useCanSignOut();
 
   // Following a link out of the drawer should leave the drawer behind.
   useEffect(() => {
@@ -221,9 +231,10 @@ function WideShell({
   // In the Android app Back closes the drawer and the actions panel first.
   useBackDismiss(navOpen, closeNav);
   useBackDismiss(controlsOpen, closeControls);
-  // A remote's focus goes into the drawer as it opens and back as it shuts.
-  const drawer = useRef<HTMLElement>(null);
-  useRemoteFocusScope(navOpen, drawer);
+  const layout = useShellLayout();
+  useEffect(() => {
+    if (layout === ShellLayout.Rail) setNavOpen(false);
+  }, [layout]);
 
   useEffect(() => {
     if (!navOpen) {
@@ -234,16 +245,8 @@ function WideShell({
         setNavOpen(false);
       }
     };
-    const desktop = window.matchMedia("(min-width: 64rem)");
-    const onDesktop = (event: MediaQueryListEvent) => {
-      if (event.matches) setNavOpen(false);
-    };
     document.addEventListener("keydown", onKeyDown);
-    desktop.addEventListener("change", onDesktop);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      desktop.removeEventListener("change", onDesktop);
-    };
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [navOpen]);
 
   useEffect(() => {
@@ -291,9 +294,7 @@ function WideShell({
       {update === undefined ? null : (
         <UpdateBlock
           version={update.version}
-          url={
-            androidApp() === null ? update.url : androidPackageUrl(update.url)
-          }
+          url={update.url}
           inApp={upgradeInApp}
           onNavigate={onDismiss}
         />
@@ -303,7 +304,7 @@ function WideShell({
       <ThroughputBlock />
       {!navOpen || onDismiss ? <RailShortcuts onNavigate={onDismiss} /> : null}
       {/* A screen that draws its own header has no panel on a phone, so its sign out is here. */}
-      {onDismiss && loginEnabled && header !== undefined ? (
+      {onDismiss && canSignOut && header !== undefined ? (
         <PhoneSignOut variant="drawer" />
       ) : null}
     </>
@@ -311,20 +312,17 @@ function WideShell({
 
   return (
     <div className="flex h-dvh overflow-hidden bg-wv-app text-wv-fg">
-      <aside className="hidden min-h-0 w-[236px] flex-none flex-col border-r border-wv-line-strong bg-wv-rail lg:flex">
+      <aside className="hidden min-h-0 w-[236px] flex-none flex-col border-r border-wv-line-strong bg-wv-rail wv-rail:flex">
         {renderRail()}
       </aside>
 
       {navOpen ? (
-        <div className="fixed inset-0 z-40 lg:hidden">
+        <div className="fixed inset-0 z-40 wv-rail:hidden">
           <div
             className="absolute inset-0 bg-[rgb(0_0_0_/_0.55)]"
             onPointerDown={() => setNavOpen(false)}
           />
-          <aside
-            ref={drawer}
-            className="absolute inset-y-0 left-0 flex w-[264px] max-w-[86vw] flex-col border-r border-wv-line-strong bg-wv-rail"
-          >
+          <aside className="absolute inset-y-0 left-0 flex w-[264px] max-w-[86vw] flex-col border-r border-wv-line-strong bg-wv-rail">
             {renderRail(closeNav)}
           </aside>
         </div>
@@ -340,7 +338,7 @@ function WideShell({
           data-testid={testIds.shellOpenNavigation}
           aria-label={t("next.shell.openNavigation")}
           aria-expanded={navOpen}
-          className="absolute top-0 left-0 z-20 flex h-14 w-12 cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg lg:hidden"
+          className="absolute top-0 left-0 z-20 flex h-14 w-12 cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg wv-rail:hidden"
         >
           <Icon name="menu" size={17} />
           {update === undefined ? null : (
@@ -366,7 +364,7 @@ function WideShell({
                * the controls take a full-width row of their own, or wait in the
                * panel when the screen gives one.
                */
-              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 lg:pl-6">
+              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 wv-rail:pl-6">
                 <div className="flex min-w-0 items-baseline gap-[10px] max-sm:h-10 max-sm:w-full max-sm:items-center max-sm:pl-8">
                   <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:min-w-0 max-sm:flex-initial max-sm:truncate">
                     {title}
@@ -377,8 +375,7 @@ function WideShell({
                       {note}
                     </span>
                   )}
-                  {(controls !== undefined && controlsFlyout) ||
-                  loginEnabled ? (
+                  {(controls !== undefined && controlsFlyout) || canSignOut ? (
                     <button
                       type="button"
                       onClick={() => setControlsOpen(true)}
@@ -420,7 +417,7 @@ function WideShell({
               </header>
             )}
           </div>
-          {loginEnabled ? <SignOutControl /> : null}
+          {canSignOut ? <SignOutControl /> : null}
         </div>
 
         {controlsOpen ? (
@@ -449,7 +446,7 @@ function WideShell({
               <div className="flex min-h-0 flex-1 flex-col">
                 {controlsFlyout?.content(closeControls)}
               </div>
-              {loginEnabled ? (
+              {canSignOut ? (
                 <div className="flex-none border-t border-wv-line-strong px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
                   <PhoneSignOut variant="panel" />
                 </div>
@@ -476,23 +473,13 @@ function WideShell({
           >
             <span
               aria-hidden="true"
-              data-testid={testIds.shellConnectionState(
-                connection.isDisconnected
-                  ? connection.isPolling
-                    ? "polling"
-                    : "reconnecting"
-                  : "connected",
-              )}
+              data-testid={testIds.shellConnectionState(connectionState)}
               className={cn(
                 "size-1.5 flex-none",
                 connection.isDisconnected ? "bg-wv-warn" : "bg-wv-accent",
               )}
             />
-            {connection.isDisconnected
-              ? connection.isPolling
-                ? t("next.shell.reconnectingPolling")
-                : t("next.shell.reconnecting")
-              : t("next.shell.connected")}
+            {t(CONNECTION_LABEL[connectionState])}
           </span>
           {statusNote === undefined ? null : (
             // The note is the first thing to go: on a phone the connection chip
@@ -543,7 +530,7 @@ const RailHead = memo(function RailHead({
   onSettings?: () => void;
 }) {
   const t = useTranslate();
-  const uploadShown = useUploadShown();
+  const torrents = useTorrentsShown();
 
   // The prototypes each wire up only their own screens, so their rails show
   // different subsets. In the product the list is always whole — otherwise
@@ -556,10 +543,7 @@ const RailHead = memo(function RailHead({
       count: downloadCount,
       end: false,
     },
-    // Upload is there only while posting or torrents are on, or a job is left.
-    ...(uploadShown
-      ? [{ to: "/upload", label: t("next.nav.upload"), icon: "post" as const }]
-      : []),
+    { to: "/upload", label: t("next.nav.upload"), icon: "post" },
     {
       to: "/history",
       label: t("next.nav.history"),
@@ -568,6 +552,15 @@ const RailHead = memo(function RailHead({
     },
     { to: "/monitoring", label: t("next.nav.monitoring"), icon: "monitoring" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
+    ...(torrents
+      ? [
+          {
+            to: "/cross-seeds",
+            label: t("next.nav.crossSeeds"),
+            icon: "compare" as const,
+          },
+        ]
+      : []),
     { to: "/logs", label: t("next.nav.logs"), icon: "logs" },
     {
       to: "/tools/analyzer",
@@ -675,11 +668,16 @@ const RailHead = memo(function RailHead({
 function SettingsPeek() {
   const t = useTranslate();
   const torrents = useTorrentsState();
+  const scripts = useScriptsOffered();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   const items = useMemo(
     () =>
-      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
-    [t, serverCount, torrents],
+      settingsRail(
+        t,
+        serverCount,
+        settingsPanels({ torrents: torrentsAvailable(torrents), scripts }),
+      ),
+    [t, scripts, serverCount, torrents],
   );
   return (
     <PanelListBlock

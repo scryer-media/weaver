@@ -26,7 +26,7 @@ use tokio::sync::RwLock;
 use weaver_server_core::jobs::record::ActiveJob;
 use weaver_server_core::post_processing::callbacks::{RunAction, RunActionError};
 use weaver_server_core::post_processing::directives::{Directive, ScriptLogLevel};
-use weaver_server_core::post_processing::events::{EventContext, run_event};
+use weaver_server_core::post_processing::events::{About, EventContext, run_event};
 use weaver_server_core::post_processing::executor::PostProcessingExecutor;
 use weaver_server_core::post_processing::instances::{
     InstanceTrigger, ScriptInstance, ScriptInstanceDraft,
@@ -96,14 +96,14 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
         nzb_hash: [42; 32],
         nzb_path: directory.join("source.nzb"),
         nzb_zstd: Vec::new(),
-        output_dir: directory.into(),
+        output_dir: weaver_server_disk::store::Location::local(directory),
         created_at: 1,
         category: None,
         metadata: Vec::new(),
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Downloading,
+        download_state: weaver_server_core::jobs::model::DownloadState::Downloading,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -125,7 +125,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
         unpack_status: 0,
         compatibility: CompatibilityFacts {
             data_dir: Some(directory.into()),
-            complete_dir: Some(directory.into()),
+            complete_dir: Some(directory.join("complete")),
             ..Default::default()
         },
     }
@@ -133,6 +133,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
 
 fn scan(directory: &Path, input: &Path) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Scan,
         category: None,
@@ -187,8 +188,11 @@ fn config(data: &Path) -> SharedConfig {
 }
 
 // A pipe a test script stops at, so the test decides when the script goes on.
-fn gate(directory: &Path, name: &str) -> PathBuf {
-    let path = directory.join(name);
+// It is in the complete folder, which a confined script may write.
+fn gate(data: &Path, name: &str) -> PathBuf {
+    let complete = data.join("complete");
+    fs::create_dir_all(&complete).unwrap();
+    let path = complete.join(name);
     let made = std::process::Command::new("mkfifo")
         .arg(&path)
         .status()

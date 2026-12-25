@@ -309,6 +309,31 @@ pub mod rar_rev {
         rev
     }
 
+    // The `count` recovery volumes RAR 3.0 writes beside `volumes`, whose end
+    // headers reserve nothing: parity from the first byte to the last, with no
+    // footer. Their names alone state the set.
+    pub fn rar30_revs(base: &str, volumes: &[&[u8]], count: usize) -> Vec<Post> {
+        let width = volumes.iter().map(|volume| volume.len()).max().unwrap_or(0);
+        let coder = reedsolomon_rs::rar3::Rar3RsCoder::new(count).expect("a parity count");
+        let mut column = vec![0u8; volumes.len()];
+        let mut parity = vec![0u8; count];
+        let mut revs = vec![Vec::with_capacity(width); count];
+        for position in 0..width {
+            for (slot, volume) in column.iter_mut().zip(volumes) {
+                *slot = volume.get(position).copied().unwrap_or(0);
+            }
+            coder.encode(&column, &mut parity);
+            for (rev, byte) in revs.iter_mut().zip(&parity) {
+                rev.push(*byte);
+            }
+        }
+        let data = volumes.len();
+        revs.into_iter()
+            .enumerate()
+            .map(|(at, bytes)| Post::plain(&format!("{base}{data}_{count}_{}.rev", at + 1), bytes))
+            .collect()
+    }
+
     // One volume of the set rebuilt in one ruling, and the set's one member
     // delivered as RAR wrote it.
     pub fn assert_lz_four_rebuilt(graph: &Outcome) {

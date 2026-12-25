@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_db::persistence::error::{Refusal, RefusalReason};
+use weaver_server_db::persistence::refusal_code::RefusalCode;
+
 pub const CLIENT_REQUEST_ID_ATTRIBUTE_KEY: &str = "__weaver_client_request_id";
 pub const VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY: &str = "__weaver_validated_archive_password";
 // Set on a history row whose job was submitted with a password. The password
@@ -37,6 +40,26 @@ pub fn existing_dir(metadata: &[(String, String)]) -> Option<&str> {
         .find(|(key, _)| key == EXISTING_DIR_ATTRIBUTE_KEY)
         .map(|(_, value)| value.as_str())
         .filter(|value| !value.trim().is_empty())
+}
+
+// Set on a torrent Weaver made on its own from another's files, in the queue
+// and in history: an app that watches a category is told it apart from the
+// one it is stored in.
+pub const SET_APART_ATTRIBUTE_KEY: &str = "__weaver_set_apart";
+
+// Whether a job's metadata says it is reported apart from its category.
+pub fn set_apart(metadata: &[(String, String)]) -> bool {
+    metadata
+        .iter()
+        .any(|(key, value)| key == SET_APART_ATTRIBUTE_KEY && value == "1")
+}
+
+// Says so in `metadata`, or that it is not.
+pub fn record_set_apart(metadata: &mut Vec<(String, String)>, set_apart: bool) {
+    metadata.retain(|(key, _)| key != SET_APART_ATTRIBUTE_KEY);
+    if set_apart {
+        metadata.push((SET_APART_ATTRIBUTE_KEY.to_owned(), "1".to_owned()));
+    }
 }
 
 // Whether a job's metadata says it failed over the profile's ceiling.
@@ -154,11 +177,18 @@ pub enum AttributeLimit {
 
 impl AttributeLimit {
     // The refusal's reason, stable for clients to decide on.
-    pub fn reason(self) -> &'static str {
+    pub const fn reason(self) -> RefusalReason {
         match self {
-            Self::Count => "ATTRIBUTE_COUNT",
-            Self::KeyBytes => "ATTRIBUTE_KEY_BYTES",
-            Self::TotalBytes => "ATTRIBUTE_BYTES",
+            Self::Count => RefusalReason::AttributeCount,
+            Self::KeyBytes => RefusalReason::AttributeKeyBytes,
+            Self::TotalBytes => RefusalReason::AttributeBytes,
+        }
+    }
+
+    // Every bound refuses under the one code; the reason tells them apart.
+    pub const fn code(self) -> RefusalCode {
+        match self {
+            Self::Count | Self::KeyBytes | Self::TotalBytes => RefusalCode::InvalidInput,
         }
     }
 }
@@ -181,13 +211,14 @@ impl std::fmt::Display for AttributeLimit {
 
 impl std::error::Error for AttributeLimit {}
 
-impl From<AttributeLimit> for weaver_server_db::persistence::error::Refusal {
+impl From<AttributeLimit> for Refusal {
     // Refused as invalid input, with the limit under `reason`.
     fn from(limit: AttributeLimit) -> Self {
         let mut params = serde_json::Map::new();
-        params.insert("reason".into(), limit.reason().into());
+        params.insert("reason".into(), limit.reason().as_str().into());
         Self {
-            code: "INVALID_INPUT",
+            code: limit.code(),
+            reason: Some(limit.reason()),
             message: limit.to_string(),
             params,
         }

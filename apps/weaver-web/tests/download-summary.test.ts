@@ -8,7 +8,9 @@ import {
   downloadTree,
   nodePassword,
   passwordOriginGroup,
-  serverWord,
+  downloadKindLabel,
+  downloadOutcomeLabel,
+  giveUpReasonLabel,
   type DownloadNodeData,
   type DownloadTreeNode,
 } from "../src/next/data/download-summary.ts";
@@ -103,10 +105,10 @@ test("a node opened from a source a newer server names is not one that needs a p
 });
 
 test("server words are named, and an unknown one passes through", () => {
-  assert.equal(serverWord(t, "kind", "sevenz_engine"), "7z");
-  assert.equal(serverWord(t, "outcome", "impossible"), "Cannot repair");
-  assert.equal(serverWord(t, "reason", "too_deep"), "Nested too deep");
-  assert.equal(serverWord(t, "kind", "future_kind"), "future_kind");
+  assert.equal(downloadKindLabel(t, "sevenz_engine"), "7z");
+  assert.equal(downloadOutcomeLabel(t, "impossible"), "Cannot repair");
+  assert.equal(giveUpReasonLabel(t, "too_deep"), "Nested too deep");
+  assert.equal(downloadKindLabel(t, "future_kind"), "Unknown: future_kind");
 });
 
 test("a queued job waits; a finished one without a summary says so", () => {

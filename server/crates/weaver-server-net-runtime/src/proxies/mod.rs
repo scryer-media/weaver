@@ -21,7 +21,11 @@ pub use weaver_server_net::proxies::pool_stage;
 pub use weaver_server_net::proxies::refusal;
 pub use weaver_server_net::proxies::route_health;
 pub mod route_error;
-pub use route_error::RouteError;
+pub use route_error::{
+    BridgeFault, FetchlessRoute, HopInvalid, MissingPart, RouteError, RouteFault,
+};
+pub mod reload_error;
+pub use reload_error::ReloadError;
 #[cfg(target_os = "android")]
 pub mod android_tls;
 pub mod routed_http;
@@ -37,12 +41,20 @@ pub use pool_stage::*;
 pub use refusal::*;
 pub use route_health::{QUIET_PERIOD, RouteChange, RouteEvent, RouteHealth, RouteKind};
 pub use routed_http::{AdmitError, Admitted, admit, pinned, start_bridge, through_bridge};
-pub use routed_http::{AttemptError, FetchFailure, FetchFailureKind, fetch_on};
 pub use routed_http::{
-    FetchOptions, FetchPath, PathBridge, RoutedBody, read_body, routed_fetch, with_routed_client,
+    AttemptError, FailedAt, FetchCause, FetchFailure, FetchFailureKind, RequestFault, fetch_on,
 };
-pub use routed_http::{PublicAddress, leg_public_address, public_address};
+pub use routed_http::{
+    BodyError, FetchOptions, FetchPath, PathBridge, RoutedBody, read_body, routed_fetch,
+    with_routed_client,
+};
+pub use routed_http::{PublicAddress, PublicAddressFault, leg_public_address, public_address};
+pub use routed_http::{RedirectFault, UrlFault, UrlRefused};
+pub use routed_http::{RoutedReply, RoutedRequest, routed_send};
 pub use runtime::*;
 pub use socket_ledger::*;
 pub use weaver_server_net::proxies::weighted;
+pub use weaver_server_net::proxies::{
+    Held, LegDown, LegWarning, LegWarnings, RungState, TunnelOverBudget,
+};
 pub use weighted::*;

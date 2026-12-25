@@ -17,12 +17,11 @@ pub(crate) fn plan() -> JobPlan {
     let mut settings = JobSettings::new(identity, vec!["alt.binaries.test".into()], 1_700, 4);
     settings.check_delay = Duration::new(5, 250);
     settings.keep_staging = true;
-    let base = PathBuf::from("/data/jobs");
     JobPlan {
         name: "set".into(),
         files: vec![
             WalkedFile {
-                path: base.join("set/a b.bin"),
+                path: PathBuf::from("set/a b.bin"),
                 name: "set/a b.bin".into(),
                 posted: "a b.bin".into(),
                 size: 70 * 716_800,
@@ -32,16 +31,16 @@ pub(crate) fn plan() -> JobPlan {
                 },
             },
             WalkedFile {
-                path: base.join("set/ünï.bin"),
+                path: PathBuf::from("set/ünï.bin"),
                 name: "set/ünï.bin".into(),
                 posted: "ünï.bin".into(),
                 size: 1,
                 modified: FileTime { secs: 7, nanos: 0 },
             },
         ],
-        base,
+        base: PathBuf::from("/data/jobs"),
         empty_files: vec!["set/empty".into()],
-        empty_paths: vec![PathBuf::from("/data/jobs/set/empty")],
+        empty_paths: vec![PathBuf::from("set/empty")],
         empty_dirs: vec!["set/nothing".into()],
         renames: Renames::default(),
         left_out: LeftOut::default(),
@@ -316,6 +315,7 @@ fn a_sevenz_plan_keeps_its_par3_geometry() {
         },
         vec![true, true],
         &plan.settings.identity.seed,
+        false,
     );
     plan.settings.recovery = Recovery::Par3;
     plan.par2 = None;
@@ -335,7 +335,10 @@ fn a_sevenz_plan_keeps_its_par3_geometry() {
 // its second stored; without, both stored.
 fn sevenz_plan(compress: bool) -> JobPlan {
     let mut plan = plan();
-    plan.settings.packaging = Packaging::SevenZ(SevenZSettings { compress });
+    plan.settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress,
+        encrypt: false,
+    });
     let stored = vec![!compress, true];
     plan.archive = Some(planned_archive(
         &plan.name,
@@ -346,6 +349,7 @@ fn sevenz_plan(compress: bool) -> JobPlan {
         },
         stored,
         &plan.settings.identity.seed,
+        false,
     ));
     plan
 }
@@ -363,6 +367,31 @@ fn a_sevenz_plan_decodes_to_itself() {
     }
 }
 
+// An encrypted archive's plan keeps that it is, its padded offsets and its
+// salt.
+#[test]
+fn an_encrypted_sevenz_plan_decodes_to_itself() {
+    let mut plan = sevenz_plan(false);
+    plan.settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: true,
+    });
+    plan.archive = Some(planned_archive(
+        &plan.name,
+        ArchiveInputs {
+            files: &plan.files,
+            empty_files: &plan.empty_files,
+            empty_dirs: &plan.empty_dirs,
+        },
+        vec![true, true],
+        &plan.settings.identity.seed,
+        true,
+    ));
+    let decoded = decode(&plan).unwrap();
+    assert!(decoded.archive.as_ref().unwrap().encrypted);
+    assert_eq!(decoded, plan);
+}
+
 // Member decisions the plan could not have made are refused: not one per
 // file, a compressed member without Compress, the LZMA2 folders placed
 // anywhere but past the stored ones, and an archive in direct mode.
@@ -375,7 +404,10 @@ fn a_sevenz_plan_no_plan_could_make_is_refused() {
         Err(ResumeError::Value("an archive's member decisions"))
     );
     let mut compressed = sevenz_plan(true);
-    compressed.settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    compressed.settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     assert_eq!(
         decode(&compressed),
         Err(ResumeError::Value(
@@ -403,7 +435,7 @@ fn archive_checkpoint() -> ArchiveCheckpoint {
     let mut entry = ArchiveEntry::new_file("set/a b.bin");
     entry.size = data.len() as u64;
     let block = stream_block(
-        std::sync::Arc::new(lzma2_methods(lzma2_plan(data.len() as u64, 1))),
+        std::sync::Arc::new(lzma2_methods(lzma2_plan(data.len() as u64, 1), None)),
         vec![entry],
         vec![SourceReader::new(&data[..])],
         BlockIv::Seeded {
@@ -415,7 +447,7 @@ fn archive_checkpoint() -> ArchiveCheckpoint {
     .unwrap();
     let (record, entries) = block.into_parts();
     let mut writer = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
-    writer.set_content_methods(stored_methods());
+    writer.set_content_methods(stored_methods(None));
     let mut stored = ArchiveEntry::new_file("set/ünï.bin");
     stored.size = 1;
     writer.start_stored_entry(stored).unwrap();
@@ -481,15 +513,15 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let plan = plan();
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(plan_bytes[4..6], 6u16.to_le_bytes());
+    assert_eq!(plan_bytes[4..6], 8u16.to_le_bytes());
     assert_eq!(checkpoint_bytes[4..6], 4u16.to_le_bytes());
     // A plan of format 2, saved before PAR3 had a shape of its own, is
     // refused rather than read under the new shape. Format 3 is read (see
     // `a_format_3_plan_reads_each_file_from_its_name`), and so is format 4
     // (see `a_format_4_plan_loads_with_no_renames`).
-    for found in [0u16, 1, 2, 7] {
+    for found in [0u16, 1, 2, 9] {
         plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 6 };
+        let refused = ResumeError::Version { found, expected: 8 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
     }
     // A checkpoint of an earlier format, saved before a PAR2 index file
@@ -737,12 +769,11 @@ fn a_count_past_what_the_bytes_left_can_hold_is_refused() {
 fn a_plan_at_the_job_bound_encodes() {
     let walked = crate::walk::tests::seeded(crate::walk::MAX_JOB_FILES, 0, 0);
     let mut plan = plan();
-    let base = plan.base.clone();
     plan.files = walked
         .files
         .into_iter()
         .map(|file| WalkedFile {
-            path: base.join(&file.name),
+            path: PathBuf::from(&file.name),
             ..file
         })
         .collect();
@@ -790,7 +821,7 @@ fn lone_plan() -> JobPlan {
     let mut plan = plan();
     let mut file = plan.files.remove(0);
     file.name = "a b.bin".into();
-    file.path = plan.base.join("deep/er/a b.bin");
+    file.path = PathBuf::from("deep/er/a b.bin");
     plan.files = vec![file];
     plan.empty_files.clear();
     plan.empty_paths.clear();
@@ -799,9 +830,10 @@ fn lone_plan() -> JobPlan {
 }
 
 // `plan` as a plan saved before format 5 loads: each file posted under its
-// set name.
+// set name, and its PAR2 files cut as every format before 8 cut them.
 fn posted_as_named(plan: &JobPlan) -> JobPlan {
     let mut plan = plan.clone();
+    plan.settings.par2_cut = CutStyle::Fixed;
     for file in &mut plan.files {
         file.posted = file.name.clone();
     }
@@ -814,17 +846,63 @@ fn files_at_before_5(plan: &JobPlan) -> usize {
     6 + 4 + plan.name.len() + 4 + plan.base.to_str().unwrap().len() + 4
 }
 
+// The plan's bytes in format 7: nothing of how its PAR2 files are cut. The
+// field is found as the one byte that changes with it.
+fn as_format_7(plan: &JobPlan) -> Vec<u8> {
+    let encoded = |cut: CutStyle| {
+        let mut plan = plan.clone();
+        plan.settings.par2_cut = cut;
+        encode_plan(&plan).unwrap()
+    };
+    let mut bytes = encoded(CutStyle::Fixed);
+    let at = bytes
+        .iter()
+        .zip(&encoded(CutStyle::Par2PacketAligned))
+        .position(|(a, b)| a != b)
+        .unwrap();
+    bytes.remove(at);
+    bytes[4..6].copy_from_slice(&7u16.to_le_bytes());
+    bytes
+}
+
+// A plan saved in format 7, before a job recorded how its PAR2 files are
+// cut, loads as one cut at the fixed article size. Each cut decodes to
+// itself, and no other value does.
+#[test]
+fn a_format_7_plan_loads_with_the_fixed_cut() {
+    let mut plan = plan();
+    assert_eq!(plan.settings.par2_cut, CutStyle::Par2PacketAligned);
+    let decoded = decode_plan(&as_format_7(&plan)).unwrap();
+    assert_eq!(decoded.settings.par2_cut, CutStyle::Fixed);
+    let aligned = encode_plan(&plan).unwrap();
+    assert_eq!(decode_plan(&aligned).unwrap(), plan);
+    plan.settings.par2_cut = CutStyle::Fixed;
+    assert_eq!(decoded, plan);
+    let mut bytes = encode_plan(&plan).unwrap();
+    assert_eq!(decode_plan(&bytes).unwrap(), plan);
+    let at = bytes
+        .iter()
+        .zip(&aligned)
+        .position(|(a, b)| a != b)
+        .unwrap();
+    bytes[at] = 2;
+    assert_eq!(
+        decode_plan(&bytes),
+        Err(ResumeError::Value("a PAR2 article cut"))
+    );
+}
+
 // The plan's bytes in format 5: no recovery percentage in its settings. The
 // field is found as the first byte that changes with it.
 fn as_format_5(plan: &JobPlan) -> Vec<u8> {
-    let bytes = encode_plan(plan).unwrap();
+    let bytes = as_format_7(plan);
     let mut other = plan.clone();
     other.settings.recovery_percent = if plan.settings.recovery_percent == 77 {
         78
     } else {
         77
     };
-    let changed = encode_plan(&other).unwrap();
+    let changed = as_format_7(&other);
     let at = bytes
         .iter()
         .zip(&changed)
@@ -841,6 +919,7 @@ fn as_format_5(plan: &JobPlan) -> Vec<u8> {
 #[test]
 fn a_format_5_plan_loads_with_the_default_recovery() {
     let mut plan = plan();
+    plan.settings.par2_cut = CutStyle::Fixed;
     plan.settings.recovery_percent = DEFAULT_RECOVERY_PERCENT;
     let decoded = decode_plan(&as_format_5(&plan)).unwrap();
     assert_eq!(decoded, plan);
@@ -909,7 +988,7 @@ fn as_format_3(plan: &JobPlan) -> Vec<u8> {
 // below its folder, as that format saved a lone file below its base.
 fn lone_as_format_4(plan: &JobPlan, path: &[u8]) -> Vec<u8> {
     let mut at_name = plan.clone();
-    at_name.files[0].path = at_name.base.join(&at_name.files[0].name);
+    at_name.files[0].path = PathBuf::from(&at_name.files[0].name);
     let mut bytes = as_format_4(&at_name);
     let at = files_at_before_5(plan) + 4 + plan.files[0].name.len();
     assert_eq!(bytes[at], 0);
@@ -932,7 +1011,7 @@ fn a_lone_file_below_the_base_is_read_from_its_path_after_a_load() {
     let decoded = decode(&plan).unwrap();
     assert_eq!(decoded, plan);
     assert_eq!(decoded.files[0].name, "a b.bin");
-    assert_eq!(decoded.files[0].path, plan.base.join("deep/er/a b.bin"));
+    assert_eq!(decoded.files[0].path, PathBuf::from("deep/er/a b.bin"));
 }
 
 // A file read from its name below the root saves no read path, and one
@@ -977,10 +1056,10 @@ fn cleaned_names_keep_their_read_paths_and_renames() {
     let mut plan = plan();
     plan.files[0].name = "set/a_b.bin".into();
     plan.files[0].posted = "a_b.bin".into();
-    plan.files[0].path = plan.base.join("set/a\u{1}b.bin");
+    plan.files[0].path = PathBuf::from("set/a\u{1}b.bin");
     plan.files[1].posted = "u.bin".into();
     plan.empty_files = vec!["set/_mpty".into()];
-    plan.empty_paths = vec![plan.base.join("elsewhere/\u{1}mpty")];
+    plan.empty_paths = vec![PathBuf::from("elsewhere/\u{1}mpty")];
     let mut reasons = RenameReasons::default();
     reasons.insert(crate::names::RenameReason::ControlCharacter);
     plan.renames = Renames {
@@ -1037,9 +1116,7 @@ fn a_read_path_that_is_not_utf8_is_saved_as_bytes() {
     use std::os::unix::ffi::OsStrExt;
     let mut plan = plan();
     plan.files[0].name = "set/bad_.bin".into();
-    plan.files[0].path = plan
-        .base
-        .join(std::ffi::OsStr::from_bytes(b"set/bad\xff\xfe.bin"));
+    plan.files[0].path = PathBuf::from(std::ffi::OsStr::from_bytes(b"set/bad\xff\xfe.bin"));
     let bytes = encode_plan(&plan).unwrap();
     assert!(bytes.windows(4).any(|window| window == b"\xff\xfe.b"));
     assert_eq!(decode_plan(&bytes).unwrap(), plan);
@@ -1055,7 +1132,7 @@ fn a_format_3_plan_reads_each_file_from_its_name() {
     let decoded = decode_plan(&bytes).unwrap();
     assert_eq!(decoded, posted_as_named(&plan));
     for file in &decoded.files {
-        assert_eq!(file.path, plan.base.join(&file.name));
+        assert_eq!(file.path, Path::new(&file.name));
     }
     // A cut format 3 plan is refused like a cut format 4 one.
     for len in 0..bytes.len() {
@@ -1073,7 +1150,7 @@ fn a_read_path_the_walk_could_not_make_is_refused() {
     // Saved over a read path of the same length, `..`, `.` and empty parts
     // are refused, in a file's read path and in the root.
     let mut elsewhere = plan();
-    elsewhere.files[1].path = elsewhere.base.join("deep/er/a b.bin");
+    elsewhere.files[1].path = PathBuf::from("deep/er/a b.bin");
     let lone = encode_plan(&lone_plan()).unwrap();
     for (bytes, good) in [
         (encode_plan(&elsewhere).unwrap(), &b"deep/er/a b.bin"[..]),
@@ -1116,7 +1193,7 @@ fn a_read_path_the_walk_could_not_make_is_refused() {
     );
 
     // A file outside the base is not saved at all.
-    for outside in ["/elsewhere/a b.bin", "/data/jobs/../a b.bin"] {
+    for outside in ["/elsewhere/a b.bin", "../a b.bin"] {
         let mut plan = plan();
         plan.files[1].path = PathBuf::from(outside);
         assert_eq!(

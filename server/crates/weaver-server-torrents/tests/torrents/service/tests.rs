@@ -10,7 +10,7 @@ use sha1::{Digest, Sha1};
 use weaver_torrent::core::lengths::Lengths;
 use weaver_torrent::storage::TorrentStorage;
 
-use super::disk_room::Waiting;
+use super::disk_room::{OwedLanding, Waiting};
 use super::intake::{Resolving, absolute_placement, parse};
 use super::live::{count_waste, take_file_have};
 use super::moves::Moving;
@@ -44,6 +44,7 @@ use crate::torrents::{ContentLayout, TorrentSource, TorrentTracker};
 use crate::torrents::{UnpackCause, UnpackEnd, UnpackResult};
 use bytes::Bytes;
 use weaver_server_base::clock::{ManualClock, RuntimeClock};
+use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::{ResumePeers, Session, TorrentVersion, TrackerAnnounce};
@@ -51,13 +52,19 @@ use weaver_torrent::{ResumePeers, Session, TorrentVersion, TrackerAnnounce};
 mod batch_intents;
 mod checkpoints;
 mod completion;
+mod cross_seed;
+mod departures;
 mod disk_room;
+mod import;
 mod intake;
+mod kept_folders;
+mod landing;
 mod listing;
 mod magnet;
 mod magnet_metadata;
 mod memory;
 mod moves;
+mod on_a_share;
 mod one_add;
 mod pass;
 mod pass_old;
@@ -72,6 +79,7 @@ mod routes;
 mod scale_bench;
 mod scripts;
 mod settings;
+mod slow;
 mod trackers;
 mod unpacking;
 mod views;
@@ -209,12 +217,26 @@ fn service_over(
 ) -> TorrentService {
     // Its working root lies under `dir`, as the daemon's lies under its data
     // directory: a restart over `dir` finds what the last run left there.
-    job_env.work = dir.join("work");
+    job_env.work = Location::local(dir.join("work"));
+    service_working_in(db, dir, routes, job_env, clock)
+}
+
+// `service_over`, its working root the one `job_env` names.
+fn service_working_in(
+    db: &Database,
+    dir: &Path,
+    routes: Arc<dyn Routes>,
+    job_env: JobEnv,
+    clock: Arc<dyn Clock>,
+) -> TorrentService {
     let sessions = Sessions::new(routes, env(&dir.join("sessions")), db.clone());
     let settings = TorrentSettings {
         upload_cap: None,
         complete_dir: dir.join("complete"),
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             id: 1,
             name: "tv".into(),
@@ -253,6 +275,33 @@ async fn reopen(service: &TorrentService) {
 
 fn set_clock() -> Arc<ManualClock> {
     Arc::new(ManualClock::at_unix_ms(EPOCH_MS))
+}
+
+// The names straight in `dir`, a folder's marker among them.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+// `finish_retiring` of a daemon that works in `work`, with its complete folder
+// beside it.
+fn finish_retiring(
+    db: &Database,
+    work: &Location,
+) -> Result<
+    Vec<weaver_server_torrent_store::torrents::history_persistence::RetiringHistory>,
+    crate::StateError,
+> {
+    let roots = weaver_server_torrent_store::torrents::protected::Roots {
+        complete: &work.parent().unwrap().join("complete"),
+        work,
+    };
+    weaver_server_torrent_store::torrents::service::finish_retiring(db, roots)
 }
 
 fn request(source: AddSource) -> AddRequest {
@@ -304,7 +353,7 @@ impl Routes for Counted {
         &self,
         plan: &crate::torrents::sessions::RoutePlan,
         peers: usize,
-    ) -> Result<crate::torrents::sessions::OpenLeg, String> {
+    ) -> Result<crate::torrents::sessions::OpenLeg, crate::torrents::leg_fault::LegFault> {
         self.routes.open(plan, peers).await
     }
 
@@ -315,7 +364,8 @@ impl Routes for Counted {
     async fn fetch_blocklist(
         &self,
         url: &reqwest::Url,
-    ) -> Result<crate::torrents::sessions::IpRanges, String> {
+    ) -> Result<crate::torrents::sessions::IpRanges, crate::torrents::leg_fault::BlocklistFetchFault>
+    {
         self.routes.fetch_blocklist(url).await
     }
 }
@@ -416,6 +466,48 @@ async fn fetch_pieces(
     only: Option<&[u32]>,
     then: impl FnOnce(&Live),
 ) {
+    store_pieces(service, job_id, whole, only, |torrent| {
+        let count = torrent.layout.as_ref().unwrap().piece_count();
+        session_counts(
+            torrent,
+            (0..count).filter(|piece| only.is_none_or(|only| only.contains(piece))),
+        );
+        then(torrent);
+    })
+    .await;
+}
+
+// The torrent's session, running or paused, counts `pieces`, which its store
+// has, as it counts those it fetches itself once they are stored.
+fn session_counts(torrent: &Live, pieces: impl IntoIterator<Item = u32>) {
+    if let Some(attached) = &torrent.attached {
+        for piece in pieces {
+            attached.handle.stored_by_hand(piece).unwrap();
+        }
+    }
+}
+
+// `session_counts` for a torrent whose pieces were written with nothing
+// held, once its session's check of it is over.
+async fn session_counted(
+    service: &TorrentService,
+    job_id: JobId,
+    pieces: impl IntoIterator<Item = u32>,
+) {
+    let handle = handle_of(service, job_id).await;
+    let _ = handle.wait_until_initialized().await;
+    session_counts(&service.inner.live.lock().await[&job_id], pieces);
+}
+
+// `fetch_pieces` as far as the torrent's store: its session has not counted
+// them yet.
+async fn store_pieces(
+    service: &TorrentService,
+    job_id: JobId,
+    whole: &[u8],
+    only: Option<&[u32]>,
+    then: impl FnOnce(&Live),
+) {
     // The check its session makes of a torrent it took in is over first.
     // Until then a piece written here is one that check may have read
     // short and fails after it is had: a session fetches none while it
@@ -493,9 +585,45 @@ async fn tracker(peer: std::net::SocketAddrV4) -> String {
     answering_tracker(peer).await.0
 }
 
-// The `event` of each announce an answering tracker answered ("" for
-// none), and the Unix time in ms just before its answer went out.
-type Answered = tokio::sync::watch::Receiver<Vec<(String, i64)>>;
+// What an announce tells its tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Told {
+    Started,
+    Completed,
+    Stopped,
+    // One made because it was due: it names no event.
+    Regular,
+}
+
+impl Told {
+    // The announce's `event`, none when it has none.
+    fn of(event: Option<&str>) -> Self {
+        match event {
+            Some("started") => Self::Started,
+            Some("completed") => Self::Completed,
+            Some("stopped") => Self::Stopped,
+            None | Some("") => Self::Regular,
+            Some(other) => panic!("an announce of an unknown event: {other}"),
+        }
+    }
+
+    // What the HTTP announce `request` tells.
+    fn in_request(request: &str) -> Self {
+        let line = request.lines().next().unwrap_or_default();
+        Self::of(
+            line.split(['?', '&', ' '])
+                .find_map(|pair| pair.strip_prefix("event=")),
+        )
+    }
+
+    // The event it names, if it names one.
+    fn named(self) -> Option<Self> {
+        (self != Self::Regular).then_some(self)
+    }
+}
+
+// What each announce an answering tracker answered told it, and the Unix time in ms just before its answer went out.
+type Answered = tokio::sync::watch::Receiver<Vec<(Told, i64)>>;
 
 // `tracker`, and what it has answered.
 async fn answering_tracker(peer: std::net::SocketAddrV4) -> (String, Answered) {
@@ -526,13 +654,7 @@ async fn answering_tracker(peer: std::net::SocketAddrV4) -> (String, Answered) {
                     body.len()
                 );
                 let answer = [head.as_bytes(), &body].concat();
-                let line = String::from_utf8_lossy(&request);
-                let line = line.lines().next().unwrap_or_default();
-                let event = line
-                    .split(['?', '&', ' '])
-                    .find_map(|pair| pair.strip_prefix("event="))
-                    .unwrap_or_default()
-                    .to_owned();
+                let event = Told::in_request(&String::from_utf8_lossy(&request));
                 let at = i64::try_from(
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -767,7 +889,13 @@ async fn runs_with_every_piece(service: &TorrentService, job_id: JobId) {
 
 // The rig's torrents dial out on loopback.
 fn on_loopback(routes: &FakeRoutes) {
-    use crate::torrents::net::{LegKind, LegSockets};
+    on_loopback_as(routes, crate::torrents::net::LegKind::Ladder);
+}
+
+// The same, its leg a `kind`: one bound to an address listens there and runs
+// the DHT.
+fn on_loopback_as(routes: &FakeRoutes, kind: crate::torrents::net::LegKind) {
+    use crate::torrents::net::LegSockets;
 
     let loopback = Arc::new(weaver_tunnel::pipe::Revocable::new(Arc::new(
         weaver_tunnel::pipe::Egress::new(
@@ -777,10 +905,8 @@ fn on_loopback(routes: &FakeRoutes) {
             std::time::Duration::MAX,
         ),
     )));
-    routes.set_leg(
-        LegKind::Ladder,
-        Arc::new(LegSockets::new(loopback, &LegKind::Ladder)),
-    );
+    let sockets = Arc::new(LegSockets::new(loopback, &kind));
+    routes.set_leg(kind, sockets);
 }
 
 // The torrent's place in its session.
@@ -897,9 +1023,9 @@ impl Seeded {
     // sent again, and the tracker counts an answer before the torrent reads
     // it, so the force waits until the `completed` the run owes is answered
     // and no announce of the torrent waits.
-    async fn reannounced(&mut self) -> Vec<(String, i64)> {
+    async fn reannounced(&mut self) -> Vec<(Told, i64)> {
         self.answered
-            .wait_for(|answers| answers.iter().any(|(event, _)| event == "completed"))
+            .wait_for(|answers| answers.iter().any(|(event, _)| *event == Told::Completed))
             .await
             .unwrap();
         trackers_once(&self.rig.service, self.job_id, |announces| {
@@ -947,13 +1073,19 @@ async fn heard_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpSt
     (stream, String::from_utf8_lossy_owned(request))
 }
 
-// The torrent's trackers once its session's announce table says `done`.
+// The torrent's trackers once its session's announce table says `done`. A
+// torrent just put in its session has no table until the check of its files
+// ends and it runs, so one that has none yet is waited for.
 async fn trackers_once(
     service: &TorrentService,
     job_id: JobId,
     done: impl Fn(&[TrackerAnnounce]) -> bool,
 ) -> Vec<TorrentTracker> {
-    let table = handle_of(service, job_id).await.tracker_status().unwrap();
+    let handle = handle_of(service, job_id).await;
+    if handle.tracker_status().is_none() {
+        handle.wait_until_initialized().await.unwrap();
+    }
+    let table = handle.tracker_status().unwrap();
     table
         .subscribe()
         .wait_for(|announces| done(announces))
@@ -982,9 +1114,7 @@ async fn announces_answered(service: &TorrentService, job_id: JobId) {
 
 // The next announce the tracker on `listener` hears, unanswered, and its
 // event.
-async fn heard_event(
-    listener: &tokio::net::TcpListener,
-) -> (tokio::net::TcpStream, Option<String>) {
+async fn heard_event(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, Told) {
     use tokio::io::AsyncReadExt;
 
     let (mut stream, _) = listener.accept().await.unwrap();
@@ -995,14 +1125,7 @@ async fn heard_event(
         assert!(read > 0, "the announce ended before its request was read");
         request.extend_from_slice(&buf[..read]);
     }
-    let request = String::from_utf8_lossy(&request);
-    let path = request.split(' ').nth(1).unwrap();
-    let event = path
-        .split_once('?')
-        .map_or_default(|(_, query)| query)
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("event="))
-        .map(str::to_owned);
+    let event = Told::in_request(&String::from_utf8_lossy(&request));
     (stream, event)
 }
 
@@ -1030,6 +1153,7 @@ async fn paused_by(service: &TorrentService, job_id: JobId) -> Option<HoldOrigin
 // any level but the global defaults.
 fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
     let record = TorrentRecord {
+        cross_seed: None,
         unpack_in_force: None,
         unpack_over: false,
         unpack_end: None,
@@ -1090,6 +1214,9 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         upload_cap: None,
         complete_dir: PathBuf::from("/complete"),
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Leaf::Inherit,
             id: 1,
             name: "tv".into(),

@@ -4,26 +4,45 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use weaver_server_core::history::queries::HistoryQueries;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
+use weaver_server_core::persistence::WriteLabel;
+use weaver_server_disk::store::Location;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use tokio_stream::{Stream, StreamExt};
 use weaver_server_core::{CLIENT_REQUEST_ID_ATTRIBUTE_KEY, JobHistoryRow};
 
-fn sample_history_row(job_id: u64, name: &str, status: &str, completed_at: i64) -> JobHistoryRow {
+fn sample_history_row(
+    job_id: u64,
+    name: &str,
+    status: HistoryStatus,
+    completed_at: i64,
+) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: name.to_string(),
-        status: status.to_string(),
-        error_message: (status == "failed").then(|| "simulated failure".to_string()),
+        status,
+        failure_cause: None,
+        error_message: (status == HistoryStatus::Failed).then(|| "simulated failure".to_string()),
         total_bytes: 1_000_000 + job_id,
         downloaded_bytes: 900_000 + job_id,
         optional_recovery_bytes: 0,
         optional_recovery_downloaded_bytes: 0,
-        failed_bytes: if status == "failed" { 10 } else { 0 },
-        health: if status == "failed" { 640 } else { 1000 },
+        failed_bytes: if status == HistoryStatus::Failed {
+            10
+        } else {
+            0
+        },
+        health: if status == HistoryStatus::Failed {
+            640
+        } else {
+            1000
+        },
         category: Some(
             if job_id.is_multiple_of(2) {
                 "tv"
@@ -334,7 +353,7 @@ async fn duplicate_summary_projections_chunk_more_than_256_jobs() {
         h.insert_history_row(&sample_history_row(
             job_id,
             &format!("duplicate-summary-batch-{index:03}"),
-            "complete",
+            HistoryStatus::Complete,
             1_800_000_000 + index as i64,
         ));
     }
@@ -377,7 +396,12 @@ async fn history_answers_beside_identity_rows_of_a_pruned_entry() {
         (pruned, "retention-kept-identity"),
         (listed, "retention-listed-entry"),
     ] {
-        h.insert_history_row(&sample_history_row(job_id, name, "complete", 1_800_000_000));
+        h.insert_history_row(&sample_history_row(
+            job_id,
+            name,
+            HistoryStatus::Complete,
+            1_800_000_000,
+        ));
     }
     h.shared_state.publish_jobs(Vec::new());
     assert_eq!(
@@ -413,7 +437,7 @@ async fn history_items_is_bounded_by_default_and_at_most() {
         h.insert_history_row(&sample_history_row(
             10_000 + index,
             &format!("bounded-history-{index:04}"),
-            "complete",
+            HistoryStatus::Complete,
             1_800_000_000 + index as i64,
         ));
     }
@@ -701,7 +725,12 @@ async fn queue_facades_hold_a_terminal_job_until_history_shows_it() {
     let mut job = h.handle.get_job(JobId(template_id)).unwrap();
     let id = JobId(900_001);
     job.job_id = id;
-    let mut row = sample_history_row(id.0, "retiring-history", "complete", 1_700_000_001);
+    let mut row = sample_history_row(
+        id.0,
+        "retiring-history",
+        HistoryStatus::Complete,
+        1_700_000_001,
+    );
     row.output_dir = None;
     row.nzb_path = None;
     h.insert_history_row(&row);
@@ -726,7 +755,9 @@ async fn queue_facades_hold_a_terminal_job_until_history_shows_it() {
     for status in [
         JobStatus::Complete,
         JobStatus::Failed {
-            error: "fixture failure".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::unclassified(
+                "fixture failure",
+            ),
         },
         JobStatus::Queued,
     ] {
@@ -781,19 +812,19 @@ async fn history_page_supports_search_counts_and_sorting() {
     h.insert_history_row(&sample_history_row(
         1,
         "alpha.release",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_001,
     ));
     h.insert_history_row(&sample_history_row(
         2,
         "alpha.failure",
-        "failed",
+        HistoryStatus::Failed,
         1_700_000_002,
     ));
     h.insert_history_row(&sample_history_row(
         3,
         "bravo.release",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_003,
     ));
 
@@ -844,7 +875,7 @@ async fn history_page_caps_page_size_at_five_hundred() {
         h.insert_history_row(&sample_history_row(
             job_id,
             &format!("bulk-{job_id}"),
-            "complete",
+            HistoryStatus::Complete,
             1_700_000_000 + job_id as i64,
         ));
     }
@@ -875,7 +906,7 @@ async fn history_items_respects_bounded_pagination_before_returning_rows() {
         h.insert_history_row(&sample_history_row(
             job_id,
             &format!("facade-{job_id}"),
-            "complete",
+            HistoryStatus::Complete,
             1_700_000_000 + if job_id <= 2 { 1 } else { job_id as i64 },
         ));
     }
@@ -905,7 +936,7 @@ async fn history_items_project_bulk_duplicate_summary() {
     h.insert_history_row(&sample_history_row(
         job_id,
         "duplicate-summary-history",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_123,
     ));
     // Archiving a job releases it from the scheduler; a row whose job is still
@@ -968,13 +999,13 @@ async fn history_reports_a_partial_job_as_failed() {
     h.insert_history_row(&sample_history_row(
         1,
         "whole-history",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_001,
     ));
     h.insert_history_row(&sample_history_row(
         2,
         "partial-history",
-        "partial",
+        HistoryStatus::Partial,
         1_700_000_002,
     ));
 
@@ -1004,7 +1035,7 @@ async fn history_items_active_only_state_filter_returns_empty() {
     h.insert_history_row(&sample_history_row(
         1,
         "completed-history",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_001,
     ));
 
@@ -1031,7 +1062,7 @@ async fn history_items_title_attribute_filter_matches_count() {
         let mut row = sample_history_row(
             job_id,
             &format!("title-history-{job_id}"),
-            "complete",
+            HistoryStatus::Complete,
             1_700_000_000 + job_id as i64,
         );
         row.metadata = [
@@ -1070,7 +1101,7 @@ async fn history_items_title_attribute_filter_matches_count() {
 #[tokio::test]
 async fn history_items_hidden_metadata_keys_are_not_attributes() {
     let h = TestHarness::new().await;
-    let mut row = sample_history_row(1, "hidden-history", "complete", 1_700_000_001);
+    let mut row = sample_history_row(1, "hidden-history", HistoryStatus::Complete, 1_700_000_001);
     row.metadata = [
         (
             CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
@@ -1115,7 +1146,7 @@ async fn history_page_remains_paged_after_deleting_the_first_page() {
         h.insert_history_row(&sample_history_row(
             job_id,
             &format!("history-{job_id}"),
-            "complete",
+            HistoryStatus::Complete,
             1_700_000_000 + job_id as i64,
         ));
     }
@@ -1267,8 +1298,12 @@ async fn read_scope_cannot_delete_completed_files_through_any_history_mutation()
             let output_dir = output_root.path().join(format!("job-{id}"));
             std::fs::create_dir(&output_dir).unwrap();
             std::fs::write(output_dir.join("payload.bin"), b"retained").unwrap();
-            let mut row =
-                sample_history_row(id, &format!("history-{id}"), "complete", 100 + id as i64);
+            let mut row = sample_history_row(
+                id,
+                &format!("history-{id}"),
+                HistoryStatus::Complete,
+                100 + id as i64,
+            );
             row.output_dir = Some(output_dir.to_string_lossy().to_string());
             h.insert_history_row(&row);
         }
@@ -1315,12 +1350,16 @@ async fn control_scope_deletes_completed_files_through_every_history_mutation() 
             std::fs::create_dir(&output_dir).unwrap();
             std::fs::write(output_dir.join("payload.bin"), b"delete me").unwrap();
             weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-                &output_dir,
+                &Location::local(&output_dir),
                 weaver_server_core::JobId(id),
             )
             .unwrap();
-            let mut row =
-                sample_history_row(id, &format!("history-{id}"), "complete", 100 + id as i64);
+            let mut row = sample_history_row(
+                id,
+                &format!("history-{id}"),
+                HistoryStatus::Complete,
+                100 + id as i64,
+            );
             row.output_dir = Some(output_dir.to_string_lossy().to_string());
             h.insert_history_row(&row);
         }
@@ -1359,7 +1398,7 @@ async fn control_scope_can_remove_history_without_deleting_completed_files() {
     let output_dir = output_root.path().join("completed-job");
     std::fs::create_dir(&output_dir).unwrap();
     std::fs::write(output_dir.join("payload.bin"), b"retained").unwrap();
-    let mut row = sample_history_row(1, "history-only", "complete", 101);
+    let mut row = sample_history_row(1, "history-only", HistoryStatus::Complete, 101);
     row.output_dir = Some(output_dir.to_string_lossy().to_string());
     h.insert_history_row(&row);
 
@@ -1383,11 +1422,11 @@ async fn admin_scope_deletes_completed_output_through_the_direct_path() {
     std::fs::create_dir(&output_dir).unwrap();
     std::fs::write(output_dir.join("payload.bin"), b"delete me").unwrap();
     weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-        &output_dir,
+        &Location::local(&output_dir),
         weaver_server_core::JobId(1),
     )
     .unwrap();
-    let mut row = sample_history_row(1, "admin-direct", "complete", 101);
+    let mut row = sample_history_row(1, "admin-direct", HistoryStatus::Complete, 101);
     row.output_dir = Some(output_dir.to_string_lossy().to_string());
     h.insert_history_row(&row);
 
@@ -1410,9 +1449,9 @@ async fn authorized_durable_file_delete_removes_completed_output() {
     let output_dir = output_root.path().join("completed-job");
     std::fs::create_dir(&output_dir).unwrap();
     std::fs::write(output_dir.join("payload.bin"), b"delete me").unwrap();
-    let mut row = sample_history_row(1, "durable-local", "complete", 101);
+    let mut row = sample_history_row(1, "durable-local", HistoryStatus::Complete, 101);
     weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-        &output_dir,
+        &Location::local(&output_dir),
         weaver_server_core::JobId(1),
     )
     .unwrap();
@@ -1464,7 +1503,12 @@ async fn item_event_kinds(h: &TestHarness, item_id: u64) -> Vec<String> {
 async fn remove_history_items_announces_every_removed_id_before_a_refusal() {
     let h = TestHarness::new_without_history_delete_worker().await;
     let removed = 41_001;
-    h.insert_history_row(&sample_history_row(removed, "removed", "complete", 100));
+    h.insert_history_row(&sample_history_row(
+        removed,
+        "removed",
+        HistoryStatus::Complete,
+        100,
+    ));
     let active = h.submit_test_nzb("still-active").await;
 
     let resp = h
@@ -1494,7 +1538,7 @@ async fn delete_all_history_deletes_every_listed_row_across_batches() {
         h.insert_history_row(&sample_history_row(
             42_000 + id,
             &format!("history-{id}"),
-            "complete",
+            HistoryStatus::Complete,
             100 + id as i64,
         ));
     }
@@ -1546,7 +1590,7 @@ async fn history_page_exposes_delete_operation_state() {
     h.insert_history_row(&sample_history_row(
         1,
         "alpha.release",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_001,
     ));
     let operation_id =
@@ -1594,7 +1638,7 @@ async fn job_detail_snapshot_exposes_history_delete_state() {
     h.insert_history_row(&sample_history_row(
         7,
         "detail.release",
-        "failed",
+        HistoryStatus::Failed,
         1_700_000_007,
     ));
     let operation_id =
@@ -1636,13 +1680,13 @@ async fn accept_history_delete_queues_background_operation() {
     h.insert_history_row(&sample_history_row(
         11,
         "batch.one",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_011,
     ));
     h.insert_history_row(&sample_history_row(
         12,
         "batch.two",
-        "failed",
+        HistoryStatus::Failed,
         1_700_000_012,
     ));
 
@@ -1675,7 +1719,7 @@ async fn accept_history_delete_queues_background_operation() {
     h.insert_history_row(&sample_history_row(
         13,
         "batch.after",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_013,
     ));
     let after = h
@@ -1722,13 +1766,13 @@ async fn accept_history_delete_conflicts_with_locked_rows() {
     h.insert_history_row(&sample_history_row(
         21,
         "locked.one",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_021,
     ));
     h.insert_history_row(&sample_history_row(
         22,
         "locked.two",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_022,
     ));
     h.db.insert_history_delete_operation(&[21], false, false)
@@ -1933,11 +1977,11 @@ async fn an_open_job_page_sees_the_entry_archived() {
     std::fs::create_dir_all(&owned).unwrap();
     std::fs::write(owned.join("movie.mkv"), b"movie").unwrap();
     weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-        &owned,
+        &Location::local(&owned),
         weaver_server_core::JobId(1),
     )
     .unwrap();
-    let mut row = sample_history_row(1, "Watched.Release", "complete", 1_700_000_001);
+    let mut row = sample_history_row(1, "Watched.Release", HistoryStatus::Complete, 1_700_000_001);
     row.output_dir = Some(owned.to_string_lossy().into_owned());
     h.insert_history_row(&row);
 
@@ -1972,6 +2016,119 @@ async fn an_open_job_page_sees_the_entry_archived() {
     assert!(!owned.exists());
 }
 
+// `job` out of the queue's rows and among the finished jobs it remembers, as
+// the pipeline leaves an NZB job it finished.
+fn finish(h: &TestHarness, job: &weaver_server_core::JobInfo) {
+    h.shared_state.publish_jobs(Vec::new());
+    h.shared_state.load_history(vec![job.clone()]);
+}
+
+// A job that just finished, which the queue still remembers without a row
+// for it, reads as history: from the entry, never as a queue item.
+#[tokio::test]
+async fn a_just_finished_job_page_is_its_history_entry() {
+    use weaver_server_core::{JobId, JobStatus, Protocol};
+
+    let h = TestHarness::new().await;
+    let template = h.submit_test_nzb("just-finished-template").await;
+    let mut job = h.handle.get_job(JobId(template)).unwrap();
+    for (id, protocol) in [(900_101, Protocol::Nzb), (900_102, Protocol::Torrent)] {
+        job.job_id = JobId(id);
+        job.protocol = protocol;
+        job.status = JobStatus::Complete;
+        match protocol {
+            Protocol::Nzb => h.shared_state.publish_jobs(vec![job.clone()]),
+            Protocol::Torrent => h.handle.publish_owned_job(protocol, job.clone()),
+        }
+        let mut row =
+            sample_history_row(id, "just-finished", HistoryStatus::Complete, 1_700_000_001);
+        row.protocol = protocol;
+        h.insert_history_row(&row);
+        let query = format!(
+            "{{ queueItem(id: {id}) {{ id }}
+                 jobDetailSnapshot(jobId: {id}) {{
+                     queueItem {{ id }} historyItem {{ id }} jobTimeline {{ endedAt }} }}
+                 jobTimeline(jobId: {id}) {{ endedAt }} }}"
+        );
+
+        // In the queue, its page is the queue's.
+        let response = h.execute(&query).await;
+        assert_no_errors(&response);
+        let data = response_data(&response);
+        assert_eq!(data["queueItem"]["id"].as_u64(), Some(id));
+        let page = &data["jobDetailSnapshot"];
+        assert_eq!(page["queueItem"]["id"].as_u64(), Some(id));
+        assert!(page["historyItem"].is_null());
+
+        match protocol {
+            Protocol::Nzb => finish(&h, &job),
+            Protocol::Torrent => h.handle.retire_job(job.clone()).await.unwrap(),
+        }
+        assert!(h.handle.get_job(JobId(id)).is_ok());
+        let response = h.execute(&query).await;
+        assert_no_errors(&response);
+        let data = response_data(&response);
+        assert!(data["queueItem"].is_null());
+        let page = &data["jobDetailSnapshot"];
+        assert!(page["queueItem"].is_null(), "{protocol:?}: {page}");
+        assert_eq!(page["historyItem"]["id"].as_u64(), Some(id));
+        // No event said when it ended; its entry does.
+        assert!(!data["jobTimeline"]["endedAt"].is_null(), "{data}");
+        assert_eq!(page["jobTimeline"], data["jobTimeline"]);
+    }
+}
+
+// The open page of a job that just finished sees its entry archived, though
+// the queue still remembers the job.
+#[tokio::test(start_paused = true)]
+async fn an_open_page_of_a_just_finished_job_sees_it_archived() {
+    use tokio_stream::StreamExt;
+    use weaver_server_core::{JobId, JobStatus};
+
+    let h = TestHarness::new().await;
+    let template = h.submit_test_nzb("just-archived-template").await;
+    let mut job = h.handle.get_job(JobId(template)).unwrap();
+    job.job_id = JobId(900_103);
+    job.status = JobStatus::Complete;
+    finish(&h, &job);
+    let mut row = sample_history_row(
+        900_103,
+        "just-archived",
+        HistoryStatus::Complete,
+        1_700_000_001,
+    );
+    row.output_dir = None;
+    row.nzb_path = None;
+    h.insert_history_row(&row);
+
+    let request = async_graphql::Request::new(
+        "subscription { jobDetailUpdates(jobId: 900103) {
+             queueItem { id } historyItem { id archivedAt } } }",
+    )
+    .data(weaver_server_api::auth::CallerScope::Read);
+    let mut stream = h.schema.execute_stream(request);
+    let first = stream.next().await.expect("stream should stay open");
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    let first = first.data.into_json().unwrap();
+    let page = &first["jobDetailUpdates"];
+    assert!(page["queueItem"].is_null());
+    assert_eq!(page["historyItem"]["id"].as_u64(), Some(900_103));
+    assert!(page["historyItem"]["archivedAt"].is_null());
+
+    let resp = h
+        .execute("mutation { archiveHistory(ids: [900103]) { results { id outcome } } }")
+        .await;
+    assert_no_errors(&resp);
+    loop {
+        let next = stream.next().await.expect("stream should stay open");
+        assert!(next.errors.is_empty(), "{:?}", next.errors);
+        let next = next.data.into_json().unwrap();
+        if next["jobDetailUpdates"]["historyItem"]["archivedAt"].is_string() {
+            break;
+        }
+    }
+}
+
 // The request only queues the work: each distinct id is answered in the
 // order given, nothing on disk is touched before the worker runs, and the
 // accepted entries show the queued archive.
@@ -1983,17 +2140,18 @@ async fn archive_history_answers_each_id_once_in_the_order_given() {
     std::fs::create_dir_all(&owned).unwrap();
     std::fs::write(owned.join("movie.mkv"), b"movie").unwrap();
     weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
-        &owned,
+        &Location::local(&owned),
         weaver_server_core::JobId(1),
     )
     .unwrap();
-    let mut owned_row = sample_history_row(1, "Owned.Release", "complete", 1_700_000_001);
+    let mut owned_row =
+        sample_history_row(1, "Owned.Release", HistoryStatus::Complete, 1_700_000_001);
     owned_row.output_dir = Some(owned.to_string_lossy().into_owned());
     h.insert_history_row(&owned_row);
     h.insert_history_row(&sample_history_row(
         2,
         "Removed.Release",
-        "failed",
+        HistoryStatus::Failed,
         1_700_000_002,
     ));
     weaver_server_core::pipeline::test_support::mark_entry_archived(
@@ -2005,7 +2163,7 @@ async fn archive_history_answers_each_id_once_in_the_order_given() {
     h.insert_history_row(&sample_history_row(
         3,
         "Deleting.Release",
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_003,
     ));
     h.db.insert_history_delete_operation(&[3], false, false)
@@ -2187,7 +2345,7 @@ async fn output_files_page_through_the_folder_on_disk() {
         std::fs::write(folder.join(name), vec![0u8; (n % 7) as usize]).unwrap();
         total_bytes += n % 7;
     }
-    let mut row = sample_history_row(7_101, "Paged", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_101, "Paged", HistoryStatus::Complete, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     let unpaged = unpaged_listing(dir.path());
@@ -2227,7 +2385,7 @@ async fn output_files_of_an_archived_entry_page_through_the_record() {
     let h = TestHarness::new().await;
     let dir = tempfile::tempdir().unwrap();
     let gone = dir.path().join("Gone");
-    let mut row = sample_history_row(7_102, "Gone", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_102, "Gone", HistoryStatus::Complete, 1_700_000_000);
     row.output_dir = Some(gone.to_string_lossy().into_owned());
     h.insert_history_row(&row);
     let kept = ["a.nfo", "Sub/b.mkv", "c.srt"];
@@ -2296,7 +2454,7 @@ async fn output_files_of_an_archived_entry_page_through_the_record() {
 async fn output_files_refuse_a_bad_cursor() {
     let h = TestHarness::new().await;
     let dir = tempfile::tempdir().unwrap();
-    let mut row = sample_history_row(7_103, "Bad", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_103, "Bad", HistoryStatus::Complete, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     let resp = h
@@ -2316,7 +2474,7 @@ async fn output_files_on_disk_refuse_a_position_only_cursor() {
     for n in 0..3 {
         std::fs::write(dir.path().join(format!("f{n}.bin")), [0u8]).unwrap();
     }
-    let mut row = sample_history_row(7_104, "Deep", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_104, "Deep", HistoryStatus::Complete, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     let deep = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("off:1000000000");
@@ -2350,7 +2508,7 @@ async fn output_files_on_disk_page_on_after_earlier_files_move_out() {
     for name in ["a", "b", "c", "d", "e"] {
         std::fs::write(dir.path().join(format!("{name}.bin")), [0u8]).unwrap();
     }
-    let mut row = sample_history_row(7_105, "Moved", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_105, "Moved", HistoryStatus::Complete, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     let first = output_files_page(&h, 7_105, ", first: 2").await;
@@ -2382,7 +2540,7 @@ async fn output_files_on_disk_skip_symbolic_links() {
         dir.path().join("link.mkv"),
     )
     .unwrap();
-    let mut row = sample_history_row(7_104, "Linked", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_104, "Linked", HistoryStatus::Complete, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
 
@@ -2405,7 +2563,7 @@ async fn output_files_on_disk_skip_symbolic_links() {
 #[tokio::test]
 async fn no_read_returns_a_job_password() {
     let h = TestHarness::new().await;
-    let mut row = sample_history_row(7_201, "Locked", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_201, "Locked", HistoryStatus::Complete, 1_700_000_000);
     row.metadata = [
         (
             weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
@@ -2437,7 +2595,7 @@ async fn no_read_returns_a_job_password() {
 #[tokio::test]
 async fn download_summary_is_null_for_a_legacy_entry_and_a_queued_job() {
     let h = TestHarness::new().await;
-    let mut row = sample_history_row(7_202, "Legacy", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_202, "Legacy", HistoryStatus::Complete, 1_700_000_000);
     row.metadata = [
         (
             weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
@@ -2492,7 +2650,7 @@ async fn download_summary_reads_back_with_the_password_origin_and_never_the_pass
     };
 
     let h = TestHarness::new().await;
-    let mut row = sample_history_row(7_203, "Locked", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_203, "Locked", HistoryStatus::Complete, 1_700_000_000);
     row.metadata = [(
         weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY
             .to_string(),
@@ -2606,7 +2764,12 @@ async fn delete_mutations_answer_the_rows_history_items_lists() {
         (4, "four"),
         (5, "five"),
     ] {
-        h.insert_history_row(&sample_history_row(id, name, "complete", 100 + id as i64));
+        h.insert_history_row(&sample_history_row(
+            id,
+            name,
+            HistoryStatus::Complete,
+            100 + id as i64,
+        ));
     }
     let listed = || async {
         let response = h.execute("{ historyItems { id } }").await;
@@ -2649,12 +2812,12 @@ async fn history_answers_read_delete_states_and_duplicates_only_when_selected() 
         h.insert_history_row(&sample_history_row(
             id,
             &format!("job-{id}"),
-            "complete",
+            HistoryStatus::Complete,
             100 + id as i64,
         ));
     }
     let datastore = h.db.datastore();
-    SqlRuntime::run_in_transaction(&datastore, "test.break_selected_reads", |tx| {
+    SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
         Box::pin(async move {
             tx.execute(
                 "ALTER TABLE async_operation_targets
@@ -2727,7 +2890,7 @@ async fn delete_mutations_answer_one_page_of_a_large_history() {
         h.insert_history_row(&sample_history_row(
             id,
             &format!("job-{id}"),
-            "complete",
+            HistoryStatus::Complete,
             100 + id as i64,
         ));
     }
@@ -2784,12 +2947,12 @@ async fn delete_mutations_answer_one_page_of_a_large_history() {
 async fn delete_mutations_answer_as_before_when_history_fits_a_page() {
     let h = TestHarness::new().await;
     for (id, status) in [
-        (1, "complete"),
-        (2, "failed"),
-        (3, "complete"),
-        (4, "cancelled"),
-        (5, "complete"),
-        (6, "failed"),
+        (1, HistoryStatus::Complete),
+        (2, HistoryStatus::Failed),
+        (3, HistoryStatus::Complete),
+        (4, HistoryStatus::Cancelled),
+        (5, HistoryStatus::Complete),
+        (6, HistoryStatus::Failed),
     ] {
         h.insert_history_row(&sample_history_row(
             id,
@@ -2893,7 +3056,7 @@ async fn completed_files_leave_out_what_the_job_left_not_whole() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, vec![0u8; bytes]).unwrap();
     }
-    let mut row = sample_history_row(7_201, "Show", "partial", 1_700_000_000);
+    let mut row = sample_history_row(7_201, "Show", HistoryStatus::Partial, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     weaver_server_core::pipeline::test_support::put_history_incomplete_files(
@@ -2928,7 +3091,7 @@ async fn completed_files_leave_out_what_the_job_left_not_whole() {
     assert_eq!(completed_paths(&second), ["show.nfo"]);
     assert!(second["nextCursor"].is_null());
 
-    let mut row = sample_history_row(7_202, "Whole", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_202, "Whole", HistoryStatus::Complete, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     let whole = completed_files_page(&h, 7_202, "").await;
@@ -2942,7 +3105,7 @@ async fn completed_files_of_a_failed_or_unknown_job() {
     let h = TestHarness::new().await;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rar"), b"x").unwrap();
-    let mut row = sample_history_row(7_203, "Failed", "failed", 1_700_000_000);
+    let mut row = sample_history_row(7_203, "Failed", HistoryStatus::Failed, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     let failed = completed_files_page(&h, 7_203, "").await;
@@ -2955,7 +3118,7 @@ async fn completed_files_of_a_failed_or_unknown_job() {
 
     // A partial job whose history does not record what it left not whole
     // cannot list its whole files.
-    let mut row = sample_history_row(7_204, "Unrecorded", "partial", 1_700_000_000);
+    let mut row = sample_history_row(7_204, "Unrecorded", HistoryStatus::Partial, 1_700_000_000);
     row.output_dir = Some(dir.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     assert!(completed_files_page(&h, 7_204, "").await.is_null());
@@ -2981,7 +3144,7 @@ async fn completed_files_of_a_torrent_come_from_its_list() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, vec![0u8; bytes]).unwrap();
     }
-    let mut row = sample_history_row(7_301, "Movie", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_301, "Movie", HistoryStatus::Complete, 1_700_000_000);
     row.protocol = weaver_server_core::Protocol::Torrent;
     // The folder claimed for it, which an unfoldered torrent's files are
     // not in.
@@ -3001,7 +3164,7 @@ async fn completed_files_of_a_torrent_come_from_its_list() {
         h.db.queue_torrent_history(
             weaver_server_core::JobId(7_301),
             row,
-            weaver_server_core::jobs::model::HistoryStatus::Complete.into(),
+            HistoryStatus::Complete.into(),
             false,
             Vec::new(),
             Some(list),
@@ -3028,20 +3191,20 @@ async fn completed_files_of_a_torrent_come_from_its_list() {
 
     // A torrent's history written without its list cannot say which files
     // it held whole.
-    let mut row = sample_history_row(7_302, "Unlisted", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_302, "Unlisted", HistoryStatus::Complete, 1_700_000_000);
     row.protocol = weaver_server_core::Protocol::Torrent;
     row.output_dir = Some(shared.path().to_string_lossy().into_owned());
     h.insert_history_row(&row);
     assert!(completed_files_page(&h, 7_302, "").await.is_null());
 
     // A row written again without the list no longer has the one before.
-    let mut row = sample_history_row(7_301, "Movie", "complete", 1_700_000_000);
+    let mut row = sample_history_row(7_301, "Movie", HistoryStatus::Complete, 1_700_000_000);
     row.protocol = weaver_server_core::Protocol::Torrent;
     let (written, _) =
         h.db.queue_torrent_history(
             weaver_server_core::JobId(7_301),
             row,
-            weaver_server_core::jobs::model::HistoryStatus::Complete.into(),
+            HistoryStatus::Complete.into(),
             false,
             Vec::new(),
             None,
@@ -3049,4 +3212,81 @@ async fn completed_files_of_a_torrent_come_from_its_list() {
         .unwrap();
     written.await.unwrap();
     assert!(completed_files_page(&h, 7_301, "").await.is_null());
+}
+
+// Two torrents' histories over one folder: each lists its own files alone,
+// in its list's order and by place in it, with the totals of those still
+// there. One without a list says nothing of the folder.
+#[tokio::test]
+async fn output_files_of_a_torrent_come_from_its_list() {
+    let h = TestHarness::new().await;
+    let shared = tempfile::tempdir().unwrap();
+    for (name, bytes) in [
+        ("Movie.mkv", 7),
+        ("Extra.mkv", 3),
+        ("Other.mkv", 5),
+        ("Foreign.mkv", 9),
+    ] {
+        std::fs::write(shared.path().join(name), vec![0u8; bytes]).unwrap();
+    }
+    let root = shared.path().to_string_lossy().into_owned();
+    let lists: [(u64, Option<&[&str]>); 3] = [
+        (7_401, Some(&["Movie.mkv", "Gone.mkv", "Extra.mkv"])),
+        (7_402, Some(&["Other.mkv"])),
+        (7_403, None),
+    ];
+    for (job_id, files) in lists {
+        let mut row = sample_history_row(job_id, "Movie", HistoryStatus::Complete, 1_700_000_000);
+        row.protocol = weaver_server_core::Protocol::Torrent;
+        row.output_dir = Some(root.clone());
+        let list = files.map(
+            |files| weaver_server_core::torrents::persistence::CompletedList {
+                root: root.clone(),
+                files: files.iter().map(|&name| name.to_owned()).collect(),
+            },
+        );
+        let (written, _) =
+            h.db.queue_torrent_history(
+                weaver_server_core::JobId(job_id),
+                row,
+                HistoryStatus::Complete.into(),
+                false,
+                Vec::new(),
+                list,
+            )
+            .unwrap();
+        written.await.unwrap();
+    }
+    let file = |name: &str, size| {
+        let path = shared.path().join(name).to_string_lossy().into_owned();
+        (name.to_owned(), path, size)
+    };
+
+    let all = output_files_page(&h, 7_401, "").await;
+    assert_eq!(all["outputDir"].as_str(), Some(root.as_str()));
+    assert_eq!(
+        page_files(&all),
+        [file("Movie.mkv", 7), file("Extra.mkv", 3)]
+    );
+    assert_eq!(all["totalCount"].as_u64(), Some(2));
+    assert_eq!(all["totalBytes"].as_u64(), Some(10));
+    assert!(all["nextCursor"].is_null());
+
+    let mut paged = Vec::new();
+    let mut args = ", first: 1".to_owned();
+    loop {
+        let page = output_files_page(&h, 7_401, &args).await;
+        assert_eq!(page["totalCount"].as_u64(), Some(2));
+        paged.extend(page_files(&page));
+        let Some(after) = page["nextCursor"].as_str() else {
+            break;
+        };
+        args = format!(", first: 1, after: \"{after}\"");
+    }
+    assert_eq!(paged, page_files(&all));
+
+    let other = output_files_page(&h, 7_402, "").await;
+    assert_eq!(page_files(&other), [file("Other.mkv", 5)]);
+    assert_eq!(other["totalCount"].as_u64(), Some(1));
+    assert!(output_files_page(&h, 7_403, "").await.is_null());
 }

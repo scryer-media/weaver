@@ -2,10 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use async_graphql::{Context, Object, Result};
-use weaver_server_core::torrents::service::listing::{CategoryPick, Pick, Shown, page};
+use weaver_server_core::torrents::service::listing::{CategoryPick, Pick, page};
 
+use super::cross_seed::{self, CrossSeedSnatchPageGql};
 use super::types::{ScheduleSeedingGql, TorrentGql, TorrentPageGql, TorrentRouteGql, page_args};
-use super::{read_torrent, refuse_detail_only, service};
+use super::{TorrentField, read_torrent, refuse_detail_only, service, shown_of};
 use crate::auth::ReadGuard;
 use crate::jobs::types::encode_offset_cursor;
 
@@ -20,7 +21,7 @@ pub struct TorrentsQuery;
 #[Object]
 impl TorrentsQuery {
     /// One torrent by its job id; null when there is none. Its files, peer
-    /// connections and unpacked files are read here only.
+    /// connections, cross-seeds and unpacked files are read here only.
     #[graphql(guard = "ReadGuard")]
     async fn torrent(&self, ctx: &Context<'_>, id: u64) -> Result<Option<TorrentGql>> {
         read_torrent(ctx, &ctx.look_ahead(), id).await
@@ -50,12 +51,28 @@ impl TorrentsQuery {
             .collect())
     }
 
+    /// The items cross-seeds were asked for on Weaver's own account, such as
+    /// those an RSS rule with the `MATCH` action took, the one that moved
+    /// last first: the `first` after the cursor `after`, 100 when not given
+    /// and at most 500, with the `after` of the next page, null on the last.
+    /// An item's link, id and title are not kept, so none is shown.
+    #[graphql(guard = "ReadGuard")]
+    async fn cross_seed_snatches(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<u32>,
+        after: Option<String>,
+    ) -> Result<CrossSeedSnatchPageGql> {
+        cross_seed::snatch_page(ctx, first, after.as_deref()).await
+    }
+
     /// Every torrent, or a category's, in the order they were added: the
     /// `first` after the offset cursor `after`, 100 when not given and at
     /// most 500, with the `after` of the next page, null on the last. One
     /// torrent past the page is read to know whether there is a next;
-    /// nothing is counted. A torrent's files, peer connections and unpacked
-    /// files are read on `torrent(id)`, and asking for them here is refused.
+    /// nothing is counted. A torrent's files, peer connections,
+    /// cross-seeds and unpacked files are read on `torrent(id)`, and asking
+    /// for them here is refused.
     #[graphql(guard = "ReadGuard")]
     async fn torrents(
         &self,
@@ -64,7 +81,7 @@ impl TorrentsQuery {
         first: Option<u32>,
         after: Option<String>,
     ) -> Result<TorrentPageGql> {
-        let field = ctx.look_ahead().field("items");
+        let field = TorrentPageField::Items.within(&ctx.look_ahead());
         refuse_detail_only(&field, "torrents")?;
         let (offset, limit) = page_args(
             first,
@@ -82,6 +99,13 @@ impl TorrentsQuery {
     }
 }
 
+// What a page of torrents is read for.
+crate::selected_field::selected_fields! {
+    TorrentPageField of "TorrentPage" {
+        Items => "items",
+    }
+}
+
 // The `limit` torrents after `offset`, reading only what `field`, the
 // selection of one torrent, shows.
 async fn read_page(
@@ -91,19 +115,14 @@ async fn read_page(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<TorrentGql>> {
-    let shown = Shown {
-        files: false,
-        trackers: field.field("trackers").exists(),
-        tags: field.field("tags").exists(),
-        attributes: false,
-    };
+    let shown = shown_of(&field);
     let pick = Pick {
         category: category.as_deref().map(CategoryPick::Named),
         ..Pick::default()
     };
     // The save path is read from the files: without them, from their
     // totals, which say whether it is one file with no folder.
-    let mut items: Vec<TorrentGql> = if field.field("savePath").exists() {
+    let mut items: Vec<TorrentGql> = if TorrentField::SavePath.asked(&field) {
         service(ctx)?
             .picked_rows(pick, page(offset, limit), shown)
             .await
@@ -120,8 +139,6 @@ async fn read_page(
             .map(Into::into)
             .collect()
     };
-    if field.field("magnetLink").exists() || field.field("webSeeds").exists() {
-        super::MagnetShare::share(&mut items);
-    }
+    super::MagnetShare::share(&mut items, &field);
     Ok(items)
 }

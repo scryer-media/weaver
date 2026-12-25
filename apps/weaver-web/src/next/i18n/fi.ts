@@ -10,7 +10,22 @@ export const nextFi: LocaleDictionary = {
   "next.nav.systemInfo": "Järjestelmätiedot",
   "next.nav.monitoring": "Valvonta",
   "next.nav.logs": "Lokit",
+  "next.nav.crossSeeds": "Cross-seedit",
   "next.nav.analyzer": "Analysaattori",
+  "next.nav.linkDevice": "Yhdistä laite",
+  "next.settings.browserSetup": "Määritä selaimessa",
+  "next.job.details": "Tiedot",
+  "next.job.took": "Kesto",
+  "next.job.damaged": "Vioittunut",
+  "next.job.location": "Sijainti",
+  "next.job.missingArticles": "Puuttuvat artikkelit",
+  "next.job.damagedBlocks": "Vioittuneet lohkot",
+  "next.job.recoveryBlocks": "Palautuslohkot",
+  "next.torrent.trackersAndPeers": "Seurantapalvelimet ja vertaiset",
+  "next.devices.renew": "Uusi koodi",
+  "next.devices.linked": "Yhdistetyt laitteet",
+  "next.protocol.nzbTag": "NZB",
+  "next.protocol.torrentTag": "TOR",
   "next.nav.thisDevice": "Tämä laite",
   "next.shell.closeNavigation": "Sulje navigointi",
   "next.shell.openNavigation": "Avaa navigointi",
@@ -18,6 +33,7 @@ export const nextFi: LocaleDictionary = {
   "next.shell.signOutFailed": "Uloskirjautuminen epäonnistui",
   "next.shell.reconnectingPolling": "Yhdistetään uudelleen – kysellään",
   "next.shell.reconnecting": "Yhdistetään uudelleen",
+  "next.shell.tooManyTabs": "Liian monta välilehteä auki",
   "next.shell.connected": "Yhdistetty",
   "next.shell.updateAvailable": "Päivitys saatavilla",
   "next.shell.updateVersion": "v{{version}} on julkaistu",
@@ -121,8 +137,6 @@ export const nextFi: LocaleDictionary = {
   "next.storage.noneConfigured": "tallennustilaa ei määritetty",
   "next.storage.caveat.dockerDesktop":
     "Docker Desktop -jako: voi olla Macin päälevy",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Docker Desktopin VirtioFS-tiedostonjako ilmoittaa jokaiselle jaetulle kansiolle Macin päälevyn tiedot riippumatta siitä, millä levyllä kansio on. Nämä luvut eivät välttämättä koske tätä kansiota. Oikea levy näkyy, kun Docker Desktopin tiedostonjaoksi vaihdetaan gRPC FUSE tai kun Weaveria ajetaan Docker Desktopin ulkopuolella.",
   "next.waterfall.extractedFiles": "Puretut tiedostot ({{count}})",
   "next.chart.loading": "Ladataan: {{title}}",
   "next.common.timeLeft": "Aikaa jäljellä",
@@ -139,6 +153,7 @@ export const nextFi: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} korjauksesta",
   "next.status.percentOf.EXTRACTING": "{{percent}} purusta",
   "next.status.percentOf.MOVING": "{{percent}} siirrosta",
+  "next.status.percentOf.SENDING": "{{percent}} lähetyksestä jakoon",
   "next.status.wait.propagation_delay": "levitysviive",
   "next.downloads.search": "Hae latauksista",
   "next.downloads.resumeAll": "Jatka Weaveria",
@@ -164,14 +179,8 @@ export const nextFi: LocaleDictionary = {
   "next.downloads.selectAllMatching": "Valitse kaikki ({{count}})",
   "next.downloads.selectionChanged": "Valinta muuttui",
   "next.downloads.shown": "{{shown}} / {{total}} latausta näkyvissä",
-  "next.downloads.loadingBody": "Noudetaan jonoa.",
   "next.downloads.emptyTitle": "Ei aktiivisia latauksia",
-  "next.downloads.emptyBody":
-    "Lisää NZB tai torrentti, tai pudota se mihin tahansa tähän luetteloon.",
-  "next.downloads.emptyBodyNzb":
-    "Lisää NZB, tai pudota se mihin tahansa tähän luetteloon.",
   "next.downloads.noMatchTitle": "Mikään ei vastaa tätä näkymää",
-  "next.downloads.noMatchBody": "Tyhjennä haku tai valitse toinen suodatin.",
   "next.downloads.selectGroup": "Valitse kaikki lataukset ryhmästä {{group}}",
   "next.downloads.dropHint":
     "Pudota lisätäksesi nämä NZB- tai torrenttitiedostot",
@@ -213,8 +222,7 @@ export const nextFi: LocaleDictionary = {
   "next.inspector.rate": "Nopeus",
   "next.inspector.seedingTime": "Jakoaika",
   "next.inspector.destination": "Kohde",
-  "next.inspector.noFiles":
-    "Mitään ei ole vielä kirjoitettu – tiedostot näkyvät, kun lataus saapuu kohteeseensa.",
+  "next.inspector.noFiles": "Mitään ei ole vielä kirjoitettu.",
   "next.inspector.topOfQueue": "Jonon kärkeen",
   "next.inspector.stopScripts": "Pysäytä skriptit",
   "next.inspector.removeDownload": "Poista lataus",
@@ -436,9 +444,6 @@ export const nextFi: LocaleDictionary = {
   "next.completed.done": "Valmis",
   "next.completed.freeOn": "{{size}} vapaana (taltio {{volume}})",
   "next.completed.freeAcross": "{{size}} vapaana, taltioita {{count}}",
-  "next.completed.loadingBody": "Noudetaan historiasivua.",
-  "next.completed.noMatchBody":
-    "Tyhjennä suodatin tai valitse toinen lopputulos.",
   "next.completed.items.one": "{{count}} kohde",
   "next.completed.items.other": "{{count}} kohdetta",
   "next.completed.dayTotal": "{{size}} valmistunut",
@@ -448,10 +453,7 @@ export const nextFi: LocaleDictionary = {
     "”Poista, säilytä tiedostot” poistaa kohteet ja jättää niiden tiedostot levylle. ”Poista” poistaa myös ladatut tiedostot. Molemmat toimivat taustalla; kohteet pysyvät täällä lukittuina, kunnes ne on poistettu.",
   "next.job.title": "Työ",
   "next.job.missingTitle": "Työtä ei löydy",
-  "next.job.missingBody":
-    "Se on poistettu historiasta, tai linkki osoittaa tunnisteeseen, jota weaverilla ei ole.",
   "next.job.backToHistory": "Takaisin historiaan",
-  "next.job.loadingBody": "Noudetaan tämän työn tilannekuvaa.",
   "next.job.outcomeFailed": "Epäonnistui – keskeneräinen, mitään ei siirretty",
   "next.job.outcomePartial":
     "Osittainen – toimitettu osittain, kokonaiset tiedostot siirretty",
@@ -507,6 +509,7 @@ export const nextFi: LocaleDictionary = {
   "next.job.while.REPAIRING": "korjauksen aikana",
   "next.job.while.EXTRACTING": "purun aikana",
   "next.job.while.MOVING": "siirron aikana",
+  "next.job.while.SENDING": "jakoon lähetyksen aikana",
   "next.job.thisPhase": "tämä vaihe",
   "next.job.overDownloading": "{{span}} latauksen aikana",
   "next.job.recovery": "Korjaus",
@@ -514,13 +517,10 @@ export const nextFi: LocaleDictionary = {
   "next.job.noSetPosted": "korjaussarjaa ei postattu",
   "next.job.ofFetched": "/ {{size}} noudettu",
   "next.job.setSkipped": "par2-sarja ohitettu",
-  "next.job.noStages":
-    "Mikään vaihe ei ole vielä alkanut – käsittelyketju näkyy, kun työ otetaan käsittelyyn.",
+  "next.job.noStages": "Mikään vaihe ei ole vielä alkanut.",
   "next.job.nothingWritten": "mitään ei ole vielä kirjoitettu",
   "next.job.fileCount.one": "{{count}} tiedosto",
   "next.job.fileCount.other": "{{count}} tiedostoa",
-  "next.job.filesAppear":
-    "Tiedostot näkyvät täällä, kun työ saapuu kohteeseensa.",
   "next.job.copyPathTitle": "Kopioi koko polku",
   "next.job.downloadNzb": "Lataa NZB",
   "next.job.nzbSaved": "NZB tallennettu: {{name}}",
@@ -535,8 +535,6 @@ export const nextFi: LocaleDictionary = {
     "Selain esti leikepöydän. Käytä sen sijaan Lataa JSON -toimintoa.",
   "next.support.saved": "Tukiraportti tallennettu.",
   "next.support.failed": "Tukiraporttia ei voitu muodostaa.",
-  "next.analyzer.note": "Lue NZB tai torrentti lisäämättä sitä jonoon",
-  "next.analyzer.noteNzb": "Lue NZB lisäämättä sitä jonoon",
   "next.analyzer.source": "NZB, torrentti tai magnet",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -550,10 +548,6 @@ export const nextFi: LocaleDictionary = {
   "next.analyzer.magnetFailed": "Magnet-linkkiä ei voitu analysoida.",
   "next.analyzer.tooLarge": "Tiedosto on suurempi kuin {{size}}.",
   "next.analyzer.emptyTitle": "Mitään ei ole vielä analysoitu",
-  "next.analyzer.emptyBody":
-    "Raportti kertoo rakenteen, seurantapalvelimet ja varoitusmerkit ilman nimiä, polkuja, ryhmiä, viestitunnisteita tai passkeyta, joten sen voi liittää julkisesti.",
-  "next.analyzer.emptyBodyNzb":
-    "Raportti kertoo rakenteen ja varoitusmerkit ilman nimiä, polkuja, ryhmiä tai viestitunnisteita, joten sen voi liittää julkisesti.",
   "next.analyzer.report": "Raportti",
   "next.job.download": "Lataa",
   "next.job.downloadFileTitle": "Lataa {{name}}",
@@ -588,8 +582,7 @@ export const nextFi: LocaleDictionary = {
   "next.job.originalTitle": "Alkuperäinen NZB-nimi",
   "next.job.originalTorrentName": "Alkuperäinen torrentin nimi",
   "next.job.providersUsed": "Käytetyt palveluntarjoajat",
-  "next.job.providersEmpty":
-    "Ei kirjattu tälle työlle – joko mitään ei ole vielä saapunut, tai työ valmistui ennen kuin weaver alkoi pitää palveluntarjoajakohtaisia lukuja.",
+  "next.job.providersEmpty": "Ei kirjattu tälle työlle.",
   "next.job.serverId": "Palvelin {{id}}",
   "next.job.articles.one": "{{count}} artikkeli",
   "next.job.articles.other": "{{count}} artikkelia",
@@ -610,8 +603,6 @@ export const nextFi: LocaleDictionary = {
     "weaver lakkaa tunnistamasta tätä julkaisua minkään aiemmin nähdyn kaksoiskappaleeksi. Saman julkaisun tuleva kaappaus käsitellään uutena.",
   "next.common.yes": "Kyllä",
   "next.common.no": "Ei",
-  "next.monitoring.note":
-    "käsittelyketjun kuormitus, palveluntarjoajat, virheet",
   "next.monitoring.range": "Aikaväli",
   "next.monitoring.series.downloaded": "Ladattu",
   "next.monitoring.series.committed": "Kirjoitettu",
@@ -643,24 +634,14 @@ export const nextFi: LocaleDictionary = {
   "next.monitoring.writeQueue": "Kirjoitusjono",
   "next.monitoring.buffered": "{{unit}} puskuroitu",
   "next.monitoring.sampled": "näyte 5 s välein · ikkuna {{window}}",
-  "next.monitoring.throughputNote": "tavua sekunnissa, ladattu vs. kirjoitettu",
   "next.monitoring.segments": "Artikkelit",
-  "next.monitoring.segmentsNote":
-    "ladattu, dekoodattu ja uudelleen yritetty sekunnissa",
   "next.monitoring.depths": "Jonojen syvyydet",
-  "next.monitoring.depthsNote":
-    "jono lataus-, dekoodaus- ja kirjoitusvaiheissa",
-  "next.monitoring.providersNote":
-    "yhteyskuorma, edestakainen viive ja virheet",
-  "next.monitoring.noProviders":
-    "Palveluntarjoajia ei ole määritetty – lisää yksi kohdassa Asetukset → Palveluntarjoajat.",
+  "next.monitoring.noProviders": "Palveluntarjoajia ei ole määritetty.",
   "next.monitoring.roundTrip": "edestakainen viive",
   "next.monitoring.pinnedAddress": "uusien yhteyksien käyttämä osoite",
   "next.monitoring.failuresSinceStart": "virheet käynnistyksen jälkeen",
   "next.monitoring.connectionShare": "osuus aktiivisista yhteyksistä",
   "next.monitoring.failures": "Virheet",
-  "next.monitoring.failuresNote":
-    "laskureista johdettu, käynnistyksestä lähtien",
   "next.monitoring.usedPercent": "{{size}} käytetty · {{percent}} %",
   "next.monitoring.allowance": "kiintiö {{size}}",
   "next.logs.buffered.one":
@@ -672,13 +653,11 @@ export const nextFi: LocaleDictionary = {
   "next.logs.resumeTail": "Jatka seurantaa",
   "next.logs.pauseTail": "Keskeytä seuranta",
   "next.logs.all": "kaikki",
-  "next.logs.pausedNote": "keskeytetty – vieritä vapaasti",
+  "next.logs.pausedNote": "keskeytetty",
   "next.logs.following": "seurataan uusia rivejä",
   "next.logs.disconnected": "seuranta katkesi",
   "next.logs.shown": "{{shown}} / {{total}} näkyvissä",
-  "next.logs.loadingBody": "Noudetaan viimeisimpiä lokirivejä.",
   "next.logs.noMatch": "Mikään rivi ei vastaa tätä suodatinta",
-  "next.logs.noMatchBody": "Tyhjennä haku tai valitse toinen taso.",
   "next.logs.filter.label": "Lokitaso",
   "next.logs.filter.preset.default": "Oletus",
   "next.logs.filter.preset.download": "Latauksen debug",
@@ -689,7 +668,6 @@ export const nextFi: LocaleDictionary = {
   "next.logs.filter.apply": "Käytä",
   "next.logs.filter.note": "Uudelleenkäynnistykseen asti",
   "next.logs.filter.failed": "Lokitasoa ei voitu muuttaa: {{error}}",
-  "next.system.note": "ajonaikainen ympäristö, laitteisto ja tallennustila",
   "next.system.usedOf": "{{used}} / {{total}}",
   "next.system.copyFailed": "Leikepöydälle kopiointi epäonnistui.",
   "next.system.copied": "Kopioitu",
@@ -698,7 +676,6 @@ export const nextFi: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Lataa diagnostiikka",
   "next.system.collectedAt": "kerätty {{time}}",
   "next.system.unavailable": "Järjestelmätiedot eivät ole saatavilla",
-  "next.system.loadingBody": "Luetaan taustapalvelun ajonaikaisia tietoja.",
   "next.system.software": "Ohjelmisto",
   "next.system.softwareNote": "v{{version}} · käynnissä {{uptime}}",
   "next.system.version": "Versio",
@@ -706,7 +683,6 @@ export const nextFi: LocaleDictionary = {
   "next.system.operatingSystem": "Käyttöjärjestelmä",
   "next.system.database": "Tietokanta",
   "next.system.compute": "Laskenta",
-  "next.system.computeNote": "dekooderi ja suoritin",
   "next.system.decoderTier": "Dekooderin taso",
   "next.system.simd": "Havaittu SIMD",
   "next.system.noneDetected": "ei havaittu",
@@ -715,19 +691,16 @@ export const nextFi: LocaleDictionary = {
   "next.system.cpuQuota": "Kontin suoritinkiintiö",
   "next.system.notLimited": "Ei rajoitettu",
   "next.system.memory": "Muisti",
-  "next.system.memoryNote": "isäntä ja kontti",
   "next.system.totalMemory": "Muistia yhteensä",
   "next.system.availableAtStartup": "Käytettävissä käynnistyksessä",
   "next.system.containerLimit": "Kontin raja",
   "next.system.effectiveLimit": "Todellinen raja",
   "next.system.articleCache": "Artikkelivälimuisti käytössä",
   "next.system.primaryStorage": "Ensisijainen tallennustila",
-  "next.system.primaryStorageNote": "mitattu käynnistyksessä",
   "next.system.filesystem": "Tiedostojärjestelmä",
   "next.system.storageClass": "Tallennusluokka",
   "next.system.randomRead": "Satunnaisluvun suorituskykytesti",
   "next.system.volumes": "Taltiot",
-  "next.system.volumesNote": "kirjoitusnopeus sivun latautuessa",
   "next.system.volumeNotMeasured": "ei mitattu",
   "next.system.volumeTakes": "ottaa vastaan {{rate}}",
   "next.system.volumeWriting": "kirjoittaa {{rate}}",
@@ -736,13 +709,11 @@ export const nextFi: LocaleDictionary = {
   "next.system.volumeBufferedOf": "{{size}} / {{limit}} puskuroitu",
   "next.system.noVolumes": "Mitään ei ole vielä kirjoitettu.",
   "next.system.configuredStorage": "Määritetty tallennustila",
-  "next.system.configuredStorageNote":
-    "polut piilotetaan viedyistä raporteista",
   "next.system.noStorage": "Tallennussijainteja ei ole vielä määritetty.",
   "next.system.storageFallback": "tallennustila",
   "next.settings.panel.general": "Yleiset",
   "next.settings.panel.servers": "Palveluntarjoajat",
-  "next.settings.panel.serversNote": "kokeillaan prioriteettijärjestyksessä",
+  "next.settings.panel.shares": "SMB-jaot",
   "next.settings.panel.security": "Tietoturva",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Kategoriat",
@@ -753,17 +724,9 @@ export const nextFi: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "Tehtävät",
   "next.settings.panel.secrets": "Salaisuudet",
   "next.secrets.secret": "Salaisuus",
-  "next.secrets.note":
-    "Arvo säilytetään salattuna nimensä alla, eikä sitä näytetä enää koskaan. Skriptien syötteet viittaavat salaisuuteen nimellä, joten sen muuttaminen tässä muuttaa sen jokaiselle siihen viittaavalle tehtävälle.",
   "next.secrets.name": "Nimi",
-  "next.secrets.nameHelp":
-    "Nimi, jolla skriptien syötteet valitsevat tämän salaisuuden. Yksilöllinen, kirjainkoosta riippumatta.",
   "next.secrets.nameInvalid": "Anna salaisuudelle enintään 128 tavun nimi.",
   "next.secrets.value": "Arvo",
-  "next.secrets.valueHelp":
-    "Tallennetaan salattuna. Tallennuksen jälkeen sitä ei näytetä enää koskaan.",
-  "next.secrets.valueKeepHelp":
-    "Jätä tyhjäksi säilyttääksesi tallennetun arvon, tai kirjoita uusi korvataksesi sen.",
   "next.secrets.valueSaved": "Tallennettu · jätä tyhjäksi säilyttääksesi",
   "next.secrets.valueRequired": "Kirjoita säilytettävä arvo.",
   "next.secrets.usedBy": "Käyttäjät",
@@ -780,7 +743,7 @@ export const nextFi: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Ajot",
   "next.settings.panel.watchFolder": "Valvottu kansio",
   "next.settings.panel.torrents": "Torrentit",
-  "next.settings.panel.torrentsNote": "jakaminen ja yhteys",
+  "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Varmuuskopio",
   "next.settings.beta": "Beta",
   "next.settings.unsaved": "Tallentamattomia muutoksia",
@@ -790,45 +753,28 @@ export const nextFi: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Avaa {{panel}}",
   "next.settings.searchOpenNow": "Avaa nyt",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Haetaan kaikista asetuspaneeleista.",
   "next.settings.revert": "Palauta",
+  "next.settings.discard": "Hylkää",
+  "next.settings.keepEditing": "Jatka muokkausta",
   "next.settings.saveChanges": "Tallenna muutokset",
   "next.settings.saved": "Tallennettu",
   "next.settings.saveFailed": "Näitä asetuksia ei voitu tallentaa.",
   "next.settings.noPanel": "Asetuspaneelia ei ole",
-  "next.settings.noPanelBody": "Valitse paneeli navigoinnin asetusluettelosta.",
-  "next.settings.loadingBody": "Noudetaan näitä asetuksia.",
   "next.settings.nothingHere": "Täällä ei ole mitään määritettävää",
   "next.settings.noMatch": "Mikään asetus ei vastaa hakua ”{{search}}”",
-  "next.settings.nothingHereBody": "Tässä paneelissa ei ole vielä asetuksia.",
-  "next.settings.noMatchBody":
-    "Kokeile toista hakusanaa tai tyhjennä haku nähdäksesi tämän sivun.",
   "next.settings.nothingConfigured": "Mitään ei ole vielä määritetty.",
   "next.general.duplicateAction.accept": "Hyväksy",
   "next.general.duplicateAction.warn": "Varoita",
   "next.general.duplicateAction.pause": "Keskeytä",
   "next.general.duplicateAction.block": "Estä",
   "next.general.duplicate.strictActive": "Sama julkaisu, jo täällä",
-  "next.general.duplicate.strictActiveHelp":
-    "Identtinen NZB, joka latautuu nyt tai on valmistunut onnistuneesti.",
   "next.general.duplicate.strictFailed": "Sama julkaisu, aiemmin epäonnistunut",
-  "next.general.duplicate.strictFailedHelp":
-    "Identtinen NZB, jonka aiempi yritys epäonnistui tai peruttiin.",
   "next.general.duplicate.layoutActive": "Sama artikkelirakenne, jo täällä",
-  "next.general.duplicate.layoutActiveHelp":
-    "Eri NZB, joka sisältää samat artikkelit kuin käynnissä oleva tai valmis työ.",
   "next.general.duplicate.layoutFailed":
     "Sama artikkelirakenne, aiemmin epäonnistunut",
-  "next.general.duplicate.layoutFailedHelp":
-    "Eri NZB, joka sisältää samat artikkelit kuin epäonnistunut yritys.",
   "next.general.duplicate.articleSet": "Päällekkäinen artikkelijoukko",
-  "next.general.duplicate.articleSetHelp":
-    "Osittainen päällekkäisyys jonkin weaverin jo näkemän kanssa.",
   "next.general.duplicate.normalizedName": "Sama normalisoitu nimi",
-  "next.general.duplicate.normalizedNameHelp":
-    "Julkaisu, jonka nimi täsmää, kun kirjainkoko, välit ja tunnisteet on poistettu.",
   "next.general.language": "Kieli",
-  "next.general.languageHelp": "Koskee vain tätä selainta.",
   "next.shell.theme": "Teema",
   "next.shell.docs": "Ohjeet",
   "next.shell.social": "Yhteisö",
@@ -866,8 +812,6 @@ export const nextFi: LocaleDictionary = {
   "next.general.interface": "Käyttöliittymä",
   "next.general.updates": "Päivitykset",
   "next.general.checkForUpdates": "Tarkista päivitykset",
-  "next.general.checkForUpdatesHelp":
-    "Weaver etsii uutta julkaisua kuuden tunnin välein.",
   "next.general.checkNow": "Tarkista nyt",
   "next.general.defaultApp": "Oletussovellus .nzb-tiedostoille",
   "next.general.defaultAppTorrents":
@@ -883,14 +827,15 @@ export const nextFi: LocaleDictionary = {
   "next.general.attempts": "yritystä",
   "next.general.propagationDelay": "Levitysviive",
   "next.general.maxConcurrentNzbs": "Samanaikaisten NZB:iden enimmäismäärä",
-  "next.general.maxConcurrentNzbsHelp":
-    "Rajoittaa Usenet-NZB:itä aloituksesta korjauksen, purun ja lopullisen valmistumisen läpi. Yhteinen kaikille palveluntarjoajille.",
   "next.status.wait.nzb_slot": "Odotetaan vapaata NZB-paikkaa",
   "next.status.wait.disk_space": "Levytila vähissä",
   "next.status.wait.disk_space_need":
     "Levytila vähissä: tarvitaan {{need}}, vapaana {{free}}",
   "next.status.wait.disk_space_unread":
     "Odotetaan levytilan lukemaa: tarvitaan {{need}}",
+  "next.status.wait.share_unreachable": "Odotetaan jakoa",
+  "next.status.wait.share_full": "Jako on täynnä",
+  "next.status.wait.share_busy": "Jako on varattu",
   "next.status.wait.disk_too_small": "Levy liian pieni",
   "next.status.wait.disk_too_small_need":
     "Levy liian pieni: tarvitaan {{need}}, mahtuu {{most}}",
@@ -918,18 +863,12 @@ export const nextFi: LocaleDictionary = {
     "Kirjoitetaan levylle: {{left}} kirjoittamatta taltiolle {{volume}}",
   "next.attention.slowDisk": "Kohdelevy on hidas: kirjoitusnopeus {{rate}}",
   "next.attention.slowDiskUnmeasured": "Kohdelevy on hidas",
-  "next.general.propagationDelayHelp":
-    "Pidä uutta NZB:tä odottamassa näin kauan ennen aloitusta, jotta jokainen artikkeli on ehtinyt palvelimille.",
   "next.general.seconds": "sekuntia",
   "next.general.srrdb": "SRRDB-julkaisuhaku",
-  "next.general.srrdbHelp":
+  "next.general.srrdbWarning":
     "Hämärrettyjen arkiston jäsenten osalta lähetetään vain niiden CRC32-tarkistussumma julkiseen SRRDB-hakemistoon julkaisun nimen selvittämiseksi.",
   "next.general.unacceptableExtensions": "Ei-hyväksyttävät tiedostopäätteet",
-  "next.general.unacceptableExtensionsHelp":
-    "Pilkuin eroteltuna. Alla oleva toiminto määrää, mitä tapahtuu valmiille lataukselle, joka sisältää jonkin näistä.",
   "next.general.unwantedExtensionAction": "Ei-toivotun päätteen toiminto",
-  "next.general.unwantedExtensionActionHelp":
-    "Luettelon tiedostoa ei koskaan avata arkistona. Hylkää työ hylkää latauksen; Poista vain ei-toivotut tiedostot poistaa ne tiedostot ja toimittaa loput osittaisena.",
   "next.general.unwantedExtensionAction.fail": "Hylkää työ",
   "next.general.unwantedExtensionAction.delete":
     "Poista vain ei-toivotut tiedostot",
@@ -942,23 +881,14 @@ export const nextFi: LocaleDictionary = {
   "next.archivePasswords.file": "Salasanatiedosto",
   "next.archivePasswords.password": "Arkiston salasana",
   "next.general.storage": "Tallennustila",
-  "next.general.dataDirHelp":
-    "Asetetaan taustapalvelun käynnistyessä; tietokanta ja oletuskansiot ovat täällä.",
   "next.general.workingDir": "Työhakemisto",
-  "next.general.workingDirHelp":
-    "Paikka, jossa lataukset kootaan ennen jälkikäsittelyä. Tyhjänä käytetään datahakemistoa.",
   "next.general.completeDir": "Valmiiden hakemisto",
-  "next.general.completeDirHelp":
-    "Kategoria, jolla ei ole omaa kohdetta, saa kansion tänne.",
   "next.general.cleanup": "Siivoa purkamisen jälkeen",
-  "next.general.cleanupHelp":
-    "Poista arkistot ja korjaustiedostot, kun julkaisu on purettu onnistuneesti.",
   "next.general.deleteFailedJobFiles":
     "Poista epäonnistuneiden töiden keskeneräiset tiedostot ylläpidon yhteydessä",
   "next.general.historyRetentionDays": "Historian säilytysaika (päivää)",
-  "next.general.historyRetentionDaysHelp":
-    "Vanhemmat kohteet poistuvat historiasta; niiden tiedostot jäävät levylle. 0 säilyttää historian ikuisesti.",
   "next.general.days": "päivää",
+  "next.general.forever": "ikuisesti",
   "next.historyArchive.action": "Arkistoi",
   "next.historyArchive.title": "Arkistoi",
   "next.historyArchive.body":
@@ -991,8 +921,6 @@ export const nextFi: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Epäonnistui",
   "next.historyArchive.outcome.NOT_FINISHED": "Ei valmis",
   "next.general.duplicates": "Kaksoiskappaleet",
-  "next.general.duplicatesNote":
-    "mitä tapahtuu, kun uusi NZB vastaa jotakin weaverin jo näkemää",
   "next.weekday.mon": "Maanantai",
   "next.weekday.tue": "Tiistai",
   "next.weekday.wed": "Keskiviikko",
@@ -1029,40 +957,26 @@ export const nextFi: LocaleDictionary = {
   "next.schedules.days": "Päivät",
   "next.schedules.action": "Toiminto",
   "next.schedules.label": "Nimiö",
-  "next.schedules.empty":
-    "Ei vielä aikatauluja. Weaver lataa aina, kun työtä on.",
+  "next.schedules.empty": "Ei vielä aikatauluja.",
   "next.schedules.add": "Lisää aikataulu",
   "next.schedules.enabledAria": "Aikataulu {{time}} käytössä",
   "next.schedules.schedule": "Aikataulu",
   "next.schedules.remove": "Poista aikataulu",
   "next.schedules.when": "Milloin",
-  "next.schedules.daysHelp":
-    "Jätä kaikki päivät valitsematta, niin tämä ajetaan joka päivä.",
   "next.schedules.whatHappens": "Mitä tapahtuu",
-  "next.schedules.speedLimitHelp": "Mebitavua sekunnissa.",
-  "next.schedules.labelHelp":
-    "Valinnainen. Näytetään taulukossa, jotta kaksi merkintää lukeutuu yhdeksi ikkunaksi.",
   "next.schedules.labelPlaceholder": "Hiljaisen ajan alku",
   "next.schedules.enabled": "Käytössä",
   "next.schedules.removeBody":
     "Jono säilyttää nykyisen tilansa; mikään muu ei muutu.",
   "next.categories.nameRequired": "Kategoria tarvitsee nimen.",
-  "next.categories.note": "tyhjä kohde tarkoittaa valmiiden kansiota",
   "next.categories.name": "Nimi",
   "next.categories.destination": "Kohde",
   "next.categories.aliases": "Myös nimellä",
-  "next.categories.empty": "Ei vielä kategorioita. Lisää yksi alla.",
+  "next.categories.empty": "Ei vielä kategorioita.",
   "next.categories.add": "Lisää kategoria",
   "next.categories.category": "Kategoria",
   "next.categories.remove": "Poista kategoria",
-  "next.categories.nameHelp":
-    "Nimi, jolla jono, sivupalkki ja hakupalvelusi kutsuvat tätä kategoriaa.",
-  "next.categories.destinationHelp":
-    "Jätä tyhjäksi käyttääksesi kohdetta {{path}}.",
-  "next.categories.completedFolder": "valmiiden kansio",
   "next.categories.namePlaceholder": "<nimi>",
-  "next.categories.aliasesHelp":
-    "Pilkuin erotellut nimet, joita hakupalvelu voi lähettää tämän sijaan.",
   "next.categories.removeBody":
     "Kategoriaan {{name}} jo sijoitetut lataukset säilyttävät kansionsa; uudet päätyvät sen sijaan valmiiden kansioon.",
   "next.watchFolder.polling": "Kysely",
@@ -1071,18 +985,10 @@ export const nextFi: LocaleDictionary = {
     "Valitse kansio ennen kuin otat valvonnan käyttöön.",
   "next.watchFolder.saveFailed": "Valvottua kansiota ei voitu tallentaa.",
   "next.watchFolder.watching": "Valvonta",
-  "next.watchFolder.watchingHelp":
-    "Reaaliaikainen käyttää tiedostojärjestelmän tapahtumia; kysely lukee kansion uudelleen ajastetusti. Verkkojaot tarvitsevat yleensä kyselyn.",
   "next.watchFolder.folder": "Kansio",
-  "next.watchFolder.folderHelp":
-    "Jokainen tänne pudotettu .nzb asetetaan jonoon ja siirretään sitten sivuun.",
   "next.watchFolder.pollInterval": "Kyselyväli",
   "next.watchFolder.settleTime": "Tasaantumisaika",
-  "next.watchFolder.settleTimeHelp":
-    "Odota näin kauan sen jälkeen, kun tiedosto lakkaa muuttumasta, ennen kuin se luetaan, jotta puoliksi kirjoitettua NZB:tä ei koskaan aseteta jonoon.",
   "next.watchFolder.categoryFromSubfolder": "Kategoria alikansiosta",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "Kansion `watch/tv` tiedosto asetetaan jonoon kategoriaan `tv`.",
   "next.watchFolder.pauseScanning": "Keskeytä tarkistus",
   "next.watchFolder.lastScan": "Viimeisin tarkistus",
   "next.watchFolder.lastScanNote": "jonoon {{queued}} / löydetty {{found}}",
@@ -1121,18 +1027,14 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.type": "Tyyppi",
   "next.proxies.endpoint": "Päätepiste",
   "next.proxies.host": "Isäntä",
-  "next.proxies.endpointHelp":
-    "Myös liitetty `Endpoint = host:port` -rivi toimii tässä.",
   "next.proxies.port": "Portti",
   "next.proxies.timeout": "Aikakatkaisu",
   "next.proxies.enabled": "Käytössä",
-  "next.proxies.storedKeep": "Tallennettu. Jätä tyhjäksi säilyttääksesi.",
   "next.proxies.optional": "Valinnainen.",
   "next.proxies.privateKey": "Yksityinen avain",
   "next.proxies.peerPublicKey": "Vastapuolen julkinen avain",
   "next.proxies.presharedKey": "Esijaettu avain",
   "next.proxies.addresses": "Liitännän osoitteet",
-  "next.proxies.addressesHelp": "Yksi riviä kohden, esimerkiksi 10.6.0.2/32.",
   "next.dns.needsServer": "Lisää vähintään yksi DNS-palvelin.",
   "next.proxies.resolvedBy": "Selvittäjä",
   "next.dns.who": "Kuka vastaa",
@@ -1149,8 +1051,6 @@ export const nextFi: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC pois",
   "next.dns.trust.VALIDATE": "DNSSEC päällä",
   "next.dns.tooMany": "Pidä enintään {{count}} DNS-palvelinta.",
-  "next.dns.orderHelp":
-    "Palvelimilta kysytään tässä järjestyksessä ylimmästä alkaen. Enintään {{count}}.",
   "next.dns.badAddress":
     "DNS-palvelin {{number}} tarvitsee IP-osoitteen, ja portin vain, jos se ei ole tavallinen.",
   "next.dns.badUrl":
@@ -1160,20 +1060,10 @@ export const nextFi: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS-palvelimen {{number}} TLS-nimi ei ole kelvollinen isäntänimi.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Tallennetut DNS-palvelinluettelot ja -profiilit. Välityspalvelimen nimiprofiili löytää välityspalvelimen, jonka osoite on nimi; se valitaan välityspalvelimen muokkaimessa. Jokainen reitti noudattaa yhtä reittiprofiilia, joka valitaan sen muokkaimessa. Muutos tulee voimaan seuraavasta hausta.",
   "next.dns.who.SYSTEM": "Järjestelmä",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "Isäntä",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "Isäntä hakee tämän välityspalvelimen. Ketjussa sen tekee välityspalvelin, joka kuljettaa sitä.",
   "next.dns.profiles.hostName": "Isäntä",
-  "next.dns.whoHelp.SYSTEM":
-    "Isännän oma nimipalvelin vastaa, kuten mille tahansa ohjelmalle.",
-  "next.dns.whoHelp.PROXY":
-    "SOCKS5-, HTTP- ja SSH-välityspalvelimille annetaan nimi. WireGuard-välityspalvelimen omilta DNS-palvelimilta kysytään tunnelin kautta.",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver kysyy tallennetun luettelon palvelimilta järjestyksessä.",
   "next.dns.list": "Palvelinluettelo",
   "next.dns.listChoose": "Valitse luettelo",
   "next.dns.listNew": "Uusi luettelo",
@@ -1181,12 +1071,8 @@ export const nextFi: LocaleDictionary = {
   "next.dns.transit": "Kulkureitti",
   "next.dns.transit.EGRESS": "Lähtöpisteen kautta",
   "next.dns.transit.PROXY": "Välityspalvelimen kautta",
-  "next.dns.transitHelp":
-    "Välityspalvelimen kautta kysyy haaran aktiivisen välityspalvelimen viimeisen hypyn kautta. Haara tai porras ilman välityspalvelinta kysyy lähtöpisteestään.",
   "next.dns.systemFallback":
     "Kysy järjestelmältä haarassa, jossa ei ole välityspalvelinta",
-  "next.dns.systemFallbackHelp":
-    "Pois: reitti, jossa on suora haara tai suora varareitti, ei voi käyttää tätä profiilia.",
   "next.dns.systemFallbackOn": "Järjestelmä, kun välityspalvelinta ei käytetä",
   "next.dns.routeNeedsWireGuard":
     "Vain WireGuard-välityspalvelimen vastaukset voidaan validoida tässä, joten tämän reitin jokaisen haaran on päätyttävä WireGuard-välityspalvelimeen, ilman suoraa haaraa tai suoraa varareittiä.",
@@ -1231,8 +1117,6 @@ export const nextFi: LocaleDictionary = {
     "Poistetaanko DNS-profiili {{name}}? Profiilia, jota jokin reitti vielä noudattaa, ei voi poistaa.",
   "next.dns.profiles.nameRequired": "Anna profiilille nimi.",
   "next.dns.profiles.builtIn": "Sisäänrakennettu",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver kysyy tallennetun luettelon palvelimilta järjestyksessä lähtöpisteestä.",
   "next.dns.nameProfiles.deleteBody":
     "Poistetaanko DNS-profiili {{name}}? Profiilia, jota jokin välityspalvelin vielä käyttää, ei voi poistaa.",
   "next.dns.nameProfiles.add": "Lisää välityspalvelimen nimiprofiili",
@@ -1255,24 +1139,80 @@ export const nextFi: LocaleDictionary = {
   "next.dns.test.ownWire": "tämän rivin käyttämä protokolla",
   "next.dns.test.signaturesValidated": "Allekirjoitukset validoitu",
   "next.proxies.tunnelDns": "DNS-palvelimet",
-  "next.proxies.tunnelDnsHelp":
-    "Tunnelin omat DNS-palvelimet, yksi IP-osoite riviä kohden. Ne vastaavat, kun reitin DNS-profiilissa välityspalvelin vastaa.",
   "next.proxies.tunnelDnsBad":
     "Tunnelin DNS-palvelinten on oltava IP-osoitteita.",
   "next.proxies.dnsProfileNumber": "DNS-profiili #{{id}}",
   "next.proxies.dnsProfileDetail": "Löydetty profiililla {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Käytetään tämän välityspalvelimen osoitteen hakuun, kun se on nimi.",
   "next.proxies.dnsProfile": "Löydä tämä välityspalvelin profiililla",
-  "next.proxies.mtuHelp": "Tyhjänä käytetään arvoa {{value}}.",
   "next.proxies.keepalive": "Keepalive",
-  "next.proxies.keepaliveHelp":
-    "Tyhjänä käytetään {{seconds}} sekuntia; 0 poistaa sen käytöstä.",
   "next.proxies.natpmp": "NAT-PMP-portinohjaus",
   "next.proxies.forwardedPort": "Ohjattu portti",
   "next.proxies.i2pMode": "Reititin",
   "next.proxies.i2pModeExternal": "Ulkoinen",
   "next.proxies.i2pModeBuiltIn": "Sisäänrakennettu",
+  "next.i2p.shared": "Jaettu I2P-reititin",
+  "next.i2p.list": "I2P-aloitusluettelo",
+  "next.i2p.outboundOnly": "Vain lähtevät",
+  "next.i2p.issue.unknownSource": "Lähdettä ei enää hyväksytä",
+  "next.i2p.issue.routeDown": "Reitti ei ole käytettävissä",
+  "next.i2p.issue.name": "Nimen selvitys epäonnistui",
+  "next.i2p.issue.noSuchName": "Nimeä ei ole olemassa",
+  "next.i2p.issue.noAddress": "Nimellä ei ole osoitetta",
+  "next.i2p.issue.lookupTimedOut": "Nimen selvitys aikakatkaistiin",
+  "next.i2p.issue.notValidated": "Nimen DNSSEC-vahvistus epäonnistui",
+  "next.i2p.issue.addressRefused": "Osoite hylättiin",
+  "next.i2p.issue.addressFamily": "Ei osoitetta käytössä olevassa IP-perheessä",
+  "next.i2p.issue.connect": "Yhteyttä ei saatu",
+  "next.i2p.issue.certificate": "TLS-varmenne hylätty",
+  "next.i2p.issue.status": "Odottamaton HTTP-tila",
+  "next.i2p.issue.redirected": "Uudelleenohjaus hylätty",
+  "next.i2p.issue.tooLarge": "Tiedosto ylittää 512 KiB",
+  "next.i2p.issue.read": "Tiedostoa ei voitu lukea",
+  "next.i2p.issue.expired": "SU3-tiedosto vanhentunut",
+  "next.i2p.issue.stale": "Reititintietueet ovat vanhentuneita",
+  "next.i2p.issue.wrongSigner": "SU3-allekirjoittaja ei ole luotettu",
+  "next.i2p.issue.invalidEnvelope":
+    "Virheellinen SU3-tiedosto tai allekirjoitus",
+  "next.i2p.issue.invalidArchive": "Virheellinen reseed-arkisto",
+  "next.i2p.issue.limit": "Arkisto ylittää koko- tai tietueraja",
+  "next.i2p.issue.empty": "Ei käyttökelpoisia reititintietueita",
+  "next.i2p.issue.duplicate": "Ei uusia reititintietueita",
+  "next.i2p.fetchList": "Hae allekirjoitettu luettelo GitHubista",
+  "next.i2p.proposedList": "Käytä sisäänrakennettua aloituslistaa",
+  "next.i2p.editSources":
+    "Muokkaa HTTPS-lähteitä tai käytä paikallista SU3-tiedostoa",
+  "next.i2p.httpsLines": "HTTPS-lähteet, yksi URL-osoite riville",
+  "next.i2p.dnsHelp":
+    "Tallenna sama mukautettu DNS-profiili välityspalvelimelle ja reitittimelle ennen tuontia.",
+  "next.i2p.signers": "Luotetut allekirjoittajat",
+  "next.i2p.names": "Paikalliset I2P-nimet",
+  "next.i2p.nameAdd": "Lisätty",
+  "next.i2p.nameUpdate": "Päivitetty",
+  "next.i2p.nameSame": "Ennallaan",
+  "next.i2p.nameKeptEdited": "Muokkaus säilytetty",
+  "next.i2p.nameKeptRemoved": "Poisto säilytetty",
+  "next.i2p.trust":
+    "Olen tarkistanut tiedoston itsenäisesti. Korvaa kaikki lähteet ja allekirjoittajat ja päivitä luetellut nimet.",
+  "next.i2p.invalid":
+    "Valitse kelvollinen UTF-8 JSON -luettelo, enintään 1 MiB.",
+  "next.i2p.revoke": "Poista kaikki lähteet ja allekirjoittajat",
+  "next.i2p.routers": "Tunnetut reitittimet",
+  "next.i2p.sockets": "Tallennettu pistokeraja",
+  "next.i2p.addresses": "I2P-osoitteet",
+  "next.i2p.reachability": "Tavoitettavuus",
+  "next.i2p.published": "Julkaistu",
+  "next.i2p.firewalled": "Palomuurin takana",
+  "next.i2p.endpoint": "Julkinen IP ja portti",
+  "next.i2p.rebind": "Sido uudelleen nykyiseen reittiin",
+  "next.i2p.relay": "Välitys",
+  "next.i2p.drain": "Sammutuksen viive",
+  "next.i2p.clearRouters": "Tyhjennä tunnetut reitittimet",
+  "next.i2p.clearHistory": "Tyhjennä reititinhistoria",
+  "next.i2p.resetIdentity": "Nollaa tunniste ja portti",
+  "next.i2p.status": "Tila",
+  "next.i2p.resources": "Rajat ja resurssit",
+  "next.i2p.network": "Osoitteet ja tavoitettavuus",
+  "next.i2p.maintenance": "Ylläpito",
   "next.proxies.i2pTunnels": "I2P-tunnelit",
   "next.proxies.i2pInboundQuantity": "Saapuvat tunnelit",
   "next.proxies.i2pOutboundQuantity": "Lähtevät tunnelit",
@@ -1282,16 +1222,12 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Lähtevien hyppyjen vaihtelu",
   "next.proxies.username": "Käyttäjänimi",
   "next.proxies.password": "Salasana",
-  "next.proxies.sshKeyHelp":
-    "Ed25519- tai ML-DSA-avaimet (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Avaimen tunnuslause",
   "next.proxies.connection": "Yhteys",
   "next.proxies.tunnel": "Tunneli",
   "next.proxies.credentials": "Tunnistetiedot",
-  "next.proxies.secretsNote": "salaisuudet tallennetaan vain kirjoitettaviksi",
   "next.proxies.lastTest": "Viimeisin testi",
-  "next.proxies.empty":
-    "Ei välityspalvelimia. Palveluntarjoajiin yhdistetään suoraan.",
+  "next.proxies.empty": "Ei välityspalvelimia.",
   "next.proxies.add": "Lisää välityspalvelin",
   "next.proxies.testVia": "Testaa",
   "next.proxies.proxy": "Välityspalvelin",
@@ -1334,22 +1270,16 @@ export const nextFi: LocaleDictionary = {
   "next.security.keyNameRequired": "Nimeä avain sen mukaan, mikä sitä käyttää.",
   "next.security.keyCreateFailed": "Avainta ei voitu luoda.",
   "next.security.listenAddress": "Kuunteluosoite",
-  "next.security.listenHelp":
-    "Weaver vastaa oletuksena osoitteessa 127.0.0.1, jonka vain tämä kone tavoittaa. Käytä 0.0.0.0 kaikille liitännöille. Tulee voimaan seuraavassa uudelleenkäynnistyksessä.",
   "next.security.listenPinnedHelp":
     "Lukittu weaverin ympäristössä muuttujalla {{variable}}; muuta sitä käyttöönotossasi.",
   "next.security.listenPlaceholder": "{{address}} (oletus)",
   "next.security.browserAccess": "Selainkäyttö",
   "next.security.accessPinnedHelp":
     "Hallitaan weaverin ympäristössä muuttujalla {{variable}}.",
-  "next.security.accessHelp":
-    "Kuka saa käyttää verkkokäyttöliittymää kirjautumatta.",
   "next.security.trustedNetworks": "Luotetut verkot",
-  "next.security.trustedNetworksHelp":
-    "Yksi CIDR riviä kohden. Näiden alueiden selaimet ohittavat kirjautumisen.",
+  "next.security.trustedNetworksWarning":
+    "Näiden alueiden selaimet ohittavat kirjautumisen.",
   "next.security.mcpEnabled": "Salli MCP-palvelin",
-  "next.security.mcpEnabledHelp":
-    "Antaa API-avaimella varustettujen agenttien suorittaa operaattoritaitojen toimintoja osoitteessa /mcp.",
   "next.security.signIn": "Kirjautuminen",
   "next.security.signedInAs": "kirjautunut käyttäjänä {{name}}",
   "next.security.notConfigured": "ei määritetty",
@@ -1361,13 +1291,11 @@ export const nextFi: LocaleDictionary = {
   "next.security.setUpLogin": "Määritä kirjautuminen",
   "next.security.networkAccess": "Verkkokäyttö",
   "next.security.apiKeys": "API-avaimet",
-  "next.security.keysNote": "näytetään kerran, luontihetkellä",
   "next.security.name": "Nimi",
   "next.security.scope": "Laajuus",
   "next.security.created": "Luotu",
   "next.security.lastUsed": "Viimeksi käytetty",
-  "next.security.keysEmpty":
-    "Ei API-avaimia. Sonarr, Radarr ja NZBGet-rajapinta tarvitsevat kukin omansa.",
+  "next.security.keysEmpty": "Ei API-avaimia.",
   "next.security.addKey": "Lisää API-avain",
   "next.security.never": "ei koskaan",
   "next.security.revoke": "Peruuta",
@@ -1381,13 +1309,12 @@ export const nextFi: LocaleDictionary = {
   "next.security.repeatPassword": "Toista salasana",
   "next.security.currentPassword": "Nykyinen salasana",
   "next.security.newPassword": "Uusi salasana",
+  "next.security.newPasswordWarning":
+    "Salasanan vaihtaminen kirjaa ulos kaikki istunnot.",
   "next.security.repeatNewPassword": "Toista uusi salasana",
   "next.security.newKey": "Uusi API-avain",
-  "next.security.newKeyNote": "näet sen vain kerran",
   "next.security.createKey": "Luo avain",
   "next.security.key": "Avain",
-  "next.security.scopeHelp":
-    "Luku näkee jonon; Hallinta voi lisätä ja poistaa töitä; Ylläpito voi muuttaa asetuksia.",
   "next.security.keyCreated": "API-avain luotu",
   "next.security.copied": "Kopioitu",
   "next.security.copyFailed": "Kopiointi epäonnistui; paina Ctrl+C tai ⌘C",
@@ -1406,7 +1333,6 @@ export const nextFi: LocaleDictionary = {
     "Kaikki, mikä vielä käyttää avainta {{name}}, lakkaa toimimasta heti.",
   "next.security.thisKey": "tämä avain",
   "next.security.checkTitle": "Vahvista salasanasi",
-  "next.security.checkNote": "kysytään kerran 15 minuutissa",
   "next.security.checkCancel": "Peruuta",
   "next.security.checkContinue": "Jatka",
   "next.security.checking": "Tarkistetaan…",
@@ -1415,8 +1341,6 @@ export const nextFi: LocaleDictionary = {
   "next.security.checkFailed": "Salasana ei ole oikein.",
   "next.security.checkUnreachable":
     "Weaveria ei tavoitettu salasanan tarkistamiseksi.",
-  "next.security.passwordHelp":
-    "Salasanan vaihtaminen kirjaa ulos kaikki istunnot.",
   "next.security.signOutEverywhere": "Kirjaudu ulos kaikkialta",
   "next.security.signOutEverywhereTitle": "Kirjaa ulos kaikki selaimet",
   "next.security.signOutEverywhereBody":
@@ -1427,19 +1351,11 @@ export const nextFi: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver on yhä tässä osoitteessa; tallennettu osoite tulee voimaan seuraavassa uudelleenkäynnistyksessä.",
   "next.security.rememberedNetworks": "Muistettujen istuntojen verkot",
-  "next.security.rememberedNetworksHelp":
-    "Näiden alueiden selaimet voivat valita Muista tämä selain kirjautuessaan. Yksi CIDR riviä kohden; jätä tyhjäksi salliaksesi minkä tahansa asiakkaan.",
   "next.security.trustedProxies": "Luotetut välityspalvelimet",
-  "next.security.trustedProxiesHelp":
-    "Välitysotsakkeisiin luotetaan vain näistä osoitteista tai CIDR-alueista. Luettele vain käyttöönottosi ajamat välityspalvelimet.",
   "next.security.thisBrowser": "Tämä selain",
-  "next.security.connectionHelp":
-    "Yhteyden vastapuolen osoite ja asiakasosoite, jonka weaver selvitti siitä.",
   "next.security.headersIgnored": "Välitysotsakkeet ohitettiin.",
   "next.security.unknown": "tuntematon",
   "next.security.draft": "Luonnos",
-  "next.security.draftHelp":
-    "Mitä tallentamattomat muutokset tarkoittavat, weaverin tarkistamana kirjoittaessasi.",
   "next.security.draftResolves":
     "Muistetut istunnot verkoista {{networks}}; luotetut välityspalvelimet: {{proxies}}.",
   "next.security.anyClient": "mikä tahansa asiakas",
@@ -1469,38 +1385,26 @@ export const nextFi: LocaleDictionary = {
     "Palautus valmisteltu · {{count}} latausta historiassa · ota se käyttöön käynnistämällä weaver uudelleen",
   "next.backup.restored.one": "{{count}} lataus palautettu historiasta",
   "next.backup.restored.other": "{{count}} latausta palautettu historiasta",
-  "next.backup.theDataDirectory": "datahakemisto",
   "next.backup.archive": "Arkisto",
-  "next.backup.archiveHelp":
-    "Varmuuskopion tuottama .enc-tiedosto tältä tai toiselta koneelta.",
   "next.backup.noFile": "tiedostoa ei valittu",
   "next.backup.chooseFile": "Valitse tiedosto",
   "next.backup.password": "Salasana",
-  "next.backup.dataDirHelp":
-    "Paikka, johon palautettu tietokanta ja tila kirjoitetaan tällä koneella.",
+  "next.backup.passwordWarning":
+    "Arkisto salataan sillä. Weaver ei voi palauttaa sitä puolestasi.",
   "next.backup.intermediateDir": "Välihakemisto",
-  "next.backup.blankUses": "Tyhjänä käytetään polkua {{path}}.",
   "next.backup.readTheArchive": "Lue arkisto",
-  "next.backup.readTheArchiveHelp":
-    "Weaver tarkistaa arkiston ja kertoo, mitä sen palauttaminen tekisi, ennen kuin tekee sen.",
   "next.backup.checking": "tarkistetaan…",
   "next.backup.restoreAvailable": "palautus saatavilla",
   "next.backup.restoreUnavailable": "palautus ei saatavilla",
   "next.backup.readArchive": "Lue arkisto",
   "next.backup.restore": "Palauta",
-  "next.backup.restoreHelp":
+  "next.backup.restoreWarning":
     "Korvaa tämän koneen asetukset, palveluntarjoajat, kategoriat ja historian arkiston sisällöllä.",
   "next.backup.restoreFromArchive": "Palauta arkistosta",
-  "next.backup.exportNote":
-    "asetukset, palveluntarjoajat, kategoriat, aikataulut ja historia",
-  "next.backup.passwordHelp":
-    "Arkisto salataan sillä. Weaver ei voi palauttaa sitä puolestasi.",
   "next.backup.confirmPassword": "Vahvista salasana",
   "next.backup.stagedRestore": "Valmisteltu palautus",
   "next.backup.waitingRestart": "Odottaa uudelleenkäynnistystä",
   "next.backup.lastAttemptFailed": "Viimeisin yritys epäonnistui",
-  "next.backup.restoreNote":
-    "otetaan käyttöön taustapalvelun seuraavassa käynnistyksessä",
   "next.backup.holds": "Mitä tämä arkisto sisältää",
   "next.backup.keyIncompatibleNote": "avain ei yhteensopiva",
   "next.backup.taken": "Otettu",
@@ -1532,21 +1436,51 @@ export const nextFi: LocaleDictionary = {
   "next.postProcessing.execution": "Suoritus",
   "next.postProcessing.strictOn": "tiukka tietoturva on päällä",
   "next.postProcessing.runScripts": "Aja skriptejä",
-  "next.postProcessing.runScriptsHelp":
-    "Kun tämä on pois päältä, weaver löytää skriptit mutta ei koskaan suorita niitä.",
   "next.postProcessing.concurrency": "Samanaikaiset skriptit",
-  "next.postProcessing.concurrencyHelp":
-    "Kuinka monta skriptiä voi olla käynnissä kerralla kaikkien latausten ja tapahtumien kesken. Yhden latauksen omat skriptit ajetaan silti peräkkäin.",
   "next.postProcessing.grace": "Lopetuksen armonaika",
   "next.postProcessing.interpreters": "Tulkit",
-  "next.postProcessing.interpretersNote":
-    "tyhjänä käytetään taustapalvelun PATH-polulta löytyvää",
+  "next.scriptRuntime.autoUpdate": "Automaattinen päivitys",
+  "next.scriptRuntime.lineDropped": "{{line}} ei ole enää tarjolla",
+  "next.scriptRuntime.upgrade": "Päivitä versioon {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Latauspalvelimeen ei saatu yhteyttä.",
+  "next.scriptRuntime.error.hostError": "Latauspalvelin vastasi virheellä.",
+  "next.scriptRuntime.error.tooLarge":
+    "Lataus on suurempi kuin Weaver hyväksyy.",
+  "next.scriptRuntime.error.brokenOff": "Lataus katkesi.",
+  "next.scriptRuntime.error.stalled": "Lataus pysähtyi.",
+  "next.scriptRuntime.error.listing": "Versioluetteloa ei voitu lukea.",
+  "next.scriptRuntime.error.noRelease": "Tälle koneelle ei ole versiota.",
+  "next.scriptRuntime.error.notOffered": "Tätä versiota ei ole tarjolla.",
+  "next.scriptRuntime.error.mismatch": "Lataus ei vastaa julkaistua tiedostoa.",
+  "next.scriptRuntime.error.archive": "Ladattua arkistoa ei voi käyttää.",
+  "next.scriptRuntime.error.disk":
+    "Datahakemistoa ei voitu lukea tai kirjoittaa.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "Tiedosto on yli 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
+    "Ei SABnzbd-, NZBGet- tai qBittorrent-määritystiedosto.",
+  "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
+    "Määritystiedosto kuuluu toiselle asiakasohjelmalle.",
+  "next.refusal.CLIENT_CONFIG_INVALID": "Määritystiedostoa ei voi lukea.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID": "Polkumääritys ei kelpaa.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "Tiedosto on liian suuri.",
+  "next.refusal.TORRENT_IMPORT_INVALID": "Torrentin tiedostoja ei voi lukea.",
+  "next.refusal.TORRENT_IMPORT_FAILED": "Tuonti epäonnistui. Katso loki.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "Tuontipyyntö ei kelpaa.",
+  "next.refusal.REAUTH_REQUIRED":
+    "Vahvista salasanasi uudelleen tehdäksesi tämän.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY":
+    "Sitä asennetaan tai poistetaan parhaillaan.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Se on jo asennettu.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Sitä ei ole asennettu.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Tätä versiota ei ole tarjolla.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Tätä versiota ei ole tarjolla.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Datahakemistoa ei voitu lukea tai kirjoittaa.",
   "next.postProcessing.directory": "Skriptihakemisto",
-  "next.postProcessing.directoryNote":
-    "luetaan taustapalvelun omasta tiedostojärjestelmästä",
   "next.postProcessing.directoryLabel": "Hakemisto",
-  "next.postProcessing.directoryHelp":
-    "Skriptit löydetään täältä. Weaver ei koskaan lähetä, muokkaa tai poista niitä.",
   "next.postProcessing.change": "Vaihda",
   "next.postProcessing.script": "Skripti",
   "next.postProcessing.timeout": "Aikakatkaisu",
@@ -1558,28 +1492,17 @@ export const nextFi: LocaleDictionary = {
   "next.postProcessing.moveUp": "Siirrä ylös",
   "next.postProcessing.moveDown": "Siirrä alas",
   "next.postProcessing.adapter": "Sovitin",
-  "next.postProcessing.discoveredEmpty":
-    "Skriptejä ei löytynyt. Lisää skripti skriptihakemistoon ja päivitä.",
+  "next.postProcessing.discoveredEmpty": "Skriptejä ei löytynyt.",
   "next.postProcessing.problems": "Skriptit, joita ei voitu lukea",
   "next.postProcessing.changeDirTitle": "Vaihda skriptihakemisto",
   "next.postProcessing.changeDirConfirm": "Vaihda hakemisto",
   "next.postProcessing.changeDirBody":
     "Kaikki skriptitehtävät poistetaan käytöstä, koska uuden hakemiston samanniminen tiedosto ei välttämättä ole kytketty skripti. Kaikki niihin tallennettu säilytetään. Levyn tiedostoihin ei kosketa.",
   "next.postProcessing.events": "Tapahtumaskriptit ja tulosteen säilytys",
-  "next.postProcessing.eventsNote":
-    "latauksen jonotapahtumat ajetaan yksi kerrallaan",
   "next.postProcessing.eventTimeout": "Tapahtumien oletusaikakatkaisu",
-  "next.postProcessing.eventTimeoutHelp":
-    "Käytetään, kun jono-, tarkistus-, aikataulu- tai syöteskriptin tehtävällä ei ole omaa aikakatkaisua.",
   "next.postProcessing.fileEventInterval": "Tiedostotapahtumien väli",
-  "next.postProcessing.fileEventIntervalHelp":
-    "Lyhin aika yhden latauksen tiedostotapahtumien välillä. 0 ei rajoita niitä; -1 poistaa ne käytöstä. Suoraan tallennetulla latauksella ei välttämättä ole arkistotiedostoa skriptin tarkasteltavaksi.",
   "next.postProcessing.outputRuns": "Säilytettävät ajot latausta kohden",
-  "next.postProcessing.outputRunsHelp":
-    "Kuinka monta uusinta ajoa säilytetään kullekin lataukselle sekä kullekin tarkistukselle, aikataululle tai syötteelle.",
   "next.postProcessing.outputFailedRuns": "Säilytä epäonnistuneet ajot",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Epäonnistuneet ajot, jotka säilytetään tuon määrän yli kullekin lataukselle, jotta virheet pysyvät tarkasteltavina.",
   "next.postProcessing.outputLoweringDeletes":
     "Tämän pienentäminen poistaa jokaisen latauksen vanhemmat ajot heti tallennettaessa.",
   "next.postProcessing.outputTruncatedChip": "Katkaistu",
@@ -1587,22 +1510,16 @@ export const nextFi: LocaleDictionary = {
   "next.postProcessing.kindQueue": "Jono",
   "next.postProcessing.kindScan": "Tarkistus",
   "next.postProcessing.kindFeed": "Syöte",
+  "next.postProcessing.kindRule": "Sääntö",
   "next.postProcessing.instances": "Tehtävät",
-  "next.postProcessing.instancesNote":
-    "kaikkien kategorioiden tehtävät ajetaan ennen kategorian omia",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "kaikkien kategorioiden tehtävät ajetaan vain, kun kategorialla ei ole omia",
   "next.postProcessing.noInstances": "Ei vielä tehtäviä.",
   "next.postProcessing.createInstance": "Lisää tehtävä",
   "next.postProcessing.chooseScript": "Valitse skripti",
   "next.postProcessing.queueEvent": "Jonotapahtuma",
   "next.postProcessing.instanceName": "Tehtävän nimi",
-  "next.postProcessing.instanceNameHelp": "Tyhjänä käytetään skriptin nimeä.",
   "next.postProcessing.inputs": "Syötteet",
   "next.postProcessing.noInputs": "Tällä tehtävällä ei ole syötteitä.",
   "next.postProcessing.secret": "Salaisuus",
-  "next.postProcessing.secretLinkHelp":
-    "Linkitetty kohdasta Asetukset · Skriptit · Salaisuudet. Skripti saa sen arvon ajon aikana; sitä ei koskaan näytetä tässä.",
   "next.postProcessing.chooseSecret": "Valitse salaisuus",
   "next.postProcessing.noSecret": "Ei salaisuutta",
   "next.postProcessing.createSecret": "Luo uusi salaisuus…",
@@ -1620,8 +1537,6 @@ export const nextFi: LocaleDictionary = {
     "Tällä tehtävällä on jo samanniminen syöte.",
   "next.postProcessing.runPolicy": "Miten se ajetaan",
   "next.postProcessing.categories": "Kategoriat",
-  "next.postProcessing.categoriesHelp":
-    "Ajetaan vain näiden kategorioiden latauksille. Jos mitään ei ole valittu, ajetaan kaikille kategorioille.",
   "next.postProcessing.everyCategory": "Kaikki kategoriat",
   "next.postProcessing.noCategories": "Kategorioita ei ole määritetty",
   "next.postProcessing.runTimes": "Ajoajat",
@@ -1629,10 +1544,6 @@ export const nextFi: LocaleDictionary = {
     "Anna tälle tehtävälle ajoaika tai ota käyttöön ajo käynnistyksessä.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} ei ole kellonaika. Käytä muotoa HH:MM tai *:MM joka tunnille.",
-  "next.postProcessing.runModeHelp":
-    "Odottava ajo odotetaan loppuun ennen kuin mitään muuta tapahtuu. Käynnistä ja unohda -ajo käynnistetään ja jätetään valmistumaan omin päin.",
-  "next.postProcessing.timeoutHelp":
-    "0 käyttää oletusta: yksi päivä jälkikäsittelyskriptille, tapahtumien oletusaikakatkaisu muille. Pisin on 7 päivää.",
   "next.postProcessing.timeoutDefault": "Oletus",
   "next.postProcessing.enabledFor": "{{name}} käytössä",
   "next.postProcessing.headerDrift": "Syötteet poikkeavat skriptin otsakkeesta",
@@ -1643,8 +1554,6 @@ export const nextFi: LocaleDictionary = {
     "Tallennetut arvot säilytetään, uudet syötteet lisätään oletusarvoineen ja syötteet, joita otsake ei enää määrittele, poistetaan. Käynnistin ei muutu.",
   "next.postProcessing.reapplied": "{{name}} päivitetty otsakkeestaan",
   "next.postProcessing.setUpFromHeader": "Luo tehtävät otsakkeesta",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Luo tehtävän jokaiselle skriptin otsakkeen määrittelemälle käynnistimelle, jolla ei vielä ole tehtävää.",
   "next.postProcessing.setUpDone.one":
     "{{count}} tehtävä luotu skriptille {{name}}",
   "next.postProcessing.setUpDone.other":
@@ -1655,36 +1564,31 @@ export const nextFi: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "Poista tehtävä",
   "next.postProcessing.deleteBody":
     "Tehtävä poistetaan yhdessä sen paikan kanssa kaikissa syötteissä. Skriptitiedostoon ei kosketa.",
-  "next.postProcessing.feedGroupNote":
-    "ajetaan syötteissä, joihin se on liitetty",
+  "next.postProcessing.unconfinedChip": "Ei hiekkalaatikossa",
+  "next.postProcessing.sandbox": "Hiekkalaatikko",
+  "next.postProcessing.sandboxScripts": "Suorita skriptit hiekkalaatikossa",
+  "next.postProcessing.requireSandbox": "Vaadi hiekkalaatikko",
+  "next.postProcessing.sandboxFolders": "Lisäkansiot",
   "next.postProcessing.globalScriptsRun": "Yleisten skriptien ajo",
-  "next.postProcessing.globalScriptsRunHelp":
-    "Yleinen skripti on tehtävä ilman omaa kategoriaa, ja se ajetaan ennen kategorian omia. Tämä määrää, ajetaanko se myös latauksille, joiden kategorialla on skriptejä.",
   "next.postProcessing.globalAlways": "Jokaiselle lataukselle",
   "next.postProcessing.globalOnlyWithout": "Vain kun kategorialla ei ole omia",
   "next.postProcessing.test": "Testaa",
   "next.postProcessing.testTitle": "Testaa {{name}}",
-  "next.postProcessing.testNote":
-    "Tehtävä tallennetussa muodossaan, ajettuna kerran keksityillä syötteillä. Mitään skriptin pyytämää ei toteuteta.",
   "next.postProcessing.testStarting": "Käynnistetään testiä…",
   "next.postProcessing.testRunning": "Käynnissä",
   "next.postProcessing.testGone":
     "Taustapalvelulla ei enää ole tätä testiajoa.",
   "next.postProcessing.testInputs": "Simuloidut syötteet",
-  "next.postProcessing.testInputsNote":
-    "keksitty tätä ajoa varten · tehtävän omat syötteet jätetään pois",
   "next.postProcessing.testArguments": "Argumentit",
   "next.postProcessing.testLog": "Ajoloki",
   "next.postProcessing.testLogWaiting":
     "Skripti ei ole vielä tulostanut mitään.",
   "next.postProcessing.testLogEmpty": "Skripti ei tulostanut mitään.",
   "next.postProcessing.testCommands": "Mitä skripti pyysi",
-  "next.postProcessing.testCommandsNote": "mitään siitä ei toteutettu",
   "next.postProcessing.testCommandsTruncated":
     "Skripti pyysi enemmän kuin tässä näytetään.",
   "next.postProcessing.testAgain": "Aja uudelleen",
   "next.postProcessing.cancelTest": "Peruuta testi",
-  "next.scriptRuns.note": "uusin ensin",
   "next.scriptRuns.finished": "Päättyi",
   "next.scriptRuns.trigger": "Käynnistin",
   "next.scriptRuns.instance": "Skriptitehtävä",
@@ -1718,24 +1622,15 @@ export const nextFi: LocaleDictionary = {
   "next.providers.connections": "Yhteydet",
   "next.providers.transport": "Siirto",
   "next.providers.role": "Rooli",
-  "next.providers.empty":
-    "Ei vielä palveluntarjoajia. Aloita lataaminen lisäämällä yksi.",
+  "next.providers.empty": "Ei vielä palveluntarjoajia.",
   "next.providers.add": "Lisää palveluntarjoaja",
   "next.providers.enabledAria": "{{host}} käytössä",
   "next.providers.connection": "Yhteys",
   "next.providers.port": "Portti",
   "next.providers.username": "Käyttäjänimi",
   "next.providers.password": "Salasana",
-  "next.providers.passwordKeep":
-    "Jätä tyhjäksi säilyttääksesi tallennetun salasanan.",
   "next.providers.enabled": "Käytössä",
-  "next.providers.killSwitchHelp":
-    "Tallenna tämä palveluntarjoaja pois päältä, testaamatta ja ilman lupaa yhteyksiin ulos. Aseta sen reitti kohdassa Verkko ja ota se sitten käyttöön täällä.",
-  "next.providers.priority": "Prioriteetti",
-  "next.providers.priorityHelp":
-    "Pienemmillä numeroilla on etusija. Saman numeron palveluntarjoajat jakavat kaistanleveyden. Suurempia numeroita käytetään vain, kun aiemmat ryhmät eivät pysty toimittamaan artikkelia; varatut yhteydet eivät käynnistä varavaihtoehtoa.",
-  "next.providers.backfillServerHelp":
-    "Täydentää vain artikkeleita, joita pääpalvelimilla ei ole. Ei koskaan käytössä, kun pääpalvelin on alhaalla tai hylkää tunnistetietonsa.",
+  "next.providers.priority": "Prioriteetti (pienin ensin)",
   "next.providers.retention": "Säilytysaika",
   "next.providers.days": "päivää",
   "next.providers.unlimitedSpeed": "Rajoittamaton nopeus",
@@ -1761,7 +1656,7 @@ export const nextFi: LocaleDictionary = {
   "next.providers.usedSoFar": "Käytetty tähän mennessä: {{size}}.",
   "next.rss.accept": "Hyväksy",
   "next.rss.reject": "Hylkää",
-  "next.rss.sizeHelp": "Tavuina. Tyhjä tarkoittaa, ettei rajaa ole.",
+  "next.rss.match": "Yhdistä",
   "next.rss.sizeHelpValue": "Tavuina – {{size}}.",
   "next.rss.everyHours.one": "Joka tunti.",
   "next.rss.everyHours.other": "{{count}} tunnin välein.",
@@ -1797,19 +1692,16 @@ export const nextFi: LocaleDictionary = {
   "next.rss.url": "URL",
   "next.rss.interval": "Väli",
   "next.rss.lastPoll": "Viimeisin kysely",
-  "next.rss.feedsEmpty":
-    "Ei syötteitä. Lisää syöte, niin weaver valvoo hakupalvelun hakua.",
+  "next.rss.feedsEmpty": "Ei syötteitä.",
   "next.rss.addFeed": "Lisää syöte",
   "next.rss.poll": "Kysele",
-  "next.rss.rules": "Säännöt",
-  "next.rss.rulesNote": "käytetään järjestyksessä, ensimmäinen osuma voittaa",
+  "next.rss.rules": "Syötteen säännöt",
   "next.rss.feed": "Syöte",
   "next.rss.action": "Toiminto",
   "next.rss.order": "Järjestys",
   "next.rss.titleMatches": "Nimi vastaa",
   "next.rss.filesInto": "Kategoriaan",
-  "next.rss.rulesEmpty":
-    "Ei sääntöjä. Jokainen syötteen ilmoittama kohde hyväksytään.",
+  "next.rss.rulesEmpty": "Ei sääntöjä.",
   "next.rss.addRule": "Lisää sääntö",
   "next.rss.anything": "mikä tahansa",
   "next.rss.recentlySeen": "Äskettäin nähdyt",
@@ -1819,49 +1711,25 @@ export const nextFi: LocaleDictionary = {
   "next.rss.decisionColumn": "Päätös",
   "next.rss.size": "Koko",
   "next.rss.seen": "Nähty",
-  "next.rss.seenEmpty":
-    "Mitään ei ole vielä nähty. Kohteet näkyvät täällä, kun syötettä on kyselty.",
+  "next.rss.seenEmpty": "Mitään ei ole vielä nähty.",
   "next.rss.clearHistory": "Tyhjennä historia",
-  "next.rss.urlHelp": "Hakupalvelun RSS- tai Newznab-haku API-avaimineen.",
   "next.rss.enabled": "Käytössä",
-  "next.rss.killSwitchHelp":
-    "Tallenna tämä syöte pois päältä ilman lupaa yhteyksiin ulos. Aseta sen reitti kohdassa Verkko ja ota se sitten käyttöön täällä.",
   "next.rss.pollInterval": "Kyselyväli",
   "next.rss.defaultCategory": "Oletuskategoria",
-  "next.rss.defaultCategoryHelp":
-    "Kategoria, johon hyväksytty kohde sijoitetaan, kun mikään sääntö ei ohita sitä.",
   "next.rss.feedScripts": "Syöteskriptit",
-  "next.rss.feedScriptsHelp":
-    "Syötetehtävät, jotka tämä syöte ajaa, tässä järjestyksessä. Jos niitä ei ole, mitään skriptiä ei ajeta.",
   "next.rss.attachScript": "Liitä syötetehtävä",
-  "next.rss.noFeedInstances":
-    "Syötetehtäviä ei vielä ole. Luo sellainen kohdassa Skriptit.",
+  "next.rss.noFeedInstances": "Syötetehtäviä ei vielä ole.",
   "next.rss.defaultMetadata": "Oletusmetatiedot",
-  "next.rss.defaultMetadataHelp":
-    "Yksi avain = arvo riviä kohden, liitetään jokaiseen tämän syötteen jonoon asettamaan kohteeseen.",
   "next.rss.credentials": "Tunnistetiedot",
-  "next.rss.credentialsNote":
-    "valinnainen · tallennetaan vain kirjoitettavaksi",
   "next.rss.username": "Käyttäjänimi",
   "next.rss.password": "Salasana",
-  "next.rss.passwordStored": "Tallennettu. Jätä tyhjäksi säilyttääksesi.",
   "next.rss.forgetPassword": "Unohda tallennettu salasana",
-  "next.rss.orderHelp": "Pienemmät numerot kokeillaan ensin.",
-  "next.rss.titleMatchesHelp":
-    "Säännöllinen lauseke. Tyhjä vastaa kaikkia nimiä.",
   "next.rss.feedCategories": "Syötteen kategoriat",
-  "next.rss.feedCategoriesHelp":
-    "Pilkuin erotellut kategoriat hakupalvelun nimeäminä. Tyhjä vastaa mitä tahansa.",
   "next.rss.minSize": "Vähimmäiskoko",
   "next.rss.maxSize": "Enimmäiskoko",
   "next.rss.fileInto": "Sijoita kategoriaan",
-  "next.rss.fileIntoHelp":
-    "Ohittaa syötteen oletuskategorian tämän säännön hyväksymille kohteille.",
   "next.rss.metadata": "Metatiedot",
-  "next.rss.metadataHelp":
-    "Yksi avain = arvo riviä kohden, liitetään tämän säännön hyväksymiin kohteisiin.",
   "next.rss.pollAll": "Kysele kaikki",
-  "next.rss.newFeed": "uusi syöte",
   "next.rss.removeFeed": "Poista syöte",
   "next.rss.editRule": "Muokkaa sääntöä",
   "next.rss.rule": "Sääntö",
@@ -1884,8 +1752,6 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Poistetaan tallennettaessa",
   "next.proxies.storedCleared":
     "Tallennettu arvo poistetaan, kun tallennat. Kirjoita uusi arvo, jos haluat korvata sen.",
-  "next.proxies.typeLocked":
-    "Profiili säilyttää tyyppinsä. Lisää uusi profiili käyttääksesi toista tyyppiä.",
   "next.inspector.removeFailed": "Tätä latausta ei voitu poistaa.",
   "next.schedules.pauseWatchFolder": "Keskeytä valvotun kansion tarkistus",
   "next.schedules.resumeWatchFolder": "Jatka valvotun kansion tarkistusta",
@@ -1918,10 +1784,7 @@ export const nextFi: LocaleDictionary = {
     "Kaistanleveyden jako: usenet {{usenet}} %, torrentit {{torrent}} %",
   "next.schedules.splitLifted": "Kaistanleveyden jako: poistettu",
   "next.schedules.profile": "Laitteistoprofiili",
-  "next.schedules.profileHelp":
-    "Pysyy voimassa seuraavaan profiilisääntöön asti. Tarjolla ovat vain profiilit, joita tämä kone pystyy noudattamaan.",
   "next.system.kernels": "Laskentaytimet",
-  "next.system.kernelsNote": "nopein ensin · korostettu on käytössä",
   "next.system.kernelLadder":
     "Laskentaytimet, joista tämä kirjasto voi valita, nopein ensin",
   "next.system.kernelPinned": "lukittu muuttujalla {{variable}}",
@@ -1962,15 +1825,12 @@ export const nextFi: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Suorituskyky",
   "next.firstRun.stepDone": "Valmis",
   "next.firstRun.skipSetup": "Ohita määritys",
+  "next.firstRun.skip": "Ohita",
   "next.firstRun.back": "Takaisin",
   "next.firstRun.continue": "Jatka",
   "next.firstRun.saving": "Tallennetaan…",
   "next.firstRun.provider.title": "Yhdistä Usenet-palveluntarjoajaasi",
-  "next.firstRun.provider.body":
-    "Weaver lataa palveluntarjoajasi uutispalvelimilta. Palvelimen osoite, portti ja kirjautumistiedot löytyvät palveluntarjoajan tervetuloviestistä tai tilisivulta.",
   "next.firstRun.provider.tls": "Salattu yhteys (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Lähes jokainen palveluntarjoaja tukee sitä. Tavallinen portti on 563 TLS:n kanssa ja 119 ilman.",
   "next.providers.certFingerprint": "SHA-256-sormenjälki: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Tämän palvelimen varmenne ei kata isäntää {{host}}. Se on myönnetty nimille {{names}}. Luota siihen vain, jos olet varma, että tämä on palveluntarjoajasi palvelin.",
@@ -1992,14 +1852,193 @@ export const nextFi: LocaleDictionary = {
   "next.firstRun.folders.saveFailed":
     "Kansioita ei voitu tallentaa: {{message}}",
   "next.firstRun.categories.title": "Kategoriat",
-  "next.firstRun.categories.body":
-    "Kategoria antaa latauksilleen oman kansion. Sovellukset, jotka lähettävät latauksia Weaverille, nimeävät yleensä jonkin, kuten tv tai movies.",
   "next.firstRun.categories.remove": "Poista {{name}}",
   "next.firstRun.categories.saveFailed":
     "Kategoriaa ei voitu tallentaa: {{message}}",
+  "next.firstRun.import.title": "Tuo",
+  "next.firstRun.import.limits": "Nopeusrajoitukset",
+  "next.firstRun.import.torrentSettings": "Torrenttiasetukset",
+  "next.firstRun.import.alreadyAdded": "On jo lisätty",
+  "next.firstRun.import.added": "Lisätty",
+  "next.firstRun.import.notAFolder": "Ei ole kansio",
+  "next.firstRun.import.scriptNotValid": "Ei kelpaa",
+  "next.firstRun.import.scriptAmbiguous": "Useita skriptejä",
+  "next.firstRun.import.pathMapFrom":
+    'Anna asiakasohjelman kansio täydellisenä polkuna ilman merkintää "..".',
+  "next.firstRun.import.alreadySet": "On jo asetettu",
+  "next.firstRun.import.addScripts": "Lisää tuodut skriptit",
+  "next.firstRun.import.skip.queueOrHistory": "Jono ja historia",
+  "next.firstRun.import.skip.ownInterface": "Verkkokäyttöliittymä ja API",
+  "next.firstRun.import.skip.notification": "Ilmoitukset",
+  "next.firstRun.import.skip.noPlanField": "Ei vastaavaa asetusta",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Ei vastaavaa skriptin käynnistintä",
+  "next.firstRun.import.skip.incomplete": "Puutteelliset merkinnät",
+  "next.firstRun.import.skip.ignoredByClient": "Asiakasohjelma ei käytä",
+  "next.firstRun.import.skip.notASetting": "Ei ole asetus",
+  "next.firstRun.import.skip.unknownKey": "Tuntemattomat asetukset",
+  "next.firstRun.import.skip.unsupportedValue": "Arvot, joita ei tueta",
+  "next.firstRun.import.setting.listenPort": "Kuunteluportti",
+  "next.firstRun.import.setting.ratioLimit": "Jakosuhteen raja",
+  "next.firstRun.import.setting.seedingLimit": "Jakoajan raja (minuuttia)",
+  "next.firstRun.import.setting.inactiveSeedingLimit":
+    "Passiivisen jakoajan raja (minuuttia)",
+  "next.firstRun.import.setting.limitAction": "Toiminto rajalla",
+  "next.firstRun.import.setting.limitMatch": "Saavutettavat rajat",
+  "next.firstRun.import.skip.externalCommand": "Ulkoiset komennot",
+  "next.firstRun.import.skip.noWeaverSetting": "Ei asetusta Weaverissa",
+  "next.firstRun.import.refused.SERVER_NOT_VALID":
+    "Weaver ei voi käyttää tämän palvelimen asetuksia.",
+  "next.firstRun.import.refused.FOLDER_MISSING":
+    "Kansio ei ole tällä palvelimella.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Polku ei ole kansio.",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE": "Kansiota ei voi lukea.",
+  "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
+    "Weaver käyttää yhtä skriptikansiota, ja toinen on tallennettu.",
+  "next.firstRun.import.refused.FOLDER_ALREADY_SET":
+    "Weaveriin on asetettu toinen kansio, ja se säilytettiin.",
+  "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
+    "Weaver ei voi käyttää tätä kategorian nimeä.",
+  "next.firstRun.import.refused.SCRIPT_MISSING":
+    "Skripti ei ole skriptikansiossa.",
+  "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
+    "{{candidates}} skriptillä skriptikansiossa on tämä nimi.",
+  "next.firstRun.import.refused.SCRIPT_NOT_VALID":
+    "Weaver ei voi käyttää tätä skriptiä.",
+  "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
+    "Määritys ei kerro, mikä jonotapahtuma ajaa skriptin.",
+  "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
+    "Skriptitehtävällä on yksi käynnistin, ja tämä lisättiin toisella.",
+  "next.firstRun.import.refused.LISTEN_PORT_PINNED":
+    "Ympäristö asettaa kuunteluportin.",
+  "next.firstRun.import.invalid.NOT_BASE64": "Tiedosto ei saapunut ehjänä.",
+  "next.firstRun.import.invalid.NOT_UTF8": "Tiedosto ei ole UTF-8-tekstiä.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "Rivi on liian pitkä.",
+  "next.firstRun.import.invalid.NEWER_VERSION":
+    "Tiedosto on asiakasohjelman uudemmasta versiosta.",
+  "next.firstRun.import.invalid.MALFORMED":
+    "Tiedosto ei ole kelvollinen määritystiedosto.",
+  "next.firstRun.import.invalid.SECTION_TOO_DEEP":
+    "Osiot on sisäkkäistetty liian syvälle.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Nimi on liian pitkä.",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS":
+    "Tiedostossa on liikaa asetuksia.",
+  "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
+    "Muihin viittaava arvo kasvaa liian pitkäksi.",
+  "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
+    "Kategoriatiedosto ei ole kelvollista JSONia.",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
+    "Tiedostossa on liikaa palvelimia.",
+  "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
+    "Tiedostossa on liikaa kategorioita.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
+    "Tiedostossa on liikaa skriptejä.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
+    "Tiedostossa on liikaa skriptien valintoja.",
+  "next.firstRun.import.atLine": "Rivi {{line}}: {{reason}}",
+  "next.torrentImport.title": "Tuo",
+  "next.torrentImport.pathMap": "Polkumääritys",
+  "next.torrentImport.usable": "Käytettävissä",
+  "next.torrentImport.notMapped": "Ei määritetty",
+  "next.torrentImport.finalNotKnown": "Lopullinen kansio ei tiedossa",
+  "next.torrentImport.categoryUnknown": "Ei Weaverissa",
+  "next.torrentImport.noMetadata": "Ei metatietoja",
+  "next.torrentImport.unfinishedNames":
+    "Uudelleennimettäviä tiedostoja: {{count}}",
+  "next.torrentImport.goalMet": "Tavoite saavutettu: {{action}}",
+  "next.torrentImport.selected": "Valittu",
+  "next.torrentImport.selectNone": "Poista valinnat",
+  "next.torrentImport.progress": "{{done}} / {{total}}",
+  "next.torrentImport.none": "Tässä kansiossa ei ole .fastresume-tiedostoja",
+  "next.torrentImport.fileUnreadable":
+    "Tiedostoa ei voi lukea. Valitse kansio uudelleen.",
+  "next.torrentImport.pathMapFrom":
+    'Anna qBittorrentin kansio täydellisenä polkuna ilman merkintää "..".',
+  "next.torrentImport.pathMapTo":
+    'Anna tämän palvelimen kansio täydellisenä polkuna ilman merkintää "..".',
+  "next.torrentImport.invalid.NOT_BENCODE":
+    "Tiedosto ei ole qBittorrent-tiedosto.",
+  "next.torrentImport.invalid.NOT_A_DICTIONARY":
+    "Tiedosto ei sisällä torrentin tietoja.",
+  "next.torrentImport.invalid.TOO_DEEP":
+    "Tiedosto on sisäkkäistetty liian syvälle.",
+  "next.torrentImport.invalid.TOO_MANY":
+    "Tiedostossa on enemmän merkintöjä kuin Weaver lukee.",
+  "next.torrentImport.invalid.MISSING_KEY": "Tiedostosta puuttuu arvo.",
+  "next.torrentImport.invalid.WRONG_TYPE":
+    "Tiedostossa on väärän tyyppinen arvo.",
+  "next.torrentImport.invalid.NOT_UTF8":
+    "Tiedostossa on tekstiä, joka ei ole UTF-8:aa.",
+  "next.torrentImport.invalid.INVALID_VALUE":
+    "Tiedostossa on arvo, joka ei kelpaa.",
+  "next.torrentImport.invalid.INFO_HASH_MISMATCH":
+    ".fastresume- ja .torrent-tiedostot kuuluvat eri torrenteille.",
+  "next.torrentImport.refused.STILL_REMOVING":
+    "Weaver poistaa vielä tätä torrenttia.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Mikään polkumääritys ei kata sen kansiota.",
+  "next.torrentImport.refused.FINAL_NOT_MAPPED":
+    "Mikään polkumääritys ei kata sen lopullista kansiota.",
+  "next.torrentImport.refused.FOLDER_MISSING":
+    "Sen kansio ei ole tällä palvelimella.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Sen polku ei ole kansio.",
+  "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
+    "Tiedostolla on prioriteetti, jota Weaver ei tunne.",
+  "next.torrentImport.refused.INVALID_NAME":
+    "Tiedostolla on nimi, jota Weaver ei voi käyttää.",
+  "next.torrentImport.refused.NAME_TAKEN":
+    "Tiedostoa ei voi nimetä uudelleen: nimi on varattu.",
+  "next.torrentImport.refused.LINKED_PATH":
+    "Uudelleennimettävä tiedosto on linkitetyssä kansiossa.",
+  "next.torrentImport.refused.SHARED_FILE":
+    "Toinen torrentti käyttää uudelleennimettävää tiedostoa.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Tiedostoa ei voitu nimetä uudelleen.",
+  "next.torrentImport.refused.EXECUTABLE_FILE":
+    "Siinä on suoritettava tiedosto, jonka asetukset hylkäävät.",
+  "next.torrentImport.refused.UNNAMED": "Torrentilla ei ole nimeä.",
+  "next.torrentImport.refused.FILES_LEAVING":
+    "Sen tiedostoja poistetaan toisen torrentin mukana.",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "Torrentit on poistettu käytöstä.",
+  "next.torrentImport.refused.INVALID_TORRENT": "Torrentti ei kelpaa.",
+  "next.torrentImport.refused.STOPPING": "Weaver on sammumassa.",
+  "next.torrentImport.refused.FAILED": "Tuonti epäonnistui. Katso loki.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Kirjaudu uudelleen.",
+  "next.torrentImport.access.INVALID_API_KEY": "API-avain ei kelpaa.",
+  "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
+    "Selainistuntoa ei voitu vahvistaa. Lataa sivu uudelleen.",
+  "next.torrentImport.access.FORBIDDEN": "Vaaditaan ylläpitäjän oikeudet.",
+  "next.firstRun.import.schedule.serverOn": "Ota palvelin käyttöön",
+  "next.firstRun.import.schedule.serverOff": "Poista palvelin käytöstä",
+  "next.firstRun.import.schedule.everyHour": "Joka tunti kohdassa :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Jatka kaikkia",
+  "next.firstRun.import.schedule.scanWatchFolder": "Tarkista valvottu kansio",
+  "next.firstRun.import.schedule.removeFailed":
+    "Poista epäonnistuneet lataukset ja niiden tiedostot",
+  "next.firstRun.import.schedule.removeCompleted":
+    "Poista valmistuneet lataukset historiasta",
+  "next.firstRun.import.schedule.fetchFeeds": "Hae RSS-syötteet",
+  "next.firstRun.import.schedule.noWeaverAction": "Ei toimintoa Weaverissa",
+  "next.firstRun.import.schedule.serverNotSaved": "Palvelinta ei lisätty",
+  "next.firstRun.import.schedule.scriptNotValid": "Skripti ei kelpaa",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Useita skriptejä",
+  "next.firstRun.import.schedule.scriptMissing": "Skripti puuttuu",
+  "next.firstRun.import.refused.NO_WEAVER_ACTION":
+    "Weaverissa ei ole toimintoa, joka tekee tämän.",
+  "next.firstRun.import.refused.SERVER_NOT_SAVED":
+    "Palvelinta ei ole tallennettu Weaveriin.",
+  "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
+    "Tiedostossa on liikaa aikatauluja.",
+  "next.firstRun.interests.title": "Mistä olet kiinnostunut?",
+  "next.firstRun.network.title": "Välityspalvelimet, VPN ja reitit",
+  "next.firstRun.trackers.title": "Yksityiset seurantapalvelimet",
+  "next.firstRun.gate.now": "Määritä nyt",
+  "next.firstRun.addAnother": "Lisää toinen",
+  "next.firstRun.torrentImport.title": "Tuo torrentteja",
+  "next.firstRun.scripts.saveFailed":
+    "Skriptejä ei voitu tallentaa: {{message}}",
   "next.firstRun.done.title": "Valmista tuli",
-  "next.firstRun.done.body":
-    "Aloita ensimmäinen latauksesi lisäämällä NZB. Kaikkea tässä voi muuttaa myöhemmin Asetuksissa.",
   "next.firstRun.done.providers": "Palveluntarjoajat",
   "next.firstRun.done.noProvider":
     "Ei vielä yhtään. Lisää yksi Asetuksissa ennen lataamista.",
@@ -2009,13 +2048,9 @@ export const nextFi: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Suorituskyky",
   "next.performance.profile": "Laitteistoprofiili",
-  "next.performance.body": "Valitse suorituskykyprofiili.",
   "next.performance.efficient": "Säästävä",
   "next.performance.balanced": "Tasapainoinen",
   "next.performance.performance": "Tehokas",
-  "next.performance.efficientBody": "Kevyt resursseille.",
-  "next.performance.balancedBody": "Tasapaino nopeuden ja resurssien välillä.",
-  "next.performance.performanceBody": "Rakennettu nopeutta varten.",
   "next.performance.recommendedTag": "Suositeltu",
   "next.performance.factDecodeMemory": "7z-purun muisti: {{size}}",
   "next.performance.factThreads":
@@ -2023,8 +2058,6 @@ export const nextFi: LocaleDictionary = {
   "next.performance.factDownloads": "enintään {{count}} latausta kerralla",
   "next.performance.detected":
     "Suositeltu tälle koneelle: RAM {{memory}}, ytimiä {{cores}}.",
-  "next.performance.timing":
-    "Muutokset koskevat seuraavaa alkavaa latausta tai purkua; jo käynnissä oleva työ päättyy asetuksilla, joilla se alkoi.",
   "next.performance.notConfirmed":
     "Käytössä suositeltu profiili, ei vielä vahvistettu.",
   "next.performance.scheduled":
@@ -2073,12 +2106,7 @@ export const nextFi: LocaleDictionary = {
   "next.schedules.trackQuota": "Kiintiön mittaus",
   "next.schedules.trackServers": "Palvelimet",
   "next.schedules.trackOneShot": "Kertatoiminnot",
-  "next.schedules.scriptTimeHelp":
-    "Paikallinen aika. HH:MM tai *:MM joka tunnille; erota useat pilkuilla.",
   "next.schedules.runAtStartup": "Aja myös käynnistyksessä",
-  "next.schedules.trackNote":
-    "paikallinen aika · voimassa ryhmän seuraavaan sääntöön asti",
-  "next.schedules.oneShotNote": "paikallinen aika · ajetaan kerran joka kerta",
   "next.schedules.deleteFilesOf": "{{kind}}: poista myös tiedostot",
   "next.schedules.hourly": "Joka tunti",
   "next.schedules.minute": "Minuutti tunnissa",
@@ -2090,17 +2118,6 @@ export const nextFi: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Valmistuneet",
   "next.schedules.pruneCancelled": "Perutut",
   "next.schedules.deleteFiles": "Poista myös tiedostot",
-  "next.schedules.oneShotHelp": "Pysäytettynä väliin jääneet ajot ohitetaan.",
-  "next.schedules.multipleTimesHelp":
-    "Valinnainen, pilkuin eroteltu. Nämä korvaavat yllä olevan yksittäisen ajan.",
-  "next.schedules.pauseAllHelp":
-    "Keskeyttää lataukset, valvottujen kansioiden tarkistuksen ja RSS:n. Jatka päättää tämän pidon. Jälkikäsittely jatkuu.",
-  "next.schedules.postHelp":
-    "Käynnissä oleva työ valmistuu; uudet tarkistukset, korjaukset, purut, siirrot ja skriptit odottavat jatkamista.",
-  "next.schedules.serverHelp":
-    "Tallentaa aktiivisuusmerkinnän ilman yhteystestiä ja lataa kaikkien palvelinten yhteydet uudelleen.",
-  "next.schedules.quotaHelp":
-    "Mittaamaton liikenne näkyy tilastoissa, mutta sitä ei koskaan lasketa ylärajaan. Määrittämäsi yläraja ei muutu.",
   "next.schedules.pruneWarning":
     "Valmistuneen historian karsiminen poistaa kaksoiskappalesuojauksen.",
   "next.schedules.pruneFilesWarning":
@@ -2109,17 +2126,11 @@ export const nextFi: LocaleDictionary = {
   "next.backup.customPath": "Mukautettu varmuuskopiopolku",
   "next.backup.saveStorage": "Tallenna tallennuspolku",
   "next.backup.automatic": "Automaattiset varmuuskopiot",
-  "next.backup.retention":
-    "Säilyttää kolme varmuuskopiota tästä versiosta ja yhden edellisestä versiosta. Manuaaliset varmuuskopiot säilytetään, kunnes ne poistetaan.",
   "next.backup.verifyAccountPassword":
     "Jatka vahvistamalla tilisi salasana. Tämä on kirjautumissalasanasi, ei arkiston salausavain.",
   "next.backup.autoEnabled": "Ota automaattiset varmuuskopiot käyttöön",
   "next.backup.dailyTime": "Päivittäinen aika (paikallinen)",
   "next.backup.autoKey": "Automaattisen varmuuskopion avain",
-  "next.backup.keyPresent":
-    "Avain on tallennettu. Korvaa se antamalla uusi avain.",
-  "next.backup.keyAbsent":
-    "Aseta ennen käyttöönottoa avain, jossa on vähintään 8 muuta kuin tyhjämerkkiä.",
   "next.backup.clearKey": "Tyhjennä automaattisen varmuuskopion avain",
   "next.backup.nextRun": "Seuraava ajo",
   "next.backup.notScheduled": "Ei ajastettu",
@@ -2143,6 +2154,7 @@ export const nextFi: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Tallennettu",
   "next.networking.killSwitch": "Hätäkatkaisin",
+  "next.networking.killSwitchNew": "Tallenna pois päältä, hätäkatkaisin päällä",
   "next.networking.requestFailed": "Pyyntö epäonnistui",
   "next.networking.loadFailed": "Verkkoasetuksia ei voitu ladata",
   "next.networking.retry": "Yritä uudelleen",
@@ -2281,8 +2293,49 @@ export const nextFi: LocaleDictionary = {
     "Vain torrent-reitti voi käyttää I2P-välityspalvelinta.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P:tä käyttävä reitti voi käyttää vain I2P-välityspalvelimia ilman suoraa yhteyttä.",
+  "next.i2p.fetch.unreachable":
+    "Lähtevä reitti ei tavoittanut I2P-aloituslistaa.",
+  "next.i2p.fetch.notPublished": "I2P-aloituslistaa ei ole julkaistu.",
+  "next.i2p.fetch.status":
+    "I2P-aloituslistan palvelin vastasi odottamattomalla HTTP-tilalla.",
+  "next.i2p.fetch.signature":
+    "I2P-aloituslistan allekirjoituksen tarkistus epäonnistui.",
+  "next.i2p.fetch.older":
+    "Tarjottu I2P-aloituslista on vanhempi kuin lista, jonka tämä Weaver on jo nähnyt.",
+  "next.i2p.conflict.changeInProgress":
+    "Toinen I2P-reitittimen muutos on vielä käynnissä. Yritä uudelleen, kun se on valmis.",
+  "next.i2p.conflict.stopping":
+    "I2P-reititin sammuu. Yritä uudelleen, kun Weaver on käynnistynyt uudelleen.",
+  "next.i2p.route.noPath":
+    "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",
+  "next.i2p.route.pathsDiffer":
+    "Kaikkiin sisäänrakennetun I2P:n välityspalvelimiin on päästävä samaa polkua.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Julkisen päätepisteen löytäminen vaatii suoran polun käytössä olevalla lähtöliitännällä.",
+  "next.i2p.route.listenPortDiffers":
+    "Suoralla polulla kuunteluportin on oltava julkisen päätepisteen portti.",
+  "next.i2p.route.endpointNotPublic":
+    "Julkisen päätepisteen on oltava julkinen osoite, jossa on etuoikeudeton portti.",
+  "next.i2p.route.pathDisabled":
+    "Sisäänrakennetun I2P-polun lähtöliitäntä tai sen välityspalvelin on poistettu käytöstä tai poistettu.",
+  "next.i2p.route.exitUnfit":
+    "Sisäänrakennetun I2P-polun viimeinen välityspalvelin ei pysty kuljettamaan julkista päätepistettä.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P-reitittimen DNS-profiili ei löydä välityspalvelinten osoitteita.",
+  "next.i2p.route.endpointMissing":
+    "Julkaistu välitys tarvitsee julkisen päätepisteen.",
+  "next.i2p.route.endpointStale":
+    "Julkinen päätepiste tallennettiin toiselle polulle.",
+  "next.i2p.route.familyDiffers":
+    "Julkisen päätepisteen osoiteperhe ei ole välityksen.",
+  "next.i2p.route.firewalled":
+    "Palomuurin takana oleva reititin ei voi julkaista välitystä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Tässä Weaverissa ei ole sisäänrakennettua I2P-reititintä.",
+    "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Kaikkien sisäänrakennettua I2P:tä käyttävien välityspalvelinten on käytettävä samaa ulostuloa, välityspalvelinketjua ja käynnistyksen DNS-profiilia.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Valitse I2P-reitittimelle DNS-profiili ennen HTTPS-lähteiden hyväksymistä.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P-välityspalvelin ei ota tunnistetietoja.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2371,6 +2424,8 @@ export const nextFi: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Vain torrent-reitti voi ajaa torrent-testin.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrentit ovat pois päältä.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Nopeustestit menevät clearnetiin, ja tämä reitti vie vain I2P:hen.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Jätä vähintään yksi haara ylös.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} on käyttänyt latauskiintiönsä.",
@@ -2470,14 +2525,10 @@ export const nextFi: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} yhteys",
   "next.networking.flow.holding.other": "{{count}} yhteyttä",
   "next.networking.flow.parked": "pysäköity: {{count}}",
-  "next.networking.flow.expandGroup":
-    "Avaa lähtöpisteryhmä nähdäksesi sen haarat.",
   "next.networking.flow.noLegs":
     "Lisää palvelin tai syöte nähdäksesi sen reitin.",
   "next.networking.flow.waiting": "Odotetaan reaaliaikaista näytettä",
   "next.networking.flow.emptyTitle": "Ei vielä piirrettävää",
-  "next.networking.flow.emptyBody":
-    "Lisää palvelin tai RSS-syöte nähdäksesi, mistä sen yhteydet lähtevät.",
   "next.networking.flow.detailConnectionsValue":
     "avoinna {{open}} · avautumassa {{opening}} · tavoite {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Kohteen lukitus",
@@ -2500,13 +2551,10 @@ export const nextFi: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "Poistetaanko {{name}}? Sitä käyttävät reitit on muutettava ensin.",
   "next.networking.egress.section": "Lähtöpiste",
-  "next.networking.egress.newNote": "mistä yhteydet lähtevät tältä koneelta",
   "next.networking.egress.empty": "Ei vielä lähtöliitäntöjä.",
   "next.networking.egress.name": "Nimi",
   "next.networking.egress.bindingColumn": "Sidonta / ajantasaiset osoitteet",
   "next.networking.egress.binding": "Sidonta",
-  "next.networking.egress.bindingHelp":
-    "Sido nimettyyn liitäntään tai yhteen lähdeosoitteeseen.",
   "next.networking.egress.health": "Kunto",
   "next.networking.egress.limit": "Raja",
   "next.networking.egress.interface": "Liitäntä",
@@ -2549,7 +2597,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Tämä peruuttaa väkisin kaikki torrentit ja voi johtaa hit and run -merkintään yksityisillä seurantapalvelimilla.",
   "next.torrents.offStopNow": "Pysäytä kaikki torrent-toiminta nyt",
-  "next.torrents.offStopNowNote": "Kaikki torrentit pysähtyvät heti.",
+  "next.torrents.offStopNowWarning": "Kaikki torrentit pysähtyvät heti.",
   "next.torrents.stopNow": "Pysäytä nyt",
   "next.torrents.finishAllForced":
     "Pakotettu torrentti tai torrentti ilman jakorajoitusta jaetaan, kunnes valitaan Pysäytä nyt.",
@@ -2563,31 +2611,24 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Satunnainen",
   "next.torrents.encryption": "Salaus",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "Etsi vertaisia DHT:stä. Pois päältä mikään torrentti ei käytä sitä, sanoipa sen seurantapalvelinsääntö mitä tahansa.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Vaihda vertaisluetteloita yhdistettyjen vertaisten kanssa. Pois päältä mikään torrentti ei käytä sitä, sanoipa sen seurantapalvelinsääntö mitä tahansa.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Etsi vertaisia lähiverkosta. Pois päältä mikään torrentti ei käytä sitä, sanoipa sen seurantapalvelinsääntö mitä tahansa.",
   "next.torrents.offGlobally": "Pois päältä kaikkialla",
   "next.torrents.encryptionOff": "Pois",
   "next.torrents.encryptionAllowed": "Sallittu",
   "next.torrents.encryptionPreferred": "Ensisijainen",
   "next.torrents.encryptionAlways": "Aina",
   "next.torrents.maxActiveDownloads": "Aktiivisia latauksia enintään",
+  "next.torrents.dontCountSlowTorrents": "Älä laske hitaita torrenteja",
+  "next.torrents.slowDownloadRate": "Hidas latausnopeus",
+  "next.torrents.slowInactiveTimer": "Hitaan torrentin ajastin",
   "next.torrents.maxPeers": "Vertaisia torrenttia kohden",
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Lisäasetukset",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "Muodosta yhteys WebTorrent-vertaisiin WebSocket-seurantapalvelinten kautta.",
   "next.torrents.stunServer": "STUN-palvelin",
-  "next.torrents.stunServerHelp":
-    "Anna osoite muodossa isäntä:portti tai poista STUN käytöstä jättämällä kenttä tyhjäksi. Palvelin näkee reitin julkisen IP-osoitteen.",
   "next.torrents.preferDownloading": "Suosi ladattaessa",
   "next.torrents.preferSeeding": "Suosi jaettaessa",
   "next.torrents.connectionsLimit": "Yhteyksiä kaikkiaan",
@@ -2599,6 +2640,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Estä vertaiset etuoikeutetuissa porteissa",
   "next.torrents.connectionSpeed": "Lähteviä yhteyksiä sekunnissa",
+  "next.torrents.tcpSendBuffer": "TCP-lähetyspuskuri",
   "next.torrents.multipleConnectionsPerIp":
     "Useita yhteyksiä IP-osoitetta kohden",
   "next.torrents.stopTrackerTimeout":
@@ -2606,6 +2648,12 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.dhtBootstrapNodes": "DHT:n alkusolmut",
   "next.torrents.unpack": "Pura",
   "next.torrents.unpackInherit": "Peri",
+  "next.torrents.contentLayout": "Sisällön asettelu",
+  "next.torrents.layoutWeaver": "Weaver-kansio",
+  "next.torrents.layoutOriginal": "Alkuperäinen",
+  "next.torrents.layoutSubfolder": "Luo alikansio",
+  "next.torrents.layoutNoSubfolder": "Älä luo alikansiota",
+  "next.torrents.incompleteDir": "Keskeneräisten kansio",
   "next.torrents.portInvalid": "Portti on 1–65535.",
   "next.torrents.saveFailed": "Torrent-asetuksia ei voitu tallentaa.",
   "next.torrents.trackerRules": "Seurantapalvelinsäännöt",
@@ -2616,8 +2664,6 @@ export const nextFi: LocaleDictionary = {
     "Tämän seurantapalvelimen torrentit palaavat kategoriansa jakokäytäntöön tai yleiseen käytäntöön.",
   "next.torrents.trackerRuleName": "Nimi",
   "next.torrents.trackerRuleHosts": "Isännät",
-  "next.torrents.trackerRuleHostsNote":
-    "Torrentti saa tämän säännön, kun jokin sen seurantapalvelimista on valitulla isännällä. Muutokset tulevat voimaan heti sekä jo täällä oleviin että uusiin torrentteihin.",
   "next.torrents.trackerRuleHostUnder": "ja kaikki sen alaiset isännät",
   "next.torrents.trackerRuleHostOnly": "vain tämä isäntä",
   "next.torrents.trackerRuleHostLocked":
@@ -2625,10 +2671,6 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.trackerRuleHostAdd": "Lisää",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Lisää vähintään yksi isäntä.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Yksityinen torrentti: jokainen sen nimeämä seurantapalvelin on valittu.",
-  "next.torrents.trackerRuleFilePublic":
-    "Julkinen torrentti: vain sen pääseurantapalvelin on valittu. Valitse muut, jotka säännön pitäisi kattaa.",
   "next.torrents.trackerRuleHostKnown": "Tunnettu",
   "next.torrents.trackerRuleHostCustom": "Mukautettu",
   "next.torrents.trackerRuleHostFile": "Torrent-tiedosto",
@@ -2644,8 +2686,6 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Yksityinen seurantapalvelin",
   "next.torrents.trackerRulePublic": "Julkinen seurantapalvelin",
   "next.torrents.trackerRuleAdvanced": "Lisäasetukset",
-  "next.torrents.trackerRuleCovers":
-    "Koskee jokaista torrenttia, jolla on seurantapalvelin valitulla isännällä, ja sen jälkeen kaikkia kyseisen torrentin seurantapalvelimia ja vertaisia.",
   "next.torrents.trackerRuleEffective": "Voimassa: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "Yleisistä jakoasetuksista",
   "next.torrents.trackerRuleRouteOwn": "Muokkaa kohdassa Reitit",
@@ -2728,6 +2768,14 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Kysytään vertaisia seurantapalvelimilta, DHT:stä ja LSD:stä",
   "next.torrents.stated.FETCH_WAITING": "Ei vertaisia seurantapalvelimilta",
+  "next.torrents.stated.COPY_FAILED":
+    "Pysäytetty: tiedoston tietoja ei voitu kopioida",
+  "next.torrents.stated.LINKED_FILES":
+    "Pysäytetty: jakaa tiedostoja toisen torrentin kanssa",
+  "next.torrents.stated.LISTED_FILES":
+    "Pysäytetty: toisella torrentilla on sama tiedosto",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Odottaa: tarkistetaan, onko tiedostot toisella torrentilla",
   "next.torrents.routesEmpty": "Ei reittejä.",
   "next.seeding.ratioGoal": "Jakosuhdetavoite",
   "next.seeding.seedTimeGoal": "Jakoaikatavoite",
@@ -2755,6 +2803,7 @@ export const nextFi: LocaleDictionary = {
   "next.categories.torrentRoute": "Mukautettu torrent-verkkoreitti",
   "next.categories.routeOwn": "Muokkaa kohdassa Reitit",
   "next.networking.defaultTorrent": "Oletustorrentti",
+  "next.networking.shareDiscovery": "SMB-palvelinten haku",
   "next.networking.deletedRoute": "poistettu reitti",
   "next.networking.torrentCategory": "[Kategoria] {{name}}",
   "next.networking.torrentTracker": "[Seurantapalvelinsääntö] {{name}}",
@@ -2817,18 +2866,12 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.renamed": "Nimetty uudelleen",
   "next.torrent.useOriginalName": "Käytä alkuperäistä nimeä",
   "next.torrent.originalName": "Alkuperäinen: {{name}}",
-  "next.torrent.nameHelp":
-    "Nimi, jolla torrentti näytetään. Tiedostot ja kansiot eivät muutu.",
   "next.torrent.folder": "Kansio",
-  "next.torrent.folderHelp":
-    "Torrentin oma kansio, nimetään uudelleen paikallaan.",
   "next.torrent.folders": "Kansiot",
   "next.torrent.renameFolder": "Nimeä kansio uudelleen",
   "next.torrent.renameFile": "Nimeä uudelleen: {{name}}",
   "next.torrent.renameFileTitle": "Nimeä tiedosto uudelleen",
   "next.torrent.path": "Polku",
-  "next.torrent.pathHelp":
-    "Torrentin kansion alla, osat erotettuina merkillä /.",
   "next.torrent.originalPath": "Alkuperäinen: {{path}}",
   "next.torrent.useOriginalPath": "Käytä alkuperäistä polkua",
   "next.torrent.noCategory": "Ei mitään",
@@ -2883,6 +2926,44 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Pois käytöstä",
   "next.torrent.tracker.TRACKER_ERROR": "Seurantapalvelimen virhe",
   "next.torrent.tracker.UNREACHABLE": "Ei tavoitettavissa",
+  "next.torrent.tracker.UNSUPPORTED": "Ei tuettu",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Seurantapalvelinta ei tavoitettu I2P:ssä",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Seurantapalvelimen I2P-lease set ei kelpaa",
+  "next.torrent.trackerI2pCause.noTunnels": "Ei I2P-tunneleita",
+  "next.torrent.trackerI2pCause.nameUnknown": "Tuntematon I2P-nimi",
+  "next.torrent.trackerI2pCause.nameInvalid": "Ei I2P-nimi",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P-istunto käynnistyy",
+  "next.torrent.trackerI2pCause.noSession": "Ei I2P-istuntoa",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P-reititin ei ole käynnissä",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P-reitittimen käynnistys epäonnistui",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P-reitittimellä ei ole käynnistyslähteitä",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P-reitittimen käynnistyslähteet virheelliset",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P-reitittimen käynnistyshaku epäonnistui",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P-reitittimen identiteettiä ei voi lukea",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P-reitittimellä ei ole siirtotapaa",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P-reitittimen tallennustila ei käytettävissä",
+  "next.torrent.trackerI2pCause.routerFull": "I2P-reititin täynnä",
+  "next.torrent.trackerI2pCause.namesFull": "I2P-nimitaulu täynnä",
+  "next.torrent.trackerI2pCause.portInUse": "I2P-datagrammiportti varattu",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P-istunnon asetuksia ei hyväksytty",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "Satunnaislähde epäonnistui",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP:tä ei tueta tällä I2P-reitillä",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS:ää ei tueta I2P:ssä",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P-datagrammi liian suuri",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM-siltaa ei tavoiteta",
+  "next.torrent.trackerI2pCause.samError": "SAM-sillan virhe",
   "next.torrent.trackerSource.TORRENT": "Torrentti",
   "next.torrent.trackerSource.OPERATOR": "Lisätty",
   "next.torrent.addTrackers": "Lisää seurantapalvelimia",
@@ -2900,6 +2981,8 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} vertainen",
   "next.torrent.peerCount.other": "{{count}} vertaista",
   "next.torrent.ban": "Estä",
+  "next.torrent.addPeers": "Lisää vertaisia",
+  "next.torrent.peerAddresses": "Vertaisten osoitteet",
   "next.torrent.peerClient": "Asiakasohjelma",
   "next.torrent.peerConnection": "Yhteys",
   "next.torrent.priority.IGNORED": "Ohitettu",
@@ -2919,12 +3002,124 @@ export const nextFi: LocaleDictionary = {
   "next.addNzb.link": "Linkki",
   "next.addNzb.paused": "Lisää keskeytettynä",
   "next.addNzb.existingDir": "Jatka hakemistosta",
+  "next.crossSeed.matchMode": "Cross-seedin vastaavuus",
+  "next.crossSeed.match.STRICT": "Tiukka",
+  "next.crossSeed.match.FLEXIBLE": "Joustava",
+  "next.crossSeed.match.PARTIAL": "Osittainen",
+  "next.crossSeed.addAs": "Lisää cross-seedinä",
+  "next.crossSeed.source": "Cross-seedin lähde",
+  "next.crossSeed.origin": "Alkuperä",
+  "next.crossSeed.linkKind": "Linkin tyyppi",
+  "next.crossSeed.link.CLONED": "Klooni",
+  "next.crossSeed.link.HARD_LINKED": "Kova linkki",
+  "next.crossSeed.link.COPIED": "Kopio",
+  "next.crossSeed.link.IN_PLACE": "Paikallaan",
+  "next.crossSeed.count.one": "{{count}} cross-seed",
+  "next.crossSeed.count.other": "{{count}} cross-seediä",
+  "next.crossSeed.state.FETCHING": "Haetaan",
+  "next.crossSeed.state.FETCHED": "Haettu",
+  "next.crossSeed.attempts": "Yritykset",
+  "next.crossSeed.route": "Cross-seed-haku",
+  "next.crossSeed.search": "Hae indeksoijista",
+  "next.crossSeed.indexers": "Indeksoijat",
+  "next.crossSeed.indexer": "Indeksoija",
+  "next.crossSeed.announce": "Ilmoitus",
+  "next.crossSeed.addIndexer": "Lisää indeksoija",
+  "next.crossSeed.removeIndexer": "Poista indeksoija",
+  "next.crossSeed.indexersEmpty": "Ei indeksoijia.",
+  "next.crossSeed.removeIndexerBody": "Siltä haetut asiat unohdetaan.",
+  "next.crossSeed.lastSweep": "Viimeisin läpikäynti",
+  "next.crossSeed.snoozedUntil": "Tauolla {{time}} asti",
+  "next.crossSeed.clearKey": "Poista tallennettu avain",
+  "next.crossSeed.status.OK": "Vastaa",
+  "next.crossSeed.status.KEY_SEALED": "Tallennettua avainta ei voi lukea",
+  "next.crossSeed.status.RATE_LIMITED": "Liian monta pyyntöä",
+  "next.crossSeed.status.ROUTES_CHANGING": "Reitit muuttuvat",
+  "next.crossSeed.status.NAME_UNRESOLVED": "Nimeä ei löytynyt",
+  "next.crossSeed.status.ADDRESS_REFUSED": "Osoite ei ole sallittu",
+  "next.crossSeed.status.TLS_FAILED": "TLS epäonnistui",
+  "next.crossSeed.status.CONNECTION_FAILED": "Yhteys epäonnistui",
+  "next.crossSeed.status.BAD_URL": "URL ei kelpaa",
+  "next.crossSeed.status.UNAUTHORIZED": "API-avain hylättiin",
+  "next.crossSeed.status.TOO_LARGE": "Vastaus on liian suuri",
+  "next.crossSeed.status.NOT_TORZNAB": "Ei Torznab-vastaus",
+  "next.crossSeed.status.REFUSED": "Indeksoija hylkäsi",
+  "next.crossSeed.status.NO_SEARCH": "Ei tarjoa hakua",
+  "next.crossSeed.empty": "Ei cross-seed-toimintaa.",
+  "next.crossSeed.decision.ADDED": "Lisätty",
+  "next.crossSeed.decision.ADDED_PARTLY": "Lisätty, lataa loput",
+  "next.crossSeed.decision.ADDED_WAITING": "Lisätty, odottaa jatkamista",
+  "next.crossSeed.decision.ALREADY_HELD": "On jo täällä",
+  "next.crossSeed.decision.NO_SIZE_ALIKE": "Ei samankokoista torrentia",
+  "next.crossSeed.decision.NOTHING_ALIKE":
+    "Ei torrentia, jossa on tällainen tiedosto",
+  "next.crossSeed.decision.NO_MATCH": "Tiedostot eivät täsmää",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Liian paljon puuttuu",
+  "next.crossSeed.decision.NOT_PROVEN": "Tiedostoja ei todistettu samoiksi",
+  "next.crossSeed.decision.NOT_PLACED": "Tiedostoja ei voitu linkittää",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Puuttuva tiedosto jakaa osan linkitetyn kanssa",
+  "next.crossSeed.decision.NOT_ADMITTED": "Ei sallittu",
+  "next.crossSeed.decision.PATH_TAKEN": "Kahdella tiedostolla on sama polku",
+  "next.crossSeed.decision.EXPIRED": "Ei ratkennut ajoissa",
+  "next.crossSeed.decision.FETCH_FAILED": "Ei voitu hakea",
+  "next.crossSeed.decision.NOT_A_TORRENT": "Ei torrent-tiedosto",
+  "next.crossSeed.decision.TOO_LARGE": "Torrent-tiedosto on liian suuri",
+  "next.crossSeed.decision.NO_SIZE": "Kokoa ei ilmoitettu",
+  "next.crossSeed.torrentsOff": "Torrentit ovat pois päältä",
+  "next.crossSeed.added": "Lisätty torrentin #{{id}} cross-seediksi",
+  "next.crossSeed.downloads":
+    "{{size}} jäljellä, ladataan tarkistuksen jälkeen",
+  "next.crossSeed.waits": "{{size}} jäljellä, lataa jatkamalla",
+  "next.crossSeed.trackersAdded.one":
+    "{{count}} seurantapalvelin lisätty torrentiin #{{id}}",
+  "next.crossSeed.trackersAdded.other":
+    "{{count}} seurantapalvelinta lisätty torrentiin #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Toisen verkon seurantapalvelimia jätetty pois torrentista #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Kaikkia torrentteja ei ole vielä käyty läpi",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Tiedostoja indeksoidaan vielä",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Yhtä torrentia ei voitu lukea",
+  "next.crossSeed.reason.EXECUTABLE_FILE": "Sisältää hylätyn tiedostotyypin",
+  "next.crossSeed.reason.UNNAMED": "Sillä ei ole nimeä",
+  "next.crossSeed.reason.BEING_REMOVED": "Poisto on vielä kesken",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Sen tiedostoja poistetaan",
+  "next.crossSeed.reason.HELD_BY_OTHER_HASH":
+    "On täällä toisella tiivisteellään",
+  "next.crossSeed.reason.NO_NETWORK": "Ei verkkoreittiä",
+  "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Kansio ei ole sallittu",
+  "next.crossSeed.reason.FILE_UNMATCHED": "Tiedostolla ei ole vastinetta",
+  "next.crossSeed.reason.SAME_TORRENT": "Sama torrent",
+  "next.crossSeed.reason.NO_FILES": "Ei yhdistettäviä tiedostoja",
+  "next.crossSeed.reason.NOTHING_PAIRED":
+    "Millään tiedostolla ei ole vastinetta",
+  "next.crossSeed.reason.SOURCE_UNCHECKED": "Lähde on tarkistettava uudelleen",
+  "next.crossSeed.reason.SOURCE_INCOMPLETE": "Lähde ei ole valmis",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Lähdettä ei ole vielä ladattu",
+  "next.crossSeed.reason.PIECE_MISMATCH": "Osa ei täsmää",
+  "next.crossSeed.reason.FILE_HASH_MISMATCH": "Tiedostojen tiivisteet eroavat",
+  "next.crossSeed.reason.CANNOT_PROVE": "Tiedostoja ei voi todistaa millään",
+  "next.crossSeed.reason.SOURCE_FILE_MISSING": "Lähdetiedosto puuttuu",
+  "next.crossSeed.reason.SOURCE_FILE_TRUNCATED": "Lähdetiedosto on liian lyhyt",
+  "next.crossSeed.reason.SOURCE_FILE_OUTSIDE":
+    "Lähdetiedosto on kansionsa ulkopuolella",
+  "next.crossSeed.reason.SOURCE_FILES_CLOSED":
+    "Lähdetiedostot ovat nyt suljettuina",
+  "next.crossSeed.reason.READ_STOPPED": "Weaver oli sammumassa",
+  "next.crossSeed.reason.READ_FAILED": "Lähdetiedostoa ei voitu lukea",
+  "next.crossSeed.reason.DESTINATION_EXISTS": "Kohdekansio on jo olemassa",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Kohdekansion omistajaa ei voitu lukea",
+  "next.crossSeed.reason.FOLDER_NOT_MADE": "Kansiota ei voitu luoda",
+  "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
+    "Levy ei voi linkittää tiedostoja",
+  "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Lähdetiedosto muuttui",
+  "next.crossSeed.reason.PATH_NOT_USABLE": "Tiedostopolku ei kelpaa",
+  "next.crossSeed.reason.FILE_NOT_LINKED": "Tiedostoa ei voitu linkittää",
   "next.addNzb.chooseFile": "Valitse tiedosto",
   "next.addNzb.pasteLink": "Liitä linkki",
   "next.networking.egress.quota": "Kiintiö",
   "next.networking.egress.enabled": "Käytössä",
-  "next.networking.egress.systemHelp":
-    "Järjestelmän lähtöpiste on aina päällä; se on käyttöjärjestelmän oma reititys.",
   "next.networking.egress.nameRequired": "Anna lähtöpisteelle nimi.",
   "next.networking.egress.interfaceRequired":
     "Valitse liitäntä, johon sidotaan.",
@@ -2962,18 +3157,14 @@ export const nextFi: LocaleDictionary = {
   "next.networking.pools.title": "Välityspalvelinpoolit",
   "next.networking.pools.count.one": "{{count}} pooli",
   "next.networking.pools.count.other": "{{count}} poolia",
-  "next.networking.pools.note":
-    "Poolit kilpailuttavat yhden tyypin välityspalvelimia ja suosivat sitten jäseniä, joilla on näyttöä toimituksista. WireGuard sallii enintään {{count}} tunnelia kaikilla lähtöpoluilla, ja kukin varaa {{budget}} MiB.",
   "next.networking.pools.name": "Nimi",
   "next.networking.pools.type": "Välityspalvelimen tyyppi",
-  "next.networking.pools.typeHelp":
-    "Jokaisella jäsenellä on tämä tyyppi; sen muuttaminen tyhjentää jäsenet.",
+  "next.networking.pools.typeWarning": "Sen muuttaminen tyhjentää jäsenet.",
   "next.networking.pools.members": "Jäsenet",
   "next.networking.pools.noCandidates": "Ei vielä {{kind}}-välityspalvelimia.",
   "next.networking.pools.state": "Tila",
   "next.networking.pools.enabled": "Käytössä",
-  "next.networking.pools.empty":
-    "Ei vielä pooleja. Yksittäistä välityspalvelinta voi myös käyttää suoraan reitissä.",
+  "next.networking.pools.empty": "Ei vielä pooleja.",
   "next.networking.pools.add": "Lisää pooli",
   "next.networking.pools.save": "Tallenna pooli",
   "next.networking.pools.section": "Pooli",
@@ -2984,13 +3175,12 @@ export const nextFi: LocaleDictionary = {
   "next.networking.pools.test": "Testaa pooli",
   "next.networking.pools.testVia": "Testaa",
   "next.networking.routes.title": "Käyttökohteiden reitit",
-  "next.networking.routes.note":
-    "jokaisella palvelimella ja syötteellä on oma reittinsä",
   "next.networking.routes.consumer": "Käyttökohde",
   "next.networking.routes.type": "Tyyppi",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Usenet-postaus",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "Sama kuin latauksessa",
   "next.networking.postingRoute": "{{name}} (postaus)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -3000,8 +3190,6 @@ export const nextFi: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS-syöte",
   "next.networking.routes.editorTitle": "Reitti: {{name}}",
   "next.networking.routes.save": "Tallenna reitti",
-  "next.networking.route.intro":
-    "Jaa enintään {{count}} yhteyttä itsenäisille poluille. Jo käynnissä olevat siirrot valmistuvat paikallaan, kun painot muuttuvat.",
   "next.networking.route.distribution": "Haarojen painojakauma",
   "next.networking.route.legWeight": "Haaran {{position}} paino",
   "next.networking.route.preview":
@@ -3204,7 +3392,7 @@ export const nextFi: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P-reitittimen SAM-silta hylkäsi tai päätti istunnon.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Tässä Weaverissa ei ole sisäänrakennettua I2P-reititintä.",
+    "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Välityspalvelin on pois käytöstä tai sitä ei voitu ottaa käyttöön.",
   "next.proxyFault.STREAM_FAILED":
@@ -3317,11 +3505,8 @@ export const nextFi: LocaleDictionary = {
   "next.integrity.failed": "Epäonnistuneet",
   "next.integrity.repairsPerDay": "Korjattu päivässä",
   "next.integrity.noRepairs": "Ei korjauksia",
-  "next.integrity.noRepairsBody": "Korjausta tarvinneet työt näkyvät täällä.",
   "next.integrity.causes": "Epäonnistumiset syyn mukaan",
   "next.integrity.noFailures": "Ei epäonnistumisia",
-  "next.integrity.noFailuresBody":
-    "Epäonnistuneet työt näkyvät täällä syyn mukaan.",
   "next.integrity.cause.repair": "Korjaus epäonnistui",
   "next.integrity.cause.password": "Väärä tai puuttuva salasana",
   "next.integrity.cause.disk_full": "Levy täynnä",
@@ -3332,8 +3517,6 @@ export const nextFi: LocaleDictionary = {
   "next.integrity.cause.other": "Muu",
   "next.integrity.stages": "Vaiheiden kestot",
   "next.integrity.noStages": "Ei vaiheiden kestoja",
-  "next.integrity.noStagesBody":
-    "Kunkin vaiheen kesto näkyy täällä, kun työ on ajettu.",
   "next.integrity.stage": "Vaihe",
   "next.integrity.runs": "Ajot",
   "next.integrity.average": "Keskiarvo",
@@ -3352,22 +3535,16 @@ export const nextFi: LocaleDictionary = {
   "next.torrentDash.peersNote": "Jakajat: {{seeds}} · Torrentit: {{torrents}}",
   "next.torrentDash.perDay": "Päivässä",
   "next.torrentDash.trackers": "Seurantapalvelimet",
-  "next.torrentDash.trackersNote":
-    "Torrentti lasketaan seurantapalvelinsääntönsä alle, tai jos sellaista ei ole, jokaisen luettelemansa seurantapalvelimen alle",
   "next.torrentDash.tracker": "Seurantapalvelin",
   "next.torrentDash.downloaded": "Ladattu",
   "next.torrentDash.uploaded": "Lähetetty",
   "next.torrentDash.noTracker": "Ei seurantapalvelinta",
   "next.torrentDash.none": "Ei torrentteja",
-  "next.torrentDash.noneBody":
-    "Jakosuhde, jakoaika ja seurantapalvelimet näkyvät täällä, kun torrentti on lisätty.",
   "next.completed.since": "Alkaen {{time}}",
   "next.completed.showAll": "Näytä kaikki",
   // VPN provider accounts
   "next.vpn.account": "Tili",
   "next.vpn.accounts": "Palveluntarjoajien tilit",
-  "next.vpn.accountsNote":
-    "Linkitä VPN-palveluntarjoajan tili luodaksesi WireGuard-välityspalvelimia sen palvelinluettelosta. Linkitetyn tilin luettelo luetaan uudelleen kerran päivässä.",
   "next.vpn.any": "Mikä tahansa",
   "next.vpn.category": "Kategoria",
   "next.vpn.chooseAccount": "Valitse tili",
@@ -3375,8 +3552,6 @@ export const nextFi: LocaleDictionary = {
   "next.vpn.city": "Kaupunki",
   "next.vpn.config": "WireGuard-määritys",
   "next.vpn.chooseConfig": "Valitse tiedosto",
-  "next.vpn.configHelp":
-    "Liitä tai valitse yksi palveluntarjoajan .conf-tiedosto. Sen yksityisavain ja asetukset palvelevat jokaista valitsemaasi palvelinta.",
   "next.vpn.configRequired": "Liitä palveluntarjoajan WireGuard-määritys.",
   "next.vpn.country": "Maa",
   "next.vpn.create": "Luo välityspalvelimet",
@@ -3393,17 +3568,12 @@ export const nextFi: LocaleDictionary = {
   "next.vpn.fromAccount": "Linkitetystä tilistä",
   "next.vpn.isp": "Internet-palveluntarjoaja",
   "next.vpn.label": "Nimi",
-  "next.vpn.labelHelp": "Oletuksena palveluntarjoajan nimi.",
   "next.vpn.lastRefreshed": "Viimeksi päivitetty",
   "next.vpn.link": "Linkitä tili",
   "next.vpn.linkAction": "Linkitä",
-  "next.vpn.linkFirst":
-    "Jos haluat luoda välityspalvelimia VPN-palveluntarjoajan palvelimista, linkitä tili kohdassa Palveluntarjoajien tilit.",
   "next.vpn.linked": "Linkitetty",
   "next.vpn.name": "Nimi tai isäntänimi",
   "next.vpn.needsSignIn": "Vaatii kirjautumisen",
-  "next.vpn.needsSignInHelp":
-    "Palveluntarjoaja hylkäsi istunnon. Sen luettelo lakkaa päivittymästä, kunnes kirjaudut uudelleen; sen välityspalvelimet toimivat edelleen.",
   "next.vpn.nextPage": "Seuraava",
   "next.vpn.noServers": "Mikään palvelin ei vastaa.",
   "next.vpn.notListed": "Palvelinta ei enää luetella",
@@ -3426,8 +3596,6 @@ export const nextFi: LocaleDictionary = {
   "next.vpn.signIn": "Kirjautuminen",
   "next.vpn.signInAction": "Kirjaudu sisään",
   "next.vpn.signInAgain": "Kirjaudu uudelleen",
-  "next.vpn.signInNote":
-    "Salasana ja koodit lähetetään palveluntarjoajalle kerran, eikä niitä koskaan tallenneta.",
   "next.vpn.state": "Tila",
   "next.vpn.totp": "Kaksivaiheisen tunnistautumisen koodi",
   "next.vpn.totpNeeded":
@@ -3440,21 +3608,6 @@ export const nextFi: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "Palveluntarjoaja pyytää sinua todistamaan, että olet ihminen. Avaa vahvistussivu, suorita vahvistus loppuun ja yritä uudelleen.",
   "next.vpn.verificationToken": "Vahvistustunniste",
-  "next.vpn.providerHelp.AIRVPN":
-    "Luo WireGuard-määritys AirVPN:n Client Arean Config Generatorilla.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "Käytä FastestVPN-tililtäsi saatua WireGuard-määritystä.",
-  "next.vpn.providerHelp.IVPN": "Luo WireGuard-määritys IVPN-tilisivullasi.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Luo WireGuard-määritys Mullvad-tilisivullasi.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Käytä NordLynx (WireGuard) -määritystä yksityisavaimesi kanssa. Puuttuva osoite täydennetään.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Luo WireGuard-määritys Proton VPN -tililläsi ja kirjaudu sitten sisään, jotta Weaver voi lukea palvelinluettelon.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Luo WireGuard-määritys Surfshark-tilisi kohdassa Manual setup.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Luo WireGuard-määritys Windscriben config generatorilla.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND": "Palveluntarjoajan tiliä ei enää ole.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
     "Enintään {{limit}} palveluntarjoajan tiliä voidaan linkittää.",
@@ -3516,6 +3669,8 @@ export const nextFi: LocaleDictionary = {
     "Valitse 1–{{max}} eri palvelinta.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postaus on pois päältä. Ota se käyttöön Asetuksissa.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P:n UDP-seurantapalvelimet tarvitsevat sisäänrakennetun I2P-reitittimen reitillä, jolla tätä torrenttia jaetaan.",
 
   // Posting
   "next.nav.upload": "Lähetykset",
@@ -3571,6 +3726,7 @@ export const nextFi: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Palasen koko",
   "next.posting.torrent.pieces": "Palaset",
   "next.posting.torrent.private": "Yksityinen",
+  "next.posting.torrent.i2p": "I2P-torrentti",
   "next.posting.torrent.trackers": "Seurantapalvelimet",
   "next.posting.torrent.webSeeds": "Web-jaot",
   "next.posting.torrent.notUrl": "Rivi {{lines}} ei ole URL, esim. {{example}}",
@@ -3666,7 +3822,7 @@ export const nextFi: LocaleDictionary = {
   "next.posting.start": "Aloita",
   "next.posting.profileName": "Profiilin nimi",
   "next.posting.field.groups": "Uutisryhmät",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "Lähettäjä (From)",
   "next.posting.field.domain": "Message-ID:n verkkotunnus",
   "next.posting.field.obfuscation": "Hämärrys",
   "next.posting.field.articleBytes": "Artikkelin koko",
@@ -3696,6 +3852,20 @@ export const nextFi: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 ja PAR3",
   "next.posting.packaging.DIRECT": "Suora",
   "next.posting.packaging.SEVEN_Z": "7z-arkisto",
+  "next.posting.encrypt": "Salaa salasanalla",
+  "next.posting.generatePassword": "Luo salasana",
+  "next.posting.archivePassword": "Arkiston salasana",
+  "next.posting.passwordInNzb": "Lisää salasana NZB:hen",
+  "next.posting.passwordInNzbShort": "Salasana NZB:ssä",
+  "next.posting.showPassword": "Näytä salasana",
+  "next.posting.hidePassword": "Piilota salasana",
+  "next.posting.copyPassword": "Kopioi salasana",
+  "next.posting.refusal.EMPTY": "Kirjoita salasana tai luo sellainen.",
+  "next.posting.refusal.TOO_LONG": "Salasana on yli 128 merkkiä.",
+  "next.posting.refusal.CONTROL_CHARACTER": "Salasanassa on ohjausmerkki.",
+  "next.posting.refusal.NEEDS_7Z": "Salasana vaatii 7z-paketoinnin.",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "Weaverilla ei ole tallennettua salausavainta, joten se ei voi säilyttää salasanaa.",
   "next.posting.reset": "Nollaa",
   "next.posting.defaults": "Omat oletukset",
   "next.posting.profiles": "Profiilit",
@@ -3706,11 +3876,7 @@ export const nextFi: LocaleDictionary = {
     "Poistetaanko profiili {{name}}? Jo luodut työt säilyttävät asetuksensa.",
   "next.providers.posting": "Postaus",
   "next.providers.postingAllowed": "Salli postaus",
-  "next.providers.postingAllowedHelp":
-    "Postaustyöt voivat postata tälle palvelimelle.",
   "next.providers.postingDownloadRoute": "Käytä latausreittiä",
-  "next.providers.postingDownloadRouteHelp":
-    "Pois päältä postaukset lähtevät omaa reittiään, joka asetetaan alla.",
   "next.providers.testPosting": "Testaa postausreitti",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "Palvelimella oli yhteysvirheitä; odotetaan uutta yhteysyritystä",
@@ -3790,4 +3956,682 @@ export const nextFi: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} lataus jäljellä",
   "next.downloads.left.other": "{{count}} latausta jäljellä",
   "next.appearance.customProgress": "Mukautettu",
+  "next.menu.open": "Avaa",
+  "next.menu.copyName": "Kopioi nimi",
+  "next.menu.nameCopied": "Nimi kopioitu",
+  "next.menu.copyFailed": "Kopiointi epäonnistui",
+  "next.menu.actionsFor": "Toiminnot: {{name}}",
+  "next.rules.builder.when": "Kun",
+  "next.rules.builder.then": "Niin",
+  "next.rules.builder.joinAll": "Kaikki ehdot",
+  "next.rules.builder.joinAny": "Mikä tahansa ehto",
+  "next.rules.builder.field": "Kenttä",
+  "next.rules.builder.comparison": "Vertailu",
+  "next.rules.builder.value": "Arvo",
+  "next.rules.builder.action": "Toiminto",
+  "next.rules.builder.addCondition": "Lisää ehto",
+  "next.rules.builder.addAction": "Lisää toiminto",
+  "next.rules.section.SUBJECT": "Lataus",
+  "next.rules.section.FACTS": "Tiedot",
+  "next.rules.comparison.IS_TRUE": "on tosi",
+  "next.rules.comparison.IS_FALSE": "on epätosi",
+  "next.rules.comparison.EQUALS": "on",
+  "next.rules.comparison.NOT_EQUALS": "ei ole",
+  "next.rules.comparison.GREATER_THAN": "on enemmän kuin",
+  "next.rules.comparison.GREATER_OR_EQUAL": "on vähintään",
+  "next.rules.comparison.LESS_THAN": "on vähemmän kuin",
+  "next.rules.comparison.LESS_OR_EQUAL": "on enintään",
+  "next.rules.comparison.IS_ONE_OF": "on jokin näistä",
+  "next.rules.comparison.IS_NOT_ONE_OF": "ei ole mikään näistä",
+  "next.rules.comparison.CONTAINS": "sisältää",
+  "next.rules.comparison.NOT_CONTAINS": "ei sisällä",
+  "next.rules.comparison.CONTAINS_ANY": "sisältää jonkin näistä",
+  "next.rules.comparison.CONTAINS_NONE": "ei sisällä mitään näistä",
+  "next.rules.comparison.IS_EMPTY": "on tyhjä",
+  "next.rules.comparison.IS_NOT_EMPTY": "ei ole tyhjä",
+  "next.rules.comparison.HAS_VALUE": "on asetettu",
+  "next.rules.comparison.HAS_NO_VALUE": "ei ole asetettu",
+  "next.rules.field.age": "Ikä",
+  "next.rules.field.runUploaded": "Lähetetty tällä käynnistyskerralla",
+  "next.rules.field.runDownloaded": "Ladattu tällä käynnistyskerralla",
+  "next.rules.field.have": "Hallussa oleva data",
+  "next.rules.field.wanted": "Haluttujen tiedostojen koko",
+  "next.rules.field.remaining": "Jäljellä",
+  "next.rules.field.peersSeeding": "Yhdistetyt jakajat",
+  "next.rules.field.peersLeeching": "Yhdistetyt lataajat",
+  "next.rules.field.swarmSeeds": "Jakajat parvessa",
+  "next.rules.field.swarmLeechers": "Lataajat parvessa",
+  "next.rules.field.active": "Aktiivinen aika",
+  "next.rules.field.seedingRun": "Jakoaika ilman taukoa",
+  "next.rules.field.idle": "Joutilas aika",
+  "next.rules.field.completedFor": "Aika valmistumisesta",
+  "next.rules.field.lastSeenComplete":
+    "Aika siitä, kun viimeksi nähty kokonaisena",
+  "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.infohash": "Info hash",
+  "next.rules.field.originalName": "Alkuperäinen nimi",
+  "next.rules.field.trackerHosts": "Seurantapalvelinten osoitteet",
+  "next.rules.field.trackerStatus": "Seurantapalvelimen tila",
+  "next.rules.field.queuePosition": "Sija jonossa",
+  "next.rules.field.pausedBy": "Keskeyttäjä",
+  "next.rules.field.diskFree": "Vapaa tila",
+  "next.rules.field.completedFiles": "Valmiit tiedostot",
+  "next.rules.field.recoveryLeft": "Jäljellä olevat korjaustiedostot",
+  "next.rules.field.hasPassword": "On salasana",
+  "next.rules.field.acceptedArticles": "Hyväksytyt artikkelit",
+  "next.rules.field.errorCode": "Virhekoodi",
+  "next.rules.choice.kind.usenet_upload": "Usenet-lähetys",
+  "next.rules.choice.kind.torrent_upload": "Torrent-lähetys",
+  "next.rules.choice.paused_by.wifi": "Wi-Fi",
+  "next.rules.choice.state.queued": "Jonossa",
+  "next.rules.choice.state.checking": "Tarkistetaan",
+  "next.rules.choice.state.fetching_metadata": "Noudetaan metatietoja",
+  "next.rules.choice.state.downloading": "Ladataan",
+  "next.rules.choice.state.stalled": "Pysähtynyt",
+  "next.rules.choice.state.needs_certificate": "Tarvitsee varmenteen",
+  "next.rules.choice.state.seeding": "Jaetaan",
+  "next.rules.choice.state.paused": "Keskeytetty",
+  "next.rules.choice.state.files_missing": "Tiedostoja puuttuu",
+  "next.rules.choice.state.stopped": "Pysäytetty",
+  "next.rules.choice.state.moving": "Siirretään",
+  "next.rules.choice.state.processing": "Käsitellään",
+  "next.rules.choice.state.complete": "Valmis",
+  "next.rules.choice.state.partial": "Osittainen",
+  "next.rules.choice.state.failed": "Epäonnistui",
+  "next.rules.choice.state.preparing": "Valmistellaan",
+  "next.rules.choice.state.posting": "Postataan",
+  "next.rules.choice.state.held": "Pidossa",
+  "next.rules.choice.state.posted": "Postattu",
+  "next.rules.choice.state.cancelled": "Peruttu",
+  "next.rules.choice.state.created": "Luotu",
+  "next.rules.choice.tracker_statuses.not_contacted": "Ei yhteyttä otettu",
+  "next.rules.choice.tracker_statuses.working": "Toimii",
+  "next.rules.choice.tracker_statuses.not_working": "Ei toimi",
+  "next.rules.choice.tracker_statuses.tracker_error":
+    "Seurantapalvelimen virhe",
+  "next.rules.choice.tracker_statuses.unreachable": "Ei tavoitettavissa",
+  "next.rules.choice.tracker_statuses.disabled": "Pois käytöstä",
+  "next.rules.choice.tracker_statuses.unsupported": "Ei tuettu",
+  "next.rules.builder.problem.UNFINISHED": "Keskeneräinen",
+  "next.rules.builder.problem.NOT_A_NUMBER": "Ei ole luku",
+  "next.rules.builder.problem.NOT_WHOLE": "Täytyy olla kokonaisluku",
+  "next.rules.builder.problem.NEGATIVE": "Ei voi olla negatiivinen",
+  "next.rules.builder.problem.TOO_LARGE": "Liian suuri",
+  "next.rules.builder.problem.TOO_LONG": "Liian pitkä",
+  "next.rules.builder.problem.TOO_MANY": "Liian monta arvoa",
+  "next.rules.builder.problem.EMPTY": "Vaatii arvon",
+  "next.rules.builder.problem.NOT_A_CHOICE": "Ei ole vaihtoehtojen joukossa",
+  "next.rules.editor.builder": "Lomake",
+  "next.rules.editor.rego": "Rego",
+  "next.rules.editor.editAsRego": "Muokkaa Regona",
+  "next.rules.builder.problem.UNREPRESENTABLE":
+    "Sisältää merkin, jota ei voi käyttää",
+  "next.rules.builder.problem.DUPLICATE":
+    "Ristiriidassa toisen toiminnon kanssa",
+  "next.rules.mode.label": "Tila",
+  "next.rules.mode.DISABLED": "Pois",
+  "next.rules.mode.DRY_RUN": "Koeajo",
+  "next.rules.mode.ENABLED": "Päällä",
+  "next.rules.dryRunReason.EDITED": "Muokattu",
+  "next.rules.dryRunReason.RESTORED": "Palautettu",
+  "next.rules.dryRunReason.MASS_MATCH": "Liikaa osumia",
+  "next.rules.list.add": "Lisää sääntö",
+  "next.rules.list.matches": "Osumat",
+  "next.rules.list.lastAction": "Viimeisin toiminto",
+  "next.rules.list.held": "Pidossa",
+  "next.rules.list.failing": "Epäonnistuu",
+  "next.rules.enable.title": "Ota sääntö käyttöön",
+  "next.rules.enable.matches": "Osumat",
+  "next.rules.enable.private": "Yksityiset torrentit",
+  "next.rules.enable.shortOfGoal": "Jakotavoite täyttymättä",
+  "next.rules.enable.confirm": "Ota käyttöön",
+  "next.rules.candidate.MATCHED": "Osuma",
+  "next.rules.candidate.WAITING": "Odottaa",
+  "next.rules.candidate.ACTED": "Suoritettu",
+  "next.rules.candidates.none": "Ei osumia",
+  "next.rules.column.download": "Lataus",
+  "next.rules.column.state": "Tila",
+  "next.rules.column.firstMatch": "Ensimmäinen osuma",
+  "next.rules.column.due": "Määräaika",
+  "next.rules.column.time": "Aika",
+  "next.rules.column.rule": "Sääntö",
+  "next.rules.column.action": "Toiminto",
+  "next.rules.column.result": "Tulos",
+  "next.rules.action.ADD_TAG": "Lisää tunniste",
+  "next.rules.action.REMOVE_TAG": "Poista tunniste",
+  "next.rules.action.SET_UPLOAD_LIMIT": "Lähetysraja",
+  "next.rules.action.SET_DOWNLOAD_LIMIT": "Latausraja",
+  "next.rules.action.PAUSE": "Keskeytä",
+  "next.rules.action.RESUME": "Jatka",
+  "next.rules.action.STOP_SEEDING": "Lopeta jakaminen",
+  "next.rules.action.RUN_SCRIPT": "Suorita skripti",
+  "next.rules.action.noLimit": "Ei rajaa",
+  "next.rules.result.APPLIED": "Käytetty",
+  "next.rules.result.NO_MATCH_AT_EXECUTION": "Ei enää osumaa",
+  "next.rules.result.UNKNOWN_AT_EXECUTION": "Tiedot tuntemattomia",
+  "next.rules.result.NOT_APPLICABLE": "Ei sovellettavissa",
+  "next.rules.result.JOB_GONE": "Lataus poistunut",
+  "next.rules.result.FAILED": "Epäonnistui",
+  "next.rules.actions.none": "Ei toimintoja",
+  "next.rules.template.tag-private": "Merkitse yksityiset torrentit",
+  "next.rules.template.limit-upload-after-ratio":
+    "Rajoita lähetystä suhdeluvun jälkeen",
+  "next.rules.template.stop-idle-seeds": "Lopeta joutilaat jaot",
+  "next.rules.template.pause-stalled": "Keskeytä jumittuneet lataukset",
+  "next.rules.template.tag-failed-uploads":
+    "Merkitse epäonnistuneet lähetykset",
+  "next.rules.try.noMatch": "Ei osumaa",
+  "next.rules.try.held": "Odottaa tietoja",
+  "next.rules.try.failed.TIME_LIMIT": "Kesti liian kauan",
+  "next.rules.try.failed.RUNTIME": "Säännön virhe",
+  "next.rules.try.failed.OUTPUT": "Virheellinen tulos",
+  "next.rules.try.failed.INPUT_TOO_LARGE": "Syöte liian suuri",
+  "next.rules.list.none": "Ei sääntöjä",
+  "next.rules.tab.actions": "Toimintoloki",
+  "next.rules.tab.revisions": "Versiot",
+  "next.rules.actionsPerRun": "Toimintoja ajoa kohden",
+  "next.rules.check": "Tarkista",
+  "next.rules.checked": "Virheitä ei löytynyt",
+  "next.rules.definition": "Ehdot ja toiminnot",
+  "next.rules.delete": "Poista sääntö",
+  "next.rules.reload": "Lataa uudelleen",
+  "next.rules.gone": "Tätä sääntöä ei enää ole.",
+  "next.rules.outOfDate": "Tämä sivu on vanhentunut. Lataa se uudelleen.",
+  "next.rules.revision": "Versio",
+  "next.rules.revisionGone": "Tätä versiota ei enää säilytetä.",
+  "next.rules.template.blank": "Tyhjä sääntö",
+  "next.rules.try.run": "Kokeile",
+  "next.rules.try.jobId": "Latauksen tunnus",
+  "next.rules.try.noSuchJob": "Latausta ei ole",
+  "next.rules.health.HEALTHY": "Kunnossa",
+  "next.rules.health.REFUSED": "Sisältää virheitä",
+  "next.rules.noForm.writtenAsText": "Kirjoitettu Regona",
+  "next.rules.noForm.unknownVersion": "Lomake toisesta versiosta",
+  "next.rules.noForm.unreadable": "Lomaketta ei voi lukea",
+  "next.rules.reason.NO_TRACKER_ANSWER": "Ei vastausta seurantapalvelimelta",
+  "next.rules.reason.NOT_READ": "Ei vielä luettu",
+  "next.rules.outputProblem.WRONG_KIND": "Vääränlainen arvo",
+  "next.rules.outputProblem.REFUSED": "Ei hyväksytty",
+  "next.refusal.RULE_REVISION_MOVED": "Sääntöä on muutettu avaamisen jälkeen.",
+  "next.refusal.RULE_MATCHES_MOVED":
+    "Osumien määrä muuttui: ennen {{given}}, nyt {{found}}.",
+  "next.refusal.RULE_REFUSED": "Säännössä on virheitä.",
+  "next.refusal.RULE_FORM_REFUSED": "Lomakkeessa on virheitä.",
+  "next.refusal.RULE_FORM_TOO_LARGE": "Lomake on liian suuri.",
+  "next.refusal.RULE_TEXT_TOO_LARGE": "Säännön teksti on liian suuri.",
+  "next.refusal.RULE_FIELD_UNKNOWN":
+    "Sääntö lukee kenttää, jota tällä palvelimella ei ole.",
+  "next.refusal.RULE_NAME_TAKEN": "Toisella säännöllä on tämä nimi.",
+  "next.refusal.RULE_NAME_INVALID": "Nimeä ei voi käyttää.",
+  "next.refusal.RULE_LIMIT_REACHED": "Sääntöjä ei voi lisätä enempää.",
+  "next.refusal.RULE_REVISIONS_EXHAUSTED": "Sääntöä ei voi enää tallentaa.",
+  "next.refusal.RULE_POSITION_INVALID": "Sääntöä ei voi siirtää sinne.",
+  "next.refusal.RULES_UNAVAILABLE":
+    "Säännöt eivät ole käytettävissä tällä palvelimella.",
+  "next.rules.health.FAILING": "Epäonnistuu",
+  "next.settings.panel.rules": "Säännöt",
+  "next.webhooks.title": "Webhookit",
+  "next.webhooks.deliveries": "Toimitukset",
+  "next.webhooks.add": "Lisää webhook",
+  "next.webhooks.edit": "Muokkaa webhookia",
+  "next.webhooks.remove": "Poista webhook",
+  "next.webhooks.removeConfirm": "Poistetaanko {{name}}?",
+  "next.webhooks.empty": "Ei webhookeja.",
+  "next.webhooks.events": "Tapahtumat",
+  "next.webhooks.eventName.JOB_ADDED": "Lataus lisätty",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "Kaikki tiedostot ladattu",
+  "next.webhooks.eventName.JOB_FINISHED": "Lataus valmis",
+  "next.webhooks.eventName.JOB_DELETED": "Lataus poistettu",
+  "next.webhooks.eventName.URL_COMPLETED": "Linkki käsitelty",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "Tiedosto ladattu",
+  "next.webhooks.eventName.NZB_ADDED": "NZB lisätty",
+  "next.webhooks.eventName.NZB_NAMED": "NZB nimetty",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB ladattu",
+  "next.webhooks.eventName.NZB_MARKED": "NZB merkitty",
+  "next.webhooks.eventName.NZB_DELETED": "NZB poistettu",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent lisätty",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent ladattu",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent merkitty",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent poistettu",
+  "next.webhooks.eventName.SEEDING_FINISHED": "Jakaminen valmis",
+  "next.webhooks.eventName.SEEDING_STOPPED": "Jakaminen pysäytetty",
+  "next.webhooks.eventName.QUOTA_NORMAL": "Kiintiö: normaali nopeus",
+  "next.webhooks.eventName.QUOTA_TRICKLE": "Kiintiö: alennettu nopeus",
+  "next.webhooks.eventName.QUOTA_STOPPED": "Kiintiö: pysäytetty",
+  "next.webhooks.eventName.ROUTE_UP": "Reitti toiminnassa",
+  "next.webhooks.eventName.ROUTE_DOWN": "Reitti poissa käytöstä",
+  "next.webhooks.eventGroup.jobs": "Työt",
+  "next.webhooks.eventGroup.usenet": "Usenet",
+  "next.webhooks.eventGroup.torrents": "Torrentit",
+  "next.webhooks.eventGroup.quota": "Kiintiö",
+  "next.webhooks.eventGroup.routes": "Reitit",
+  "next.webhooks.lastDelivery": "Viimeisin toimitus",
+  "next.webhooks.method": "Metodi",
+  "next.webhooks.addressSealed": "Tallennettua osoitetta ei voi lukea.",
+  "next.webhooks.notFound": "Tätä webhookia ei enää ole.",
+  "next.webhooks.body": "Runko",
+  "next.webhooks.bodyTemplate": "Malli",
+  "next.webhooks.contentType": "Sisältötyyppi",
+  "next.webhooks.contentType.JSON": "JSON",
+  "next.webhooks.contentType.FORM": "Lomake",
+  "next.webhooks.contentType.TEXT": "Pelkkä teksti",
+  "next.webhooks.headers": "Otsakkeet",
+  "next.webhooks.headerName": "Otsakkeen nimi",
+  "next.webhooks.headerValue": "Otsakkeen arvo",
+  "next.webhooks.addHeader": "Lisää otsake",
+  "next.webhooks.signingSecret": "Allekirjoitussalaisuus",
+  "next.webhooks.generateSecret": "Luo",
+  "next.webhooks.showSecret": "Näytä salaisuus",
+  "next.webhooks.hideSecret": "Piilota salaisuus",
+  "next.webhooks.copySecret": "Kopioi salaisuus",
+  "next.webhooks.facts": "Tiedot",
+  "next.webhooks.factList": "Luettelo",
+  "next.webhooks.factSomeEvents": "Osa tapahtumista",
+  "next.webhooks.sampleEvent": "Esimerkkitapahtuma",
+  "next.webhooks.send": "Lähetä testi",
+  "next.webhooks.sending": "Lähetetään…",
+  "next.webhooks.sendAgain": "Lähetä uudelleen",
+  "next.webhooks.webhook": "Webhook",
+  "next.webhooks.event": "Tapahtuma",
+  "next.webhooks.httpStatus": "HTTP-tila",
+  "next.webhooks.noDeliveries": "Ei toimituksia.",
+  "next.webhooks.outcome.WAITING_FOR_ROUTE": "Odottaa reittiä",
+  "next.webhooks.outcome.RETRYING": "Yritetään uudelleen",
+  "next.webhooks.outcome.DROPPED": "Hylätty",
+  "next.webhooks.failure.HTTP_STATUS": "HTTP {{status}}",
+  "next.webhooks.failure.BAD_ADDRESS": "Osoite ei kelpaa",
+  "next.webhooks.failure.MESSAGE_TOO_LONG": "Viesti on liian pitkä",
+  "next.webhooks.failure.SECRET_SEALED":
+    "Tallennettua salaisuutta ei voi lukea",
+  "next.webhooks.failure.QUEUE_FULL": "Liian monta toimitusta odottaa",
+  "next.webhooks.failure.EXPIRED": "Ei toimitettu ajoissa",
+  "next.webhooks.failure.INTERNAL": "Viestiä ei voitu kirjoittaa",
+  "next.webhooks.template.TOO_LONG": "Malli on yli {{limit}} tavua pitkä.",
+  "next.webhooks.template.TOO_MANY_TOKENS": "Mallissa on yli {{limit}} tietoa.",
+  "next.webhooks.template.TOO_MANY_FILTERS":
+    "Tällä tiedolla on yli {{limit}} suodatinta.",
+  "next.webhooks.template.UNMATCHED_OPEN":
+    "Tätä aaltosuljetta ei ole suljettu.",
+  "next.webhooks.template.UNMATCHED_CLOSE": "Tämä aaltosulje ei sulje mitään.",
+  "next.webhooks.template.EMPTY_NAME": "Tiedon nimi puuttuu.",
+  "next.webhooks.template.BAD_PADDING": "Täyte ei ole luku.",
+  "next.webhooks.template.PADDING_TOO_WIDE":
+    "Täyte on leveämpi kuin {{limit}}.",
+  "next.webhooks.template.UNKNOWN_FILTER": "Tuntematon suodatin.",
+  "next.webhooks.template.BAD_FILTER_ARGUMENT":
+    "Suodattimen {{filter}} arvo ei kelpaa.",
+  "next.webhooks.template.FILTER_ARGUMENT_TOO_LARGE":
+    "Suodattimen {{filter}} arvo on enintään {{limit}}.",
+  "next.webhooks.template.JSON_LIST_NOT_LAST":
+    "Suodattimen json_list on oltava viimeinen.",
+  "next.webhooks.template.BAD_GUARD":
+    "Valinnainen ryhmä tarvitsee tiedon nimen ennen kaksoispistettä.",
+  "next.webhooks.template.NESTED_GROUP":
+    "Valinnaisessa ryhmässä ei voi olla toista.",
+  "next.webhooks.template.GROUP_ALTERNATIVE":
+    "Valinnaisella ryhmällä ei voi olla vaihtoehtoa.",
+  "next.webhooks.template.UNKNOWN_NAME": "Tuntematon tieto: {{name}}",
+  "next.webhooks.template.PADDING_ON_LIST":
+    "Luetteloa ei voi täyttää leveyteen.",
+  "next.webhooks.template.LIST_FILTER_ON_TEXT":
+    "{{filter}} toimii vain luetteloille.",
+  "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
+    "json_list toimii vain JSONissa.",
+  "next.webhooks.header.EMPTY_NAME": "Anna otsakkeen nimi.",
+  "next.webhooks.header.NAME_TOO_LONG":
+    "Otsakkeen nimi on yli {{limit}} tavua pitkä.",
+  "next.webhooks.header.NAME_LINE_BREAK": "Otsakkeen nimessä on rivinvaihto.",
+  "next.webhooks.header.NAME_NOT_TOKEN":
+    "Otsakkeen nimessä on merkki, joka ei ole sallittu.",
+  "next.webhooks.header.SET_BY_SENDER": "Weaver asettaa tämän otsakkeen.",
+  "next.webhooks.header.VALUE_TOO_LONG":
+    "Otsakkeen arvo on yli {{limit}} tavua pitkä.",
+  "next.webhooks.header.VALUE_LINE_BREAK": "Otsakkeen arvossa on rivinvaihto.",
+  "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII":
+    "Otsakkeen arvossa on merkki, joka ei ole sallittu.",
+  "next.webhooks.header.DUPLICATE": "Tämä otsake on luettelossa kahdesti.",
+  "next.webhooks.header.TOO_MANY":
+    "Webhookilla voi olla enintään {{limit}} otsaketta.",
+  "next.webhooks.header.VALUE_MISSING": "Anna otsakkeen arvo.",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "Webhook {{webhook}} käyttää tämän syötteen reittiä.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Tätä webhookia ei enää ole.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED":
+    "Webhookeja voi olla enintään {{limit}}.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Anna nimi.",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "Nimi on yli {{limit}} merkkiä pitkä.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Valitse vähintään yksi tapahtuma.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "Weaver ei koskaan lähetä tapahtumaa {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Tätä reittiä ei enää ole.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "Malli ei kelpaa.",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "Anna kelvollinen HTTP- tai HTTPS-osoite.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Otsake ei kelpaa.",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "Käyttäjänimessä ei voi olla kaksoispistettä eikä ohjausmerkkiä.",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "Käyttäjänimi tai salasana on yli {{limit}} tavua pitkä.",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "Allekirjoitussalaisuudessa on oltava {{minimum}}–{{maximum}} tavua, kun se on purettu base64-muodosta.",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "Kirjoita allekirjoitussalaisuus base64-muodossa, edessä whsec_ tai ilman sitä.",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "Webhookeja ei tallenneta, kun salausavain on vain muistissa. Määritä avainvarasto tai aseta WEAVER_ENCRYPTION_KEY.",
+  "next.oidc.reason.unknown": "Kirjautuminen epäonnistui.",
+  "next.oauth.apps": "Yhdistetyt sovellukset",
+  "next.oauth.empty": "Ei yhdistettyjä sovelluksia.",
+  "next.oauth.host": "Isäntä",
+  "next.oauth.linked": "Yhdistetty",
+  "next.oauth.access": "Käyttöoikeustaso",
+  "next.oauth.revokeTitle": "Peruuta sovelluksen käyttöoikeus",
+  "next.oauth.revokeBody": "{{name}} menettää pääsyn Weaveriin.",
+  "next.oauth.allow": "Salli",
+  "next.oauth.deny": "Estä",
+  "next.oauth.unknownApp": "Tätä sovellusta ei ole rekisteröity Weaveriin.",
+  "next.oauth.addressMismatch":
+    "Sovelluksen paluuosoitetta ei ole rekisteröity.",
+  "next.oauth.failed": "Weaver ei voinut vastata sovellukselle.",
+  "next.oidc.title": "Kertakirjautuminen",
+  "next.oidc.on": "Päällä",
+  "next.oidc.off": "Pois",
+  "next.oidc.provider": "Palveluntarjoaja",
+  "next.oidc.setUp": "Määritä palveluntarjoaja",
+  "next.oidc.edit": "Muokkaa palveluntarjoajaa",
+  "next.oidc.remove": "Poista palveluntarjoaja",
+  "next.oidc.removeBody":
+    "Poistetaanko {{name}}? Kaikki sen kautta kirjautuneet kirjataan ulos.",
+  "next.oidc.account": "Sallittu tili",
+  "next.oidc.useMyAccount": "Käytä omaa tiliäni",
+  "next.oidc.callbackAddress": "Paluuosoite",
+  "next.oidc.logoutAddress": "Palveluntarjoajan uloskirjausosoite",
+  "next.oidc.copyAddress": "Kopioi osoite",
+  "next.oidc.enabled": "Salli kirjautuminen tällä palveluntarjoajalla",
+  "next.oidc.displayName": "Nimi",
+  "next.oidc.issuer": "Myöntäjä",
+  "next.oidc.clientId": "Asiakastunnus",
+  "next.oidc.clientSecret": "Asiakassalaisuus",
+  "next.oidc.saved": "Tallennettu",
+  "next.oidc.caCertificate": "CA-varmenne",
+  "next.oidc.caRemove": "Poista tallennettu varmenne",
+  "next.oidc.extraScopes": "Lisälaajuudet",
+  "next.oidc.access": "Kuka saa kirjautua",
+  "next.oidc.requiredGroup": "Vaadittu ryhmä",
+  "next.oidc.groupsClaim": "Ryhmien claim",
+  "next.oidc.providerOnly": "Poista salasanakirjautuminen käytöstä",
+  "next.oidc.test": "Testaa palveluntarjoaja",
+  "next.oidc.testing": "Testataan…",
+  "next.oidc.testOk": "Palveluntarjoaja toimii.",
+  "next.login.withProvider": "Kirjaudu: {{name}}",
+  "next.login.passwordOff": "Salasanakirjautuminen on poissa käytöstä.",
+  "next.login.code": "Kertakäyttökoodi",
+  "next.login.recoveryCode": "Palautuskoodi",
+  "next.login.useRecovery": "Käytä palautuskoodia",
+  "next.login.useCode": "Käytä kertakäyttökoodia",
+  "next.login.codeInvalid": "Koodi ei kelpaa.",
+  "next.login.withPasskey": "Kirjaudu avainkoodilla",
+  "next.login.passkeyRefused": "Avainkoodia ei hyväksytty.",
+  "next.codes.title": "Kertakäyttökoodit",
+  "next.codes.turnOn": "Ota käyttöön",
+  "next.codes.authenticator": "Todennussovellus",
+  "next.codes.secret": "Salainen avain",
+  "next.codes.qr": "QR-koodi",
+  "next.codes.recovery": "Palautuskoodit",
+  "next.codes.left": "{{count}} jäljellä",
+  "next.codes.regenerate": "Uudet palautuskoodit",
+  "next.codes.regenerateBody": "Nykyiset palautuskoodit lakkaavat toimimasta.",
+  "next.codes.turnOffBody": "Kirjautuminen kysyy vain salasanan.",
+  "next.passkeys.title": "Avainkoodit",
+  "next.passkeys.empty": "Ei avainkoodeja.",
+  "next.passkeys.add": "Lisää avainkoodi",
+  "next.passkeys.added": "Lisätty",
+  "next.passkeys.renameTitle": "Nimeä avainkoodi uudelleen",
+  "next.passkeys.removeTitle": "Poista avainkoodi",
+  "next.passkeys.removeBody": "{{name}} ei voi enää kirjautua sisään.",
+  "next.passkeys.duplicate": "Tämä avainkoodi on jo lisätty.",
+  "next.passkeys.notUsed": "Avainkoodipyyntöä ei suoritettu loppuun.",
+  "next.networking.signInProvider": "Kirjautumisen palveluntarjoaja",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "Kertakirjautuminen on poissa käytöstä.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Kirjautuminen aloitettiin toiselta sivustolta.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Kirjautuminen vanheni. Yritä uudelleen.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Palveluntarjoajan asetukset muuttuivat kirjautumisen aikana. Yritä uudelleen.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED": "Tämä tili ei saa kirjautua.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Tämä tili ei kuulu vaadittuun ryhmään.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Palveluntarjoaja ei lähettänyt ryhmiä tälle tilille.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Palveluntarjoaja lähetti ryhmät muodossa, jota Weaver ei osaa lukea.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Palveluntarjoaja lähetti liian monta ryhmää.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Vahvista salasanasi ja yritä uudelleen.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Istuntosi päättyi ennen kuin tili liitettiin.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Liian monta yritystä. Yritä myöhemmin uudelleen.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Weaver ei voinut viimeistellä kirjautumista.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Anna enintään 64 merkin nimi.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Jokin asetus on liian pitkä.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Anna vaadittu ryhmä tai sallittu tili.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Kirjaudu palveluntarjoajalla ennen kuin poistat salasanan käytöstä.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Myöntäjä ei ole kelvollinen HTTPS-osoite.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "Asiakastunnus ei kelpaa.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Asiakassalaisuus puuttuu tai ei kelpaa.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID": "Paluuosoite ei kelpaa.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Jokin laajuus ei kelpaa.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID": "Ryhmien claim ei kelpaa.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA-varmennetta ei voi lukea.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Palveluntarjoajaan ei saada yhteyttä.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "Palveluntarjoaja ei vastannut ajoissa.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Palveluntarjoajan varmenteeseen ei luoteta.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Palveluntarjoajan osoite ei ole sallittu.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Palveluntarjoaja ei ole käytettävissä.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Palveluntarjoaja vastasi virheellä.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Palveluntarjoajan vastaus on liian suuri.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Palveluntarjoajan vastausta ei voi lukea.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Palveluntarjoajan discovery-dokumentti ei kelpaa.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Palveluntarjoaja ilmoittaa eri myöntäjän.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Palveluntarjoajalta puuttuu Weaverin tarvitsema ominaisuus.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Palveluntarjoajan allekirjoitusavaimet eivät kelpaa.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Palveluntarjoaja allekirjoitti tuntemattomalla avaimella.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Palveluntarjoajan paluukutsu ei kelpaa.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Kirjautuminen ei kuulu tälle selaimelle. Yritä uudelleen.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Palveluntarjoajan paluukutsu ei nimeä myöntäjää.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Paluukutsu tuli eri myöntäjältä.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Palveluntarjoaja hylkäsi kirjautumisen.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Palveluntarjoaja hylkäsi asiakkaan. Tarkista asiakastunnus ja asiakassalaisuus.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Palveluntarjoajan token-vastaus ei kelpaa.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Palveluntarjoajan tokenia ei voi lukea.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Palveluntarjoajan tokenin otsaketta ei tueta.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Palveluntarjoaja lähetti väärän tyyppisen tokenin.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Palveluntarjoajan token käyttää algoritmia, jota ei sallita.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Palveluntarjoajan tokenin allekirjoitus ei kelpaa.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Palveluntarjoajan token nimeää eri myöntäjän.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Palveluntarjoajan token on tarkoitettu toiselle sovellukselle.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Palveluntarjoajan token myönnettiin toiselle sovellukselle.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Palveluntarjoajan token on vanhentunut. Tarkista molemmat kellot.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Palveluntarjoajan token ei ole vielä voimassa. Tarkista molemmat kellot.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Palveluntarjoajan token on liian vanha. Tarkista molemmat kellot.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Palveluntarjoajan tokenista puuttuu vaadittu claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Palveluntarjoajan tokenissa on virheellinen claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Palveluntarjoajan token kuuluu toiseen kirjautumiseen. Yritä uudelleen.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Palveluntarjoajan tokenit eivät vastaa toisiaan.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Palveluntarjoajan käyttäjätiedot kuuluvat toiselle tilille.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Palveluntarjoajan käyttäjätietojen muotoa ei tueta.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver ei voinut luoda turvallista kirjautumista.",
+  "next.settings.panel.devices": "Laitteet ja sovellukset",
+  "next.devices.allow": "Salli muut laitteet",
+  "next.devices.app": "Sovellus · {{access}}",
+  "next.devices.scope.read": "Luku",
+  "next.devices.scope.control": "Hallinta",
+  "next.devices.scope.admin": "Ylläpito",
+  "next.devices.address": "Osoite",
+  "next.devices.newCode": "Uusi koodi: {{time}}",
+  "next.devices.timeLeft": "Aikaa jäljellä tälle koodille",
+  "next.devices.qr": "Parikoodi QR-koodina",
+  "next.devices.noNetwork": "Ei verkkoa",
+  "next.devices.failed": "Se ei onnistunut. Yritä uudelleen.",
+  "next.devices.restartFailed":
+    "Weaver ei käynnistynyt uudelleen. Muutos tulee voimaan seuraavassa käynnistyksessä.",
+  "next.devices.platform.androidPhone": "Android-puhelin",
+  "next.devices.platform.androidTablet": "Android-tabletti",
+  "next.devices.platform.windows": "Windows-tietokone",
+  "next.devices.platform.linux": "Linux-tietokone",
+  "next.devices.platform.other": "Muu laite",
+  "next.pair.code": "Koodi",
+  "next.pair.submit": "Muodosta pari",
+  "next.pair.wrong": "Väärä koodi",
+  "next.pair.paused": "Parinmuodostus keskeytetty · {{time}}",
+  "next.pair.closed": "Televisiossa ei näy koodia.",
+  "next.pair.off": "Muita laitteita ei sallita.",
+  "next.pair.full": "Liian monta laitetta on pariksi liitettynä.",
+  "next.pair.failed": "Parinmuodostus epäonnistui. Yritä uudelleen.",
+  "next.devices.platform.iphone": "iPhone",
+  "next.devices.platform.ipad": "iPad",
+  "next.devices.platform.mac": "Mac",
+
+  // SMB shares
+  "next.shares.smbShare": "SMB-jako",
+  "next.shares.add": "Lisää jako",
+  "next.shares.remove": "Poista jako",
+  "next.shares.removeBody": "Poistetaanko {{name}}?",
+  "next.shares.empty": "Ei SMB-jakoja",
+  "next.shares.share": "Jako",
+  "next.shares.encryption": "Vaadi salaus",
+  "next.shares.verify": "Tarkista lähetykset",
+  "next.shares.domain": "Toimialue",
+  "next.shares.findServers": "Etsi palvelimia",
+  "next.shares.chooseShare": "Valitse jako",
+  "next.shares.searching": "Etsitään…",
+  "next.shares.noServers": "Palvelimia ei löytynyt",
+  "next.shares.noShares": "Jakoja ei löytynyt",
+  "next.shares.saved": "Tallennetut",
+  "next.shares.onNetwork": "Verkossasi",
+  "next.shares.searchingMark": "Etsitään",
+  "next.shares.enterAddress": "Syötä osoite",
+  "next.shares.shares": "Jaot",
+  "next.shares.signedIn": "Kirjautunut",
+  "next.shares.signInRefused": "Kirjautuminen hylättiin",
+  "next.shares.sendTo": "Lähetä kohteeseen",
+  "next.shares.dropped": "{{count}} muuta ei näytetä",
+  "next.shares.room": "{{free}} vapaana / {{total}}",
+  "next.shares.outcome.OK": "Jako vastasi",
+  "next.shares.outcome.ROUTE_DOWN": "Reitti on poikki",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "Reitti kulkee välityspalvelimen kautta, eikä se voi etsiä lähiverkosta",
+  "next.shares.outcome.SOCKET_REFUSED":
+    "Järjestelmä ei antanut haulle pistoketta",
+  "next.shares.outcome.SHARE_UNREACHABLE": "Palvelin ei vastaa",
+  "next.shares.outcome.SHARE_FULL": "Jako on täynnä",
+  "next.shares.outcome.QUOTA_FULL": "Tilin kiintiö on täynnä",
+  "next.shares.outcome.SHARE_BUSY": "Jako on varattu",
+  "next.shares.outcome.SIGN_IN_REFUSED": "Palvelin hylkäsi kirjautumisen",
+  "next.shares.outcome.SESSION_REFUSED": "Palvelin hylkäsi istunnon",
+  "next.shares.outcome.ACCESS_DENIED": "Tili ei saa käyttää jakoa",
+  "next.shares.outcome.WRITE_REFUSED": "Tili ei saa kirjoittaa jakoon",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Palvelin ei tarjoa salausta",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Palvelin vaatii salauksen, ja siihen tarvitaan tili",
+  "next.shares.outcome.SHARE_NOT_FOUND": "Palvelimella ei ole tällaista jakoa",
+  "next.shares.outcome.TAMPERED":
+    "Palvelimen vastaukset eivät läpäise allekirjoituksen tarkistusta",
+  "next.shares.outcome.PROTOCOL_ERROR": "Palvelin rikkoi SMB-protokollaa",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Palvelin esti pääsyn kohteeseen {{path}}",
+  "next.shares.failure.SHARE_GONE": "Luokka ei enää lähetä tähän jakoon",
+  "next.shares.failure.NAME_INVALID": "Jako ei hyväksy nimeä",
+  "next.shares.failure.VERIFY_FAILED":
+    "Jaossa oleva tiedosto eroaa työn tiedostosta",
+  "next.shares.failure.LOCAL_READ":
+    "Tiedostoa ei voitu lukea Weaverin koneella",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Palvelin antoi odottamattoman vastauksen",
+  "next.shares.failure.MISSING_ON_SHARE": "Jaosta puuttuu tiedosto tai kansio",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Toisella jaon tiedostolla on sama nimi",
+  "next.shares.failure.NOT_A_DIRECTORY": "Jaossa on tiedosto kansion paikalla",
+  "next.shares.failure.IS_A_DIRECTORY": "Jaossa on kansio tiedoston paikalla",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "Jaossa oleva kansio ei ole tyhjä",
+  "next.shares.failure.LINKS_UNSUPPORTED": "Palvelin ei tue kovia linkkejä",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Palvelin ei tue tiedostojen kopiointia",
+  "next.shares.failure.DIFFERENT_SHARE": "Polut ovat eri taltioilla",
+  "next.shares.failure.TOO_LARGE": "Tiedosto on liian suuri palvelimelle",
+  "next.shares.failure.RESUME_REFUSED": "Lähetystä ei voi jatkaa",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Lähetyksen tallennettua kohtaa ei voi lukea",
+  "next.shares.failure.IS_A_LINK": "Jaossa on linkki tiedoston paikalla",
+  "next.shares.failure.SHORT_WRITE":
+    "Palvelin kirjoitti vähemmän kuin sille lähetettiin",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Palvelin ei tue tiedostojen pakotettua levylle kirjoitusta",
+  "next.shares.failure.SPARSE_UNSUPPORTED": "Jako ei tue harvoja tiedostoja",
+  "next.shares.failure.RESERVE_UNSUPPORTED": "Palvelin ei tue tilan varaamista",
+  "next.refusal.NAME_TAKEN": "Nimi on jo käytössä.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Anna nimi.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Anna palvelin.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Anna pelkkä palvelimen nimi tai osoite.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Portin on oltava välillä 1–65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Anna jako.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Jaon nimessä ei voi olla vinoviivaa.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Anna käyttäjänimi.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Jakoa ei enää ole.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Luokka {{category}} lähettää työnsä tähän jakoon.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Salasanaa ei voitu tallentaa.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Tallennettua salasanaa ei voitu lukea.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "Jaon kansio ei kelpaa.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Valitse tallennettu jako tai palvelin, ei molempia.",
 };
