@@ -3164,6 +3164,8 @@ export const nextZh: LocaleDictionary = {
   "next.vpn.providerHelp.MULLVAD": "在 Mullvad 账户页面生成 WireGuard 配置。",
   "next.vpn.providerHelp.NORDVPN":
     "使用包含你私钥的 NordLynx(WireGuard)配置。缺少的地址会自动补全。",
+  "next.vpn.providerHelp.PIA":
+    "使用你的 PIA 用户名和密码登录。Weaver 会为每个代理注册自己的 WireGuard 密钥,并在刷新账户时注册新密钥。",
   "next.vpn.providerHelp.PROTONVPN":
     "在你的 Proton VPN 账户中创建 WireGuard 配置,然后登录,以便 Weaver 读取服务器列表。",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3177,6 +3179,10 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "该账户需要先重新登录。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "该服务商需要账户的邮箱和密码。",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "该服务商需要账户中的 WireGuard 配置。",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "该服务商不接受 WireGuard 配置。Weaver 会注册自己的密钥。",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "不支持该服务商。",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "该服务商无需登录。",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED": "该服务商的列表无法这样筛选。",

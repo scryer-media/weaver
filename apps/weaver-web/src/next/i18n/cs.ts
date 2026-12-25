@@ -3438,6 +3438,8 @@ export const nextCs: LocaleDictionary = {
     "Vytvořte konfiguraci WireGuard na stránce svého účtu Mullvad.",
   "next.vpn.providerHelp.NORDVPN":
     "Použijte konfiguraci NordLynx (WireGuard) se svým soukromým klíčem. Chybějící adresa se doplní.",
+  "next.vpn.providerHelp.PIA":
+    "Přihlaste se uživatelským jménem a heslem PIA. Weaver zaregistruje pro každou proxy vlastní klíč WireGuard a při obnovení účtu nový.",
   "next.vpn.providerHelp.PROTONVPN":
     "Vytvořte konfiguraci WireGuard ve svém účtu Proton VPN a pak se přihlaste, aby Weaver mohl číst seznam serverů.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3453,6 +3455,10 @@ export const nextCs: LocaleDictionary = {
     "Účet se musí nejprve znovu přihlásit.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tento poskytovatel potřebuje e-mail a heslo k účtu.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Tento poskytovatel potřebuje konfiguraci WireGuard z účtu.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Tento poskytovatel nepřijímá konfiguraci WireGuard. Weaver registruje vlastní klíče.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Tento poskytovatel není podporován.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Tento poskytovatel nepoužívá přihlášení.",

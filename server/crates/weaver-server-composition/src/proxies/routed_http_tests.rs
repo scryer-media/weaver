@@ -1977,3 +1977,102 @@ async fn a_provider_that_refuses_the_connection_is_refused_as_such() {
     runtime.stop_all().await;
     drop(held);
 }
+
+// An authority, and a server on loopback it certified as `name`, answering
+// each request with its path and query.
+async fn certified_as(name: &str) -> (&'static [u8], SocketAddr, tokio::task::JoinHandle<()>) {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls;
+    let authority_key = KeyPair::generate().unwrap();
+    let mut authority = CertificateParams::new(Vec::<String>::new()).unwrap();
+    authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let pem = authority.self_signed(&authority_key).unwrap().pem();
+    let issuer = Issuer::new(authority, authority_key);
+    let key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec![name.to_owned()])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf.der().clone()],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            // A client that refuses the certificate ends the handshake.
+            let Ok(mut stream) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                match stream.read_u8().await {
+                    Ok(byte) => request.push(byte),
+                    Err(_) => break,
+                }
+            }
+            let line = String::from_utf8_lossy(&request);
+            let target = line.split(' ').nth(1).unwrap_or_default().to_owned();
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{target}",
+                target.len()
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (Box::leak(pem.into_bytes().into_boxed_slice()), addr, task)
+}
+
+// A server a provider lists by address is dialled there, on the route, and
+// answers for the name its provider certified it as: another name, another
+// authority or the public roots do not vouch for it.
+#[tokio::test]
+async fn a_pinned_provider_server_answers_for_its_certified_name_only() {
+    use weaver_server_net_runtime::vpn_providers::{
+        PinnedCertificate, ProviderHttp, RoutedProviderHttp, VpnProviderRefusal,
+    };
+    let (authority, addr, task) = certified_as("Server-1-0a").await;
+    let (other_authority, _, other_task) = certified_as("Server-1-0a").await;
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    let http = RoutedProviderHttp {
+        runtime: runtime.clone(),
+    };
+    let send = async |certificate: Option<(&'static [u8], &str)>| {
+        let mut request = provider_request(format!("https://{addr}/addKey?pubkey=k"), false);
+        request.certificate = certificate.map(|(authority, name)| PinnedCertificate {
+            authority,
+            name: name.into(),
+        });
+        http.send(request).await
+    };
+    let answered = send(Some((authority, "Server-1-0a"))).await.unwrap();
+    assert_eq!(answered.status, 200);
+    assert_eq!(answered.body, b"/addKey?pubkey=k");
+    for refused in [
+        Some((authority, "Server-2-0a")),
+        Some((other_authority, "Server-1-0a")),
+        None,
+    ] {
+        assert_eq!(
+            send(refused).await,
+            Err(VpnProviderRefusal::TlsFailed {
+                host: "127.0.0.1".into()
+            })
+        );
+    }
+    runtime.stop_all().await;
+    task.abort();
+    other_task.abort();
+}

@@ -3448,6 +3448,8 @@ export const nextHu: LocaleDictionary = {
     "Hozzon létre WireGuard-konfigurációt a Mullvad-fiókja oldalán.",
   "next.vpn.providerHelp.NORDVPN":
     "Használjon NordLynx (WireGuard) konfigurációt a saját privát kulcsával. A hiányzó címet a Weaver kitölti.",
+  "next.vpn.providerHelp.PIA":
+    "Jelentkezzen be a PIA-felhasználónevével és jelszavával. A Weaver minden proxyhoz saját WireGuard-kulcsot regisztrál, a fiók frissítésekor pedig újat.",
   "next.vpn.providerHelp.PROTONVPN":
     "Hozzon létre WireGuard-konfigurációt a Proton VPN-fiókjában, majd jelentkezzen be, hogy a Weaver beolvashassa a szerverlistát.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3463,6 +3465,10 @@ export const nextHu: LocaleDictionary = {
     "Előbb újra be kell jelentkezni a fiókba.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Ehhez a szolgáltatóhoz a fiók e-mail-címe és jelszava kell.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Ennek a szolgáltatónak a fiókból származó WireGuard-konfigurációra van szüksége.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Ez a szolgáltató nem fogad WireGuard-konfigurációt. A Weaver saját kulcsokat regisztrál.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Ez a szolgáltató nem támogatott.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Ennél a szolgáltatónál nincs bejelentkezés.",

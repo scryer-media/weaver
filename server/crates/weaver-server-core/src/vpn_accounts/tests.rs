@@ -18,6 +18,7 @@ static CANNED: ProviderDescriptor = ProviderDescriptor {
     id: "canned",
     name: "Canned VPN",
     sign_in: SignInKind::None,
+    tunnel: TunnelSource::Configuration,
     filters: &[ServerFilterKind::Country, ServerFilterKind::PortForward],
     wireguard: WireGuardDefaults {
         port: 51999,
@@ -30,6 +31,7 @@ static SIGNED: ProviderDescriptor = ProviderDescriptor {
     id: "signed",
     name: "Signed VPN",
     sign_in: SignInKind::EmailPassword,
+    tunnel: TunnelSource::Configuration,
     filters: &[ServerFilterKind::Country],
     wireguard: WireGuardDefaults {
         port: 51820,
@@ -637,4 +639,692 @@ async fn an_unlinked_accounts_id_is_not_given_again() {
         gone.refusal().map(|r| r.code),
         Some("VPN_ACCOUNT_NOT_FOUND")
     );
+}
+
+static REGISTERING: ProviderDescriptor = ProviderDescriptor {
+    id: "registering",
+    name: "Registering VPN",
+    sign_in: SignInKind::UsernamePassword,
+    tunnel: TunnelSource::Registered,
+    filters: &[ServerFilterKind::Country],
+    wireguard: WireGuardDefaults {
+        port: 1337,
+        tunnel_addresses: &[],
+        dns_servers: &[],
+    },
+};
+
+// The `n`th key a test registers: 32 bytes of `n`, in base64.
+fn nth_key(n: usize) -> String {
+    let [group, tail] = [
+        ["AQEB", "AQE="],
+        ["AgIC", "AgI="],
+        ["AwMD", "AwM="],
+        ["BAQE", "BAQ="],
+        ["BQUF", "BQU="],
+        ["BgYG", "BgY="],
+    ][n - 1];
+    group.repeat(10) + tail
+}
+
+fn region(id: &str) -> ProviderServer {
+    ProviderServer {
+        entry_ipv4: None,
+        hostname: id.into(),
+        public_key: String::new(),
+        ..server("192.0.2.1", id)
+    }
+}
+
+// A provider whose servers are given keys: the `n`th registration answers
+// with the `n`th key, on a server and an address of its own.
+struct Registering {
+    regions: Mutex<Vec<ProviderServer>>,
+    // What the next session is, once, when one is due.
+    renewal: Mutex<Option<Result<SessionBlob, VpnProviderRefusal>>>,
+    // Regions whose servers are down.
+    down: Mutex<HashSet<String>>,
+    rejecting: std::sync::atomic::AtomicBool,
+    registered: AtomicUsize,
+    // Tunnels to answer with before the numbered ones.
+    tunnels: Mutex<std::collections::VecDeque<RegisteredTunnel>>,
+    // Run once, when a key is next asked for.
+    on_register: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // Each call's token and requests.
+    asked: Mutex<Vec<(String, Vec<TunnelRequest>)>>,
+}
+
+fn token(token: &str) -> SessionBlob {
+    SessionBlob {
+        format: "registering-v1".into(),
+        data: serde_json::json!({ "token": token }),
+    }
+}
+
+#[async_trait]
+impl VpnProvider for Registering {
+    fn descriptor(&self) -> &'static ProviderDescriptor {
+        &REGISTERING
+    }
+    async fn sign_in(
+        &self,
+        _http: &dyn ProviderHttp,
+        _request: SignInRequest,
+    ) -> Result<SignInOutcome, VpnProviderRefusal> {
+        self.rejecting.store(false, Ordering::SeqCst);
+        Ok(SignInOutcome::Session(token("signed-in")))
+    }
+    async fn renew_session(
+        &self,
+        _http: &dyn ProviderHttp,
+        _session: &SessionBlob,
+    ) -> Result<Option<SessionBlob>, VpnProviderRefusal> {
+        self.renewal.lock().unwrap().take().transpose()
+    }
+    async fn fetch_servers(
+        &self,
+        _http: &dyn ProviderHttp,
+        _session: Option<&SessionBlob>,
+    ) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
+        Ok(self.regions.lock().unwrap().clone())
+    }
+    async fn register_tunnels(
+        &self,
+        _http: &dyn ProviderHttp,
+        session: Option<&SessionBlob>,
+        requests: &[TunnelRequest],
+    ) -> Result<Vec<Result<RegisteredTunnel, VpnProviderRefusal>>, VpnProviderRefusal> {
+        let token = session.unwrap().data["token"].as_str().unwrap().to_owned();
+        self.asked.lock().unwrap().push((token, requests.to_vec()));
+        let on_register = self.on_register.lock().unwrap().take();
+        if let Some(on_register) = on_register {
+            tokio::task::spawn_blocking(on_register).await.unwrap();
+        }
+        if self.rejecting.load(Ordering::SeqCst) {
+            return Err(VpnProviderRefusal::SessionRejected);
+        }
+        Ok(requests
+            .iter()
+            .map(|request| {
+                if self.down.lock().unwrap().contains(&request.endpoint) {
+                    return Err(VpnProviderRefusal::TimedOut {
+                        host: "192.0.2.200".into(),
+                    });
+                }
+                let n = self.registered.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(tunnel) = self.tunnels.lock().unwrap().pop_front() {
+                    return Ok(tunnel);
+                }
+                Ok(RegisteredTunnel {
+                    private_key: nth_key((n - 1) % 6 + 1),
+                    host: format!("192.0.2.{n}"),
+                    port: 1337,
+                    peer_public_key: PEER.into(),
+                    tunnel_addresses: vec![format!("10.1.0.{n}/32")],
+                    dns_servers: vec!["10.0.0.242".parse().unwrap()],
+                })
+            })
+            .collect())
+    }
+}
+
+struct Registered {
+    service: VpnAccountsService,
+    provider: Arc<Registering>,
+    changed: Arc<Recorded>,
+    account: VpnAccount,
+}
+
+fn registering() -> Arc<Registering> {
+    Arc::new(Registering {
+        regions: Mutex::new(vec![region("se"), region("uk")]),
+        renewal: Mutex::default(),
+        down: Mutex::default(),
+        rejecting: Default::default(),
+        registered: AtomicUsize::new(0),
+        tunnels: Mutex::default(),
+        on_register: Mutex::default(),
+        asked: Mutex::default(),
+    })
+}
+
+// A linked account listing the regions "se" and "uk".
+async fn registered() -> Registered {
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    let proxies = ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let provider = registering();
+    let changed = Arc::new(Recorded::default());
+    let registry = VpnProviderRegistry::new(vec![provider.clone()]);
+    let service =
+        VpnAccountsService::new(db, proxies, registry, Arc::new(NoNetwork), changed.clone());
+    let account = linked(
+        service
+            .link("registering", "", None, Some(SignInRequest::default()))
+            .await
+            .unwrap(),
+    );
+    Registered {
+        service,
+        provider,
+        changed,
+        account,
+    }
+}
+
+impl Registered {
+    async fn create(&self, regions: &[&str]) -> Result<Vec<ProxyProfile>, StateError> {
+        let regions = regions.iter().map(|id| (*id).to_owned()).collect();
+        self.service.create_proxies(self.account.id, regions).await
+    }
+    async fn proxies(&self) -> Vec<ProxyProfile> {
+        read(&self.service, |db| db.list_proxy_profiles().unwrap()).await
+    }
+    async fn state(&self) -> VpnAccountState {
+        let id = self.account.id;
+        read(&self.service, move |db| {
+            db.vpn_account(id).unwrap().unwrap().state
+        })
+        .await
+    }
+    fn asked(&self) -> usize {
+        self.provider.asked.lock().unwrap().len()
+    }
+}
+
+fn code<T>(result: Result<T, StateError>) -> &'static str {
+    let error = result.err().expect("refused");
+    error.refusal().expect("a refusal").code
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configuration_is_taken_where_it_is_used_and_only_there() {
+    let f = fixture();
+    assert_eq!(
+        code(f.service.link("canned", "", None, None).await),
+        "VPN_CONFIGURATION_MISSING"
+    );
+    let r = registered().await;
+    assert_eq!(
+        code(
+            r.service
+                .link("registering", "", tunnel(), Some(SignInRequest::default()))
+                .await
+        ),
+        "VPN_CONFIGURATION_NOT_TAKEN"
+    );
+    assert_eq!(
+        code(r.service.link("registering", "", None, None).await),
+        "VPN_SIGN_IN_CREDENTIALS_MISSING"
+    );
+}
+
+// Each proxy holds a key of its own, on the server that took it.
+#[tokio::test(flavor = "multi_thread")]
+async fn chosen_regions_become_proxies_with_keys_of_their_own() {
+    let r = registered().await;
+    let made = r.create(&["uk", "se"]).await.unwrap();
+    assert_eq!(
+        made.iter()
+            .map(|proxy| (
+                proxy.name.as_str(),
+                proxy.host.as_str(),
+                proxy.port,
+                proxy.tunnel_addresses[0].as_str(),
+                proxy.secrets.private_key.clone().unwrap(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("uk", "192.0.2.1", 1337, "10.1.0.1/32", nth_key(1)),
+            ("se", "192.0.2.2", 1337, "10.1.0.2/32", nth_key(2)),
+        ]
+    );
+    let links = read(&r.service, |db| db.vpn_proxy_links(None).unwrap()).await;
+    assert_eq!(
+        links
+            .iter()
+            .map(|link| (link.endpoint.as_str(), link.server_name.as_deref()))
+            .collect::<Vec<_>>(),
+        [("uk", Some("uk")), ("se", Some("se"))]
+    );
+
+    // An unlisted region asks the provider nothing; a region that is down
+    // fails the whole choice.
+    let asked = r.asked();
+    assert_eq!(
+        code(r.create(&["se", "nowhere"]).await),
+        "VPN_SERVER_NOT_FOUND"
+    );
+    assert_eq!(r.asked(), asked);
+    r.provider.down.lock().unwrap().insert("uk".into());
+    assert_eq!(
+        code(r.create(&["se", "uk"]).await),
+        "VPN_PROVIDER_TIMED_OUT"
+    );
+    assert_eq!(r.proxies().await.len(), 2);
+}
+
+// The server forgot a proxy's key: a refresh gives the proxy a new one, on
+// its own server and address, and keeps what the operator set.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_replaces_a_forgotten_key() {
+    let r = registered().await;
+    let made = r.create(&["se", "uk"]).await.unwrap();
+    let mut edited = made[0].clone();
+    edited.name = "Renamed".into();
+    edited.dns_servers = vec!["10.9.9.9".parse().unwrap()];
+    edited.revision += 1;
+    let edited = read(&r.service, move |db| {
+        db.save_proxy_profile(&edited).unwrap()
+    })
+    .await;
+    r.changed.0.lock().unwrap().clear();
+
+    let report = r.service.refresh(r.account.id).await.unwrap();
+    assert_eq!(report.updated_proxies, [made[0].id, made[1].id]);
+    let proxies = r.proxies().await;
+    let first = &proxies[0];
+    assert_eq!(first.secrets.private_key, Some(nth_key(3)));
+    assert_eq!(
+        (first.host.as_str(), first.tunnel_addresses[0].as_str()),
+        ("192.0.2.3", "10.1.0.3/32")
+    );
+    assert_eq!(first.revision, edited.revision + 1);
+    assert_eq!(
+        (first.name.as_str(), &first.dns_servers),
+        ("Renamed", &edited.dns_servers)
+    );
+    assert_eq!(
+        r.changed.0.lock().unwrap().clone(),
+        [vec![made[0].id, made[1].id]]
+    );
+    // The provider was told where each proxy is, to keep it there.
+    let (_, requests) = r.provider.asked.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        requests[0],
+        TunnelRequest {
+            endpoint: "se".into(),
+            current_host: Some("192.0.2.1".into()),
+        }
+    );
+    // The link follows the region, so the next refresh finds the proxy too.
+    let again = r.service.refresh(r.account.id).await.unwrap();
+    assert_eq!(again.updated_proxies.len(), 2);
+}
+
+// One region down and one gone from the list: the others' keys are saved,
+// and the refresh says one was not renewed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_that_cannot_renew_a_key_saves_the_rest_and_says_so() {
+    let r = registered().await;
+    let made = r.create(&["se", "uk"]).await.unwrap();
+    r.provider.down.lock().unwrap().insert("se".into());
+    assert_eq!(
+        code(r.service.refresh(r.account.id).await),
+        "VPN_PROVIDER_TIMED_OUT"
+    );
+    let proxies = r.proxies().await;
+    assert_eq!(proxies[0].secrets, made[0].secrets);
+    assert_eq!(proxies[0].revision, made[0].revision);
+    assert_eq!(proxies[1].secrets.private_key, Some(nth_key(3)));
+
+    *r.provider.regions.lock().unwrap() = vec![region("uk")];
+    let report = r.service.refresh(r.account.id).await.unwrap();
+    assert_eq!(report.updated_proxies, [made[1].id]);
+    assert_eq!(r.proxies().await[0].secrets, made[0].secrets);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewed_session_is_kept_and_a_rejected_one_needs_signing_in() {
+    let r = registered().await;
+    let made = r.create(&["se"]).await.unwrap();
+    *r.provider.renewal.lock().unwrap() = Some(Ok(token("renewed")));
+    r.service.refresh(r.account.id).await.unwrap();
+    // Kept: the refresh after it uses it too.
+    r.service.refresh(r.account.id).await.unwrap();
+    let tokens: Vec<String> = r
+        .provider
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(token, _)| token.clone())
+        .collect();
+    assert_eq!(tokens, ["signed-in", "renewed", "renewed"]);
+
+    r.provider.rejecting.store(true, Ordering::SeqCst);
+    assert_eq!(
+        code(r.service.refresh(r.account.id).await),
+        "VPN_SESSION_REJECTED"
+    );
+    assert_eq!(r.state().await, VpnAccountState::NeedsSignIn);
+    assert_eq!(code(r.create(&["uk"]).await), "VPN_ACCOUNT_NEEDS_SIGN_IN");
+    let before = r.proxies().await;
+    assert_eq!(before.len(), 1);
+
+    // Signing in again gives the proxy its new key at once.
+    linked(
+        r.service
+            .sign_in_again(r.account.id, SignInRequest::default())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(r.state().await, VpnAccountState::Linked);
+    let after = r.proxies().await;
+    assert_eq!(after[0].id, made[0].id);
+    assert_ne!(after[0].secrets, before[0].secrets);
+}
+
+// The daily refresh leaves a proxy that works on its key, and replaces the
+// key of one that does not. An operator's refresh replaces both.
+#[tokio::test(start_paused = true)]
+async fn the_daily_refresh_leaves_a_working_proxy_be() {
+    let r = registered().await;
+    let made = r.create(&["se", "uk"]).await.unwrap();
+    let proxies = &r.service.inner.proxies;
+    proxies.reload().await.unwrap();
+    proxies
+        .network
+        .route_health()
+        .unwrap()
+        .watcher(
+            crate::proxies::SYSTEM_EGRESS_ID,
+            &[],
+            made[0].id,
+            made[0].revision,
+        )
+        .working();
+    tokio::time::advance(REFRESH_INTERVAL + Duration::from_secs(1)).await;
+    r.service.refresh_due().await;
+    let daily = r.proxies().await;
+    assert_eq!(daily[0].secrets, made[0].secrets);
+    assert_eq!(daily[0].revision, made[0].revision);
+    assert_ne!(daily[1].secrets, made[1].secrets);
+
+    let report = r.service.refresh(r.account.id).await.unwrap();
+    assert_eq!(report.updated_proxies, [made[0].id, made[1].id]);
+}
+
+impl Registered {
+    // What a dial through the proxy, as it is saved now, tells of it.
+    async fn hop(&self, id: u32) -> Arc<dyn weaver_tunnel::pipe::HopWatcher> {
+        let proxies = &self.service.inner.proxies;
+        proxies.reload().await.unwrap();
+        let profiles = self.proxies().await;
+        let revision = profiles
+            .iter()
+            .find(|proxy| proxy.id == id)
+            .unwrap()
+            .revision;
+        proxies.network.route_health().unwrap().watcher(
+            crate::proxies::SYSTEM_EGRESS_ID,
+            &[],
+            id,
+            revision,
+        )
+    }
+}
+
+fn no_handshake() -> weaver_tunnel::fault::ProxyFault {
+    weaver_tunnel::fault::ProxyFault::WireGuardNoHandshake {
+        seconds: 30,
+        public_key: PEER.into(),
+    }
+}
+
+// A proxy that fails is given a new key at once, and another only after
+// waits that double to an hour while none mends it: a day of failing asks a
+// bounded number of times. One that worked again starts over.
+#[tokio::test(start_paused = true)]
+async fn a_failing_proxy_is_given_new_keys_with_growing_waits() {
+    let r = registered().await;
+    let made = r.create(&["se", "uk"]).await.unwrap();
+    let first = made[0].id;
+    let created = r.asked();
+    let asked = || r.asked() - created;
+    let now = tokio::time::Instant::now;
+
+    // Nothing fails, so nothing is asked.
+    assert_eq!(r.service.mend_failing().await, None);
+    r.hop(first).await.working();
+    assert_eq!(r.service.mend_failing().await, None);
+    assert_eq!(asked(), 0);
+
+    let start = now();
+    for minutes in [5, 10, 20, 40, 60, 60] {
+        r.hop(first).await.failing(&no_handshake());
+        let before = r.proxies().await;
+        let next = r.service.mend_failing().await.unwrap();
+        assert_eq!(next, now() + Duration::from_secs(minutes * 60));
+        let after = r.proxies().await;
+        assert_ne!(after[0].secrets, before[0].secrets);
+        assert_eq!(
+            after[1].secrets, before[1].secrets,
+            "the other proxy is fine"
+        );
+        // The new key does not mend it either: nothing more is asked until
+        // the wait is over.
+        r.hop(first).await.failing(&no_handshake());
+        let asked_by_now = asked();
+        assert_eq!(r.service.mend_failing().await, Some(next));
+        assert_eq!(asked(), asked_by_now);
+        tokio::time::advance(next - now()).await;
+    }
+    assert_eq!(asked(), 6);
+    let day = Duration::from_secs(24 * 60 * 60);
+    while now() - start < day {
+        r.hop(first).await.failing(&no_handshake());
+        let next = r.service.mend_failing().await.unwrap();
+        tokio::time::advance(next - now()).await;
+    }
+    assert!(asked() <= 28, "{} times in a day", asked());
+
+    // It works on the last key, and fails again later: that is a new fault.
+    let hop = r.hop(first).await;
+    hop.working();
+    assert_eq!(r.service.mend_failing().await, None);
+    hop.failing(&no_handshake());
+    let next = r.service.mend_failing().await.unwrap();
+    assert_eq!(next, now() + MEND_AGAIN_FIRST);
+}
+
+// A provider that cannot be reached is asked no more often, and one that
+// rejects the session is not asked again until the account signs in.
+#[tokio::test(start_paused = true)]
+async fn a_key_that_cannot_be_had_is_asked_for_with_the_same_waits() {
+    let r = registered().await;
+    let made = r.create(&["se"]).await.unwrap();
+    let hop = r.hop(made[0].id).await;
+    hop.working();
+    hop.failing(&no_handshake());
+    r.provider.down.lock().unwrap().insert("se".into());
+    for minutes in [5, 10, 20] {
+        let next = r.service.mend_failing().await.unwrap();
+        assert_eq!(
+            next,
+            tokio::time::Instant::now() + Duration::from_secs(minutes * 60)
+        );
+        tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+    }
+    assert_eq!(r.proxies().await[0].secrets, made[0].secrets);
+
+    r.provider.rejecting.store(true, Ordering::SeqCst);
+    r.service.mend_failing().await;
+    assert_eq!(r.state().await, VpnAccountState::NeedsSignIn);
+    let asked = r.asked();
+    tokio::time::advance(REFRESH_INTERVAL).await;
+    assert_eq!(r.service.mend_failing().await, None);
+    assert_eq!(r.service.refresh_due().await, None);
+    assert_eq!(r.asked(), asked);
+}
+
+// Reloads the routes as the server does, then says so.
+struct Reloading {
+    proxies: Arc<ProxyRuntime>,
+    reloaded: tokio::sync::mpsc::UnboundedSender<Vec<u32>>,
+}
+
+impl ProxiesChanged for Reloading {
+    fn proxies_changed(
+        &self,
+        ids: Vec<u32>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async move {
+            self.proxies.reload().await?;
+            let _ = self.reloaded.send(ids);
+            Ok(())
+        })
+    }
+}
+
+async fn fetch(proxies: &ProxyRuntime, url: &str) -> Result<Vec<u8>, String> {
+    let options = crate::proxies::FetchOptions {
+        label: "TEST",
+        timeout: Duration::from_secs(300),
+        redirects: 0,
+        user_agent: "weaver-test",
+        https_only: false,
+        allow_private_network: true,
+    };
+    let response = crate::proxies::routed_fetch(
+        proxies,
+        crate::proxies::Consumer::Outbound,
+        &url.parse().unwrap(),
+        &options,
+        |request, _, _| request,
+    )
+    .await
+    .map_err(|failure| failure.to_string())?;
+    crate::proxies::read_body(response, 1 << 20).await
+}
+
+// The whole path against a real WireGuard peer. The proxy holds a key the
+// server does not know, so its tunnel gets no handshake; the route has no
+// fallback, so nothing leaves by another way. The failure alone gives the
+// proxy a new key, the route works on it, and it still does after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_whose_server_forgot_its_key_recovers_by_itself() {
+    use crate::proxies::{Consumer, LegPath, RouteLeg, RoutingPolicy, Rung};
+    use weaver_tunnel::test_support::{
+        TEST_CLIENT_ADDRESS, TEST_PEER_ADDRESS, TEST_PEER_HTTP_PORT, WireGuardTestPeer,
+        WireGuardTestPeerOptions, test_peer_private_key,
+    };
+    // The server knows the second key registered and not the first.
+    let known = weaver_tunnel::parse_key(&weaver_tunnel::public_key_of(&[2; 32])).unwrap();
+    let peer = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        client_public_key: known,
+        body: "through the tunnel".into(),
+        ..WireGuardTestPeerOptions::default()
+    })
+    .await;
+    let to_peer = |private_key: String| RegisteredTunnel {
+        private_key,
+        host: "127.0.0.1".into(),
+        port: peer.endpoint().port(),
+        peer_public_key: weaver_tunnel::public_key_of(&test_peer_private_key()),
+        tunnel_addresses: vec![format!("{TEST_CLIENT_ADDRESS}/32")],
+        dns_servers: vec![TEST_PEER_ADDRESS.into()],
+    };
+
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    let proxies = ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let provider = registering();
+    *provider.tunnels.lock().unwrap() = [to_peer(nth_key(1)), to_peer(nth_key(2))].into();
+    let (reloaded, mut reloads) = tokio::sync::mpsc::unbounded_channel();
+    let service = VpnAccountsService::new(
+        db.clone(),
+        proxies.clone(),
+        VpnProviderRegistry::new(vec![provider.clone()]),
+        Arc::new(NoNetwork),
+        Arc::new(Reloading {
+            proxies: proxies.clone(),
+            reloaded,
+        }),
+    );
+    let account = linked(
+        service
+            .link("registering", "", None, Some(SignInRequest::default()))
+            .await
+            .unwrap(),
+    );
+    let made = service
+        .create_proxies(account.id, vec!["se".into()])
+        .await
+        .unwrap();
+    let id = made[0].id;
+    assert_eq!(reloads.recv().await, Some(vec![id]));
+
+    // The tunnel that cannot come up gives up soon; the one that can is
+    // given all the time it takes.
+    let with_timeout = |db: &Database, seconds: u32| {
+        let mut proxy = db.list_proxy_profiles().unwrap().remove(0);
+        proxy.timeout_seconds = seconds;
+        proxy.revision += 1;
+        db.save_proxy_profile(&proxy).unwrap();
+    };
+    let route = RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: crate::proxies::SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Proxy { id }],
+                direct_fallback: false,
+            },
+        }],
+        ..RoutingPolicy::default()
+    };
+    let route = read(&service, move |db| {
+        with_timeout(db, 1);
+        db.save_proxy_routing_policy(Consumer::Outbound, &route)
+            .unwrap();
+        db.proxy_routing_policy(Consumer::Outbound).unwrap()
+    })
+    .await;
+    assert!(!route.allow_direct);
+    proxies.reload().await.unwrap();
+    let edited = db.clone();
+    *provider.on_register.lock().unwrap() = Some(Box::new(move || with_timeout(&edited, 300)));
+
+    // Reachable from this host and not through the tunnel.
+    let outside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    outside.set_nonblocking(true).unwrap();
+    let outside_url = format!("http://{}/", outside.local_addr().unwrap());
+    let inside_url = format!("http://{TEST_PEER_ADDRESS}:{TEST_PEER_HTTP_PORT}/");
+
+    let watching = service.start_background_loop();
+    fetch(&proxies, &outside_url)
+        .await
+        .expect_err("the tunnel is down and the route has no fallback");
+    assert_eq!(reloads.recv().await, Some(vec![id]));
+    assert_eq!(
+        String::from_utf8(fetch(&proxies, &inside_url).await.unwrap()).unwrap(),
+        "through the tunnel"
+    );
+    watching.abort();
+    assert_eq!(provider.registered.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        outside.accept().map(drop).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "nothing left outside the tunnel"
+    );
+    let (kept, links) = read(&service, |db| {
+        (
+            db.proxy_routing_policy(Consumer::Outbound).unwrap(),
+            db.vpn_proxy_links(None).unwrap(),
+        )
+    })
+    .await;
+    assert_eq!(kept, route);
+    assert_eq!((links[0].proxy_id, links[0].endpoint.as_str()), (id, "se"));
+
+    // A restart reads the renewed key back and asks for no other.
+    proxies.stop_all().await;
+    let restarted = ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    assert_eq!(
+        String::from_utf8(fetch(&restarted, &inside_url).await.unwrap()).unwrap(),
+        "through the tunnel"
+    );
+    assert_eq!(provider.registered.load(Ordering::SeqCst), 2);
+    restarted.stop_all().await;
 }

@@ -3404,6 +3404,8 @@ export const nextSv: LocaleDictionary = {
     "Skapa en WireGuard-konfiguration på din kontosida hos Mullvad.",
   "next.vpn.providerHelp.NORDVPN":
     "Använd en NordLynx-konfiguration (WireGuard) med din privata nyckel. En saknad adress fylls i.",
+  "next.vpn.providerHelp.PIA":
+    "Logga in med ditt PIA-användarnamn och lösenord. Weaver registrerar en egen WireGuard-nyckel för varje proxy, och en ny när kontot uppdateras.",
   "next.vpn.providerHelp.PROTONVPN":
     "Skapa en WireGuard-konfiguration i ditt Proton VPN-konto och logga sedan in så att Weaver kan läsa serverlistan.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3418,6 +3420,10 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "Kontot måste logga in igen först.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Den här leverantören behöver kontots e-postadress och lösenord.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Den här leverantören behöver en WireGuard-konfiguration från kontot.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Den här leverantören tar ingen WireGuard-konfiguration. Weaver registrerar egna nycklar.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Den här leverantören stöds inte.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Den här leverantören har ingen inloggning.",

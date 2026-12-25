@@ -15,6 +15,10 @@ pub enum VpnProviderRefusal {
     // The account's session was rejected earlier; it signs in again first.
     AccountNeedsSignIn,
     CredentialsMissing,
+    // The provider's proxies take their key from a WireGuard configuration.
+    ConfigurationMissing,
+    // The provider's servers are given a key Weaver makes.
+    ConfigurationNotTaken,
     // No provider has this id.
     ProviderUnknown,
     // The provider takes no sign-in.
@@ -22,7 +26,7 @@ pub enum VpnProviderRefusal {
     // The provider's list cannot be narrowed this way.
     FilterUnsupported,
     FilterLength,
-    // The provider refused the email and password.
+    // The provider refused the email or username, or the password.
     SignInRefused,
     // The provider refused the two-factor code.
     TotpRefused,
@@ -77,6 +81,8 @@ impl VpnProviderRefusal {
             Self::AccountLabelLength => "VPN_ACCOUNT_LABEL_LENGTH",
             Self::AccountNeedsSignIn => "VPN_ACCOUNT_NEEDS_SIGN_IN",
             Self::CredentialsMissing => "VPN_SIGN_IN_CREDENTIALS_MISSING",
+            Self::ConfigurationMissing => "VPN_CONFIGURATION_MISSING",
+            Self::ConfigurationNotTaken => "VPN_CONFIGURATION_NOT_TAKEN",
             Self::ProviderUnknown => "VPN_PROVIDER_UNKNOWN",
             Self::SignInNotSupported => "VPN_SIGN_IN_NOT_SUPPORTED",
             Self::FilterUnsupported => "VPN_SERVER_FILTER_UNSUPPORTED",
@@ -159,7 +165,15 @@ impl std::fmt::Display for VpnProviderRefusal {
                 );
             }
             Self::AccountNeedsSignIn => "the account must sign in again first",
-            Self::CredentialsMissing => "email and password are required",
+            Self::CredentialsMissing => {
+                "the account's email or username, and password, are required"
+            }
+            Self::ConfigurationMissing => {
+                "this VPN provider needs a WireGuard configuration from the account"
+            }
+            Self::ConfigurationNotTaken => {
+                "this VPN provider takes no WireGuard configuration; Weaver registers its own keys"
+            }
             Self::ProviderUnknown => "no VPN provider has this id",
             Self::SignInNotSupported => "this VPN provider takes no sign-in",
             Self::FilterUnsupported => "this VPN provider's servers cannot be filtered this way",
@@ -170,7 +184,7 @@ impl std::fmt::Display for VpnProviderRefusal {
                     super::MAX_VPN_SERVER_TEXT_FILTER
                 );
             }
-            Self::SignInRefused => "the provider refused the email or password",
+            Self::SignInRefused => "the provider refused the email or username, or the password",
             Self::TotpRefused => "the provider refused the two-factor code",
             Self::TotpCodeInvalid => "the two-factor code must be six digits",
             Self::Fido2Unsupported => {

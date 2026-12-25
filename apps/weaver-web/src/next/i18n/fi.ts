@@ -3449,6 +3449,8 @@ export const nextFi: LocaleDictionary = {
     "Luo WireGuard-määritys Mullvad-tilisivullasi.",
   "next.vpn.providerHelp.NORDVPN":
     "Käytä NordLynx (WireGuard) -määritystä yksityisavaimesi kanssa. Puuttuva osoite täydennetään.",
+  "next.vpn.providerHelp.PIA":
+    "Kirjaudu PIA-käyttäjätunnuksellasi ja salasanallasi. Weaver rekisteröi jokaiselle välityspalvelimelle oman WireGuard-avaimen ja uuden, kun tili päivitetään.",
   "next.vpn.providerHelp.PROTONVPN":
     "Luo WireGuard-määritys Proton VPN -tililläsi ja kirjaudu sitten sisään, jotta Weaver voi lukea palvelinluettelon.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3464,6 +3466,10 @@ export const nextFi: LocaleDictionary = {
     "Tilin on ensin kirjauduttava uudelleen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tämä palveluntarjoaja tarvitsee tilin sähköpostiosoitteen ja salasanan.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Tämä palveluntarjoaja tarvitsee tilin WireGuard-määrityksen.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Tämä palveluntarjoaja ei käytä WireGuard-määritystä. Weaver rekisteröi omat avaimensa.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Tätä palveluntarjoajaa ei tueta.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Tämä palveluntarjoaja ei käytä kirjautumista.",

@@ -103,6 +103,19 @@ struct SealedTunnel {
 }
 
 impl AccountTunnel {
+    // What an account of a provider whose tunnels are registered keeps: no
+    // key and no settings. Each of its proxies holds its own.
+    pub fn none() -> Self {
+        Self {
+            private_key: String::new(),
+            preshared_key: None,
+            tunnel_addresses: Vec::new(),
+            dns_servers: Vec::new(),
+            mtu: None,
+            keepalive_seconds: None,
+            natpmp: false,
+        }
+    }
     // The tunnel as the account row seals it, tagged with its format.
     pub fn to_sealed_json(&self) -> String {
         serde_json::to_string(&SealedTunnel {
@@ -141,6 +154,41 @@ impl AccountTunnel {
     }
 }
 
+// A tunnel to one server, for a key Weaver made and registered there. The
+// server says the rest: its own key, and the address it gave the tunnel.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RegisteredTunnel {
+    pub private_key: String,
+    // The server's address: what the proxy dials.
+    pub host: String,
+    pub port: u16,
+    pub peer_public_key: String,
+    pub tunnel_addresses: Vec<String>,
+    pub dns_servers: Vec<IpAddr>,
+}
+
+impl std::fmt::Debug for RegisteredTunnel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RegisteredTunnel({}, [REDACTED])", self.host)
+    }
+}
+
+impl RegisteredTunnel {
+    // Puts the tunnel on `profile`. DNS servers the profile already lists
+    // stay: the operator may have chosen them.
+    pub fn apply(self, profile: &mut ProxyProfile) {
+        profile.host = self.host;
+        profile.port = self.port;
+        profile.peer_public_key = Some(self.peer_public_key);
+        profile.tunnel_addresses = self.tunnel_addresses;
+        if profile.dns_servers.is_empty() {
+            profile.dns_servers = self.dns_servers;
+        }
+        profile.secrets.private_key = Some(self.private_key);
+        profile.secrets.preshared_key = None;
+    }
+}
+
 // Whether `text` is a WireGuard key: 32 bytes in standard base64.
 pub fn is_wireguard_key(text: &str) -> bool {
     weaver_tunnel::parse_key(text.trim()).is_ok()
@@ -149,7 +197,9 @@ pub fn is_wireguard_key(text: &str) -> bool {
 // One WireGuard server a provider lists, in the one shape every provider's
 // list is turned into. Keyed within its account by `endpoint`: the entry
 // IPv4 address where the provider gives one, otherwise the hostname, which
-// the proxy then names as its host and resolves when it dials.
+// the proxy then names as its host and resolves when it dials. Where the
+// provider's tunnels are registered, a row is a region: its hostname is the
+// region's id and it has no key, and registering a key picks the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderServer {
     pub entry_ipv4: Option<Ipv4Addr>,
@@ -367,6 +417,19 @@ pub enum SignInKind {
     // An email and password, and a two-factor code when the account has
     // one; the provider may ask for a verification first.
     EmailPassword,
+    // A username the provider issued, and a password.
+    UsernamePassword,
+}
+
+// Where the key and addresses of a proxy made from a provider's server come
+// from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelSource {
+    // The WireGuard configuration the operator pasted when linking.
+    Configuration,
+    // The server itself: Weaver makes a key for each proxy and registers it
+    // there. A server may forget a key, so a refresh registers a new one.
+    Registered,
 }
 
 // The WireGuard settings a provider gives every server, used where neither
@@ -385,6 +448,7 @@ pub struct ProviderDescriptor {
     pub id: &'static str,
     pub name: &'static str,
     pub sign_in: SignInKind,
+    pub tunnel: TunnelSource,
     pub filters: &'static [ServerFilterKind],
     pub wireguard: WireGuardDefaults,
 }

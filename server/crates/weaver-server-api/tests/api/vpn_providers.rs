@@ -92,7 +92,9 @@ async fn every_field_is_admin_only() {
 #[tokio::test]
 async fn the_providers_are_listed_with_their_filters() {
     let h = TestHarness::new_with_vpn_http(Arc::new(Relays::default())).await;
-    let result = h.execute("{ vpnProviders { id signIn filters } }").await;
+    let result = h
+        .execute("{ vpnProviders { id signIn tunnelSource filters } }")
+        .await;
     assert_no_errors(&result);
     let providers = response_data(&result)["vpnProviders"].clone();
     let ids: Vec<&str> = providers
@@ -109,18 +111,26 @@ async fn the_providers_are_listed_with_their_filters() {
             "IVPN",
             "MULLVAD",
             "NORDVPN",
+            "PIA",
             "PROTONVPN",
             "SURFSHARK",
             "WINDSCRIBE"
         ]
     );
-    let proton = providers
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|provider| provider["id"] == "PROTONVPN")
-        .unwrap();
-    assert_eq!(proton["signIn"], "EMAIL_PASSWORD");
+    for (id, sign_in, tunnel_source) in [
+        ("MULLVAD", "NONE", "CONFIGURATION"),
+        ("PIA", "USERNAME_PASSWORD", "REGISTERED"),
+        ("PROTONVPN", "EMAIL_PASSWORD", "CONFIGURATION"),
+    ] {
+        let provider = providers
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|provider| provider["id"] == id)
+            .unwrap();
+        assert_eq!(provider["signIn"], sign_in, "{id}");
+        assert_eq!(provider["tunnelSource"], tunnel_source, "{id}");
+    }
 }
 
 #[tokio::test]
@@ -269,4 +279,103 @@ async fn an_unlinked_account_is_gone_with_its_servers() {
         ))
         .await;
     assert_has_errors(&gone);
+}
+
+// PIA's sign-in, region list and servers, answered in the process. Every
+// registration gives the tunnel another address.
+#[derive(Default)]
+struct Pia {
+    registered: AtomicUsize,
+}
+
+#[async_trait]
+impl ProviderHttp for Pia {
+    async fn send(&self, request: ProviderRequest) -> Result<ProviderResponse, VpnProviderRefusal> {
+        let body = if request.url.ends_with("/v5/api_token") {
+            r#"{"api_token":"a","expires_at":"2999-01-01T00:00:00Z"}"#.to_owned()
+        } else if request.url.ends_with("/v5/vpn_token") {
+            r#"{"vpn_secret1":"b","vpn_secret2":"c","expires_at":"2999-01-01T00:00:00Z"}"#
+                .to_owned()
+        } else if request.url.contains("/vpninfo/servers/") {
+            r#"{"regions":[{"id":"se","name":"SE Stockholm","country":"SE","offline":false,
+                "servers":{"wg":[{"ip":"192.0.2.10","cn":"Server-1-0a"}]}}]}"#
+                .replace('\n', "")
+        } else {
+            assert!(request.url.starts_with("https://192.0.2.10:1337/addKey?"));
+            let n = self.registered.fetch_add(1, Ordering::SeqCst) + 1;
+            format!(
+                r#"{{"status":"OK","server_key":"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=",
+                    "server_port":1337,"peer_ip":"10.1.0.{n}","dns_servers":["10.0.0.243"]}}"#
+            )
+        };
+        Ok(ProviderResponse {
+            status: 200,
+            body: body.into_bytes(),
+        })
+    }
+}
+
+// PIA from the sign-in to a renewed proxy: no configuration is given, the
+// chosen region becomes a proxy, and a refresh gives it a new key. Nothing
+// typed to sign in, and no key, is in an answer.
+#[tokio::test]
+async fn a_pia_account_makes_proxies_and_renews_their_keys() {
+    let h = TestHarness::new_with_vpn_http(Arc::new(Pia::default())).await;
+    let link = |tunnel: &str| {
+        format!(
+            r#"mutation {{ linkVpnProviderAccount(input: {{
+                provider: PIA, {tunnel} signIn: {{ email: "p0000000", password: "typed" }}
+            }}) {{ status account {{ id label }} }} }}"#
+        )
+    };
+    let refused = h
+        .execute(&link(&format!(r#"tunnel: {{ privateKey: "{KEY}" }},"#)))
+        .await;
+    assert_has_errors(&refused);
+    let result = h.execute(&link("")).await;
+    assert_no_errors(&result);
+    let account = response_data(&result)["linkVpnProviderAccount"]["account"].clone();
+    assert_eq!(account["label"], "Private Internet Access");
+    let id = account["id"].as_u64().unwrap();
+
+    let result = h
+        .execute(&format!(
+            r#"{{ vpnProviderServers(accountId: {id}) {{ items {{ endpoint name country port }} }} }}"#
+        ))
+        .await;
+    assert_no_errors(&result);
+    assert_eq!(
+        response_data(&result)["vpnProviderServers"]["items"],
+        serde_json::json!([{ "endpoint": "se", "name": "SE Stockholm", "country": "Sweden", "port": 1337 }])
+    );
+
+    let result = h
+        .execute(&format!(
+            r#"mutation {{ createProxiesFromVpnServers(accountId: {id}, endpoints: ["se"]) {{
+                id name kind host port tunnelAddresses }} }}"#
+        ))
+        .await;
+    assert_no_errors(&result);
+    let proxy = response_data(&result)["createProxiesFromVpnServers"][0].clone();
+    assert_eq!(proxy["name"], "SE Stockholm");
+    assert_eq!(proxy["kind"], "WIRE_GUARD");
+    assert_eq!(proxy["host"], "192.0.2.10");
+    assert_eq!(proxy["tunnelAddresses"], serde_json::json!(["10.1.0.1/32"]));
+
+    let result = h
+        .execute(&format!(
+            r#"mutation {{ refreshVpnProviderAccount(accountId: {id}) {{ updatedProxyIds }} }}"#
+        ))
+        .await;
+    assert_no_errors(&result);
+    assert_eq!(
+        response_data(&result)["refreshVpnProviderAccount"]["updatedProxyIds"],
+        serde_json::json!([proxy["id"]])
+    );
+    let result = h.execute("{ proxyProfiles { tunnelAddresses } }").await;
+    assert_no_errors(&result);
+    assert_eq!(
+        response_data(&result)["proxyProfiles"],
+        serde_json::json!([{ "tunnelAddresses": ["10.1.0.2/32"] }])
+    );
 }

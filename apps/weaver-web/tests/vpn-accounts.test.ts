@@ -8,6 +8,7 @@ import {
   EMPTY_PICKER_FILTER,
   MAX_VPN_SERVERS_PER_CREATE,
   accountConfigProblems,
+  linkNeeds,
   pageRange,
   proxyOrigins,
   serverFilterInput,
@@ -73,6 +74,25 @@ test("an account configuration needs a well-formed private key and nothing of th
   assert.deepEqual(accountConfigProblems(bad), [
     { kind: "key", key: "PrivateKey" },
   ]);
+});
+
+test("the link form asks for a configuration or a sign-in as the provider needs them", () => {
+  assert.deepEqual(linkNeeds(undefined), {
+    configuration: true,
+    signIn: null,
+  });
+  assert.deepEqual(
+    linkNeeds({ signIn: "NONE", tunnelSource: "CONFIGURATION" }),
+    { configuration: true, signIn: null },
+  );
+  assert.deepEqual(
+    linkNeeds({ signIn: "EMAIL_PASSWORD", tunnelSource: "CONFIGURATION" }),
+    { configuration: true, signIn: "email" },
+  );
+  assert.deepEqual(
+    linkNeeds({ signIn: "USERNAME_PASSWORD", tunnelSource: "REGISTERED" }),
+    { configuration: false, signIn: "username" },
+  );
 });
 
 test("the filter sent names only what the provider supports and what is set", () => {

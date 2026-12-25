@@ -20,11 +20,15 @@ export type VpnProviderId =
   | "IVPN"
   | "MULLVAD"
   | "NORDVPN"
+  | "PIA"
   | "PROTONVPN"
   | "SURFSHARK"
   | "WINDSCRIBE";
 
-export type VpnSignInKind = "NONE" | "EMAIL_PASSWORD";
+export type VpnSignInKind = "NONE" | "EMAIL_PASSWORD" | "USERNAME_PASSWORD";
+
+/** Where a proxy's key comes from: the configuration pasted when linking, or one the daemon registers at the server. */
+export type VpnTunnelSource = "CONFIGURATION" | "REGISTERED";
 
 export type VpnServerFilterKind =
   | "COUNTRY"
@@ -74,8 +78,24 @@ export type VpnProvider = {
   id: VpnProviderId;
   name: string;
   signIn: VpnSignInKind;
+  tunnelSource: VpnTunnelSource;
   filters: VpnServerFilterKind[];
 };
+
+/** What the link form asks for. Until a provider is chosen it shows the configuration alone. */
+export function linkNeeds(
+  provider: Pick<VpnProvider, "signIn" | "tunnelSource"> | undefined,
+): { configuration: boolean; signIn: "email" | "username" | null } {
+  return {
+    configuration: provider?.tunnelSource !== "REGISTERED",
+    signIn:
+      provider?.signIn === "EMAIL_PASSWORD"
+        ? "email"
+        : provider?.signIn === "USERNAME_PASSWORD"
+          ? "username"
+          : null,
+  };
+}
 
 export type VpnAccountState = "LINKED" | "NEEDS_SIGN_IN";
 

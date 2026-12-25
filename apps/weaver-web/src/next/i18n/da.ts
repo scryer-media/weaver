@@ -3394,6 +3394,8 @@ export const nextDa: LocaleDictionary = {
     "Generér en WireGuard-konfiguration på din Mullvad-kontoside.",
   "next.vpn.providerHelp.NORDVPN":
     "Brug en NordLynx-konfiguration (WireGuard) med din private nøgle. En manglende adresse udfyldes.",
+  "next.vpn.providerHelp.PIA":
+    "Log ind med dit PIA-brugernavn og din adgangskode. Weaver registrerer sin egen WireGuard-nøgle for hver proxy og en ny, når kontoen opdateres.",
   "next.vpn.providerHelp.PROTONVPN":
     "Opret en WireGuard-konfiguration i din Proton VPN-konto, og log derefter ind, så Weaver kan læse serverlisten.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3409,6 +3411,10 @@ export const nextDa: LocaleDictionary = {
     "Kontoen skal først logge ind igen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Denne udbyder kræver kontoens e-mail og adgangskode.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Denne udbyder kræver en WireGuard-konfiguration fra kontoen.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Denne udbyder bruger ikke en WireGuard-konfiguration. Weaver registrerer sine egne nøgler.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Denne udbyder understøttes ikke.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Denne udbyder bruger ikke login.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":

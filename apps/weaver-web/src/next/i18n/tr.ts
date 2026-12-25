@@ -3404,6 +3404,8 @@ export const nextTr: LocaleDictionary = {
     "Mullvad hesap sayfanızda bir WireGuard yapılandırması oluşturun.",
   "next.vpn.providerHelp.NORDVPN":
     "Özel anahtarınızla bir NordLynx (WireGuard) yapılandırması kullanın. Eksik adres doldurulur.",
+  "next.vpn.providerHelp.PIA":
+    "PIA kullanıcı adınız ve parolanızla oturum açın. Weaver her proksi için kendi WireGuard anahtarını, hesap yenilendiğinde de yeni bir anahtar kaydeder.",
   "next.vpn.providerHelp.PROTONVPN":
     "Proton VPN hesabınızda bir WireGuard yapılandırması oluşturun, sonra Weaver'ın sunucu listesini okuyabilmesi için oturum açın.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3419,6 +3421,10 @@ export const nextTr: LocaleDictionary = {
     "Önce hesabın yeniden oturum açması gerekir.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Bu sağlayıcı hesabın e-postasını ve parolasını gerektirir.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Bu sağlayıcı, hesaptan bir WireGuard yapılandırması gerektirir.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Bu sağlayıcı WireGuard yapılandırması almaz. Weaver kendi anahtarlarını kaydeder.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Bu sağlayıcı desteklenmiyor.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Bu sağlayıcı oturum açma almaz.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":

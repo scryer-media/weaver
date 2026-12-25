@@ -41,6 +41,7 @@ weaver-torrent = { workspace = true }
 async-trait = "0.1"
 bytes = { workspace = true }
 chrono = { workspace = true }
+futures = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 hex = { workspace = true }
 http = { workspace = true }

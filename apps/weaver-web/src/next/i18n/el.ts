@@ -3516,6 +3516,8 @@ export const nextEl: LocaleDictionary = {
     "Δημιουργήστε μια διαμόρφωση WireGuard στη σελίδα του λογαριασμού σας στο Mullvad.",
   "next.vpn.providerHelp.NORDVPN":
     "Χρησιμοποιήστε μια διαμόρφωση NordLynx (WireGuard) με το ιδιωτικό σας κλειδί. Αν λείπει η διεύθυνση, συμπληρώνεται.",
+  "next.vpn.providerHelp.PIA":
+    "Συνδεθείτε με το όνομα χρήστη και τον κωδικό σας στο PIA. Το Weaver καταχωρίζει δικό του κλειδί WireGuard για κάθε proxy, και νέο όταν ανανεώνεται ο λογαριασμός.",
   "next.vpn.providerHelp.PROTONVPN":
     "Δημιουργήστε μια διαμόρφωση WireGuard στον λογαριασμό σας στο Proton VPN και έπειτα συνδεθείτε ώστε το Weaver να διαβάσει τη λίστα διακομιστών.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3532,6 +3534,10 @@ export const nextEl: LocaleDictionary = {
     "Ο λογαριασμός πρέπει πρώτα να συνδεθεί ξανά.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Αυτός ο πάροχος χρειάζεται το email και τον κωδικό πρόσβασης του λογαριασμού.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Αυτός ο πάροχος χρειάζεται μια διαμόρφωση WireGuard από τον λογαριασμό.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Αυτός ο πάροχος δεν δέχεται διαμόρφωση WireGuard. Το Weaver καταχωρίζει δικά του κλειδιά.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Αυτός ο πάροχος δεν υποστηρίζεται.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Αυτός ο πάροχος δεν δέχεται σύνδεση.",

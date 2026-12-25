@@ -3504,6 +3504,8 @@ export const nextRu: LocaleDictionary = {
     "Создайте конфигурацию WireGuard на странице своей учётной записи Mullvad.",
   "next.vpn.providerHelp.NORDVPN":
     "Используйте конфигурацию NordLynx (WireGuard) со своим закрытым ключом. Отсутствующий адрес будет подставлен.",
+  "next.vpn.providerHelp.PIA":
+    "Войдите с именем пользователя и паролем PIA. Weaver регистрирует собственный ключ WireGuard для каждого прокси, а при обновлении учётной записи — новый.",
   "next.vpn.providerHelp.PROTONVPN":
     "Создайте конфигурацию WireGuard в своей учётной записи Proton VPN, затем войдите, чтобы Weaver мог прочитать список серверов.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3519,6 +3521,10 @@ export const nextRu: LocaleDictionary = {
     "Сначала нужно снова войти в учётную запись.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Этому провайдеру нужны адрес эл. почты и пароль учётной записи.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Этому провайдеру нужна конфигурация WireGuard из учётной записи.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Этот провайдер не принимает конфигурацию WireGuard. Weaver регистрирует собственные ключи.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Этот провайдер не поддерживается.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Этот провайдер не требует входа.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":

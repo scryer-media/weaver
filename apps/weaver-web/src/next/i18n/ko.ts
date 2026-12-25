@@ -3354,6 +3354,8 @@ export const nextKo: LocaleDictionary = {
     "Mullvad 계정 페이지에서 WireGuard 구성을 생성하세요.",
   "next.vpn.providerHelp.NORDVPN":
     "개인 키가 포함된 NordLynx(WireGuard) 구성을 사용하세요. 주소가 없으면 채워집니다.",
+  "next.vpn.providerHelp.PIA":
+    "PIA 사용자 이름과 비밀번호로 로그인하세요. Weaver가 프록시마다 자체 WireGuard 키를 등록하고, 계정을 새로 고칠 때 새 키를 등록합니다.",
   "next.vpn.providerHelp.PROTONVPN":
     "Proton VPN 계정에서 WireGuard 구성을 만든 뒤 Weaver가 서버 목록을 읽을 수 있도록 로그인하세요.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3369,6 +3371,10 @@ export const nextKo: LocaleDictionary = {
     "이 계정은 먼저 다시 로그인해야 합니다.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "이 공급자는 계정의 이메일과 비밀번호가 필요합니다.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "이 공급자는 계정의 WireGuard 구성이 필요합니다.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "이 공급자는 WireGuard 구성을 받지 않습니다. Weaver가 자체 키를 등록합니다.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "지원하지 않는 공급자입니다.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "이 공급자는 로그인이 없습니다.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":

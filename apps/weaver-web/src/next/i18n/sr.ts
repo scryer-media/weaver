@@ -3442,6 +3442,8 @@ export const nextSr: LocaleDictionary = {
     "Направите WireGuard конфигурацију на страници свог Mullvad налога.",
   "next.vpn.providerHelp.NORDVPN":
     "Користите NordLynx (WireGuard) конфигурацију са својим приватним кључем. Адреса која недостаје се попуњава.",
+  "next.vpn.providerHelp.PIA":
+    "Пријавите се PIA корисничким именом и лозинком. Weaver региструје сопствени WireGuard кључ за сваки прокси, а нови када се налог освежи.",
   "next.vpn.providerHelp.PROTONVPN":
     "Направите WireGuard конфигурацију на свом Proton VPN налогу, а затим се пријавите да би Weaver могао да прочита листу сервера.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3457,6 +3459,10 @@ export const nextSr: LocaleDictionary = {
     "Прво се поново пријавите на налог.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Овом провајдеру су потребни е-пошта и лозинка налога.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Овом провајдеру је потребна WireGuard конфигурација са налога.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Овај провајдер не прима WireGuard конфигурацију. Weaver региструје сопствене кључеве.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Овај провајдер није подржан.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Овај провајдер нема пријаву.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":

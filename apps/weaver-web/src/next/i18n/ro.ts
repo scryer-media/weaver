@@ -3529,6 +3529,8 @@ export const nextRo: LocaleDictionary = {
     "Generați o configurație WireGuard pe pagina contului Mullvad.",
   "next.vpn.providerHelp.NORDVPN":
     "Folosiți o configurație NordLynx (WireGuard) cu cheia dvs. privată. O adresă lipsă este completată.",
+  "next.vpn.providerHelp.PIA":
+    "Autentificați-vă cu numele de utilizator și parola PIA. Weaver înregistrează o cheie WireGuard proprie pentru fiecare proxy și una nouă când contul este reîmprospătat.",
   "next.vpn.providerHelp.PROTONVPN":
     "Creați o configurație WireGuard în contul Proton VPN, apoi autentificați-vă pentru ca Weaver să poată citi lista de servere.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3544,6 +3546,10 @@ export const nextRo: LocaleDictionary = {
     "Contul trebuie mai întâi să se autentifice din nou.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Acest furnizor are nevoie de e-mailul și parola contului.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Acest furnizor are nevoie de o configurație WireGuard din cont.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Acest furnizor nu acceptă o configurație WireGuard. Weaver își înregistrează propriile chei.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Acest furnizor nu este acceptat.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Acest furnizor nu folosește autentificare.",

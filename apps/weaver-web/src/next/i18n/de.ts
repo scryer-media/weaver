@@ -3498,6 +3498,8 @@ export const nextDe: LocaleDictionary = {
     "Erstellen Sie eine WireGuard-Konfiguration auf Ihrer Mullvad-Kontoseite.",
   "next.vpn.providerHelp.NORDVPN":
     "Verwenden Sie eine NordLynx-(WireGuard-)Konfiguration mit Ihrem privaten Schlüssel. Eine fehlende Adresse wird ergänzt.",
+  "next.vpn.providerHelp.PIA":
+    "Melden Sie sich mit Ihrem PIA-Benutzernamen und Passwort an. Weaver registriert für jeden Proxy einen eigenen WireGuard-Schlüssel und beim Aktualisieren des Kontos einen neuen.",
   "next.vpn.providerHelp.PROTONVPN":
     "Erstellen Sie eine WireGuard-Konfiguration in Ihrem Proton-VPN-Konto und melden Sie sich dann an, damit Weaver die Serverliste lesen kann.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3514,6 +3516,10 @@ export const nextDe: LocaleDictionary = {
     "Das Konto muss sich zuerst erneut anmelden.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Dieser Anbieter benötigt E-Mail und Passwort des Kontos.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Dieser Anbieter benötigt eine WireGuard-Konfiguration aus dem Konto.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Dieser Anbieter nimmt keine WireGuard-Konfiguration an. Weaver registriert eigene Schlüssel.",
   "next.refusal.VPN_PROVIDER_UNKNOWN":
     "Dieser Anbieter wird nicht unterstützt.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":

@@ -3208,6 +3208,8 @@ export const nextZhTw: LocaleDictionary = {
     "請在您的 Mullvad 帳戶頁面產生 WireGuard 設定。",
   "next.vpn.providerHelp.NORDVPN":
     "請使用含有您私密金鑰的 NordLynx（WireGuard）設定。缺少的位址會自動補上。",
+  "next.vpn.providerHelp.PIA":
+    "請使用您的 PIA 使用者名稱與密碼登入。Weaver 會為每個代理伺服器註冊專屬的 WireGuard 金鑰，並在重新整理帳戶時註冊新金鑰。",
   "next.vpn.providerHelp.PROTONVPN":
     "請在您的 Proton VPN 帳戶中建立 WireGuard 設定，然後登入，讓 Weaver 能讀取伺服器清單。",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3221,6 +3223,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "此帳戶必須先重新登入。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "此供應商需要帳戶的電子郵件與密碼。",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "此供應商需要帳戶中的 WireGuard 設定。",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "此供應商不接受 WireGuard 設定。Weaver 會註冊自己的金鑰。",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "不支援此供應商。",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "此供應商不需要登入。",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":

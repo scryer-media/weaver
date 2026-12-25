@@ -3468,6 +3468,8 @@ export const nextIt: LocaleDictionary = {
     "Genera una configurazione WireGuard nella pagina del tuo account Mullvad.",
   "next.vpn.providerHelp.NORDVPN":
     "Usa una configurazione NordLynx (WireGuard) con la tua chiave privata. Un indirizzo mancante viene completato.",
+  "next.vpn.providerHelp.PIA":
+    "Accedi con il nome utente e la password di PIA. Weaver registra una propria chiave WireGuard per ogni proxy, e una nuova quando l'account viene aggiornato.",
   "next.vpn.providerHelp.PROTONVPN":
     "Crea una configurazione WireGuard nel tuo account Proton VPN, poi accedi perché Weaver possa leggere l'elenco dei server.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3484,6 +3486,10 @@ export const nextIt: LocaleDictionary = {
     "L'account deve prima accedere di nuovo.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Questo provider richiede email e password dell'account.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Questo provider richiede una configurazione WireGuard dell'account.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Questo provider non accetta una configurazione WireGuard. Weaver registra le proprie chiavi.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Questo provider non è supportato.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Questo provider non prevede un accesso.",

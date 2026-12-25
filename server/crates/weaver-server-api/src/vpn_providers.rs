@@ -16,9 +16,9 @@ use weaver_server_core::Database;
 use weaver_server_core::proxies::NetworkRefusal;
 use weaver_server_core::vpn_accounts::{
     self as vpn, AccountTunnel, BuiltinProvider, ProviderDescriptor, ProviderServer, ServerFilter,
-    ServerFilterKind, SignInKind, SignInRequest, SignInStep, VerificationAnswer, VpnAccount,
-    VpnAccountState, VpnAccountsService, VpnProviderRefusal, VpnProvidersPersistenceQueries,
-    persistence::ServerAttribute,
+    ServerFilterKind, SignInKind, SignInRequest, SignInStep, TunnelSource, VerificationAnswer,
+    VpnAccount, VpnAccountState, VpnAccountsService, VpnProviderRefusal,
+    VpnProvidersPersistenceQueries, persistence::ServerAttribute,
 };
 
 // The providers Weaver ships, by their stable ids.
@@ -34,6 +34,8 @@ pub enum VpnProviderId {
     Mullvad,
     #[graphql(name = "NORDVPN")]
     NordVpn,
+    #[graphql(name = "PIA")]
+    Pia,
     #[graphql(name = "PROTONVPN")]
     ProtonVpn,
     #[graphql(name = "SURFSHARK")]
@@ -49,6 +51,7 @@ impl From<VpnProviderId> for BuiltinProvider {
             VpnProviderId::Ivpn => Self::Ivpn,
             VpnProviderId::Mullvad => Self::Mullvad,
             VpnProviderId::NordVpn => Self::NordVpn,
+            VpnProviderId::Pia => Self::Pia,
             VpnProviderId::ProtonVpn => Self::ProtonVpn,
             VpnProviderId::Surfshark => Self::Surfshark,
             VpnProviderId::Windscribe => Self::Windscribe,
@@ -63,6 +66,7 @@ impl From<BuiltinProvider> for VpnProviderId {
             BuiltinProvider::Ivpn => Self::Ivpn,
             BuiltinProvider::Mullvad => Self::Mullvad,
             BuiltinProvider::NordVpn => Self::NordVpn,
+            BuiltinProvider::Pia => Self::Pia,
             BuiltinProvider::ProtonVpn => Self::ProtonVpn,
             BuiltinProvider::Surfshark => Self::Surfshark,
             BuiltinProvider::Windscribe => Self::Windscribe,
@@ -75,19 +79,40 @@ impl VpnProviderId {
     }
 }
 
-// What linking an account asks of the operator besides the pasted
-// configuration.
+// What an account signs in to its provider with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 pub enum VpnSignInKind {
     None,
     // An email and password, and a two-factor code when the account has one.
     EmailPassword,
+    // A username the provider issued, and a password.
+    UsernamePassword,
 }
 impl From<SignInKind> for VpnSignInKind {
     fn from(v: SignInKind) -> Self {
         match v {
             SignInKind::None => Self::None,
             SignInKind::EmailPassword => Self::EmailPassword,
+            SignInKind::UsernamePassword => Self::UsernamePassword,
+        }
+    }
+}
+
+// Where the key and addresses of a proxy made from a provider's server come
+// from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum VpnTunnelSource {
+    // The WireGuard configuration given when linking.
+    Configuration,
+    // The server: Weaver registers a key of its own for each proxy, and a
+    // new one when the account refreshes.
+    Registered,
+}
+impl From<TunnelSource> for VpnTunnelSource {
+    fn from(v: TunnelSource) -> Self {
+        match v {
+            TunnelSource::Configuration => Self::Configuration,
+            TunnelSource::Registered => Self::Registered,
         }
     }
 }
@@ -170,6 +195,7 @@ pub struct VpnProvider {
     pub id: VpnProviderId,
     pub name: String,
     pub sign_in: VpnSignInKind,
+    pub tunnel_source: VpnTunnelSource,
     pub filters: Vec<VpnServerFilterKind>,
     /// The WireGuard port a server's proxy dials.
     pub default_port: u16,
@@ -211,7 +237,9 @@ fn require_account_gql(account: VpnAccount) -> Result<VpnProviderAccountGql> {
 #[derive(Clone, Debug, SimpleObject)]
 pub struct VpnServer {
     /// What a proxy made from the server dials: its IPv4 address, or its
-    /// hostname where the provider lists no address. Unique in its account.
+    /// hostname where the provider lists no address. For a provider whose
+    /// tunnel source is REGISTERED it is the id of a region, and the proxy
+    /// dials the server of it that took the key. Unique in its account.
     pub endpoint: String,
     pub hostname: String,
     pub name: String,
@@ -395,6 +423,7 @@ impl VpnTunnelInput {
 // this one attempt and never stored.
 #[derive(InputObject)]
 pub struct VpnSignInInput {
+    /// The username, where the provider's sign-in is USERNAME_PASSWORD.
     pub email: Option<String>,
     pub password: Option<String>,
     /// The six-digit two-factor code, when the provider asked for one.
@@ -435,7 +464,9 @@ pub struct LinkVpnProviderAccountInput {
     pub provider: VpnProviderId,
     /// Defaults to the provider's name.
     pub label: Option<String>,
-    pub tunnel: VpnTunnelInput,
+    /// Required by, and only taken for, a provider whose tunnel source is
+    /// CONFIGURATION.
+    pub tunnel: Option<VpnTunnelInput>,
     /// Required by, and only taken for, a provider with a sign-in.
     pub sign_in: Option<VpnSignInInput>,
 }
@@ -490,7 +521,8 @@ pub struct VpnRefreshResult {
     pub account: VpnProviderAccountGql,
     /// Whether the stored list changed.
     pub changed: bool,
-    /// The proxies saved again because their server moved or changed key.
+    /// The proxies saved again because their server moved or changed key, or
+    /// because they were given a new key of their own.
     pub updated_proxy_ids: Vec<u32>,
 }
 
@@ -506,6 +538,7 @@ fn descriptor_gql(descriptor: &ProviderDescriptor) -> Option<VpnProvider> {
         id: VpnProviderId::from_id(descriptor.id)?,
         name: descriptor.name.to_owned(),
         sign_in: descriptor.sign_in.into(),
+        tunnel_source: descriptor.tunnel.into(),
         filters: descriptor.filters.iter().map(|k| (*k).into()).collect(),
         default_port: descriptor.wireguard.port,
     })
@@ -686,7 +719,7 @@ impl VpnProvidersMutation {
     ) -> Result<VpnSignInResult> {
         let service = service(ctx)?;
         let provider = BuiltinProvider::from(input.provider).id();
-        let tunnel = input.tunnel.tunnel()?;
+        let tunnel = input.tunnel.map(VpnTunnelInput::tunnel).transpose()?;
         let sign_in = input.sign_in.map(VpnSignInInput::request).transpose()?;
         let label = input.label.unwrap_or_default();
         let step = service
@@ -713,7 +746,8 @@ impl VpnProvidersMutation {
         sign_in_result(step)
     }
 
-    /// Reads an account's list again now.
+    /// Reads an account's list again now, and gives each of its proxies a new
+    /// key where the provider's tunnel source is REGISTERED.
     #[graphql(guard = "AdminGuard")]
     async fn refresh_vpn_provider_account(
         &self,

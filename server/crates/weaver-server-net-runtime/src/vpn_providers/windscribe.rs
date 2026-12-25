@@ -6,8 +6,8 @@
 
 use super::{
     LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer, ServerFilterKind,
-    SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server,
-    bounded, decode_json, fetch_list, finish_list, parse_off_runtime,
+    SessionBlob, SignInKind, TunnelSource, VpnProvider, VpnProviderRefusal, WireGuardDefaults,
+    base_server, bounded, decode_json, fetch_list, finish_list, parse_off_runtime,
 };
 use serde::Deserialize;
 use std::net::Ipv4Addr;
@@ -16,6 +16,7 @@ pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     id: "windscribe",
     name: "Windscribe",
     sign_in: SignInKind::None,
+    tunnel: TunnelSource::Configuration,
     filters: &[
         ServerFilterKind::Region,
         ServerFilterKind::City,

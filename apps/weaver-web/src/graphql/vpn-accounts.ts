@@ -10,6 +10,7 @@ export const VPN_PROVIDERS_QUERY = gql`
       id
       name
       signIn
+      tunnelSource
       filters
     }
   }
