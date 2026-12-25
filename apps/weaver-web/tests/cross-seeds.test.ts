@@ -5,17 +5,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  categoryNumbers,
   crossSeedAddedText,
   crossSeedOriginKey,
   crossSeedRefusalText,
+  crossSeedSearchRouteKey,
   crossSeedStateKey,
-  indexerTestText,
+  searchSourceFaultText,
+  searchSourceRefusalText,
+  searchSourceTestText,
   snatchDecisionKey,
   type CrossSeedOrigin,
   type CrossSeedRefusal,
   type CrossSeedRefusalCode,
   type CrossSeedRefusalReason,
+  type CrossSeedSearchRoute,
+  type CrossSeedSearchSourceStatus,
   type SnatchDecision,
 } from "../src/lib/cross-seeds.ts";
 import { formatSize } from "../src/next/data/format.ts";
@@ -140,6 +144,14 @@ test("one added says what is left of it, and whether it waits", () => {
     "Added as a cross-seed of #7",
   );
   assert.equal(
+    crossSeedAddedText(t, formatSize, {
+      ...added,
+      start: "CHECKS",
+      bytesLeft: 0,
+    }),
+    "Added as a cross-seed of #7 · seeds once checked",
+  );
+  assert.equal(
     crossSeedAddedText(t, formatSize, { ...added, start: "DOWNLOADS" }),
     "Added as a cross-seed of #7 · 2.0 KB left, downloads once checked",
   );
@@ -155,29 +167,84 @@ test("a listed cross-seed's state is named as the queue names it", () => {
   assert.equal(crossSeedStateKey("FILES_MISSING"), "next.torrent.filesMissing");
 });
 
-test("a test of an indexer reads as what it found and until when it is left alone", () => {
-  const said = { httpStatus: null, snoozedUntil: null };
+test("a test of a source reads as what it found and until when it is left alone", () => {
+  const said = { items: null, httpStatus: null, snoozedUntil: null };
   const at = (time: string) => `<${time}>`;
-  assert.equal(indexerTestText(t, at, { ...said, status: "OK" }), "Answers");
   assert.equal(
-    indexerTestText(t, at, { ...said, status: "HTTP_ERROR", httpStatus: 502 }),
+    searchSourceTestText(t, at, { ...said, status: "OK", items: 3 }),
+    "Answers · Results: 3",
+  );
+  assert.equal(
+    searchSourceTestText(t, at, {
+      ...said,
+      status: "HTTP_ERROR",
+      httpStatus: 502,
+    }),
     "HTTP 502",
   );
   assert.equal(
-    indexerTestText(t, at, {
+    searchSourceTestText(t, at, {
       ...said,
       status: "RATE_LIMITED",
       snoozedUntil: "9",
     }),
     "Too many requests · Paused until <9>",
   );
+  for (const status of served("CrossSeedSearchSourceStatus")) {
+    const text = searchSourceTestText(t, at, {
+      ...said,
+      status: status as CrossSeedSearchSourceStatus,
+    });
+    assert.ok(!text.includes("next.") && !text.includes("undefined"), status);
+  }
+  assert.equal(
+    searchSourceTestText(t, at, { ...said, status: "SECRET_MISSING" }),
+    "No secret for {key}",
+  );
 });
 
-test("the categories typed are numbers, or nothing is sent", () => {
-  assert.deepEqual(categoryNumbers(""), []);
-  assert.deepEqual(categoryNumbers(" 2000, 5030,"), [2000, 5030]);
-  assert.equal(categoryNumbers("2000, tv"), null);
-  assert.equal(categoryNumbers("-1"), null);
+test("a source's last fault reads as what it was and when", () => {
+  const at = (time: string) => `<${time}>`;
+  assert.equal(
+    searchSourceFaultText(t, at, {
+      status: "HTTP_ERROR",
+      httpStatus: 502,
+      at: "9",
+    }),
+    "HTTP 502 · <9>",
+  );
+  assert.equal(
+    searchSourceFaultText(t, at, {
+      status: "UNREAD",
+      httpStatus: null,
+      at: "9",
+    }),
+    "Answer could not be read · <9>",
+  );
+});
+
+test("every state of the search route has a text", () => {
+  const en = nextEn as Record<string, string>;
+  for (const route of served("CrossSeedSearchRoute")) {
+    const key = crossSeedSearchRouteKey(route as CrossSeedSearchRoute);
+    assert.ok(en[key], route);
+  }
+});
+
+test("a source not saved says why by its reason, and else by its code", () => {
+  const refused = (extensions: Record<string, unknown>) =>
+    searchSourceRefusalText(t, {
+      message: "the daemon's",
+      graphQLErrors: [{ message: "the daemon's own words", extensions }],
+    });
+  assert.equal(
+    refused({ code: "INVALID_INPUT", reason: "QUERY_MISSING" }),
+    "The request does not hold {query}",
+  );
+  assert.equal(
+    refused({ code: "INVALID_INPUT", reason: "toString" }),
+    "the daemon's own words",
+  );
 });
 
 test("the queue and history are read in the category a job is stored in", () => {

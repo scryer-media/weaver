@@ -980,9 +980,12 @@ pub struct TorrentConfig {
     // How the files of a torrent made from one held here are matched to that
     // one's, when what asked for it does not say.
     pub cross_seed_match: CrossSeedMatch,
-    // Whether the indexers are searched for cross-seeds of the torrents held
+    // Whether the search sources are searched for cross-seeds of the torrents held
     // here.
     pub cross_seed_search: bool,
+    // Whether a torrent made from one held here has every piece checked before
+    // it seeds, also when it lacks nothing.
+    pub cross_seed_full_check: bool,
 }
 
 impl TorrentConfig {
@@ -1174,6 +1177,7 @@ impl Default for TorrentConfig {
             slow_inactive_secs: 60,
             cross_seed_match: CrossSeedMatch::default(),
             cross_seed_search: false,
+            cross_seed_full_check: false,
         }
     }
 }

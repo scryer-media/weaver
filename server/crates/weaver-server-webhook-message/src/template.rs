@@ -318,7 +318,7 @@ enum Flow<'v> {
 impl Token {
     fn check_escape(&self, escape: Escape) -> Result<(), TemplateError> {
         match (self.json_list, escape) {
-            (Some(offset), Escape::None | Escape::Url) => {
+            (Some(offset), Escape::None | Escape::Url | Escape::Xml) => {
                 Err(TemplateError::JsonListOutsideJson { offset })
             }
             (Some(_), Escape::Json) | (None, _) => Ok(()),

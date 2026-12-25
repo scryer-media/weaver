@@ -1,6 +1,6 @@
 #!/bin/sh
-# Set a news server's or SMB share's username or password, an indexer's API key
-# (apiKey), or a webhook's address, password, signingSecret or header:<Name>, in
+# Set a news server's or SMB share's username or password, a search source's
+# secret, or a webhook's address, password, signingSecret or header:<Name>, in
 # a variables file
 # ({"input": {...}}) without the value passing through the command line or
 # stdout.
@@ -26,9 +26,9 @@ mode=${4:?missing --file or --env}
 src=${5:?missing secret source}
 
 case "$field" in
-  username | password | apiKey | address | signingSecret | header:?*) ;;
+  username | password | secret | address | signingSecret | header:?*) ;;
   *)
-    echo "field must be username, password, apiKey, address, signingSecret or header:<Name>" >&2
+    echo "field must be username, password, secret, address, signingSecret or header:<Name>" >&2
     exit 2
     ;;
 esac

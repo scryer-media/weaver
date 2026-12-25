@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useState } from "react";
-import { Navigate } from "react-router";
+import { Link, Navigate } from "react-router";
 import { useQuery } from "urql";
 import { CROSS_SEED_SNATCHES_QUERY } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -129,11 +129,31 @@ function CrossSeedActivity() {
                   {origin}
                 </span>
                 <span className="flex min-w-0 flex-col text-wv-fg">
-                  <span className="truncate">
-                    {item.decision === null
-                      ? EM_DASH
-                      : t(snatchDecisionKey(item.decision))}
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="truncate">
+                      {item.decision === null
+                        ? EM_DASH
+                        : t(snatchDecisionKey(item.decision))}
+                    </span>
+                    {item.madeJobId === null ? null : (
+                      <Link
+                        to={`/jobs/${item.madeJobId}`}
+                        aria-label={`${t("next.protocol.torrent")} #${item.madeJobId}`}
+                        className="flex-none text-wv-accent hover:underline"
+                      >
+                        #{item.madeJobId}
+                      </Link>
+                    )}
                   </span>
+                  {item.nextAttemptAt === null ? null : (
+                    <span className="truncate text-[11.5px] text-wv-muted">
+                      {t("next.crossSeed.nextAttempt", {
+                        time: formatDate(
+                          normalizeGraphqlTimestamp(item.nextAttemptAt),
+                        ),
+                      })}
+                    </span>
+                  )}
                   <span className="truncate text-[11.5px] text-wv-muted sm:hidden">
                     {[origin, state, attempts].join(" · ")}
                   </span>

@@ -6,7 +6,7 @@ pub use persistence::RssPersistenceQueries;
 pub use queries::RssInternalQueries;
 pub use queries::RssQueries;
 pub(crate) use queries::ScheduleCache;
-pub use weaver_server_net_runtime::rss::{model, persistence, torznab};
+pub use weaver_server_net_runtime::rss::{model, persistence, search_feed, search_request};
 use weaver_server_rss::rss::queries;
 use weaver_server_rss::rss::record;
 pub mod repository;

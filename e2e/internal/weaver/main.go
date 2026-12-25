@@ -449,10 +449,10 @@ func printUsage(w io.Writer) {
 Commands:
   doctor                Check the container engine and Compose provider this harness will use
   compose <args>        Run "compose <args>" here through the resolved container engine
-  seed <fixture-dir>    Post fixture via Nyuu, register NZB with indexer
+  seed <fixture-dir>    Post fixture via Nyuu, register its NZB with the mock site
   seed-all              Seed all fixtures from testdata/
   functional            Run functional full-suite phases with the dashboard
-  verify                STAT articles in NNTP server, search indexer
+  verify                STAT articles in NNTP server, search the mock site
   status                Check health of all e2e services
   scenarios             List all available test scenarios
   full                  Run all required functional, chaos, restart, product-behavior, and filesystem gates

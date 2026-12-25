@@ -233,9 +233,9 @@ impl CrossSeedAsker {
         }
     }
 
-    pub const fn indexer(id: u32) -> Self {
+    pub const fn search(id: u32) -> Self {
         Self {
-            origin: CrossSeedOrigin::Indexer,
+            origin: CrossSeedOrigin::Search,
             id: Some(id),
             item: None,
         }

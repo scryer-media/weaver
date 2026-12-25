@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// An item a `Match` rule takes, or an indexer gives for a torrent held here,
+// An item a `Match` rule takes, or a source gives for a torrent held here,
 // or another program announces: its .torrent is fetched once and handed to
 // the torrents to be a cross-seed of one held here, or nothing. No text here
 // carries the item's link or guid: either may hold a passkey.
@@ -13,7 +13,9 @@ use reqwest::StatusCode;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 
-use super::searching::{IndexerFault, rung};
+use super::holding::settled;
+use super::owned::owned;
+use super::searching::{SEARCHED_FOR_SECS, SearchSourceFault, rung};
 use super::service::{ItemFault, NotAdded, RequestFault, RssService};
 use crate::ingest::{Kind, TorrentFetchError, classify};
 use crate::jobs::JobId;
@@ -28,8 +30,8 @@ use crate::torrents::cross_seed::Reached;
 use crate::torrents::file_index::TorrentFileIndexQueries;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
-    CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, Snatch, SnatchDecision, SnatchKey, SnatchState,
-    UndecidedFrom,
+    CrossSeedSnatches, Jitter, KeptMetainfo, MAX_TORRENT_FILE_BYTES, Skip, Snatch, SnatchDecision,
+    SnatchKey, SnatchState, UndecidedFrom,
 };
 use crate::{Database, RssFeedRow, StateError};
 
@@ -40,8 +42,9 @@ const DAY_SECS: i64 = 24 * HOUR_SECS;
 const UNDECIDED_PAGE: usize = 100;
 
 /// How long an item nothing came of yet waits to be looked at again, by how
-/// often it was: the last of them each time after.
-pub(super) const WAITS_SECS: [i64; 4] = [15 * 60, HOUR_SECS, 6 * HOUR_SECS, DAY_SECS];
+/// often it was, but for its jitter; and each time after those.
+pub(super) const WAITS_SECS: [i64; 3] = [15 * 60, HOUR_SECS, 6 * HOUR_SECS];
+pub(super) const LAST_WAIT_SECS: i64 = DAY_SECS;
 
 /// The items remembered one by one while they wait. Those past it are all
 /// looked at again together.
@@ -52,8 +55,27 @@ const OVER_EVERY_SECS: i64 = 15 * 60;
 
 /// The wait after `tries` that came to nothing.
 pub(super) fn wait_after(tries: u32) -> i64 {
-    let last = WAITS_SECS.len() - 1;
-    WAITS_SECS[usize::try_from(tries).map_or(last, |tries| tries.min(last))]
+    let wait = usize::try_from(tries)
+        .ok()
+        .and_then(|tries| WAITS_SECS.get(tries));
+    wait.copied().unwrap_or(LAST_WAIT_SECS)
+}
+
+// When an item first looked at at `first_at` is looked at again after `now`,
+// each wait counted from the one before; None once it was long enough.
+fn next_look(first_at: i64, now: i64, jitter: Jitter) -> Option<i64> {
+    let mut at = first_at.min(now);
+    let over = at.saturating_add(SEARCHED_FOR_SECS);
+    let mut tries = 0;
+    while at < over {
+        let wait = wait_after(tries);
+        if at.saturating_add(wait) > now {
+            return Some(at.saturating_add(jitter.on(wait))).filter(|next| *next <= over);
+        }
+        at = at.saturating_add(wait);
+        tries += 1;
+    }
+    None
 }
 
 // What the worker that makes cross-seeds of matched items goes by. The items
@@ -172,7 +194,7 @@ impl Waiting {
     }
 
     // Nothing came of `key` yet, which waits for `on`.
-    fn put_off(&mut self, key: SnatchKey, at: i64, now: Instant, why: Later) {
+    fn put_off(&mut self, key: SnatchKey, at: i64, now: Instant, why: Later, jitter: Jitter) {
         let missed = why.seen != self.came;
         let was = self.held.get(&key).map(|held| held.tries);
         if was.is_none() && self.held.len() >= MOST_HELD {
@@ -191,7 +213,7 @@ impl Waiting {
             due: if missed {
                 now
             } else {
-                now + secs(wait_after(tries))
+                now + secs(jitter.on(wait_after(tries)))
             },
             on: why.on,
             on_shared: why.on_shared,
@@ -331,7 +353,9 @@ pub enum FetchFault {
     Status(StatusCode),
     Broken(BodyError),
     Torrent(TorrentFetchError),
-    Indexer(IndexerFault),
+    Search(SearchSourceFault),
+    /// It was fetched, and could not be stored.
+    Unkept(StateError),
 }
 
 impl FetchFault {
@@ -342,8 +366,10 @@ impl FetchFault {
             Self::NoRoute | Self::Refused(_) => true,
             Self::Transport(failure) => failure.never_left(),
             Self::Torrent(error) => error.never_left(),
-            // An indexer's says so itself: see `Unanswered`.
-            Self::Url | Self::Status(_) | Self::Broken(_) | Self::Indexer(_) => false,
+            // A source's says so itself: see `Unanswered`.
+            Self::Url | Self::Status(_) | Self::Broken(_) | Self::Search(_) | Self::Unkept(_) => {
+                false
+            }
         }
     }
 }
@@ -368,7 +394,8 @@ impl std::fmt::Display for FetchFault {
             Self::Status(status) => write!(f, "HTTP {status}"),
             Self::Broken(error) => error.fmt(f),
             Self::Torrent(error) => error.fmt(f),
-            Self::Indexer(fault) => fault.fmt(f),
+            Self::Search(fault) => fault.fmt(f),
+            Self::Unkept(error) => write!(f, "it could not be stored: {error}"),
         }
     }
 }
@@ -376,7 +403,7 @@ impl std::fmt::Display for FetchFault {
 /// What came of a link instead of its bytes.
 #[derive(Debug)]
 pub(super) enum BodyFailure {
-    /// Nothing was sent, or the indexer asked to be left alone: it counts as
+    /// Nothing was sent, or the source asked to be left alone: it counts as
     /// no request.
     Unsent(FetchFault),
     /// The request got no .torrent, and another may.
@@ -408,7 +435,8 @@ pub enum Unmatched {
     TooLarge(BodyError),
     NoSizeAlike,
     AskedBefore,
-    /// Its last fetch failed, and the wait for the next is not over.
+    /// It waits to be asked for again, or to be looked at again, or is being
+    /// fetched.
     NotYet,
     /// The fetch never left: it is made again, and was not counted.
     Unsent(FetchFault),
@@ -470,13 +498,13 @@ impl From<Unmatched> for NotAdded {
             | Unmatched::NotATorrent
             | Unmatched::TooLarge(_)
             | Unmatched::NoSizeAlike
-            | Unmatched::AskedBefore => Self::Ignored(ItemFault::Unmatched(why)),
+            | Unmatched::AskedBefore => Self::Ignored(Box::new(ItemFault::Unmatched(why))),
             Unmatched::NotYet => Self::NotYet,
             Unmatched::Unsent(_) | Unmatched::Unfetched { .. } => {
-                Self::Unfetched(ItemFault::Unmatched(why))
+                Self::Unfetched(Box::new(ItemFault::Unmatched(why)))
             }
             Unmatched::Cancelled | Unmatched::GaveUp(_) | Unmatched::Store(_) => {
-                Self::Failed(ItemFault::Unmatched(why))
+                Self::Failed(Box::new(ItemFault::Unmatched(why)))
             }
         }
     }
@@ -502,19 +530,32 @@ impl RssService {
             origin_id: feed.id,
             guid_hash: guid_hash(&item.item_id),
         };
+        // Held until what came of it is written.
+        let Some(_held) = self.inner.held.take(key) else {
+            return Err(Unmatched::NotYet);
+        };
         let now = self.now();
         let (url, size) = match fetchable(item) {
             Ok((url, size)) => (url.to_owned(), size),
             Err(no) => {
-                self.ask(move |db| db.skip_snatch(key, no.decision(), now))
-                    .await?;
+                let skip = Skip {
+                    decision: no.decision(),
+                    at: now,
+                    next: None,
+                };
+                self.ask(move |db| db.skip_snatch(key, skip, now)).await?;
                 return Err(no.into());
             }
         };
-        match self.ask(move |db| turn_of(db, key, size, now)).await? {
+        let jitter = self.jitter();
+        match self
+            .ask(move |db| turn_of(db, key, size, now, jitter))
+            .await?
+        {
             Turn::Fetch => {
-                // Cut short, the row stays as being fetched: the tracker may
-                // have served it.
+                // Cut short, the row stays as being fetched, and is one of a
+                // fetch that failed once it is looked at again: the tracker
+                // may have served it.
                 let fetched = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err(Unmatched::Cancelled),
@@ -539,11 +580,20 @@ impl RssService {
         key: SnatchKey,
         fetched: Result<Vec<u8>, BodyFailure>,
     ) -> Result<(), Unmatched> {
-        let now = self.now();
+        let (now, jitter) = (self.now(), self.jitter());
+        // One that may be fetched again.
+        let failed = async |fault| match self.ask(move |db| db.fail_snatch(key, now, jitter)).await
+        {
+            Ok(Some(next_at)) => Unmatched::Unfetched { fault, next_at },
+            Ok(None) => Unmatched::GaveUp(fault),
+            Err(error) => Unmatched::Store(error),
+        };
         let (decision, why) = match fetched {
             Ok(body) if classify(&body) == Kind::Metainfo => {
-                self.ask(move |db| db.keep_snatch(key, &body, now)).await?;
-                return Ok(());
+                return match self.ask(move |db| db.keep_snatch(key, &body, now)).await {
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(failed(FetchFault::Unkept(error)).await),
+                };
             }
             Ok(_) => (SnatchDecision::NotATorrent, Unmatched::NotATorrent),
             Err(BodyFailure::TooLarge(error)) => {
@@ -553,13 +603,7 @@ impl RssService {
                 self.ask(move |db| db.unsent_snatch(key, now)).await?;
                 return Err(Unmatched::Unsent(fault));
             }
-            Err(BodyFailure::Failed(fault)) => {
-                let next = self.ask(move |db| db.fail_snatch(key, now)).await?;
-                return Err(match next {
-                    Some(next_at) => Unmatched::Unfetched { fault, next_at },
-                    None => Unmatched::GaveUp(fault),
-                });
-            }
+            Err(BodyFailure::Failed(fault)) => return Err(failed(fault).await),
         };
         self.ask(move |db| db.decide_snatch(key, decision, None))
             .await?;
@@ -626,7 +670,8 @@ impl RssService {
     // those that wait once what they wait for is there or their time is.
     pub(super) async fn run_matched_worker(&self) {
         // Heard from before the first look, so that nothing one waits for is
-        // missed.
+        // missed. One begun again goes through all there are.
+        self.inner.matched.undecided().add(i64::MIN);
         let (mut ready, mut taking) = (None, None);
         let mut pruned_at = None;
         loop {
@@ -700,7 +745,7 @@ impl RssService {
                 Ok(page) => page,
                 Err(error) => {
                     tracing::warn!(%error, "the items fetched to be matched could not be read");
-                    let due = Instant::now() + secs(WAITS_SECS[0]);
+                    let due = Instant::now() + secs(self.jitter().on(wait_after(0)));
                     let mut undecided = self.inner.matched.undecided();
                     undecided.over = Some(
                         undecided
@@ -739,8 +784,7 @@ impl RssService {
         let service = self.clone();
         // A task of its own: one that panics costs its item alone.
         let decided =
-            tokio::spawn(async move { service.decide(key, reached.unwrap_or_default()).await })
-                .await;
+            owned(async move { service.decide(key, reached.unwrap_or_default()).await }).await;
         let (origin, origin_id) = (key.origin.code(), key.origin_id);
         let later = match decided {
             Ok(Ok(())) => {
@@ -771,18 +815,30 @@ impl RssService {
             }
         };
         let (now, later) = (Instant::now(), Later { seen, ..later });
-        self.inner.matched.undecided().put_off(key, at, now, later);
+        let jitter = self.jitter();
+        self.inner
+            .matched
+            .undecided()
+            .put_off(key, at, now, later, jitter);
         true
     }
 
     async fn decide(&self, key: SnatchKey, reached: Reached) -> Result<(), Undecided> {
-        // Pruned, or gone with what gave it.
-        let Some(metainfo) = self
+        let kept = self
             .ask(move |db| db.snatch_metainfo(key))
             .await
-            .map_err(Undecided::Store)?
-        else {
-            return Ok(());
+            .map_err(Undecided::Store)?;
+        let metainfo = match kept {
+            KeptMetainfo::Open(metainfo) => metainfo,
+            // Pruned, or gone with what gave it.
+            KeptMetainfo::Gone => return Ok(()),
+            // No other key comes: it is over.
+            KeptMetainfo::Sealed => {
+                return self
+                    .ask(move |db| db.decide_snatch(key, SnatchDecision::Unreadable, None))
+                    .await
+                    .map_err(Undecided::Store);
+            }
         };
         let classes = self.inner.handle.state().classes();
         let intake = match classes.route_to(Some(Protocol::Torrent))? {
@@ -791,7 +847,7 @@ impl RssService {
         };
         let asker = match key.origin {
             CrossSeedOrigin::Feed => CrossSeedAsker::feed(key.origin_id),
-            CrossSeedOrigin::Indexer => CrossSeedAsker::indexer(key.origin_id),
+            CrossSeedOrigin::Search => CrossSeedAsker::search(key.origin_id),
             CrossSeedOrigin::Announce => CrossSeedAsker::ANNOUNCE,
             // What the operator hands over is not fetched, and has no row.
             CrossSeedOrigin::Operator => CrossSeedAsker::OPERATOR,
@@ -885,21 +941,41 @@ pub(super) enum Turn {
     Fetch,
     // Fetched, and nothing came of it yet.
     Kept,
-    // Its last fetch failed, and the wait for the next is not over.
+    // The wait for its next fetch, or for the next look at it, is not over.
     NotYet,
     Asked,
     NoSizeAlike,
 }
 
-// Nothing is written of an item that is not to be fetched now, but the first
-// time that none here is of its size.
-fn turn_of(db: &Database, key: SnatchKey, size: u64, now: i64) -> Result<Turn, StateError> {
-    if let Some(turn) = db.snatch(key)?.and_then(|was| turn_of_seen(&was, now)) {
+// What is to be done of an item the caller holds. Nothing is written of one
+// that is not to be fetched now, but when a fetch of it was cut short, and
+// each time none here is of its size: it is looked at again, as one may be
+// once it is whole.
+fn turn_of(
+    db: &Database,
+    key: SnatchKey,
+    size: u64,
+    now: i64,
+    jitter: Jitter,
+) -> Result<Turn, StateError> {
+    let was = settled(db, key, jitter)?;
+    if let Some(turn) = was.as_ref().and_then(|was| turn_of_seen(was, now)) {
         return Ok(turn);
     }
     if !db.holds_torrent_of_about(size)? {
-        db.skip_snatch(key, SnatchDecision::NoSizeAlike, now)?;
-        return Ok(Turn::NoSizeAlike);
+        let first_at = was
+            .filter(|was| was.state == SnatchState::Skipped)
+            .map_or(now, |was| was.at);
+        let skip = Skip {
+            decision: SnatchDecision::NoSizeAlike,
+            at: first_at,
+            next: next_look(first_at, now, jitter),
+        };
+        db.skip_snatch(key, skip, now)?;
+        return Ok(match skip.next {
+            Some(_) => Turn::NotYet,
+            None => Turn::NoSizeAlike,
+        });
     }
     Ok(match db.begin_snatch(key, now)? {
         None => Turn::Fetch,
@@ -914,6 +990,7 @@ pub(super) fn turn_of_seen(was: &Snatch, now: i64) -> Option<Turn> {
     }
     Some(match (was.state, was.decision) {
         (SnatchState::Failed, _) => Turn::NotYet,
+        (SnatchState::Skipped, _) if was.next_attempt_at.is_some() => Turn::NotYet,
         (SnatchState::Fetched, None) => Turn::Kept,
         (SnatchState::Fetched, Some(_))
         | (
@@ -981,6 +1058,39 @@ mod tests {
         }
     }
 
+    // Looked at again after each wait, a day apart in the end, until two
+    // weeks after the first look; a look made late does not put off the next.
+    #[test]
+    fn a_look_comes_after_each_wait_for_two_weeks() {
+        let first = 1_000;
+        let mut now = first;
+        for wait in WAITS_SECS.into_iter().chain([LAST_WAIT_SECS; 13]) {
+            let next = next_look(first, now, Jitter::NONE).unwrap();
+            assert_eq!(next, now + wait);
+            assert_eq!(next_look(first, next - 1, Jitter::NONE), Some(next));
+            assert_eq!(
+                next_look(first, now, Jitter::MOST),
+                Some(now + wait + wait / 10).filter(|at| *at <= first + SEARCHED_FOR_SECS)
+            );
+            now = next;
+        }
+        assert_eq!(next_look(first, now, Jitter::NONE), None);
+        assert_eq!(next_look(first, i64::MAX, Jitter::NONE), None);
+    }
+
+    // What nothing came of waits as long as its jitter says.
+    #[tokio::test]
+    async fn an_item_put_off_waits_with_its_jitter() {
+        let matched = Matched::new();
+        let mut waiting = matched.undecided();
+        let now = Instant::now();
+        for (at, jitter) in [(0, Jitter::NONE), (1, Jitter::MOST)] {
+            waiting.put_off(key(at), 5, now, Later::default(), jitter);
+            let due = waiting.held[&key(at)].due;
+            assert_eq!(due, now + secs(jitter.on(WAITS_SECS[0])));
+        }
+    }
+
     // What those past the most held wait for is not known, so whatever comes
     // has them looked at, but only so often.
     #[tokio::test]
@@ -999,7 +1109,7 @@ mod tests {
             waiting.since = None;
             let now = Instant::now();
             for at in 0..=MOST_HELD {
-                waiting.put_off(key(at), 5, now, Later::default());
+                waiting.put_off(key(at), 5, now, Later::default(), Jitter::NONE);
             }
             assert_eq!(waiting.held.len(), MOST_HELD);
             waiting.take_due(now);
@@ -1009,7 +1119,7 @@ mod tests {
             assert_eq!(waiting.since.take(), Some(5));
             // Looked at, and put off once more.
             let again = now + secs(60);
-            waiting.put_off(key(MOST_HELD), 5, again, Later::default());
+            waiting.put_off(key(MOST_HELD), 5, again, Later::default(), Jitter::NONE);
             comes(&mut waiting, again);
             waiting.take_due(again);
             assert_eq!(waiting.since, None);

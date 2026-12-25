@@ -144,8 +144,8 @@ impl TorrentIntent {
 /// What a torrent's kept state says: what the operator asked of it, or that
 /// a wind-down to the downloads alone stopped it. The second is stopped like
 /// any other, and resumes by itself when torrents are turned on again. Or it
-/// was made of the part of its files another torrent has, and what it does
-/// next waits on the first check of them. Or the copy of a file's bytes out
+/// was made of files another torrent has, all or some of its own, and what it
+/// does next waits on the first check of them. Or the copy of a file's bytes out
 /// of its side store failed, which stops it for a fault. Each is kept in the same column as
 /// the intent, so it needs no column of its own, and any intent written
 /// later, as the operator's pause or resume, writes it away.
@@ -405,20 +405,20 @@ pub enum CrossSeedOrigin {
     Operator,
     /// An RSS feed, by its rule that matches items to torrents held here.
     Feed,
-    /// An indexer searched for torrents held here.
-    Indexer,
+    /// A source searched for torrents held here.
+    Search,
     /// A program that announced a release over the API.
     Announce,
 }
 
 impl CrossSeedOrigin {
-    pub const ALL: [Self; 4] = [Self::Operator, Self::Feed, Self::Indexer, Self::Announce];
+    pub const ALL: [Self; 4] = [Self::Operator, Self::Feed, Self::Search, Self::Announce];
 
     pub const fn code(self) -> &'static str {
         match self {
             Self::Operator => "operator",
             Self::Feed => "feed",
-            Self::Indexer => "indexer",
+            Self::Search => "search",
             Self::Announce => "announce",
         }
     }
@@ -501,6 +501,8 @@ pub struct CrossSeed {
     /// None once that one is removed.
     pub source: Option<JobId>,
     pub link: Option<LinkKind>,
+    /// Who asked for it; None when that is not known, which the operator
+    /// always is.
     pub origin: Option<CrossSeedOrigin>,
     /// The feed that asked for it, while that one is here.
     pub origin_id: Option<u32>,
@@ -517,11 +519,12 @@ pub const SET_APART_SUFFIX: &str = ".cross-seed";
 pub const SET_APART_CATEGORY: &str = "cross-seed";
 
 impl CrossSeed {
-    /// One that is shown apart, whatever it was made from.
+    /// One that is shown apart, whatever it was made from and whatever asked
+    /// for it.
     pub const SET_APART: Self = Self {
         source: None,
         link: None,
-        origin: Some(CrossSeedOrigin::Feed),
+        origin: None,
         origin_id: None,
         linked_files: None,
     };

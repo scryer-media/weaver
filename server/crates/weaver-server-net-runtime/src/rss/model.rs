@@ -12,6 +12,8 @@ use tracing::warn;
 use weaver_server_ingest::ingest::classify::{Kind, classify};
 use weaver_server_rss::rss::record::{RssFeedRow, RssRuleRow};
 
+use super::search_feed::{SaidHash, SearchItem};
+
 pub(crate) use weaver_server_rss::rss::model::RssFeedSchedule;
 pub const RSS_SYNC_TICK_SECS: u64 = 60;
 pub const RSS_SEEN_RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
@@ -42,11 +44,11 @@ struct ParsedFeedEntry {
     categories: Vec<String>,
     links: Vec<ParsedFeedLink>,
     enclosures: Vec<ParsedFeedLink>,
-    // The torznab/newznab attributes an indexer adds.
+    // The size, magnet and hash attributes some feeds add.
     size: Option<u64>,
     magnet: Option<String>,
     infohash: Option<String>,
-    // The size an indexer states in an element of its own.
+    // The size a feed states in an element of its own.
     stated_size: Option<u64>,
 }
 
@@ -206,7 +208,7 @@ pub fn build_submission_metadata(
     Ok(merged.into_iter().collect())
 }
 
-// Why a feed's or an indexer's XML did not read.
+// Why a feed's XML did not read.
 #[derive(Debug)]
 pub enum FeedFault {
     Xml(quick_xml::Error),
@@ -228,31 +230,16 @@ pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, FeedFault> {
     parse_entries(xml, feed_item_from_entry)
 }
 
-// The items of an indexer's answer to a search: as a feed's, with the size
+// The items of an answer to a search: as a feed's, with the size
 // and the hash it states of each.
-pub(super) fn parse_search_entries(
-    xml: &[u8],
-) -> Result<Vec<super::torznab::SearchItem>, FeedFault> {
+pub(super) fn parse_search_entries(xml: &[u8]) -> Result<Vec<SearchItem>, FeedFault> {
     parse_entries(xml, |entry| {
-        let v1 = entry.infohash.as_deref().and_then(v1_hash);
+        let hash = entry.infohash.as_deref().and_then(SaidHash::read);
         let stated = entry.stated_size.or(entry.size).filter(|size| *size > 0);
         let mut item = feed_item_from_entry(entry);
         item.size_bytes = item.size_bytes.filter(|size| *size > 0).or(stated);
-        super::torznab::SearchItem { item, v1 }
+        SearchItem { item, hash }
     })
-}
-
-// A v1 info hash as an indexer writes it, in hex.
-fn v1_hash(text: &str) -> Option<[u8; 20]> {
-    let text = text.trim();
-    if text.len() != 40 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut hash = [0; 20];
-    for (byte, digits) in hash.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-        *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
-    }
-    Some(hash)
 }
 
 fn parse_entries<T>(xml: &[u8], made: impl Fn(ParsedFeedEntry) -> T) -> Result<Vec<T>, FeedFault> {
@@ -521,7 +508,7 @@ fn local_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-// A link to an NZB or a torrent file, by its path or an indexer's `t=get`.
+// A link to an NZB or a torrent file, by its path or its query's `t=get`.
 pub(crate) fn looks_like_direct_download_url(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;

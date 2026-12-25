@@ -99,7 +99,7 @@ services:
       retries: 10
 
   # Fixed RSS/NZB source for the RSS-ingress release-gate flow. It intentionally
-  # exercises feed parsing and NZB retrieval, not an indexer implementation.
+  # exercises feed parsing and NZB retrieval, not a search of anything.
   rss-fixture:
     image: ${E2E_WEAVER_PLAYWRIGHT_IMAGE:-weaver-e2e-playwright:local}
     pull_policy: never

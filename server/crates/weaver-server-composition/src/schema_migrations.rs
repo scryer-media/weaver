@@ -2566,6 +2566,8 @@ mod tests {
                 "idx_torrents_storage_dir",
                 "idx_torrents_title_key",
                 "idx_torrents_title_key_bare",
+                "idx_torrents_title_key_bare_unfinished",
+                "idx_torrents_title_key_unfinished",
                 "idx_torrents_total_length"
             ]
         );
@@ -3973,10 +3975,9 @@ mod tests {
     // index, are ranges of an index in order: nothing scanned or sorted.
     #[tokio::test]
     async fn torrent_files_are_looked_up_in_an_index() {
-        use crate::torrents::file_index::{
-            BACKFILL_PAGE_SQL, BY_LENGTH_SQL, BY_ROOT_SQL, OF_TOTAL_SQL,
-        };
-        use crate::torrents::title_key::by_title_sql;
+        use crate::torrents::file_index::{BACKFILL_PAGE_SQL, FilesOf, OF_TOTAL_SQL};
+        use crate::torrents::search_sources::{HashColumn, held_hashes_sql, held_within_sql};
+        use crate::torrents::title_key::{Held, by_title_sql};
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("files.db")).await;
         let catalog = embedded_catalog().unwrap();
@@ -3984,19 +3985,61 @@ mod tests {
         replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
             .await
             .unwrap();
-        let titled = |sized| by_title_sql(sized).replace("= {}", "= x'00'");
+        let titled = |held, sized| by_title_sql(held, sized).replace("= {}", "= x'00'");
+        let blobs = |sql: String| sql.replace("{}", "x'00'");
+        let rooted = |of: FilesOf| of.by_root_sql().replacen("{}", "x'00'", 1);
         for (query, index) in [
-            (BY_LENGTH_SQL, Some("idx_torrent_file_lengths_length")),
             (
-                BY_ROOT_SQL.replacen("{}", "x'00'", 1).as_str(),
+                FilesOf::Ended.by_length_sql(),
+                Some("idx_torrent_file_lengths_length"),
+            ),
+            (
+                FilesOf::Unfinished.by_length_sql(),
+                Some("idx_torrent_file_lengths_length"),
+            ),
+            (&rooted(FilesOf::Ended), Some("idx_torrent_file_roots_root")),
+            (
+                &rooted(FilesOf::Unfinished),
                 Some("idx_torrent_file_roots_root"),
             ),
             (OF_TOTAL_SQL, Some("idx_torrents_total_length")),
             (BACKFILL_PAGE_SQL, None),
-            (&titled(false), Some("idx_torrents_title_key (")),
-            (&titled(false), Some("idx_torrents_title_key_bare (")),
-            (&titled(true), Some("idx_torrents_title_key (")),
-            (&titled(true), Some("idx_torrents_title_key_bare (")),
+            (
+                &titled(Held::Complete, false),
+                Some("idx_torrents_title_key ("),
+            ),
+            (
+                &titled(Held::Complete, false),
+                Some("idx_torrents_title_key_bare ("),
+            ),
+            (
+                &titled(Held::Complete, true),
+                Some("idx_torrents_title_key ("),
+            ),
+            (
+                &titled(Held::Complete, true),
+                Some("idx_torrents_title_key_bare ("),
+            ),
+            (
+                &titled(Held::Unfinished, false),
+                Some("idx_torrents_title_key_unfinished ("),
+            ),
+            (
+                &titled(Held::Unfinished, true),
+                Some("idx_torrents_title_key_bare_unfinished ("),
+            ),
+            (
+                &blobs(held_hashes_sql(HashColumn::V1, 3)),
+                Some("infohash_v1=?"),
+            ),
+            (
+                &blobs(held_hashes_sql(HashColumn::V2, 3)),
+                Some("infohash_v2=?"),
+            ),
+            (
+                &blobs(held_within_sql(3)),
+                Some("infohash_v2>? AND infohash_v2<?"),
+            ),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;
@@ -4146,13 +4189,13 @@ mod tests {
         pool.close().await;
     }
 
-    // The torrents to search an indexer for are read by page: those never
+    // The torrents to search a source for are read by page: those never
     // searched for past an id, those searched for before by when, and none
     // of either is sorted. When it was last searched is one step.
     #[tokio::test]
     async fn the_torrents_to_search_for_are_read_in_an_index() {
-        use crate::torrents::indexers::{
-            LAST_SEARCH_SQL, never_searched_sql, search_again_sql, searchee_sql,
+        use crate::torrents::search_sources::{
+            LAST_SEARCHES_SQL, never_searched_sql, search_again_sql, searchee_sql,
         };
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("searched.db")).await;
@@ -4165,7 +4208,6 @@ mod tests {
             (never_searched_sql(), "SEARCH t USING INTEGER PRIMARY KEY"),
             (search_again_sql(), "idx_cross_seed_searches_last"),
             (searchee_sql(), "SEARCH t USING INTEGER PRIMARY KEY"),
-            (LAST_SEARCH_SQL.to_owned(), "idx_cross_seed_searches_last"),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;
@@ -4176,6 +4218,18 @@ mod tests {
                 "{query}: {plan:?}"
             );
         }
+        // Each of the few sources, and one step of an index for it.
+        let plan = explain(&pool, LAST_SEARCHES_SQL).await;
+        assert!(
+            plan.iter().any(|step| step.starts_with("SEARCH s ")
+                && step.contains("idx_cross_seed_searches_last")),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .all(|step| !step.starts_with("SCAN s ") && !step.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
         pool.close().await;
     }
 
@@ -4192,15 +4246,13 @@ mod tests {
         replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
             .await
             .unwrap();
-        for (query, index, sorts) in [
-            (MADE_FROM_SQL, "idx_torrent_cross_seeds_source", false),
-            (COUNT_MADE_FROM_SQL, "idx_torrent_cross_seeds_source", false),
-            // Only the rows of one second are put in order.
-            (SNATCH_LIST_SQL, "idx_cross_seed_snatches_at", true),
+        for (query, index) in [
+            (MADE_FROM_SQL, "idx_torrent_cross_seeds_source"),
+            (COUNT_MADE_FROM_SQL, "idx_torrent_cross_seeds_source"),
+            (SNATCH_LIST_SQL, "idx_cross_seed_snatches_at"),
             (
-                UNDECIDED_SNATCHES_SQL,
+                UNDECIDED_SNATCHES_SQL.as_str(),
                 "idx_cross_seed_snatches_undecided",
-                false,
             ),
         ] {
             let query = query.replace("{}", "7");
@@ -4210,18 +4262,8 @@ mod tests {
                     && plan.iter().all(|step| !step.contains("SCAN")),
                 "{query}: {plan:?}"
             );
-            let sorted: Vec<_> = plan
-                .iter()
-                .filter(|step| step.contains("TEMP B-TREE"))
-                .collect();
             assert!(
-                if sorts {
-                    sorted
-                        .iter()
-                        .all(|step| step.contains("LAST") && step.contains("TERM"))
-                } else {
-                    sorted.is_empty()
-                },
+                plan.iter().all(|step| !step.contains("TEMP B-TREE")),
                 "{query}: {plan:?}"
             );
         }

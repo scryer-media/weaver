@@ -197,7 +197,7 @@ impl Socks5Front {
 
     async fn handle_connection(&self, mut stream: TcpStream) -> Result<(), Socks5Failure> {
         // The negotiation is bounded; the tunnelled conversation that follows
-        // is not (an indexer response can legitimately take as long as the
+        // is not (a site's response can legitimately take as long as the
         // request timeout the consumer's own client enforces).
         let (host, port) = match tokio::time::timeout(
             self.timeout.min(Duration::from_secs(5)),
@@ -609,7 +609,7 @@ mod tests {
             .expect("connect");
         assert_eq!(greet(&mut stream).await, [SOCKS5_VERSION, METHOD_NO_AUTH]);
 
-        let name = b"indexer.internal";
+        let name = b"files.internal";
         let mut request = vec![
             SOCKS5_VERSION,
             CMD_CONNECT,
@@ -628,7 +628,7 @@ mod tests {
         // The name is handed over unresolved: remote DNS is the whole point.
         assert_eq!(
             provider.dialled(),
-            vec![("indexer.internal".to_string(), 443)]
+            vec![("files.internal".to_string(), 443)]
         );
 
         stream.write_all(b"ping").await.expect("payload");
@@ -753,7 +753,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_dial_is_reported_to_the_observer_and_answered_with_a_failure_code() {
         let provider = FakeProvider::failing(TunnelError::Dial {
-            host: "indexer.internal".to_string(),
+            host: "files.internal".to_string(),
             port: 443,
             cause: crate::error::DialCause::ChannelRefused(
                 crate::error::ChannelRefusal::ConnectFailed,
@@ -770,7 +770,7 @@ mod tests {
             .await
             .expect("connect");
         greet(&mut stream).await;
-        let name = b"indexer.internal";
+        let name = b"files.internal";
         let mut request = vec![
             SOCKS5_VERSION,
             CMD_CONNECT,
@@ -786,7 +786,7 @@ mod tests {
         let failures = observer.failures.lock().expect("failures").clone();
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(
-            failures[0].starts_with("proxy-front: tunnel could not reach indexer.internal:443"),
+            failures[0].starts_with("proxy-front: tunnel could not reach files.internal:443"),
             "{failures:?}"
         );
     }

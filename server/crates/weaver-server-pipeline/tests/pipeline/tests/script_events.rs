@@ -509,7 +509,7 @@ async fn the_queues_row_tells_a_script_what_the_pipeline_does() {
         ("priority".to_owned(), "HIGH".to_owned()),
         (
             weaver_server_composition::post_processing::scan::SOURCE_URL_KEY.to_owned(),
-            "http://indexer.test/1".to_owned(),
+            "http://files.test/1".to_owned(),
         ),
     ]
     .into();

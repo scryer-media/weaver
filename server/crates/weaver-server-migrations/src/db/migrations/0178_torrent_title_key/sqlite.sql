@@ -20,3 +20,11 @@ CREATE INDEX idx_torrents_title_key
 CREATE INDEX idx_torrents_title_key_bare
     ON torrents (title_key_bare, job_id)
     WHERE completed_at_ms IS NOT NULL;
+-- The same of those whose download did not end yet: a release announced
+-- before the torrent it may be is whole is kept until that one is.
+CREATE INDEX idx_torrents_title_key_unfinished
+    ON torrents (title_key, job_id)
+    WHERE completed_at_ms IS NULL;
+CREATE INDEX idx_torrents_title_key_bare_unfinished
+    ON torrents (title_key_bare, job_id)
+    WHERE completed_at_ms IS NULL;

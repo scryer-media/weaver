@@ -44,7 +44,7 @@ test("an open message gives its links and files", () => {
       type: "open",
       items: [
         { kind: "link", uri: " magnet:?xt=urn:btih:abc " },
-        { kind: "link", uri: "https://indexer.invalid/get/1.nzb" },
+        { kind: "link", uri: "https://files.invalid/get/1.nzb" },
         { kind: "file", name: "a/Show.nzb", base64: base64("<nzb/>") },
       ],
     }),
@@ -52,7 +52,7 @@ test("an open message gives its links and files", () => {
   assert.ok(items);
   assert.deepEqual(items.slice(0, 2), [
     { kind: "link", uri: "magnet:?xt=urn:btih:abc" },
-    { kind: "link", uri: "https://indexer.invalid/get/1.nzb" },
+    { kind: "link", uri: "https://files.invalid/get/1.nzb" },
   ]);
   const file = items[2]!;
   assert.equal(file.kind, "file");

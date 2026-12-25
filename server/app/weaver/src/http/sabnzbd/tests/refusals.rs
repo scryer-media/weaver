@@ -37,7 +37,7 @@ const CHANGES: &[&[(&str, &str)]] = &[
         ("value", "SABnzbd_nzo_51"),
         ("archive", "0"),
     ],
-    // Prowlarr SabnzbdProxy.cs DownloadNzbByUrl, L64.
+    // An address to fetch, as a program sends one.
     &[
         ("mode", "addurl"),
         ("name", "http://127.0.0.1:9/download.nzb"),

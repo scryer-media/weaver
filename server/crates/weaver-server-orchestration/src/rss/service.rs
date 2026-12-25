@@ -25,6 +25,7 @@ use crate::rss::model::{
 #[cfg(test)]
 use crate::rss::model::{compile_rules, evaluate_item, parse_feed_items};
 use crate::settings::SharedConfig;
+use crate::torrents::snatches::Jitter;
 use crate::{Database, RssFeedRow, RssRuleRow, RssSeenDecision, RssSeenItemRow};
 use weaver_server_base::security::RuntimeSecurityConfig;
 
@@ -209,22 +210,22 @@ pub enum ItemFault {
 // no new jobs now, or it failed.
 #[derive(Debug)]
 pub(super) enum NotAdded {
-    Ignored(ItemFault),
+    Ignored(Box<ItemFault>),
     // Held, not seen, with the class's word on why: judged anew once its
     // class takes new jobs.
     Waiting(AddRefusal),
     // Its file did not come, and is to be asked for again.
-    Unfetched(ItemFault),
+    Unfetched(Box<ItemFault>),
     // Its file did not come before, and is not to be asked for again yet.
     NotYet,
-    Failed(ItemFault),
+    Failed(Box<ItemFault>),
 }
 
 impl From<AddRefusal> for NotAdded {
     fn from(refusal: AddRefusal) -> Self {
         match refusal.reason {
             RefusalReason::Duplicate(_) | RefusalReason::Removing => {
-                Self::Ignored(ItemFault::Refused(refusal))
+                Self::Ignored(Box::new(ItemFault::Refused(refusal)))
             }
             RefusalReason::Off | RefusalReason::Unavailable => Self::Waiting(refusal),
             RefusalReason::NotRunning
@@ -233,15 +234,21 @@ impl From<AddRefusal> for NotAdded {
             | RefusalReason::Refused
             | RefusalReason::FilesLeaving
             | RefusalReason::NoNetwork
-            | RefusalReason::State => Self::Failed(ItemFault::Refused(refusal)),
+            | RefusalReason::State => Self::Failed(Box::new(ItemFault::Refused(refusal))),
         }
     }
 }
 
 impl From<ItemFault> for NotAdded {
     fn from(fault: ItemFault) -> Self {
-        Self::Failed(fault)
+        Self::Failed(Box::new(fault))
     }
+}
+
+// With no random bytes to be had, a wait is the longest it may be.
+fn drawn_jitter() -> Jitter {
+    let mut draw = [0; 4];
+    getrandom::fill(&mut draw).map_or(Jitter::MOST, |()| Jitter::of(u32::from_ne_bytes(draw)))
 }
 
 #[derive(Clone)]
@@ -255,10 +262,16 @@ pub struct RssServiceInner {
     pub(super) config: SharedConfig,
     pub(super) security: RuntimeSecurityConfig,
     pub(super) sync_lock: Mutex<()>,
+    // Rung when a sync of every feed is asked for.
+    pub(super) sync_asked: tokio::sync::Notify,
     pub(super) scheduled_paused: tokio::sync::watch::Sender<bool>,
     pub(super) matched: super::matching::Matched,
     pub(super) searching: super::searching::Searching,
     pub(super) announcing: super::announcing::Announcing,
+    // The items fetched to be matched, or to be, by this process.
+    pub(super) held: super::holding::HeldKeys,
+    // Drawn anew for each wait.
+    jitter: fn() -> Jitter,
     #[cfg(test)]
     clock_origin: tokio::time::Instant,
     #[cfg(test)]
@@ -316,12 +329,17 @@ impl RssService {
             )
     }
 
+    pub(super) fn jitter(&self) -> Jitter {
+        (self.inner.jitter)()
+    }
+
     pub fn new(handle: SchedulerHandle, config: SharedConfig, db: Database) -> Self {
         Self::new_with_security(
             handle,
             config,
             db,
             RuntimeSecurityConfig::from_env_or_default_for_tests(),
+            drawn_jitter,
         )
     }
 
@@ -330,6 +348,7 @@ impl RssService {
         config: SharedConfig,
         db: Database,
         security: RuntimeSecurityConfig,
+        jitter: fn() -> Jitter,
     ) -> Self {
         Self {
             inner: Arc::new(RssServiceInner {
@@ -338,10 +357,13 @@ impl RssService {
                 config,
                 security,
                 sync_lock: Mutex::new(()),
+                sync_asked: tokio::sync::Notify::new(),
                 scheduled_paused: tokio::sync::watch::channel(false).0,
                 matched: super::matching::Matched::new(),
                 searching: super::searching::Searching::new(),
                 announcing: super::announcing::Announcing::new(),
+                held: super::holding::HeldKeys::default(),
+                jitter,
                 #[cfg(test)]
                 clock_origin: tokio::time::Instant::now(),
                 #[cfg(test)]

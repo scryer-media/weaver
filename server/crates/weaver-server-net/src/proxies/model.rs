@@ -606,7 +606,7 @@ pub enum Consumer {
     // The sign-in provider: its discovery, keys, token and account requests.
     // It always exists and has cap 1.
     SignIn,
-    // Everything asked of the indexers searched for cross-seeds. It always
+    // Everything asked of the search sources for cross-seeds. It always
     // exists and has cap 1. Without a route saved it has none: what is
     // searched for names the torrents held here, so nothing of it leaves
     // before the operator says by which way.

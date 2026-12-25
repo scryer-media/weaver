@@ -26,7 +26,7 @@ use weaver_torrent::core::Id32;
 use weaver_torrent::storage::FilesShut;
 
 use super::cross_place::{self, Owners};
-use super::file_index::{IndexedFile, TorrentFileIndexQueries};
+use super::file_index::{FilesOf, IndexedFile, TorrentFileIndexQueries};
 use super::files::Files;
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, binds, count, metainfo_among};
@@ -278,7 +278,13 @@ fn pairs(files: Vec<IndexedFile>) -> Vec<(JobId, u32)> {
         .collect()
 }
 
-impl<T: TorrentDatabase> Searchees for StoredTorrents<'_, T> {
+// The torrents a candidate may be matched to, of those `of` names.
+pub struct Lookup<'a, T> {
+    pub db: &'a T,
+    pub of: FilesOf,
+}
+
+impl<T: TorrentDatabase> Searchees for Lookup<'_, T> {
     type Id = JobId;
     type Error = StateError;
 
@@ -288,8 +294,8 @@ impl<T: TorrentDatabase> Searchees for StoredTorrents<'_, T> {
         after: Option<(JobId, u32)>,
         limit: usize,
     ) -> Result<Vec<(JobId, u32)>, StateError> {
-        self.0
-            .torrent_files_of_length(length, place(after), Some(limit))
+        self.db
+            .torrent_files_of_length(self.of, length, place(after), Some(limit))
             .map(pairs)
     }
 
@@ -300,14 +306,15 @@ impl<T: TorrentDatabase> Searchees for StoredTorrents<'_, T> {
         after: Option<(JobId, u32)>,
         limit: usize,
     ) -> Result<Vec<(JobId, u32)>, StateError> {
-        self.0
-            .torrent_files_of_root(root.0, length, place(after), Some(limit))
+        self.db
+            .torrent_files_of_root(self.of, root.0, length, place(after), Some(limit))
             .map(pairs)
     }
 
     fn torrent(&self, job_id: JobId) -> Result<Option<Torrent>, StateError> {
-        let sealed = self.sealed(&[job_id])?.remove(&job_id);
-        Ok(sealed.and_then(|sealed| self.opened(job_id, sealed)))
+        let stored = StoredTorrents(self.db);
+        let sealed = stored.sealed(&[job_id])?.remove(&job_id);
+        Ok(sealed.and_then(|sealed| stored.opened(job_id, sealed)))
     }
 }
 

@@ -17,13 +17,15 @@ mod announces;
 use super::*;
 use crate::proxies::{Consumer, ProxiesPersistenceQueries, RoutingPolicy};
 use crate::rss::persistence::guid_hash;
-use crate::rss::service::test_fixture::{build_service, search_indexers};
+use crate::rss::service::test_fixture::{build_service, search_sources};
 use crate::rss::{
     RssFeedRow, RssPersistenceQueries, RssQueries, RssRuleAction, RssRuleRow, RssSeenDecision,
     RssService, RssSyncReport,
 };
 use crate::settings::model::CrossSeedMatch;
-use crate::torrents::indexers::{CrossSeedIndexers, IndexerCaps, IndexerEdit, KeyEdit};
+use crate::torrents::search_sources::{
+    AddedSource, CrossSeedSearchSources, SearchMethod, SearchSourceEdit, SecretEdit,
+};
 use crate::torrents::snatches::{
     CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
@@ -315,10 +317,10 @@ async fn a_cross_seeds_history_is_marked_and_no_other() {
     service.stop().await;
 }
 
-// A fetch a crash cut short may have been served: it is not made again. One
-// that came and was not decided goes on from the file kept.
+// A fetch a crash cut short is one that failed, and waits as one. One that
+// came and was not decided goes on from the file kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_fetch_cut_short_is_not_made_again() {
+async fn a_fetch_cut_short_waits_as_a_failed_one() {
     let fed = Fed::new().await;
     let db = &fed.held.rig.db;
     fed.lists(&[("/a.torrent", Some(100_000)), ("/b.torrent", Some(100_000))]);
@@ -333,7 +335,10 @@ async fn a_fetch_cut_short_is_not_made_again() {
     let report = fed.poll().await;
     assert_eq!(report.errors.len(), 0, "{report:?}");
     assert_eq!(fed.served.asked(), [""; 0]);
-    assert_eq!(fed.came_to("/a.torrent"), (SnatchState::Fetching, None));
+    assert_eq!(
+        fed.came_to("/a.torrent"),
+        (SnatchState::Failed, Some(SnatchDecision::FetchFailed))
+    );
     assert_eq!(
         fed.came_to("/b.torrent"),
         (SnatchState::Fetched, Some(SnatchDecision::Added))
@@ -419,26 +424,27 @@ async fn an_item_not_proven_is_fetched_once_and_adds_nothing() {
     );
 }
 
-// An indexer searched for a torrent held here ends as a feed's item does: a
-// seed at once, asked for by the indexer, its .torrent fetched once.
+// A source searched for a torrent held here ends as a feed's item does: a
+// seed at once, asked for by the source, its .torrent fetched once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_result_of_a_search_is_added_and_seeds() {
     let fed = Fed::new().await;
     let db = fed.held.rig.db.clone();
-    let added = db.add_cross_seed_indexer(IndexerEdit {
-        name: "An indexer".to_owned(),
-        url: format!("{}/api", fed.base),
-        api_key: KeyEdit::Clear,
+    let added = db.add_cross_seed_search_source(SearchSourceEdit {
+        name: "A source".to_owned(),
         enabled: true,
-        categories: Vec::new(),
+        method: SearchMethod::Get,
+        url: format!("{}/api?q={{query}}", fed.base),
+        headers: Vec::new(),
+        body: None,
+        secret: SecretEdit::Clear,
+        needs_secret: false,
     });
-    let indexer = added.unwrap().unwrap();
-    let caps = IndexerCaps { search: true };
-    let now = chrono::Utc::now().timestamp();
-    let asked = db.cross_seed_indexer(indexer).unwrap().unwrap().asked();
-    db.keep_cross_seed_caps(asked, caps, now).unwrap();
+    let AddedSource::Added(source) = added.unwrap() else {
+        panic!("it is added");
+    };
     fed.served.put("/a.torrent", StatusCode::OK, matching(None));
-    // On another host than the indexer's, so it waits for no turn there.
+    // On another host than the source's, so it waits for no turn there.
     let link = format!("{}/a.torrent", fed.base).replace("127.0.0.1", "localhost");
     let found = format!(
         r#"<?xml version="1.0"?><rss version="2.0"><channel><item><guid>{link}</guid>
@@ -452,7 +458,7 @@ async fn a_result_of_a_search_is_added_and_seeds() {
     let handle = &fed.rss.inner.handle;
     handle.proxy_runtime().unwrap().reload().await.unwrap();
     let mut changes = handle.state().subscribe_job_changes();
-    search_indexers(&fed.rss).await;
+    search_sources(&fed.rss).await;
     let running = fed.rss.start_background_loop();
     let service = fed.held.rig.service.clone();
     let job_id = loop {
@@ -469,7 +475,7 @@ async fn a_result_of_a_search_is_added_and_seeds() {
     let placed = record.cross_seed.unwrap();
     assert_eq!(
         (placed.origin, placed.origin_id),
-        (Some(CrossSeedOrigin::Indexer), Some(indexer))
+        (Some(CrossSeedOrigin::Search), Some(source))
     );
     assert_eq!(fed.served.asked(), ["/api", "/a.torrent"]);
     running.abort();

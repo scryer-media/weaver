@@ -423,7 +423,7 @@ mod tests {
         assert!(!is_magnet_link("magnet:xt=urn:btih:abc"));
         assert!(!is_magnet_link("magnet:?xt=urn:btih:abc def"));
         assert!(!is_magnet_link("magnet:?xt=urn:btih:abc\u{7}"));
-        assert!(!is_magnet_link("https://indexer.invalid/a.torrent"));
+        assert!(!is_magnet_link("https://files.invalid/a.torrent"));
         let longest = format!("magnet:?{}", "a".repeat(MAX_MAGNET_LENGTH - 8));
         assert!(is_magnet_link(&longest));
         assert!(!is_magnet_link(&format!("{longest}a")));

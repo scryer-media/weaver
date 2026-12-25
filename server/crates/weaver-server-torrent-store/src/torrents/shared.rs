@@ -95,6 +95,9 @@ pub enum Doubt {
     LookupFailed(super::fault::Shared<StateError>),
     #[error("more torrents list these paths than are looked at")]
     TooMany,
+    /// What was found is of a place none of the paths asked about has.
+    #[error("a file was found at none of the paths asked about")]
+    Misplaced,
 }
 
 impl From<StateError> for Doubt {
@@ -187,11 +190,11 @@ pub fn shared_files<D: TorrentDatabase>(
         })
         .unzip();
     let shared = shared_paths(db, job_id, &dir, &paths)?;
-    Ok(shared
+    shared
         .files
         .into_iter()
-        .map(|(at, by)| (asked[at], by))
-        .collect())
+        .map(|(at, by)| Ok((*asked.get(at).ok_or(Doubt::Misplaced)?, by)))
+        .collect()
 }
 
 /// Which of `paths`, files of torrent `job_id` under `dir`, another torrent
@@ -609,7 +612,7 @@ impl Kept {
                 .collect();
             let shared = each_shared(db, &asks);
             for ((ask, paths), shared) in asks.iter().zip(&paths).zip(shared) {
-                let files = shared.map(|shared| KeptFiles::of(shared, paths, keepers));
+                let files = shared.and_then(|shared| KeptFiles::of(shared, paths, keepers));
                 if !matches!(&files, Ok(files) if files.is_empty()) {
                     kept.insert(ask.job_id, files);
                 }
@@ -668,31 +671,32 @@ impl Kept {
 impl KeptFiles {
     // What of `shared`, places in `paths`, is one of `keepers`'. A file whose
     // lister could not be confirmed may be.
-    fn of(shared: Shared, paths: &[Location], keepers: &BTreeSet<JobId>) -> Self {
+    fn of(shared: Shared, paths: &[Location], keepers: &BTreeSet<JobId>) -> Result<Self, Doubt> {
         let Shared {
             files,
             kept,
             mut folders,
         } = shared;
         folders.retain(|job_id, _| keepers.contains(job_id));
-        Self {
+        let path = |at: usize| paths.get(at).cloned().ok_or(Doubt::Misplaced);
+        Ok(Self {
             files: files
                 .into_iter()
                 .filter_map(|(at, mut by)| {
                     let unconfirmed = by.is_empty();
                     by.retain(|file| keepers.contains(&file.job_id));
-                    (unconfirmed || !by.is_empty()).then(|| (paths[at].clone(), by))
+                    (unconfirmed || !by.is_empty()).then(|| Ok((path(at)?, by)))
                 })
-                .collect(),
+                .collect::<Result<_, Doubt>>()?,
             placed: kept
                 .into_iter()
                 .filter_map(|(at, mut by)| {
                     by.retain(|job_id| keepers.contains(job_id));
-                    (!by.is_empty()).then(|| (paths[at].clone(), by))
+                    (!by.is_empty()).then(|| Ok((path(at)?, by)))
                 })
-                .collect(),
+                .collect::<Result<_, Doubt>>()?,
             folders,
-        }
+        })
     }
 
     fn is_empty(&self) -> bool {
@@ -979,16 +983,21 @@ impl Leaving {
                 .collect(),
             false => Vec::new(),
         };
-        let found = shared_paths(db, job_id, dir, &files)
-            .and_then(|shared| Ok((shared, shared_paths(db, job_id, to, &there)?)));
+        let of = |shared: &Shared, paths: &[Location]| {
+            shared
+                .files()
+                .map(|(at, _)| paths.get(at).cloned().ok_or(Doubt::Misplaced))
+                .collect::<Result<_, _>>()
+        };
+        let found = shared_paths(db, job_id, dir, &files).and_then(|shared| {
+            let met = shared_paths(db, job_id, to, &there)?;
+            Ok((of(&shared, &files)?, of(&met, &there)?, shared))
+        });
         match found {
-            Ok((shared, met)) => {
-                let of = |shared: &Shared, paths: &[Location]| {
-                    shared.files().map(|(at, _)| paths[at].clone()).collect()
-                };
+            Ok((copied, kept, shared)) => {
                 leaving.shares = Shares {
-                    copied: of(&shared, &files),
-                    kept: of(&met, &there),
+                    copied,
+                    kept,
                     folders,
                 };
                 leaving.shared = Some(shared);
@@ -1055,13 +1064,13 @@ fn hand_over(
     // One that lists a file takes it before one whose unpacking placed one.
     let listing = shared
         .files()
-        .filter(|(at, _)| its.contains(&asked[*at]))
+        .filter(|(at, _)| asked.get(*at).is_some_and(|path| its.contains(path)))
         .flat_map(|(_, by)| by.iter().map(|file| file.job_id))
         .collect::<BTreeSet<_>>();
     let keeping = shared
         .kept
         .iter()
-        .filter(|(at, _)| its.contains(&asked[**at]))
+        .filter(|(at, _)| asked.get(**at).is_some_and(|path| its.contains(path)))
         .flat_map(|(_, by)| by.iter().copied())
         .collect::<BTreeSet<_>>();
     let next = listing.into_iter().chain(keeping).find(|other| {

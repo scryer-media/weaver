@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The indexers searched for cross-seeds of the torrents held here: each once
-// its download ends, and once a day those due again. What a search finds goes
+// The search sources, asked for cross-seeds of the torrents held here: for
+// each once its download ends, and once a day for those due again. What a search finds goes
 // where a feed's matched items go. Everything is asked on the cross-seed
 // search route.
 //
-// A request's address holds the indexer's key and names a torrent, and a
-// result's link or guid may hold a passkey: no text here carries any of them,
-// nor anything an indexer or a transport says of one.
+// A request may hold the source's secret in any part of it and names a
+// torrent, and a result's link or guid may hold a passkey: no text here
+// carries any of them, nor anything a source or a transport says of one.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, PoisonError};
@@ -18,32 +18,35 @@ use reqwest::{StatusCode, Url};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinSet;
 
+use super::holding::settled;
 use super::matching::{BodyFailure, FetchFault, fetchable, turn_of_seen};
+use super::owned::owned;
 use super::service::RssService;
 
 use crate::jobs::JobId;
 use crate::jobs::class::{ClassIntake, FinishedTorrent, Route};
 use crate::jobs::model::Protocol;
 use crate::proxies::{
-    BodyError, Consumer, FetchFailureKind, FetchOptions, read_body, routed_fetch,
+    BodyError, Consumer, FetchFailureKind, FetchOptions, read_body, routed_request,
 };
 use crate::rss::persistence::guid_hash;
-use crate::rss::torznab::{
-    AnswerFault, SearchItem, caps_request, parse_caps, parse_results, search_request, search_words,
+use crate::rss::search_feed::{AnswerFault, SaidHash, SearchItem, parse_results};
+use crate::rss::search_request::{
+    FillFault, RequestTemplate, SearchRequest, headers_hold_key, search_words,
 };
 use crate::torrents::file_index::is_about;
-use crate::torrents::indexers::{
-    ApiKey, AskedIndexer, CrossSeedIndexers, Indexer, IndexerCaps, IndexerState, SearchAgain,
-    SearchedPlace, Searchee,
-};
 use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::search_sources::{
+    AskedSource, CrossSeedSearchSources, SearchAgain, SearchFault, SearchParts, SearchSource,
+    SearchSourceState, SearchedPlace, Searchee, SourceSecret,
+};
 use crate::torrents::snatches::{
     BegunSnatch, CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, SnatchKey,
 };
 use crate::{Database, StateError};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
-/// Between two requests to one indexer, whatever they are for.
+/// Between two requests to one source, whatever they are for.
 pub(super) const SEARCH_SPACING_SECS: i64 = 30;
 /// The most torrents one sweep searches for.
 pub(super) const SWEEP_SEARCHEES: usize = 400;
@@ -53,20 +56,19 @@ pub(super) const SWEEP_EVERY_SECS: i64 = DAY_SECS;
 pub(super) const SEARCH_AGAIN_SECS: i64 = 3 * DAY_SECS;
 /// How long after its first search a torrent is searched for.
 pub(super) const SEARCHED_FOR_SECS: i64 = 14 * DAY_SECS;
-/// How long an indexer that says it was asked too much, and not for how long,
+/// How long a source that says it was asked too much, and not for how long,
 /// is not asked anything.
 pub(super) const SNOOZE_SECS: i64 = 60 * 60;
 /// The longest it is not, whatever it says.
 pub(super) const MAX_SNOOZE_SECS: i64 = 30 * DAY_SECS;
-/// How long what an indexer says it answers is gone by.
-pub(super) const CAPS_KEPT_SECS: i64 = 7 * DAY_SECS;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SEARCH_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_CAPS_BYTES: u64 = 1024 * 1024;
+/// What a source is searched for when it is tried out.
+pub(super) const TEST_WORDS: &str = "test";
 /// The most .torrent files one search fetches.
 pub(super) const MAX_FETCHES: usize = 20;
-/// Searches in a row that fail before a sweep of an indexer ends.
+/// Searches in a row that fail before a sweep of a source ends.
 const MAX_FAILURES: u32 = 3;
 /// How long a search waits for a route that is closed or down.
 const NO_ROUTE_WAIT_SECS: i64 = 15 * 60;
@@ -76,16 +78,18 @@ const ROUTE_CHANGE_WAIT_SECS: i64 = 30;
 const STORE_WAIT_SECS: i64 = 60;
 // Rows of torrents to search for that one read takes.
 const PAGE: usize = 50;
-// Ended downloads held for one indexer; a sweep finds the others.
+// Ended downloads held for one source; a sweep finds the others.
 const FINISHED_HELD: usize = 1024;
 
-/// Why an indexer gave no answer.
+/// Why a source gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IndexerFault {
+pub enum SearchSourceFault {
     /// There is none of that id.
     Gone,
-    /// Its stored key does not open.
-    KeySealed,
+    /// Its stored secret does not open.
+    SecretSealed,
+    /// Its request holds a secret, and none is stored.
+    SecretMissing,
     /// It asked not to be asked anything before this time.
     Snoozed(i64),
     /// It said that too much was asked of it, now.
@@ -99,9 +103,9 @@ pub enum IndexerFault {
     TimedOut,
     /// It could not be reached, or broke off.
     Connection,
-    /// Its URL, or one it redirects to, is not one to ask.
+    /// Its request, or an address it redirects to, is not one to make.
     Url,
-    /// The key is wrong, or may not do this.
+    /// The secret is wrong, or may not do this.
     Unauthorized,
     /// It answered with this HTTP status.
     Status(u16),
@@ -113,17 +117,16 @@ pub enum IndexerFault {
     Unread,
     /// It answered with an error of its own.
     Refused,
-    /// It answers no search.
-    NoSearch,
     /// The store did not answer.
     Store,
 }
 
-impl std::fmt::Display for IndexerFault {
+impl std::fmt::Display for SearchSourceFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Gone => "there is no such indexer",
-            Self::KeySealed => "its stored API key does not open with this instance's key",
+            Self::Gone => "there is no such search source",
+            Self::SecretSealed => "its stored secret does not open with this instance's key",
+            Self::SecretMissing => "its request holds a secret, and none is stored",
             Self::Snoozed(_) => "it asked not to be asked anything for now",
             Self::RateLimited => "it said that too much was asked of it",
             Self::NoRoute => "the cross-seed search route is closed or down",
@@ -133,22 +136,21 @@ impl std::fmt::Display for IndexerFault {
             Self::Tls => "TLS with it failed",
             Self::TimedOut => "it did not answer in time",
             Self::Connection => "the connection to it failed",
-            Self::Url => "its URL is not one that can be asked",
-            Self::Unauthorized => "it does not take the API key",
+            Self::Url => "its request is not one that can be made",
+            Self::Unauthorized => "it does not take the secret",
             Self::Status(status) => return write!(f, "it answered HTTP {status}"),
             Self::TooLarge => "its answer is too large",
             Self::TooMany => "its answer lists too many results",
-            Self::Malformed => "its answer is not one of an indexer",
+            Self::Malformed => "its answer is not a feed",
             Self::Unread => "its answer could not be gone through",
             Self::Refused => "it refused the request",
-            Self::NoSearch => "it answers no search",
             Self::Store => "the database did not answer",
         })
     }
 }
 
-impl IndexerFault {
-    // How long a search waits when it was not the indexer's to answer.
+impl SearchSourceFault {
+    // How long a search waits when it was not the source's to answer.
     const fn stalls(self) -> Option<i64> {
         match self {
             Self::NoRoute => Some(NO_ROUTE_WAIT_SECS),
@@ -157,7 +159,8 @@ impl IndexerFault {
             // Until its snooze ends, which its state says.
             Self::RateLimited | Self::Snoozed(_) => Some(0),
             Self::Gone
-            | Self::KeySealed
+            | Self::SecretSealed
+            | Self::SecretMissing
             | Self::Resolve
             | Self::AddressRefused
             | Self::Tls
@@ -170,13 +173,37 @@ impl IndexerFault {
             | Self::TooMany
             | Self::Malformed
             | Self::Unread
-            | Self::Refused
-            | Self::NoSearch => None,
+            | Self::Refused => None,
         }
     }
 
+    // What of it is kept of the source; None for what says nothing of it.
+    const fn kept(self) -> Option<SearchFault> {
+        Some(match self {
+            Self::Gone | Self::Snoozed(_) | Self::Store => return None,
+            Self::SecretSealed => SearchFault::SecretSealed,
+            Self::SecretMissing => SearchFault::SecretMissing,
+            Self::RateLimited => SearchFault::RateLimited,
+            Self::NoRoute => SearchFault::NoRoute,
+            Self::RoutesChanging => SearchFault::RoutesChanging,
+            Self::Resolve => SearchFault::Resolve,
+            Self::AddressRefused => SearchFault::AddressRefused,
+            Self::Tls => SearchFault::Tls,
+            Self::TimedOut => SearchFault::TimedOut,
+            Self::Connection => SearchFault::Connection,
+            Self::Url => SearchFault::Url,
+            Self::Unauthorized => SearchFault::Unauthorized,
+            Self::Status(status) => SearchFault::Status(Some(status)),
+            Self::TooLarge => SearchFault::TooLarge,
+            Self::TooMany => SearchFault::TooMany,
+            Self::Malformed => SearchFault::Malformed,
+            Self::Unread => SearchFault::Unread,
+            Self::Refused => SearchFault::Refused,
+        })
+    }
+
     // Whether, as what came of a search, it is of what was searched for: the
-    // indexer answered, and would the same again.
+    // source answered, and would the same again.
     const fn is_of_the_search(self) -> bool {
         match self {
             Self::Status(_)
@@ -186,7 +213,8 @@ impl IndexerFault {
             | Self::Unread
             | Self::Refused => true,
             Self::Gone
-            | Self::KeySealed
+            | Self::SecretSealed
+            | Self::SecretMissing
             | Self::Snoozed(_)
             | Self::RateLimited
             | Self::NoRoute
@@ -198,13 +226,12 @@ impl IndexerFault {
             | Self::Connection
             | Self::Url
             | Self::Unauthorized
-            | Self::NoSearch
             | Self::Store => false,
         }
     }
 }
 
-impl From<FetchFailureKind> for IndexerFault {
+impl From<FetchFailureKind> for SearchSourceFault {
     fn from(kind: FetchFailureKind) -> Self {
         match kind {
             FetchFailureKind::NoRoute => Self::NoRoute,
@@ -219,7 +246,7 @@ impl From<FetchFailureKind> for IndexerFault {
     }
 }
 
-impl From<AnswerFault> for IndexerFault {
+impl From<AnswerFault> for SearchSourceFault {
     fn from(fault: AnswerFault) -> Self {
         match fault {
             AnswerFault::Malformed => Self::Malformed,
@@ -231,7 +258,16 @@ impl From<AnswerFault> for IndexerFault {
     }
 }
 
-impl From<StateError> for IndexerFault {
+impl From<FillFault> for SearchSourceFault {
+    fn from(fault: FillFault) -> Self {
+        match fault {
+            FillFault::NoSecret => Self::SecretMissing,
+            FillFault::Unusable => Self::Url,
+        }
+    }
+}
+
+impl From<StateError> for SearchSourceFault {
     fn from(error: StateError) -> Self {
         tracing::warn!(%error, "the cross-seed search could not read or write its records");
         Self::Store
@@ -240,16 +276,16 @@ impl From<StateError> for IndexerFault {
 
 // Why a request got no answer to go by.
 struct Unanswered {
-    fault: IndexerFault,
+    fault: SearchSourceFault,
     // Whether it counts as a request for what was asked: not when it never
-    // left, nor when the indexer is to be left alone and it is made again.
+    // left, nor when the source is to be left alone and it is made again.
     counts: bool,
     // Whether it was sent on, and is what another host said.
     elsewhere: bool,
 }
 
-impl From<IndexerFault> for Unanswered {
-    fn from(fault: IndexerFault) -> Self {
+impl From<SearchSourceFault> for Unanswered {
+    fn from(fault: SearchSourceFault) -> Self {
         Self {
             fault,
             counts: true,
@@ -260,57 +296,64 @@ impl From<IndexerFault> for Unanswered {
 
 impl From<StateError> for Unanswered {
     fn from(error: StateError) -> Self {
-        IndexerFault::from(error).into()
+        SearchSourceFault::from(error).into()
     }
 }
 
-impl From<Unanswered> for IndexerFault {
+impl From<Unanswered> for SearchSourceFault {
     fn from(unanswered: Unanswered) -> Self {
         unanswered.fault
     }
 }
 
-// What a request was answered, and whether by a host not the indexer's.
+// What a request was answered, and whether by a host not the source's.
 struct Told {
     body: Vec<u8>,
     elsewhere: bool,
 }
 
-// What a request to an indexer is for.
+// What a source is asked.
 #[derive(Clone, Copy)]
-enum For {
-    Caps,
-    Search,
-    Torrent,
+enum Asked<'a> {
+    // A search, as its request template says.
+    Search(&'a SearchRequest),
+    // The .torrent of a result, by its link: with the template's headers
+    // where the source itself is asked for it, and nothing of them elsewhere.
+    Torrent(&'a SearchRequest),
 }
 
-impl For {
+impl<'a> Asked<'a> {
+    const fn request(self) -> &'a SearchRequest {
+        match self {
+            Self::Search(request) | Self::Torrent(request) => request,
+        }
+    }
+
     const fn timeout(self) -> Duration {
         match self {
-            Self::Search => SEARCH_TIMEOUT,
-            Self::Caps | Self::Torrent => FETCH_TIMEOUT,
+            Self::Search(_) => SEARCH_TIMEOUT,
+            Self::Torrent(_) => FETCH_TIMEOUT,
         }
     }
 
     // The most bytes of an answer.
     const fn most(self) -> u64 {
         match self {
-            Self::Caps => MAX_CAPS_BYTES,
-            Self::Search => MAX_SEARCH_BYTES,
-            Self::Torrent => MAX_TORRENT_FILE_BYTES as u64,
+            Self::Search(_) => MAX_SEARCH_BYTES,
+            Self::Torrent(_) => MAX_TORRENT_FILE_BYTES as u64,
         }
     }
 }
 
 // How a search ended that found nothing out: `answered` when the search
-// itself was put to the indexer and `fault` is what came of it.
+// itself was put to the source and `fault` is what came of it.
 pub(super) struct Failed {
-    pub(super) fault: IndexerFault,
+    pub(super) fault: SearchSourceFault,
     answered: bool,
 }
 
-impl From<IndexerFault> for Failed {
-    fn from(fault: IndexerFault) -> Self {
+impl From<SearchSourceFault> for Failed {
+    fn from(fault: SearchSourceFault) -> Self {
         Self {
             fault,
             answered: false,
@@ -320,12 +363,12 @@ impl From<IndexerFault> for Failed {
 
 // What the searches go by.
 pub(super) struct Searching {
-    // Rung when an indexer, the setting or the route changed.
+    // Rung when a source, the setting or the route changed.
     changed: watch::Sender<()>,
     lanes: std::sync::Mutex<BTreeMap<u32, Lane>>,
-    // When each indexer may next be asked anything, for one asked lately.
+    // When each source may next be asked anything, for one asked lately.
     gates: std::sync::Mutex<BTreeMap<u32, i64>>,
-    // Held while an indexer is tried out: one at a time.
+    // Held while a source is tried out: one at a time.
     testing: tokio::sync::Mutex<()>,
 }
 
@@ -339,7 +382,7 @@ impl Searching {
         }
     }
 
-    // Takes the next request to indexer `id`, when one may be made now: it is
+    // Takes the next request to source `id`, when one may be made now: it is
     // looked at and taken as one, so of two that ask one has it.
     fn take_gate(&self, id: u32, now: i64) -> Gate {
         let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
@@ -358,12 +401,12 @@ impl Searching {
         }
     }
 
-    // Whether the operator tries an indexer out: that goes before a search.
+    // Whether the operator tries a source out: that goes before a search.
     fn tests(&self) -> bool {
         self.testing.try_lock().is_err()
     }
 
-    // Indexer `id` is asked nothing before `until`.
+    // Source `id` is asked nothing before `until`.
     fn close_gate(&self, id: u32, until: i64) {
         let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
         let at = gates.entry(id).or_insert(until);
@@ -382,13 +425,13 @@ impl Searching {
         self.lanes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    // Runs `with` on the lane of indexer `id`; nothing for one with none.
+    // Runs `with` on the lane of source `id`; nothing for one with none.
     fn lane<R>(&self, id: u32, with: impl FnOnce(&mut Lane) -> R) -> Option<R> {
         self.lanes().get_mut(&id).map(with)
     }
 }
 
-// Whether a request to an indexer may be made now.
+// Whether a request to a source may be made now.
 #[derive(Clone, Copy)]
 enum Gate {
     // It may, by who has this: no other before `until`.
@@ -397,7 +440,7 @@ enum Gate {
     Closed { until: i64 },
 }
 
-// The turn to ask an indexer something. It ends with this, however that comes
+// The turn to ask a source something. It ends with this, however that comes
 // about: nothing else is asked for a while when a request may have left, and
 // else the next that asks has it.
 pub(super) struct Turn<'a> {
@@ -410,7 +453,7 @@ pub(super) struct Turn<'a> {
 }
 
 impl<'a> Turn<'a> {
-    // The one to ask indexer `id`, taken until `until`.
+    // The one to ask source `id`, taken until `until`.
     pub(super) const fn new(service: &'a RssService, id: u32, until: i64) -> Self {
         Self {
             service,
@@ -433,11 +476,11 @@ impl Drop for Turn<'_> {
     }
 }
 
-// The searches of one indexer: one after another, never two at once.
+// The searches of one source: one after another, never two at once.
 #[derive(Default)]
 struct Lane {
-    // The address and key it goes by.
-    asked: Option<AskedIndexer>,
+    // The request and secret it goes by.
+    asked: Option<AskedSource>,
     // Torrents whose download ended, searched for before a sweep's.
     finished: VecDeque<JobId>,
     rung: Arc<Notify>,
@@ -447,16 +490,32 @@ struct Lane {
     // Searches that failed in a row.
     failures: u32,
     // Why no search can be made, and when one is tried again.
-    stalled: Option<(IndexerFault, i64)>,
+    stalled: Option<(SearchSourceFault, i64)>,
 }
 
 // A search that was answered, and the results still to fetch from the
-// indexer itself. Its links are held here and nowhere else: a restart
+// source itself. Its links are held here and nowhere else: a restart
 // searches again.
 struct Under {
     searchee: Searchee,
     from: Of,
     left: VecDeque<Wanted>,
+    all: All,
+}
+
+// What a search found: the results still to fetch from the source itself.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Found {
+    pub(super) left: VecDeque<Wanted>,
+    pub(super) all: All,
+}
+
+// Whether every result worth fetching is among those a search fetches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum All {
+    Taken,
+    // It had more than one search fetches: the next one finds them.
+    Left,
 }
 
 // A result worth fetching.
@@ -506,7 +565,7 @@ impl Lane {
 /// What a lane's turn came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
-    /// The next is looked at at once: the indexer was asked something,
+    /// The next is looked at at once: the source was asked something,
     /// whatever came of it, or there was nothing to ask it.
     Asked,
     /// There is nothing to do before this time; None for not before something
@@ -541,13 +600,13 @@ fn retry_after(response: &reqwest::Response, now: i64) -> Option<i64> {
 }
 
 impl RssService {
-    /// An indexer, whether they are searched, or the route they are searched
+    /// A source, whether they are searched, or the route they are searched
     /// on changed: the searches go by it from now on.
     pub fn search_changed(&self) {
         self.inner.searching.changed.send_replace(());
     }
 
-    // Searches the indexers while that is enabled, there is one enabled and
+    // Searches the sources while that is enabled, there is one enabled and
     // torrents take new ones. Else it waits for one of those to change, with
     // no timer.
     pub(super) async fn run_searches(&self) {
@@ -559,8 +618,8 @@ impl RssService {
             if let Some(taking) = &mut taking {
                 taking.borrow_and_update();
             }
-            let indexers = match self.searched_indexers().await {
-                Ok(indexers) => indexers,
+            let sources = match self.searched_sources().await {
+                Ok(sources) => sources,
                 Err(_) => {
                     tokio::select! {
                         _ = changed.changed() => {}
@@ -569,7 +628,7 @@ impl RssService {
                     continue;
                 }
             };
-            if indexers.is_empty() {
+            if sources.is_empty() {
                 finished = None;
                 tokio::select! {
                     _ = changed.changed() => {}
@@ -582,8 +641,8 @@ impl RssService {
             }
             let stop = watch::Sender::new(false);
             let mut lanes = JoinSet::new();
-            for indexer in indexers {
-                lanes.spawn(self.clone().run_lane(indexer, stop.subscribe()));
+            for source in sources {
+                lanes.spawn(self.clone().run_lane(source, stop.subscribe()));
             }
             loop {
                 tokio::select! {
@@ -614,54 +673,59 @@ impl RssService {
         }
     }
 
-    // The indexers to search now, each with a lane: none while searching is
+    // The sources to search now, each with a lane: none while searching is
     // off, and then none is read.
-    pub(super) async fn searched_indexers(&self) -> Result<Vec<Indexer>, IndexerFault> {
+    pub(super) async fn searched_sources(&self) -> Result<Vec<SearchSource>, SearchSourceFault> {
         let enabled = self.inner.config.read().await.torrent.cross_seed_search;
         if !enabled || !self.torrents_take_new() {
             return Ok(Vec::new());
         }
         let kept = self
             .ask(|db| {
-                db.cross_seed_indexers()?
+                let mut sources = db.cross_seed_search_sources()?;
+                sources.retain(|source| source.enabled);
+                if sources.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let last = db.last_cross_seed_searches()?;
+                Ok(sources
                     .into_iter()
-                    .filter(|indexer| indexer.enabled)
-                    .map(|indexer| {
-                        let last = db.last_cross_seed_search(indexer.id)?;
-                        Ok((indexer, last))
+                    .map(|source| {
+                        let last = last.get(&source.id).copied();
+                        (source, last)
                     })
-                    .collect::<Result<Vec<_>, StateError>>()
+                    .collect::<Vec<_>>())
             })
             .await?;
         let now = self.now();
         let searching = &self.inner.searching;
         let mut lanes = searching.lanes();
-        let ids: HashSet<_> = kept.iter().map(|(indexer, _)| indexer.id).collect();
+        let ids: HashSet<_> = kept.iter().map(|(source, _)| source.id).collect();
         lanes.retain(|id, _| ids.contains(id));
         Ok(kept
             .into_iter()
-            .map(|(indexer, last)| {
-                let lane = lanes.entry(indexer.id).or_insert_with(|| {
+            .map(|(source, last)| {
+                let lane = lanes.entry(source.id).or_insert_with(|| {
                     // One searched just before a restart. A time to come is
                     // of a clock since set back.
                     if let Some(last) = last {
-                        searching.close_gate(indexer.id, last.min(now) + SEARCH_SPACING_SECS);
+                        searching.close_gate(source.id, last.min(now) + SEARCH_SPACING_SECS);
                     }
                     Lane::default()
                 });
                 lane.stalled = None;
                 // What was found where it is asked no more is not fetched.
-                if lane.asked.replace(indexer.asked()) != Some(indexer.asked())
+                if lane.asked.replace(source.asked()) != Some(source.asked())
                     && let Some(under) = lane.under.take()
                 {
                     lane.put_back(under.searchee, under.from);
                 }
-                indexer
+                source
             })
             .collect())
     }
 
-    // Puts a torrent whose download ended before the others on every indexer.
+    // Puts a torrent whose download ended before the others on every source.
     pub(super) fn search_for(&self, job_id: JobId) {
         for lane in self.inner.searching.lanes().values_mut() {
             if lane.finished.len() < FINISHED_HELD && !lane.finished.contains(&job_id) {
@@ -671,21 +735,21 @@ impl RssService {
         }
     }
 
-    async fn run_lane(self, indexer: Indexer, mut stop: watch::Receiver<bool>) {
-        let id = indexer.id;
+    async fn run_lane(self, source: SearchSource, mut stop: watch::Receiver<bool>) {
+        let id = source.id;
         let Some(rung) = self.inner.searching.lane(id, |lane| Arc::clone(&lane.rung)) else {
             return;
         };
         while !*stop.borrow() {
-            let (service, asked, stopped) = (self.clone(), indexer.clone(), stop.clone());
+            let (service, asked, stopped) = (self.clone(), source.clone(), stop.clone());
             // A task of its own: one that panics costs its search alone.
-            let step = tokio::spawn(async move { service.lane_step(&asked, &stopped).await }).await;
+            let step = owned(async move { service.lane_step(&asked, &stopped).await }).await;
             let until = match step {
                 Ok(Step::Asked) => continue,
                 Ok(Step::Wait(until)) => until,
                 // What it panicked with may name what was asked: not told.
                 Err(_) => {
-                    tracing::error!(indexer_id = id, "a cross-seed search did not finish");
+                    tracing::error!(search_source_id = id, "a cross-seed search did not finish");
                     Some(self.now() + SEARCH_SPACING_SECS)
                 }
             };
@@ -702,22 +766,26 @@ impl RssService {
         }
     }
 
-    // Asks `indexer` the next thing it is to be asked, when it may be now.
-    pub(super) async fn lane_step(&self, indexer: &Indexer, stop: &watch::Receiver<bool>) -> Step {
+    // Asks `source` the next thing it is to be asked, when it may be now.
+    pub(super) async fn lane_step(
+        &self,
+        source: &SearchSource,
+        stop: &watch::Receiver<bool>,
+    ) -> Step {
         if !self.torrents_take_new() {
             return Step::Wait(None);
         }
         let searching = &self.inner.searching;
-        let (id, now) = (indexer.id, self.now());
+        let (id, now) = (source.id, self.now());
         if searching.tests() {
             return Step::Wait(Some(now + SEARCH_SPACING_SECS));
         }
         // Taken before anything is read.
         let turn = self.take_turn(id, now);
-        self.step_with(indexer, stop, now, turn).await
+        self.step_with(source, stop, now, turn).await
     }
 
-    // The turn to ask indexer `id` something, or until when there is none.
+    // The turn to ask source `id` something, or until when there is none.
     fn take_turn(&self, id: u32, now: i64) -> Result<Turn<'_>, i64> {
         match self.inner.searching.take_gate(id, now) {
             Gate::Taken { until } => Ok(Turn::new(self, id, until)),
@@ -727,16 +795,16 @@ impl RssService {
 
     async fn step_with(
         &self,
-        indexer: &Indexer,
+        source: &SearchSource,
         stop: &watch::Receiver<bool>,
         now: i64,
         turn: Result<Turn<'_>, i64>,
     ) -> Step {
-        let id = indexer.id;
+        let id = source.id;
         let read = async {
-            let state = self.indexer_state(id).await?;
-            let snoozed = self.snoozed(indexer, &state, now).await?;
-            Ok::<_, IndexerFault>((state, snoozed))
+            let state = self.source_state(id).await?;
+            let snoozed = self.snoozed(source, &state, now).await?;
+            Ok::<_, SearchSourceFault>((state, snoozed))
         };
         let Ok((state, snoozed_until)) = read.await else {
             return Step::Wait(Some(now + STORE_WAIT_SECS));
@@ -770,10 +838,10 @@ impl RssService {
             Err(until) => return Step::Wait(Some(until)),
         };
         if let Some(under) = searching.lane(id, |lane| lane.under.take()).flatten() {
-            let failed = self.fetch_next(indexer, under, &mut turn).await;
+            let failed = self.fetch_next(source, under, &mut turn).await;
             return self.stepped(&turn, failed);
         }
-        let (searchee, from) = match self.next_searchee(indexer, now, sweep_at).await {
+        let (searchee, from) = match self.next_searchee(source, now, sweep_at).await {
             Ok(Some(next)) => next,
             Ok(None) => {
                 return Step::Wait(Some(if now < sweep_at {
@@ -784,35 +852,22 @@ impl RssService {
             }
             Err(_) => return Step::Wait(Some(now + STORE_WAIT_SECS)),
         };
-        let caps = match state.caps {
-            Some((at, caps)) if (0..CAPS_KEPT_SECS).contains(&(now - at)) => caps,
-            // What it answers is a request of its own: the search is the next.
-            _ => {
-                let failed = match self.read_caps(indexer, &mut turn).await {
-                    Ok(_) => {
-                        searching.lane(id, |lane| lane.put_back(searchee, from));
-                        false
-                    }
-                    Err(unanswered) => {
-                        let failed = Failed::from(unanswered.fault);
-                        self.settle(indexer, searchee, from, Err(failed)).await
-                    }
-                };
-                return self.stepped(&turn, failed);
-            }
-        };
-        let came = self.search(indexer, caps, &searchee, stop, &mut turn).await;
+        let came = self.search(source, &searchee, stop, &mut turn).await;
         let failed = match came {
-            Ok(left) if !left.is_empty() => {
+            Ok(Found { left, all }) if !left.is_empty() => {
                 let under = Under {
                     searchee,
                     from,
                     left,
+                    all,
                 };
                 searching.lane(id, |lane| lane.under = Some(under));
                 false
             }
-            came => self.settle(indexer, searchee, from, came.map(drop)).await,
+            came => {
+                self.settle(source, searchee, from, came.map(|found| found.all))
+                    .await
+            }
         };
         self.stepped(&turn, failed)
     }
@@ -828,50 +883,55 @@ impl RssService {
         }
     }
 
-    // Fetches the next result of a search from the indexer itself. The
+    // Fetches the next result of a search from the source itself. The
     // search is over with the last. Whether it failed.
-    async fn fetch_next(&self, indexer: &Indexer, mut under: Under, turn: &mut Turn<'_>) -> bool {
+    async fn fetch_next(
+        &self,
+        source: &SearchSource,
+        mut under: Under,
+        turn: &mut Turn<'_>,
+    ) -> bool {
         let searching = &self.inner.searching;
         let came = match under.left.pop_front() {
-            Some(wanted) => self.fetch_result(indexer, wanted, turn).await,
+            Some(wanted) => self.fetch_result(source, wanted, turn).await,
             None => Ok(()),
         };
         if came.is_ok() && !under.left.is_empty() {
-            searching.lane(indexer.id, |lane| lane.under = Some(under));
+            searching.lane(source.id, |lane| lane.under = Some(under));
             return false;
         }
-        let came = came.map_err(Failed::from);
-        self.settle(indexer, under.searchee, under.from, came).await
+        let came = came.map(|()| under.all).map_err(Failed::from);
+        self.settle(source, under.searchee, under.from, came).await
     }
 
-    // Until when `indexer` asked not to be asked anything, once that is past
+    // Until when `source` asked not to be asked anything, once that is past
     // what it may ask for: such a time is of a clock since set back, and is
     // written anew.
     async fn snoozed(
         &self,
-        indexer: &Indexer,
-        state: &IndexerState,
+        source: &SearchSource,
+        state: &SearchSourceState,
         now: i64,
-    ) -> Result<Option<i64>, IndexerFault> {
+    ) -> Result<Option<i64>, SearchSourceFault> {
         let most = now + MAX_SNOOZE_SECS;
         match state.snoozed_until {
             Some(until) if until > most => {
-                self.snooze(indexer, most).await?;
+                self.snooze(source, most).await?;
                 Ok(Some(most))
             }
             until => Ok(until),
         }
     }
 
-    // The next torrent to search for on indexer `id`: one whose download
+    // The next torrent to search for on source `id`: one whose download
     // ended, then one of the sweep, which begins once it is due.
     async fn next_searchee(
         &self,
-        indexer: &Indexer,
+        source: &SearchSource,
         now: i64,
         sweep_at: i64,
-    ) -> Result<Option<(Searchee, Of)>, IndexerFault> {
-        let (id, asked) = (indexer.id, indexer.asked());
+    ) -> Result<Option<(Searchee, Of)>, SearchSourceFault> {
+        let (id, asked) = (source.id, source.asked());
         let searching = &self.inner.searching;
         while let Some(job_id) = searching
             .lane(id, |lane| lane.finished.front().copied())
@@ -942,7 +1002,7 @@ impl RssService {
         id: u32,
         job_id: JobId,
         now: i64,
-    ) -> Result<Option<Searchee>, IndexerFault> {
+    ) -> Result<Option<Searchee>, SearchSourceFault> {
         Ok(self
             .ask(move |db| db.cross_seed_searchee(id, job_id, again(now)))
             .await?)
@@ -954,7 +1014,7 @@ impl RssService {
         id: u32,
         phase: Phase,
         now: i64,
-    ) -> Result<(VecDeque<Searchee>, Phase), IndexerFault> {
+    ) -> Result<(VecDeque<Searchee>, Phase), SearchSourceFault> {
         Ok(match phase {
             Phase::Never(after) => {
                 let page = self
@@ -983,24 +1043,28 @@ impl RssService {
         })
     }
 
-    // Notes what came of a search. One an indexer answered is of record,
-    // whatever it said; one it was not the indexer's to answer is made again.
-    // Whether it failed.
+    // Notes what came of a search. One a source answered is of record,
+    // whatever it said; one it was not the source's to answer is made again,
+    // and so is one with more to fetch than was. Whether it failed.
     async fn settle(
         &self,
-        indexer: &Indexer,
+        source: &SearchSource,
         searchee: Searchee,
         from: Of,
-        came: Result<(), Failed>,
+        came: Result<All, Failed>,
     ) -> bool {
-        let (id, asked) = (indexer.id, indexer.asked());
+        let (id, asked) = (source.id, source.asked());
         let now = self.now();
         let job_id = searchee.job_id;
         let noted = match &came {
-            Ok(()) => true,
+            Ok(All::Taken) => true,
+            Ok(All::Left) => false,
             Err(failed) => failed.answered && failed.fault.is_of_the_search(),
         };
-        let mut came = came.map_err(|failed| failed.fault);
+        let mut came = came.map(drop).map_err(|failed| failed.fault);
+        if let Err(fault) = came {
+            self.note_fault(source, fault).await;
+        }
         if noted
             && let Err(error) = self
                 .ask(move |db| db.note_cross_seed_search(asked, job_id, now))
@@ -1017,7 +1081,7 @@ impl RssService {
                     return None;
                 }
                 // Edited since, or gone: its next lane goes on with it.
-                Err(IndexerFault::Gone) => {
+                Err(SearchSourceFault::Gone) => {
                     lane.put_back(searchee, from);
                     return None;
                 }
@@ -1037,40 +1101,52 @@ impl RssService {
             (was != Some(fault)).then_some(fault)
         });
         if let Some(fault) = told.flatten() {
-            tracing::warn!(indexer_id = id, error = %fault, "an indexer could not be searched");
+            tracing::warn!(search_source_id = id, error = %fault, "a search source could not be searched");
         }
         failed
     }
 
-    // Searches `indexer` for `searchee`, and hands what it finds of its size
-    // to the worker. What is to be fetched from the indexer itself is left to
+    // Keeps why `source` gave no answer, for the operator to see.
+    async fn note_fault(&self, source: &SearchSource, fault: SearchSourceFault) {
+        let Some(fault) = fault.kept() else {
+            return;
+        };
+        let (id, asked, now) = (source.id, source.asked(), self.now());
+        if let Err(error) = self
+            .ask(move |db| db.note_cross_seed_search_fault(asked, fault, now))
+            .await
+        {
+            tracing::warn!(search_source_id = id, %error, "why a search source gave no answer could not be kept");
+        }
+    }
+
+    // Searches `source` for `searchee`, and hands what it finds of its size
+    // to the worker. What is to be fetched from the source itself is left to
     // the caller: each is one more request to it.
     pub(super) async fn search(
         &self,
-        indexer: &Indexer,
-        caps: IndexerCaps,
+        source: &SearchSource,
         searchee: &Searchee,
         stop: &watch::Receiver<bool>,
         turn: &mut Turn<'_>,
-    ) -> Result<VecDeque<Wanted>, Failed> {
-        let id = indexer.id;
-        if !caps.search {
-            return Err(IndexerFault::NoSearch.into());
-        }
+    ) -> Result<Found, Failed> {
+        let id = source.id;
         // A name that says nothing is not searched for.
         let Some(words) = search_words(&searchee.name) else {
-            return Ok(VecDeque::new());
+            return Ok(Found {
+                left: VecDeque::new(),
+                all: All::Taken,
+            });
         };
-        let url = search_request(&indexer.url, key_of(indexer)?, &indexer.categories, &words)
-            .ok_or(IndexerFault::Url)?;
+        let request = self.request_of(source, &words).await?;
         let Told { body, elsewhere } = self
-            .answer(indexer, &url, For::Search, turn)
+            .answer(source, Asked::Search(&request), turn)
             .await
             .map_err(|unanswered| Failed {
                 fault: unanswered.fault,
                 answered: !unanswered.elsewhere,
             })?;
-        // A fault of another host's answer says nothing of the indexer.
+        // A fault of another host's answer says nothing of the source.
         let answered = |fault| Failed {
             fault,
             answered: !elsewhere,
@@ -1079,19 +1155,19 @@ impl RssService {
             .await
             .map_err(answered)?;
         let results = self
-            .told(indexer, elsewhere, results)
+            .told(source, elsewhere, results)
             .await
             .map_err(answered)?;
         let found = results.len();
-        let wanted = self.wanted(id, searchee.total, results).await?;
+        let (wanted, all) = self.wanted(id, searchee.total, results).await?;
         tracing::debug!(
-            indexer_id = id,
+            search_source_id = id,
             job_id = searchee.job_id.0,
             found,
             wanted = wanted.len(),
-            "an indexer was searched for cross-seeds"
+            "a search source was searched for cross-seeds"
         );
-        let own = host_of(indexer);
+        let own = host_of(source);
         let (mut left, others): (VecDeque<_>, VecDeque<_>) = wanted
             .into_iter()
             .partition(|(_, url)| url.host_str() == own.as_deref());
@@ -1100,46 +1176,54 @@ impl RssService {
                 left.push_back(wanted);
                 continue;
             }
-            self.fetch_result(indexer, wanted, turn).await?;
+            self.fetch_result(source, wanted, turn).await?;
         }
-        Ok(left)
+        Ok(Found { left, all })
     }
 
-    // Fetches a result of `indexer`, once, and hands it to the worker. An
+    // Fetches a result of `source`, once, and hands it to the worker. An
     // error is one that ends the search: whatever else is wrong with a result
     // is that result's own.
     async fn fetch_result(
         &self,
-        indexer: &Indexer,
+        source: &SearchSource,
         (guid_hash, url): Wanted,
         turn: &mut Turn<'_>,
-    ) -> Result<(), IndexerFault> {
-        let asked = indexer.asked();
-        let now = self.now();
+    ) -> Result<(), SearchSourceFault> {
+        let key = SnatchKey {
+            origin: CrossSeedOrigin::Search,
+            origin_id: source.id,
+            guid_hash,
+        };
+        // Held until what came of it is written.
+        let Some(_held) = self.inner.held.take(key) else {
+            return Ok(());
+        };
+        let request = self.torrent_request(source, url).await?;
+        let asked = source.asked();
+        let (now, jitter) = (self.now(), self.jitter());
         let begun = self
-            .ask(move |db| db.begin_indexer_snatch(asked, guid_hash, now))
+            .ask(move |db| {
+                settled(db, key, jitter)?;
+                db.begin_search_snatch(asked, guid_hash, now)
+            })
             .await?;
         match begun {
             BegunSnatch::Begun => {}
             BegunSnatch::Not => return Ok(()),
-            BegunSnatch::Changed => return Err(IndexerFault::Gone),
+            BegunSnatch::Changed => return Err(SearchSourceFault::Gone),
         }
-        let key = SnatchKey {
-            origin: CrossSeedOrigin::Indexer,
-            origin_id: indexer.id,
-            guid_hash,
-        };
         let fetched = self
-            .answer(indexer, &url, For::Torrent, turn)
+            .answer(source, Asked::Torrent(&request), turn)
             .await
             .map(|told| told.body);
         let fault = fetched.as_ref().err().map(|unanswered| unanswered.fault);
         let fetched = fetched.map_err(|Unanswered { fault, counts, .. }| match fault {
-            IndexerFault::TooLarge => BodyFailure::TooLarge(BodyError::TooLarge {
+            SearchSourceFault::TooLarge => BodyFailure::TooLarge(BodyError::TooLarge {
                 limit: MAX_TORRENT_FILE_BYTES as u64,
             }),
-            fault if counts => BodyFailure::Failed(FetchFault::Indexer(fault)),
-            fault => BodyFailure::Unsent(FetchFault::Indexer(fault)),
+            fault if counts => BodyFailure::Failed(FetchFault::Search(fault)),
+            fault => BodyFailure::Unsent(FetchFault::Search(fault)),
         });
         if self.keep_fetched(key, fetched).await.is_ok() {
             self.hand_over(now);
@@ -1151,14 +1235,16 @@ impl RssService {
     }
 
     // The results worth fetching: each a .torrent of about `total` bytes,
-    // not held here, and not asked for before, or to be asked for again.
+    // not held here, and not asked for before, or to be asked for again. Only
+    // so many of them, and whether that is all.
     async fn wanted(
         &self,
         id: u32,
         total: u64,
         results: Vec<SearchItem>,
-    ) -> Result<Vec<Wanted>, IndexerFault> {
+    ) -> Result<(Vec<Wanted>, All), SearchSourceFault> {
         let now = self.now();
+        let fetched = self.inner.held.clone();
         Ok(self
             .ask(move |db| {
                 let mut seen = HashSet::new();
@@ -1168,35 +1254,61 @@ impl RssService {
                         let (url, size) = fetchable(&result.item).ok()?;
                         let url = Url::parse(url).ok()?;
                         let guid = guid_hash(&result.item.item_id);
-                        (is_about(total, size) && seen.insert(guid))
-                            .then_some((guid, result.v1, url))
+                        (is_about(total, size) && seen.insert(guid)).then_some((
+                            guid,
+                            result.hash,
+                            url,
+                        ))
                     })
                     .collect();
-                let hashes: Vec<_> = alike.iter().filter_map(|(_, v1, _)| *v1).collect();
-                let held = db.held_v1_hashes(&hashes)?;
-                alike.retain(|(_, v1, _)| v1.is_none_or(|v1| !held.contains(&v1)));
+                let (mut short, mut v2) = (Vec::new(), Vec::new());
+                for hash in alike.iter().filter_map(|(_, hash, _)| *hash) {
+                    match hash {
+                        SaidHash::Short(hash) => short.push(hash),
+                        SaidHash::V2(hash) => v2.push(hash),
+                    }
+                }
+                let (short, v2) = (db.held_short_hashes(&short)?, db.held_v2_hashes(&v2)?);
+                alike.retain(|(_, hash, _)| match hash {
+                    None => true,
+                    Some(SaidHash::Short(hash)) => !short.contains(hash),
+                    Some(SaidHash::V2(hash)) => !v2.contains(hash),
+                });
                 let guids: Vec<_> = alike.iter().map(|(guid, ..)| *guid).collect();
-                let rows = db.snatches_of(CrossSeedOrigin::Indexer, id, &guids)?;
-                Ok(alike
+                let rows = db.snatches_of(CrossSeedOrigin::Search, id, &guids)?;
+                let key = |guid_hash| SnatchKey {
+                    origin: CrossSeedOrigin::Search,
+                    origin_id: id,
+                    guid_hash,
+                };
+                let mut wanted: Vec<_> = alike
                     .into_iter()
                     .filter(|(guid, ..)| {
-                        rows.get(guid)
-                            .is_none_or(|was| turn_of_seen(was, now).is_none())
+                        rows.get(guid).is_none_or(|was| {
+                            turn_of_seen(was, now).is_none()
+                                || (was.left_due(now) && !fetched.has(&key(*guid)))
+                        })
                     })
-                    .take(MAX_FETCHES)
                     .map(|(guid_hash, _, url)| (guid_hash, url))
-                    .collect())
+                    .collect();
+                // Those never asked for first: what one search leaves is not
+                // left again for others that failed.
+                wanted.sort_by_key(|(guid_hash, _)| rows.contains_key(guid_hash));
+                let all = if wanted.len() > MAX_FETCHES {
+                    All::Left
+                } else {
+                    All::Taken
+                };
+                wanted.truncate(MAX_FETCHES);
+                Ok((wanted, all))
             })
             .await?)
     }
 
-    /// Asks indexer `id` what it answers, on the cross-seed search route,
-    /// and keeps it. It waits for its turn, as any request to the indexer.
-    pub async fn test_indexer(&self, id: u32) -> Result<IndexerCaps, IndexerFault> {
-        let indexer = self
-            .ask(move |db| db.cross_seed_indexer(id))
-            .await?
-            .ok_or(IndexerFault::Gone)?;
+    /// Tries source `id` out: one search for a word that is no torrent's, on
+    /// the cross-seed search route, and how many results it had. It waits for
+    /// its turn, as any request to the source. Nothing it finds is fetched.
+    pub async fn test_source(&self, id: u32) -> Result<usize, SearchSourceFault> {
         let _one = self.inner.searching.testing.lock().await;
         let mut turn = loop {
             let now = self.now();
@@ -1205,45 +1317,91 @@ impl RssService {
                 Err(until) => tokio::time::sleep(secs(until - now)).await,
             }
         };
-        let state = self.indexer_state(id).await?;
-        let snoozed = self.snoozed(&indexer, &state, self.now()).await?;
+        // Read once its turn came: it may have been edited meanwhile.
+        let source = self
+            .ask(move |db| db.cross_seed_search_source(id))
+            .await?
+            .ok_or(SearchSourceFault::Gone)?;
+        let state = self.source_state(id).await?;
+        let snoozed = self.snoozed(&source, &state, self.now()).await?;
         if let Some(until) = snoozed.filter(|until| *until > self.now()) {
-            return Err(IndexerFault::Snoozed(until));
+            return Err(SearchSourceFault::Snoozed(until));
         }
-        let caps = self.read_caps(&indexer, &mut turn).await?;
-        if !caps.search {
-            return Err(IndexerFault::NoSearch);
+        let found = self.try_out(&source, &mut turn).await;
+        if let Err(fault) = found {
+            self.note_fault(&source, fault).await;
         }
-        Ok(caps)
+        found
     }
 
-    async fn indexer_state(&self, id: u32) -> Result<IndexerState, IndexerFault> {
-        Ok(self.ask(move |db| db.cross_seed_indexer_state(id)).await?)
-    }
-
-    async fn read_caps(
+    async fn try_out(
         &self,
-        indexer: &Indexer,
+        source: &SearchSource,
         turn: &mut Turn<'_>,
-    ) -> Result<IndexerCaps, Unanswered> {
-        let url = caps_request(&indexer.url, key_of(indexer)?).ok_or(IndexerFault::Url)?;
-        let Told { body, elsewhere } = self.answer(indexer, &url, For::Caps, turn).await?;
-        let caps = blocking(move || parse_caps(&body)).await?;
-        let caps = self.told(indexer, elsewhere, caps).await?;
-        let (asked, now) = (indexer.asked(), self.now());
-        self.ask(move |db| db.keep_cross_seed_caps(asked, caps, now))
-            .await?;
-        Ok(caps)
+    ) -> Result<usize, SearchSourceFault> {
+        let request = self.request_of(source, TEST_WORDS).await?;
+        let Told { body, elsewhere } = self.answer(source, Asked::Search(&request), turn).await?;
+        let results = blocking(move || parse_results(&body)).await?;
+        Ok(self.told(source, elsewhere, results).await?.len())
     }
 
-    // What `url` answers, asked on the cross-seed search route and no other,
-    // in `turn`. An indexer is left alone when its own host says too much was
+    async fn source_state(&self, id: u32) -> Result<SearchSourceState, SearchSourceFault> {
+        Ok(self
+            .ask(move |db| db.cross_seed_search_source_state(id))
+            .await?)
+    }
+
+    // The request that searches `source` for `words`. Its headers and body
+    // are read as it is made: a source edited since it was read is gone by.
+    pub(super) async fn request_of(
+        &self,
+        source: &SearchSource,
+        words: &str,
+    ) -> Result<SearchRequest, SearchSourceFault> {
+        let parts = self.parts_of(source).await?;
+        let template = RequestTemplate {
+            method: source.method,
+            url: &source.url,
+            headers: &parts.headers,
+            body: parts.body.as_deref(),
+        };
+        let secret = secret_of(source, template.holds_key())?;
+        Ok(template.fill(words, secret)?)
+    }
+
+    // The request for the .torrent at `url`, a result of `source`. Only the
+    // source itself is handed its headers, which may hold its secret.
+    async fn torrent_request(
+        &self,
+        source: &SearchSource,
+        url: Url,
+    ) -> Result<SearchRequest, SearchSourceFault> {
+        if !is_at(source, &url) {
+            return Ok(SearchRequest::plain(url));
+        }
+        let headers = self.parts_of(source).await?.headers;
+        let secret = secret_of(source, headers_hold_key(&headers))?;
+        Ok(SearchRequest::with_headers(url, &headers, secret)?)
+    }
+
+    // The headers and the body `source` is asked with, while it is as it was
+    // read.
+    async fn parts_of(&self, source: &SearchSource) -> Result<SearchParts, SearchSourceFault> {
+        let id = source.id;
+        self.ask(move |db| db.cross_seed_search_parts(&[id]))
+            .await?
+            .remove(&id)
+            .filter(|parts| parts.generation == source.generation)
+            .ok_or(SearchSourceFault::Gone)
+    }
+
+    // What `asked` is answered, on the cross-seed search route and no other,
+    // in `turn`. A source is left alone when its own host says too much was
     // asked, or whoever is asked for a .torrent it found does.
     async fn answer(
         &self,
-        indexer: &Indexer,
-        url: &Url,
-        asked: For,
+        source: &SearchSource,
+        asked: Asked<'_>,
         turn: &mut Turn<'_>,
     ) -> Result<Told, Unanswered> {
         let unsent = |fault| Unanswered {
@@ -1252,7 +1410,7 @@ impl RssService {
             elsewhere: false,
         };
         let runtime = self.inner.handle.proxy_runtime();
-        let runtime = runtime.ok_or_else(|| unsent(IndexerFault::NoRoute))?;
+        let runtime = runtime.ok_or_else(|| unsent(SearchSourceFault::NoRoute))?;
         let options = FetchOptions {
             label: "cross-seed search",
             timeout: asked.timeout(),
@@ -1264,23 +1422,18 @@ impl RssService {
         // From here on it may leave, whether or not its end is waited for.
         let left_before = std::mem::replace(&mut turn.left, true);
         turn.tried = true;
-        let fetched = routed_fetch(
-            &runtime,
-            Consumer::CrossSeedSearch,
-            url,
-            &options,
-            |request, _, _| request,
-        )
-        .await;
+        let route = Consumer::CrossSeedSearch;
+        let SearchRequest { url, first } = asked.request();
+        let fetched = routed_request(&runtime, route, url, &options, first).await;
         let response = match fetched {
             Ok(response) => response,
             Err(failure) if failure.never_left() => {
                 turn.left = left_before;
                 return Err(unsent(failure.kind.into()));
             }
-            Err(failure) => return Err(IndexerFault::from(failure.kind).into()),
+            Err(failure) => return Err(SearchSourceFault::from(failure.kind).into()),
         };
-        let elsewhere = response.url().host_str() != host_of(indexer).as_deref();
+        let elsewhere = response.url().host_str() != host_of(source).as_deref();
         let failed = |fault| Unanswered {
             fault,
             counts: true,
@@ -1292,68 +1445,78 @@ impl RssService {
             let wait = retry_after(&response, now);
             if status == StatusCode::TOO_MANY_REQUESTS || wait.is_some() {
                 let snoozes = match asked {
-                    For::Torrent => true,
-                    For::Caps | For::Search => !elsewhere,
+                    Asked::Torrent(_) => true,
+                    Asked::Search(_) => !elsewhere,
                 };
                 if snoozes {
-                    self.snooze(indexer, now + wait.unwrap_or(SNOOZE_SECS))
+                    self.snooze(source, now + wait.unwrap_or(SNOOZE_SECS))
                         .await?;
                     return Err(Unanswered {
                         counts: false,
-                        ..IndexerFault::RateLimited.into()
+                        ..SearchSourceFault::RateLimited.into()
                     });
                 }
             }
             return Err(failed(match status {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => IndexerFault::Unauthorized,
-                status => IndexerFault::Status(status.as_u16()),
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => SearchSourceFault::Unauthorized,
+                status => SearchSourceFault::Status(status.as_u16()),
             }));
         }
         match read_body(response, asked.most()).await {
             Ok(body) => Ok(Told { body, elsewhere }),
-            Err(BodyError::TooLarge { .. }) => Err(failed(IndexerFault::TooLarge)),
-            Err(BodyError::Broken) => Err(failed(IndexerFault::Connection)),
+            Err(BodyError::TooLarge { .. }) => Err(failed(SearchSourceFault::TooLarge)),
+            Err(BodyError::Broken) => Err(failed(SearchSourceFault::Connection)),
         }
     }
 
     // What an answer's text came to: one that says too much was asked holds
-    // off the indexer, as its HTTP status would, when it is the indexer's.
+    // off the source, as its HTTP status would, when it is the source's.
     async fn told<T>(
         &self,
-        indexer: &Indexer,
+        source: &SearchSource,
         elsewhere: bool,
         read: Result<T, AnswerFault>,
-    ) -> Result<T, IndexerFault> {
+    ) -> Result<T, SearchSourceFault> {
         match (read, elsewhere) {
             (Err(AnswerFault::RateLimited), false) => {
-                self.snooze(indexer, self.now() + SNOOZE_SECS).await?;
-                Err(IndexerFault::RateLimited)
+                self.snooze(source, self.now() + SNOOZE_SECS).await?;
+                Err(SearchSourceFault::RateLimited)
             }
-            // Not the indexer's to say: its searches are not held for it.
-            (Err(AnswerFault::RateLimited), true) => Err(IndexerFault::Refused),
+            // Not the source's to say: its searches are not held for it.
+            (Err(AnswerFault::RateLimited), true) => Err(SearchSourceFault::Refused),
             (read, _) => Ok(read?),
         }
     }
 
-    async fn snooze(&self, indexer: &Indexer, until: i64) -> Result<(), IndexerFault> {
-        let asked = indexer.asked();
+    async fn snooze(&self, source: &SearchSource, until: i64) -> Result<(), SearchSourceFault> {
+        let asked = source.asked();
         Ok(self
-            .ask(move |db: &Database| db.snooze_cross_seed_indexer(asked, until))
+            .ask(move |db: &Database| db.snooze_cross_seed_search_source(asked, until))
             .await?)
     }
 }
 
-fn key_of(indexer: &Indexer) -> Result<Option<&str>, IndexerFault> {
-    match &indexer.api_key {
-        ApiKey::None => Ok(None),
-        ApiKey::Open(key) => Ok(Some(key)),
-        ApiKey::Sealed => Err(IndexerFault::KeySealed),
-    }
+// The host `source` is asked at, which no placeholder is part of.
+fn host_of(source: &SearchSource) -> Option<String> {
+    Url::parse(&source.url).ok()?.host_str().map(str::to_owned)
 }
 
-// The host `indexer` is asked at.
-fn host_of(indexer: &Indexer) -> Option<String> {
-    Url::parse(&indexer.url).ok()?.host_str().map(str::to_owned)
+// Whether `url` is at the host and the port `source` is asked at.
+fn is_at(source: &SearchSource, url: &Url) -> bool {
+    Url::parse(&source.url).is_ok_and(|asked| {
+        asked.host_str() == url.host_str()
+            && asked.port_or_known_default() == url.port_or_known_default()
+    })
+}
+
+// The secret of `source`, for a request it `is_part` of or not.
+fn secret_of(source: &SearchSource, is_part: bool) -> Result<Option<&str>, SearchSourceFault> {
+    match &source.secret {
+        SourceSecret::None => Ok(None),
+        SourceSecret::Open(secret) => Ok(Some(secret.as_str())),
+        SourceSecret::Sealed if is_part => Err(SearchSourceFault::SecretSealed),
+        SourceSecret::Sealed => Ok(None),
+    }
 }
 
 fn secs(secs: i64) -> Duration {
@@ -1363,10 +1526,10 @@ fn secs(secs: i64) -> Duration {
 // Reads an answer off the runtime: it may be of many megabytes.
 async fn blocking<T: Send + 'static>(
     read: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, IndexerFault> {
+) -> Result<T, SearchSourceFault> {
     tokio::task::spawn_blocking(read)
         .await
-        .map_err(|_| IndexerFault::Unread)
+        .map_err(|_| SearchSourceFault::Unread)
 }
 
 // Ends when `watched` is rung; never for none, or one that can ring no more.

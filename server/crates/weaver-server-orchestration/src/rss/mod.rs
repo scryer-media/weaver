@@ -6,13 +6,15 @@
 pub use weaver_server_composition::rss::*;
 
 mod announcing;
+mod holding;
 mod matching;
+mod owned;
 mod poller;
 mod searching;
 pub mod service;
 
 pub use announcing::{AnnounceRefusal, Announced, Announcement};
-pub use searching::IndexerFault;
+pub use searching::SearchSourceFault;
 pub use service::{
     FeedUnfetched, FeedUnread, ItemFault, RssFeedSyncReport, RssService, RssServiceError,
     RssSyncReport, SyncFault,

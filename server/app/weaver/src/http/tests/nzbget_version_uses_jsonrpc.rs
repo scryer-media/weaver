@@ -1212,7 +1212,7 @@ fn refuse_private_destinations(handle: &SchedulerHandle, db: &Database) {
 }
 
 #[tokio::test]
-async fn nzbget_append_rejects_private_url_payloads_for_prowlarr_shape() {
+async fn nzbget_append_rejects_private_url_payloads_for_a_manager_shape() {
     let db = Database::open_in_memory().unwrap();
     let handle = scheduler_handle_with_jobs(vec![]).await;
     refuse_private_destinations(&handle, &db);
@@ -1230,14 +1230,14 @@ async fn nzbget_append_rejects_private_url_payloads_for_prowlarr_shape() {
             "params": [
                 "",
                 "http://127.0.0.1:9/download.nzb",
-                "Prowlarr",
+                "Software",
                 0,
                 false,
                 false,
                 "",
                 0,
                 "all",
-                ["drone", "prowlarrdroneid"]
+                ["drone", "downloadid"]
             ],
             "id": "append-url"
         }),
@@ -3924,8 +3924,8 @@ async fn nzbget_feed_bridge_exposes_weaver_rss() {
     db.insert_rss_feed(&weaver_server_core::RssFeedRow {
         scripts: Vec::new(),
         id: 1,
-        name: "indexer".into(),
-        url: "https://indexer.example/rss".into(),
+        name: "feed".into(),
+        url: "https://files.example/rss".into(),
         enabled: true,
         poll_interval_secs: 900,
         username: None,
@@ -3949,7 +3949,7 @@ async fn nzbget_feed_bridge_exposes_weaver_rss() {
         decision: weaver_server_core::RssSeenDecision::Submitted,
         seen_at: 1_700_000_100,
         job_id: Some(10),
-        item_url: Some("https://indexer.example/get/1".into()),
+        item_url: Some("https://files.example/get/1".into()),
         error: None,
     })
     .unwrap();
@@ -3989,8 +3989,8 @@ async fn nzbget_feed_bridge_exposes_weaver_rss() {
             .unwrap_or_else(|| panic!("missing config entry {name}"))["Value"]
             .clone()
     };
-    assert_eq!(by_name("Feed1.Name"), "indexer");
-    // The feed URL is intentionally NOT exposed: it embeds the indexer API key and
+    assert_eq!(by_name("Feed1.Name"), "feed");
+    // The feed URL is intentionally NOT exposed: it embeds the site's API key and
     // config/loadconfig are reachable with a read-scoped key. Only Name + Interval.
     assert!(
         entries.iter().all(|entry| entry["Name"] != "Feed1.URL"),

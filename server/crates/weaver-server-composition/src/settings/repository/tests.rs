@@ -283,6 +283,7 @@ fn config_roundtrip() {
             slow_inactive_secs: 45,
             cross_seed_match: crate::settings::model::CrossSeedMatch::Strict,
             cross_seed_search: true,
+            cross_seed_full_check: true,
             content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,
             base_port: 51_413,

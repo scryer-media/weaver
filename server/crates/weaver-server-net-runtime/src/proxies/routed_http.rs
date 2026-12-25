@@ -926,6 +926,41 @@ impl std::fmt::Display for RedirectFault {
 
 impl std::error::Error for RedirectFault {}
 
+// What the first hop of a fetch is asked with. Any later hop is a GET with
+// none of it: a redirected address is sent no header or body of the caller's.
+#[derive(Clone)]
+pub struct FirstRequest {
+    pub method: http::Method,
+    pub headers: http::HeaderMap,
+    pub body: Option<bytes::Bytes>,
+}
+
+impl FirstRequest {
+    fn builder(&self, client: &reqwest::Client, url: reqwest::Url) -> reqwest::RequestBuilder {
+        let builder = client
+            .request(self.method.clone(), url)
+            .headers(self.headers.clone());
+        match &self.body {
+            Some(body) => builder.body(body.clone()),
+            None => builder,
+        }
+    }
+}
+
+// Asks `url` as `first` says for `consumer`, on the path, within the bounds
+// and past the redirects a [`routed_fetch`] of it would go. An attempt that
+// fails on one path is made again on the next, whatever its method.
+pub async fn routed_request(
+    runtime: &ProxyRuntime,
+    consumer: Consumer,
+    url: &reqwest::Url,
+    options: &FetchOptions,
+    first: &FirstRequest,
+) -> Result<reqwest::Response, FetchFailure> {
+    let as_built = |request, _: &reqwest::Url, _| request;
+    fetch_asked(runtime, consumer, url, options, Some(first), as_built).await
+}
+
 // GETs `url` for `consumer` on the first of its route's paths that carries
 // it, in the order the route tries them, following redirects on that path.
 // `request` dresses each hop's request; it is handed the hop's URL and its
@@ -935,6 +970,20 @@ pub async fn routed_fetch<F>(
     consumer: Consumer,
     url: &reqwest::Url,
     options: &FetchOptions,
+    request: F,
+) -> Result<reqwest::Response, FetchFailure>
+where
+    F: Fn(reqwest::RequestBuilder, &reqwest::Url, usize) -> reqwest::RequestBuilder + Sync,
+{
+    fetch_asked(runtime, consumer, url, options, None, request).await
+}
+
+async fn fetch_asked<F>(
+    runtime: &ProxyRuntime,
+    consumer: Consumer,
+    url: &reqwest::Url,
+    options: &FetchOptions,
+    first: Option<&FirstRequest>,
     request: F,
 ) -> Result<reqwest::Response, FetchFailure>
 where
@@ -981,7 +1030,7 @@ where
                 asked.fetch_or(attempt.carried(), Ordering::Relaxed);
                 continue;
             }
-            result = fetch_on(&path, url, options, &request) => result,
+            result = attempt_on(&path, url, options, first, &request) => result,
         };
         asked.fetch_or(attempt.carried(), Ordering::Relaxed);
         let verdict = judge(
@@ -1332,21 +1381,38 @@ pub async fn fetch_on<F>(
 where
     F: Fn(reqwest::RequestBuilder, &reqwest::Url, usize) -> reqwest::RequestBuilder + Sync,
 {
+    attempt_on(path, url, options, None, request).await
+}
+
+async fn attempt_on<F>(
+    path: &Arc<dyn FetchPath>,
+    url: &reqwest::Url,
+    options: &FetchOptions,
+    first: Option<&FirstRequest>,
+    request: &F,
+) -> Result<reqwest::Response, AttemptError>
+where
+    F: Fn(reqwest::RequestBuilder, &reqwest::Url, usize) -> reqwest::RequestBuilder + Sync,
+{
     // The hop under way, as scheme, host and port, for when time runs out.
     let at = std::sync::Mutex::new(scheme_host_port(url));
-    tokio::time::timeout(options.timeout, hops(path, url, options, request, &at))
-        .await
-        .unwrap_or_else(|_| {
-            Err(AttemptError::TimedOut {
-                destination: std::mem::take(&mut *at.lock().expect("fetch hop")),
-            })
+    tokio::time::timeout(
+        options.timeout,
+        hops(path, url, options, first, request, &at),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(AttemptError::TimedOut {
+            destination: std::mem::take(&mut *at.lock().expect("fetch hop")),
         })
+    })
 }
 
 async fn hops<F>(
     path: &Arc<dyn FetchPath>,
     url: &reqwest::Url,
     options: &FetchOptions,
+    first: Option<&FirstRequest>,
     request: &F,
     at: &std::sync::Mutex<String>,
 ) -> Result<reqwest::Response, AttemptError>
@@ -1397,7 +1463,11 @@ where
             reason = "the client rides the attempt's bridge"
         )]
         let client = builder.build().map_err(|_| AttemptError::Route)?;
-        let mut response = request(client.get(current.clone()), &current, hop)
+        let asked = match first {
+            Some(first) if hop == 0 => first.builder(&client, current.clone()),
+            Some(_) | None => client.get(current.clone()),
+        };
+        let mut response = request(asked, &current, hop)
             .send()
             .await
             .map_err(|error| {
@@ -1441,7 +1511,7 @@ where
 }
 
 // `url` as scheme, host and port only: no credentials, path or query, which
-// carry tracker passkeys and indexer keys.
+// carry tracker passkeys and API keys.
 fn scheme_host_port(url: &reqwest::Url) -> String {
     format!(
         "{}://{}:{}",

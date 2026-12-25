@@ -6294,7 +6294,7 @@ fn redacted_article_link(link: &str) -> String {
 
 // qBittorrent `itemsAction`: the root folder, each feed by its name.
 // A feed's URL, and each article's link, which is its download link, can
-// carry the indexer's key or a tracker's passkey; a caller that is not an
+// carry the feed's key or a tracker's passkey; a caller that is not an
 // Admin reads only their scheme, host and port.
 async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerScope) -> Response {
     let feeds = match feeds(ctx).await {
@@ -6403,7 +6403,7 @@ where
 
 // qBittorrent `addFeedAction`: a feed named by its path, else by its url's
 // scheme, host and port, as a caller below Admin may read the name and the
-// url can carry the indexer's key. A second feed of that host takes its id.
+// url can carry the feed's key. A second feed of that host takes its id.
 async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str) -> Response {
     let url = url.trim().to_owned();
     let path = path.to_owned();

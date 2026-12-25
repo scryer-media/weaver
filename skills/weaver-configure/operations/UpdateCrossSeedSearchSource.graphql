@@ -1,0 +1,26 @@
+# Write. Replaces a search source: send every field, from CrossSeedSearchSource.
+# secret left out keeps the stored one, and null removes it. headers or body
+# left out are none, and method left out is GET. Needs the operator's yes
+# naming the host. Scope: ADMIN.
+# Variables: {"id": 1, "input": {"name": "Example", "enabled": true,
+#   "method": "POST", "url": "https://files.example.com/search",
+#   "headers": [{"name": "Content-Type", "value": "application/json"}],
+#   "body": "{\"words\": \"{query}\", \"token\": \"{key}\"}"}}
+mutation UpdateCrossSeedSearchSource(
+  $id: Int!
+  $input: CrossSeedSearchSourceInput!
+) {
+  updateCrossSeedSearchSource(id: $id, input: $input) {
+    id
+    name
+    enabled
+    method
+    url
+    headers {
+      name
+      value
+    }
+    body
+    hasSecret
+  }
+}

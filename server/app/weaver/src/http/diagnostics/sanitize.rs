@@ -3169,8 +3169,8 @@ mod tests {
     #[test]
     fn url_credentials_queries_and_replaced_host_paths_become_their_shape() {
         assert_eq!(
-            shapes("fetch https://someone:hunter2@indexer.example/api?apikey=abc#frag done"),
-            "fetch https://<userinfo>@indexer.example/api?<query>#frag done"
+            shapes("fetch https://someone:hunter2@files.example/api?apikey=abc#frag done"),
+            "fetch https://<userinfo>@files.example/api?<query>#frag done"
         );
         assert_eq!(
             shapes("https://198.51.100.7:8080/files/x"),

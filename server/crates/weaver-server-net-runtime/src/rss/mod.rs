@@ -3,4 +3,5 @@
 
 pub mod model;
 pub mod persistence;
-pub mod torznab;
+pub mod search_feed;
+pub mod search_request;

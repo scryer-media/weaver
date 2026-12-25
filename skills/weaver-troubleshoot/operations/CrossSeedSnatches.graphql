@@ -1,5 +1,7 @@
-# Items of feeds and indexers asked for as cross-seeds, what came of each, newest first.
+# Items of feeds and search sources asked for as cross-seeds, what came of each, newest first.
 # Names no item, link or tracker. Scope: READ.
+# nextAttemptAt: when it is looked at or asked for again; null when it is over or its .torrent came.
+# madeJobId: the torrent made for it, null once that one is removed.
 # Variables: {"first": 25, "after": null}
 # first at most 500. Next page: "after" = nextCursor; null on the last page.
 query CrossSeedSnatches($first: Int = 25, $after: String) {
@@ -11,8 +13,10 @@ query CrossSeedSnatches($first: Int = 25, $after: String) {
       at
       origin
       feedId
-      indexerId
+      searchSourceId
       attempts
+      nextAttemptAt
+      madeJobId
     }
   }
 }

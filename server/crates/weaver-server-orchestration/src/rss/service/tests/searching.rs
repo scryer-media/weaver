@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// When an indexer is asked for the torrents held here, and what of it is
-// told, on the service's own clock and against an indexer of this process.
+// When a source is asked for the torrents held here, and what of it is
+// told, on the service's own clock and against a source of this process.
 
 use std::collections::{BTreeMap, HashMap};
 
+use axum::body::to_bytes;
 use axum::extract::{Query, Request};
 use axum::middleware::{self, Next};
 use axum::response::Redirect;
@@ -27,29 +28,24 @@ use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{Consumer, ProxyKind, ProxyRuntime, RoutingPolicy};
 use crate::rss::persistence::guid_hash;
 use crate::rss::searching::{
-    CAPS_KEPT_SECS, IndexerFault, MAX_FETCHES, MAX_SNOOZE_SECS, SEARCH_AGAIN_SECS,
-    SEARCH_SPACING_SECS, SEARCHED_FOR_SECS, SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, Step,
-    Turn,
+    MAX_FETCHES, MAX_SNOOZE_SECS, SEARCH_AGAIN_SECS, SEARCH_SPACING_SECS, SEARCHED_FOR_SECS,
+    SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, SearchSourceFault, Step, TEST_WORDS, Turn,
 };
-use crate::rss::torznab::parse_caps;
 use crate::torrents::cross_seed::Reached;
-use crate::torrents::indexers::{
-    AskedIndexer, CrossSeedIndexers, IndexerEdit, IndexerState, KeyEdit, Searchee,
-};
 use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::search_sources::{
+    AddedSource, AskedSource, CrossSeedSearchSources, EditedSource, LastFault, SearchFault,
+    SearchHeader, SearchMethod, SearchSourceEdit, SearchSourceState, Searchee, SecretEdit,
+};
 use crate::torrents::snatches::{
     CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
 use crate::torrents::title_key::title_args;
 
 const SIZE: u64 = 100_000;
-const KEY: &str = "an1ndexerkey";
+const KEY: &str = "s0urcesecret";
 const PASSKEY: &str = "5ecre7pa55key";
 const NAME: &str = "Unsaid Name";
-const CAPS: &str = r#"<caps><searching><search available="yes" supportedParams="q"/>
-    <tv-search available="yes" supportedParams="q,season,ep,tvdbid"/>
-    <movie-search available="no" supportedParams="q"/></searching></caps>"#;
-
 // Torrents that take new ones and find nothing alike in any, and those whose
 // download ends.
 struct Torrents {
@@ -155,7 +151,40 @@ fn count(db: &Database, table: &str) -> i64 {
         .unwrap()
 }
 
-type Params = HashMap<String, String>;
+// A request to a source, as it came.
+struct Asked {
+    method: axum::http::Method,
+    query: String,
+    headers: axum::http::HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Asked {
+    // What it searches for, by its URL.
+    fn words(&self) -> String {
+        let uri = format!("/?{}", self.query).parse().unwrap();
+        let Query(mut said) = Query::<HashMap<String, String>>::try_from_uri(&uri).unwrap();
+        said.remove("q").unwrap()
+    }
+}
+
+// The request `searched`'s source is asked with unless a test says another.
+fn template(base: &str) -> String {
+    format!("{base}/api?t=x&q={{query}}&k={{key}}")
+}
+
+fn edit(url: String) -> SearchSourceEdit {
+    SearchSourceEdit {
+        name: "A source".to_owned(),
+        enabled: true,
+        method: SearchMethod::Get,
+        url,
+        headers: vec![],
+        body: None,
+        secret: SecretEdit::Set(KEY.to_owned()),
+        needs_secret: true,
+    }
+}
 
 struct Answer {
     status: StatusCode,
@@ -189,25 +218,29 @@ impl Answer {
     }
 }
 
-// What the indexer answers, and what it was asked.
+// What the source answers, and what it was asked.
 struct Served {
-    caps: StdMutex<Answer>,
     search: StdMutex<Answer>,
     torrent: StdMutex<Answer>,
-    asked: StdMutex<Vec<Params>>,
+    asked: StdMutex<Vec<Asked>>,
     searches: watch::Sender<usize>,
     fetched: AtomicUsize,
+    // The headers each .torrent was asked for with.
+    fetched_with: StdMutex<Vec<axum::http::HeaderMap>>,
     // Where a request to its address goes on to, by name.
     sent_on: StdMutex<Option<String>>,
 }
 
 impl Served {
-    fn api(&self, asked: Params) -> Response {
-        let search = asked["t"] != "caps";
-        self.asked.lock().unwrap().push(asked);
-        if !search {
-            return self.caps.lock().unwrap().give();
-        }
+    async fn api(&self, asked: Request) -> Response {
+        let (parts, body) = asked.into_parts();
+        let body = to_bytes(body, 64 * 1024).await.unwrap().to_vec();
+        self.asked.lock().unwrap().push(Asked {
+            method: parts.method,
+            query: parts.uri.query().unwrap_or_default().to_owned(),
+            headers: parts.headers,
+            body,
+        });
         let answer = self.search.lock().unwrap().give();
         self.searches.send_modify(|searches| *searches += 1);
         answer
@@ -219,11 +252,6 @@ impl Served {
 
     fn searches(&self) -> usize {
         *self.searches.borrow()
-    }
-
-    fn caps_asked(&self) -> usize {
-        let asked = self.asked.lock().unwrap();
-        asked.iter().filter(|asked| asked["t"] == "caps").count()
     }
 
     fn fetched(&self) -> usize {
@@ -243,8 +271,7 @@ impl Served {
 
 fn results(items: &str) -> Vec<u8> {
     format!(
-        r#"<?xml version="1.0"?><rss version="2.0"
-            xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>{items}</channel></rss>"#
+        r#"<?xml version="1.0"?><rss version="2.0" xmlns:x="urn:x"><channel>{items}</channel></rss>"#
     )
     .into_bytes()
 }
@@ -259,15 +286,15 @@ struct Searched {
 }
 
 impl Searched {
-    // One indexer, searches on and routed, and no torrent.
+    // One source, searches on and routed, and no torrent.
     async fn new() -> Self {
         let served = Arc::new(Served {
-            caps: StdMutex::new(Answer::ok(CAPS)),
             search: StdMutex::new(Answer::ok(results(""))),
             torrent: StdMutex::new(Answer::ok("d4:infodee")),
             asked: StdMutex::default(),
             searches: watch::Sender::new(0),
             fetched: AtomicUsize::new(0),
+            fetched_with: StdMutex::default(),
             sent_on: StdMutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -277,9 +304,11 @@ impl Searched {
         let app = Router::new()
             .route(
                 "/api",
-                get(move |Query(asked): Query<Params>| async move { api.api(asked) }),
+                axum::routing::any(move |asked: Request| async move { api.api(asked).await }),
             )
-            .fallback(get(move || async move {
+            .fallback(get(move |asked: Request| async move {
+                let headers = asked.headers().clone();
+                dl.fetched_with.lock().unwrap().push(headers);
                 dl.fetched.fetch_add(1, Ordering::SeqCst);
                 dl.torrent.lock().unwrap().give()
             }))
@@ -309,30 +338,24 @@ impl Searched {
             served,
             base,
         };
-        searched.indexer(true);
+        searched.source(true);
         searched
     }
 
-    // The same, with what the indexer answers known.
-    async fn known() -> Self {
-        let searched = Self::new().await;
-        searched.knows_caps(1);
-        searched
-    }
-
-    fn knows_caps(&self, id: u32) {
-        let caps = parse_caps(CAPS.as_bytes()).unwrap();
-        let now = self.service.now();
+    fn asks(&self, id: u32) -> AskedSource {
         self.db
-            .keep_cross_seed_caps(self.asks(id), caps, now)
-            .unwrap();
+            .cross_seed_search_source(id)
+            .unwrap()
+            .unwrap()
+            .asked()
     }
 
-    fn asks(&self, id: u32) -> AskedIndexer {
-        self.db.cross_seed_indexer(id).unwrap().unwrap().asked()
+    fn edits(&self, edit: SearchSourceEdit) {
+        let edited = self.db.edit_cross_seed_search_source(1, edit).unwrap();
+        assert_eq!(edited, EditedSource::Edited);
     }
 
-    // The sweep of the first indexer is over: only what ends is searched for.
+    // The sweep of the first source is over: only what ends is searched for.
     fn swept(&self) {
         let now = self.service.now();
         self.db.begin_cross_seed_sweep(self.asks(1), now).unwrap();
@@ -360,15 +383,15 @@ impl Searched {
         (self.service, self.torrents) = Self::started(&self.temp, &self.db).await;
     }
 
-    fn indexer(&self, enabled: bool) -> u32 {
-        let edit = IndexerEdit {
-            name: "An indexer".to_owned(),
-            url: format!("{}/api", self.base),
-            api_key: KeyEdit::Set(KEY.to_owned()),
+    fn source(&self, enabled: bool) -> u32 {
+        let edit = SearchSourceEdit {
             enabled,
-            categories: vec![5000, 2000],
+            ..edit(template(&self.base))
         };
-        self.db.add_cross_seed_indexer(edit).unwrap().unwrap()
+        match self.db.add_cross_seed_search_source(edit).unwrap() {
+            AddedSource::Added(id) => id,
+            AddedSource::Full | AddedSource::NoSecret => panic!("it is added"),
+        }
     }
 
     // A torrent of SIZE bytes whose download ended.
@@ -413,7 +436,7 @@ impl Searched {
 
     fn key(&self, name: &str) -> SnatchKey {
         SnatchKey {
-            origin: CrossSeedOrigin::Indexer,
+            origin: CrossSeedOrigin::Search,
             origin_id: 1,
             guid_hash: guid_hash(&self.link(name)),
         }
@@ -423,36 +446,35 @@ impl Searched {
         self.db.snatch(self.key(name)).unwrap()
     }
 
-    fn state(&self) -> IndexerState {
-        self.db.cross_seed_indexer_state(1).unwrap()
+    fn state(&self) -> SearchSourceState {
+        self.db.cross_seed_search_source_state(1).unwrap()
     }
 
     fn last(&self) -> Option<i64> {
-        self.db.last_cross_seed_search(1).unwrap()
+        let last = self.db.last_cross_seed_searches().unwrap();
+        last.get(&1).copied()
     }
 
-    // A turn of the first indexer's lane.
+    // A turn of the first source's lane.
     async fn step(&self) -> Step {
         self.step_until(false).await
     }
 
     // The same, told to stop meanwhile or not.
     async fn step_until(&self, stopped: bool) -> Step {
-        let indexers = match self.service.searched_indexers().await {
-            Ok(indexers) if !indexers.is_empty() => indexers,
-            other => panic!("no indexer is searched: {other:?}"),
+        let sources = match self.service.searched_sources().await {
+            Ok(sources) if !sources.is_empty() => sources,
+            other => panic!("no source is searched: {other:?}"),
         };
         let stop = watch::Sender::new(stopped);
-        self.service
-            .lane_step(&indexers[0], &stop.subscribe())
-            .await
+        self.service.lane_step(&sources[0], &stop.subscribe()).await
     }
 
-    // The same, with the indexers read before.
+    // The same, with the sources read before.
     async fn lane_step(&self) -> Step {
-        let indexer = self.db.cross_seed_indexer(1).unwrap().unwrap();
+        let source = self.db.cross_seed_search_source(1).unwrap().unwrap();
         let stop = watch::Sender::new(false);
-        self.service.lane_step(&indexer, &stop.subscribe()).await
+        self.service.lane_step(&source, &stop.subscribe()).await
     }
 
     // Turns until there is nothing to do now, and when there is next.
@@ -476,21 +498,20 @@ impl Searched {
     }
 
     // One search for a torrent of SIZE bytes: how many results are left to
-    // fetch from the indexer.
-    async fn search(&self) -> Result<usize, IndexerFault> {
-        let indexer = self.db.cross_seed_indexer(1).unwrap().unwrap();
+    // fetch from the source.
+    async fn search(&self) -> Result<usize, SearchSourceFault> {
+        let source = self.db.cross_seed_search_source(1).unwrap().unwrap();
         let searchee = Searchee {
             job_id: JobId(7),
             name: NAME.to_owned(),
             total: SIZE,
         };
         let stop = watch::Sender::new(false);
-        let caps = parse_caps(CAPS.as_bytes()).unwrap();
         let mut turn = Turn::new(&self.service, 1, 0);
         self.service
-            .search(&indexer, caps, &searchee, &stop.subscribe(), &mut turn)
+            .search(&source, &searchee, &stop.subscribe(), &mut turn)
             .await
-            .map(|left| left.len())
+            .map(|found| found.left.len())
             .map_err(|failed| failed.fault)
     }
 }
@@ -502,68 +523,224 @@ async fn pass(secs: i64) {
     tokio::time::resume();
 }
 
-// What an indexer answers is read once, and a torrent is searched for by its
-// name as it is, within the categories saved: whatever kinds of search the
-// indexer has, and whatever the name may mean. Only that of a torrent of one
-// file goes without what the file's ends in.
+// A torrent is searched for by its name as it is, whatever it may mean, with
+// the request the source holds and nothing added to it. Only the name of a
+// torrent of one file goes without what the file's ends in.
 #[tokio::test]
-async fn a_search_goes_by_the_caps_read_once() {
-    let mut searched = Searched::new().await;
-    searched.holds(1, "The.Show.S01E02.1080p.WEB-GRP");
-    let of_file = "The.Film.2020.1080p.BluRay.x264-GRP.mkv";
+async fn a_search_is_the_request_as_written() {
+    let searched = Searched::new().await;
+    let headers = [("X-Key", "Bearer {key}"), ("x-for", "q {query}")];
+    let headers = headers.map(|(name, value)| SearchHeader {
+        name: name.to_owned(),
+        value: value.to_owned(),
+    });
+    let source = SearchSourceEdit {
+        headers: headers.to_vec(),
+        ..edit(template(&searched.base))
+    };
+    searched.edits(source);
+    searched.holds(1, "Field.Notes.2019-XY");
+    let of_file = "tool-1.2.iso";
     searched.holds_of(2, of_file, Some(of_file));
-    searched.holds(3, "Some.Tool.Live");
-    searched.run(3 * SEARCH_SPACING_SECS).await;
-    searched.restart().await;
+    searched.holds(3, "Salt & Light \"One\"");
     searched.run(3 * SEARCH_SPACING_SECS).await;
     let asked = std::mem::take(&mut *searched.served.asked.lock().unwrap());
-    let kinds: Vec<_> = asked.iter().map(|asked| asked["t"].as_str()).collect();
-    assert_eq!(kinds, ["caps", "search", "search", "search"], "{asked:?}");
-    for asked in &asked {
-        assert_eq!(asked["apikey"], KEY);
-    }
-    for (asked, words) in asked[1..].iter().zip([
-        "The Show S01E02 1080p WEB GRP",
-        "The Film 2020 1080p BluRay x264 GRP",
-        "Some Tool Live",
+    assert_eq!(asked.len(), 3);
+    for (asked, (words, query)) in asked.iter().zip([
+        ("Field Notes 2019 XY", "Field%20Notes%202019%20XY"),
+        ("tool 1 2", "tool%201%202"),
+        ("Salt Light One", "Salt%20Light%20One"),
     ]) {
-        let mut said: Vec<_> = asked.keys().map(|name| &**name).collect();
-        said.sort_unstable();
-        assert_eq!(said, ["apikey", "cat", "q", "t"]);
-        assert_eq!((&*asked["q"], &*asked["cat"]), (words, "2000,5000"));
+        assert_eq!(asked.method, axum::http::Method::GET);
+        assert_eq!(asked.query, format!("t=x&q={query}&k={KEY}"));
+        assert_eq!(asked.headers["x-key"], format!("Bearer {KEY}"));
+        assert_eq!(asked.headers["x-for"], format!("q {words}"));
+        assert_eq!(asked.headers["user-agent"], "weaver-rss/0.1");
+        assert!(asked.body.is_empty());
+        let mut named: Vec<_> = asked.headers.keys().map(|name| name.as_str()).collect();
+        named.sort_unstable();
+        let sent = [
+            "accept",
+            "accept-encoding",
+            "host",
+            "user-agent",
+            "x-for",
+            "x-key",
+        ];
+        assert!(named.iter().all(|name| sent.contains(name)), "{named:?}");
     }
-    // They are read again once they are old.
-    pass(CAPS_KEPT_SECS).await;
-    searched.step().await;
-    assert_eq!(searched.served.caps_asked(), 1);
 }
 
+// A body goes as it was written, its placeholders filled as its media type
+// writes text. A user agent of the operator's own stands for the fixed one.
 #[tokio::test]
-async fn an_indexer_that_answers_no_search_is_asked_for_none() {
+async fn a_search_posts_its_body() {
+    for (kind, body, sent) in [
+        (
+            "application/x-www-form-urlencoded",
+            "a=1&q={query}&k={key}",
+            format!("a=1&q=Bob%27s%20%22a%22%20%26%20b&k={KEY}"),
+        ),
+        (
+            "application/json",
+            r#"{"find":{"q":"{query}","in":["{a}"]},"k":"{key}"}"#,
+            format!(r#"{{"find":{{"q":"Bob's \"a\" & b","in":["{{a}}"]}},"k":"{KEY}"}}"#),
+        ),
+    ] {
+        let searched = Searched::new().await;
+        let header = |name: &str, value: &str| SearchHeader {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        };
+        searched.edits(SearchSourceEdit {
+            method: SearchMethod::Post,
+            headers: vec![
+                header("Content-Type", kind),
+                header("User-Agent", "mine/1.0"),
+            ],
+            body: Some(body.to_owned()),
+            ..edit(format!("{}/api?t=x", searched.base))
+        });
+        let source = searched.db.cross_seed_search_source(1).unwrap().unwrap();
+        let request = searched
+            .service
+            .request_of(&source, "Bob's \"a\" & b")
+            .await;
+        let request = request.ok().unwrap();
+        let runtime = searched.service.inner.handle.proxy_runtime().unwrap();
+        let options = crate::proxies::FetchOptions {
+            label: "test",
+            timeout: Duration::from_secs(60),
+            redirects: 0,
+            user_agent: "weaver-rss/0.1",
+            https_only: false,
+            allow_private_network: true,
+        };
+        crate::proxies::routed_request(
+            &runtime,
+            Consumer::CrossSeedSearch,
+            &request.url,
+            &options,
+            &request.first,
+        )
+        .await
+        .ok()
+        .unwrap();
+        let asked = std::mem::take(&mut *searched.served.asked.lock().unwrap());
+        let [asked] = &asked[..] else {
+            panic!("one request is made");
+        };
+        assert_eq!(asked.method, axum::http::Method::POST);
+        assert_eq!(asked.query, "t=x");
+        assert_eq!(asked.headers["content-type"], kind);
+        assert_eq!(asked.headers["user-agent"], "mine/1.0");
+        assert_eq!(String::from_utf8_lossy(&asked.body), sent);
+    }
+}
+
+// Sent on to another address, a search is asked there as a plain GET: with
+// no header, body or secret of the template's.
+#[tokio::test]
+async fn a_search_sent_on_takes_nothing_along() {
     let searched = Searched::new().await;
-    searched.holds(1, NAME);
-    let none = CAPS.replacen("yes", "no", 1);
-    *searched.served.caps.lock().unwrap() = Answer::ok(none);
-    assert_eq!(
-        searched.service.test_indexer(1).await,
-        Err(IndexerFault::NoSearch)
+    searched.edits(SearchSourceEdit {
+        method: SearchMethod::Post,
+        headers: vec![SearchHeader {
+            name: "Content-Type".to_owned(),
+            value: "text/plain; k={key}".to_owned(),
+        }],
+        body: Some("{query} {key}".to_owned()),
+        ..edit(format!("{}/api?t=x", searched.base))
+    });
+    searched.sends_on(true);
+    assert_eq!(searched.service.test_source(1).await, Ok(0));
+    let asked = std::mem::take(&mut *searched.served.asked.lock().unwrap());
+    let [asked] = &asked[..] else {
+        panic!("one host answers");
+    };
+    assert_eq!(asked.method, axum::http::Method::GET);
+    assert!(asked.body.is_empty() && !asked.headers.contains_key("content-type"));
+    assert!(!format!("{} {:?}", asked.query, asked.headers).contains(KEY));
+}
+
+// The source itself is asked for a .torrent with its own headers, the secret
+// in them, but for one that says what is searched for. Another host is asked
+// with none of them, and so is one the source sends the request on to.
+#[tokio::test]
+async fn only_the_source_is_handed_its_headers_with_a_torrent() {
+    for (at_source, sent_on) in [(true, false), (false, false), (true, true)] {
+        let searched = Searched::new().await;
+        let headers = [("X-Key", "Bearer {key}"), ("X-For", "{query}")];
+        let source = SearchSourceEdit {
+            headers: headers
+                .map(|(name, value)| SearchHeader {
+                    name: name.to_owned(),
+                    value: value.to_owned(),
+                })
+                .to_vec(),
+            ..edit(template(&searched.base))
+        };
+        searched.edits(source);
+        searched.holds(7, NAME);
+        let mut item = searched.item("a", SIZE);
+        if !at_source {
+            item = item.replace(&searched.base, &searched.elsewhere());
+        }
+        searched.served.set_search(Answer::ok(results(&item)));
+        searched.sends_on(sent_on);
+        searched.run(2 * SEARCH_SPACING_SECS).await;
+        let asked = std::mem::take(&mut *searched.served.fetched_with.lock().unwrap());
+        let [asked] = &asked[..] else {
+            panic!("one .torrent is fetched");
+        };
+        let key = asked.get("x-key").map(|value| value.to_str().unwrap());
+        let handed = format!("Bearer {KEY}");
+        let own = at_source && !sent_on;
+        assert_eq!(key, own.then_some(&*handed), "{at_source} {sent_on}");
+        assert!(!asked.contains_key("x-for"));
+    }
+}
+
+// To try a source out is to search it for one fixed word: how many results
+// it had is told, and none is fetched.
+#[tokio::test]
+async fn a_source_is_tried_by_one_search() {
+    let searched = Searched::new().await;
+    let two = results(&(searched.item("a", SIZE) + &searched.item("b", SIZE)));
+    searched.served.set_search(Answer::ok(two));
+    assert_eq!(searched.service.test_source(1).await, Ok(2));
+    assert_eq!(searched.served.requests(), 1);
+    assert_eq!(searched.served.asked.lock().unwrap()[0].words(), TEST_WORDS);
+    assert_eq!(count(&searched.db, "cross_seed_snatches"), 0);
+}
+
+// A request that holds a secret is not made without it.
+#[tokio::test]
+async fn a_request_with_no_secret_to_hold_is_not_made() {
+    let searched = Searched::new().await;
+    execute(
+        &searched.db,
+        "UPDATE cross_seed_search_sources SET secret = NULL",
+        vec![],
     );
-    searched.run(SWEEP_EVERY_SECS / 2).await;
-    assert_eq!((searched.served.searches(), searched.last()), (0, None));
+    assert_eq!(
+        searched.service.test_source(1).await,
+        Err(SearchSourceFault::SecretMissing)
+    );
+    assert_eq!(searched.served.requests(), 0);
 }
 
 // A torrent whose download ends is searched for at once on every enabled
-// indexer, and on none once searches are turned off.
+// source, and on none once searches are turned off.
 #[tokio::test]
 async fn a_torrent_that_ends_is_searched_for_at_once() {
     let searched = Searched::new().await;
-    let second = searched.indexer(true);
-    searched.indexer(false);
+    let second = searched.source(true);
+    searched.source(false);
     // Neither sweep is due: what is searched for is what ended.
     for id in [1, second] {
         let (asks, now) = (searched.asks(id), searched.service.now());
         searched.db.begin_cross_seed_sweep(asks, now).unwrap();
-        searched.knows_caps(id);
     }
     let (service, torrents) = (searched.service.clone(), Arc::clone(&searched.torrents));
     let running = tokio::spawn({
@@ -586,33 +763,33 @@ async fn a_torrent_that_ends_is_searched_for_at_once() {
     torrents.ended.closed().await;
     let noted = read(
         &searched.db,
-        "SELECT indexer_id FROM cross_seed_searches ORDER BY indexer_id",
+        "SELECT search_source_id FROM cross_seed_searches ORDER BY search_source_id",
     );
     let noted: Vec<_> = noted
         .iter()
-        .map(|row| row.i64("indexer_id").unwrap())
+        .map(|row| row.i64("search_source_id").unwrap())
         .collect();
     assert_eq!(noted, [1, i64::from(second)]);
     assert_eq!(searched.served.searches(), 2);
     running.abort();
 }
 
-// Whatever an indexer is asked for, it is asked thirty seconds after the
-// last: what it answers, a search, and a .torrent on its own host.
+// Whatever a source is asked for, it is asked thirty seconds after the
+// last: a search, or a .torrent on its own host.
 #[tokio::test]
-async fn an_indexer_is_asked_once_in_thirty_seconds() {
+async fn a_source_is_asked_once_in_thirty_seconds() {
     let searched = Searched::new().await;
     searched.swept();
     searched.holds(1, "One");
     searched.holds(2, "Two");
     let one = results(&(searched.item("a", SIZE) + &searched.item("b", SIZE)));
     searched.served.set_search(Answer::ok(one));
-    searched.service.searched_indexers().await.unwrap();
+    searched.service.searched_sources().await.unwrap();
     for id in [1, 2] {
         searched.service.search_for(JobId(id));
     }
     let mut kinds = Vec::new();
-    for made in 1..=5 {
+    for made in 1..=4 {
         let began = searched.service.now();
         let (searches, fetched) = (searched.served.searches(), searched.served.fetched());
         assert_eq!(searched.step().await, Step::Asked);
@@ -629,20 +806,20 @@ async fn an_indexer_is_asked_once_in_thirty_seconds() {
         pass(until - searched.service.now()).await;
     }
     // Two's results are One's.
-    assert_eq!(kinds, [(0, 0), (1, 0), (0, 1), (0, 1), (1, 0)]);
+    assert_eq!(kinds, [(1, 0), (0, 1), (0, 1), (1, 0)]);
     let asked = searched.served.asked.lock().unwrap();
-    let names: Vec<_> = asked.iter().filter_map(|asked| asked.get("q")).collect();
+    let names: Vec<_> = asked.iter().map(Asked::words).collect();
     assert_eq!(names, ["One", "Two"]);
 }
 
-// To try an indexer out is a request to it like any other: the lane waits
+// To try a source out is a request to it like any other: the lane waits
 // for it, and it for the lane.
 #[tokio::test]
-async fn trying_an_indexer_out_waits_its_turn() {
-    let searched = Searched::known().await;
+async fn trying_a_source_out_waits_its_turn() {
+    let searched = Searched::new().await;
     searched.holds(1, "One");
     let began = searched.service.now();
-    assert!(searched.service.test_indexer(1).await.is_ok());
+    assert!(searched.service.test_source(1).await.is_ok());
     let Step::Wait(Some(until)) = searched.step().await else {
         panic!("the search waits");
     };
@@ -652,7 +829,7 @@ async fn trying_an_indexer_out_waits_its_turn() {
     assert_eq!(searched.served.requests(), 2);
     // With the clock held, only what waits moves it on.
     tokio::time::pause();
-    let mut test = std::pin::pin!(searched.service.test_indexer(1));
+    let mut test = std::pin::pin!(searched.service.test_source(1));
     tokio::select! {
         came = &mut test => panic!("it did not wait: {came:?}"),
         () = tokio::time::sleep(Duration::from_secs(SEARCH_SPACING_SECS as u64 - 2)) => {}
@@ -665,10 +842,10 @@ async fn trying_an_indexer_out_waits_its_turn() {
 }
 
 // Results on other hosts are fetched with their search, and wait for no turn
-// of the indexer.
+// of the source.
 #[tokio::test]
 async fn results_on_other_hosts_wait_for_no_turn() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
     let elsewhere = results(&(searched.item("a", SIZE) + &searched.item("b", SIZE)));
     let elsewhere = String::from_utf8(elsewhere).unwrap();
@@ -688,7 +865,7 @@ async fn results_on_other_hosts_wait_for_no_turn() {
     );
     assert!(searched.last().is_some());
 
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
     let elsewhere = results(&(searched.item("a", SIZE) + &searched.item("b", SIZE)));
     let elsewhere = String::from_utf8(elsewhere).unwrap();
@@ -699,23 +876,23 @@ async fn results_on_other_hosts_wait_for_no_turn() {
 }
 
 // A .torrent refused as too much asked, whoever refuses it, holds off the
-// indexer that found it for as long as was said. Nothing more is fetched of
+// source that found it for as long as was said. Nothing more is fetched of
 // that search, what was fetched before stays, and the torrent is searched for
 // again once the time is over: the request refused was not counted.
 #[tokio::test]
-async fn a_result_refused_as_too_much_snoozes_its_indexer() {
+async fn a_result_refused_as_too_much_snoozes_its_source() {
     let too_much = StatusCode::TOO_MANY_REQUESTS;
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
     for (status, said, waits, sent_on) in [
         (too_much, Some("600"), 600, false),
         (too_much, None, SNOOZE_SECS, false),
         (unavailable, Some("9999999"), MAX_SNOOZE_SECS, false),
-        // One the indexer's own link was sent on for.
+        // One the source's own link was sent on for.
         (too_much, Some("7200"), 7_200, true),
     ] {
-        let searched = Searched::known().await;
+        let searched = Searched::new().await;
         // What is fetched first is another host's that has it to give.
-        let other = Searched::known().await;
+        let other = Searched::new().await;
         searched.swept();
         searched.sends_on(sent_on);
         searched.holds(7, NAME);
@@ -733,7 +910,7 @@ async fn a_result_refused_as_too_much_snoozes_its_indexer() {
             retry_after: said.map(str::to_owned),
             ..Answer::status(status)
         };
-        searched.service.searched_indexers().await.unwrap();
+        searched.service.searched_sources().await.unwrap();
         searched.service.search_for(JobId(7));
         while searched.served.fetched() == 0 {
             searched.step().await;
@@ -771,7 +948,7 @@ async fn a_result_refused_as_too_much_snoozes_its_indexer() {
 }
 
 // A search sent on to another host that has no answer to it says nothing of
-// the indexer, nor of the torrent: that is searched for again. One it does
+// the source, nor of the torrent: that is searched for again. One it does
 // answer counts.
 #[tokio::test]
 async fn a_search_another_host_refuses_does_not_count() {
@@ -782,7 +959,7 @@ async fn a_search_another_host_refuses_does_not_count() {
         Answer::ok(too_much),
         Answer::ok("<html></html>"),
     ] {
-        let searched = Searched::known().await;
+        let searched = Searched::new().await;
         searched.holds(7, NAME);
         searched.sends_on(true);
         searched.served.set_search(answer);
@@ -800,31 +977,31 @@ async fn a_search_another_host_refuses_does_not_count() {
 // A turn nothing was asked in is given back, however it ended.
 #[tokio::test]
 async fn a_turn_nothing_is_asked_in_is_given_back() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.swept();
     // It has nothing to search for.
     searched.holds(1, "");
     searched.holds(2, "Two");
-    searched.service.searched_indexers().await.unwrap();
+    searched.service.searched_sources().await.unwrap();
     let url = |url: &str| {
         let url = SqlArg::Text(url.to_owned());
         execute(
             &searched.db,
-            "UPDATE cross_seed_indexers SET url = {}",
+            "UPDATE cross_seed_search_sources SET url = {}",
             vec![url],
         );
     };
     url("no URL");
     for _ in 0..2 {
         assert_eq!(
-            searched.service.test_indexer(1).await,
-            Err(IndexerFault::Url)
+            searched.service.test_source(1).await,
+            Err(SearchSourceFault::Url)
         );
     }
     // Nor is a search that cannot be made followed by the next at once.
     searched.service.search_for(JobId(2));
     assert!(matches!(searched.step().await, Step::Wait(Some(_))));
-    url(&format!("{}/api", searched.base));
+    url(&template(&searched.base));
     for id in [1, 2] {
         searched.service.search_for(JobId(id));
     }
@@ -838,11 +1015,11 @@ async fn a_turn_nothing_is_asked_in_is_given_back() {
 // waits for its turn.
 #[tokio::test]
 async fn a_search_and_a_test_at_once_are_not_both_made() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
-    searched.service.searched_indexers().await.unwrap();
+    searched.service.searched_sources().await.unwrap();
     let service = searched.service.clone();
-    let test = tokio::spawn(async move { service.test_indexer(1).await });
+    let test = tokio::spawn(async move { service.test_source(1).await });
     if searched.lane_step().await == Step::Asked {
         assert!(!test.is_finished());
         test.abort();
@@ -855,7 +1032,7 @@ async fn a_search_and_a_test_at_once_are_not_both_made() {
 // A result whose fetch never left is no request for it.
 #[tokio::test]
 async fn a_result_never_asked_for_counts_as_none() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
     let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let guid = format!("http://{}/x.torrent", gone.local_addr().unwrap());
@@ -865,7 +1042,7 @@ async fn a_result_never_asked_for_counts_as_none() {
     searched.run(SEARCHED_FOR_SECS).await;
     assert!(searched.served.searches() >= 4);
     let key = SnatchKey {
-        origin: CrossSeedOrigin::Indexer,
+        origin: CrossSeedOrigin::Search,
         origin_id: 1,
         guid_hash: guid_hash(&guid),
     };
@@ -876,10 +1053,10 @@ async fn a_result_never_asked_for_counts_as_none() {
 // A torrent whose download ended is not lost to a read that fails.
 #[tokio::test]
 async fn a_torrent_that_ends_outlasts_a_failed_read() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.swept();
     searched.holds(7, NAME);
-    searched.service.searched_indexers().await.unwrap();
+    searched.service.searched_sources().await.unwrap();
     searched.service.search_for(JobId(7));
     let rename = |from, to| {
         let sql = format!("ALTER TABLE {from} RENAME TO {to}");
@@ -947,19 +1124,19 @@ async fn a_sweep_searches_for_four_hundred() {
     pass(until - searched.service.now()).await;
     assert_eq!(searched.step().await, Step::Asked);
     let asked = searched.served.asked.lock().unwrap();
-    assert_eq!(asked.last().unwrap()["q"], format!("Name {all}"));
+    assert_eq!(asked.last().unwrap().words(), format!("Name {all}"));
 }
 
-// An indexer asked too much is left alone for as long as it says, or an
+// A source asked too much is left alone for as long as it says, or an
 // hour, a restart between; then the same torrent is searched for.
 #[tokio::test]
-async fn an_indexer_asked_too_much_is_left_alone() {
+async fn a_source_asked_too_much_is_left_alone() {
     for (said, waits) in [
         (Some("7200".to_owned()), 7_200),
         (None, SNOOZE_SECS),
         (Some("not a time".to_owned()), SNOOZE_SECS),
     ] {
-        let mut searched = Searched::known().await;
+        let mut searched = Searched::new().await;
         searched.holds(7, NAME);
         searched.served.set_search(Answer {
             retry_after: said.clone(),
@@ -978,11 +1155,11 @@ async fn an_indexer_asked_too_much_is_left_alone() {
         searched.served.set_search(Answer::ok(results("")));
         searched.restart().await;
         assert_eq!(
-            searched.service.test_indexer(1).await,
-            Err(IndexerFault::Snoozed(until))
+            searched.service.test_source(1).await,
+            Err(SearchSourceFault::Snoozed(until))
         );
         // The restart ended the sweep; what ends its download waits.
-        searched.service.searched_indexers().await.unwrap();
+        searched.service.searched_sources().await.unwrap();
         searched.service.search_for(JobId(7));
         assert_eq!(searched.step().await, Step::Wait(Some(until)));
         assert_eq!(searched.served.searches(), 1);
@@ -993,24 +1170,24 @@ async fn an_indexer_asked_too_much_is_left_alone() {
     }
 }
 
-// A time to be asked again may be a date, on any refusal, and an error an
-// indexer words itself counts as its status would.
+// A time to be asked again may be a date, on any refusal, and an error a
+// source words itself counts as its status would.
 #[tokio::test]
 async fn too_much_is_said_in_more_than_one_way() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     let until = searched.service.now() + 5_000;
     let date = chrono::DateTime::from_timestamp(until, 0).unwrap();
     searched.served.set_search(Answer {
         retry_after: Some(date.format("%a, %d %b %Y %H:%M:%S GMT").to_string()),
         ..Answer::status(StatusCode::SERVICE_UNAVAILABLE)
     });
-    assert_eq!(searched.search().await, Err(IndexerFault::RateLimited));
+    assert_eq!(searched.search().await, Err(SearchSourceFault::RateLimited));
     assert_eq!(searched.state().snoozed_until, Some(until));
     let error = r#"<error code="500" description="Request limit reached"/>"#;
     searched.served.set_search(Answer::ok(error));
     pass(5_000).await;
     let began = searched.service.now();
-    assert_eq!(searched.search().await, Err(IndexerFault::RateLimited));
+    assert_eq!(searched.search().await, Err(SearchSourceFault::RateLimited));
     assert!(searched.state().snoozed_until.unwrap() >= began + SNOOZE_SECS);
 }
 
@@ -1019,11 +1196,11 @@ async fn too_much_is_said_in_more_than_one_way() {
 // one that says no size are never asked for, and leave no row.
 #[tokio::test]
 async fn a_result_of_the_size_is_fetched_once() {
-    let mut searched = Searched::known().await;
+    let mut searched = Searched::new().await;
     searched.holds(7, NAME);
     let held = searched.item("held", SIZE).replace(
         "</item>",
-        r#"<torznab:attr name="infohash" value="0000000000000000000000000000000000000007"/></item>"#,
+        r#"<x:attr name="infohash" value="0000000000000000000000000000000000000007"/></item>"#,
     );
     searched.served.set_search(Answer::ok(results(&format!(
         "{}{}{}{}{held}",
@@ -1046,7 +1223,7 @@ async fn a_result_of_the_size_is_fetched_once() {
     assert_eq!(count(&searched.db, "cross_seed_snatches"), 1);
     assert_eq!(
         *searched.torrents.askers.lock().unwrap(),
-        [CrossSeedAsker::indexer(1).for_item(searched.key("alike"))]
+        [CrossSeedAsker::search(1).for_item(searched.key("alike"))]
     );
     searched.restart().await;
     searched.run(SEARCH_AGAIN_SECS + SWEEP_EVERY_SECS).await;
@@ -1061,7 +1238,7 @@ async fn a_result_of_the_size_is_fetched_once() {
 // one search makes only so many.
 #[tokio::test]
 async fn the_fetches_of_results_are_bounded() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
     *searched.served.torrent.lock().unwrap() = Answer::status(StatusCode::NOT_FOUND);
     let one = results(&searched.item("a", SIZE));
@@ -1077,8 +1254,97 @@ async fn the_fetches_of_results_are_bounded() {
     searched.served.set_search(Answer::ok(results(&many)));
     // The first is searched for no more.
     searched.holds(8, NAME);
-    searched.run(2 * SWEEP_EVERY_SECS).await;
+    let searches = searched.served.searches();
+    while searched.served.searches() == searches {
+        let until = searched.turns().await.unwrap();
+        pass(until - searched.service.now()).await;
+    }
+    // Less than a sweep, and time enough to fetch all it may.
+    searched.run(SWEEP_EVERY_SECS / 2).await;
+    assert_eq!(searched.served.searches(), searches + 1);
     assert_eq!(searched.served.fetched(), 3 + MAX_FETCHES);
+    // It had more: the search is not done, and the next takes the one left
+    // before any that failed.
+    let noted = || count(&searched.db, "cross_seed_searches");
+    let before = noted();
+    *searched.served.torrent.lock().unwrap() = Answer::ok("d4:infodee");
+    searched.run(SWEEP_EVERY_SECS).await;
+    let left = searched.snatch(&format!("b{MAX_FETCHES}")).unwrap();
+    assert_eq!(left.state, SnatchState::Fetched);
+    // With the others, that failed, it was one more than a search fetches.
+    assert_eq!(noted(), before);
+    searched.run(SWEEP_EVERY_SECS).await;
+    assert_eq!(noted(), before + 1);
+    let fetched = searched.served.fetched();
+    searched.run(2 * SWEEP_EVERY_SECS).await;
+    assert_eq!(searched.served.fetched(), fetched);
+}
+
+// Results of torrents held are not fetched, whichever hash says so: a v1
+// one, the start of a v2 one or a whole one, of a torrent of v2 alone.
+#[tokio::test]
+async fn results_held_by_either_hash_are_not_fetched() {
+    let searched = Searched::new().await;
+    searched.holds(7, NAME);
+    execute(
+        &searched.db,
+        "UPDATE torrents SET infohash_v1 = NULL, infohash_v2 = {}",
+        vec![SqlArg::Bytes(vec![0xab; 32])],
+    );
+    let of = |name: &str, hash: String| {
+        let said = format!(r#"<x:attr name="infohash" value="{hash}"/></item>"#);
+        searched.item(name, SIZE).replace("</item>", &said)
+    };
+    searched.served.set_search(Answer::ok(results(&format!(
+        "{}{}{}",
+        of("whole", "ab".repeat(32)),
+        of("short", "AB".repeat(20)),
+        of("other", "cd".repeat(32)),
+    ))));
+    searched.run(3 * SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.served.fetched(), 1);
+    assert!(searched.snatch("other").is_some());
+    assert_eq!(count(&searched.db, "cross_seed_snatches"), 1);
+}
+
+// A result whose fetch an earlier run began and did not end is fetched again
+// by a search after its wait.
+#[tokio::test]
+async fn a_result_whose_fetch_was_cut_short_is_fetched_again() {
+    let searched = Searched::new().await;
+    searched.holds(7, NAME);
+    let one = results(&searched.item("a", SIZE));
+    searched.served.set_search(Answer::ok(one));
+    let (key, began) = (searched.key("a"), searched.service.now());
+    assert_eq!(searched.db.begin_snatch(key, began).unwrap(), None);
+    assert_eq!(searched.search().await, Ok(0));
+    assert_eq!(searched.served.fetched(), 0);
+    pass(SWEEP_EVERY_SECS).await;
+    searched.run(3 * SEARCH_SPACING_SECS).await;
+    let came = searched.snatch("a").unwrap();
+    assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 2));
+    assert_eq!(searched.served.fetched(), 1);
+}
+
+// The last fault of a source is kept with its time, and outlives a restart
+// and an answer.
+#[tokio::test]
+async fn the_last_fault_of_a_source_is_told() {
+    let mut searched = Searched::new().await;
+    searched.holds(7, NAME);
+    let refused = Answer::status(StatusCode::BAD_GATEWAY);
+    searched.served.set_search(refused);
+    let began = searched.service.now();
+    assert_eq!(searched.step().await, Step::Asked);
+    let last = searched.state().last_fault.unwrap();
+    assert_eq!(last.fault, SearchFault::Status(Some(502)));
+    assert!((began..=searched.service.now()).contains(&last.at));
+    searched.served.set_search(Answer::ok(results("")));
+    searched.restart().await;
+    pass(SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.service.test_source(1).await, Ok(0));
+    let LastFault { fault, at } = searched.state().last_fault.unwrap();
+    assert_eq!((fault, at), (last.fault, last.at));
 }
 
 // An answer over its bound is refused before it is read, by what is wrong
@@ -1086,19 +1352,14 @@ async fn the_fetches_of_results_are_bounded() {
 #[tokio::test]
 async fn an_answer_over_its_bound_is_refused() {
     let searched = Searched::new().await;
-    let large = vec![b' '; 1024 * 1024 + 1];
-    *searched.served.caps.lock().unwrap() = Answer::ok(large);
-    assert_eq!(
-        searched.service.test_indexer(1).await,
-        Err(IndexerFault::TooLarge)
-    );
-    assert_eq!(searched.state().caps, None);
-    *searched.served.caps.lock().unwrap() = Answer::ok(CAPS);
     let many = results(&searched.item("a", SIZE).repeat(2_001));
     for (body, fault) in [
-        (many, IndexerFault::TooMany),
-        (vec![b' '; 16 * 1024 * 1024 + 1], IndexerFault::TooLarge),
-        (b"<html></html>".to_vec(), IndexerFault::Malformed),
+        (many, SearchSourceFault::TooMany),
+        (
+            vec![b' '; 16 * 1024 * 1024 + 1],
+            SearchSourceFault::TooLarge,
+        ),
+        (b"<html></html>".to_vec(), SearchSourceFault::Malformed),
     ] {
         searched.served.set_search(Answer::ok(body));
         assert_eq!(searched.search().await, Err(fault));
@@ -1110,7 +1371,7 @@ async fn an_answer_over_its_bound_is_refused() {
 // Searches that fail one after another end a sweep; the next has them all.
 #[tokio::test]
 async fn failures_in_a_row_end_a_sweep() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     for id in 1..=5 {
         searched.holds(id, NAME);
     }
@@ -1124,7 +1385,7 @@ async fn failures_in_a_row_end_a_sweep() {
     assert_eq!(count(&searched.db, "cross_seed_searches"), 5);
 }
 
-// Searches an indexer always answers the same way end a sweep too, but the
+// Searches a source always answers the same way end a sweep too, but the
 // next goes on after them.
 #[tokio::test]
 async fn searches_answered_with_a_fault_are_passed_over() {
@@ -1134,7 +1395,7 @@ async fn searches_answered_with_a_fault_are_passed_over() {
         Answer::ok("<html></html>"),
         Answer::ok(refused),
     ] {
-        let searched = Searched::known().await;
+        let searched = Searched::new().await;
         for id in 1..=5 {
             searched.holds(id, &format!("Name {id}"));
         }
@@ -1144,7 +1405,7 @@ async fn searches_answered_with_a_fault_are_passed_over() {
         assert_eq!(count(&searched.db, "cross_seed_searches"), 3);
         searched.run(SWEEP_EVERY_SECS).await;
         let asked = searched.served.asked.lock().unwrap();
-        let names: Vec<_> = asked.iter().map(|asked| &*asked["q"]).collect();
+        let names: Vec<_> = asked.iter().map(Asked::words).collect();
         assert_eq!(names, ["Name 1", "Name 2", "Name 3", "Name 4", "Name 5"]);
     }
 }
@@ -1156,12 +1417,12 @@ async fn searches_answered_with_a_fault_are_passed_over() {
 async fn a_clock_set_back_stops_no_search() {
     let far = |searched: &Searched| SqlArg::I64(searched.service.now() + 400 * 86_400);
 
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
     searched.swept();
     execute(
         &searched.db,
-        "UPDATE cross_seed_indexer_state SET swept_at = {}",
+        "UPDATE cross_seed_search_source_state SET swept_at = {}",
         vec![far(&searched)],
     );
     let now = searched.service.now();
@@ -1170,7 +1431,7 @@ async fn a_clock_set_back_stops_no_search() {
     assert!((now..=searched.service.now()).contains(&swept), "{swept}");
 
     // The search just made, as if of a year ahead; and then a restart, which
-    // takes from it when the indexer was asked last.
+    // takes from it when the source was asked last.
     execute(
         &searched.db,
         "UPDATE cross_seed_searches SET first_at = {}, last_at = {}",
@@ -1181,7 +1442,7 @@ async fn a_clock_set_back_stops_no_search() {
     let now = searched.service.now();
     let ended = JobId(8);
     searched.holds(ended.0, "Another");
-    searched.service.searched_indexers().await.unwrap();
+    searched.service.searched_sources().await.unwrap();
     searched.service.search_for(ended);
     let Step::Wait(Some(until)) = searched.step().await else {
         panic!("it was asked just now");
@@ -1195,12 +1456,12 @@ async fn a_clock_set_back_stops_no_search() {
     // The other once and again, and the first again.
     assert_eq!(searched.served.searches(), before + 3);
 
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
     searched.swept();
     execute(
         &searched.db,
-        "UPDATE cross_seed_indexer_state SET snoozed_until = {}",
+        "UPDATE cross_seed_search_source_state SET snoozed_until = {}",
         vec![far(&searched)],
     );
     let now = searched.service.now();
@@ -1212,52 +1473,33 @@ async fn a_clock_set_back_stops_no_search() {
     assert_eq!(searched.step().await, Step::Asked);
 }
 
-// What an indexer was found to have is not fetched once it is asked at
+// What a source was found to have is not fetched once it is asked at
 // another address, nor written on it; the torrent is searched for there.
 #[tokio::test]
-async fn an_indexer_edited_is_searched_anew() {
-    let searched = Searched::known().await;
+async fn a_source_edited_is_searched_anew() {
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
     let found = results(&searched.item("a", SIZE));
     searched.served.set_search(Answer::ok(found));
-    let indexer = searched.db.cross_seed_indexer(1).unwrap().unwrap();
+    let source = searched.db.cross_seed_search_source(1).unwrap().unwrap();
     assert_eq!(searched.step().await, Step::Asked);
-    searched
-        .db
-        .edit_cross_seed_indexer(
-            1,
-            IndexerEdit {
-                name: indexer.name.clone(),
-                url: format!("{}/api?", searched.elsewhere()),
-                api_key: KeyEdit::Set(KEY.to_owned()),
-                enabled: true,
-                categories: vec![],
-            },
-        )
-        .unwrap();
+    searched.edits(edit(template(&searched.elsewhere())));
     // The lane under way still goes by the old one: nothing is asked for.
     pass(SEARCH_SPACING_SECS).await;
     let stop = watch::Sender::new(false);
-    searched
-        .service
-        .lane_step(&indexer, &stop.subscribe())
-        .await;
+    searched.service.lane_step(&source, &stop.subscribe()).await;
     assert_eq!((searched.served.fetched(), searched.last()), (0, None));
     searched.run(3 * SEARCH_SPACING_SECS).await;
-    // At another address, what it answers is asked for again.
-    assert_eq!(
-        (searched.served.caps_asked(), searched.served.searches()),
-        (1, 2)
-    );
+    assert_eq!(searched.served.searches(), 2);
     assert_eq!(searched.served.fetched(), 1);
     assert!(searched.last().is_some());
 }
 
 // With no route saved, or one that is closed, nothing is asked, of the live
-// indexer or of any name server; the torrent waits, with no record made.
+// source or of any name server; the torrent waits, with no record made.
 #[tokio::test]
 async fn no_search_leaves_on_a_route_not_open() {
-    let searched = Searched::known().await;
+    let searched = Searched::new().await;
     searched.holds(7, NAME);
     let closed = RoutingPolicy {
         allow_direct: false,
@@ -1275,11 +1517,11 @@ async fn no_search_leaves_on_a_route_not_open() {
         }
         runtime.reload().await.unwrap();
         assert_eq!(
-            searched.service.test_indexer(1).await,
-            Err(IndexerFault::NoRoute),
+            searched.service.test_source(1).await,
+            Err(SearchSourceFault::NoRoute),
             "unset: {unset}"
         );
-        assert_eq!(searched.search().await, Err(IndexerFault::NoRoute));
+        assert_eq!(searched.search().await, Err(SearchSourceFault::NoRoute));
         let until = searched.turns().await.unwrap();
         assert!(until > searched.service.now());
         pass(until - searched.service.now()).await;
@@ -1296,7 +1538,7 @@ async fn no_search_leaves_on_a_route_not_open() {
     assert_eq!(searched.served.searches(), 1);
 }
 
-// Through a proxy, the indexer's name is resolved and dialled there alone,
+// Through a proxy, the source's name is resolved and dialled there alone,
 // and with the proxy gone nothing reaches it another way.
 #[tokio::test]
 async fn a_search_goes_through_its_proxy_or_not_at_all() {
@@ -1307,32 +1549,29 @@ async fn a_search_goes_through_its_proxy_or_not_at_all() {
     let (service, runtime, feed, _) =
         super::proxy_routing::service(&temp, &fixture, "http://feed.invalid/feed", false);
     let db = service.inner.db.clone();
-    db.add_cross_seed_indexer(IndexerEdit {
-        name: "An indexer".to_owned(),
-        url: "http://feed.invalid/api".to_owned(),
-        api_key: KeyEdit::Set(KEY.to_owned()),
-        enabled: true,
-        categories: vec![],
-    })
-    .unwrap();
+    db.add_cross_seed_search_source(edit(template("http://feed.invalid")))
+        .unwrap();
     // The feed's route is not the search's.
-    assert_eq!(service.test_indexer(1).await, Err(IndexerFault::NoRoute));
+    assert_eq!(
+        service.test_source(1).await,
+        Err(SearchSourceFault::NoRoute)
+    );
     let through = db.proxy_routing_policy(Consumer::Rss(feed.id)).unwrap();
     db.save_proxy_routing_policy(Consumer::CrossSeedSearch, &through)
         .unwrap();
     runtime.reload().await.unwrap();
-    assert!(service.test_indexer(1).await.is_ok());
-    assert_eq!(served.served.caps_asked(), 1);
+    assert!(service.test_source(1).await.is_ok());
+    assert_eq!(served.served.searches(), 1);
     drop(fixture);
     runtime.reload().await.unwrap();
     pass(SEARCH_SPACING_SECS).await;
-    assert!(service.test_indexer(1).await.is_err());
-    assert_eq!(served.served.caps_asked(), 1);
+    assert!(service.test_source(1).await.is_err());
+    assert_eq!(served.served.searches(), 1);
     runtime.stop_all().await;
 }
 
-// Turned off, or with no indexer enabled, a month changes no row and asks
-// for nothing: no indexer has a lane, and nothing is waited for by time.
+// Turned off, or with no source enabled, a month changes no row and asks
+// for nothing: no source has a lane, and nothing is waited for by time.
 #[tokio::test]
 async fn searches_that_are_off_do_nothing() {
     for enabled in [false, true] {
@@ -1341,7 +1580,7 @@ async fn searches_that_are_off_do_nothing() {
         if enabled {
             execute(
                 &searched.db,
-                "UPDATE cross_seed_indexers SET enabled = 0",
+                "UPDATE cross_seed_search_sources SET enabled = 0",
                 vec![],
             );
         } else {
@@ -1356,11 +1595,11 @@ async fn searches_that_are_off_do_nothing() {
         for _ in 0..30 {
             pass(SWEEP_EVERY_SECS).await;
         }
-        assert_eq!(searched.service.searched_indexers().await.unwrap(), []);
+        assert_eq!(searched.service.searched_sources().await.unwrap(), []);
         assert!(!running.is_finished());
         assert_eq!(*searched.torrents.heard.borrow(), 0);
         assert_eq!(super::matching::writes(&searched.db), 0);
-        assert_eq!(searched.state(), IndexerState::default());
+        assert_eq!(searched.state(), SearchSourceState::default());
         assert!(searched.served.asked.lock().unwrap().is_empty());
         running.abort();
     }
@@ -1396,8 +1635,8 @@ impl Subscriber for Lines {
     fn exit(&self, _: &span::Id) {}
 }
 
-// Neither the key, what is searched for, nor a result's link or guid is
-// logged, whatever an indexer answers. Every thread of the runtime is heard.
+// Neither the secret, a header's value, the body, what is searched for, nor a result's link or guid is
+// logged, whatever a source answers. Every thread of the runtime is heard.
 #[test]
 fn nothing_asked_or_answered_is_logged() {
     let lines = Lines::default();
@@ -1415,6 +1654,25 @@ fn nothing_asked_or_answered_is_logged() {
     runtime.block_on(answers_with_secrets(lines));
 }
 
+// A request with a header value and a body of the operator's own.
+fn with_secrets(base: &str) -> SearchSourceEdit {
+    let headers = [
+        ("Content-Type", "text/plain"),
+        ("X-Key", "he4dervalue {key}"),
+    ];
+    SearchSourceEdit {
+        method: SearchMethod::Post,
+        headers: headers
+            .map(|(name, value)| SearchHeader {
+                name: name.to_owned(),
+                value: value.to_owned(),
+            })
+            .to_vec(),
+        body: Some("b0dytext {query} {key}".to_owned()),
+        ..edit(template(base))
+    }
+}
+
 async fn answers_with_secrets(lines: Lines) {
     let mut said = String::new();
     let status = Answer::status;
@@ -1428,7 +1686,8 @@ async fn answers_with_secrets(lines: Lines) {
         (Some(status(StatusCode::BAD_GATEWAY)), Answer::ok("")),
         (Some(Answer::ok(secret)), Answer::ok("")),
     ] {
-        let searched = Searched::known().await;
+        let searched = Searched::new().await;
+        searched.edits(with_secrets(&searched.base));
         searched.holds(7, NAME);
         let found = Answer::ok(results(&searched.item("a", SIZE)));
         searched.served.set_search(search.unwrap_or(found));
@@ -1436,7 +1695,7 @@ async fn answers_with_secrets(lines: Lines) {
         searched.run(10 * SEARCH_SPACING_SECS).await;
         assert_eq!(searched.served.searches(), 1);
         searched.service.decide_matched().await;
-        if let Err(fault) = searched.service.test_indexer(1).await {
+        if let Err(fault) = searched.service.test_source(1).await {
             said.push_str(&format!("{fault} {fault:?}"));
         }
     }
@@ -1446,18 +1705,21 @@ async fn answers_with_secrets(lines: Lines) {
     let gone_at = gone.local_addr().unwrap();
     drop(gone);
     let searched = Searched::new().await;
+    searched.edits(with_secrets(&searched.base));
     for (address, fault) in [
-        (silent.local_addr().unwrap(), IndexerFault::TimedOut),
-        (gone_at, IndexerFault::Connection),
+        (silent.local_addr().unwrap(), SearchSourceFault::TimedOut),
+        (gone_at, SearchSourceFault::Connection),
     ] {
         execute(
             &searched.db,
-            "UPDATE cross_seed_indexers SET url = {}",
-            vec![SqlArg::Text(format!("http://{address}/{PASSKEY}/api"))],
+            "UPDATE cross_seed_search_sources SET url = {}",
+            vec![SqlArg::Text(template(&format!(
+                "http://{address}/{PASSKEY}"
+            )))],
         );
         let service = searched.service.clone();
-        let asked = tokio::spawn(async move { service.test_indexer(1).await });
-        if fault == IndexerFault::TimedOut {
+        let asked = tokio::spawn(async move { service.test_source(1).await });
+        if fault == SearchSourceFault::TimedOut {
             // The request is in: only its time can end it.
             let (_held, _) = silent.accept().await.unwrap();
             pass(60).await;
@@ -1467,10 +1729,19 @@ async fn answers_with_secrets(lines: Lines) {
         }
     }
     let lines = lines.0.lock().unwrap();
-    assert!(lines.contains("an indexer was searched"), "{lines}");
+    assert!(lines.contains("a search source was searched"), "{lines}");
     assert!(lines.contains("could not be searched"), "{lines}");
     for text in [&*lines, &said] {
-        for secret in [KEY, PASSKEY, NAME, "Unsaid", ".torrent", "apikey"] {
+        for secret in [
+            KEY,
+            PASSKEY,
+            NAME,
+            "Unsaid",
+            ".torrent",
+            "he4dervalue",
+            "b0dytext",
+            "t=x",
+        ] {
             assert!(!text.contains(secret), "{secret}: {text}");
         }
     }

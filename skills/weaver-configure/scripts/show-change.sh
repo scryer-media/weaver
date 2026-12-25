@@ -4,8 +4,8 @@
 # Usage: show-change.sh <before.json> <after.json>
 #   <before.json>  the current object: one server from ServerSettings
 #                  (.data.server), one category from ListCategories, one
-#                  share from ListSmbShares, one indexer from
-#                  CrossSeedIndexers or one webhook from WebhookSettings
+#                  share from ListSmbShares, one search
+#                  source from CrossSeedSearchSource or one webhook from WebhookSettings
 #                  (.data.webhook).
 #                  For an add, a file holding {}.
 #   <after.json>   the variables file for the write ({"input": {...}}), or
@@ -31,14 +31,14 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
   | (if $A | has("address") then "webhook"
      elif $A | has("share") then "share"
      elif $A | has("host") then "server"
-     elif $A | has("url") then "indexer"
+     elif $A | has("url") then "source"
      else "category" end) as $kind
   | ($B | length == 0) as $adding
   | (if $kind == "server" then
        ["host", "port", "tls", "connections", "active", "priority", "backfill",
         "retentionDays", "maxDownloadSpeed", "downloadQuota", "tlsCaCert",
         "tlsNameMismatchCertificateDerBase64", "postingAllowed", "postingRoute"]
-     elif $kind == "indexer" then ["name", "url", "enabled", "categories"]
+     elif $kind == "source" then ["name", "enabled", "method", "url", "headers", "body"]
      elif $kind == "webhook" then
        ["name", "enabled", "events", "method", "address", "route", "contentType",
         "bodyTemplate", "headers"]
@@ -48,7 +48,7 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
   | (if $kind == "server" then
        {active: true, priority: 0, backfill: false, retentionDays: 0,
         tlsCaCert: null, tlsNameMismatchCertificateDerBase64: null}
-     elif $kind == "indexer" then {categories: []}
+     elif $kind == "source" then {method: "GET", headers: [], body: null}
      elif $kind == "webhook" then {bodyTemplate: null, headers: []}
      elif $kind == "share" then
        (if $adding
@@ -66,7 +66,7 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
       elif $k == "address" and ($v | type) == "string"
       then ($v | capture("^(?<scheme>[A-Za-z]+://)([^/?#]*@)?(?<host>[^/?#@]+)")
             | "\(.scheme)\(.host)") // "<not an address>"
-      elif $k == "headers" and ($v | type) == "array"
+      elif $k == "headers" and $kind != "source" and ($v | type) == "array"
       then ([$v[] | .name + (if (.value // null) != null then " <new value>" else "" end)] | tojson)
       else ($v | tojson) end;
     def leaves($k; $v):
@@ -74,7 +74,7 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
       then ($v | quota | to_entries[] | ["\($k).\(.key)", .value])
       else [$k, $v] end;
   # An update of a share always sends its username, so only a new one is a change.
-  def secrets: ["username", "password", "apiKey", "signingSecret"][] as $f
+  def secrets: ["username", "password", "secret", "signingSecret"][] as $f
       | select($A | has($f))
       | select($kind != "share" or $f != "username" or $A.username != $B.username)
       | "\($f): \(if $A[$f] == null then "<cleared>" else "<new secret>" end)";

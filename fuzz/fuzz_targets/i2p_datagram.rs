@@ -13,7 +13,8 @@ const TARGET: DestHash = DestHash::new([9; 32]);
 
 fn body(kind: Kind, body: &mut [u8]) {
     match kind {
-        Kind::Raw => {}
+        // Neither has a body parser of its own here.
+        Kind::Raw | Kind::Datagram1 => {}
         Kind::Datagram2 => {
             let copy = body.to_vec();
             let _ = Datagram2::verify(body, TARGET);

@@ -46,7 +46,7 @@ pub enum AuthoritativeLayoutError {
 // Largest decoded payload a single article may produce.
 //
 // The NZB's per-segment byte count cannot serve as this bound: it is
-// indexer-supplied and routinely understated, and rejecting on it abandons
+// supplied with the NZB and routinely understated, and rejecting on it abandons
 // articles that decode perfectly. What is needed here is only a sanity
 // ceiling — a value no ordinary post reaches — so a hostile article cannot
 // claim an unbounded length. Reference decoders refuse at the same figure.

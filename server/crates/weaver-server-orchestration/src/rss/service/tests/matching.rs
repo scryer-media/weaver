@@ -18,13 +18,15 @@ use crate::jobs::class::{
 use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
 use crate::proxies::{Consumer, ProxiesPersistenceQueries, ProxyRuntime, RoutingPolicy};
-use crate::rss::matching::{Unmatched, WAITS_SECS};
+use crate::rss::matching::{LAST_WAIT_SECS, Unmatched, WAITS_SECS};
 use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
 use crate::rss::persistence::guid_hash;
+use crate::rss::searching::SEARCHED_FOR_SECS;
 use crate::torrents::cross_seed::{Reached, Refusal, SourceRefusal};
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
-    CrossSeedSnatches, FETCH_WAITS_SECS, Snatch, SnatchDecision, SnatchKey, SnatchState,
+    CrossSeedSnatches, FETCH_WAITS_SECS, Jitter, KeptMetainfo, Snatch, SnatchDecision, SnatchKey,
+    SnatchState,
 };
 
 const SIZE: u64 = 100_000;
@@ -472,6 +474,185 @@ async fn a_size_that_matches_nothing_held_makes_no_request() {
     assert_eq!(fed.asked(), 0);
 }
 
+// An item shown before the torrent of its size is whole is looked at again
+// once its wait is over, and asked for when there is one.
+#[tokio::test]
+async fn an_item_before_its_torrent_is_whole_is_looked_at_again() {
+    let fed = Fed::new().await;
+    *fed.answer.lock().unwrap() = (StatusCode::OK, b"d4:infodee");
+    fed.holds(SIZE, false);
+    for wait in WAITS_SECS {
+        fed.poll().await;
+        let skipped = fed.snatch().unwrap();
+        assert_eq!(
+            (skipped.state, skipped.decision, skipped.attempts),
+            (SnatchState::Skipped, Some(SnatchDecision::NoSizeAlike), 0)
+        );
+        let left = skipped.next_attempt_at.unwrap() - fed.service.now();
+        assert!((1..=wait).contains(&left), "{left}");
+        // Not settled, and nothing is written of it before.
+        assert_eq!(fed.seen(), []);
+        pass(left - 60).await;
+        fed.poll().await;
+        assert_eq!(fed.snatch().unwrap(), skipped);
+        pass(60).await;
+    }
+    fed.holds(SIZE, true);
+    fed.poll().await;
+    assert_eq!((fed.asked(), fed.torrents.handed()), (1, 1));
+    assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
+}
+
+// With none whole for two weeks, it is over.
+#[tokio::test]
+async fn an_item_whose_torrent_is_never_whole_ends_after_two_weeks() {
+    let fed = Fed::new().await;
+    fed.holds(SIZE, false);
+    fed.poll().await;
+    let first_at = fed.snatch().unwrap().at;
+    pass(SEARCHED_FOR_SECS - 60).await;
+    fed.poll().await;
+    pass(120).await;
+    fed.poll().await;
+    let ended = fed.snatch().unwrap();
+    assert_eq!(
+        (ended.decision, ended.at, ended.next_attempt_at),
+        (Some(SnatchDecision::NoSizeAlike), first_at, None)
+    );
+    fed.holds(SIZE, true);
+    fed.db.clear_rss_seen_items(Some(1)).unwrap();
+    pass(LAST_WAIT_SECS).await;
+    fed.poll().await;
+    assert_eq!((fed.asked(), fed.snatch().unwrap()), (0, ended));
+}
+
+// A fetch an earlier run began and did not end is one that failed when it
+// began: the next is made after its wait, and there are three in all.
+#[tokio::test]
+async fn a_fetch_cut_short_is_made_again_after_its_wait() {
+    let fed = Fed::new().await;
+    *fed.answer.lock().unwrap() = (StatusCode::OK, b"d4:infodee");
+    let began = fed.service.now();
+    assert_eq!(fed.db.begin_snatch(fed.key(), began).unwrap(), None);
+    fed.poll().await;
+    let failed = fed.snatch().unwrap();
+    assert_eq!(
+        (failed.state, failed.attempts, failed.next_attempt_at),
+        (SnatchState::Failed, 1, Some(began + FETCH_WAITS_SECS[0]))
+    );
+    assert_eq!((fed.asked(), fed.seen()), (0, vec![]));
+    pass(FETCH_WAITS_SECS[0]).await;
+    fed.poll().await;
+    let came = fed.snatch().unwrap();
+    assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 2));
+    assert_eq!(fed.asked(), 1);
+
+    // The last cut short, it is over.
+    let fed = Fed::new().await;
+    let mut now = fed.service.now();
+    for wait in FETCH_WAITS_SECS {
+        assert_eq!(fed.db.begin_snatch(fed.key(), now).unwrap(), None);
+        now += wait;
+        let next = fed.db.fail_snatch(fed.key(), now - wait, Jitter::NONE);
+        assert_eq!(next.unwrap(), Some(now));
+    }
+    assert_eq!(fed.db.begin_snatch(fed.key(), now).unwrap(), None);
+    fed.poll().await;
+    let ended = fed.snatch().unwrap();
+    assert_eq!((ended.state, ended.attempts), (SnatchState::GaveUp, 3));
+    assert_eq!(fed.asked(), 0);
+}
+
+// A .torrent that came and could not be kept is a fetch that failed.
+#[tokio::test]
+async fn a_torrent_file_that_was_not_kept_is_fetched_again() {
+    let fed = Fed::new().await;
+    *fed.answer.lock().unwrap() = (StatusCode::OK, b"d4:infodee");
+    execute(
+        &fed.db,
+        "CREATE TRIGGER broken BEFORE INSERT ON cross_seed_snatch_metainfo \
+         BEGIN SELECT RAISE(ABORT, 'broken'); END",
+        vec![],
+    );
+    let began = fed.service.now();
+    let report = fed.poll().await;
+    assert_eq!((fed.asked(), report.errors.len()), (1, 1), "{report:?}");
+    let failed = fed.snatch().unwrap();
+    assert_eq!((failed.state, failed.attempts), (SnatchState::Failed, 1));
+    assert!(failed.next_attempt_at.unwrap() >= began + FETCH_WAITS_SECS[0]);
+    execute(&fed.db, "DROP TRIGGER broken", vec![]);
+    pass(FETCH_WAITS_SECS[0] + 60).await;
+    fed.poll().await;
+    let came = fed.snatch().unwrap();
+    assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 2));
+}
+
+// A failed fetch waits as long as the service's jitter says.
+#[tokio::test]
+async fn a_failed_fetch_waits_with_its_jitter() {
+    let mut fed = Fed::new().await;
+    fed.service = build_service_with(
+        fed._temp.path(),
+        fed.db.clone(),
+        RuntimeSecurityConfig::from_env_or_default_for_tests(),
+        || Jitter::MOST,
+    );
+    let classes = fed.service.inner.handle.state().classes();
+    classes.seat(Arc::clone(&fed.torrents) as Arc<dyn JobClass>);
+    let began = fed.service.now();
+    fed.poll().await;
+    let wait = FETCH_WAITS_SECS[0] / 10 * 11;
+    let next = fed.snatch().unwrap().next_attempt_at.unwrap();
+    assert!((began + wait..=fed.service.now() + wait).contains(&next));
+}
+
+// A .torrent kept that no longer opens is never handed over: it ends.
+#[tokio::test]
+async fn a_kept_torrent_file_that_does_not_open_ends_its_item() {
+    let fed = Fed::new().await;
+    fed.kept();
+    execute(
+        &fed.db,
+        "UPDATE cross_seed_snatch_metainfo SET metainfo = {}",
+        vec![SqlArg::Bytes(b"enc:b1:of another key".to_vec())],
+    );
+    fed.service.decide_matched().await;
+    assert_eq!(fed.decided(), Some(SnatchDecision::Unreadable));
+    assert_eq!(fed.torrents.handed(), 0);
+    let kept = fed.db.snatch_metainfo(fed.key()).unwrap();
+    assert_eq!(kept, KeptMetainfo::Gone);
+}
+
+// Work that panics is begun again a tick later, and what runs beside it does
+// not notice.
+#[tokio::test(start_paused = true)]
+async fn work_that_panics_is_begun_again_alone() {
+    use crate::rss::poller::kept_running;
+    let begun = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let work = |at: usize| {
+        let begun = Arc::clone(&begun);
+        kept_running("test", move || {
+            let begun = Arc::clone(&begun);
+            async move {
+                let was = begun[at].fetch_add(1, Ordering::SeqCst);
+                assert!(at == 0 || was == 2, "it panics twice");
+                std::future::pending::<()>().await;
+            }
+        })
+    };
+    let running = async { tokio::join!(work(0), work(1)) };
+    let again = async {
+        while begun[1].load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        _ = running => unreachable!("neither ends"),
+        () = again => {}
+    }
+    assert_eq!(begun[0].load(Ordering::SeqCst), 1);
+}
+
 // With no feed due and nothing past its keeping, a poll changes no row.
 #[tokio::test]
 async fn an_idle_poll_writes_nothing() {
@@ -516,6 +697,31 @@ async fn a_poll_does_not_wait_for_a_proof() {
     running.abort();
 }
 
+// A sync asked for in the background runs, and ends with the background loop:
+// one that waits for a feed's answer then lets go, and says nothing of it.
+#[tokio::test]
+async fn a_sync_asked_for_ends_with_the_background_loop() {
+    let fed = Fed::new().await;
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fed.db
+        .update_rss_feed(&RssFeedRow {
+            url: format!("http://{}/feed", silent.local_addr().unwrap()),
+            // Not due by itself.
+            last_polled_at: Some(fed.service.now()),
+            ..fed.db.get_rss_feed(1).unwrap().unwrap()
+        })
+        .unwrap();
+    let running = fed.service.start_background_loop();
+    fed.service.request_background_sync();
+    // It waits for the feed's answer.
+    let (_held, _) = silent.accept().await.unwrap();
+    assert!(fed.service.inner.sync_lock.try_lock().is_err());
+    running.abort();
+    let _ended = fed.service.inner.sync_lock.lock().await;
+    let feed = fed.db.get_rss_feed(1).unwrap().unwrap();
+    assert_eq!((feed.last_error, feed.consecutive_failures), (None, 0));
+}
+
 // An item whose .torrent came and that nothing came of is gone on with from
 // the file kept, whether or not its feed still lists it.
 #[tokio::test]
@@ -546,9 +752,8 @@ async fn an_item_not_decided_waits_to_be_handed_over_again() {
     fed.kept();
     fed.restart(Says::Refused(RefusalReason::State));
     fed.service.decide_matched().await;
-    let daily = WAITS_SECS[WAITS_SECS.len() - 1];
-    assert_eq!((WAITS_SECS[0], daily), (15 * 60, 86_400));
-    for (handed, wait) in (1..).zip(WAITS_SECS.into_iter().chain([daily, daily])) {
+    assert_eq!((WAITS_SECS[0], LAST_WAIT_SECS), (15 * 60, 86_400));
+    for (handed, wait) in (1..).zip(WAITS_SECS.into_iter().chain([LAST_WAIT_SECS; 3])) {
         fed.poll().await;
         assert_eq!((fed.torrents.handed(), fed.decided()), (handed, None));
         pass(wait - 60).await;
@@ -741,7 +946,8 @@ async fn an_item_never_decided_ends_with_its_torrent_file() {
         (ended.state, ended.decision),
         (SnatchState::Fetched, Some(SnatchDecision::Expired))
     );
-    assert_eq!(fed.db.snatch_metainfo(fed.key()).unwrap(), None);
+    let kept = fed.db.snatch_metainfo(fed.key()).unwrap();
+    assert_eq!(kept, KeptMetainfo::Gone);
     fed.service.decide_matched().await;
     assert_eq!(fed.torrents.handed(), 1);
 }

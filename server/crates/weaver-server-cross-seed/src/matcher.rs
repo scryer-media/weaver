@@ -82,7 +82,8 @@ impl Pairing {
             return self
                 .missing
                 .iter()
-                .map(|&file| candidate.file(file).length)
+                .filter_map(|&file| candidate.file(file))
+                .map(|file| file.length)
                 .sum();
         }
         let length = candidate.piece_length;
@@ -103,7 +104,7 @@ impl Pairing {
         let length = candidate.piece_length;
         self.missing
             .iter()
-            .map(|&file| candidate.file(file))
+            .filter_map(|&file| candidate.file(file))
             .filter(|file| file.length > 0)
             .map(|file| file.offset / length..file.end().div_ceil(length))
             .collect()
@@ -152,7 +153,8 @@ pub fn decide(candidate: &Torrent, searchee: &Torrent, mode: Mode) -> Decision {
     match paired {
         Ok(pairing) => {
             let exact = pairing.pairs.iter().all(|pair| {
-                candidate.file(pair.candidate).path == searchee.file(pair.searchee).path
+                let ours = candidate.file(pair.candidate).map(|file| &file.path);
+                ours == searchee.file(pair.searchee).map(|file| &file.path)
             });
             if !pairing.missing.is_empty() {
                 Decision::MatchedPartly(pairing)
@@ -182,7 +184,8 @@ fn mostly_paired(candidate: &Torrent, pairing: Pairing) -> Result<Pairing, Refus
     let missing = pairing
         .missing
         .iter()
-        .map(|&file| candidate.file(file).length)
+        .filter_map(|&file| candidate.file(file))
+        .map(|file| file.length)
         .sum();
     let total = candidate.content().map(|(_, file)| file.length).sum();
     if u128::from(missing) * 100 > u128::from(total) * u128::from(MOST_MISSING_PERCENT) {
@@ -234,12 +237,19 @@ impl Alike {
     fn take(&mut self, taken: &mut [bool]) -> Option<u32> {
         while let Some(&file) = self.files.get(self.next) {
             self.next += 1;
-            if !std::mem::replace(&mut taken[file as usize], true) {
+            if takes(taken, file) {
                 return Some(file);
             }
         }
         None
     }
+}
+
+// Takes the searchee's file at `index`, unless it is taken.
+fn takes(taken: &mut [bool], index: u32) -> bool {
+    taken
+        .get_mut(index as usize)
+        .is_some_and(|taken| !std::mem::replace(taken, true))
 }
 
 // Files of one v2 root are paired first, over the whole candidate, then
@@ -267,27 +277,27 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Pairing {
         }
     }
     let mut taken = vec![false; searchee.files.len()];
-    let mut partners: Vec<Option<(u32, Option<Tie>)>> = vec![None; candidate.files.len()];
+    let mut partners: HashMap<u32, (u32, Option<Tie>)> = HashMap::new();
     for (index, file) in candidate.content() {
         if let Some(root) = file.root
             && let Some(alike) = roots.get_mut(&(file.length, root))
             && let Some(there) = alike.take(&mut taken)
         {
-            partners[index as usize] = Some((there, None));
+            partners.insert(index, (there, None));
         }
     }
     for (index, file) in candidate.content() {
-        if partners[index as usize].is_none()
+        if !partners.contains_key(&index)
             && let Some((there, _)) = paths
                 .get(file.path.as_str())
                 .filter(|(_, there)| there.length == file.length)
-            && !std::mem::replace(&mut taken[*there as usize], true)
+            && takes(&mut taken, *there)
         {
-            partners[index as usize] = Some((*there, None));
+            partners.insert(index, (*there, None));
         }
     }
     for (index, file) in candidate.content() {
-        if partners[index as usize].is_none()
+        if !partners.contains_key(&index)
             && let Some(alike) = names.get_mut(&(file.length, file.name()))
             && let Some(there) = alike.take(&mut taken)
         {
@@ -297,13 +307,13 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Pairing {
             } else {
                 Tie::Arbitrary
             };
-            partners[index as usize] = Some((there, Some(tie)));
+            partners.insert(index, (there, Some(tie)));
         }
     }
     // Of the files no step before took, so one a name chose is no tie here.
     let mut near: HashMap<(u64, String), Alike> = HashMap::new();
     for (index, file) in searchee.content() {
-        if !taken[index as usize] {
+        if taken.get(index as usize) == Some(&false) {
             near.entry((file.length, folded(file.name())))
                 .or_default()
                 .files
@@ -311,7 +321,7 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Pairing {
         }
     }
     for (index, file) in candidate.content() {
-        if partners[index as usize].is_none()
+        if !partners.contains_key(&index)
             && let Some(alike) = near.get_mut(&(file.length, folded(file.name())))
             && let Some(there) = alike.take(&mut taken)
         {
@@ -320,7 +330,7 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Pairing {
             } else {
                 Tie::Arbitrary
             };
-            partners[index as usize] = Some((there, Some(tie)));
+            partners.insert(index, (there, Some(tie)));
         }
     }
     let mut pairing = Pairing {
@@ -329,8 +339,8 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Pairing {
     };
     for (index, file) in candidate.content() {
         let paired = lengths.get_mut(&file.length).and_then(|alike| {
-            let (searchee, tie) = match partners[index as usize] {
-                Some(partner) => partner,
+            let (searchee, tie) = match partners.get(&index) {
+                Some(partner) => *partner,
                 None => (alike.take(&mut taken)?, Some(Tie::Arbitrary)),
             };
             Some(Pair {

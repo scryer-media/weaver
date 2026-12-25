@@ -79,7 +79,7 @@ impl StoredCredentialQueries for Database {
                 "SELECT password FROM smb_shares WHERE password IS NOT NULL",
                 "SELECT password FROM rss_feeds WHERE password IS NOT NULL",
                 "SELECT password FROM proxy_profiles WHERE password IS NOT NULL",
-                "SELECT api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
+                "SELECT secret AS password FROM cross_seed_search_sources WHERE secret IS NOT NULL",
                 "SELECT address AS password FROM webhooks",
                 "SELECT password FROM webhooks WHERE password IS NOT NULL",
                 "SELECT signing_secret AS password FROM webhooks WHERE signing_secret IS NOT NULL",
@@ -159,8 +159,8 @@ impl StoredCredentialQueries for Database {
                     "SELECT id, password FROM proxy_profiles WHERE password IS NOT NULL",
                 ),
                 (
-                    "cross-seed indexer",
-                    "SELECT id, api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
+                    "cross-seed search source",
+                    "SELECT id, secret AS password FROM cross_seed_search_sources WHERE secret IS NOT NULL",
                 ),
                 (
                     "webhook address",

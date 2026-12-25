@@ -48,6 +48,7 @@ pub use routed_http::{
     BodyError, FetchOptions, FetchPath, PathBridge, RoutedBody, read_body, routed_fetch,
     with_routed_client,
 };
+pub use routed_http::{FirstRequest, routed_request};
 pub use routed_http::{PublicAddress, PublicAddressFault, leg_public_address, public_address};
 pub use routed_http::{RedirectFault, UrlFault, UrlRefused};
 pub use routed_http::{RoutedReply, RoutedRequest, routed_send};

@@ -706,7 +706,7 @@ async fn policy_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingPoli
             .into(),
     )
 }
-fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
+pub(crate) fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
     let legs = ctx
         .data::<SchedulerHandle>()?
         .proxy_runtime()

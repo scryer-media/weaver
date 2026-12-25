@@ -36,6 +36,7 @@ weaver-server-rss = { path = "../weaver-server-rss" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-speedtest = { path = "../weaver-server-speedtest" }
 weaver-server-torrent-store = { path = "../weaver-server-torrent-store" }
+weaver-server-webhook-message = { path = "../weaver-server-webhook-message" }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel" }
 weaver-i2p-router = { path = "../../../engines/weaver-i2p-router" }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false }

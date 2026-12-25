@@ -6754,12 +6754,12 @@ async fn a_feed_name_and_refusal_carry_no_url_key() {
     );
 }
 
-// An article's link is its download link, which can carry an indexer's key
+// An article's link is its download link, which can carry a site's key
 // or a tracker's passkey: a key that is not an Admin sees its scheme, host
 // and port, and of a magnet only its scheme. An Admin sees it whole.
 #[tokio::test]
 async fn a_read_key_sees_no_article_link_passkey() {
-    const INDEXER: &str = "https://indexer.invalid/api?t=get&id=1&apikey=item5ecret";
+    const FILES: &str = "https://files.invalid/api?t=get&id=1&apikey=item5ecret";
     const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\
         &tr=https%3A%2F%2Ftracker.invalid%2Fmagnet5ecret%2Fannounce";
     const PATH: &str = "/api/v2/rss/items?withData=true";
@@ -6773,7 +6773,7 @@ async fn a_read_key_sees_no_article_link_passkey() {
         .await;
     assert_eq!(added.status, StatusCode::OK);
     let feed = rig.db.list_rss_feeds().unwrap().remove(0);
-    for (seen_at, (item_id, url)) in [("indexer", INDEXER), ("magnet", MAGNET)]
+    for (seen_at, (item_id, url)) in [("files", FILES), ("magnet", MAGNET)]
         .into_iter()
         .enumerate()
     {
@@ -6826,7 +6826,7 @@ async fn a_read_key_sees_no_article_link_passkey() {
         assert!(!reader.body.contains("tr="), "{key} {}", reader.body);
         // An article's id is its keyed digest: a feed often gives the
         // link as the id.
-        assert!(!reader.body.contains("\"id\":\"indexer\""), "{key}");
+        assert!(!reader.body.contains("\"id\":\"files\""), "{key}");
         let shown: std::collections::BTreeMap<String, (Value, Value)> = links(&reader.json())
             .into_iter()
             .map(|(id, url, link)| (id, (url, link)))
@@ -6835,10 +6835,10 @@ async fn a_read_key_sees_no_article_link_passkey() {
             shown,
             [
                 (
-                    id("indexer"),
+                    id("files"),
                     (
-                        json!("https://indexer.invalid:443/…"),
-                        json!("https://indexer.invalid:443/…"),
+                        json!("https://files.invalid:443/…"),
+                        json!("https://files.invalid:443/…"),
                     ),
                 ),
                 (id("magnet"), (json!("magnet:…"), json!("magnet:…"))),
@@ -6856,7 +6856,7 @@ async fn a_read_key_sees_no_article_link_passkey() {
     assert_eq!(
         shown,
         [
-            (id("indexer"), (json!(INDEXER), json!(INDEXER))),
+            (id("files"), (json!(FILES), json!(FILES))),
             (id("magnet"), (json!(MAGNET), json!(MAGNET))),
         ]
         .into()

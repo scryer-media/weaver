@@ -13,6 +13,7 @@ import {
 } from "../panel-list";
 import { BackupPanel } from "./BackupPanel";
 import { CategoriesPanel } from "./CategoriesPanel";
+import { CrossSeedsPanel } from "./CrossSeedsPanel";
 import { DevicesPanel } from "./DevicesPanel";
 import { GeneralPanel } from "./GeneralPanel";
 import { I2pPanel } from "./I2pPanel";
@@ -56,6 +57,7 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   categories: CategoriesPanel,
   "torrents/general": TorrentsPanel,
   "torrents/i2p": I2pPanel,
+  "torrents/cross-seeds": CrossSeedsPanel,
   "torrents/import": TorrentImportPanel,
   "networking/overview": NetworkingPanel,
   "networking/egress": NetworkingPanel,

@@ -642,7 +642,7 @@ func assignWeaverReleaseNetworkSubnets(
 // weaverReleaseFetchableNetworkCandidates are /24s in 198.18.0.0/15, the
 // range reserved for network benchmarking. Weaver's URL fetch policy blocks
 // private, loopback and link-local destinations, not this range, so a fixture
-// on it can serve NZB URLs the way a public indexer would.
+// on it can serve NZB URLs the way a public site would.
 func weaverReleaseFetchableNetworkCandidates(phases []*weaverReleasePhase) []string {
 	hasher := fnv.New32a()
 	for _, phase := range phases {

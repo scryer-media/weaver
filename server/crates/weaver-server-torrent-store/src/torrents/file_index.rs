@@ -52,13 +52,60 @@ pub const BACKFILL_PAGE_SQL: &str = "SELECT m.job_id AS job_id, CAST(length(m.me
       WHERE m.job_id > {} AND t.total_length IS NULL \
       ORDER BY m.job_id LIMIT {}";
 
-// The lookups, each a page in key order past a place.
-pub const BY_LENGTH_SQL: &str = "SELECT job_id, file_index FROM torrent_file_lengths \
-      WHERE length = {} AND (job_id, file_index) > ({}, {}) \
-      ORDER BY job_id, file_index LIMIT {}";
-pub const BY_ROOT_SQL: &str = "SELECT job_id, file_index FROM torrent_file_roots \
-      WHERE root = {} AND length = {} AND (job_id, file_index) > ({}, {}) \
-      ORDER BY job_id, file_index LIMIT {}";
+/// Whose files a lookup is of. A page is of such files alone, and neither
+/// is of a torrent on its way out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesOf {
+    /// Torrents whose download ended.
+    Ended,
+    /// Those whose download did not.
+    Unfinished,
+}
+
+macro_rules! by_length {
+    ($ended:literal) => {
+        concat!(
+            "SELECT job_id, file_index FROM torrent_file_lengths f \
+              WHERE length = {} AND (job_id, file_index) > ({}, {}) \
+                AND EXISTS (SELECT 1 FROM torrents t WHERE t.job_id = f.job_id \
+                               AND t.completed_at_ms ",
+            $ended,
+            " AND t.retiring IS NULL) \
+              ORDER BY job_id, file_index LIMIT {}"
+        )
+    };
+}
+
+macro_rules! by_root {
+    ($ended:literal) => {
+        concat!(
+            "SELECT job_id, file_index FROM torrent_file_roots f \
+              WHERE root = {} AND length = {} AND (job_id, file_index) > ({}, {}) \
+                AND EXISTS (SELECT 1 FROM torrents t WHERE t.job_id = f.job_id \
+                               AND t.completed_at_ms ",
+            $ended,
+            " AND t.retiring IS NULL) \
+              ORDER BY job_id, file_index LIMIT {}"
+        )
+    };
+}
+
+impl FilesOf {
+    // The lookups, each a page in key order past a place.
+    pub const fn by_length_sql(self) -> &'static str {
+        match self {
+            Self::Ended => by_length!("IS NOT NULL"),
+            Self::Unfinished => by_length!("IS NULL"),
+        }
+    }
+
+    pub const fn by_root_sql(self) -> &'static str {
+        match self {
+            Self::Ended => by_root!("IS NOT NULL"),
+            Self::Unfinished => by_root!("IS NULL"),
+        }
+    }
+}
 
 // Whether a torrent whose download ended is of a total within a range, and
 // not on its way out. One whose total is not known is of none.
@@ -244,11 +291,12 @@ pub struct FileIndexBackfill {
 }
 
 pub trait TorrentFileIndexQueries {
-    /// The files of `length` bytes stored torrents list, past `after`, in
+    /// The files of `length` bytes the torrents of `of` list, past `after`, in
     /// order of torrent and file: at most `limit` of them, or
     /// [`DEFAULT_FILE_PAGE`], and never more than [`MAX_FILE_PAGE`].
     fn torrent_files_of_length(
         &self,
+        of: FilesOf,
         length: u64,
         after: Option<IndexedFile>,
         limit: Option<usize>,
@@ -258,6 +306,7 @@ pub trait TorrentFileIndexQueries {
     /// [`Self::torrent_files_of_length`].
     fn torrent_files_of_root(
         &self,
+        of: FilesOf,
         root: [u8; 32],
         length: u64,
         after: Option<IndexedFile>,
@@ -395,6 +444,7 @@ async fn still_stored_tx(
 impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
     fn torrent_files_of_length(
         &self,
+        of: FilesOf,
         length: u64,
         after: Option<IndexedFile>,
         limit: Option<usize>,
@@ -403,12 +453,13 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
         args.extend(page_args(after, limit)?);
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            files_page(&datastore, BY_LENGTH_SQL, &args).await
+            files_page(&datastore, of.by_length_sql(), &args).await
         })
     }
 
     fn torrent_files_of_root(
         &self,
+        of: FilesOf,
         root: [u8; 32],
         length: u64,
         after: Option<IndexedFile>,
@@ -417,8 +468,9 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
         let mut args = vec![SqlArg::Bytes(root.to_vec()), SqlArg::I64(stored(length)?)];
         args.extend(page_args(after, limit)?);
         let datastore = self.borrow().datastore();
-        self.borrow()
-            .run_sql_blocking_read(async move { files_page(&datastore, BY_ROOT_SQL, &args).await })
+        self.borrow().run_sql_blocking_read(async move {
+            files_page(&datastore, of.by_root_sql(), &args).await
+        })
     }
 
     fn holds_torrent_of_about(&self, size: u64) -> Result<bool, StateError> {

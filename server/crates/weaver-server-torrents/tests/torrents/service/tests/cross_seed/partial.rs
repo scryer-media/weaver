@@ -39,7 +39,7 @@ pub(super) fn with_one_more(
 }
 
 // What a file and its times are, as any write to it would change.
-fn stamped(path: &Path) -> (Vec<u8>, std::time::SystemTime, u64) {
+pub(super) fn stamped(path: &Path) -> (Vec<u8>, std::time::SystemTime, u64) {
     let of = std::fs::metadata(path).unwrap();
     (
         std::fs::read(path).unwrap(),
@@ -49,7 +49,7 @@ fn stamped(path: &Path) -> (Vec<u8>, std::time::SystemTime, u64) {
 }
 
 impl Held {
-    fn stamps(&self) -> [(Vec<u8>, std::time::SystemTime, u64); 2] {
+    pub(super) fn stamps(&self) -> [(Vec<u8>, std::time::SystemTime, u64); 2] {
         ["a.bin", "sub/b.bin"].map(|file| stamped(&self.dir.join(file)))
     }
 
@@ -315,8 +315,8 @@ async fn a_restart_keeps_which_files_are_links() {
 }
 
 // Hard links, the source changed in its first byte once `left` are made.
-struct Spoiled {
-    left: AtomicUsize,
+pub(super) struct Spoiled {
+    pub(super) left: AtomicUsize,
 }
 
 impl Links for Spoiled {

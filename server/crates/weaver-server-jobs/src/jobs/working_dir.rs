@@ -1347,8 +1347,8 @@ pub fn is_shared_output_dir(dir: &Location) -> bool {
 // The folder `name` made for `job_id` and marked its own, under `shared`,
 // each a folder in the one before it and the first in `root`. A shared
 // folder not there is made and marked Weaver's; one there already is used as
-// it is. `name` there already is `AlreadyExists`, and stays. A failure
-// takes away what this made.
+// it is, unless it is a link, which may lead out of `root`. `name` there
+// already is `AlreadyExists`, and stays. A failure takes away what this made.
 pub fn make_under_shared_dirs(
     root: &Location,
     shared: &[&str],
@@ -1376,7 +1376,7 @@ pub fn make_under_shared_dirs(
                 Err(error) if error.cause() == Cause::Exists => {
                     // Something other than a folder there is in the way,
                     // which is not `name` being taken.
-                    if !disk.stat_blocking(&next)?.is_folder() {
+                    if !disk.stat_entry_blocking(&next)?.is_folder() {
                         return Err(std::io::ErrorKind::NotADirectory.into());
                     }
                 }

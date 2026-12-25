@@ -1100,9 +1100,68 @@ fn a_searchee_not_whole_and_checked_proves_nothing() {
     assert_eq!(disk.reads.get(), 0);
 }
 
-// A v2 candidate is read by its files' piece hashes, a hybrid by its v1
-// ones, whose pieces run over the padding between files; and a read is never
-// larger than was offered.
+// A candidate of both formats is proven by the hashes the engine checks it
+// by: its v2 ones, and a file's v1 ones only where its layer is left out.
+#[test]
+fn a_hybrid_is_proven_by_the_hashes_the_engine_goes_by() {
+    let here = content(&[("a.bin", bytes(1, 5 * PIECE)), ("b.bin", bytes(3, 70))]);
+    let others = content(&[("a.bin", bytes(2, 5 * PIECE)), ("b.bin", bytes(4, 70))]);
+    let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
+    let disk = Disk::of(&searchee, &here);
+    let hybrid = |content| torrent("there", content, TorrentFormat::Hybrid, PIECE);
+    let proven = |candidate: &Torrent| {
+        prove(
+            candidate,
+            &searchee,
+            &exactly(candidate, &searchee),
+            DONE,
+            &disk,
+        )
+    };
+    let (ours, theirs) = (hybrid(&here), hybrid(&others));
+    // Its v1 hashes are of the files held, its v2 ones of others.
+    let by_v1 = Torrent {
+        v1: ours.v1.clone(),
+        ..theirs.clone()
+    };
+    assert_eq!(proven(&by_v1), Err(Refusal::Mismatch { piece: 0 }));
+    // The other way about.
+    let by_v2 = Torrent {
+        v1: theirs.v1,
+        ..ours
+    };
+    assert_eq!(proven(&by_v2), Ok(Proof::ByReading { pieces: 6 }));
+    // Without the layer of its first file, that one goes by v1.
+    let mut mixed = by_v2;
+    mixed.layers = Vec::new();
+    assert_eq!(proven(&mixed), Err(Refusal::Mismatch { piece: 0 }));
+}
+
+// A metainfo that has fewer hashes than its files have pieces proves
+// nothing.
+#[test]
+fn a_piece_with_no_hash_is_unproven() {
+    let here = content(&[("a.bin", bytes(1, 5 * PIECE + 9))]);
+    let other_cut = torrent("here", &here, TorrentFormat::V1, 2 * PIECE);
+    let same_cut = torrent("here", &here, TorrentFormat::V1, PIECE);
+    let mut v1 = torrent("there", &here, TorrentFormat::V1, PIECE);
+    v1.v1.as_mut().unwrap().truncate(5);
+    let mut v2 = torrent("there", &here, TorrentFormat::V2, PIECE);
+    v2.layers[0].as_mut().unwrap().truncate(3);
+    for candidate in [&v1, &v2] {
+        for searchee in [&other_cut, &same_cut] {
+            let disk = Disk::of(searchee, &here);
+            let pairing = exactly(candidate, searchee);
+            assert_eq!(
+                prove(candidate, searchee, &pairing, DONE, &disk),
+                Err(Refusal::Unproven)
+            );
+        }
+    }
+}
+
+// A v2 candidate and a hybrid are read by their files' piece hashes, each
+// piece to its file's end; and a read is never larger than was offered.
 #[test]
 fn v2_and_padded_candidates_are_read_too() {
     let here = content(&[
@@ -1112,8 +1171,7 @@ fn v2_and_padded_candidates_are_read_too() {
     ]);
     let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
     // Pieces of 32 KiB: three of `a.bin`, one of `b.bin` and one of `c.bin`.
-    // The last of each file stops at its end in v2, and is filled out by its
-    // padding in a hybrid.
+    // The last of each file stops at its end.
     for format in [TorrentFormat::V2, TorrentFormat::Hybrid] {
         let candidate = torrent("there", &here, format, 2 * PIECE);
         let pairing = exactly(&candidate, &searchee);

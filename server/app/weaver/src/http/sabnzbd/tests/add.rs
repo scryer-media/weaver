@@ -172,7 +172,7 @@ async fn an_add_with_nothing_to_add_is_an_error() {
     assert!(rig.handle.list_jobs().is_empty());
 }
 
-// Prowlarr SabnzbdProxy.cs DownloadNzbByUrl, L64-79, and autobrr sabnzbd.go
+// What a program that sends an address to fetch asks, as autobrr sabnzbd.go
 // AddFromUrl. The fetch leaves on the saved route, which here reaches no
 // private address, so nothing is fetched and nothing is added.
 #[tokio::test]
