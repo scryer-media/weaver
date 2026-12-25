@@ -18,6 +18,7 @@ getrandom = { workspace = true, default-features = false }
 hmac = { workspace = true, default-features = false }
 sha2 = { workspace = true }
 chrono = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 weaver-json = { workspace = true }
 sqlx = { workspace = true }
