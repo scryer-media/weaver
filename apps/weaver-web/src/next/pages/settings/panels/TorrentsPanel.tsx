@@ -23,7 +23,6 @@ import {
   UPDATE_TORRENT_SETTINGS_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import { crossSeedMatchOptions, type CrossSeedMatch } from "@/lib/cross-seeds";
 import {
   UNPACK_CHOICES,
   contentLayoutOptions,
@@ -77,7 +76,6 @@ import {
   type FieldSpec,
   type SettingsBlock,
 } from "../framework";
-import { useCrossSeedIndexers } from "./CrossSeedIndexers";
 import {
   DISCOVERY_SWITCHES,
   HostPicker,
@@ -1749,10 +1747,6 @@ interface TorrentConnection {
   dontCountSlowTorrents: boolean;
   slowDownloadRateKib: number;
   slowInactiveSecs: number;
-  /** How closely a cross-seed's files must be named as those here. */
-  crossSeedMatch: CrossSeedMatch;
-  /** Whether the indexers are searched for cross-seeds. */
-  crossSeedSearch: boolean;
 }
 
 /** The torrent settings as read: the form's, and what the daemon reports. */
@@ -1838,8 +1832,6 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   dontCountSlowTorrents: false,
   slowDownloadRateKib: 2,
   slowInactiveSecs: 60,
-  crossSeedMatch: "FLEXIBLE",
-  crossSeedSearch: false,
 };
 
 /** The SSL port an operator's own starts from. */
@@ -1959,7 +1951,6 @@ export function TorrentsPanel() {
     t,
     data?.settings?.torrent?.enabled === true,
   );
-  const crossSeedIndexers = useCrossSeedIndexers(t);
 
   const source = useMemo<TorrentForm | null>(() => {
     const settings = data?.settings;
@@ -2594,39 +2585,6 @@ export function TorrentsPanel() {
             },
             {
               kind: "section",
-              id: "crossSeeds",
-              title: t("next.nav.crossSeeds"),
-              fields: [
-                {
-                  id: "crossSeedMatch",
-                  label: t("next.crossSeed.matchMode"),
-                  keywords: "cross seed match strict flexible",
-                  control: {
-                    kind: "select",
-                    value: values.torrent.crossSeedMatch,
-                    options: crossSeedMatchOptions(t),
-                    onChange: (choice) =>
-                      patchTorrent({
-                        crossSeedMatch: choice as CrossSeedMatch,
-                      }),
-                  },
-                },
-                {
-                  id: "crossSeedSearch",
-                  label: t("next.crossSeed.search"),
-                  keywords: "cross seed search indexer torznab",
-                  control: {
-                    kind: "toggle",
-                    value: values.torrent.crossSeedSearch,
-                    onChange: (crossSeedSearch) =>
-                      patchTorrent({ crossSeedSearch }),
-                  },
-                },
-              ],
-            },
-            crossSeedIndexers.block,
-            {
-              kind: "section",
               id: "advanced",
               title: t("next.torrents.advanced"),
               fields: [
@@ -2752,7 +2710,6 @@ export function TorrentsPanel() {
         testId={testIds.dialog("enable-torrents")}
       />
       {trackerRules.overlays}
-      {crossSeedIndexers.overlays}
       <TorrentsOffDialog
         open={asking && !forcing}
         asksHow={asksHow}

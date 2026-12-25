@@ -2005,8 +2005,6 @@ const TORRENT_SETTINGS_FIELDS = `
       dontCountSlowTorrents
       slowDownloadRateKib
       slowInactiveSecs
-      crossSeedMatch
-      crossSeedSearch
     }
   }
   ${SEEDING_POLICY_FIELDS}
@@ -2475,6 +2473,29 @@ export const CROSS_SEED_MATCH_QUERY = gql`
     settings {
       torrent {
         crossSeedMatch
+      }
+    }
+  }
+`;
+
+/** The cross-seed settings their own panel shows. */
+export const CROSS_SEED_SETTINGS_QUERY = gql`
+  query CrossSeedSettings {
+    settings {
+      torrent {
+        crossSeedMatch
+        crossSeedSearch
+      }
+    }
+  }
+`;
+
+export const UPDATE_CROSS_SEED_SETTINGS_MUTATION = gql`
+  mutation UpdateCrossSeedSettings($input: GeneralSettingsInput!) {
+    updateSettings(input: $input) {
+      torrent {
+        crossSeedMatch
+        crossSeedSearch
       }
     }
   }

@@ -110,6 +110,13 @@ export const PANEL_ENTRIES = [
     torrentOnly: true,
   },
   {
+    slug: "torrents/cross-seeds",
+    group: "torrents",
+    label: "next.nav.crossSeeds",
+    icon: "compare",
+    torrentOnly: true,
+  },
+  {
     slug: "torrents/import",
     group: "torrents",
     label: "next.torrentImport.title",
