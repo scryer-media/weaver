@@ -358,7 +358,8 @@ async fn stale_worker_results_cannot_replace_newer_requests() {
             1 => assert!(dir.finish_lookup(checked, Generation(4), NOW).is_err()),
             2 => assert!(dir.finish_lookup(checked, GEN, NOW + LIFETIME_MS).is_err()),
             _ => {
-                dir.clear();
+                // Another directory, as after a restart.
+                dir = Directory::new(budget.clone()).unwrap();
                 assert!(dir.finish_lookup(checked, GEN, NOW).is_err());
             }
         }

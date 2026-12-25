@@ -52,12 +52,12 @@ async fn two_nodes_over_built_in_legs_find_and_dial_each_other() {
     // ping
     seeding.ping(leecher_hash, leeching.port());
     seeding.until(|s| s.answered(Method::Ping) == 1).await;
-    assert_eq!(leeching.stats().asked(Method::Ping), 1);
+    assert_eq!(leeching.counted().asked(Method::Ping), 1);
 
     // find_node: the leecher entered the seeder when it asked.
     leeching.explore().await;
     leeching.until(|s| s.answered(Method::FindNode) == 1).await;
-    assert_eq!(seeding.stats().asked(Method::FindNode), 1);
+    assert_eq!(seeding.counted().asked(Method::FindNode), 1);
 
     // get_peers, then announce_peer as a seed.
     let seed: Holding = Arc::new(|| Holds {
@@ -69,14 +69,14 @@ async fn two_nodes_over_built_in_legs_find_and_dial_each_other() {
     seeding
         .until(|s| s.answered(Method::AnnouncePeer) == 1)
         .await;
-    let leeching_stats = leeching.stats();
+    let leeching_stats = leeching.counted();
     assert_eq!(leeching_stats.asked(Method::GetPeers), 1);
     assert_eq!(leeching_stats.asked(Method::AnnouncePeer), 1);
 
     // The leecher's lookup asks the seeder and finds it, then dials it.
     let mut looking = leecher.dht().peers(info_hash(), false, None);
     assert_eq!(looking.next().await, Some(seeder_hash));
-    assert_eq!(seeding.stats().asked(Method::GetPeers), 1);
+    assert_eq!(seeding.counted().asked(Method::GetPeers), 1);
     let accepting = seeder.acceptor();
     let taken = tokio::spawn(async move { accepting.accept().await.unwrap() });
     network.accepting(seeder_hash).await;
@@ -180,7 +180,7 @@ async fn a_restarted_node_looks_up_through_the_nodes_it_kept() {
     let (again, _swarm, _tasks) = kept(&network, &store).await;
     let node = again.dht().node().await.unwrap().unwrap();
     node.until(|s| s.answered(Method::Ping) == 1).await;
-    assert_eq!(seeding.stats().asked(Method::Ping), 1);
+    assert_eq!(seeding.counted().asked(Method::Ping), 1);
     let mut looking = again.dht().peers(info_hash(), false, None);
     let held = tokio::spawn(async move { while looking.next().await.is_some() {} });
     seeding.until(|s| s.asked(Method::GetPeers) == 1).await;

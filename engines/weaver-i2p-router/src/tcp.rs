@@ -14,7 +14,7 @@ mod sources;
 pub(crate) mod tests;
 mod traffic;
 
-pub use handshake::{Accepted, Entropy, Incoming};
+pub use handshake::{Accepted, Entropy};
 pub use link::Link;
 
 use crate::{
@@ -200,7 +200,6 @@ pub struct Tcp {
     pub(crate) shared: Arc<Shared>,
     pub(crate) net: Arc<dyn RouterNet>,
     pub(crate) workers: Arc<worker::Workers>,
-    network: u8,
     local: watch::Sender<Bytes>,
     hash: RouterHash,
     key: X25519,
@@ -376,9 +375,6 @@ pub(crate) fn wall(env: &impl Env) -> Result<u64> {
     env.wall_millis().ok_or(Error::Date)
 }
 
-#[cfg(test)]
-use std::time::UNIX_EPOCH;
-
 fn seconds(env: &impl Env) -> Result<u32> {
     (wall(env)?.saturating_add(500) / 1000)
         .try_into()
@@ -387,19 +383,6 @@ fn seconds(env: &impl Env) -> Result<u32> {
 
 impl Tcp {
     /// Only the route for which this identity was committed can use it.
-    pub async fn new(
-        net: Arc<dyn RouterNet>,
-        route: RouteKey,
-        env: &impl Env,
-        budget: Budget,
-        limits: Limits,
-        local: Bytes,
-        key: X25519,
-    ) -> Result<Self> {
-        let workers = Arc::new(worker::Workers::new(budget.clone())?);
-        Self::with_workers(net, route, env, (budget, workers), limits, local, key).await
-    }
-
     pub(crate) async fn with_workers(
         net: Arc<dyn RouterNet>,
         route: RouteKey,
@@ -410,7 +393,6 @@ impl Tcp {
         key: X25519,
     ) -> Result<Self> {
         let (budget, workers) = resources;
-        let network = crate::NETWORK;
         if !(8..=2000).contains(&limits.links) {
             return Err(Error::Limits);
         }
@@ -432,9 +414,9 @@ impl Tcp {
         let wire = local.clone();
         let (hash, incoming) = route
             .guard_job(workers.run(route.generation, 8192, move || -> Result<_> {
-                let ri = record::signed(&wire, network, now)?;
+                let ri = record::signed(&wire, crate::NETWORK, now)?;
                 let hash = record::bind(&ri, &public, None)?;
-                let incoming = record::local(&ri, network, &snapshot)?;
+                let incoming = record::local(&ri, crate::NETWORK, &snapshot)?;
                 Ok((hash, incoming))
             }))
             .await??;
@@ -460,7 +442,6 @@ impl Tcp {
         });
         Ok(Self {
             net,
-            network,
             local: watch::channel(local).0,
             hash,
             key,
@@ -545,14 +526,7 @@ impl Tcp {
         self.shared.output.bytes.load(Ordering::Relaxed)
     }
 
-    fn admit(&self, now: Instant) -> Result<(OwnedSemaphorePermit, Charge)> {
-        self.admit_direction(now, false)
-    }
-    fn admit_direction(
-        &self,
-        now: Instant,
-        inbound: bool,
-    ) -> Result<(OwnedSemaphorePermit, Charge)> {
+    fn admit(&self, now: Instant, inbound: bool) -> Result<(OwnedSemaphorePermit, Charge)> {
         self.shared.route.check()?;
         let slot = self
             .slots

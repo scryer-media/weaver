@@ -10,7 +10,6 @@ const WORDS: usize = 8;
 const DEPTH: usize = WORDS * 64;
 
 pub(super) struct Receiver {
-    first: u32,
     high: Option<u32>,
     bits: [u64; WORDS],
     due: Option<Instant>,
@@ -18,9 +17,8 @@ pub(super) struct Receiver {
 }
 
 impl Receiver {
-    pub fn new(first: u32) -> Self {
+    pub fn new() -> Self {
         Self {
-            first,
             high: None,
             bits: [0; WORDS],
             due: None,
@@ -67,10 +65,7 @@ impl Receiver {
         now: Instant,
         delay: Duration,
     ) -> Result<()> {
-        if number < self.first {
-            return Err(Error::Replay);
-        }
-        let expected = self.high.map_or(self.first, |n| n.saturating_add(1));
+        let expected = self.high.map_or(0, |n| n.saturating_add(1));
         let offset = match self.high {
             Some(high) if high >= number => (high - number) as usize,
             Some(high) => {
@@ -121,7 +116,7 @@ impl Receiver {
         let mut len = 0;
         let mut count = 0;
         if !self.confirm {
-            let end = DEPTH.min((through - self.first).saturating_add(1) as usize);
+            let end = DEPTH.min(through.saturating_add(1) as usize);
             let mut pos = self.run(0, true, end, 256);
             count = (pos - 1) as u8;
             let mut committed = 0;

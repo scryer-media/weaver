@@ -219,13 +219,6 @@ impl SqlI2pDhtNodes {
         .await
         .map_err(unavailable)
     }
-
-    /// Drops every row of the route.
-    pub async fn forget(&self) -> Result<(), I2pDhtNodeStoreFault> {
-        forget_route(&self.db, &self.route)
-            .await
-            .map_err(unavailable)
-    }
 }
 
 impl I2pDhtNodeStore for SqlI2pDhtNodes {

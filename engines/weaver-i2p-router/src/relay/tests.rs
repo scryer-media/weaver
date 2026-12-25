@@ -40,6 +40,61 @@ impl Transport for Capture {
         self.writes.push(wire);
         Ok(())
     }
+    fn enqueue_shared(
+        &mut self,
+        env: &impl Env,
+        wire: &Bytes,
+    ) -> std::result::Result<(), crate::tunnels::Error> {
+        self.enqueue(env, wire.to_vec())
+    }
+}
+
+impl Relay {
+    /// Checks one direct build and answers it.
+    async fn request(
+        &mut self,
+        env: &mut impl Env,
+        pool: &mut Pool,
+        link: &impl Transport,
+        message: &Message<'_>,
+    ) -> Result<bool> {
+        let checked = self.prepare(env, pool, link, message, false)?.await?;
+        self.finish(env, pool, *checked)
+    }
+
+    /// Sends the first queued message for `link`'s peer, in lane order.
+    fn send(&mut self, env: &impl Env, link: &mut impl Transport) -> Result<bool> {
+        let peer = link.peer();
+        match self.next_lane(env.now(), |_, to| to == peer) {
+            Some((priority, _)) => self.send_lane(env, link, priority),
+            None => Ok(false),
+        }
+    }
+
+    /// Publishes `signed` to `targets` when it is due.
+    pub(crate) async fn publish(
+        &mut self,
+        env: &mut impl Env,
+        signed: Bytes,
+        targets: &[RouterHash],
+    ) -> Result<usize> {
+        if !self.publication_due(env.now()) {
+            return Ok(0);
+        }
+        self.retry_publication(env.now());
+        if targets.iter().take(3).all(|target| *target == self.local) {
+            return Ok(0);
+        }
+        let route = &self.shared.route;
+        route.check()?;
+        let gzip = route
+            .guard_job(self.workers.run(route.generation, 65536, move || {
+                weaver_i2p_proto::ssu2::packet::gzip_record(&signed)
+                    .map_err(|_| tcp::Error::Signature)
+            }))
+            .await??;
+        self.publish_compressed(env, gzip, targets)
+    }
 }
 
 #[test]
@@ -78,11 +133,10 @@ impl Lab {
             FamilyCaps {
                 udp_payload_max: Some(1400),
                 inbound: Some((addr, AddressSource::Forwarded)),
-                ..Default::default()
             },
         ));
         let caps = net.capabilities().borrow().clone();
-        let (signed, key, secret) = crate::recovery::relay_identity(&mut env, &caps);
+        let (signed, key, secret) = crate::recovery::tests::relay_identity(&mut env, &caps);
         let limits = Limits {
             links: 8,
             inbound_kib: Some(5),
@@ -157,7 +211,7 @@ impl Lab {
         assert!(self.relay.send(&self.env, &mut self.link).unwrap());
         let bytes = self.link.writes.pop().unwrap();
         let reply = Message::parse(Header::Short, &bytes, 2048).unwrap();
-        let result = request.finish(&reply, NOW * 1000);
+        let result = request.finish_with_replies(&reply, NOW * 1000, &mut Default::default());
         if accepted {
             assert!(result.is_ok())
         } else {
@@ -249,12 +303,13 @@ async fn a_nested_build_uses_the_outer_input_credit_and_forwards_once() {
         expiration_ms: NOW * 1000 + 60_000,
         payload: &payload,
     };
-    assert!(
-        l.relay
-            .build(&mut l.env, &mut l.pool, &l.link, &message, true)
-            .await
-            .unwrap()
-    );
+    let checked = l
+        .relay
+        .prepare(&l.env, &mut l.pool, &l.link, &message, true)
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(l.relay.finish(&mut l.env, &mut l.pool, *checked).unwrap());
     l.link.busy = true;
     assert!(matches!(
         l.relay.send(&l.env, &mut l.link),
@@ -264,7 +319,11 @@ async fn a_nested_build_uses_the_outer_input_credit_and_forwards_once() {
     assert!(l.relay.send(&l.env, &mut l.link).unwrap());
     let bytes = l.link.writes.pop().unwrap();
     let reply = Message::parse(Header::Short, &bytes, 2048).unwrap();
-    assert!(request.finish(&reply, NOW * 1000).is_ok());
+    assert!(
+        request
+            .finish_with_replies(&reply, NOW * 1000, &mut Default::default())
+            .is_ok()
+    );
     let remaining = burst - 2 * (bytes.len() + 64);
     assert!(l.relay.queues.output.admit_build(now, remaining));
     assert!(!l.relay.queues.output.admit_build(now, 1));
@@ -479,6 +538,69 @@ async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
     l.sim.advance(LIFE);
     relay.tick(&mut l.pool, l.env.now());
     assert_eq!(relay.active(), 0);
+}
+
+// The packets the relay's replay filter records before it refuses one.
+fn recorded(l: &mut Lab, hop: &data::Hop, serial: &mut u32) -> u32 {
+    let mut limit = Bucket::new(l.env.now(), None);
+    let mut recorded = 0;
+    loop {
+        *serial += 1;
+        let mut payload = vec![0; 1028];
+        payload[..4].copy_from_slice(&hop.receive_id.to_be_bytes());
+        payload[4..8].copy_from_slice(&serial.to_be_bytes());
+        let message = Message {
+            kind: MessageType::TunnelData,
+            id: 5,
+            expiration_ms: tcp::wall(&l.env).unwrap() + 60_000,
+            payload: &payload,
+        };
+        let data = l.relay.data.as_mut().unwrap();
+        match data.process_limited(&mut l.env, hop, &message, &mut limit) {
+            Ok(_) => recorded += 1,
+            Err(data::Error::Full) => return recorded,
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_changed_share_moves_replay_admission_at_once() {
+    let policy = Options {
+        share_percent: 50,
+        ..Options::default()
+    };
+    let mut l = Lab::new(Some(policy)).await;
+    let hop = data::Hop::new(
+        41,
+        Role::Participant,
+        PEER,
+        42,
+        build::Layer {
+            layer_key: [1; 32].into(),
+            iv_key: [2; 32].into(),
+        },
+    )
+    .unwrap();
+    let second = Duration::from_secs(1);
+    let limits = |kib| Limits {
+        links: 8,
+        inbound_kib: Some(2 * kib),
+        outbound_kib: Some(kib),
+    };
+    let mut serial = 0;
+    // The share it was built with is under the smallest rate.
+    assert_eq!(recorded(&mut l, &hop, &mut serial), 256);
+    // 512 KiB/s at half share is one packet a second for each 512 bytes.
+    l.relay.apply(l.env.now(), policy, limits(512), false);
+    l.sim.advance(second);
+    assert_eq!(recorded(&mut l, &hop, &mut serial), 512);
+    // A smaller share bounds what the larger one had already accrued.
+    l.sim.advance(second);
+    l.relay.apply(l.env.now(), policy, limits(300), false);
+    assert_eq!(recorded(&mut l, &hop, &mut serial), 300);
+    l.sim.advance(second);
+    assert_eq!(recorded(&mut l, &hop, &mut serial), 300);
 }
 
 // Transits and the traffic queued for them are given back once the

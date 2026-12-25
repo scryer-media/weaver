@@ -18,7 +18,10 @@ use super::{
     Error, Outbound, Result,
     pipe::{Chunk, Mail},
 };
-use crate::budget::{Budget, Charge, Class};
+use crate::{
+    budget::{Budget, Charge, Class},
+    events::SendLimit,
+};
 
 /// The slots of a send window.
 pub(super) const WINDOW: usize = 512;
@@ -142,8 +145,7 @@ pub(super) const fn table_bytes(slots: usize) -> usize {
 
 /// Packets by sequence. The `N` slots exist only while the window holds a
 /// packet: its owner charges them with `reserve` before the first is put
-/// and `release` frees them once the last is gone. A window used without a
-/// budget, as its own tests do, allocates them uncharged.
+/// and `release` frees them once the last is gone.
 struct Table<T, const N: usize> {
     slots: Vec<Option<Box<T>>>,
     charge: Option<Charge>,
@@ -176,9 +178,6 @@ impl<T, const N: usize> Table<T, N> {
     }
 
     fn put(&mut self, seq: u32, value: Box<T>) {
-        if self.slots.is_empty() {
-            self.slots = Self::ring();
-        }
         self.slots[slot(seq, N)] = Some(value);
     }
 
@@ -229,16 +228,15 @@ impl<const W: usize> Bits<W> {
         }
     }
 
-    /// The `n`th sequence, from zero, in `from..=to` whose bit is `on`, a
+    /// The `n`th sequence, from zero, in `from..=to` whose bit is clear, a
     /// word at a time.
-    fn nth(&self, on: bool, from: u32, to: u32, mut n: u32) -> Option<u32> {
+    fn nth_clear(&self, from: u32, to: u32, mut n: u32) -> Option<u32> {
         let mut seq = from;
         while seq <= to {
             let i = slot(seq, W * 64);
             let shift = i % 64;
             let take = ((64 - shift) as u32).min(to - seq + 1);
-            let word = self.0[i / 64] >> shift;
-            let mut word = if on { word } else { !word };
+            let mut word = !(self.0[i / 64] >> shift);
             if take < 64 {
                 word &= (1u64 << take) - 1;
             }
@@ -563,7 +561,7 @@ impl Receive {
 
     /// The lowest hole one ACK has no room to list.
     fn unlisted(&self) -> Option<u32> {
-        self.bitmap.nth(false, self.next, self.highest, LISTED)
+        self.bitmap.nth_clear(self.next, self.highest, LISTED)
     }
 
     /// A full reader names its holes too, beside its choke, as i2pd
@@ -806,7 +804,7 @@ struct Timer {
 /// How long the shortest round trip stays the floor for early ACKs.
 /// Tunnels on either side rotate within ten minutes; a slower minimum must
 /// not hold a stream's growth back once the peer has moved.
-const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
+pub(super) const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
 const MAX_ACK_DELAY: Duration = Duration::from_millis(200);
 /// Java's `IMMEDIATE_ACK_DELAY` (ConnectionPacketHandler.java:34).
 const MAX_FOLLOW: Duration = Duration::from_millis(120);
@@ -884,9 +882,8 @@ pub(super) struct SendWindow {
     // A report visits only these and what it newly covers.
     reported: Option<u32>,
     held: Bits<{ WINDOW / 64 }>,
-    // Packets marked lost and not yet repaired or acknowledged, and their
-    // slots, so the lowest is repaired first.
-    fast_count: usize,
+    // The slots of packets marked lost and not yet repaired or
+    // acknowledged, so the lowest is repaired first.
     lost: Bits<{ WINDOW / 64 }>,
     recovery: Option<Recovery>,
     timer: Timer,
@@ -941,7 +938,6 @@ impl SendWindow {
             order: [Order::default(); 3],
             reported: None,
             held: Bits::default(),
-            fast_count: 0,
             lost: Bits::default(),
             recovery: None,
             timer: Timer::default(),
@@ -959,30 +955,17 @@ impl SendWindow {
     }
 
     /// Why [`Self::room`] is false.
-    pub fn held(&self, now: Instant) -> super::limits::Limit {
-        use super::limits::Limit;
+    pub fn held(&self, now: Instant) -> SendLimit {
         if self.finished {
-            Limit::App
+            SendLimit::App
         } else if self.pause.is_some_and(|until| until > now) {
-            Limit::Choke
+            SendLimit::Choke
         } else if !self.within_span() {
-            Limit::Ring
+            SendLimit::Ring
         } else if self.cap_wake.is_some_and(|(_, silent)| silent) {
-            Limit::Probe
+            SendLimit::Probe
         } else {
-            Limit::Window
-        }
-    }
-
-    pub fn limits_view(&self, now: Instant) -> super::limits::WindowSample {
-        super::limits::WindowSample {
-            cap: self.cap,
-            flight: self.flight,
-            span: self.span,
-            smoothed_rtt: self.smoothed,
-            min_rtt: self.min_rtt(now),
-            rto: self.rto,
-            ack_wait: self.ack_wait(),
+            SendLimit::Window
         }
     }
 
@@ -1330,11 +1313,8 @@ impl SendWindow {
             };
             let phase = sent.phase;
             let lost = sent.mark == Mark::Lost;
-            if lost {
-                self.fast_count -= 1;
-                if phase == Phase::InFlight {
-                    self.unlink(FAST, seq);
-                }
+            if lost && phase == Phase::InFlight {
+                self.unlink(FAST, seq);
             }
             match phase {
                 // A packet found lost has left the transmit order.
@@ -1479,7 +1459,6 @@ impl SendWindow {
                 break;
             }
             packet.mark = Mark::Lost;
-            self.fast_count += 1;
             if self.probed.is_some() {
                 self.signals.lost_tail += 1;
             } else {
@@ -1573,9 +1552,8 @@ impl SendWindow {
             return None;
         }
         let tail = self.order[SENT].tail?;
-        let wait =
-            (self.smoothed? * 2 + self.ack_wait().unwrap_or(ASSUMED_ACK_WAIT)).max(MIN_PROBE_WAIT);
-        Some((tail, (self.last_sent? + wait).min(timeout)))
+        self.smoothed?;
+        Some((tail, (self.last_sent? + self.probe_wait()).min(timeout)))
     }
 
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
@@ -1798,15 +1776,30 @@ impl SendWindow {
                 self.span = SPAN;
             }
         }
-        if fast {
-            self.fast_count -= 1;
-        }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Keeps a packet as the stream does, its slot table charged first.
+    pub(in super::super) trait Kept {
+        fn keep(&mut self, message: Outbound, now: Instant, close: bool);
+        fn keep_pending(&mut self, message: Outbound, close: bool) -> u32;
+    }
+
+    impl Kept for SendWindow {
+        fn keep(&mut self, message: Outbound, now: Instant, close: bool) {
+            assert!(self.reserve(&Budget::new(64).unwrap()));
+            self.remember(message, now, close);
+        }
+
+        fn keep_pending(&mut self, message: Outbound, close: bool) -> u32 {
+            assert!(self.reserve(&Budget::new(64).unwrap()));
+            self.remember_pending(message, close)
+        }
+    }
 
     fn message() -> Outbound {
         Outbound {
@@ -2049,7 +2042,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let start = Instant::now();
         let sent = start + tx.rto * 3;
-        let seq = tx.remember_pending(message(), false);
+        let seq = tx.keep_pending(message(), false);
         tx.acknowledge(&ack(seq), sent).unwrap();
         assert!(!tx.empty());
         assert_eq!(tx.deadline(sent), None);
@@ -2066,18 +2059,18 @@ mod tests {
     fn repair_backoff_outlasts_the_original_flight_until_a_fresh_sample() {
         let mut tx = SendWindow::new();
         let start = Instant::now();
-        tx.remember(message(), start, false);
+        tx.keep(message(), start, false);
         let now = start + INITIAL_RTO;
         assert!(tx.retransmit(now).unwrap().is_some());
         tx.acknowledge(&ack(0), now).unwrap();
         assert_eq!(tx.rto, INITIAL_RTO);
         assert!(tx.smoothed.is_none());
 
-        tx.remember(message(), now, false);
+        tx.keep(message(), now, false);
         let sent = now + Duration::from_millis(100);
         tx.acknowledge(&ack(1), sent).unwrap();
         let measured = tx.rto;
-        tx.remember(message(), sent, false);
+        tx.keep(message(), sent, false);
         // The first expiry is a tail probe, which backs nothing off.
         let probe = sent + measured;
         assert_eq!(tx.repair(probe).unwrap().cause, Cause::TailProbe);
@@ -2087,7 +2080,7 @@ mod tests {
         assert_eq!(tx.repair(retry).unwrap().cause, Cause::Timeout);
         assert!(tx.retransmit(retry).unwrap().is_some());
         assert_eq!(tx.rto, measured * 2);
-        tx.remember(message(), retry, false);
+        tx.keep(message(), retry, false);
         tx.acknowledge(&ack(2), retry + Duration::from_millis(50))
             .unwrap();
         assert!(!tx.empty());
@@ -2100,7 +2093,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let now = Instant::now();
         let original = message();
-        let seq = tx.remember_pending(original.clone(), false);
+        let seq = tx.keep_pending(original.clone(), false);
         assert!(tx.complete(seq, None));
         tx.acknowledge(
             &Packet {
@@ -2128,7 +2121,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let start = Instant::now();
         for _ in 0..4 {
-            tx.remember(message(), start, false);
+            tx.keep(message(), start, false);
         }
         let now = start + Duration::from_millis(100);
         tx.acknowledge(&ack(0), now).unwrap();
@@ -2169,7 +2162,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let start = Instant::now();
         for _ in 0..4 {
-            tx.remember(message(), start, false);
+            tx.keep(message(), start, false);
         }
         let now = start + Duration::from_millis(100);
         let choke = |through, delay| Packet {
@@ -2202,11 +2195,11 @@ mod tests {
         let start = Instant::now();
         let rtt = Duration::from_millis(100);
         let mut tx = SendWindow::new();
-        tx.remember(message(), start, false);
+        tx.keep(message(), start, false);
         tx.acknowledge(&ack(0), start + rtt).unwrap();
         let sent = start + rtt;
-        tx.remember(message(), sent, false);
-        tx.remember(message(), sent, false);
+        tx.keep(message(), sent, false);
+        tx.keep(message(), sent, false);
         let choked = sent + rtt;
         tx.acknowledge(
             &Packet {
@@ -2235,9 +2228,9 @@ mod tests {
         // A peer that holds its ACK for three seconds is taken to hold it
         // no longer than the longest delayed ACK the references send.
         let mut tx = SendWindow::new();
-        tx.remember(message(), start, false);
+        tx.keep(message(), start, false);
         tx.acknowledge(&ack(0), start + rtt).unwrap();
-        tx.remember(message(), start + rtt, false);
+        tx.keep(message(), start + rtt, false);
         tx.acknowledge(&ack(1), start + rtt * 2 + Duration::from_secs(3))
             .unwrap();
         assert_eq!(tx.ack_wait(), Some(MAX_ACK_WAIT));
@@ -2249,17 +2242,17 @@ mod tests {
         let rtt = Duration::from_millis(5);
         let hold = Duration::from_millis(500);
         let mut tx = SendWindow::new();
-        tx.remember(message(), start, false);
+        tx.keep(message(), start, false);
         tx.acknowledge(&ack(0), start + rtt).unwrap();
         // One packet the peer ACKs on its own 500 ms timer.
         let mut now = start + rtt;
-        tx.remember(message(), now, false);
+        tx.keep(message(), now, false);
         now += rtt + hold;
         tx.acknowledge(&ack(1), now).unwrap();
         assert!(tx.rto > hold);
         // Forty packets it ACKs at once, as asked.
         for seq in 2..42 {
-            tx.remember(message(), now, false);
+            tx.keep(message(), now, false);
             now += rtt;
             tx.acknowledge(&ack(seq), now).unwrap();
         }
@@ -2267,7 +2260,7 @@ mod tests {
         assert_eq!(tx.ack_wait(), Some(hold));
         // Once the window has passed with no long hold, prompt ACKs set it.
         now += MIN_RTT_WINDOW;
-        tx.remember(message(), now, false);
+        tx.keep(message(), now, false);
         now += rtt;
         tx.acknowledge(&ack(42), now).unwrap();
         assert!(tx.ack_wait() < Some(hold));
@@ -2278,12 +2271,12 @@ mod tests {
         let now = Instant::now();
         let rtt = Duration::from_millis(200);
         let mut tx = SendWindow::new();
-        tx.remember(message(), now, false);
+        tx.keep(message(), now, false);
         tx.acknowledge(&ack(0), now + rtt).unwrap();
         assert_eq!(tx.min_rtt(now + rtt), Some(rtt));
         let (smoothed, rto) = (tx.smoothed, tx.rto);
         let sent = now + rtt;
-        tx.remember(message(), sent, false);
+        tx.keep(message(), sent, false);
         tx.acknowledge(&ack(1), sent + rtt / 2 - Duration::from_millis(1))
             .unwrap();
         // The slot is released, but nothing is delivered or measured.
@@ -2293,7 +2286,7 @@ mod tests {
         assert_eq!((tx.smoothed, tx.rto), (smoothed, rto));
         assert_eq!(tx.min_rtt(sent), Some(rtt));
         let sent = sent + rtt;
-        tx.remember(message(), sent, false);
+        tx.keep(message(), sent, false);
         tx.acknowledge(&ack(2), sent + rtt / 2).unwrap();
         assert_eq!(tx.delivered, super::super::pacing::cost(7));
         assert_eq!(tx.min_rtt(sent + rtt / 2), Some(rtt / 2));
@@ -2305,16 +2298,16 @@ mod tests {
         let slow = Duration::from_millis(800);
         let fast = Duration::from_millis(100);
         let mut tx = SendWindow::new();
-        tx.remember(message(), now, false);
+        tx.keep(message(), now, false);
         tx.acknowledge(&ack(0), now + slow).unwrap();
         // The peer moved to a faster tunnel we cannot see: early at first.
         let sent = now + slow;
-        tx.remember(message(), sent, false);
+        tx.keep(message(), sent, false);
         tx.acknowledge(&ack(1), sent + fast).unwrap();
         assert_eq!(tx.delivered, 0);
         // Once the minimum ages out, the fast answers count again.
         let sent = now + slow + MIN_RTT_WINDOW;
-        tx.remember(message(), sent, false);
+        tx.keep(message(), sent, false);
         tx.acknowledge(&ack(2), sent + fast).unwrap();
         assert_eq!(tx.min_rtt(sent + fast), Some(fast));
         assert!(tx.delivered > 0);
@@ -2327,8 +2320,8 @@ mod tests {
     fn an_ack_names_the_latest_first_send_it_covers_and_its_round_trip() {
         let now = Instant::now();
         let mut tx = SendWindow::new();
-        tx.remember(message(), now, false);
-        tx.remember(message(), now + Duration::from_millis(4), false);
+        tx.keep(message(), now, false);
+        tx.keep(message(), now + Duration::from_millis(4), false);
         tx.acknowledge(&ack(1), now + Duration::from_millis(9))
             .unwrap();
         assert_eq!(tx.newest_acked, Some(now + Duration::from_millis(4)));
@@ -2339,7 +2332,7 @@ mod tests {
         assert_eq!((tx.newest_acked, tx.rtt_sample), (None, None));
         // A resent packet is no first send and gives no sample.
         let next = now + Duration::from_secs(1);
-        tx.remember(message(), next, false);
+        tx.keep(message(), next, false);
         let due = next + tx.rto;
         let (seq, _) = tx.retransmit_pending(due).unwrap().unwrap();
         assert!(tx.complete(seq, Some(due)));
@@ -2354,9 +2347,9 @@ mod tests {
         for local in [false, true] {
             for completed in [false, true] {
                 let mut tx = SendWindow::new();
-                tx.remember(message(), now, false);
+                tx.keep(message(), now, false);
                 tx.acknowledge(&ack(0), now).unwrap();
-                tx.remember(message(), now, false);
+                tx.keep(message(), now, false);
                 let due = now + tx.rto;
                 // Selection can change the route after peeking the repair.
                 let repair = tx.repair(due).unwrap();
@@ -2382,7 +2375,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let initial = tx.rto;
         let now = Instant::now();
-        tx.remember(message(), now, false);
+        tx.keep(message(), now, false);
         let due = now + initial;
         for _ in 0..12 {
             let (seq, _) = tx.retransmit_pending(due).unwrap().unwrap();
@@ -2400,10 +2393,10 @@ mod tests {
         assert!(tx.empty());
         let item = message();
         for n in 1..WINDOW as u32 {
-            tx.remember(item.clone(), due, false);
+            tx.keep(item.clone(), due, false);
             tx.acknowledge(&ack(n), due).unwrap();
         }
-        let next = tx.remember_pending(item, false);
+        let next = tx.keep_pending(item, false);
         assert_eq!(slot(next, WINDOW), slot(seq, WINDOW));
         assert!(!tx.complete(seq, None));
         assert!(tx.complete(next, Some(due)));
@@ -2425,7 +2418,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let start = Instant::now();
         for _ in 0..100 {
-            tx.remember(message(), start, false);
+            tx.keep(message(), start, false);
         }
         // No round trip yet, so the first expiry is the timer's.
         let due = tx.deadline(start).unwrap();
@@ -2453,7 +2446,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let start = Instant::now();
         for _ in 0..100 {
-            tx.remember(message(), start, false);
+            tx.keep(message(), start, false);
         }
         let mut now = start;
         let (mut firings, mut repairs) = (0, 0);
@@ -2485,7 +2478,7 @@ mod tests {
         let rtt = Duration::from_millis(200);
         let (mut tx, sent) = measured(rtt);
         for _ in 0..20 {
-            tx.remember(message(), sent, false);
+            tx.keep(message(), sent, false);
         }
         // Everything but the last packet arrives.
         tx.acknowledge(&ack(19), sent + rtt).unwrap();
@@ -2508,7 +2501,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let now = Instant::now();
         for _ in 0..3 {
-            tx.remember(message(), now, false);
+            tx.keep(message(), now, false);
         }
         let report = Packet {
             nacks: Nacks::Listed(vec![0, 1]),
@@ -2531,7 +2524,7 @@ mod tests {
         assert_eq!(tx.retransmit_pending(now).unwrap().unwrap().0, 0);
         assert!(tx.complete(0, Some(now)));
         assert_eq!(tx.flight, 2 * cost);
-        assert_eq!(tx.fast_count, 0);
+        assert!(tx.order[FAST].head.is_none());
         assert_eq!(tx.timeout_due().unwrap().1, now + tx.rto);
     }
 
@@ -2549,10 +2542,10 @@ mod tests {
             tx.span = span;
             tx.set_cap(u64::MAX, None);
             while tx.room(now) {
-                tx.remember(message(), now, false);
+                tx.keep(message(), now, false);
             }
             assert_eq!(tx.next, span);
-            assert_eq!(tx.held(now), super::super::limits::Limit::Ring);
+            assert_eq!(tx.held(now), SendLimit::Ring);
             // A hole at the base holds the span even with later ACKs.
             tx.acknowledge(&nacked(span - 1, &[0]), now).unwrap();
             assert!(!tx.room(now));
@@ -2565,11 +2558,11 @@ mod tests {
         let cap = 3 * super::super::pacing::PACKET;
         tx.set_cap(cap, None);
         while tx.room(now) {
-            tx.remember(message(), now, false);
+            tx.keep(message(), now, false);
         }
         // Room is room for one more full packet.
         assert_eq!((tx.next, tx.flight), (5, 5 * cost));
-        assert_eq!(tx.held(now), super::super::limits::Limit::Window);
+        assert_eq!(tx.held(now), SendLimit::Window);
     }
 
     #[test]
@@ -2580,7 +2573,7 @@ mod tests {
             tx.span = WIDE_SPAN;
             tx.set_cap(u64::MAX, None);
             for _ in 0..300 {
-                tx.remember(message(), now, false);
+                tx.keep(message(), now, false);
             }
             tx
         };
@@ -2603,7 +2596,7 @@ mod tests {
         assert_eq!(tx.span, WIDE_SPAN);
         time_out(&mut tx);
         assert_eq!(tx.span, SPAN);
-        assert_eq!(tx.held(later), super::super::limits::Limit::Ring);
+        assert_eq!(tx.held(later), SendLimit::Ring);
         // A later report past the span does not widen it again.
         tx.acknowledge(&nacked(200, &[1]), later).unwrap();
         assert_eq!(tx.span, SPAN);
@@ -2737,7 +2730,7 @@ mod tests {
     fn measured(rtt: Duration) -> (SendWindow, Instant) {
         let mut tx = SendWindow::new();
         let start = Instant::now();
-        tx.remember(message(), start, false);
+        tx.keep(message(), start, false);
         tx.acknowledge(&ack(0), start + rtt).unwrap();
         (tx, start + rtt)
     }
@@ -2747,7 +2740,7 @@ mod tests {
         let mut tx = SendWindow::new();
         let now = Instant::now();
         for _ in 0..6 {
-            tx.remember(message(), now, false);
+            tx.keep(message(), now, false);
         }
         tx.acknowledge(&nacked(4, &[2, 3, 4]), now + Duration::from_millis(100))
             .unwrap();
@@ -2759,9 +2752,9 @@ mod tests {
     fn one_report_of_a_hole_is_a_loss_once_a_later_send_arrived_past_the_reordering_window() {
         let rtt = Duration::from_millis(100);
         let (mut tx, sent) = measured(rtt);
-        tx.remember(message(), sent, false);
+        tx.keep(message(), sent, false);
         let later = sent + rtt / 4 + Duration::from_millis(1);
-        tx.remember(message(), later, false);
+        tx.keep(message(), later, false);
         // Packet 2, sent more than a quarter round trip after packet 1,
         // arrived without it: one report is enough.
         let now = later + rtt;
@@ -2776,8 +2769,8 @@ mod tests {
         let rtt = Duration::from_millis(100);
         for filled in [false, true] {
             let (mut tx, sent) = measured(rtt);
-            tx.remember(message(), sent, false);
-            tx.remember(message(), sent, false);
+            tx.keep(message(), sent, false);
+            tx.keep(message(), sent, false);
             let now = sent + rtt;
             tx.acknowledge(&nacked(2, &[1]), now).unwrap();
             assert!(tx.repair(now).is_none());
@@ -2802,7 +2795,7 @@ mod tests {
         let rtt = Duration::from_millis(100);
         let (mut tx, sent) = measured(rtt);
         for _ in 0..2 {
-            tx.remember(message(), sent, false);
+            tx.keep(message(), sent, false);
         }
         let now = sent + rtt;
         tx.acknowledge(&nacked(2, &[1]), now).unwrap();
@@ -2816,7 +2809,7 @@ mod tests {
         assert_ne!(tx.repair(at + rtt).map(|r| r.cause), Some(Cause::Lost));
         // A packet sent after the repair arrives without it.
         let next = at + rtt / 2;
-        tx.remember(message(), next, false);
+        tx.keep(message(), next, false);
         tx.acknowledge(&nacked(3, &[1]), next + rtt * 2).unwrap();
         assert_eq!(tx.repair(next + rtt * 2).unwrap().cause, Cause::Lost);
     }
@@ -2826,7 +2819,7 @@ mod tests {
         let rtt = Duration::from_millis(100);
         let (mut tx, sent) = measured(rtt);
         for _ in 0..3 {
-            tx.remember(message(), sent, false);
+            tx.keep(message(), sent, false);
         }
         let flight = tx.flight;
         let wait = tx.ack_wait().unwrap_or(ASSUMED_ACK_WAIT);
@@ -2853,7 +2846,7 @@ mod tests {
         let rtt = Duration::from_millis(100);
         let (mut tx, sent) = measured(rtt);
         for _ in 0..3 {
-            tx.remember(message(), sent, false);
+            tx.keep(message(), sent, false);
         }
         let probe = tx.deadline(sent).unwrap();
         let (seq, _) = tx.retransmit_pending(probe).unwrap().unwrap();
@@ -2887,7 +2880,7 @@ mod tests {
         let mut tx = SendWindow::new();
         tx.set_cap(u64::MAX, None);
         for _ in 0..10 {
-            tx.remember(message(), start, false);
+            tx.keep(message(), start, false);
         }
         tx.acknowledge(&ack(0), start + ms(100)).unwrap();
         // 3 is reported missing and repaired.
@@ -2897,7 +2890,7 @@ mod tests {
         let (seq, _) = tx.retransmit_pending(at).unwrap().unwrap();
         assert_eq!(seq, 3);
         assert!(tx.complete(seq, Some(at)));
-        tx.remember(message(), at, false);
+        tx.keep(message(), at, false);
         // Its repair is lost too, and so is 6. i2pd states 65535 when it
         // drops a packet it cannot place.
         let report = Packet {
@@ -2909,7 +2902,7 @@ mod tests {
         let now = start + ms(450);
         tx.detect_due(now);
         assert!(!tx.room(now));
-        assert_eq!(tx.held(now), super::super::limits::Limit::Choke);
+        assert_eq!(tx.held(now), SendLimit::Choke);
         // Every unacknowledged packet is lost and none is in flight: a
         // choke that held repairs left no timer but its own 65.5 s end.
         assert!(tx.order[SENT].head.is_none());
@@ -2937,7 +2930,7 @@ mod tests {
         let ms = Duration::from_millis;
         let mut tx = SendWindow::new();
         for _ in 0..4 {
-            tx.remember(message(), start, false);
+            tx.keep(message(), start, false);
         }
         tx.acknowledge(&ack(0), start + ms(100)).unwrap();
         tx.acknowledge(&nacked(3, &[1]), start + ms(200)).unwrap();
@@ -2958,7 +2951,7 @@ mod tests {
         assert!(tx.complete(again, Some(now)));
         assert_not_silent(&tx, now);
         // A first transmission no path took waits for the choke to lift.
-        let fresh = tx.remember_pending(message(), false);
+        let fresh = tx.keep_pending(message(), false);
         assert!(tx.complete(fresh, None));
         assert!(tx.retry_pending(now).is_none());
         assert!(tx.deadline(now).is_some_and(|at| at > now));
@@ -2968,7 +2961,7 @@ mod tests {
     #[test]
     fn timeouts_back_off_to_nine_seconds_unless_measured_longer_and_end_at_the_tenth() {
         let (mut tx, mut now) = measured(Duration::from_millis(100));
-        tx.remember(message(), now, false);
+        tx.keep(message(), now, false);
         let started = now;
         let mut resends = 0;
         loop {
@@ -2995,7 +2988,7 @@ mod tests {
         let (mut tx, now) = measured(Duration::from_secs(12));
         let rto = tx.rto;
         assert!(rto > MAX_BACKOFF && rto <= MAX_RTO);
-        tx.remember(message(), now, false);
+        tx.keep(message(), now, false);
         let due = tx.timeout_due().unwrap().1;
         assert_eq!(tx.repair(due).unwrap().cause, Cause::TailProbe);
         tx.retransmit(due).unwrap().unwrap();
@@ -3052,7 +3045,7 @@ mod tests {
         tx.span = span;
         tx.set_cap(u64::MAX, None);
         // The SYN, answered.
-        tx.remember(message(), start, false);
+        tx.keep(message(), start, false);
         tx.acknowledge(&ack(0), start + ms(100)).unwrap();
         let (mut last, mut saved) = (0u32, std::collections::BTreeSet::new());
         let mut first = std::collections::HashSet::new();
@@ -3086,14 +3079,13 @@ mod tests {
             }
             while tx.next < TOTAL && tx.room(now) {
                 let seq = tx.next;
-                tx.remember(message(), now, false);
+                tx.keep(message(), now, false);
                 if !(lost(seq) && first.insert(seq)) {
                     arrive(seq, &mut last, &mut saved);
                 }
             }
             if tx.next < TOTAL && !tx.room(now) {
-                bounded |=
-                    tx.held(now) == super::super::limits::Limit::Ring && tx.next - tx.base < span;
+                bounded |= tx.held(now) == SendLimit::Ring && tx.next - tx.base < span;
             }
             assert_not_silent(&tx, now);
             if tx.next == TOTAL && tx.empty() {
@@ -3120,7 +3112,7 @@ mod tests {
         tx.span = WIDE_SPAN;
         tx.set_cap(u64::MAX, None);
         while tx.room(now) {
-            tx.remember(message(), now, false);
+            tx.keep(message(), now, false);
         }
         assert_eq!(tx.next, WIDE_SPAN);
     }

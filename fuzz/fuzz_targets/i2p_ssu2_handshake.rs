@@ -77,7 +77,7 @@ fuzz_target!(|input: &[u8]| {
         }
         return;
     }
-    let (peer, _) = Initial::parse(&first, &target)
+    let peer = Initial::parse(&first, &target)
         .unwrap()
         .accept(&local, TOKEN, NOW)
         .unwrap();

@@ -4,6 +4,35 @@
 use super::*;
 use weaver_i2p_proto::streaming::Local;
 
+impl Outgoing {
+    pub(in super::super) fn new(
+        peer: DestHash,
+        (from_port, to_port): (u16, u16),
+        sender: Sender,
+        payload: &[u8],
+        charge: Charge,
+    ) -> Self {
+        Self {
+            peer,
+            from_port,
+            to_port,
+            sender,
+            payload: Bytes::copy_from_slice(payload),
+            _charge: charge,
+        }
+    }
+}
+
+impl Ports {
+    pub(in super::super) fn bound(&self) -> usize {
+        self.bound.len()
+    }
+
+    pub(in super::super) fn unreported(&self, loss: DatagramLoss) -> u32 {
+        self.lost[loss.id()]
+    }
+}
+
 const RAW: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Raw);
 const SIGNED: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Datagram1);
 

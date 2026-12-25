@@ -148,6 +148,39 @@ fn hash(prefix: &[u8], data: &[u8]) -> [u8; 32] {
         .expect("SHA-256 length")
 }
 
+/// Noise N: one message to a known static key.
+pub(crate) const NOISE_N: &[u8] = b"Noise_N_25519_ChaChaPoly_SHA256";
+
+/// Seal `payload` in place to `recipient` as a [`NOISE_N`] message. Returns
+/// the ephemeral public key sent in front of it and the state after it.
+pub(crate) fn seal_n(
+    recipient: &[u8; 32],
+    ephemeral: &[u8; 32],
+    payload: &mut Vec<u8>,
+) -> Result<([u8; 32], SymmetricState), CryptoError> {
+    let secret = X25519::new(ephemeral)?;
+    let public = secret.public_key()?;
+    let mut state = SymmetricState::new(NOISE_N);
+    state.mix_hash(recipient);
+    state.mix_hash(&public);
+    state.mix_key(&secret.agree(recipient)?[..])?;
+    state.encrypt_and_hash(payload)?;
+    Ok((public, state))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SectionError {
+    /// The message ends before the section does.
+    Length,
+    Crypto,
+}
+
+impl From<CryptoError> for SectionError {
+    fn from(_: CryptoError) -> Self {
+        Self::Crypto
+    }
+}
+
 /// The chaining key, handshake hash and current keyed cipher. Cleartext
 /// fields use mix_hash directly. Sealing and opening require a prior MixKey.
 pub(crate) struct SymmetricState {
@@ -223,6 +256,33 @@ impl SymmetricState {
         self.counter += 1;
         self.hash = next;
         Ok(())
+    }
+
+    /// Append `clear` to `wire` as one sealed section.
+    pub(crate) fn seal_section(
+        &mut self,
+        wire: &mut Vec<u8>,
+        clear: &[u8],
+    ) -> Result<(), CryptoError> {
+        let mut section = Zeroizing::new(Vec::with_capacity(clear.len() + 16));
+        section.extend_from_slice(clear);
+        self.encrypt_and_hash(&mut section)?;
+        wire.extend_from_slice(&section);
+        Ok(())
+    }
+
+    /// Open the sealed section of `size` bytes `wire` starts with, and
+    /// move `wire` past it.
+    pub(crate) fn open_section(
+        &mut self,
+        wire: &mut &[u8],
+        size: usize,
+    ) -> Result<Zeroizing<Vec<u8>>, SectionError> {
+        let (section, remaining) = wire.split_at_checked(size).ok_or(SectionError::Length)?;
+        let mut clear = Zeroizing::new(section.to_vec());
+        self.decrypt_and_hash(&mut clear)?;
+        *wire = remaining;
+        Ok(clear)
     }
 
     /// Start each reply from the same authenticated transcript. Never copy

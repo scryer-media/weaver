@@ -177,6 +177,10 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
             Ssu2Discard::Displaced => "displaced",
             Ssu2Discard::Memory => "memory",
             Ssu2Discard::Invalid => "invalid",
+            Ssu2Discard::SendShed => "send_shed",
+            Ssu2Discard::SendExpired => "send_expired",
+            Ssu2Discard::RetryExpired => "retry_expired",
+            Ssu2Discard::RetriesExhausted => "retries_exhausted",
         };
         out.sample(
             &f::I2P_SSU2_FRAGMENT_DISCARDS,

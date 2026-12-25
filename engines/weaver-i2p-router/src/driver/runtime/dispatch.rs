@@ -21,9 +21,7 @@ fn endpoint_discard(error: &tunnels::Error) -> Discard {
         | tunnels::Error::TooLong
         | tunnels::Error::Message
         | tunnels::Error::Build(_)
-        | tunnels::Error::Codec(_)
-        | tunnels::Error::Link(_)
-        | tunnels::Error::Datagram(_) => Discard::Malformed,
+        | tunnels::Error::Codec(_) => Discard::Malformed,
     }
 }
 
@@ -116,7 +114,7 @@ impl StateLoop {
             return Ok(());
         }
         match msg.kind {
-            // Plan 190 §4.7. Directory contents, even a negative answer,
+            // Directory contents, even a negative answer,
             // must never be observable through a peer's lookup.
             MessageType::DatabaseLookup => metrics.direct_directory.discarded(bytes),
             MessageType::DatabaseStore | MessageType::DatabaseSearchReply => {
@@ -217,7 +215,7 @@ impl StateLoop {
                                 owner,
                                 id,
                                 item,
-                                Some(raw),
+                                raw,
                                 backlog.as_deref_mut(),
                             ) {
                                 if directory {

@@ -8,7 +8,8 @@ license-file.workspace = true
 repository.workspace = true
 
 [features]
-# Sealing entries the fuzz targets use. Never enabled outside them.
+# Entries only the fuzz targets and the router's tests use. No product
+# build enables it.
 test-support = []
 
 [dependencies]

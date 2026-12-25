@@ -18,8 +18,6 @@ use crate::{
     tunnels::{Incoming, Owner, Packets, Pool, TunnelId},
     worker::Workers,
 };
-#[cfg(test)]
-use std::future::poll_fn;
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     pin::Pin,
@@ -555,9 +553,6 @@ fn seconds(env: &impl Env) -> Result<u32> {
     env.wall_seconds().ok_or(Error::Down)
 }
 
-#[cfg(test)]
-use std::time::UNIX_EPOCH;
-
 // The live tunnel `seed` picks, or for the `turn`th resend the one that
 // many places after it, so a resend tries each tunnel before any twice.
 fn choose(
@@ -611,11 +606,6 @@ impl Transport {
         Poll::Ready(())
     }
 
-    #[cfg(test)]
-    pub async fn closed(&mut self) {
-        poll_fn(|cx| self.poll_pump(cx)).await
-    }
-
     /// Change only the scheduler's offer. Sealed packets retain their original
     /// reservations and the actual tunnel set remains valid for control traffic.
     pub(crate) fn offer_paths(&self, available: impl Fn(TunnelId) -> bool) {
@@ -627,14 +617,6 @@ impl Transport {
             Arc::make_mut(old).ids = paths.collect();
             true
         });
-    }
-
-    /// As if the floodfill acknowledged a store of a lease set whose
-    /// paths last until `until`.
-    #[cfg(test)]
-    pub(crate) fn acknowledge(&mut self, until: Instant) {
-        self.acknowledged = true;
-        self.paths_until = Some(until);
     }
 
     pub fn is_published(&self) -> bool {
@@ -863,35 +845,6 @@ impl Transport {
         Poll::Ready(())
     }
 
-    #[cfg(test)]
-    pub async fn next(
-        &mut self,
-        pool: &Pool,
-        dir: &mut Directory,
-        env: &mut impl Env,
-    ) -> Result<Outgoing> {
-        loop {
-            let wait = self
-                .deadline()
-                .map(|at| at.saturating_duration_since(env.now()));
-            let route = self.route.clone();
-            tokio::select! {
-                biased;
-                _=route.revoked()=>return Err(Error::Down),
-                _=async {
-                    match wait {
-                        Some(delay) => tokio::time::sleep(delay).await,
-                        None => std::future::pending().await,
-                    }
-                }=>self.expire(env.now())?,
-                _=poll_fn(|cx| self.poll_ready(cx))=>{},
-            }
-            if let Some(packet) = self.try_next(pool, dir, env)? {
-                return Ok(packet);
-            }
-        }
-    }
-
     // Alternate due retries and fresh output. A pump waiting for space
     // cannot consume the input slot needed by a failed lookup completion.
     fn next_attempt(&mut self, now: Instant) -> Result<Option<Attempt>> {
@@ -1034,8 +987,6 @@ impl Transport {
                 return self.give_up(attempt, cause, now);
             }
             if let Some(missed) = self.misses.cached(&target, now) {
-                self.counts
-                    .lease(crate::driver::metrics::LeaseEvent::CachedMiss, 1);
                 let end = crate::events::LookupEnd::Cached(missed);
                 self.lookup_ended(&attempt, Tally::default(), end, now);
                 return self.give_up(attempt, Unreached::Recently(missed), now);
@@ -1084,27 +1035,13 @@ impl Transport {
         Ok(None)
     }
 
-    /// Dispatch only after the tunnel endpoint has authenticated and
-    /// reassembled a message and supplied the actual owner and inbound id.
-    #[cfg(test)]
-    pub fn receive(
-        &mut self,
-        env: &impl Env,
-        owner: Owner,
-        id: TunnelId,
-        msg: Message<'_>,
-    ) -> Result<()> {
-        self.receive_packet(env, owner, id, msg, None, None)
-            .map_err(Error::from)
-    }
-
     pub(crate) fn receive_packet(
         &mut self,
         env: &impl Env,
         owner: Owner,
         id: TunnelId,
         msg: Message<'_>,
-        incoming: Option<Incoming<'_>>,
+        incoming: Incoming<'_>,
         backlog: Option<&mut Backlog>,
     ) -> std::result::Result<(), Dropped> {
         let result = self.receive_one(env, owner, id, msg, incoming, backlog);
@@ -1118,7 +1055,7 @@ impl Transport {
         owner: Owner,
         id: TunnelId,
         msg: Message<'_>,
-        incoming: Option<Incoming<'_>>,
+        incoming: Incoming<'_>,
         backlog: Option<&mut Backlog>,
     ) -> std::result::Result<(), Dropped> {
         self.route.check().because(Discard::Stopped)?;
@@ -1297,18 +1234,9 @@ impl Transport {
         if self.spent.holds(&tag) {
             return Err(Dropped::new(Discard::LateAnswer));
         }
-        let (wire, charge) = if let Some(raw) = incoming {
-            raw.retain(&self.budget)
-                .map_err(|_| Dropped::new(Discard::Busy))?
-        } else {
-            let charge = self
-                .budget
-                .charge(Class::Reassembly, msg.payload.len() + 16)
-                .map_err(|_| Dropped::new(Discard::Busy))?;
-            let wire = crate::tunnels::Standard::encode(msg)
-                .map_err(|_| Dropped::new(Discard::Malformed))?;
-            (wire, charge)
-        };
+        let (wire, charge) = incoming
+            .retain(&self.budget)
+            .map_err(|_| Dropped::new(Discard::Busy))?;
         let input = Input::Packet(wire, charge);
         let sender = &self.port.input;
         if let Some(queue) = backlog {

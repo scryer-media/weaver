@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::*;
+use super::{window::tests::Kept as _, *};
 use crate::{
     Stream,
     sim::{SimEnv, Simulation},
@@ -900,7 +900,7 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
     };
     let mut tx = SendWindow::new();
     for n in 0..3 {
-        tx.remember(message(n), now, false);
+        tx.keep(message(n), now, false);
     }
     let mut report = Packet {
         ack: Some(2),
@@ -911,7 +911,7 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
         tx.acknowledge(&report, now).unwrap();
     }
     assert_eq!(tx.retransmit(now).unwrap().unwrap().data[0], 0);
-    tx.remember(message(3), now, false);
+    tx.keep(message(3), now, false);
     for _ in 0..24 {
         tx.acknowledge(&report, now).unwrap();
         assert!(tx.retransmit(now).unwrap().is_none());
@@ -945,7 +945,7 @@ fn delayed_ack_uses_the_measured_rtt_with_a_floor_and_ceiling() {
     for (sample, expected) in [(1, 5), (80, 20), (400, 100), (2000, 200)] {
         let mut tx = SendWindow::new();
         assert_eq!(tx.ack_delay(), ACK_DELAY);
-        tx.remember(
+        tx.keep(
             Outbound {
                 peer: pair.b.local.hash(),
                 data: Bytes::new(),
@@ -983,11 +983,11 @@ fn a_repaired_flight_is_credited_once_and_backs_off_until_a_fresh_sample() {
     };
     let start = pair.env.now();
     let now = start + Duration::from_millis(100);
-    tx.remember(message(1), start, false);
+    tx.keep(message(1), start, false);
     tx.acknowledge(&ack(0), now).unwrap();
     let measured = tx.rto;
-    tx.remember(message(1861), now, false);
-    tx.remember(message(201), now, false);
+    tx.keep(message(1861), now, false);
+    tx.keep(message(201), now, false);
     // The first expiry is a tail probe; the timer then runs from it.
     let probe = now + measured;
     assert!(tx.retransmit(probe).unwrap().is_some());
@@ -1004,7 +1004,7 @@ fn a_repaired_flight_is_credited_once_and_backs_off_until_a_fresh_sample() {
     assert_eq!(tx.delivered, 3 * 1024);
     // The resends answered nothing about the round trip. The next flight
     // keeps the backoff until one of its own packets is measured.
-    tx.remember(message(1861), received, false);
+    tx.keep(message(1861), received, false);
     assert_eq!(tx.timeout_due().unwrap().1, received + measured * 2);
     tx.acknowledge(&ack(3), received + Duration::from_millis(100))
         .unwrap();
@@ -1032,7 +1032,7 @@ fn ack_through(seq: u32, nacks: Vec<u32>) -> Packet {
 fn fill(pair: &Pair, tx: &mut SendWindow, now: Instant) -> u32 {
     let first = tx.next;
     while tx.room(now) {
-        tx.remember(numbered(pair, tx.next), now, false);
+        tx.keep(numbered(pair, tx.next), now, false);
     }
     tx.next - first
 }
@@ -1041,7 +1041,7 @@ fn fill(pair: &Pair, tx: &mut SendWindow, now: Instant) -> u32 {
 fn opened(pair: &Pair) -> (SendWindow, Instant) {
     let mut tx = SendWindow::new();
     let start = pair.env.now();
-    tx.remember(numbered(pair, 0), start, false);
+    tx.keep(numbered(pair, 0), start, false);
     let now = start + Duration::from_millis(100);
     tx.acknowledge(&ack_through(0, vec![]), now).unwrap();
     (tx, now)
@@ -1173,7 +1173,7 @@ fn burst_loss_recovers_all_holes_from_one_report() {
     let now = pair.env.now();
     let mut tx = SendWindow::new();
     for n in 0..5 {
-        tx.remember(
+        tx.keep(
             Outbound {
                 peer: pair.b.local.hash(),
                 data: Bytes::from(vec![n]),
@@ -1211,7 +1211,7 @@ fn selective_acks_unlink_retries_across_window_wrap() {
     let wrap = window::WINDOW as u32;
     for n in 0..wrap + 4 {
         assert!(tx.room(now));
-        tx.remember(
+        tx.keep(
             Outbound {
                 peer: pair.b.local.hash(),
                 data: Bytes::from(n.to_be_bytes().to_vec()),
@@ -1702,7 +1702,7 @@ const JAVA_FAST_RETRANSMIT: usize = 3;
 // A send window that measured `rtt` on its opening packet.
 fn measured(pair: &mut Pair, rtt: Duration) -> SendWindow {
     let mut tx = SendWindow::new();
-    tx.remember(numbered(pair, 0), pair.env.now(), false);
+    tx.keep(numbered(pair, 0), pair.env.now(), false);
     pair.sim.advance(rtt);
     tx.acknowledge(&ack_through(0, vec![]), pair.env.now())
         .unwrap();

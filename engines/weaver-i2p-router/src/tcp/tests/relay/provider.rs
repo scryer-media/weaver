@@ -99,7 +99,6 @@ pub(super) async fn start(signed: &[u8]) -> io::Result<(Arc<dyn RouterNet>, [Byt
             ipv4: Some(FamilyCaps {
                 udp_payload_max: Some(MAX as u16),
                 inbound: Some((LOCAL, AddressSource::Forwarded)),
-                ..Default::default()
             }),
             ipv6: None,
         }),

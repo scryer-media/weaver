@@ -40,7 +40,7 @@ fn control(
     Ok(wire)
 }
 
-fn open(target: &Target, wire: &[u8]) -> Result<Vec<u8>> {
+fn open_control(target: &Target, wire: &[u8]) -> Result<Vec<u8>> {
     let (header, body) = wire.split_at_checked(32).ok_or(Error::Length)?;
     let mut payload = body.to_vec();
     ChaChaPoly::new(&target.intro)?.open(nonce(header), header, &mut payload)?;
@@ -51,18 +51,18 @@ pub fn token_request(target: &Target, ids: Ids, number: u32, payload: &[u8]) -> 
     control(target, ids, number, TOKEN, 0, payload)
 }
 
-pub fn read_retry(target: &Target, ids: Ids, wire: &[u8], now: u64) -> Result<(u64, Vec<u8>)> {
+pub fn read_retry(target: &Target, ids: Ids, wire: &[u8], now: u64) -> Result<u64> {
     let wire = unmask(wire, Header::Long, target, &target.intro)?;
     let (received, token) = incoming(target, &wire, RETRY)?;
     if received != ids {
         return Err(Error::Header);
     }
-    let payload = open(target, &wire)?;
+    let payload = open_control(target, &wire)?;
     validate(RETRY, &payload, Some(now))?;
     if token == 0 {
         return Err(Error::Token);
     }
-    Ok((token, payload))
+    Ok(token)
 }
 
 /// The connection IDs and the nonzero token a Session Request offers,
@@ -126,7 +126,7 @@ impl Initial {
             public(&x)?;
             Some(x)
         } else {
-            packet = open(&target, &packet)?;
+            packet = open_control(&target, &packet)?;
             validate(TOKEN, &packet, None)?;
             None
         };
@@ -167,12 +167,7 @@ impl Initial {
 
     /// Supply the non-expired token for this source IP and port, never
     /// the untrusted token read out of the packet itself.
-    pub fn accept(
-        self,
-        local: &X25519,
-        expected_token: u64,
-        now: u64,
-    ) -> Result<(Responder, Vec<u8>)> {
+    pub fn accept(self, local: &X25519, expected_token: u64, now: u64) -> Result<Responder> {
         let x = self.ephemeral.ok_or(Error::Header)?;
         if expected_token == 0 || expected_token != self.token {
             return Err(Error::Token);
@@ -184,23 +179,20 @@ impl Initial {
         mix(&mut state, &self.wire[..32], &x, local.agree(&x)?)?;
         let mut rest = &self.wire[64..];
         let kem = if let Some((suite, size, _)) = self.target.kem()? {
-            let public = decrypt(&mut state, &mut rest, size + 16)?;
+            let public = open(&mut state, &mut rest, size + 16)?;
             Some((suite, public))
         } else {
             None
         };
         let n = rest.len();
-        let payload = decrypt(&mut state, &mut rest, n)?;
+        let payload = open(&mut state, &mut rest, n)?;
         validate(REQUEST, &payload, Some(now))?;
-        Ok((
-            Responder {
-                state,
-                ids: self.ids,
-                target: self.target,
-                ephemeral: x,
-                kem,
-            },
-            payload,
-        ))
+        Ok(Responder {
+            state,
+            ids: self.ids,
+            target: self.target,
+            ephemeral: x,
+            kem,
+        })
     }
 }

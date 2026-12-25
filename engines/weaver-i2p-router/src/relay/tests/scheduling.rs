@@ -33,11 +33,14 @@ async fn dead_build_target_and_busy_link_cannot_block_ready_peers() {
     assert_eq!(r.next(now), Some((Priority::Build, DEAD)));
     r.enqueue(&l.env, PEER, true, status(10, 30)).unwrap();
     r.enqueue(&l.env, OTHER, false, status(11, 30)).unwrap();
-    assert_eq!(r.next_ready(now, |_| true), Some((Priority::Control, PEER)));
+    assert_eq!(
+        r.next_lane(now, |_, _| true),
+        Some((Priority::Control, PEER))
+    );
     l.link.busy = true;
     assert!(matches!(r.send(&l.env, &mut l.link), Err(Error::Full)));
     assert_eq!(
-        r.next_ready(now, |peer| peer == OTHER),
+        r.next_lane(now, |_, peer| peer == OTHER),
         Some((Priority::Own, OTHER))
     );
     let mut live = Capture {
@@ -50,7 +53,7 @@ async fn dead_build_target_and_busy_link_cannot_block_ready_peers() {
     l.link.busy = false;
     assert!(r.send(&l.env, &mut l.link).unwrap());
     assert_eq!(l.link.writes, [status(10, 30)]);
-    assert_eq!(r.next_ready(now, |peer| peer != DEAD), None);
+    assert_eq!(r.next_lane(now, |_, peer| peer != DEAD), None);
     assert_eq!(r.next_deadline(), Some(now + Duration::from_secs(10)));
     l.sim.advance(Duration::from_secs(10));
     r.tick(&mut l.pool, l.env.now());
@@ -77,7 +80,7 @@ async fn peers_rotate_fifo_and_expiry_applies_behind_a_queued_frame() {
     l.sim.advance(Duration::from_secs(2));
     for (peer, id) in [(PEER, 1), (OTHER, 4), (PEER, 3), (OTHER, 5)] {
         assert_eq!(
-            r.next_ready(l.env.now(), |_| true),
+            r.next_lane(l.env.now(), |_, _| true),
             Some((Priority::Own, peer))
         );
         l.link.remote = Some(peer);

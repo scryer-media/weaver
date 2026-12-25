@@ -98,19 +98,6 @@ impl SamError {
             | Self::Destination(_) => self.fault(),
         }
     }
-    // Whether only the request failed, leaving the connection in step:
-    // anything else leaves it unusable.
-    pub(crate) fn is_refusal(&self) -> bool {
-        match self {
-            Self::Refused(_) | Self::Destination(_) | Self::CommandTooLong => true,
-            Self::Closed
-            | Self::Io(_)
-            | Self::TooLong
-            | Self::Malformed
-            | Self::NoResult
-            | Self::SecondResult => false,
-        }
-    }
 }
 
 // Reads one line, without its `\n`. A line past `MAX_LINE`, one that is
@@ -259,10 +246,8 @@ pub(crate) fn stream_accept(id: &str) -> String {
     format!("STREAM ACCEPT ID={id}\n")
 }
 
-// `name` is a checked name (`super::provider::checked_name`) or `ME`.
-pub(crate) fn naming_lookup(name: &str) -> String {
-    format!("NAMING LOOKUP NAME={name}\n")
-}
+// Asks for the session's own destination, by the name SAM gives it.
+pub(crate) const NAMING_LOOKUP_ME: &str = "NAMING LOOKUP NAME=ME\n";
 
 // The peer an accepted stream's first line names: its first word. SAM 3.1
 // sends the destination alone; a later bridge appends `FROM_PORT=` and

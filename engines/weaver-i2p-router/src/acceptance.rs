@@ -43,6 +43,18 @@ impl Bootstrap for Empty {
     }
 }
 
+/// One accepted source. Starting a router, relaying or not, asks it nothing.
+struct Unasked;
+
+impl Bootstrap for Unasked {
+    fn sources(&self) -> Vec<SourceId> {
+        vec![SourceId(1)]
+    }
+    fn fetch(&self, _: SourceId, _: usize) -> BoxFuture<'_, Result<Routed<Bytes>, BootstrapError>> {
+        panic!("unsolicited bootstrap")
+    }
+}
+
 fn empty_page<T: Send + 'static>() -> BoxFuture<'static, Result<Page<T>, StoreFault>> {
     Box::pin(async {
         Ok(Page {
@@ -104,7 +116,6 @@ fn caps(addr: SocketAddr) -> FamilyCaps {
     FamilyCaps {
         inbound: Some((addr, AddressSource::Forwarded)),
         udp_payload_max: Some(1360),
-        ..Default::default()
     }
 }
 
@@ -113,11 +124,10 @@ fn route(sim: &Simulation, at: SocketAddr) -> SimNet {
 }
 
 fn router(net: &SimNet) -> Router {
-    let empty = Arc::new(Empty::default());
     Router::new(
         Arc::new(net.clone()),
-        empty.clone(),
-        empty,
+        Arc::new(Unasked),
+        Arc::new(Empty::default()),
         Budget::configured(64).unwrap(),
     )
     .unwrap()
@@ -127,7 +137,7 @@ fn router(net: &SimNet) -> Router {
 // handshake also checks that this really is the listening identity.
 fn published(sim: &Simulation, net: &SimNet, seed: u64) -> Verified {
     let mut env = sim.env(seed);
-    let (wire, _, _) = recovery::relay_identity(&mut env, &net.capabilities().borrow());
+    let (wire, _, _) = recovery::tests::relay_identity(&mut env, &net.capabilities().borrow());
     Verified::parse(wire, tcp::wall(&env).unwrap()).unwrap()
 }
 
@@ -156,7 +166,7 @@ async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagr
         assert_eq!(sink.bindings(), BOTH);
         let peer = published(&sim, &sink, i as u64 + 10);
         let hash = peer.hash();
-        hub.connect(&mut env, &peer, None).await.unwrap();
+        hub.start_connect(&mut env, &peer, None).unwrap();
         client.directory().restore(peer).unwrap();
         let entropy = Entropy::draw(&mut env);
         assert!(matches!(
@@ -182,15 +192,15 @@ async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagr
     let to = addr(6);
     let sink = route(&sim, to);
     let _packets = sink.udp(Family::V4).await.unwrap().unwrap();
-    let (wire, _, _) = recovery::test_identity(&mut env, &sink.capabilities().borrow());
+    let (wire, _, _) = recovery::tests::test_identity(&mut env, &sink.capabilities().borrow());
     let peer = Verified::parse(wire, tcp::wall(&env).unwrap()).unwrap();
     let invalid = SocketAddr::new(to.ip(), 0);
     assert!(matches!(
-        hub.connect(&mut env, &peer, Some((invalid, 77))).await,
+        hub.start_connect(&mut env, &peer, Some((invalid, 77))),
         Err(udp::Error::Endpoint(udp::Unusable::Absent))
     ));
     let before = net.refused().udp;
-    hub.connect(&mut env, &peer, Some((to, 77))).await.unwrap();
+    hub.start_connect(&mut env, &peer, Some((to, 77))).unwrap();
     hub.flush(&mut env).await.unwrap();
     assert_eq!(net.refused().udp, before + 1);
     assert_eq!(sink.queued().udp, 0);
@@ -240,22 +250,7 @@ async fn client_only_stays_hidden_on_a_forwarded_route_and_sends_outbound() {
     )
     .unwrap();
     let mut a = sim.env(1);
-    assert!(
-        configured
-            .activate(&mut a, driver::Demand::default(), false)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let demand = driver::Demand {
-        downloading: 1,
-        ..Default::default()
-    };
-    let mut client = configured
-        .activate(&mut a, demand, false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut client = configured.activate(&mut a, false).await.unwrap();
     // The provider offers a forwarded address for both transports.
     // Only a saved relay policy can turn it into a listener.
     assert_eq!(left.bindings(), Counts::default());
@@ -307,7 +302,8 @@ async fn client_only_stays_hidden_on_a_forwarded_route_and_sends_outbound() {
             .await
             .unwrap()
     );
-    assert_eq!(client.publish_due(&mut a).await.unwrap(), 0);
+    // Nothing here ever makes this router publish its record.
+    assert!(!client.relay().unwrap().0.publication_due(a.now()));
     let status = client.diagnostics(Owner::Router);
     assert!(!status.inbound);
     assert!(status.outbound_only);
@@ -346,7 +342,7 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     assert_eq!(peer.hash(), server.hash());
     assert_eq!(right.bindings(), BOTH);
     let mut hub = client.udp(Family::V4, 8).await.unwrap().unwrap();
-    let id = hub.connect(&mut a, &peer, None).await.unwrap();
+    let id = hub.start_connect(&mut a, &peer, None).unwrap();
     client.directory().restore(peer).unwrap();
     let first = Entropy::draw(&mut a);
     let reply = Entropy::draw(&mut b);

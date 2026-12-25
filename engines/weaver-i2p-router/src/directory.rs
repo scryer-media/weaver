@@ -532,13 +532,13 @@ struct Columns {
     floor: u32,
 }
 
+// Rows are charged this many at a time as the directory grows.
+const ROW_STEP: usize = 512;
+
 /// What a router costs in the columns and indices, excluding its record:
 /// the columns, the hash map entry with its control byte and load factor,
 /// its place in `live`, and an entry in each age index and floodfill set
 /// it can be in.
-// Rows are charged this many at a time as the directory grows.
-const ROW_STEP: usize = 512;
-
 pub(crate) const ROW_BYTES: usize = size_of::<RouterHash>()
     + 3 * size_of::<u64>()
     + 4 * size_of::<u32>()
@@ -783,7 +783,7 @@ impl Records {
     ) -> Result<Self> {
         // Expiry must leave enough room to import a fresh working set
         // even if address directories have consumed every spare byte.
-        let reserved = if route.is_some() && budget.has_reseed_reserve() {
+        let reserved = if route.is_some() {
             limit.min(crate::driver::MIN_KNOWN)
         } else {
             0
@@ -837,6 +837,17 @@ impl Records {
             started_ms: None,
             window: Window::default(),
             history,
+        })
+    }
+
+    fn source(&self, hash: &RouterHash) -> Option<Source> {
+        let kind = self.columns.kind[*self.slots.get(hash)? as usize];
+        Some(match kind {
+            Kind::Bootstrap => Source::Bootstrap,
+            Kind::Direct => Source::Direct,
+            Kind::RouterLookup => Source::RouterLookup,
+            Kind::Restored => Source::Restored,
+            Kind::Address => Source::Address(self.owner?),
         })
     }
 
@@ -1008,17 +1019,6 @@ impl Records {
             })
             .map(|slot| (slot, self.columns.hash[slot.index as usize]))
             .collect()
-    }
-
-    fn source(&self, hash: &RouterHash) -> Option<Source> {
-        let kind = self.columns.kind[*self.slots.get(hash)? as usize];
-        Some(match kind {
-            Kind::Bootstrap => Source::Bootstrap,
-            Kind::Direct => Source::Direct,
-            Kind::RouterLookup => Source::RouterLookup,
-            Kind::Restored => Source::Restored,
-            Kind::Address => Source::Address(self.owner?),
-        })
     }
 
     fn direct_floodfill(&self, hash: &RouterHash) -> bool {
@@ -1514,9 +1514,7 @@ fn nearest(
 /// checkpoint's memory does not grow with the directory's limit.
 pub(crate) use crate::CHECKPOINT_ROUTERS;
 
-/// The routers a directory built outside a router holds, and the fewest
-/// and most a router's directory may hold.
-pub const DEFAULT_ROUTERS: u32 = 5_000;
+/// The most and fewest routers a router's directory may hold.
 pub const MAX_ROUTERS: u32 = crate::MAX_ROUTERS as u32;
 pub const MIN_ROUTERS: u32 = 500;
 
@@ -1556,12 +1554,6 @@ pub(crate) fn routers_for(budget: &Budget, explicit: Option<u32>) -> Option<usiz
 pub struct Directory(Records);
 
 impl Directory {
-    pub fn new(budget: Budget) -> Result<Self> {
-        Self::with_limit(budget, DEFAULT_ROUTERS as usize)
-    }
-    pub(crate) fn with_limit(budget: Budget, limit: usize) -> Result<Self> {
-        Ok(Self(Records::new(budget, limit, None, None)?))
-    }
     /// A directory for a route, holding at most `limit` routers.
     pub(crate) fn for_route(
         budget: Budget,
@@ -1569,10 +1561,6 @@ impl Directory {
         limit: usize,
     ) -> Result<Self> {
         Ok(Self(Records::new(budget, limit, Some(caps), None)?))
-    }
-    #[cfg(test)]
-    pub(crate) fn routed(budget: Budget, caps: crate::Capabilities) -> Result<Self> {
-        Self::for_route(budget, caps, DEFAULT_ROUTERS as usize)
     }
     /// The most routers it holds.
     pub(crate) fn limit(&self) -> usize {
@@ -1625,13 +1613,6 @@ impl Directory {
     pub(crate) fn age(&mut self, now_ms: u64) {
         self.0.age(now_ms)
     }
-    /// The records in memory. Evicted ones are not asked back.
-    pub fn iter(&self) -> impl Iterator<Item = &Verified> {
-        self.0
-            .live
-            .iter()
-            .filter_map(|&s| self.0.columns.held(s).map(|h| &h.record))
-    }
     /// The hop-capable routers of a tier, by slot.
     pub(crate) fn tier(&self, tier: Tier) -> &Bits {
         &self.0.tiers[tier as usize]
@@ -1640,43 +1621,6 @@ impl Directory {
     /// that is not is asked back from the store.
     pub(crate) fn at_slot(&self, slot: u32) -> Option<&Verified> {
         self.0.cached(slot)
-    }
-    /// Puts a hop-capable router in `tier` until its profile next changes.
-    #[cfg(test)]
-    pub(crate) fn put_in_tier(&mut self, hash: &RouterHash, tier: Tier) {
-        let slot = self.0.slots[hash];
-        self.0.set_tier(slot, Some(tier));
-    }
-    /// The bytes charged for rows past the reseed's, which the directory
-    /// keeps at the most it has held.
-    /// The slots the columns hold room for, and the router's slot.
-    #[cfg(test)]
-    pub(crate) fn row_capacity(&self) -> usize {
-        self.0.columns.hash.capacity()
-    }
-    #[cfg(test)]
-    pub(crate) fn slot_of(&self, hash: &RouterHash) -> Option<u32> {
-        self.0.slots.get(hash).copied()
-    }
-    #[cfg(test)]
-    pub(crate) fn row_bytes(&self) -> usize {
-        self.0.rows.as_ref().map_or(0, Charge::bytes)
-    }
-    /// The full records held in memory.
-    #[cfg(test)]
-    pub(crate) fn cached(&self) -> usize {
-        self.0.columns.cache.len()
-    }
-    /// The bytes charged for the full records held in memory, and the
-    /// most held before evicting.
-    #[cfg(test)]
-    pub(crate) fn cached_bytes(&self) -> (usize, usize) {
-        (self.0.columns.cached_bytes, self.0.cache_bytes)
-    }
-    #[cfg(test)]
-    pub(crate) fn set_cache_limit(&mut self, limit: usize) {
-        self.0.cache_limit = limit;
-        self.0.evict();
     }
     /// Up to `most` present routers whose records are wanted back from the
     /// store, with the slot each must still hold when its record arrives.
@@ -1696,9 +1640,6 @@ impl Directory {
     }
     pub fn get(&self, hash: &RouterHash) -> Option<&Verified> {
         self.0.get(hash)
-    }
-    pub fn source(&self, hash: &RouterHash) -> Option<Source> {
-        self.0.source(hash)
     }
     /// The admission sequence the next new router will receive. Every
     /// router present now has a lower one.
@@ -1767,10 +1708,6 @@ impl Directory {
     }
     pub(crate) fn prune_silence(&mut self, now: Instant) {
         self.0.silence.prune(now);
-    }
-    #[cfg(test)]
-    pub(crate) fn silence_held(&self) -> (usize, usize) {
-        self.0.silence.held()
     }
     /// Our own transports on the route, or no constraint without one.
     pub(crate) fn local_transports(&self) -> Transports {
@@ -1894,10 +1831,6 @@ impl Directory {
             .collect();
         self.0.history.retry(written, removed)
     }
-    /// Forgets every profile. The store's rows go with the next prune.
-    pub(crate) fn clear_profiles(&mut self) {
-        self.0.history = History::default();
-    }
     /// The routers and tombstones the next checkpoint writes, each at most
     /// [`CHECKPOINT_ROUTERS`].
     pub(crate) fn change_counts(&self) -> (usize, usize) {
@@ -1985,29 +1918,6 @@ impl Directory {
             }
         }
     }
-    pub(crate) fn clear(&mut self) {
-        self.0.slots.clear();
-        self.0.columns = Columns::default();
-        self.0.hand = 0;
-        self.0
-            .wanted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        self.0.occupied.clear();
-        self.0.oldest.clear();
-        self.0.floodfills = Default::default();
-        self.0.tiers = Default::default();
-        self.0.thresholds = Thresholds::default();
-        self.0.current.clear();
-        self.0.live.clear();
-        self.0.dirty.clear();
-        self.0.taken.clear();
-        self.0.taken_removed.clear();
-        self.0.lookup.clear();
-        self.0.removed.clear();
-        self.0.history = History::default();
-    }
 }
 
 /// Created and dropped with one address. It cannot export a store delta
@@ -2028,10 +1938,6 @@ impl AddressDirectory {
     }
     pub fn contains(&self, hash: &RouterHash) -> bool {
         self.records.slots.contains_key(hash)
-    }
-    #[cfg(test)]
-    pub fn source(&self, hash: &RouterHash) -> Option<Source> {
-        self.records.source(hash)
     }
 }
 

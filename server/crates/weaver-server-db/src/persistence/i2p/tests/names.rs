@@ -4,10 +4,6 @@
 use super::*;
 use weaver_i2p_router::names::destination;
 
-fn checked(entries: &[Name]) -> Vec<CheckedName> {
-    entries.iter().map(|e| e.clone().check().unwrap()).collect()
-}
-
 fn sample() -> Vec<u8> {
     let mut address = vec![255; 387];
     address[384..].fill(0);
@@ -60,12 +56,12 @@ pub(super) async fn check_paging(s: SqlRouterStore) {
         address: sample(),
     };
     assert!(matches!(
-        s.set_name(&entry).await.unwrap(),
+        set(&s, &entry).await.unwrap(),
         ListChange::Names(_)
     ));
     assert_eq!(s.names(None, 1).await.unwrap().rows[0].address, sample());
     assert!(matches!(
-        s.set_name(&entry).await.unwrap(),
+        set(&s, &entry).await.unwrap(),
         ListChange::Unchanged
     ));
 }
@@ -112,15 +108,15 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
         named("listed.i2p", 1),
         named("mine.i2p", 1),
     ];
-    s.set_name(&named("mine.i2p", 9)).await.unwrap();
-    s.accept_list(&list, first.clone()).await.unwrap();
+    set(&s, &named("mine.i2p", 9)).await.unwrap();
+    accept(&s, &list, first.clone()).await.unwrap();
     assert_eq!(
         address_of(&s, "mine.i2p").await,
         Some(named("mine.i2p", 9).address)
     );
 
     // The operator repoints one listed name and removes another.
-    s.set_name(&named("edited.i2p", 2)).await.unwrap();
+    set(&s, &named("edited.i2p", 2)).await.unwrap();
     assert!(matches!(
         s.remove_name("removed.i2p").await.unwrap(),
         ListChange::Names(edits) if edits == [("removed.i2p".into(), None)]
@@ -153,11 +149,7 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
             ListNameChange::Added,
         ]
     );
-    let ListChange::Names(mut edits) = s
-        .accept_with_upload(&list, second.clone(), None)
-        .await
-        .unwrap()
-    else {
+    let ListChange::Names(mut edits) = accept(&s, &list, second.clone()).await.unwrap() else {
         panic!("expected live name edits");
     };
     edits.sort_by(|a, b| a.0.cmp(&b.0));
@@ -193,25 +185,23 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
         ]
     );
     assert!(matches!(
-        s.accept_with_upload(&list, second.clone(), None)
-            .await
-            .unwrap(),
+        accept(&s, &list, second.clone()).await.unwrap(),
         ListChange::Unchanged
     ));
 
     // A name a list named stays removed once the operator removes it, even
     // one the operator set first; the operator may set it again.
     s.remove_name("mine.i2p").await.unwrap();
-    s.accept_list(&list, second).await.unwrap();
+    accept(&s, &list, second).await.unwrap();
     assert_eq!(address_of(&s, "mine.i2p").await, None);
-    s.set_name(&named("removed.i2p", 4)).await.unwrap();
+    set(&s, &named("removed.i2p", 4)).await.unwrap();
     assert_eq!(
         address_of(&s, "removed.i2p").await,
         Some(named("removed.i2p", 4).address)
     );
 
     // One only the operator ever set leaves no trace when removed.
-    s.set_name(&named("only.i2p", 5)).await.unwrap();
+    set(&s, &named("only.i2p", 5)).await.unwrap();
     s.remove_name("only.i2p").await.unwrap();
     let held = Sql::fetch_optional(
         s.db.read_exec(),

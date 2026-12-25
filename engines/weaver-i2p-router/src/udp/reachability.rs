@@ -12,6 +12,7 @@ mod relay;
 mod test_flow;
 pub use relay::RelayTarget;
 
+use super::random;
 use crate::{
     Env, Family, Generation, NETWORK, RouterHash,
     budget::{Budget, Charge, Class},
@@ -157,12 +158,6 @@ impl Action {
         let packet = packet::seal_probe(&peer.intro, NETWORK, version, number, token, blocks)?;
         Ok(Self::Probe { to, packet })
     }
-}
-
-fn random<const N: usize>(env: &mut impl Env) -> [u8; N] {
-    let mut bytes = [0; N];
-    env.fill(&mut bytes);
-    bytes
 }
 
 #[derive(Clone, Copy)]

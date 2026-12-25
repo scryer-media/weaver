@@ -4,10 +4,7 @@
 use super::*;
 use crate::persistence::ReadLabel;
 use crate::persistence::WriteLabel;
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-};
+use std::collections::{HashMap, HashSet};
 use url::Url;
 use weaver_i2p_router::{DestHash, SourceId, bootstrap, names};
 
@@ -22,9 +19,26 @@ pub struct Bootstrap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
     Https,
-    File,
-    /// A file stored by content digest, never supplied as a server path.
+    /// An uploaded file, named by the digest of its content.
     Upload,
+}
+
+impl SourceKind {
+    /// The kind as it is stored.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Https => "https",
+            Self::Upload => "upload",
+        }
+    }
+
+    pub fn from_code(code: &str) -> I2pResult<Self> {
+        Ok(match code {
+            "https" => Self::Https,
+            "upload" => Self::Upload,
+            _ => return Err(refused()),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -180,13 +194,6 @@ pub enum ListChange {
 }
 
 impl Source {
-    fn stored_kind(&self) -> &'static str {
-        match self.kind {
-            SourceKind::Https => "https",
-            SourceKind::File | SourceKind::Upload => "file",
-        }
-    }
-
     pub fn validate(&self) -> I2pResult<()> {
         let raw = self.location.as_str();
         if !(1..=2048).contains(&raw.len())
@@ -224,15 +231,6 @@ impl Source {
                     return Err(refused());
                 }
             }
-            SourceKind::File => {
-                if !Path::new(raw).is_absolute()
-                    || raw
-                        .strip_prefix(['/', '\\'])
-                        .is_some_and(|rest| rest.starts_with(['/', '\\']))
-                {
-                    return Err(refused());
-                }
-            }
         }
         Ok(())
     }
@@ -240,12 +238,10 @@ impl Source {
 
 pub(super) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    use std::fmt::Write;
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(&mut digest, "{byte:02x}").expect("write to string");
-    }
-    digest
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn upload_digest(raw: &str) -> bool {
@@ -407,7 +403,7 @@ impl Bootstrap {
         }
         for (row, source) in sources.iter().zip(&self.sources) {
             if row.i64("source_id")? != i64::from(source.id.0)
-                || row.text("kind")? != source.stored_kind()
+                || row.text("kind")? != source.kind.code()
                 || row.text("location")? != source.location
                 || row.opt_text("operator")? != source.operator
             {
@@ -478,7 +474,7 @@ pub struct SignerView {
 impl SqlRouterStore {
     async fn bootstrap_rows(
         &self,
-        locations: Option<&'static str>,
+        locations: Option<(&'static str, Option<SourceKind>)>,
         keys: Option<SignerFields>,
     ) -> I2pResult<(Vec<SqlRow>, Vec<SqlRow>)> {
         if locations.is_none() && keys.is_none() {
@@ -492,8 +488,10 @@ impl SqlRouterStore {
                             .await?;
                     }
                     let cap = [Arg::I64((MAX_ENTRIES + 1) as i64)];
-                    let sources = if let Some(sql) = locations {
-                        tx.fetch_all(sql, &cap).await?
+                    let sources = if let Some((sql, kind)) = locations {
+                        let kind = kind.map(|kind| Arg::Text(kind.code().to_owned()));
+                        let args: Vec<_> = kind.into_iter().chain(cap.iter().cloned()).collect();
+                        tx.fetch_all(sql, &args).await?
                     } else {
                         Vec::new()
                     };
@@ -524,7 +522,7 @@ impl SqlRouterStore {
         Ok((sources, signers))
     }
 
-    /// Admin projections exclude local paths and omit unrequested keys.
+    /// Admin projections omit unrequested keys.
     pub async fn bootstrap_fields(
         &self,
         locations: bool,
@@ -533,29 +531,33 @@ impl SqlRouterStore {
     ) -> I2pResult<(Vec<String>, Option<String>, Vec<SignerView>)> {
         let sql = match (locations, upload) {
             (false, false) => None,
-            (true, false) => Some("SELECT location FROM i2p_bootstrap_source WHERE kind = 'https'
-                 ORDER BY position LIMIT {}"),
-            (false, true) => Some("SELECT s.location FROM i2p_bootstrap_source s
-                 JOIN i2p_bootstrap_file f ON f.source_id = s.source_id WHERE s.source_id = 0 LIMIT {}"),
-            (true, true) => Some("SELECT location FROM i2p_bootstrap_source
-                 WHERE kind = 'https' OR source_id IN (SELECT source_id FROM i2p_bootstrap_file)
-                 ORDER BY position LIMIT {}"),
+            (true, false) => Some((
+                "SELECT kind, location FROM i2p_bootstrap_source WHERE kind = {}
+                 ORDER BY position LIMIT {}",
+                Some(SourceKind::Https),
+            )),
+            (false, true) => Some((
+                "SELECT s.kind, s.location FROM i2p_bootstrap_source s
+                 JOIN i2p_bootstrap_file f ON f.source_id = s.source_id
+                 WHERE s.source_id = 0 LIMIT {}",
+                None,
+            )),
+            (true, true) => Some((
+                "SELECT kind, location FROM i2p_bootstrap_source
+                 WHERE kind = {} OR source_id IN (SELECT source_id FROM i2p_bootstrap_file)
+                 ORDER BY position LIMIT {}",
+                Some(SourceKind::Https),
+            )),
         };
         let (sources, signers) = self.bootstrap_rows(sql, keys).await?;
         let mut urls = Vec::new();
         let mut digest = None;
         for row in sources {
             let location = row.text("location").map_err(storage)?;
-            if upload && upload_digest(&location) {
-                digest = Some(location);
-            } else if locations
-                && location
-                    .get(..8)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-            {
-                urls.push(location);
-            } else {
-                return Err(refused());
+            match SourceKind::from_code(&row.text("kind").map_err(storage)?)? {
+                SourceKind::Upload if upload => digest = Some(location),
+                SourceKind::Https if locations => urls.push(location),
+                SourceKind::Upload | SourceKind::Https => return Err(refused()),
             }
         }
         let fields = keys.unwrap_or_default();
@@ -598,10 +600,11 @@ impl SqlRouterStore {
     pub async fn source_operators(&self) -> I2pResult<Vec<(String, String)>> {
         let (sources, _) = self
             .bootstrap_rows(
-                Some(
+                Some((
                     "SELECT location, operator FROM i2p_bootstrap_source
                   WHERE operator IS NOT NULL ORDER BY position LIMIT {}",
-                ),
+                    None,
+                )),
                 None,
             )
             .await?;
@@ -620,10 +623,11 @@ impl SqlRouterStore {
     pub async fn bootstrap(&self) -> I2pResult<Bootstrap> {
         let (sources, signers) = self
             .bootstrap_rows(
-                Some(
+                Some((
                     "SELECT source_id, kind, location, operator FROM i2p_bootstrap_source
                   ORDER BY position LIMIT {}",
-                ),
+                    None,
+                )),
                 Some(SignerFields {
                     name: true,
                     modulus: true,
@@ -634,7 +638,6 @@ impl SqlRouterStore {
         let sources = sources
             .into_iter()
             .map(|row| {
-                let location = row.text("location").map_err(storage)?;
                 Ok(Source {
                     id: SourceId(
                         row.i64("source_id")
@@ -642,13 +645,8 @@ impl SqlRouterStore {
                             .try_into()
                             .map_err(|_| refused())?,
                     ),
-                    kind: match row.text("kind").map_err(storage)?.as_str() {
-                        "https" => SourceKind::Https,
-                        "file" if upload_digest(&location) => SourceKind::Upload,
-                        "file" => SourceKind::File,
-                        _ => return Err(refused()),
-                    },
-                    location,
+                    kind: SourceKind::from_code(&row.text("kind").map_err(storage)?)?,
+                    location: row.text("location").map_err(storage)?,
                     operator: row.opt_text("operator").map_err(storage)?,
                 })
             })
@@ -686,8 +684,11 @@ impl SqlRouterStore {
             self.db.read_exec(),
             "SELECT f.su3 FROM i2p_bootstrap_file f JOIN i2p_bootstrap_source s
              ON f.source_id = s.source_id WHERE f.source_id = 0 AND f.format_version = 1
-             AND s.kind = 'file' AND s.location = {}",
-            &[Arg::Text(digest.to_owned())],
+             AND s.kind = {} AND s.location = {}",
+            &[
+                Arg::Text(SourceKind::Upload.code().to_owned()),
+                Arg::Text(digest.to_owned()),
+            ],
         )
         .await
         .map_err(storage)?
@@ -697,22 +698,13 @@ impl SqlRouterStore {
         verify_upload(bytes, digest).await
     }
 
-    pub async fn replace_bootstrap(&self, accepted: &Bootstrap) -> I2pResult<()> {
-        self.accept_list(accepted, Vec::new()).await
-    }
-
     /// Accept the new source list and listed name changes in one transaction.
     /// Existing names outside the list remain as the operator configured them.
-    pub async fn accept_list(&self, accepted: &Bootstrap, entries: Vec<Name>) -> I2pResult<()> {
-        self.accept_with_upload(accepted, entries, None)
-            .await
-            .map(drop)
-    }
-
+    /// An uploaded source comes with its file's bytes.
     pub async fn accept_with_upload(
         &self,
         accepted: &Bootstrap,
-        entries: Vec<Name>,
+        entries: Vec<CheckedName>,
         upload: Option<Vec<u8>>,
     ) -> I2pResult<ListChange> {
         accepted.validate()?;
@@ -744,8 +736,7 @@ impl SqlRouterStore {
             tokio::task::spawn_blocking(move || {
                 let mut keys = HashMap::with_capacity(entries.len());
                 let mut args = Vec::with_capacity(entries.len() * 3);
-                for entry in entries {
-                    let CheckedName { entry, hash } = entry.check().map_err(|_| refused())?;
+                for CheckedName { entry, hash } in entries {
                     if keys.insert(entry.name.clone(), hash).is_some() {
                         return Err(refused());
                     }
@@ -763,7 +754,7 @@ impl SqlRouterStore {
             sources.extend([
                 Arg::I64(source.id.0.into()),
                 Arg::I64(position as i64),
-                Arg::Text(source.stored_kind().to_owned()),
+                Arg::Text(source.kind.code().to_owned()),
                 Arg::Text(source.location.clone()),
                 Arg::OptText(source.operator.clone()),
             ]);
@@ -838,8 +829,8 @@ impl SqlRouterStore {
     pub async fn has_https_sources(&self) -> I2pResult<bool> {
         Ok(Sql::fetch_optional(
             self.db.read_exec(),
-            "SELECT 1 FROM i2p_bootstrap_source WHERE kind = 'https' LIMIT 1",
-            &[],
+            "SELECT 1 FROM i2p_bootstrap_source WHERE kind = {} LIMIT 1",
+            &[Arg::Text(SourceKind::Https.code().to_owned())],
         )
         .await
         .map_err(storage)?
@@ -952,11 +943,11 @@ impl SqlRouterStore {
         .map_err(|_| I2pFault::Interrupted)?
     }
 
-    pub async fn set_name(&self, entry: &Name) -> I2pResult<ListChange> {
+    pub async fn set_name(&self, entry: CheckedName) -> I2pResult<ListChange> {
         let CheckedName {
             entry: Name { name, address },
             hash: target,
-        } = entry.clone().check().map_err(|_| refused())?;
+        } = entry;
         let [destination, hash] = name_storage::encode(&address, target);
         let args = Arc::new((
             [Arg::Text(name.clone()), destination, hash],

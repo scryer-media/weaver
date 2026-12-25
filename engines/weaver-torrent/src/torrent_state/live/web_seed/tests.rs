@@ -1836,7 +1836,7 @@ async fn a_web_seed_on_i2p_is_asked_by_name_with_no_lookup() {
     assert!(conn.pinned.lock().is_empty());
     assert_eq!(
         *clients.leg.asked.lock(),
-        [("seed.i2p".to_owned(), server.addr.port(), Vec::new())]
+        [("seed.i2p".to_owned(), server.addr.port())]
     );
 }
 

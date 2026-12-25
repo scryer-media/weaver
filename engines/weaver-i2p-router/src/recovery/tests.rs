@@ -6,6 +6,7 @@ use std::{
     ops::Bound::{Excluded, Unbounded},
     sync::Mutex as Lock,
     task::{Context, Waker},
+    time::UNIX_EPOCH,
 };
 
 use super::*;
@@ -197,6 +198,46 @@ impl RouterStore for Fake {
     }
 }
 
+pub(crate) fn relay_identity(env: &mut impl Env, caps: &Capabilities) -> (Bytes, X25519, X25519) {
+    let ms = wall(env).unwrap();
+    let addr = caps.ipv4.as_ref().unwrap().inbound.unwrap().0;
+    let id = identity::prepare(
+        None,
+        env,
+        caps.route.unwrap(),
+        Some(addr),
+        UnixSeconds(ms / 1000),
+    )
+    .unwrap();
+    (
+        identity::reachable(&id, ms, caps, b'O').unwrap(),
+        identity::static_key(&id).unwrap(),
+        identity::encryption_key(&id).unwrap(),
+    )
+}
+
+pub(crate) fn test_identity(
+    env: &mut impl Env,
+    caps: &Capabilities,
+) -> (Bytes, X25519, (X25519, [u8; 32])) {
+    let ms = wall(env).unwrap();
+    let id =
+        identity::prepare(None, env, caps.route.unwrap(), None, UnixSeconds(ms / 1000)).unwrap();
+    (
+        identity::sign(&id, ms, b"4", Some(caps)).unwrap(),
+        identity::static_key(&id).unwrap(),
+        identity::udp_keys(&id).unwrap(),
+    )
+}
+
+impl Running {
+    // One checkpoint as the driver runs it: started, then joined.
+    async fn checkpoint(&mut self, dir: &mut Directory, env: &impl Env) {
+        let mut ticket = self.start_save(dir, env).unwrap().unwrap();
+        ticket.finish(self, dir).await;
+    }
+}
+
 struct Lab {
     sim: Simulation,
     env: SimEnv,
@@ -210,13 +251,12 @@ fn caps(addr: SocketAddr) -> FamilyCaps {
     FamilyCaps {
         udp_payload_max: None,
         inbound: Some((addr, AddressSource::Configured)),
-        ..Default::default()
     }
 }
 
 impl Lab {
     fn new() -> Self {
-        Self::with_budget(Budget::new(64).unwrap())
+        Self::with_budget(Budget::configured(64).unwrap())
     }
 
     fn with_budget(budget: Budget) -> Self {
@@ -224,18 +264,14 @@ impl Lab {
         let addr = SocketAddr::from(([192, 0, 2, 1], 17777));
         let net = sim.router(addr, RouteKey([1; 32]), caps(addr));
         let env = sim.env(91);
-        let dir = if budget.has_reseed_reserve() {
-            Directory::routed(budget.clone(), net.capabilities().borrow().clone()).unwrap()
-        } else {
-            Directory::new(budget.clone()).unwrap()
-        };
+        let dir = Directory::routed(budget.clone(), net.capabilities().borrow().clone()).unwrap();
         let db = Arc::new(Fake::default());
         let workers = Arc::new(Workers::new(budget.clone()).unwrap());
         let recovery = Recovery::new(
             db.clone(),
             budget,
             workers,
-            crate::directory::DEFAULT_ROUTERS as usize,
+            crate::directory::tests::DEFAULT_ROUTERS,
         );
         Self {
             sim,
@@ -245,6 +281,12 @@ impl Lab {
             recovery,
             dir,
         }
+    }
+
+    // An empty directory in place of the one held, as a restart opens.
+    fn reopen(&mut self) {
+        let caps = self.net.capabilities().borrow().clone();
+        self.dir = Directory::routed(self.recovery.0.budget.clone(), caps).unwrap();
     }
 
     async fn start(&mut self, reset: bool) -> Result<Running> {
@@ -324,7 +366,6 @@ async fn crash_and_clean_restart_keep_the_identity_and_link_key() {
     let mut run = lab.start(false).await.unwrap();
     assert_eq!(run.listen_port(), port);
     assert_eq!(run.static_key().unwrap().public_key().unwrap(), key);
-    assert_eq!(run.last_stopped_at(), UnixSeconds(NOW + 7));
     assert_eq!(
         Verified::parse(run.local(), wall(&lab.env).unwrap())
             .unwrap()
@@ -333,9 +374,19 @@ async fn crash_and_clean_restart_keep_the_identity_and_link_key() {
     );
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     assert!(matches!(run.static_key(), Err(Error::Stale)));
+    assert_eq!(
+        lab.db
+            .0
+            .lock()
+            .unwrap()
+            .id
+            .as_ref()
+            .unwrap()
+            .last_shutdown_at,
+        Some(UnixSeconds(NOW + 7))
+    );
     lab.sim.advance(Duration::from_secs(5));
-    let resumed = lab.start(false).await.unwrap();
-    assert_eq!(resumed.last_stopped_at(), UnixSeconds(NOW + 7));
+    drop(lab.start(false).await.unwrap());
     let rows = lab.db.0.lock().unwrap();
     assert_eq!(rows.commits, 3);
     assert_eq!(rows.id.as_ref().unwrap().last_shutdown_at, None);
@@ -441,13 +492,13 @@ async fn reset_fences_the_periodic_save_queued_behind_it() {
             lab.recovery
                 .start(&mut reset_env, lab.net.capabilities(), None, true),
         );
-    let mut save = Box::pin(old.save_due(&mut lab.dir, &lab.env));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(reset.as_mut().poll(&mut cx).is_pending());
-    assert!(save.as_mut().poll(&mut cx).is_pending());
+    let mut save = old.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
     drop(gate);
     let _new = reset.await.unwrap();
-    assert!(matches!(save.await, Err(Error::Stale)));
+    save.finish(&mut old, &mut lab.dir).await;
+    assert!(matches!(old.check(), Err(Error::Stale)));
     assert_eq!(lab.db.0.lock().unwrap().saves, 0);
 }
 
@@ -482,7 +533,7 @@ async fn rejected_restore_rows_are_charged_until_their_delete_is_saved() {
     assert_eq!(run.invalid.len(), 300);
     assert_eq!(run.invalid_bytes.bytes(), ordered_bytes::<RouterHash>(300));
     lab.sim.advance(SAVE_INTERVAL);
-    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
+    run.checkpoint(&mut lab.dir, &lab.env).await;
     assert!(run.invalid.is_empty());
     assert_eq!(run.invalid_bytes.bytes(), 0);
     assert!(lab.db.0.lock().unwrap().routers.is_empty());
@@ -590,7 +641,7 @@ async fn checkpoints_reserve_only_dirty_rows_and_skip_idle_writes_under_pressure
     let mut run = lab.start(false).await.unwrap();
     let budget = run.shared.budget.clone();
     let class = Class::Control;
-    let available = budget.limit(class) - budget.used(class);
+    let available = budget.free(class);
     let all = budget.charge(class, available).unwrap();
     assert!(run.start_save(&mut lab.dir, &lab.env).unwrap().is_none());
     drop(all);
@@ -605,7 +656,7 @@ async fn checkpoints_reserve_only_dirty_rows_and_skip_idle_writes_under_pressure
         Outcome::Built { ms: 10 },
     )
     .unwrap();
-    let available = budget.limit(class) - budget.used(class);
+    let available = budget.free(class);
     let all = budget.charge(class, available).unwrap();
     assert!(matches!(
         run.start_save(&mut lab.dir, &lab.env),
@@ -614,7 +665,10 @@ async fn checkpoints_reserve_only_dirty_rows_and_skip_idle_writes_under_pressure
     assert_eq!(lab.dir.change_counts(), (1, 0));
     assert_eq!(lab.dir.profile_counts(), (1, 0));
     drop(all);
-    let _held = budget.charge(class, available - 2048).unwrap();
+    // Just what a checkpoint of one router and its profile takes.
+    let _held = budget
+        .charge(class, available - checkpoint_bytes(2, 0, 1))
+        .unwrap();
     let mut ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
     ticket.finish(&mut run, &mut lab.dir).await;
     assert!(run.start_save(&mut lab.dir, &lab.env).unwrap().is_none());
@@ -653,7 +707,7 @@ async fn checkpoint_waiter_cancellation_keeps_order_and_the_latest_observation()
     drop(held);
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     assert_eq!(lab.db.0.lock().unwrap().saves, 2);
-    lab.dir.clear();
+    lab.reopen();
     let mut next = lab.start(false).await.unwrap();
     next.restore(&mut lab.dir, &lab.env).await.unwrap();
     let profile = lab.dir.profile(&hash, UnixSeconds(NOW)).unwrap();
@@ -663,59 +717,6 @@ async fn checkpoint_waiter_cancellation_keeps_order_and_the_latest_observation()
         lab.db.0.lock().unwrap().history[&hash].last_used_at,
         UnixSeconds(NOW)
     );
-}
-
-#[tokio::test]
-async fn clear_fences_the_old_ticket_and_preserves_the_other_dirty_class() {
-    for scope in [Clear::Routers, Clear::History] {
-        let mut lab = Lab::new();
-        let mut run = lab.start(false).await.unwrap();
-        let peer = lab.peer();
-        let hash = peer.hash();
-        lab.dir.direct(peer).unwrap();
-        run.observe(
-            &mut lab.dir,
-            hash,
-            UnixSeconds(NOW),
-            Outcome::Built { ms: 10 },
-        )
-        .unwrap();
-        let shared = run.shared.clone();
-        let held = shared.writer.lock().await;
-        let mut stale = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
-        run.observe(
-            &mut lab.dir,
-            hash,
-            UnixSeconds(NOW),
-            Outcome::Built { ms: 20 },
-        )
-        .unwrap();
-        let mut clear = Box::pin(run.clear(&mut lab.dir, scope));
-        assert!(
-            clear
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
-        drop(held);
-        clear.await.unwrap();
-        let fresh = lab.peer();
-        let kept = fresh.hash();
-        lab.dir.direct(fresh).unwrap();
-        let mut current = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
-        stale.finish(&mut run, &mut lab.dir).await;
-        assert!(run.pending.is_some());
-        current.finish(&mut run, &mut lab.dir).await;
-        run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
-        let db = lab.db.0.lock().unwrap();
-        assert!(db.routers.contains_key(&kept));
-        assert_eq!(
-            db.routers.contains_key(&hash),
-            matches!(scope, Clear::History)
-        );
-        // A router's profile is cleared with it.
-        assert!(!db.history.contains_key(&hash));
-    }
 }
 
 #[tokio::test]
@@ -798,19 +799,22 @@ async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
     .unwrap();
     run.observe(&mut lab.dir, hash, UnixSeconds(NOW), Outcome::Refused)
         .unwrap();
-    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
-    assert_eq!(lab.db.0.lock().unwrap().saves, 0);
+    assert_eq!(run.next_save(), lab.env.now() + SAVE_INTERVAL);
     lab.sim.advance(SAVE_INTERVAL);
     lab.db.0.lock().unwrap().fail_save = true;
-    assert!(run.save_due(&mut lab.dir, &lab.env).await.is_err());
+    let failed = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    failed.drain(&mut run, &mut lab.dir).await;
+    assert_eq!(lab.db.0.lock().unwrap().saves, 0);
+    assert_eq!(lab.dir.change_counts(), (1, 0));
+    assert_eq!(lab.dir.profile_counts(), (1, 0));
     lab.db.0.lock().unwrap().fail_save = false;
     lab.sim.advance(SAVE_INTERVAL);
-    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
+    run.checkpoint(&mut lab.dir, &lab.env).await;
     lab.sim.advance(SAVE_INTERVAL);
-    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
+    assert!(run.start_save(&mut lab.dir, &lab.env).unwrap().is_none());
     assert_eq!(lab.db.0.lock().unwrap().saves, 1);
     drop(run);
-    lab.dir.clear();
+    lab.reopen();
     let mut run = lab.start(false).await.unwrap();
     run.restore(&mut lab.dir, &lab.env).await.unwrap();
     assert_eq!(
@@ -831,7 +835,7 @@ async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
 #[test]
 fn restore_rejects_oversized_pages_before_advancing_the_cursor() {
     for (cap, size) in [
-        (crate::directory::DEFAULT_ROUTERS as usize, PAGE),
+        (crate::directory::tests::DEFAULT_ROUTERS, PAGE),
         (history::LIMIT, HISTORY_PAGE),
     ] {
         let mut cursor = Cursor::new(cap, size);
@@ -847,7 +851,7 @@ fn restore_rejects_oversized_pages_before_advancing_the_cursor() {
 }
 
 #[tokio::test]
-async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
+async fn restore_pages_validate_metadata_and_delete_the_rows_left_out() {
     let mut lab = Lab::new();
     let mut run = lab.start(false).await.unwrap();
     for _ in 0..=HISTORY_PAGE {
@@ -864,7 +868,7 @@ async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
     }
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     drop(run);
-    lab.dir.clear();
+    lab.reopen();
     {
         let mut db = lab.db.0.lock().unwrap();
         let mut peers = db.routers.values_mut();
@@ -889,34 +893,13 @@ async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
     run.restore(&mut lab.dir, &lab.env).await.unwrap();
     assert_eq!(lab.dir.len(), HISTORY_PAGE - 1);
     lab.sim.advance(SAVE_INTERVAL);
-    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
-    {
-        let db = lab.db.0.lock().unwrap();
-        assert_eq!((db.router_pages, db.history_pages), (5, 2));
-        assert_eq!(db.routers.len(), HISTORY_PAGE - 1);
-        // The profiles of the three routers left out go with them; the
-        // unreadable profile is one of theirs.
-        assert_eq!(db.history.len(), HISTORY_PAGE - 2);
-    }
-    run.observe(
-        &mut lab.dir,
-        hash,
-        UnixSeconds(NOW),
-        Outcome::Built { ms: 2 },
-    )
-    .unwrap();
-    run.clear(&mut lab.dir, Clear::Routers).await.unwrap();
-    assert!(lab.dir.is_empty());
-    assert!(lab.dir.profile(&hash, UnixSeconds(NOW)).is_none());
-    let peer = lab.peer();
-    let kept = peer.hash();
-    lab.dir.direct(peer).unwrap();
-    run.clear(&mut lab.dir, Clear::History).await.unwrap();
-    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    run.checkpoint(&mut lab.dir, &lab.env).await;
     let db = lab.db.0.lock().unwrap();
-    assert!(db.history.is_empty());
-    assert_eq!(db.routers.len(), 1);
-    assert!(db.routers.contains_key(&kept));
+    assert_eq!((db.router_pages, db.history_pages), (5, 2));
+    assert_eq!(db.routers.len(), HISTORY_PAGE - 1);
+    // The profiles of the three routers left out go with them; the
+    // unreadable profile is one of theirs.
+    assert_eq!(db.history.len(), HISTORY_PAGE - 2);
 }
 
 #[test]
@@ -939,6 +922,9 @@ mod driver;
 #[tokio::test]
 async fn an_evicted_record_is_read_back_by_key_and_verified() {
     let mut lab = Lab::new();
+    // Records in the reseed's reserve are never evicted; this directory has
+    // none.
+    lab.dir = Directory::new(lab.recovery.0.budget.clone()).unwrap();
     let mut run = lab.start(false).await.unwrap();
     let hashes: Vec<_> = (0..3)
         .map(|_| {

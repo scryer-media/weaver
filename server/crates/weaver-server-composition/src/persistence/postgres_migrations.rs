@@ -566,6 +566,44 @@ mod tests {
         .await;
     }
 
+    // 0201: a source that is a path on the server leaves.
+    #[tokio::test]
+    async fn postgres_0201_drops_a_server_path_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_source_kinds_v201::{a_path, a_path_is_gone};
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 200, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(a_path()))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            a_path_is_gone(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0201: an uploaded file keeps its source and its bytes.
+    #[tokio::test]
+    async fn postgres_0201_keeps_an_upload_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_source_kinds_v201::{an_upload, an_upload_is_kept};
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 200, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(an_upload("'\\x010203'::bytea")))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            an_upload_is_kept(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

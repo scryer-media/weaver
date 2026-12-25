@@ -109,7 +109,6 @@ fn private_native_origin() {
                 ipv4: Some(FamilyCaps {
                     udp_payload_max: None,
                     inbound: None,
-                    ..Default::default()
                 }),
                 ipv6: None,
             });
@@ -163,7 +162,12 @@ fn private_native_origin() {
                 client.set_nodelay(true).unwrap();
                 assert_eq!(client.read_u8().await.unwrap(), b'+');
                 let stream = address
-                    .connect_hash(hash, 0, weaver_i2p_proto::session::Caller::SHARED)
+                    .connect_first(
+                        hash,
+                        0,
+                        weaver_i2p_proto::session::Caller::SHARED,
+                        weaver_i2p_proto::session::FirstBytes::NONE,
+                    )
                     .await
                     .unwrap()
                     .stream;

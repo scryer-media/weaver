@@ -1101,8 +1101,8 @@ async fn built_in_inherited_limits_follow_edits_and_recover() {
 #[cfg(all(feature = "test-support", target_pointer_width = "64"))]
 #[tokio::test]
 async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
-    use i2p_fixture::{Reason, RouterStore, SourceId, State};
-    use weaver_server_db::persistence::i2p::{Bootstrap, Settings, Source, SourceKind};
+    use i2p_fixture::{Reason, RouterStore, SourceId, State, UnixSeconds};
+    use weaver_server_db::persistence::i2p::{Bootstrap, Settings, Signer, Source, SourceKind};
     use weaver_tunnel::i2p::SessionState;
 
     let (_db, runtime) = local_router();
@@ -1135,17 +1135,25 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
     );
     runtime.interrupt_i2p_transport().await;
 
-    let file = tempfile::NamedTempFile::new().unwrap();
+    // An upload no signer signed: the router starts with it and adds nothing.
+    let upload = b"not a starter file".to_vec();
     let bootstrap = Bootstrap {
         sources: vec![Source {
-            id: SourceId(1),
-            kind: SourceKind::File,
-            location: file.path().to_str().unwrap().into(),
+            id: SourceId(0),
+            kind: SourceKind::Upload,
+            location: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&upload)),
             operator: None,
         }],
-        ..Default::default()
+        signers: vec![Signer {
+            name: "fixture".into(),
+            modulus: [129; 512],
+            added_at: UnixSeconds(1),
+        }],
     };
-    store.replace_bootstrap(&bootstrap).await.unwrap();
+    store
+        .accept_with_upload(&bootstrap, Vec::new(), Some(upload.clone()))
+        .await
+        .unwrap();
     // Whether the running router's names hold `host`.
     let known = |host: &str| runtime.i2p_knows(host);
     let opening = || async {
@@ -1169,7 +1177,10 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
     assert!(!known("Tracker.i2p"));
     for adding in [true, false] {
         let change = if adding {
-            store.set_name(&entry).await.unwrap()
+            store
+                .set_name(entry.clone().check().unwrap())
+                .await
+                .unwrap()
         } else {
             store.remove_name(&entry.name).await.unwrap()
         };
@@ -1200,10 +1211,12 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
                 )
                 .unwrap(),
             }
+            .check()
+            .unwrap()
         })
         .collect();
     let weaver_server_db::persistence::i2p::ListChange::Names(edits) = store
-        .accept_with_upload(&bootstrap, names, None)
+        .accept_with_upload(&bootstrap, names, Some(upload))
         .await
         .unwrap()
     else {

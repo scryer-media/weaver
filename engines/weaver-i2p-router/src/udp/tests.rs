@@ -7,10 +7,10 @@
 use super::*;
 use crate::{
     AddressSource, BoxFuture, Capabilities, FamilyCaps, Listener, MayOpen, ROUTER_INFO_MAX,
-    RouteFault, RouteKey, Routed, RouterNet, Stream,
+    RouteFault, RouteKey, Routed, RouterHash, RouterNet, Stream,
     budget::Budget,
     directory::Verified,
-    recovery::test_identity,
+    recovery::tests::test_identity,
     sim::{SimEnv, SimNet, Simulation},
     tcp::{Limits, record::I2P},
 };
@@ -33,6 +33,39 @@ use weaver_i2p_proto::{
 
 const KEY: RouteKey = RouteKey([42; 32]);
 
+impl Link {
+    fn queue(&mut self, env: &impl Env, bytes: Bytes) -> Result<()> {
+        self.queue_frame(env, &bytes, crate::relay::Priority::Own, None)
+    }
+}
+
+impl crate::tunnels::sealed::Authenticated for Link {}
+
+/// A link that carries tunnel traffic itself, with no router driver.
+impl crate::tunnels::Transport for Link {
+    fn generation(&self) -> crate::Generation {
+        self.generation()
+    }
+    fn peer(&self) -> RouterHash {
+        self.peer()
+    }
+    fn enqueue(
+        &mut self,
+        env: &impl Env,
+        wire: Vec<u8>,
+    ) -> std::result::Result<(), crate::tunnels::Error> {
+        self.enqueue_shared(env, &wire.into())
+    }
+    fn enqueue_shared(
+        &mut self,
+        env: &impl Env,
+        wire: &Bytes,
+    ) -> std::result::Result<(), crate::tunnels::Error> {
+        self.queue(env, wire.clone())
+            .map_err(|_| crate::tunnels::Error::Full)
+    }
+}
+
 fn world() -> Simulation {
     Simulation::new(UNIX_EPOCH + Duration::from_secs(1_750_000_000))
 }
@@ -45,7 +78,6 @@ fn caps(addr: SocketAddr, max: u16, inbound: bool) -> FamilyCaps {
     FamilyCaps {
         udp_payload_max: Some(max),
         inbound: inbound.then_some((addr, AddressSource::Forwarded)),
-        ..Default::default()
     }
 }
 
@@ -293,6 +325,20 @@ impl Node {
     }
 }
 
+impl Socket {
+    /// Receives one batch and hands it to `accept` as the hub does.
+    pub(crate) async fn receive(
+        &mut self,
+        env: &impl Env,
+        accept: impl FnMut(SocketAddr, &mut [u8], &Gates<'_>) -> Option<Gate>,
+    ) -> Result<usize> {
+        let Ready::Received(count) = self.drive(env, &[], true).await? else {
+            return Err(Error::Packet);
+        };
+        Ok(self.deliver(count, env.now(), accept))
+    }
+}
+
 struct Peer {
     hub: Hub,
     env: SimEnv,
@@ -343,7 +389,7 @@ async fn a_data_packet_delivered_twice_reaches_the_peer_once() {
     let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
     let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     a.hub.flush(&mut a.env).await.unwrap();
     let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     let first = message(&a.env, 1);
@@ -385,9 +431,9 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
     let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
     let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
     b.hub.allow_incoming(true);
-    let opening = a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let opening = a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     assert!(matches!(
-        a.hub.connect(&mut a.env, &b.info, None).await,
+        a.hub.start_connect(&mut a.env, &b.info, None),
         Err(Error::Full)
     ));
     a.net.net.next_packet(None);
@@ -471,7 +517,7 @@ async fn unauthenticated_datagrams_leave_an_outbound_handshake_waiting() {
     // Each Retry and SessionCreated reaches the initiator first as a copy
     // with a corrupted header, from the responder's own endpoint.
     b.net.fault.forge.store(true, Ordering::Relaxed);
-    let opening = a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let opening = a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     assert_eq!(left, opening);
     assert_eq!(a.hub.id(b.info.hash()), Some(left));
@@ -484,7 +530,7 @@ async fn a_received_termination_is_answered_with_termination_received() {
     let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
     let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     b.hub
         .control(
@@ -523,7 +569,7 @@ async fn routers_at_the_smallest_ip_mtu_complete_a_handshake_and_publish_it() {
     assert_eq!(published.limit.mtu(), 1280);
     assert_eq!(published.target.version, 3);
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((left, _), (right, peer)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     assert_eq!(peer.unwrap().hash(), a.info.hash());
     let bytes = message(&b.env, 7);
@@ -562,7 +608,7 @@ async fn a_new_token_in_session_created_is_held_for_the_next_session() {
             .unwrap();
         got
     }
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let script = async {
         let wire = read(&mut socket, &b.env).await;
         let initial = hs::Initial::parse(&wire, &target).unwrap();
@@ -582,7 +628,7 @@ async fn a_new_token_in_session_created_is_held_for_the_next_session() {
             .unwrap();
         let wire = read(&mut socket, &b.env).await;
         let initial = hs::Initial::parse(&wire, &target).unwrap();
-        let (reply, _) = initial.accept(&b.keys.0, 77, u64::from(sec())).unwrap();
+        let reply = initial.accept(&b.keys.0, 77, u64::from(sec())).unwrap();
         let body = packet::encode(&[
             Block::DateTime(sec()),
             Block::Address(address(1)),
@@ -621,7 +667,7 @@ async fn a_new_token_from_the_last_session_skips_the_token_request() {
     let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
     let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     // b's New Token reaches a ahead of b's message.
     let bytes = message(&b.env, 5);
@@ -641,7 +687,7 @@ async fn a_new_token_from_the_last_session_skips_the_token_request() {
         b.hub.next(&mut b.env).await,
         Ok(Event::Ended { .. })
     ));
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     a.hub.flush(&mut a.env).await.unwrap();
     // The first datagram is a Session Request that b admits for key
     // agreement: no Token Request, no Retry.
@@ -658,7 +704,7 @@ async fn handshake_input_has_its_own_meter_and_never_spends_the_session_meter() 
     let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
     let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     // One datagram per message, so a's window never waits on an ACK.
     let small = |env: &SimEnv, id: u32| -> Bytes {
@@ -748,7 +794,7 @@ async fn shutdown_tells_every_peer_the_router_stopped() {
     let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
     let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     a.hub.shutdown(&a.env).await.unwrap();
     assert!(
@@ -765,14 +811,13 @@ async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traf
     let mut a = Node::new(&sim, 1, 1280, false).await.open().await;
     let mut b = Node::new(&sim, 2, 1280, false).await.open().await;
     assert!(matches!(
-        a.hub.connect(&mut a.env, &b.info, None).await,
+        a.hub.start_connect(&mut a.env, &b.info, None),
         Err(Error::Endpoint(crate::udp::Unusable::Absent))
     ));
     b.hub.grant(&b.env, address(1), 77).unwrap();
     let opening = a
         .hub
-        .connect(&mut a.env, &b.info, Some((address(2), 77)))
-        .await
+        .start_connect(&mut a.env, &b.info, Some((address(2), 77)))
         .unwrap();
     let ((left, _), (right, peer)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     assert_eq!(left, opening);
@@ -827,10 +872,10 @@ async fn a_datagram_too_large_for_its_path_lowers_that_link_and_keeps_the_socket
     let mut c = Node::new(&sim, 3, 1472, true).await.open().await;
     b.hub.allow_incoming(true);
     c.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     a.hub.flush(&mut a.env).await.unwrap();
     let ((to_b, _), (from_a, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
-    a.hub.connect(&mut a.env, &c.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &c.info, None).unwrap();
     a.hub.flush(&mut a.env).await.unwrap();
     let ((to_c, _), (at_c, _)) = tokio::try_join!(a.connected(), c.connected()).unwrap();
     let full = a.hub.link(to_b).unwrap().limit();
@@ -891,10 +936,10 @@ async fn each_queued_datagram_names_the_link_it_was_sealed_for() {
     let d = Node::new(&sim, 4, 1472, true).await.open().await;
     b.hub.allow_incoming(true);
     c.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     a.hub.flush(&mut a.env).await.unwrap();
     let ((to_b, _), _) = tokio::try_join!(a.connected(), b.connected()).unwrap();
-    a.hub.connect(&mut a.env, &c.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &c.info, None).unwrap();
     a.hub.flush(&mut a.env).await.unwrap();
     let ((to_c, _), _) = tokio::try_join!(a.connected(), c.connected()).unwrap();
     for (id, n) in [(to_b, 1), (to_c, 2)] {
@@ -904,7 +949,7 @@ async fn each_queued_datagram_names_the_link_it_was_sealed_for() {
             .queue(&a.env, message(&a.env, n))
             .unwrap();
     }
-    a.hub.connect(&mut a.env, &d.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &d.info, None).unwrap();
     let queued = a.hub.queued(&mut a.env);
     let named = |to: SocketAddr| -> Vec<_> {
         queued
@@ -998,7 +1043,6 @@ async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revoca
             .unwrap(),
         1
     );
-    assert_eq!(receiver.discarded_bytes(), 40);
     assert_eq!(b.tcp.shared.metrics.discarded(), 40);
     assert_eq!(b.tcp.accepted_bytes(), 1280);
     struct Signal(AtomicBool);
@@ -1104,8 +1148,7 @@ async fn repeated_challenges_from_one_prefix_leave_room_for_another_without_ampl
         .await;
     let id = fresh
         .hub
-        .connect(&mut fresh.env, &listener.info, None)
-        .await
+        .start_connect(&mut fresh.env, &listener.info, None)
         .unwrap();
     let ((opened, _), (_, peer)) =
         tokio::try_join!(fresh.connected(), listener.connected()).unwrap();
@@ -1234,7 +1277,7 @@ async fn a_new_token_admits_once_and_only_from_the_address_it_was_sent_to() {
     let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
     let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     tokio::try_join!(a.connected(), b.connected()).unwrap();
     b.hub.flush(&mut b.env).await.unwrap();
     let token = b.hub.session_token(address(1)).unwrap();
@@ -1468,8 +1511,7 @@ async fn a_spoofed_retry_flood_neither_starves_a_newcomer_nor_resets_a_victim_pr
         .await;
     let id = fresh
         .hub
-        .connect(&mut fresh.env, &listener.info, None)
-        .await
+        .start_connect(&mut fresh.env, &listener.info, None)
         .unwrap();
     let ((opened, _), (_, peer)) =
         tokio::try_join!(fresh.connected(), listener.connected()).unwrap();
@@ -1540,8 +1582,7 @@ async fn a_newcomer_holding_an_issued_token_is_answered_while_spoofed_token_requ
         // tokenless lane's burst, arrive first.
         let flood = spoofed_token_requests(&sim, &b.info, 16, 7).await;
         a.hub
-            .connect(&mut a.env, &b.info, Some((address(2), token)))
-            .await
+            .start_connect(&mut a.env, &b.info, Some((address(2), token)))
             .unwrap();
         a.hub.flush(&mut a.env).await.unwrap();
         let dropped = b.hub.discarded_bytes();
@@ -1818,7 +1859,7 @@ async fn malformed_packets_and_an_abandoned_challenge_do_not_exclude_a_fresh_dia
     )
     .unwrap();
     a.hub.probe(address(2), old.into()).unwrap();
-    let id = a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let id = a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((opened, _), (_, peer)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     assert_eq!(opened, id);
     assert_eq!(peer.unwrap().hash(), a.info.hash());
@@ -1832,7 +1873,7 @@ async fn cancelled_queued_verification_resumes_while_established_links_make_prog
     let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
     let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((sender, _), (receiver, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     // Take the New Token a sends once its session is installed, so the
     // next datagram b reads is c's request.
@@ -1846,8 +1887,7 @@ async fn cancelled_queued_verification_resumes_while_established_links_make_prog
     b.message(receiver, &first).await;
     b.hub.grant(&b.env, address(3), 77).unwrap();
     c.hub
-        .connect(&mut c.env, &b.info, Some((address(2), 77)))
-        .await
+        .start_connect(&mut c.env, &b.info, Some((address(2), 77)))
         .unwrap();
     let budget = b.hub.link(receiver).unwrap().shared.budget.clone();
     let class = Class::Control;
@@ -1872,10 +1912,7 @@ async fn cancelled_queued_verification_resumes_while_established_links_make_prog
     // left, so the class is full.
     let rest = budget.charge(class, budget.free(class)).unwrap();
     assert_eq!(budget.used(class), budget.limit(class));
-    assert!(matches!(
-        b.hub.worker(|| Ok(())).await,
-        Err(Error::Budget(_))
-    ));
+    assert!(budget.charge(class, 1).is_err());
     let bytes = message(&a.env, 91);
     a.hub
         .writable(sender)
@@ -1907,8 +1944,7 @@ async fn incoming_half_full_leaves_capacity_for_an_outbound_handshake() {
         let mut client = Node::new(&sim, host, 1360, false).await.open().await;
         client
             .hub
-            .connect(&mut client.env, &hub.info, None)
-            .await
+            .start_connect(&mut client.env, &hub.info, None)
             .unwrap();
         let (_, (_, peer)) = tokio::try_join!(client.connected(), hub.connected()).unwrap();
         assert_eq!(peer.unwrap().hash(), client.info.hash());
@@ -1918,8 +1954,7 @@ async fn incoming_half_full_leaves_capacity_for_an_outbound_handshake() {
     exit.hub.allow_incoming(true);
     let opening = hub
         .hub
-        .connect(&mut hub.env, &exit.info, None)
-        .await
+        .start_connect(&mut hub.env, &exit.info, None)
         .unwrap();
     let ((id, peer), _) = tokio::try_join!(hub.connected(), exit.connected()).unwrap();
     assert_eq!(id, opening);
@@ -1936,12 +1971,11 @@ async fn authenticated_rebind_replaces_old_endpoint_then_idles_out() {
     assert_eq!(a.info.hash(), moved.info.hash());
     moved.env = sim.env(55);
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let (_, (old, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     moved
         .hub
-        .connect(&mut moved.env, &b.info, None)
-        .await
+        .start_connect(&mut moved.env, &b.info, None)
         .unwrap();
     let (_, (new, _)) = tokio::try_join!(moved.connected(), async {
         assert!(matches!(b.hub.next(&mut b.env).await,
@@ -1977,7 +2011,7 @@ async fn authenticated_migration_requires_path_echo_and_lowers_pmtu_until_valida
     let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
     let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
     b.hub.allow_incoming(true);
-    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.start_connect(&mut a.env, &b.info, None).unwrap();
     let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
     b.net.fault.rebind.store(true, Ordering::Relaxed);
     a.hub

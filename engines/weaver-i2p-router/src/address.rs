@@ -466,12 +466,8 @@ impl AddressHandle {
             value=rx=>{self.check()?;value.map_err(|_|Error::Down)?},
         }
     }
-    pub async fn connect_hash(&self, peer: DestHash, port: u16, caller: Caller) -> Result<Opened> {
-        self.connect_first(peer, port, caller, FirstBytes::NONE)
-            .await
-    }
-    /// As [`Self::connect_hash`], with `first` in the stream's SYN, so the
-    /// peer has it before anything the stream sends after.
+    /// Opens a stream to `peer`, with `first` in its SYN, so the peer has it
+    /// before anything the stream sends after.
     pub async fn connect_first(
         &self,
         peer: DestHash,

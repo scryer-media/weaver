@@ -55,9 +55,6 @@ impl Drop for Flow {
         // of the stream invalidates all of its queued first transmissions.
         self.retired
             .store(true, std::sync::atomic::Ordering::Release);
-        if let Some(limits) = &mut self.limits {
-            limits.end(self.tx.limits_view(limits.last()));
-        }
     }
 }
 
@@ -66,12 +63,9 @@ impl Flow {
     /// one ends.
     pub(super) fn limit(
         &mut self,
-        state: limits::Limit,
+        state: crate::events::SendLimit,
         now: Instant,
-    ) -> Option<(limits::Limit, std::time::Duration)> {
-        if let Some(limits) = &mut self.limits {
-            limits.set(state, now);
-        }
+    ) -> Option<(crate::events::SendLimit, std::time::Duration)> {
         match self.held {
             Some((current, _)) if current == state => None,
             previous => {

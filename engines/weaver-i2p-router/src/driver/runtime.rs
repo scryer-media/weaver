@@ -50,8 +50,8 @@ impl Update {
     fn applied(self, owner: &mut Router, status: &watch::Sender<Diagnostics>) {
         // Idle and blocked routers have no periodic report. Publish the
         // effective settings before acknowledging the update in every state.
-        if owner.settings != Some(self.settings) {
-            owner.settings = Some(self.settings);
+        if owner.settings != self.settings {
+            owner.settings = self.settings;
             status.send_modify(|report| report.settings = self.settings);
         }
         let _ = self.done.send(());
@@ -147,8 +147,8 @@ fn rebind_listener<F: Future<Output = ()> + Send + 'static>(
         let mut delay = Duration::from_secs(1);
         loop {
             wait_retry(delay).await;
-            if let Ok(incoming) = tcp.listen().await {
-                return Arc::from(incoming.listener);
+            if let Ok(listener) = tcp.listen().await {
+                return Arc::from(listener);
             }
             delay = (delay * 2).min(Duration::from_secs(30));
         }
@@ -162,7 +162,7 @@ impl StateLoop {
         hubs: &'a mut [Option<network::Network>; 2],
         now: Instant,
     ) -> Option<&'a mut network::Network> {
-        let family = active.owner.settings?.relay?.family;
+        let family = active.owner.settings.relay?.family;
         let net = hubs[usize::from(family == Family::V6)].as_mut();
         let reachable = active.listener.is_some() && net.as_ref().is_some_and(|n| n.reachable(now));
         if !reachable {
@@ -258,11 +258,6 @@ impl StateLoop {
 }
 
 impl Active<'_> {
-    #[cfg(test)]
-    pub(crate) fn next_maintenance(&self) -> Option<Instant> {
-        self.maintenance_deadline(true)
-    }
-
     fn maintenance_deadline(&self, include_save: bool) -> Option<Instant> {
         if check(&self.caps, self.generation).is_err() || self.relay.stopped() {
             return None;
@@ -306,12 +301,6 @@ impl Active<'_> {
         for net in hubs.iter_mut().flatten() {
             net.hub.refresh(signed.clone());
         }
-    }
-
-    /// What a turn does first: the hidden record's signing, when due.
-    #[cfg(test)]
-    pub(crate) async fn turn_signs_hidden(&mut self, env: &impl Env, now: Instant) {
-        self.refresh_hidden(env, &mut [None, None], now).await;
     }
 
     pub(crate) fn timer_woke(&mut self) {
@@ -427,20 +416,6 @@ impl Active<'_> {
                 _ = caps.changed() => {}
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn drive<E: Env + Clone + Sync>(
-        &mut self,
-        env: &mut E,
-        requests: Requests,
-        signers: Vec<Signer>,
-        stop: watch::Receiver<bool>,
-        status: &watch::Sender<Diagnostics>,
-    ) -> Result<()> {
-        let (_updates, changes) = tokio::sync::mpsc::channel(1);
-        self.drive_with_updates(env, requests, signers, stop, status, changes)
-            .await
     }
 
     async fn drive_with_updates<E: Env + Clone + Sync>(
@@ -559,7 +534,7 @@ impl Active<'_> {
             state.turn.spend(env, 1).await;
             if !self
                 .relay
-                .send_lane(env, &mut port, Some(priority))
+                .send_lane(env, &mut port, priority)
                 .unwrap_or(false)
             {
                 break;
@@ -578,7 +553,7 @@ impl Active<'_> {
     ) -> Result<()> {
         let signers = Arc::new(signers);
         let mut state = StateLoop::new(env.now());
-        let no_sources = self.owner.settings.is_some() && self.owner.port.sources().is_empty();
+        let no_sources = self.owner.port.sources().is_empty();
         if no_sources && self.needs_seed() {
             return self
                 .blocked(requests, save.take(), stop, status, changes)

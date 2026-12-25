@@ -41,6 +41,10 @@ impl Transport for Peer {
         self.wire = wire;
         Ok(())
     }
+
+    fn enqueue_shared(&mut self, env: &impl Env, wire: &Bytes) -> Result<()> {
+        self.enqueue(env, wire.to_vec())
+    }
 }
 
 impl Peer {
@@ -78,7 +82,7 @@ impl Peer {
         let request = Message::parse(Header::Short, &self.wire, 2048).unwrap();
         let output = participate::Request::open(&request, self.peer(), &self.key, NOW)
             .unwrap()
-            .respond(build::Code::from_wire(code), &[23; 199], NOW)
+            .respond_with_bandwidth(build::Code::from_wire(code), &[23; 199], NOW, 0)
             .unwrap();
         Message {
             kind: output.kind,

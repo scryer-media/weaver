@@ -3,9 +3,83 @@
 
 use super::*;
 use crate::driver::metrics::{DropReason, Drops, EXPIRY_SLOTS, FirstFragment, FragmentExpiries};
+use crate::relay::data::replay::Keyed;
+use std::time::UNIX_EPOCH;
 use tunnel::Fragment;
 
 mod metrics;
+
+impl TunnelId {
+    pub(crate) fn fixture(id: u32) -> Self {
+        Self(NonZeroU32::new(id).unwrap())
+    }
+}
+
+impl Pool {
+    pub(crate) fn active_count(&self) -> usize {
+        self.active.len()
+    }
+
+    fn dropped_messages(&self) -> u64 {
+        self.drops().total()
+    }
+
+    pub(crate) fn expire(&mut self, now: Instant) {
+        self.expire_observed(now, |_| {}, |_| {});
+    }
+
+    // Single-link fixtures establish their tunnels without a router driver.
+    pub(crate) fn build(
+        &mut self,
+        env: &mut impl Env,
+        owner: Owner,
+        peers: &[&Verified],
+        via: Option<TunnelId>,
+        link: &mut impl Transport,
+    ) -> Result<TunnelId> {
+        let route = via.map_or(BuildRoute::Fixture, BuildRoute::Outbound);
+        self.build_routed(env, owner, peers, route, link)
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        env: &impl Env,
+        link: &impl Transport,
+        via: Option<TunnelId>,
+        reply: &Message<'_>,
+    ) -> Result<TunnelId> {
+        self.finish_observed(env, link, via, reply, |_, _, _| {})
+    }
+
+    pub(crate) fn receive(
+        &mut self,
+        env: &impl Env,
+        replay: Keyed<'_>,
+        link: &impl Transport,
+        packet: &mut [u8; 1028],
+        mut deliver: impl FnMut(Owner, TunnelId, Message<'_>),
+    ) -> Result<()> {
+        self.receive_with(env, replay, link, packet, |_, owner, id, item, _| {
+            deliver(owner, id, item)
+        })
+    }
+}
+
+impl reassembly::Reassembly {
+    fn accept(
+        &mut self,
+        budget: &Budget,
+        tunnel: TunnelId,
+        now: Instant,
+        fragment: Fragment<'_>,
+        deliver: &mut impl FnMut(&[u8]),
+    ) -> Result<()> {
+        if let Some(item) = self.assemble(budget, tunnel, 0, now, fragment)? {
+            deliver(&item.wire);
+        }
+        Ok(())
+    }
+}
 
 fn pool() -> Pool {
     Pool::new(

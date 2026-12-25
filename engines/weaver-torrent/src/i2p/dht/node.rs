@@ -85,8 +85,6 @@ use crate::network::DestHash;
 use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
 use super::codec::{self, Answer, Ask, Body, Query, Response, Tid};
-#[cfg(test)]
-use super::counters::Stats;
 use super::counters::{Counters, Dropped, Method};
 use super::draw::{self, Undrawn};
 use super::id::{CompactNode, ID_LEN, NodeId, QueryPort};
@@ -95,7 +93,7 @@ use super::saved::{I2pDhtNodeStore, Keeping, Loaded, NodeStoreFault, SAVE_EVERY}
 use super::store::{PeerStore, Stored};
 use super::table::{self, K, RoutingTable, shrink_map, shrink_vec};
 use super::tokens::Tokens;
-use super::wire::{Carry, DhtPorts, Inbound};
+use super::wire::{Carry, Inbound, LegPorts};
 
 /// The torrents a node is sized for: each torrent's walk begins within
 /// [`AGAIN`] of its last ending with all of them waiting at once.
@@ -363,15 +361,6 @@ impl NodeHandle {
         }
     }
 
-    /// The bytes the node's state holds, read on its turn: after every
-    /// command sent before, and every datagram whose answer came before.
-    #[cfg(test)]
-    pub(crate) async fn held(&self) -> usize {
-        let (tx, rx) = oneshot::channel();
-        self.commands.send(Command::Held(tx)).await.unwrap();
-        rx.await.unwrap()
-    }
-
     /// The torrent of `info_hash` stopped: our own entry for it is dropped
     /// from the node's store before the node next answers anyone, as
     /// i2psnark's `DHTTracker.unannounce` drops it (DHTTracker.java:96-101).
@@ -388,30 +377,6 @@ impl NodeHandle {
     /// What the node counted since it started.
     pub(crate) fn counted(&self) -> crate::session_stats::i2p_dht::I2pDhtSnapshot {
         self.counters.snapshot()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stats(&self) -> Stats {
-        self.counters.snapshot()
-    }
-
-    /// The node's counts once `done` holds of them.
-    #[cfg(test)]
-    pub(crate) async fn until(&self, done: impl Fn(&Stats) -> bool) -> Stats {
-        let mut changed = self.counters.subscribe();
-        loop {
-            let stats = self.stats();
-            if done(&stats) {
-                return stats;
-            }
-            changed.changed().await.unwrap();
-        }
-    }
-
-    /// Runs the explore due next at once rather than at its time.
-    #[cfg(test)]
-    pub(crate) async fn explore(&self) {
-        self.commands.send(Command::Explore).await.unwrap();
     }
 
     /// The node's query port.
@@ -438,19 +403,9 @@ pub(crate) struct Keep {
     pub tasks: TaskTracker,
 }
 
-/// Starts a node as `own` on `ports`.
-pub(crate) fn start(
-    ports: Box<dyn DhtPorts>,
-    own: CompactNode,
-    random: Random,
-    keep: Option<Keep>,
-) -> NodeHandle {
-    start_paced(ports, own, random, Pace::SIZED, keep)
-}
-
 /// Starts a node as `own` on `ports`, its walks beginning at `pace`.
-pub(crate) fn start_paced(
-    ports: Box<dyn DhtPorts>,
+pub(crate) fn start(
+    ports: LegPorts,
     own: CompactNode,
     random: Random,
     pace: Pace,
@@ -460,7 +415,7 @@ pub(crate) fn start_paced(
         .as_ref()
         .map_or_else(CancellationToken::new, |keep| keep.swarm.child_token());
     let counters = Arc::new(Counters::default());
-    let ports: Arc<dyn DhtPorts> = Arc::from(ports);
+    let ports = Arc::new(ports);
     let (inbound_tx, inbound) = mpsc::channel(BACKLOG);
     let (commands_tx, commands) = mpsc::channel(COMMANDS);
     let queue = Arc::new(Queue::default());
@@ -470,7 +425,7 @@ pub(crate) fn start_paced(
             debug_span!("i2p_dht_read"),
             "i2p_dht_read",
             stop.clone(),
-            async move { read(&*ports, &inbound_tx, &counters).await },
+            async move { read(&ports, &inbound_tx, &counters).await },
         );
     }
     let now = Instant::now();
@@ -544,7 +499,7 @@ pub(crate) fn start_paced(
 }
 
 async fn read(
-    ports: &dyn DhtPorts,
+    ports: &LegPorts,
     inbound: &mpsc::Sender<Inbound>,
     counters: &Counters,
 ) -> Result<(), DialError> {
@@ -669,7 +624,7 @@ impl Walk {
 
 struct Node {
     own: CompactNode,
-    ports: Arc<dyn DhtPorts>,
+    ports: Arc<LegPorts>,
     random: Random,
     counters: Arc<Counters>,
     table: RoutingTable,
@@ -763,7 +718,7 @@ impl Node {
     /// Keeps our own entry of `info_hash`, as `by` announced it.
     fn own_entry(&mut self, info_hash: Id20, by: Announcer, seed: bool, now: Instant) {
         match self.store.announce(info_hash, self.own.hash, seed, now) {
-            Stored::Added | Stored::Renewed => {
+            Stored::Kept => {
                 self.announced.insert(info_hash, by);
             }
             Stored::Full => {}
@@ -787,42 +742,6 @@ impl Node {
                 self.store.remove(&info_hash, &self.own.hash);
             }
         }
-    }
-
-    /// The bytes the node's state holds beyond its own struct, counted as
-    /// capacity (or entries, for the ordered maps) times entry size.
-    #[cfg(test)]
-    fn held_bytes(&self) -> usize {
-        use std::mem::size_of;
-        let walks: usize = self
-            .walks
-            .values()
-            .map(|walk| {
-                walk.candidates.len() * size_of::<([u8; ID_LEN], CompactNode)>()
-                    + walk.asked.capacity() * size_of::<NodeId>()
-                    + walk
-                        .heard
-                        .values()
-                        .map(|(_, token)| {
-                            size_of::<([u8; ID_LEN], (CompactNode, Option<Vec<u8>>))>()
-                                + token.as_ref().map_or(0, Vec::capacity)
-                        })
-                        .sum::<usize>()
-                    + walk.peers.capacity() * size_of::<DestHash>()
-            })
-            .sum();
-        self.table.held_bytes()
-            + self.tokens.held_bytes()
-            + self.store.held_bytes()
-            + self.announced.capacity() * size_of::<(Id20, Announcer)>()
-            + self.limiter.held_bytes()
-            + self.pending.capacity() * size_of::<(Tid, Pending)>()
-            + self.deadlines.len() * size_of::<(Instant, Tid)>()
-            + self.queue.waiting.lock().lookups.len() * size_of::<(u64, Lookup)>()
-            + self.walks.capacity() * size_of::<(u64, Walk)>()
-            + self.unsent.len() * size_of::<(Instant, u64)>()
-            + walks
-            + self.explores.capacity() * ID_LEN
     }
 
     fn wake(&self) -> Instant {
@@ -1161,7 +1080,7 @@ impl Node {
                 return;
             };
             match sent {
-                Ok(_) => {
+                Ok(()) => {
                     walk.asked.insert(node.id);
                     walk.queries += 1;
                     walk.waiting = true;
@@ -1275,7 +1194,7 @@ impl Node {
         ask: &Ask<'_>,
         wait: Duration,
         now: Instant,
-    ) -> Result<Tid, NotSent> {
+    ) -> Result<(), NotSent> {
         if self.pending.len() >= self.starts.pace.pending {
             return Err(NotSent::Full);
         }
@@ -1308,7 +1227,7 @@ impl Node {
             },
         );
         self.deadlines.insert((deadline, tid));
-        Ok(tid)
+        Ok(())
     }
 
     /// A transaction id no query waiting holds.
@@ -1360,41 +1279,31 @@ impl Node {
         query: Query<'_>,
         now: Instant,
     ) {
-        if let Query::AnnouncePeer {
-            info_hash,
-            token,
-            seed,
-        } = query
-        {
-            // Raw: the token names the node, its port and its destination.
-            let Some(node) = self.tokens.redeem(token, &from, now) else {
-                return self.counters.dropped(Dropped::UnknownToken);
-            };
-            self.counters.asked(Method::AnnouncePeer);
-            self.store.announce(info_hash, node.hash, seed, now);
-            return self.reply(&node, tid, &Answer::Pong, now);
-        }
-        // A query is a Datagram1, and that names its signer.
-        let (Some(port), Origin::Known(hash)) = (QueryPort::new(datagram.from_port), datagram.from)
-        else {
-            return self.counters.dropped(Dropped::Unbound);
-        };
-        let node = CompactNode {
-            id: from,
-            hash,
-            port,
-        };
-        if !from.binds(&node.hash, port) || node.hash == self.own.hash {
-            return self.counters.dropped(Dropped::Unbound);
-        }
-        self.table.heard(node, now);
-        self.counters.set_nodes(self.table.len());
         match query {
+            // Raw: the token names the node, its port and its destination.
+            Query::AnnouncePeer {
+                info_hash,
+                token,
+                seed,
+            } => {
+                let Some(node) = self.tokens.redeem(token, &from, now) else {
+                    return self.counters.dropped(Dropped::UnknownToken);
+                };
+                self.counters.asked(Method::AnnouncePeer);
+                self.store.announce(info_hash, node.hash, seed, now);
+                self.reply(&node, tid, &Answer::Pong, now);
+            }
             Query::Ping => {
+                let Some(node) = self.asker(datagram, from, now) else {
+                    return;
+                };
                 self.counters.asked(Method::Ping);
                 self.reply(&node, tid, &Answer::Pong, now);
             }
             Query::FindNode { target } => {
+                let Some(node) = self.asker(datagram, from, now) else {
+                    return;
+                };
                 self.counters.asked(Method::FindNode);
                 let nodes = self.table.closest(&target, K, Some(&node.id));
                 let answer = Answer::Nodes {
@@ -1404,6 +1313,9 @@ impl Node {
                 self.reply(&node, tid, &answer, now);
             }
             Query::GetPeers { info_hash, noseed } => {
+                let Some(node) = self.asker(datagram, from, now) else {
+                    return;
+                };
                 self.counters.asked(Method::GetPeers);
                 let token = match self.tokens.issue(node, now, &self.random) {
                     Ok(token) => token,
@@ -1435,8 +1347,32 @@ impl Node {
                     self.reply(&node, tid, &answer, now);
                 }
             }
-            Query::AnnouncePeer { .. } => {}
         }
+    }
+
+    /// The node a repliable query came from, now in the table; none, and
+    /// counted, where its id is not bound to the signer's destination and
+    /// port, or it is ours.
+    fn asker(&mut self, datagram: &Inbound, from: NodeId, now: Instant) -> Option<CompactNode> {
+        // A query is a Datagram1, and that names its signer.
+        let node = match (QueryPort::new(datagram.from_port), datagram.from) {
+            (Some(port), Origin::Known(hash)) => CompactNode {
+                id: from,
+                hash,
+                port,
+            },
+            _ => {
+                self.counters.dropped(Dropped::Unbound);
+                return None;
+            }
+        };
+        if !from.binds(&node.hash, node.port) || node.hash == self.own.hash {
+            self.counters.dropped(Dropped::Unbound);
+            return None;
+        }
+        self.table.heard(node, now);
+        self.counters.set_nodes(self.table.len());
+        Some(node)
     }
 
     /// Sends a reply raw to the port after `to`'s query port, within the

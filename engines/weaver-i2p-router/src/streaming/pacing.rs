@@ -14,8 +14,9 @@
 //! a hop keeps its estimate across a stream's move to another hop.
 
 use super::*;
-use crate::{DestHash, RouterHash, tunnels::TunnelId};
+use crate::{DestHash, RouterHash, events::SendLimit, tunnels::TunnelId};
 use weaver_i2p_proto::lease::Lease;
+use window::MIN_RTT_WINDOW;
 
 const CELL: u64 = 1024;
 const MIN_RATE: u64 = 4 * 1024;
@@ -47,7 +48,6 @@ const CYCLE: [u64; 8] = [1280, 768, 1024, 1024, 1024, 1024, 1024, 1024];
 const CRUISE: u8 = 2;
 /// Rounds a delivery-rate or aggregation sample counts for.
 const RATE_ROUNDS: u64 = 10;
-const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
 /// Rounds without a quarter's growth that end start-up.
 const FULL_ROUNDS: u8 = 3;
 /// A round losing more than one byte in this many sets the loss ceiling.
@@ -56,7 +56,6 @@ const LOSS_SHARE: u64 = 50;
 /// this many: a ceiling cut to 0.7 of its peak climbs back in about six
 /// clean rounds, slower than start-up's doubling so a path that lost at
 /// that peak is not refilled to the same loss in one or two rounds.
-/// Provisional until the lab's loss cells settle it.
 const CEILING_RISE: u64 = 16;
 /// The most a hop sends at once: the paced rate over this quantum.
 const QUANTUM: Duration = Duration::from_millis(2);
@@ -423,8 +422,7 @@ const KEPT_TUNNELS: usize = 2 * crate::address::MAX_QUANTITY as usize;
 /// default (`TunnelPoolSettings.DEFAULT_QUANTITY`) and 5 by i2pd's
 /// (`DEFAULT_INBOUND_TUNNELS_QUANTITY`, Destination.h). 4 keeps a Java
 /// peer's lease set across one rotation and most of an i2pd peer's, each
-/// charged while it is kept. Provisional until the lab's loss cells settle
-/// it.
+/// charged while it is kept.
 const KEPT_LEASES: usize = 4;
 // Tunnel meters, kept or in use, and the attached set, with bucket slack.
 // A stream on a tunnel that leaves the attached set moves off it.
@@ -511,7 +509,7 @@ pub(super) struct Lane {
     // The stream's smoothed round trip, for a hop it opens.
     rtt: Option<Duration>,
     // Which clock held the last booking that had to wait.
-    pub held: Option<super::limits::Limit>,
+    pub held: Option<SendLimit>,
 }
 
 impl Lane {
@@ -985,23 +983,6 @@ impl Pacing {
         self.reserve(lane, now, bytes, repair.then_some([true; 2]))
     }
 
-    pub fn limits_view(&self, lane: &Lane) -> Option<super::limits::MeterPair> {
-        let [local, lease] = lane.hops()?.map(|hop| {
-            self.meters
-                .get(&hop)
-                .map_or_else(Default::default, |m| super::limits::MeterSample {
-                    rate: m.bandwidth(),
-                    loss: m.loss_cap.is_some(),
-                    phase: match m.mode {
-                        Mode::Startup => super::limits::Phase::Startup,
-                        Mode::Drain => super::limits::Phase::Drain,
-                        Mode::Cruise(_) => super::limits::Phase::Cycle,
-                    },
-                })
-        });
-        Some(super::limits::MeterPair { local, lease })
-    }
-
     /// `repair` names the hops a repaired packet was first sent on. Its
     /// loss counts on each of them that the stream delivered on in this
     /// round or the last, or that it has alone.
@@ -1044,11 +1025,10 @@ impl Pacing {
         }
         let at = due[0].max(due[1]);
         if at > now {
-            use super::limits::Limit;
             lane.held = Some(match due[0].cmp(&due[1]) {
-                std::cmp::Ordering::Greater => Limit::Local,
-                std::cmp::Ordering::Less => Limit::Lease,
-                std::cmp::Ordering::Equal => Limit::Tied,
+                std::cmp::Ordering::Greater => SendLimit::Local,
+                std::cmp::Ordering::Less => SendLimit::Lease,
+                std::cmp::Ordering::Equal => SendLimit::Tied,
             });
         }
         if at == now && repair.is_some() {
@@ -1433,8 +1413,8 @@ mod tests {
         assert_eq!(meter(&pacing, &busy, 0).round_lost, PACKET);
     }
 
-    // The SSU2 case: each move of the outbound tunnel used to restart the
-    // tunnel's estimate from the initial rate.
+    // A move of the outbound tunnel does not restart another tunnel's
+    // estimate from the initial rate.
     #[test]
     fn a_path_move_starts_its_own_estimate_and_keeps_every_other() {
         let start = Instant::now();

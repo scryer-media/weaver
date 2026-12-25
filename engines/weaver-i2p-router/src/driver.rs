@@ -9,6 +9,8 @@ pub use runtime::Control;
 mod settings;
 pub use settings::{Configured, Settings};
 mod status;
+#[cfg(test)]
+pub(crate) mod steps;
 use crate::{
     Bootstrap, Capabilities, Env, Generation, RouterHash, RouterNet, RouterStore, SourceId,
     bootstrap::{self, Signer},
@@ -24,7 +26,7 @@ pub use metrics::{
     MessageBytes, NumberedPass, RECENT_SEED_PASSES, Reason, SeedPass, SeedPasses, SourceIssue,
     Ssu2Discard, Ssu2Discards, StreamEvents, Transports, VerifyFailures,
 };
-pub use status::{Demand, Diagnostics, State};
+pub use status::{Diagnostics, State};
 #[cfg(test)]
 use std::time::UNIX_EPOCH;
 use std::{
@@ -77,7 +79,7 @@ type Result<T> = std::result::Result<T, Error>;
 type SeedResult = std::result::Result<crate::Routed<bootstrap::Batch>, bootstrap::Error>;
 
 pub(crate) struct Router {
-    settings: Option<Settings>,
+    settings: Settings,
     net: Arc<dyn RouterNet>,
     port: Arc<dyn Bootstrap>,
     recovery: Recovery,
@@ -133,14 +135,6 @@ impl Retry {
     }
 }
 
-#[cfg(test)]
-#[derive(Debug)]
-pub enum Seed {
-    Ready,
-    Waiting(Instant),
-    Imported { added: usize, single_source: bool },
-}
-
 fn check(caps: &watch::Receiver<Capabilities>, generation: Generation) -> Result<()> {
     if !Capabilities::current(caps, generation, None) {
         return Err(Error::Route);
@@ -156,7 +150,11 @@ impl Router {
         store: Arc<dyn RouterStore>,
         budget: Budget,
     ) -> Result<Self> {
-        Self::with_settings(net, port, store, budget, None)
+        let settings = Settings {
+            ipv6: true,
+            ..Settings::default()
+        };
+        Self::with_settings(net, port, store, budget, settings)
     }
 
     fn with_settings(
@@ -164,12 +162,11 @@ impl Router {
         port: Arc<dyn Bootstrap>,
         store: Arc<dyn RouterStore>,
         budget: Budget,
-        settings: Option<Settings>,
+        settings: Settings,
     ) -> Result<Self> {
-        let threads = settings.unwrap_or_default().workers;
-        let workers =
-            Arc::new(Workers::with_threads(budget.clone(), threads).map_err(tcp::Error::from)?);
-        let routers = settings.unwrap_or_default().routers(&budget)?;
+        let workers = Workers::with_threads(budget.clone(), settings.workers);
+        let workers = Arc::new(workers.map_err(tcp::Error::from)?);
+        let routers = settings.routers(&budget)?;
         let recovery = Recovery::new(store, budget.clone(), workers.clone(), routers);
         Ok(Self {
             settings,
@@ -211,11 +208,9 @@ impl Router {
         if initial.ipv4.is_none() && initial.ipv6.is_none() {
             return Err(Error::Settings);
         }
-        if let Some(settings) = self.settings {
-            settings.check_route(&initial)?;
-        }
-        let udp_links = self.settings.map_or(128, |s| s.udp_links);
-        let routers = self.settings.unwrap_or_default().routers(&self.budget)?;
+        self.settings.check_route(&initial)?;
+        let udp_links = self.settings.udp_links;
+        let routers = self.settings.routers(&self.budget)?;
         let mut directory = Directory::for_route(self.budget.clone(), initial.clone(), routers)?;
         let endpoint = policy.map(|p| p.endpoint(&initial)).transpose()?;
         let mut run = self
@@ -231,8 +226,8 @@ impl Router {
         }
         run.restore(&mut directory, env).await?;
         check(&caps, generation)?;
-        let needs_sources = self.settings.is_some()
-            && (directory.current() < MIN_KNOWN || !directory.has_current_direct_floodfill())
+        let needs_sources = (directory.current() < MIN_KNOWN
+            || !directory.has_current_direct_floodfill())
             && self.port.sources().is_empty();
         let tcp = Tcp::with_workers(
             self.net.clone(),
@@ -248,7 +243,7 @@ impl Router {
         // The listener needs the derived NTCP2 IV. The record sent in
         // outgoing handshakes stays hidden until a peer test succeeds.
         tcp.refresh(hidden.clone());
-        let addresses = self.settings.map_or(8, |s| usize::from(s.addresses));
+        let addresses = usize::from(self.settings.addresses);
         let paths = (32 * (addresses + 1) * 2).min(4096);
         let tunnels =
             crate::tunnels::Pool::new(tcp.hash(), generation, self.budget.clone(), paths)?;
@@ -266,7 +261,7 @@ impl Router {
         let relay =
             crate::relay::Relay::new(&tcp, run.encryption_key()?, policy, limits, env.now())?;
         let (listener, incoming_udp) = if let Some(p) = policy.filter(|_| !needs_sources) {
-            let listener = tcp.listen().await?.listener;
+            let listener = tcp.listen().await?;
             let mut udp =
                 crate::udp::Hub::open(&tcp, p.family, udp_links, hidden.clone(), run.udp_keys()?)
                     .await?
@@ -327,28 +322,6 @@ impl<'a> Active<'a> {
         let listener = self.listener.as_deref().ok_or(Error::Route)?;
         Ok(self.tcp.accept_on(env, listener).await?)
     }
-    #[cfg(test)]
-    pub(crate) async fn publish_due(&mut self, env: &mut impl Env) -> Result<usize> {
-        check(&self.caps, self.generation)?;
-        let Some(tier) = self.tier else { return Ok(0) };
-        if !self.reachable {
-            self.relay.retry_publication(env.now());
-            return Ok(0);
-        }
-        if !self.relay.publication_due(env.now()) {
-            return Ok(0);
-        }
-        let ms = tcp::wall(env)?;
-        let peers =
-            self.directory
-                .closest(self.tcp.hash().as_bytes(), crate::UnixSeconds(ms / 1000), 3)?;
-        let signed = self.run.publishable(env, tier).await?;
-        self.tcp.refresh(signed.clone());
-        if let Some(port) = self.incoming_udp.as_mut() {
-            port.refresh(signed.clone());
-        }
-        Ok(self.relay.publish(env, signed, &peers).await?)
-    }
     /// After tracker shutdown the owner continues driving the relay until
     /// this returns true or the route is revoked.
     pub fn begin_stop(&mut self, env: &impl Env) -> bool {
@@ -394,7 +367,7 @@ impl<'a> Active<'a> {
     #[cfg(test)]
     pub async fn udp(&self, family: crate::Family, links: u16) -> Result<Option<crate::udp::Hub>> {
         check(&self.caps, self.generation)?;
-        if self.owner.settings.is_some_and(|s| links > s.udp_links) {
+        if links > self.owner.settings.udp_links {
             return Err(Error::Settings);
         }
         if self
@@ -415,11 +388,7 @@ impl<'a> Active<'a> {
         crate::address::RouterHandle,
         crate::address::transport::Requests,
     )> {
-        if self
-            .owner
-            .settings
-            .is_some_and(|s| limit > usize::from(s.addresses))
-        {
+        if limit > usize::from(self.owner.settings.addresses) {
             return Err(crate::address::Error::Settings);
         }
         if self.addresses.is_some() || self.relay.draining() {
@@ -468,17 +437,6 @@ impl<'a> Active<'a> {
         &mut self.directory
     }
 
-    #[cfg(test)]
-    pub async fn clear(&mut self, scope: recovery::Clear) -> Result<()> {
-        check(&self.caps, self.generation)?;
-        self.run.clear(&mut self.directory, scope).await?;
-        if matches!(scope, recovery::Clear::Routers) {
-            self.retry = Retry::default();
-            self.progress.blocked = None;
-        }
-        Ok(())
-    }
-
     fn seed_due(&mut self, now: Instant, stalled: bool) -> bool {
         if !stalled && !self.needs_seed() {
             self.retry.at = None;
@@ -513,34 +471,6 @@ impl<'a> Active<'a> {
             )
             .await
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn seed(&mut self, env: &impl Env, signers: &[Signer]) -> Result<Seed> {
-        check(&self.caps, self.generation)?;
-        let now_ms = tcp::wall(env)?;
-        self.directory.expire(now_ms);
-        if !self.seed_due(env.now(), false) {
-            return Ok(match self.retry.at {
-                Some(at)
-                    if !self.retry.complete || !self.directory.has_current_direct_floodfill() =>
-                {
-                    Seed::Waiting(at)
-                }
-                _ => Seed::Ready,
-            });
-        }
-        // In the operator's order, so these tests know which source is
-        // asked first; the runtime shuffles it for each pass.
-        let sources = self.owner.port.sources();
-        let fetched = self
-            .fetch_seed(now_ms, Arc::new(signers.to_vec()), sources)
-            .await;
-        let (added, single_source) = self.import_seed(env, fetched)?;
-        Ok(Seed::Imported {
-            added,
-            single_source,
-        })
     }
 
     fn import_seed(&mut self, env: &impl Env, fetched: SeedResult) -> Result<(usize, bool)> {
@@ -654,17 +584,6 @@ impl<'a> Active<'a> {
         check(&self.caps, self.generation)?;
         let target = self.directory.get(&peer).ok_or(Error::Unknown)?;
         Ok(self.tcp.connect_verified(env, target, entropy).await?)
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn save_due(&mut self, env: &impl Env) -> Result<()> {
-        check(&self.caps, self.generation)?;
-        let mut save = None;
-        self.service_maintenance(env, env.now(), false, &mut save, |_| {});
-        if let Some(mut batch) = save {
-            batch.finish(&mut self.run, &mut self.directory).await;
-        }
-        Ok(())
     }
 
     pub async fn shutdown(mut self, env: &impl Env) -> Result<Shutdown<'a>> {

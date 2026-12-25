@@ -5,6 +5,7 @@
 //! an overdue repair never arms a zero-delay timer while it is parked.
 
 use super::*;
+use crate::events::{Label, SendLimit};
 use crate::tunnels::TunnelId;
 use weaver_i2p_proto::lease::Lease;
 
@@ -34,13 +35,13 @@ pub(super) struct Scheduler {
     // Time streams were held by each limit, until each change of limit,
     // and streams that took a path or lost their last one, since the
     // last report.
-    pub(super) held: [Duration; limits::Limit::COUNT],
+    pub(super) held: [Duration; SendLimit::VALUES.len()],
     pub(super) paths: [u32; 2],
 }
 
-fn hold(held: &mut [Duration; limits::Limit::COUNT], span: Option<(limits::Limit, Duration)>) {
+fn hold(held: &mut [Duration; SendLimit::VALUES.len()], span: Option<(SendLimit, Duration)>) {
     if let Some((limit, spent)) = span {
-        held[limit as usize] += spent;
+        held[limit.id()] += spent;
     }
 }
 
@@ -135,7 +136,7 @@ impl Scheduler {
             local: HashSet::new(),
             remote: HashMap::new(),
             requests: BTreeSet::new(),
-            held: [Duration::ZERO; limits::Limit::COUNT],
+            held: [Duration::ZERO; SendLimit::VALUES.len()],
             paths: [0; 2],
         }
     }
@@ -253,7 +254,7 @@ impl Scheduler {
             (None, None) | (Some(_), Some(_)) => {}
         }
         let Some(path) = flow.lane.path else {
-            hold(&mut self.held, flow.limit(limits::Limit::Path, now));
+            hold(&mut self.held, flow.limit(SendLimit::Path, now));
             return Err(match self.park(flow, &routes, now) {
                 Ok(wake) => wake,
                 // The stream asks again once memory may have returned.
@@ -282,12 +283,12 @@ impl Scheduler {
         // An ACK can wake a flow ahead of its existing booking.
         if flow.lane.reserved.is_some_and(|at| at > now) {
             self.full.remove(flow.id);
-            let held = flow.lane.held.unwrap_or(limits::Limit::Tied);
+            let held = flow.lane.held.unwrap_or(SendLimit::Tied);
             hold(&mut self.held, flow.limit(held, now));
             return Err(flow.lane.reserved);
         }
         let Some(permit) = self.receipts.reserve() else {
-            hold(&mut self.held, flow.limit(limits::Limit::Receipts, now));
+            hold(&mut self.held, flow.limit(SendLimit::Receipts, now));
             // Unrelated control traffic can wake a parked flow. Keep its
             // original position until a receipt slot actually opens.
             self.full.push(flow.id);
@@ -299,7 +300,7 @@ impl Scheduler {
             window::Cause::TailProbe => None,
         });
         if !pacing.reserve(&mut flow.lane, now, bytes, loss) {
-            let held = flow.lane.held.unwrap_or(limits::Limit::Tied);
+            let held = flow.lane.held.unwrap_or(SendLimit::Tied);
             hold(&mut self.held, flow.limit(held, now));
             return Err(flow.lane.reserved);
         }
@@ -353,37 +354,7 @@ impl Scheduler {
             ) => false,
         };
         if sent {
-            hold(&mut self.held, flow.limit(limits::Limit::Sending, now));
-        }
-        if let Some(limits) = &mut flow.limits {
-            limits.track(flow.lane.path.map(|p| [p.via.get().get(), p.lease.tunnel]));
-            match &decision {
-                Ok(Decision::Repeat(_, Some(_), repair)) => limits.sent(now, *repair),
-                Ok(Decision::Fresh(packet, Some(_))) if packet.kind.is_data() => {
-                    limits.sent(now, false)
-                }
-                // Nothing left on a path: an error sends nothing, whatever its cause.
-                Ok(Decision::Fresh(_, _) | Decision::Repeat(_, None, _) | Decision::Wait(_))
-                | Err(
-                    Error::Packet(_)
-                    | Error::Budget(_)
-                    | Error::Full
-                    | Error::Held
-                    | Error::Ended
-                    | Error::Worker
-                    | Error::Closed
-                    | Error::Listening
-                    | Error::Unknown
-                    | Error::Peer
-                    | Error::Sequence
-                    | Error::Timeout
-                    | Error::Clock,
-                ) => {}
-            }
-            if limits.due(now) {
-                let meters = pacing.limits_view(&flow.lane);
-                limits.report(now, flow.tx.limits_view(now), meters, false);
-            }
+            hold(&mut self.held, flow.limit(SendLimit::Sending, now));
         }
         decision
     }
@@ -422,13 +393,13 @@ impl Scheduler {
             .or_else(|| repair.map(|r| r.bytes))
             .or_else(|| {
                 let held = if flow.remote == 0 {
-                    limits::Limit::Opening
+                    SendLimit::Opening
                 } else if !flow.tx.room(now) {
                     flow.tx.held(now)
                 } else {
                     let size = flow.queued_data_size(now);
                     if size.is_none() {
-                        hold(&mut self.held, flow.limit(limits::Limit::App, now));
+                        hold(&mut self.held, flow.limit(SendLimit::App, now));
                         pacing.app_limited(&flow.lane);
                     }
                     return size;
@@ -456,7 +427,7 @@ impl Scheduler {
             }
         } else {
             if size.is_some() {
-                hold(&mut self.held, flow.limit(limits::Limit::Path, now));
+                hold(&mut self.held, flow.limit(SendLimit::Path, now));
             }
             self.remove(flow.id, flow.peer);
             flow.lane.reserved = None;

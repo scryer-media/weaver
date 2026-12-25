@@ -304,6 +304,8 @@ impl BuiltInLeg {
         })
     }
 
+    /// A leg whose names are its own to lock.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(router: RouterHandle, options: I2pSessionOptions) -> Result<Self, TunnelError> {
         let names = Arc::new(NamesLock::new(router.names().map_err(engine)?));
         Ok(Self::with_names(router, options, names))
@@ -396,7 +398,6 @@ impl TunnelProvider for BuiltInLeg {
         self.state.send_replace(SessionState::Up(LocalSession {
             generation,
             destination,
-            hybrid_requested: true,
         }));
         let state = self.state.clone();
         let observed = address.clone();
