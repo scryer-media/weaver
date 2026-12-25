@@ -251,6 +251,10 @@ pub(super) async fn jsonrpc_handler(
     Extension(NzbgetCallerScope(scope)): Extension<NzbgetCallerScope>,
     body: Bytes,
 ) -> Response {
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "the caller is told serde_json's error")
+    )]
     let request = match serde_json::from_slice::<RpcRequest>(&body) {
         Ok(request) => request,
         Err(error) => {

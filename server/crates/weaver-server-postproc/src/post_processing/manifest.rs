@@ -360,6 +360,10 @@ fn apply_declarations(
 
 // Parses the NZBGet v24+/v2 manifest contract.
 pub fn parse_nzbget_manifest(input: &str) -> Result<ScriptManifest, ManifestError> {
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a negative zero is kept")
+    )]
     let value: Value = serde_json::from_str(input).map_err(|_| ManifestError::InvalidJson)?;
     if !value.is_object() {
         return Err(ManifestError::InvalidShape);

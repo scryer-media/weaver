@@ -279,3 +279,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKWebViewConfiguration",
     "WKWindowFeatures",
 ] }
+
+# The direct JSON lint names itself in `cfg(dylint_lib)` when it runs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dylint_lib, values(any()))"] }

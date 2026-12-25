@@ -1663,7 +1663,7 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
     command.args(["--", "-D", "warnings"]);
     run_checked(&mut command)?;
 
-    install_host_name_lookup_lint(ctx)?;
+    install_lint_tools(ctx, HOST_NAME_LOOKUP_LINT)?;
     println!("Running the host name lookup lint");
     let mut command = ctx.command_in("cargo", &ctx.repo_root);
     command.args([
@@ -1674,6 +1674,14 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
         "--",
     ]);
     command.args(CI_CLIPPY_ARGS.iter().filter(|arg| **arg != "--workspace"));
+    run_checked(&mut command)?;
+
+    install_lint_tools(ctx, DIRECT_JSON_LINT)?;
+    println!("Running the direct JSON lint");
+    let mut command = ctx.command_in("cargo", &ctx.repo_root);
+    command.args(["dylint", "--path", DIRECT_JSON_LINT, "--workspace", "--"]);
+    // Tests read and write with serde_json as they like.
+    command.args(["--locked", "--lib", "--bins"]);
     run_checked(&mut command)?;
 
     if !command_available("cargo-xwin")? {
@@ -1691,16 +1699,14 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
 }
 
 const HOST_NAME_LOOKUP_LINT: &str = "lints/host_name_lookup";
+const DIRECT_JSON_LINT: &str = "lints/direct_json";
 const DYLINT_VERSION: &str = "6.4.0";
 
-// The nightly the lint's own rust-toolchain.toml names, and the dylint tools
+// The nightly a lint's own rust-toolchain.toml names, and the dylint tools
 // at the version CI pins, each installed only when missing. The tools are
 // built with that nightly: they need a newer compiler than Weaver's own.
-fn install_host_name_lookup_lint(ctx: &TaskContext) -> Result<()> {
-    let path = ctx
-        .repo_root
-        .join(HOST_NAME_LOOKUP_LINT)
-        .join("rust-toolchain.toml");
+fn install_lint_tools(ctx: &TaskContext, lint: &str) -> Result<()> {
+    let path = ctx.repo_root.join(lint).join("rust-toolchain.toml");
     let toolchain = fs::read_to_string(&path)?
         .parse::<DocumentMut>()
         .with_context(|| format!("failed to parse {}", path.display()))?;

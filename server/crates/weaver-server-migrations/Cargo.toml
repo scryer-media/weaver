@@ -42,3 +42,7 @@ serde = { workspace = true }
 weaver-json = { workspace = true }
 toml = { workspace = true }
 zstd = { workspace = true }
+
+# The direct JSON lint names itself in `cfg(dylint_lib)` when it runs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dylint_lib, values(any()))"] }

@@ -565,6 +565,10 @@ fn default_text(value: &OptionValue) -> Option<String> {
     }
 }
 
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "a released migration stays as it shipped")
+)]
 fn decode<T: for<'de> Deserialize<'de> + Default>(
     raw: Option<&str>,
     what: &str,
@@ -640,11 +644,15 @@ fn plan(saved: &Saved) -> Result<Plan, StateError> {
     // download, so that is how the new setting starts.
     if !lists.categories.is_empty() {
         let only = "only_without_category_scripts";
-        match saved
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "a released migration stays as it shipped")
+        )]
+        let settings = saved
             .settings
             .as_deref()
-            .map(serde_json::from_str::<Value>)
-        {
+            .map(serde_json::from_str::<Value>);
+        match settings {
             Some(Ok(Value::Object(mut settings))) => {
                 settings.insert("globalScriptsRun".into(), Value::String(only.into()));
                 planner.plan.settings = Some(Value::Object(settings).to_string());

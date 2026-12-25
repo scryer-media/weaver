@@ -238,3 +238,7 @@ axum = { workspace = true }
 lzma-turbo = { workspace = true, features = ["enc"] }
 # A tracker rule's certificate and keys, made in-test.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+
+# The direct JSON lint names itself in `cfg(dylint_lib)` when it runs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dylint_lib, values(any()))"] }

@@ -4872,6 +4872,10 @@ async fn set_preferences(
     params: &Params,
     scope: CallerScope,
 ) -> Response {
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a negative zero is kept")
+    )]
     let Some(Ok(Value::Object(changes))) = params.get("json").map(serde_json::from_str::<Value>)
     else {
         return Answer::JsonNotAnObject.response();
@@ -5903,6 +5907,10 @@ fn list_directory(dir: &Location, mode: Option<ListMode>, with_metadata: bool) -
 
 // qBittorrent `setCookiesAction`. Weaver keeps no cookies of its own, so
 // an empty jar is all a client can set.
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "the caller is told serde_json's error")
+)]
 fn set_cookies(params: &Params) -> Response {
     if let Err(response) = require(params, &["cookies"]) {
         return *response;

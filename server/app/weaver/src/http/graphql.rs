@@ -783,7 +783,15 @@ async fn receive_graphql_message(
     loop {
         let message = socket.recv().await?.ok()?;
         match message {
+            #[cfg_attr(
+                dylint_lib = "direct_json",
+                allow(direct_json, reason = "the GraphQL library takes serde_json's result")
+            )]
             Message::Text(text) => return Some(serde_json::from_str(&text)),
+            #[cfg_attr(
+                dylint_lib = "direct_json",
+                allow(direct_json, reason = "the GraphQL library takes serde_json's result")
+            )]
             Message::Binary(bytes) => return Some(serde_json::from_slice(&bytes)),
             Message::Ping(payload) => {
                 socket.send(Message::Pong(payload)).await.ok()?;

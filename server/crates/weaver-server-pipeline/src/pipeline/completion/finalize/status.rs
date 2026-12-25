@@ -175,6 +175,10 @@ impl Pipeline {
             .map(|dir| dir.to_string());
         // The moving row keeps what the delivery ruled, in the same
         // statement: a restart from here on has no graph to ask.
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "a negative zero is kept")
+        )]
         let post_processing_outcome = (values.status == ActiveStatus::Moving)
             .then(|| {
                 self.fresh_post_processing_facts(

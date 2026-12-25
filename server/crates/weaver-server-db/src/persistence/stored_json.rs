@@ -5,6 +5,10 @@ use serde::de::DeserializeOwned;
 
 // A stored value read as `T`. What is wrong with one that does not read is
 // told as `serde_json` words it: the API answers with that text.
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "the caller is told serde_json's error")
+)]
 pub fn from_stored<T: DeserializeOwned>(json: &str) -> Result<T, serde_json::Error> {
     weaver_json::from_str(json).or_else(|_| serde_json::from_str(json))
 }
