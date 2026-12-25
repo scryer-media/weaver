@@ -52,12 +52,12 @@ pub enum NotRestored {
     #[error("{0}")]
     Outline(UnreadOutline),
     #[error("{}", restore_blocked(.0))]
-    Restore(RestoreFault),
+    Restore(Box<RestoreFault>),
 }
 
 impl From<RestoreFault> for NotRestored {
     fn from(fault: RestoreFault) -> Self {
-        Self::Restore(fault)
+        Self::Restore(Box::new(fault))
     }
 }
 

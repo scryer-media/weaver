@@ -710,9 +710,12 @@ fn same_socket(held: &Arc<dyn TunnelSocket>, other: &Arc<dyn TunnelSocket>) -> b
     std::ptr::addr_eq(Arc::as_ptr(held), Arc::as_ptr(other))
 }
 
+// How the worker ended, once it has.
+type WorkerEnd = Option<Result<(), Shared<JoinError>>>;
+
 struct CarriedWorker {
     task: Option<tokio::task::JoinHandle<()>>,
-    completion: Option<tokio::sync::watch::Receiver<Option<Result<(), Shared<JoinError>>>>>,
+    completion: Option<tokio::sync::watch::Receiver<WorkerEnd>>,
 }
 
 const CARRIED_SEND_PACKETS: usize = 256;

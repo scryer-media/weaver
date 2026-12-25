@@ -247,7 +247,9 @@ pub(crate) fn pick_torrent(listing: &str) -> Option<String> {
 // is down.
 async fn get_capped(path: &P2pPath, url: &reqwest::Url) -> Result<Vec<u8>, GetFault> {
     if let Some(reason) = &path.down {
-        return Err(GetFault::RouteDown(SessionError::RouteDown(reason.clone())));
+        return Err(GetFault::RouteDown(Box::new(SessionError::RouteDown(
+            reason.clone(),
+        ))));
     }
     let over = StreamProvider::new(Arc::clone(&path.stage), None) as Arc<dyn FetchPath>;
     let options = FetchOptions {
@@ -262,7 +264,7 @@ async fn get_capped(path: &P2pPath, url: &reqwest::Url) -> Result<Vec<u8>, GetFa
     let response = fetch_on(&over, url, &options, &|request, _, _| request)
         .await
         .map_err(|error| {
-            let url = url.clone();
+            let url = Box::new(url.clone());
             match error {
                 AttemptError::TimedOut { .. } => GetFault::TimedOut(url),
                 AttemptError::Route => GetFault::NotCarried(url),
@@ -270,20 +272,23 @@ async fn get_capped(path: &P2pPath, url: &reqwest::Url) -> Result<Vec<u8>, GetFa
                 AttemptError::Routed(cause) | AttemptError::Unresolved(cause) => {
                     GetFault::Dial { url, cause }
                 }
-                AttemptError::Destination(cause) => GetFault::Destination { url, cause },
+                AttemptError::Destination(cause) => GetFault::Destination {
+                    url,
+                    cause: Box::new(cause),
+                },
                 AttemptError::Answered(cause) => GetFault::Answered { url, cause },
             }
         })?;
     if !response.status().is_success() {
         return Err(GetFault::Status {
-            url: url.clone(),
+            url: Box::new(url.clone()),
             status: response.status(),
         });
     }
     read_body(response, FETCH_LIMIT)
         .await
         .map_err(|cause| GetFault::Unread {
-            url: url.clone(),
+            url: Box::new(url.clone()),
             cause,
         })
 }
@@ -305,7 +310,7 @@ impl TestTorrent {
     ) -> Result<Self, TestTorrentFault> {
         let listing = get_capped(path, &source.directory).await?;
         let name = pick_torrent(&String::from_utf8_lossy(&listing))
-            .ok_or_else(|| TestTorrentFault::NoneListed(source.directory.clone()))?;
+            .ok_or_else(|| TestTorrentFault::NoneListed(Box::new(source.directory.clone())))?;
         let url = source
             .directory
             .join(&name)

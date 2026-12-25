@@ -1759,10 +1759,10 @@ async fn run_move_to_claimed_destination(
             let bytes = room.bytes_to_copy(&validation, &working_dir, staging_dir.as_ref());
             if let Err(needs) = room.book(bytes) {
                 return Err(MoveToCompleteFailure::OutOfSpace {
-                    why: MoveNoRoom::Reserve {
+                    why: Box::new(MoveNoRoom::Reserve {
                         dest: dest.clone(),
                         bytes,
-                    },
+                    }),
                     // The folder the destination is made in, whose disk the
                     // booking was judged on: the job waits on that root.
                     path: dest.parent().unwrap_or_else(|| dest.clone()),
@@ -1966,7 +1966,7 @@ async fn run_move_to_claimed_destination(
             cut_short.extend(again.iter().cloned());
             return Err(MoveToCompleteFailure::OutOfSpace {
                 path: dest,
-                why: MoveNoRoom::Entries(EntriesUnmoved { count, first }),
+                why: Box::new(MoveNoRoom::Entries(EntriesUnmoved { count, first })),
                 needs,
                 again: cut_short,
                 quota,

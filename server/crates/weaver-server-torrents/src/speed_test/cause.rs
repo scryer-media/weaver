@@ -156,41 +156,44 @@ pub(crate) enum PathFault {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum GetFault {
     #[error("{0}")]
-    RouteDown(SessionError),
+    RouteDown(Box<SessionError>),
     #[error("GET {0} timed out")]
-    TimedOut(reqwest::Url),
+    TimedOut(Box<reqwest::Url>),
     #[error("GET {0} failed: the path did not carry it")]
-    NotCarried(reqwest::Url),
+    NotCarried(Box<reqwest::Url>),
     // The request was handed over and failed before its response: by the
     // path or the destination, which this path cannot tell apart.
     #[error("GET {url} failed: {cause}")]
     Cut {
-        url: reqwest::Url,
+        url: Box<reqwest::Url>,
         cause: RequestFault,
     },
     #[error("GET {url} failed: {cause}")]
     Dial {
-        url: reqwest::Url,
+        url: Box<reqwest::Url>,
         cause: Arc<DialError>,
     },
     #[error("GET {url} failed: {cause}")]
     Destination {
-        url: reqwest::Url,
-        cause: FetchFailure,
+        url: Box<reqwest::Url>,
+        cause: Box<FetchFailure>,
     },
     // A response the fetch does not go on from.
     #[error("GET {url} failed: {cause}")]
     Answered {
-        url: reqwest::Url,
+        url: Box<reqwest::Url>,
         cause: RedirectFault,
     },
     #[error("GET {url} answered {status}")]
     Status {
-        url: reqwest::Url,
+        url: Box<reqwest::Url>,
         status: reqwest::StatusCode,
     },
     #[error("reading {url} failed: {cause}")]
-    Unread { url: reqwest::Url, cause: BodyError },
+    Unread {
+        url: Box<reqwest::Url>,
+        cause: BodyError,
+    },
 }
 
 // Why there is no test torrent to join.
@@ -201,7 +204,7 @@ pub(crate) enum TestTorrentFault {
     #[error("{0}")]
     Get(GetFault),
     #[error("{0} lists no netinst torrent")]
-    NoneListed(reqwest::Url),
+    NoneListed(Box<reqwest::Url>),
     #[error("{0}")]
     Url(UrlError),
     #[error("{name} is not a torrent: {cause}")]

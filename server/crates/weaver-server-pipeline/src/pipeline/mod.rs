@@ -1062,7 +1062,7 @@ pub enum MoveToCompleteFailure {
     // it fails, but not on every mount, so the move replaces them.
     OutOfSpace {
         path: Location,
-        why: MoveNoRoom,
+        why: Box<MoveNoRoom>,
         needs: u64,
         again: Vec<Location>,
         // An entry was refused by a quota, not by the disk.

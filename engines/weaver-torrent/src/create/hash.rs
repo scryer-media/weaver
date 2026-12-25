@@ -707,7 +707,7 @@ pub(super) fn in_order(
         .map_err(|e| match run.stop.is_set() {
             // The wait for a turn the stop ended.
             true => CreateError::Stopped,
-            false => CreateError::Hashing(HashingFault::Check(e.into())),
+            false => CreateError::Hashing(HashingFault::Check(e)),
         })?;
     if let CheckOutcome::Paused(_) = outcome {
         return Err(CreateError::Stopped);

@@ -4558,7 +4558,7 @@ fn torrent_preferences(
             .map(|value| {
                 value
                     .as_i64()
-                    .ok_or_else(|| PreferenceRefused::OutOfRange(name))
+                    .ok_or(PreferenceRefused::OutOfRange(name))
             })
             .transpose()
     };
@@ -4566,7 +4566,7 @@ fn torrent_preferences(
         u32::try_from(value)
             .ok()
             .and_then(NonZeroU32::new)
-            .ok_or_else(|| PreferenceRefused::OutOfRange(name))
+            .ok_or(PreferenceRefused::OutOfRange(name))
     };
     let count = |name: &'static str| -> Result<Option<NonZeroU32>, PreferenceRefused> {
         number(name)?.map(|value| positive(name, value)).transpose()
@@ -4664,7 +4664,7 @@ fn torrent_preferences(
     if let Some(server) = changes.get("webtorrent_stun_server") {
         server
             .as_str()
-            .ok_or_else(|| PreferenceRefused::OutOfRange("webtorrent_stun_server"))?
+            .ok_or(PreferenceRefused::OutOfRange("webtorrent_stun_server"))?
             .clone_into(&mut torrent.stun_server);
     }
     if let Some(nodes) = changes.get("dht_bootstrap_nodes").and_then(Value::as_str) {
@@ -4699,7 +4699,7 @@ fn torrent_preferences(
         let layout = layout
             .as_str()
             .and_then(ContentLayout::parse)
-            .ok_or_else(|| PreferenceRefused::OutOfRange("torrent_content_layout"))?;
+            .ok_or(PreferenceRefused::OutOfRange("torrent_content_layout"))?;
         if layout.as_str() != content_layout_name(torrent.content_layout) {
             torrent.content_layout = Some(layout);
         }
@@ -4712,7 +4712,7 @@ fn torrent_preferences(
         Some(value) => Some(
             value
                 .as_bool()
-                .ok_or_else(|| PreferenceRefused::OutOfRange("temp_path_enabled"))?,
+                .ok_or(PreferenceRefused::OutOfRange("temp_path_enabled"))?,
         ),
     };
     let path = match changes.get("temp_path") {
@@ -4721,7 +4721,7 @@ fn torrent_preferences(
             value
                 .as_str()
                 .map(str::trim)
-                .ok_or_else(|| PreferenceRefused::OutOfRange("temp_path"))?,
+                .ok_or(PreferenceRefused::OutOfRange("temp_path"))?,
         ),
     };
     if let Some(path) = path {
@@ -4817,7 +4817,7 @@ fn share_preferences(
     } else if let Some(ratio) = changes.get("max_ratio") {
         let ratio = ratio
             .as_f64()
-            .ok_or_else(|| PreferenceRefused::OutOfRange("max_ratio"))?;
+            .ok_or(PreferenceRefused::OutOfRange("max_ratio"))?;
         policy.ratio_goal = if ratio < 0.0 {
             Leaf::Off
         } else {
@@ -4836,7 +4836,7 @@ fn share_preferences(
         };
         let value = value
             .as_i64()
-            .ok_or_else(|| PreferenceRefused::OutOfRange(name))?;
+            .ok_or(PreferenceRefused::OutOfRange(name))?;
         Ok(match u32::try_from(value) {
             Ok(minutes) => Leaf::Set(minutes),
             Err(_) if value < 0 => Leaf::Off,

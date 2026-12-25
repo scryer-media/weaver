@@ -486,7 +486,7 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|error| TorrentCreateError::Task(error))?
+        .map_err(TorrentCreateError::Task)?
 }
 
 impl TorrentCreateService {

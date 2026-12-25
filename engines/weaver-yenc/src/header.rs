@@ -39,8 +39,9 @@ pub fn is_control_line(line: &[u8], keyword: &[u8]) -> bool {
 }
 
 pub fn parse_ybegin_line(line: &[u8]) -> Result<YencMetadata, YencError> {
-    let content = strip_keyword(line, b"=ybegin")
-        .ok_or_else(|| YencError::InvalidHeader(HeaderFault::MissingPrefix(ControlLine::Begin)))?;
+    let content = strip_keyword(line, b"=ybegin").ok_or(YencError::InvalidHeader(
+        HeaderFault::MissingPrefix(ControlLine::Begin),
+    ))?;
     let mut fields = YbeginFieldRefs::default();
     visit_fields(content, |key, value| {
         if key_eq_ascii_ignore_case(key, b"name") {
@@ -89,8 +90,9 @@ pub fn parse_ybegin_line(line: &[u8]) -> Result<YencMetadata, YencError> {
 }
 
 pub fn apply_ypart_line(line: &[u8], metadata: &mut YencMetadata) -> Result<(), YencError> {
-    let content = strip_keyword(line, b"=ypart")
-        .ok_or_else(|| YencError::InvalidHeader(HeaderFault::MissingPrefix(ControlLine::Part)))?;
+    let content = strip_keyword(line, b"=ypart").ok_or(YencError::InvalidHeader(
+        HeaderFault::MissingPrefix(ControlLine::Part),
+    ))?;
     let mut fields = YpartFieldRefs::default();
     visit_fields(content, |key, value| {
         if key_eq_ascii_ignore_case(key, b"begin") {
@@ -131,8 +133,9 @@ pub fn apply_ypart_line(line: &[u8], metadata: &mut YencMetadata) -> Result<(), 
 }
 
 pub fn parse_yend_line(line: &[u8]) -> Result<YendFields, YencError> {
-    let content = strip_keyword(line, b"=yend")
-        .ok_or_else(|| YencError::InvalidHeader(HeaderFault::MissingPrefix(ControlLine::End)))?;
+    let content = strip_keyword(line, b"=yend").ok_or(YencError::InvalidHeader(
+        HeaderFault::MissingPrefix(ControlLine::End),
+    ))?;
     let mut fields = YendFieldRefs::default();
     visit_fields(content, |key, value| {
         if key_eq_ascii_ignore_case(key, b"size") {

@@ -689,11 +689,17 @@ enum ScheduleFault {
     #[error("{0}")]
     WatchFolder(#[from] WatchFolderServiceError),
     #[error("{0}")]
-    Server(#[from] ServerChangeFault),
+    Server(Box<ServerChangeFault>),
     #[error("{0}")]
     Prune(#[from] PruneFault),
     #[error("{0}")]
     Scheduler(#[from] crate::jobs::SchedulerError),
+}
+
+impl From<ServerChangeFault> for ScheduleFault {
+    fn from(fault: ServerChangeFault) -> Self {
+        Self::Server(Box::new(fault))
+    }
 }
 
 impl From<ScheduleFault> for ScheduleApplyError {

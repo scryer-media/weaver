@@ -364,10 +364,10 @@ pub enum ScriptDirectoryFault {
     #[error("{0}")]
     NotMarked(std::io::Error),
     #[error("{0}")]
-    CategoriesUnread(StateError),
+    CategoriesUnread(Box<StateError>),
     // The outputs of the other jobs were not read.
     #[error("{0}")]
-    OutputsUnread(StateError),
+    OutputsUnread(Box<StateError>),
 }
 
 // A script answers with a path on this machine, and its effects keep one.
@@ -481,7 +481,7 @@ fn validate_directory_owner<D: PostprocDatabase>(
         .collect();
     roots.extend(
         db.list_categories()
-            .map_err(ScriptDirectoryFault::CategoriesUnread)?
+            .map_err(|error| ScriptDirectoryFault::CategoriesUnread(Box::new(error)))?
             .into_iter()
             .filter_map(|category| {
                 category
@@ -525,7 +525,7 @@ fn validate_directory_owner<D: PostprocDatabase>(
     let foreign = db.run_sql_blocking_read(async move {
         SqlRuntime::fetch_all(datastore.read_exec(), "SELECT output_dir FROM active_jobs WHERE job_id <> {} UNION ALL SELECT output_dir FROM job_history WHERE job_id <> {}", &[SqlArg::I64(job_id), SqlArg::I64(job_id)]).await?
             .into_iter().map(|row| row.opt_text("output_dir")).collect::<Result<Vec<_>, _>>()
-    }).map_err(ScriptDirectoryFault::OutputsUnread)?;
+    }).map_err(|error| ScriptDirectoryFault::OutputsUnread(Box::new(error)))?;
     for owned in foreign.into_iter().flatten() {
         if let Ok(owned) = resolved(&Location::from_text(&owned))
             && (path.lies_in(&owned) || owned.lies_in(&path))

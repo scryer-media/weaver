@@ -31,7 +31,7 @@ pub enum ServerChangeFault {
     NotRestored {
         error: Box<ServerChangeFault>,
         saved: Restoring,
-        rollback: Result<Result<(), StateError>, tokio::task::JoinError>,
+        rollback: Box<Result<Result<(), StateError>, tokio::task::JoinError>>,
     },
     /// It failed, and the tunnels stay budgeted for it.
     #[error("{error}; re-budgeting the tunnels for the restored server failed: {reload}")]
@@ -140,7 +140,7 @@ impl ServersService {
                 return Err(ServerChangeFault::NotRestored {
                     error: Box::new(error),
                     saved: Restoring::Activation,
-                    rollback,
+                    rollback: Box::new(rollback),
                 });
             }
             // The tunnels were re-budgeted for the change; budget them again
@@ -217,7 +217,7 @@ impl ServersService {
                 return Err(ServerChangeFault::NotRestored {
                     error: Box::new(error.into()),
                     saved: Restoring::ServerLimit,
-                    rollback,
+                    rollback: Box::new(rollback),
                 });
             }
             return Err(error.into());
@@ -279,7 +279,7 @@ impl ServersService {
                 return Err(ServerChangeFault::NotRestored {
                     error: Box::new(error.into()),
                     saved: Restoring::EgressLimit,
-                    rollback,
+                    rollback: Box::new(rollback),
                 });
             }
             return Err(error.into());
@@ -311,7 +311,7 @@ mod tests {
             let not_restored = ServerChangeFault::NotRestored {
                 error: missing(),
                 saved,
-                rollback: Ok(Err(gone())),
+                rollback: Box::new(Ok(Err(gone()))),
             };
             let rollback: Result<Result<(), StateError>, tokio::task::JoinError> = Ok(Err(gone()));
             assert_eq!(
